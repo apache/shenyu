@@ -141,9 +141,19 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
                 : exchange.getRequest().getBody();
         final Mono<R> response = withAttemptTimeout(exchange, duration, () -> doRequest(exchange, httpMethod, uri, requestBody))
                 .doOnError(error -> logRequestFailure(guard, error));
+        // the initial attempt records its own outcome against the initial upstream's breaker:
+        // a failure is recorded immediately (even when a failover follows), and a success is
+        // only credited when no failover happens, so a successful retry can never clear the
+        // failed upstream's breaker (#8156)
+        final String initialBreakerKey = exchange.getAttribute(UpstreamCircuitBreaker.INITIAL_BREAKER_KEY);
+        final UpstreamCircuitBreaker circuitBreaker = exchange.getAttributeOrDefault(
+                UpstreamCircuitBreaker.ATTRIBUTE, UpstreamCircuitBreaker.getInstance());
+        final Mono<R> recordedResponse = retryTimes > 0 && Objects.nonNull(initialBreakerKey)
+                ? circuitBreaker.trackOutcome(response, initialBreakerKey)
+                : response;
         final Mono<R> retriedResponse = retryTimes <= 0
-                ? response
-                : executeWithRetry(response, exchange, duration, retryTimes);
+                ? recordedResponse
+                : executeWithRetry(recordedResponse, exchange, duration, retryTimes);
         Mono<Void> result = retriedResponse
                 .contextWrite(context -> Objects.isNull(idleTimeout) ? context.delete(ResponseBodyIdleTimeout.class)
                         : context.put(ResponseBodyIdleTimeout.class, idleTimeout))
