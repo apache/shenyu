@@ -107,6 +107,7 @@ services:
       - "31195:9195"
     environment:
       - TZ=Asia/Beijing
+      - shenyu.endpoint.raw-data.enabled=true
       - shenyu.sync.etcd.url=http://shenyu-etcd:2379
       # Override the inherited URL. The WebSocket starter's @ConditionalOnProperty skips the bean for the literal "false".
       - shenyu.sync.websocket.urls=false
