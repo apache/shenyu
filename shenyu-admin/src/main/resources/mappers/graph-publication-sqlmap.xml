@@ -54,6 +54,10 @@
         </choose>
     </sql>
 
+    <!-- The PostgreSQL graph migration references public.namespace regardless of the connection's search_path. -->
+    <sql id="namespaceTable" databaseId="postgresql">public.namespace</sql>
+    <sql id="namespaceTable">namespace</sql>
+
     <select id="findDraft" resultMap="draft">
         SELECT namespace_id, graph_id, draft_version, draft_json, published_revision
         FROM plugin_graph_draft
@@ -65,7 +69,7 @@
         SELECT id, namespace_id, #{graphId}, #{draftVersion},
             <include refid="jsonParameter"><property name="property" value="draftJson"/></include>,
             #{publishedRevision}
-        FROM namespace WHERE namespace_id = <include refid="exactNamespace"/>
+        FROM <include refid="namespaceTable"/> WHERE namespace_id = <include refid="exactNamespace"/>
     </insert>
 
     <update id="updateDraft">

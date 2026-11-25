@@ -68,10 +68,7 @@ class GraphPublicationMapperTest {
         new ResourceDatabasePopulator(new ClassPathResource("sql-script/h2/schema.sql")).execute(dataSource);
         jdbc = new JdbcTemplate(dataSource);
         transactions = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
-        SqlSessionFactoryBean factory = new SqlSessionFactoryBean();
-        factory.setDataSource(dataSource);
-        factory.setMapperLocations(new ClassPathResource("mappers/graph-publication-sqlmap.xml"), new ClassPathResource("mappers/namespace-user-rel-sqlmap.xml"));
-        SqlSessionTemplate sessions = new SqlSessionTemplate(factory.getObject());
+        SqlSessionTemplate sessions = sessionsFor("h2");
         mapper = sessions.getMapper(GraphPublicationMapper.class);
         members = new NamespaceUserServiceImpl(sessions.getMapper(NamespaceUserRelMapper.class));
         seedNamespace("one", "ns");
@@ -80,6 +77,20 @@ class GraphPublicationMapperTest {
     @AfterEach
     void tearDown() {
         jdbc.execute("SHUTDOWN");
+    }
+
+    @Test
+    void postgresDraftUsesPublicNamespaceWhenAnotherSchemaShadowsIt() throws Exception {
+        GraphPublicationMapper postgres = sessionsFor("postgresql").getMapper(GraphPublicationMapper.class);
+        jdbc.execute("CREATE SCHEMA deployer");
+        jdbc.execute("CREATE TABLE deployer.namespace (other_id INT)");
+        transactions.executeWithoutResult(status -> {
+            jdbc.execute("SET SCHEMA deployer");
+            jdbc.execute("SET SCHEMA_SEARCH_PATH public");
+            assertEquals(1, postgres.insertDraft(draft("ns", 1, 0, "{}")));
+            assertEquals(0, postgres.insertDraft(draft("missing", 1, 0, "{}")));
+        });
+        assertEquals("one", jdbc.queryForObject("SELECT namespace_pk FROM public.plugin_graph_draft WHERE namespace_id = 'ns' AND graph_id = 'graph'", String.class));
     }
 
     @Test
@@ -187,6 +198,14 @@ class GraphPublicationMapperTest {
         assertEquals(1L, head.getDraftVersion());
         assertEquals(0L, head.getPublishedRevision());
         assertTrue(mapper.listRevisions("ns", "graph").isEmpty());
+    }
+
+    private SqlSessionTemplate sessionsFor(final String databaseId) throws Exception {
+        SqlSessionFactoryBean factory = new SqlSessionFactoryBean();
+        factory.setDataSource(jdbc.getDataSource());
+        factory.setDatabaseIdProvider(dataSource -> databaseId);
+        factory.setMapperLocations(new ClassPathResource("mappers/graph-publication-sqlmap.xml"), new ClassPathResource("mappers/namespace-user-rel-sqlmap.xml"));
+        return new SqlSessionTemplate(factory.getObject());
     }
 
     private void seedNamespace(final String id, final String namespaceId) {
