@@ -34,13 +34,22 @@
         date_updated
     </sql>
     
-    <select id="selectByNamespaceIdAndUserId" parameterType="java.lang.String"
-            resultMap="BaseResultMap">
+    <sql id="membershipsByNamespaceAndUser">
         SELECT
         <include refid="Base_Column_List"/>
         FROM namespace_user_rel
         WHERE namespace_id = #{namespaceId, jdbcType=VARCHAR}
         AND user_id = #{userId, jdbcType=VARCHAR}
+    </sql>
+
+    <select id="selectByNamespaceIdAndUserId" parameterType="java.lang.String"
+            resultMap="BaseResultMap">
+        <include refid="membershipsByNamespaceAndUser"/>
+    </select>
+
+    <!-- Recheck grants in the database even when both reads share a MyBatis session. -->
+    <select id="listMemberships" resultMap="BaseResultMap" flushCache="true" useCache="false">
+        <include refid="membershipsByNamespaceAndUser"/>
     </select>
     
     <select id="lockMembership" resultType="java.lang.String">

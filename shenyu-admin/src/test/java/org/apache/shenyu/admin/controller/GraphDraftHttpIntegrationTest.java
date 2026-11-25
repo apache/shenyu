@@ -31,6 +31,7 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.Map;
@@ -42,6 +43,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -55,6 +57,10 @@ class GraphDraftHttpIntegrationTest extends AbstractSpringIntegrationTest {
 
     private final String draftPath = graphPath + "/draft";
 
+    private final String operator = "graph-user-" + UUID.randomUUID();
+
+    private final String roleId = "role-" + operator;
+
     @Resource
     private TestRestTemplate http;
 
@@ -62,10 +68,18 @@ class GraphDraftHttpIntegrationTest extends AbstractSpringIntegrationTest {
     private JdbcTemplate jdbc;
 
     @Resource
+    private TransactionTemplate transactions;
+
+    @Resource
     private PasswordHashService passwords;
 
     @AfterEach
-    void removeDraft() {
+    void removeFixtures() {
+        jdbc.update("DELETE FROM namespace_user_rel WHERE user_id = ?", operator);
+        jdbc.update("DELETE FROM user_role WHERE user_id = ?", operator);
+        jdbc.update("DELETE FROM dashboard_user WHERE id = ?", operator);
+        jdbc.update("DELETE FROM permission WHERE object_id = ?", roleId);
+        jdbc.update("DELETE FROM role WHERE id = ?", roleId);
         jdbc.update("DELETE FROM plugin_graph_draft WHERE namespace_id = ? AND graph_id = ?", Constants.SYS_DEFAULT_NAMESPACE_ID, graphId);
     }
 
@@ -85,34 +99,99 @@ class GraphDraftHttpIntegrationTest extends AbstractSpringIntegrationTest {
 
     @Test
     void viewerRequiresMembershipToReadAndEditPermissionToSave() {
-        String edit = createDraftForEditing(login());
-        String viewer = "viewer-" + UUID.randomUUID();
-        String roleId = "role-" + viewer;
-        String password = UUID.randomUUID().toString();
-        try {
-            jdbc.update("INSERT INTO role (id, role_name) VALUES (?, 'graph viewer')", roleId);
-            jdbc.update("INSERT INTO permission (id, object_id, resource_id) SELECT ?, ?, id FROM resource WHERE perms = 'system:graph:view'", viewer, roleId);
-            jdbc.update("INSERT INTO dashboard_user (id, user_name, password, role, enabled) VALUES (?, ?, ?, 0, 1)", viewer, viewer, passwords.encode(password));
-            jdbc.update("INSERT INTO user_role (id, user_id, role_id) VALUES (?, ?, ?)", viewer, viewer, roleId);
-            HttpHeaders headers = login(viewer, password);
-            HttpEntity<Void> read = new HttpEntity<>(headers);
-            assertGraphError(http.exchange(draftPath, HttpMethod.GET, read, JsonNode.class), HttpStatus.FORBIDDEN, "Graph access denied");
+        final String edit = createDraftForEditing(login());
+        HttpHeaders headers = loginWithGraphPermission("system:graph:view");
+        HttpEntity<Void> read = new HttpEntity<>(headers);
+        assertGraphError(http.exchange(draftPath, HttpMethod.GET, read, JsonNode.class), HttpStatus.FORBIDDEN, "Graph access denied");
 
-            jdbc.update("INSERT INTO namespace_user_rel (id, namespace_id, user_id) VALUES (?, ?, ?)", viewer, Constants.SYS_DEFAULT_NAMESPACE_ID, viewer);
-            ResponseEntity<JsonNode> before = http.exchange(draftPath, HttpMethod.GET, read, JsonNode.class);
-            assertEquals(HttpStatus.OK, before.getStatusCode());
-            assertEquals(1L, before.getBody().requiredAt("/data/draftVersion").asLong());
-            assertGraphError(http.exchange(edit, HttpMethod.PUT, draft(headers, "blue"), JsonNode.class), HttpStatus.FORBIDDEN, "Graph access denied");
-            ResponseEntity<JsonNode> after = http.exchange(draftPath, HttpMethod.GET, read, JsonNode.class);
-            assertEquals(HttpStatus.OK, after.getStatusCode());
-            assertEquals(before.getBody().required("data"), after.getBody().required("data"));
+        grantMembership();
+        ResponseEntity<JsonNode> before = transactions.execute(status -> {
+            assertEquals(operator, jdbc.queryForObject("SELECT id FROM namespace_user_rel WHERE id = ? FOR UPDATE", String.class, operator));
+            return http.exchange(draftPath, HttpMethod.GET, read, JsonNode.class);
+        });
+        assertEquals(HttpStatus.OK, before.getStatusCode());
+        assertEquals(1L, before.getBody().requiredAt("/data/draftVersion").asLong());
+        assertGraphError(http.exchange(edit, HttpMethod.PUT, draft(headers, "blue"), JsonNode.class), HttpStatus.FORBIDDEN, "Graph access denied");
+        ResponseEntity<JsonNode> after = http.exchange(draftPath, HttpMethod.GET, read, JsonNode.class);
+        assertEquals(HttpStatus.OK, after.getStatusCode());
+        assertEquals(before.getBody().required("data"), after.getBody().required("data"));
+    }
+
+    @Test
+    void revocationBeforeSaveRejectsTheWaitingEditor() throws Exception {
+        HttpHeaders admin = login();
+        String edit = createDraftForEditing(admin);
+        HttpHeaders editor = loginWithGraphPermission("system:graph:edit");
+        grantMembership();
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Future<ResponseEntity<JsonNode>> pending = transactions.execute(status -> {
+                assertEquals(1, revokeMembership());
+                Future<ResponseEntity<JsonNode>> save = worker.submit(() -> http.exchange(edit, HttpMethod.PUT, draft(editor, "blue"), JsonNode.class));
+                awaitBlockedSession(jdbc.queryForObject("SELECT SESSION_ID()", Integer.class));
+                return save;
+            });
+            assertGraphError(pending.get(10, TimeUnit.SECONDS), HttpStatus.FORBIDDEN, "Graph access denied");
+            assertStoredDraft(admin, 1, "initial");
         } finally {
-            jdbc.update("DELETE FROM namespace_user_rel WHERE user_id = ?", viewer);
-            jdbc.update("DELETE FROM user_role WHERE user_id = ?", viewer);
-            jdbc.update("DELETE FROM dashboard_user WHERE id = ?", viewer);
-            jdbc.update("DELETE FROM permission WHERE object_id = ?", roleId);
-            jdbc.update("DELETE FROM role WHERE id = ?", roleId);
+            worker.shutdownNow();
         }
+    }
+
+    @Test
+    void editorHoldsMembershipUntilSaveCommits() throws Exception {
+        HttpHeaders admin = login();
+        String edit = createDraftForEditing(admin);
+        HttpHeaders editor = loginWithGraphPermission("system:graph:edit");
+        grantMembership();
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        record Pending(Future<ResponseEntity<JsonNode>> save, Future<Integer> revoke) { }
+
+        try {
+            Pending pending = transactions.execute(status -> {
+                assertEquals(graphId, jdbc.queryForObject("SELECT graph_id FROM plugin_graph_draft WHERE namespace_id = ? AND graph_id = ? FOR UPDATE",
+                        String.class, Constants.SYS_DEFAULT_NAMESPACE_ID, graphId));
+                Future<ResponseEntity<JsonNode>> save = workers.submit(() -> http.exchange(edit, HttpMethod.PUT, draft(editor, "blue"), JsonNode.class));
+                int editorSession = awaitBlockedSession(jdbc.queryForObject("SELECT SESSION_ID()", Integer.class));
+                Future<Integer> revoke = workers.submit(this::revokeMembership);
+                awaitBlockedSession(editorSession);
+                return new Pending(save, revoke);
+            });
+            assertEquals(HttpStatus.OK, pending.save().get(10, TimeUnit.SECONDS).getStatusCode());
+            assertEquals(1, pending.revoke().get(10, TimeUnit.SECONDS));
+            assertStoredDraft(admin, 2, "blue");
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    private int awaitBlockedSession(final int holder) {
+        return await().atMost(5, TimeUnit.SECONDS).until(() -> jdbc.queryForList(
+                "SELECT id FROM information_schema.sessions WHERE blocker_id = ?", Integer.class, holder), sessions -> !sessions.isEmpty()).get(0);
+    }
+
+    private void assertStoredDraft(final HttpHeaders headers, final long version, final String binding) {
+        ResponseEntity<JsonNode> response = http.exchange(draftPath, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class);
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(version, response.getBody().requiredAt("/data/draftVersion").asLong());
+        assertEquals(binding, response.getBody().requiredAt("/data/graph/deploymentBinding").asText());
+    }
+
+    private void grantMembership() {
+        jdbc.update("INSERT INTO namespace_user_rel (id, namespace_id, user_id) VALUES (?, ?, ?)", operator, Constants.SYS_DEFAULT_NAMESPACE_ID, operator);
+    }
+
+    private int revokeMembership() {
+        return jdbc.update("DELETE FROM namespace_user_rel WHERE id = ?", operator);
+    }
+
+    private HttpHeaders loginWithGraphPermission(final String permission) {
+        String password = UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO role (id, role_name) VALUES (?, 'graph role')", roleId);
+        jdbc.update("INSERT INTO permission (id, object_id, resource_id) SELECT ?, ?, id FROM resource WHERE perms = ?", operator, roleId, permission);
+        jdbc.update("INSERT INTO dashboard_user (id, user_name, password, role, enabled) VALUES (?, ?, ?, 0, 1)", operator, operator, passwords.encode(password));
+        jdbc.update("INSERT INTO user_role (id, user_id, role_id) VALUES (?, ?, ?)", operator, operator, roleId);
+        return login(operator, password);
     }
 
     @Test

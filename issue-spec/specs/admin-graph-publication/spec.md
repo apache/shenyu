@@ -14,6 +14,10 @@ dashboard user must also belong to the namespace. When the dashboard password
 policy protects `system:graph:edit`, it checks the super administrator's password
 before creating or replacing a draft, publishing, rolling back or withdrawing a graph.
 
+Reads, including draft validation, check namespace membership without an
+exclusive lock. A delegated write holds the member's grant until the write
+transaction finishes. If revocation commits first, the write returns HTTP 403.
+
 | Method and path | Operation |
 | --- | --- |
 | `POST /{graphId}/draft` | Create a draft from a graph definition. |

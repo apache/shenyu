@@ -18,20 +18,17 @@
 package org.apache.shenyu.admin.controller;
 
 import org.apache.shenyu.admin.aspect.annotation.RestApi;
-import org.apache.shenyu.admin.model.custom.UserInfo;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
+import org.apache.shenyu.admin.service.GraphAccessService;
 import org.apache.shenyu.admin.service.GraphPublicationService;
-import org.apache.shenyu.admin.service.NamespaceUserService;
-import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.GraphData;
 import org.apache.shiro.SecurityUtils;
 import org.apache.shiro.authz.AuthorizationException;
+import org.apache.shiro.authz.UnauthenticatedException;
 import org.apache.shiro.authz.annotation.RequiresPermissions;
-import org.apache.shiro.subject.Subject;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -48,20 +45,15 @@ import org.springframework.web.server.ResponseStatusException;
  * Manages graph drafts and published desired state within one namespace.
  */
 @RestApi("/graph/{namespaceId}")
-@Transactional
 public class GraphPublicationController {
-
-    private static final String VIEW = "system:graph:view";
-
-    private static final String EDIT = "system:graph:edit";
 
     private final GraphPublicationService graphs;
 
-    private final NamespaceUserService namespaceUsers;
+    private final GraphAccessService access;
 
-    public GraphPublicationController(final GraphPublicationService graphs, final NamespaceUserService namespaceUsers) {
+    public GraphPublicationController(final GraphPublicationService graphs, final GraphAccessService access) {
         this.graphs = graphs;
-        this.namespaceUsers = namespaceUsers;
+        this.access = access;
     }
 
     /**
@@ -73,12 +65,11 @@ public class GraphPublicationController {
      * @return the operation result
      */
     @PostMapping("/{graphId}/draft")
-    @RequiresPermissions(EDIT)
+    @RequiresPermissions(GraphAccessService.EDIT)
     public ShenyuAdminResult createDraft(@PathVariable("namespaceId") final String namespaceId,
                                          @PathVariable("graphId") final String graphId,
                                          @RequestBody final GraphData graph) {
-        requireAccess(namespaceId, EDIT);
-        return ShenyuAdminResult.success(graphs.createDraft(namespaceId, graphId, graph));
+        return ShenyuAdminResult.success(access.write(namespaceId, () -> graphs.createDraft(namespaceId, graphId, graph)));
     }
 
     /**
@@ -91,8 +82,7 @@ public class GraphPublicationController {
     @GetMapping("/{graphId}/draft")
     public ShenyuAdminResult getDraft(@PathVariable("namespaceId") final String namespaceId,
                                       @PathVariable("graphId") final String graphId) {
-        requireAccess(namespaceId, VIEW);
-        return ShenyuAdminResult.success(graphs.getDraft(namespaceId, graphId));
+        return ShenyuAdminResult.success(access.read(namespaceId, () -> graphs.getDraft(namespaceId, graphId)));
     }
 
     /**
@@ -105,13 +95,12 @@ public class GraphPublicationController {
      * @return the operation result
      */
     @PutMapping("/{graphId}/draft")
-    @RequiresPermissions(EDIT)
+    @RequiresPermissions(GraphAccessService.EDIT)
     public ShenyuAdminResult updateDraft(@PathVariable("namespaceId") final String namespaceId,
                                          @PathVariable("graphId") final String graphId,
                                          @RequestParam("expectedDraftVersion") final long expectedDraftVersion,
                                          @RequestBody final GraphData graph) {
-        requireAccess(namespaceId, EDIT);
-        return ShenyuAdminResult.success(graphs.updateDraft(namespaceId, graphId, expectedDraftVersion, graph));
+        return ShenyuAdminResult.success(access.write(namespaceId, () -> graphs.updateDraft(namespaceId, graphId, expectedDraftVersion, graph)));
     }
 
     /**
@@ -124,8 +113,7 @@ public class GraphPublicationController {
     @PostMapping("/{graphId}/validate")
     public ShenyuAdminResult validateDraft(@PathVariable("namespaceId") final String namespaceId,
                                            @PathVariable("graphId") final String graphId) {
-        requireAccess(namespaceId, VIEW);
-        return ShenyuAdminResult.success(graphs.validateDraft(namespaceId, graphId));
+        return ShenyuAdminResult.success(access.read(namespaceId, () -> graphs.validateDraft(namespaceId, graphId)));
     }
 
     /**
@@ -137,12 +125,11 @@ public class GraphPublicationController {
      * @return the operation result
      */
     @PostMapping("/{graphId}/publish")
-    @RequiresPermissions(EDIT)
+    @RequiresPermissions(GraphAccessService.EDIT)
     public ShenyuAdminResult publish(@PathVariable("namespaceId") final String namespaceId,
                                      @PathVariable("graphId") final String graphId,
                                      @RequestParam("expectedDraftVersion") final long expectedDraftVersion) {
-        requireAccess(namespaceId, EDIT);
-        return ShenyuAdminResult.success(graphs.publish(namespaceId, graphId, expectedDraftVersion));
+        return ShenyuAdminResult.success(access.write(namespaceId, () -> graphs.publish(namespaceId, graphId, expectedDraftVersion)));
     }
 
     /**
@@ -155,8 +142,7 @@ public class GraphPublicationController {
     @GetMapping("/{graphId}/revisions")
     public ShenyuAdminResult history(@PathVariable("namespaceId") final String namespaceId,
                                      @PathVariable("graphId") final String graphId) {
-        requireAccess(namespaceId, VIEW);
-        return ShenyuAdminResult.success(graphs.history(namespaceId, graphId));
+        return ShenyuAdminResult.success(access.read(namespaceId, () -> graphs.history(namespaceId, graphId)));
     }
 
     /**
@@ -171,8 +157,7 @@ public class GraphPublicationController {
     public ShenyuAdminResult getRevision(@PathVariable("namespaceId") final String namespaceId,
                                          @PathVariable("graphId") final String graphId,
                                          @PathVariable("revision") final long revision) {
-        requireAccess(namespaceId, VIEW);
-        return ShenyuAdminResult.success(graphs.getRevision(namespaceId, graphId, revision));
+        return ShenyuAdminResult.success(access.read(namespaceId, () -> graphs.getRevision(namespaceId, graphId, revision)));
     }
 
     /**
@@ -185,13 +170,12 @@ public class GraphPublicationController {
      * @return the operation result
      */
     @PostMapping("/{graphId}/revisions/{revision}/rollback")
-    @RequiresPermissions(EDIT)
+    @RequiresPermissions(GraphAccessService.EDIT)
     public ShenyuAdminResult rollback(@PathVariable("namespaceId") final String namespaceId,
                                       @PathVariable("graphId") final String graphId,
                                       @RequestParam("expectedDraftVersion") final long expectedDraftVersion,
                                       @PathVariable("revision") final long revision) {
-        requireAccess(namespaceId, EDIT);
-        return ShenyuAdminResult.success(graphs.rollback(namespaceId, graphId, expectedDraftVersion, revision));
+        return ShenyuAdminResult.success(access.write(namespaceId, () -> graphs.rollback(namespaceId, graphId, expectedDraftVersion, revision)));
     }
 
     /**
@@ -203,12 +187,11 @@ public class GraphPublicationController {
      * @return the operation result
      */
     @DeleteMapping("/{graphId}")
-    @RequiresPermissions(EDIT)
+    @RequiresPermissions(GraphAccessService.EDIT)
     public ShenyuAdminResult delete(@PathVariable("namespaceId") final String namespaceId,
                                     @PathVariable("graphId") final String graphId,
                                     @RequestParam("expectedDraftVersion") final long expectedDraftVersion) {
-        requireAccess(namespaceId, EDIT);
-        return ShenyuAdminResult.success(graphs.delete(namespaceId, graphId, expectedDraftVersion));
+        return ShenyuAdminResult.success(access.write(namespaceId, () -> graphs.delete(namespaceId, graphId, expectedDraftVersion)));
     }
 
     /**
@@ -219,8 +202,12 @@ public class GraphPublicationController {
      */
     @GetMapping("/snapshot")
     public ShenyuAdminResult snapshot(@PathVariable("namespaceId") final String namespaceId) {
-        requireAccess(namespaceId, VIEW);
-        return ShenyuAdminResult.success(graphs.snapshot(namespaceId));
+        return ShenyuAdminResult.success(access.read(namespaceId, () -> graphs.snapshot(namespaceId)));
+    }
+
+    @ExceptionHandler(UnauthenticatedException.class)
+    ResponseEntity<ShenyuAdminResult> handleUnauthenticated(final UnauthenticatedException exception) {
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ShenyuAdminResult.error(HttpStatus.UNAUTHORIZED.value(), exception.getMessage()));
     }
 
     @ExceptionHandler(AuthorizationException.class)
@@ -238,17 +225,5 @@ public class GraphPublicationController {
     @ExceptionHandler({HttpMessageNotReadableException.class, MissingServletRequestParameterException.class, MethodArgumentTypeMismatchException.class})
     ResponseEntity<ShenyuAdminResult> handleInvalidRequest() {
         return ResponseEntity.badRequest().body(ShenyuAdminResult.error(HttpStatus.BAD_REQUEST.value(), "Invalid graph request body or parameter"));
-    }
-
-    private void requireAccess(final String namespaceId, final String permission) {
-        Subject subject = SecurityUtils.getSubject();
-        if (!subject.isAuthenticated() || !(subject.getPrincipal() instanceof UserInfo user)) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "An authenticated dashboard user is required");
-        }
-        boolean permitted = subject.isPermitted(permission) || (VIEW.equals(permission) && subject.isPermitted(EDIT));
-        if (!permitted || (!AdminConstants.ADMIN_NAME.equals(user.getUserName())
-                && !namespaceUsers.lockMembership(namespaceId, user.getUserId()))) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Graph access denied");
-        }
     }
 }

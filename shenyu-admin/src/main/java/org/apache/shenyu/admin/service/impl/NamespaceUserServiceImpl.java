@@ -32,6 +32,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
@@ -64,6 +65,14 @@ public class NamespaceUserServiceImpl implements NamespaceUserService {
                 .build();
     }
     
+    @Override
+    public Set<String> findMembershipIds(final String namespaceId, final String userId) {
+        return namespaceUserRelMapper.listMemberships(namespaceId, userId).stream()
+                .filter(grant -> namespaceId.equals(grant.getNamespaceId()))
+                .map(NamespaceUserRelDO::getId)
+                .collect(Collectors.toSet());
+    }
+
     @Override
     public boolean lockMembership(final String namespaceId, final String userId) {
         return namespaceUserRelMapper.lockMembership(namespaceId, userId).contains(namespaceId);

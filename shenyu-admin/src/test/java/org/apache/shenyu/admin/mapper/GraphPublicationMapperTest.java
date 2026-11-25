@@ -31,9 +31,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
@@ -43,6 +45,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -140,16 +143,35 @@ class GraphPublicationMapperTest {
 
     @Test
     void recreatedNamespaceRequiresANewMembershipGrant() {
-        members.create("ns", "old-editor");
+        String grant = members.create("ns", "old-editor").getId();
+        assertEquals(Set.of(grant), members.findMembershipIds("ns", "old-editor"));
         assertThrows(DuplicateKeyException.class, () -> seedNamespace("duplicate", "ns"));
         transactions.executeWithoutResult(status -> assertTrue(members.lockMembership("ns", "old-editor")));
 
         jdbc.update("DELETE FROM namespace WHERE id = ?", "one");
         seedNamespace("new", "ns");
         members.create("ns", "new-editor");
+        assertTrue(members.findMembershipIds("ns", "old-editor").isEmpty());
         transactions.executeWithoutResult(status -> {
             assertFalse(members.lockMembership("ns", "old-editor"));
             assertTrue(members.lockMembership("ns", "new-editor"));
+        });
+    }
+
+    @Test
+    void membershipRecheckSeesGrantsReplacedDuringARead() {
+        String original = members.create("ns", "editor").getId();
+        TransactionTemplate replace = new TransactionTemplate(transactions.getTransactionManager());
+        replace.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        transactions.executeWithoutResult(read -> {
+            assertEquals(Set.of(original), members.findMembershipIds("ns", "editor"));
+            String renewed = replace.execute(write -> {
+                jdbc.update("DELETE FROM namespace WHERE id = ?", "one");
+                seedNamespace("two", "ns");
+                return members.create("ns", "editor").getId();
+            });
+            assertNotEquals(original, renewed);
+            assertEquals(Set.of(renewed), members.findMembershipIds("ns", "editor"));
         });
     }
 

@@ -21,6 +21,7 @@ import org.apache.shenyu.admin.model.query.NamespaceUserQuery;
 import org.apache.shenyu.admin.model.vo.NamespaceUserRelVO;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * this is namespace user service.
@@ -36,6 +37,15 @@ public interface NamespaceUserService extends PageService<NamespaceUserQuery, Na
      */
     NamespaceUserRelVO create(String namespaceId, String userId);
     
+    /**
+     * Find current membership grant IDs without locking them.
+     *
+     * @param namespaceId namespace identity
+     * @param userId caller identity
+     * @return matching grants
+     */
+    Set<String> findMembershipIds(String namespaceId, String userId);
+
     /**
      * Hold the caller's membership until the authorized operation commits.
      *

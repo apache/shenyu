@@ -38,6 +38,15 @@ public interface NamespaceUserRelMapper {
     NamespaceUserRelDO selectByNamespaceIdAndUserId(String namespaceId, String userId);
 
     /**
+     * Find all matching grants, including duplicates in existing databases.
+     *
+     * @param namespaceId namespace identity
+     * @param userId caller identity
+     * @return matching membership records
+     */
+    List<NamespaceUserRelDO> listMemberships(String namespaceId, String userId);
+
+    /**
      * Lock matching grants until the end of the current transaction.
      *
      * @param namespaceId namespace identity

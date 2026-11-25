@@ -26,6 +26,7 @@ import org.apache.shenyu.admin.model.custom.UserInfo;
 import org.apache.shenyu.admin.model.entity.GraphDraftDO;
 import org.apache.shenyu.admin.model.entity.GraphRevisionDO;
 import org.apache.shenyu.admin.service.DashboardUserService;
+import org.apache.shenyu.admin.service.GraphAccessService;
 import org.apache.shenyu.admin.service.GraphPublicationService;
 import org.apache.shenyu.admin.service.NamespaceUserService;
 import org.apache.shenyu.admin.utils.FailI18nMessage;
@@ -47,6 +48,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -84,7 +86,7 @@ class GraphPublicationControllerTest {
     @BeforeEach
     void setUp() {
         ThreadContext.bind(subject);
-        GraphPublicationController controller = new GraphPublicationController(graphs, namespaceUsers);
+        GraphPublicationController controller = new GraphPublicationController(graphs, new GraphAccessService(namespaceUsers));
         AspectJProxyFactory factory = new AspectJProxyFactory(controller);
         factory.addAdvisor(new AuthorizationAttributeSourceAdvisor());
         factory.addAspect(new RestControllerAspect(List.of(new SuperAdminPasswordSafeAdvice(policy, users))));
@@ -107,6 +109,14 @@ class GraphPublicationControllerTest {
         mvc.perform(get("/graph/other/g/revisions/1")).andExpect(status().isForbidden());
         mvc.perform(post("/graph/other/g/publish").param(VERSION, "1")).andExpect(status().isForbidden());
         verifyNoInteractions(graphs);
+    }
+
+    @Test
+    void aReplacementGrantCannotAuthorizeAnInFlightRead() throws Exception {
+        signIn("system:graph:view");
+        when(namespaceUsers.findMembershipIds("team", "alice")).thenReturn(Set.of("original-grant")).thenReturn(Set.of("new-grant"));
+        mvc.perform(get("/graph/team/snapshot")).andExpect(status().isForbidden());
+        verify(graphs).snapshot("team");
     }
 
     @Test
@@ -200,6 +210,7 @@ class GraphPublicationControllerTest {
         when(subject.isAuthenticated()).thenReturn(true);
         when(subject.getPrincipal()).thenReturn(UserInfo.builder().userName("operator").userId("alice").build());
         when(subject.isPermitted(permission)).thenReturn(true);
+        when(namespaceUsers.findMembershipIds("team", "alice")).thenReturn(Set.of("original-grant"));
         when(namespaceUsers.lockMembership("team", "alice")).thenReturn(true);
     }
 }
