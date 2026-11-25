@@ -12,13 +12,26 @@ permissions. The built-in super role receives both grants. Administrators can
 delegate them to other roles using the existing permission management UI.
 
 For an installation that has already applied the preceding changes in the
-2.7.3 script, apply the graph table and permission statements at the end of the
-script once. Fresh installations receive the tables and grants in their
-initialization scripts. Each namespace business ID must identify one namespace. The upgrade rejects
+2.7.3 script, apply the graph section at the end of the script. Fresh installations
+receive the tables and grants in their initialization scripts. Each namespace
+business ID must identify one namespace. The upgrade rejects
 duplicate IDs and removes grants whose namespace no longer exists. If a business
 ID was reused before upgrading, verify its existing members against the
 intended users before granting graph access. Older membership rows identify
 only the business ID. Future namespace deletions cascade to membership rows.
+
+With the built-in H2 initializer enabled, Admin installs the same unique and
+cascading foreign key constraints when it opens a clean, existing database.
+If it finds duplicate namespace business IDs or memberships with a missing
+namespace, startup stops before seeding data. Stop all Admin writers and back
+up the database. Resolve each duplicate by identifying the intended namespace
+and its members. Use a SQL client configured to stop on the first error.
+Run the H2 graph section starting at
+`-- Plugin graph drafts, immutable publications and Admin permissions.`
+in `2.7.2-upgrade-2.7.3-h2.sql`. This section deletes orphaned memberships
+and can be rerun after a partial upgrade, including when H2 has already
+committed the unique constraint. Apply earlier statements in the version
+migration, including column renames, once even when automatic initialization is enabled.
 
 The graph tables start empty. See the
 [publication contract](../../issue-spec/specs/admin-graph-publication/spec.md)

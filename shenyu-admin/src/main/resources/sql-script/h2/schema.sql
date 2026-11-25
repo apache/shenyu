@@ -14,6 +14,34 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
+-- ----------------------------
+-- Table structure for namespace
+-- ----------------------------
+CREATE TABLE IF NOT EXISTS `namespace` (
+    `id` VARCHAR(128) NOT NULL COMMENT 'namespace primary key',
+    `namespace_id` VARCHAR(50) NOT NULL COMMENT 'namespace id',
+    `name` VARCHAR(255) NOT NULL COMMENT 'namespace name',
+    `description` VARCHAR(255) DEFAULT NULL COMMENT 'namespace desc',
+    `date_created` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'create time',
+    `date_updated` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'update time', -- 注意这里只是默认设置为创建时间
+    PRIMARY KEY (`id`)
+);
+ALTER TABLE namespace ADD CONSTRAINT IF NOT EXISTS uk_namespace_business_id UNIQUE (namespace_id);
+
+CREATE TABLE IF NOT EXISTS `namespace_user_rel`
+(
+    `id`             varchar(128)  NOT NULL COMMENT 'primary key',
+    `namespace_id`   varchar(50)  NOT NULL COMMENT 'namespace_id',
+    `user_id`        varchar(128)  NOT NULL COMMENT 'user_id',
+    `date_created`   timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'date_created',
+    `date_updated`   timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'date_updated',
+    PRIMARY KEY (`id`)
+);
+ALTER TABLE namespace_user_rel ADD CONSTRAINT IF NOT EXISTS fk_ns_user_namespace
+    FOREIGN KEY (namespace_id) REFERENCES namespace(namespace_id) ON DELETE CASCADE;
+
+-- End of required namespace constraints
+
 /*Table structure for table `dashboard_user` */
 CREATE TABLE IF NOT EXISTS `dashboard_user` (
   `id` varchar(128) NOT NULL COMMENT 'primary key id',
@@ -1253,20 +1281,6 @@ INSERT IGNORE INTO `resource` (`id`, `parent_id`, `title`, `name`, `url`, `compo
 INSERT IGNORE INTO `resource` (`id`, `parent_id`, `title`, `name`, `url`, `component`, `resource_type`, `sort`, `icon`, `is_leaf`, `is_route`, `perms`, `status`, `date_created`, `date_updated`) VALUES ('1844026099075534848', '1844015648095666176', 'SHENYU.BUTTON.SYSTEM.EDIT', '', '', '', 2, 0, 'edit', 1, 0, 'system:scale:edit', 1, '2024-10-09 22:44:17.024000', '2024-10-09 22:44:17.024555');
 
 
--- ----------------------------
--- Table structure for namespace
--- ----------------------------
-CREATE TABLE IF NOT EXISTS `namespace` (
-                                           `id` VARCHAR(128) NOT NULL COMMENT 'namespace primary key',
-    `namespace_id` VARCHAR(50) NOT NULL COMMENT 'namespace id',
-    `name` VARCHAR(255) NOT NULL COMMENT 'namespace name',
-    `description` VARCHAR(255) DEFAULT NULL COMMENT 'namespace desc',
-    `date_created` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'create time',
-    `date_updated` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'update time', -- 注意这里只是默认设置为创建时间
-    PRIMARY KEY (`id`),
-    CONSTRAINT uk_namespace_business_id UNIQUE (namespace_id)
-);
-
 INSERT IGNORE INTO `namespace` (`id`, `namespace_id`, `name`, `description`, `date_created`, `date_updated`) VALUES ('1', '649330b6-c2d7-4edc-be8e-8a54df9eb385', 'default', 'default-namespace', '2024-06-22 20:25:14.359', '2024-06-22 23:27:40.778');
 
 -- ----------------------------
@@ -1393,18 +1407,6 @@ CREATE TABLE IF NOT EXISTS `scale_history`
     `date_created`   timestamp   NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'create time',
     `date_updated`   timestamp   NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'update time',
     PRIMARY KEY (`id`)
-);
-
-
-CREATE TABLE IF NOT EXISTS `namespace_user_rel`
-(
-    `id`             varchar(128)  NOT NULL COMMENT 'primary key',
-    `namespace_id`   varchar(50)  NOT NULL COMMENT 'namespace_id',
-    `user_id`        varchar(128)  NOT NULL COMMENT 'user_id',
-    `date_created`   timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'date_created',
-    `date_updated`   timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'date_updated',
-    PRIMARY KEY (`id`),
-    CONSTRAINT fk_ns_user_namespace FOREIGN KEY (namespace_id) REFERENCES `namespace`(namespace_id) ON DELETE CASCADE
 );
 
 

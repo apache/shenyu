@@ -18,8 +18,8 @@
 package org.apache.shenyu.admin.spring;
 
 import com.google.common.base.Splitter;
-import org.apache.commons.lang3.StringUtils;
 import org.apache.ibatis.io.Resources;
+import org.apache.ibatis.jdbc.RuntimeSqlException;
 import org.apache.ibatis.jdbc.ScriptRunner;
 import org.apache.shenyu.admin.config.properties.DataBaseProperties;
 import org.apache.shenyu.common.exception.ShenyuException;
@@ -31,17 +31,23 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
 import jakarta.annotation.Resource;
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.Reader;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * for execute schema sql file.
@@ -53,6 +59,10 @@ public class LocalDataSourceLoader implements InstantiationAwareBeanPostProcesso
     private static final Logger LOG = LoggerFactory.getLogger(LocalDataSourceLoader.class);
 
     private static final String PRE_FIX = "file:";
+
+    private static final String H2_SCHEMA = "sql-script/h2/schema.sql";
+
+    private static final String END_NAMESPACE_CONSTRAINTS = "-- End of required namespace constraints";
 
     @Resource
     private DataBaseProperties dataBaseProperties;
@@ -76,7 +86,7 @@ public class LocalDataSourceLoader implements InstantiationAwareBeanPostProcesso
             }
         } catch (Exception e) {
             LOG.error("Datasource init error.", e);
-            throw new ShenyuException(e.getMessage());
+            throw new ShenyuException(e.getMessage(), e);
         }
     }
 
@@ -98,14 +108,42 @@ public class LocalDataSourceLoader implements InstantiationAwareBeanPostProcesso
                     runner.runScript(fileReader);
                 }
             } else {
-                try (Reader fileReader = Resources.getResourceAsReader(sqlScript)) {
+                try (BufferedReader fileReader = new BufferedReader(Resources.getResourceAsReader(sqlScript))) {
                     LOG.info("execute shenyu schema sql: {}", sqlScript);
+                    if (StringUtils.pathEquals(H2_SCHEMA, sqlScript)) {
+                        runNamespaceConstraints(runner, fileReader);
+                    }
                     runner.runScript(fileReader);
                 }
             }
         }
         // Note: Connection will be automatically closed by try-with-resources in init() method
         // No need to call runner.closeConnection() here to avoid double closing
+    }
+
+    private static void runNamespaceConstraints(final ScriptRunner runner, final BufferedReader reader) throws IOException, SQLException {
+        // Enforce the constraints before any seed can recreate a namespace with orphaned memberships.
+        StringBuilder sql = new StringBuilder();
+        String line = reader.readLine();
+        while (Objects.nonNull(line) && !END_NAMESPACE_CONSTRAINTS.equals(line)) {
+            sql.append(line).append('\n');
+            line = reader.readLine();
+        }
+        if (Objects.isNull(line)) {
+            throw new IOException("Missing namespace constraint boundary in " + H2_SCHEMA);
+        }
+        runner.setStopOnError(true);
+        try {
+            runner.runScript(new StringReader(sql.toString()));
+        } catch (RuntimeSqlException ex) {
+            if (ex.getCause() instanceof SQLIntegrityConstraintViolationException violation) {
+                throw new SQLException("Cannot enforce H2 namespace constraints. " + violation.getMessage()
+                        + "\nFor duplicate namespace IDs or orphaned memberships, see db/upgrade/upgrade-guide.md.", violation.getSQLState(), ex);
+            }
+            throw ex;
+        } finally {
+            runner.setStopOnError(false);
+        }
     }
 
     private static Reader getResourceAsReader(final String resource) throws IOException {
