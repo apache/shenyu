@@ -199,6 +199,7 @@ class ShenyuDualProtocolWebServerTest {
             CompletableFuture<GracefulShutdownResult> shutdown = new CompletableFuture<>();
             try {
                 server.start();
+                await().atMost(Duration.ofSeconds(5)).until(() -> listeners.size() == 2);
                 final CompletableFuture<String> tlsResponse = request(true, server.getPort()).toFuture();
                 final CompletableFuture<String> plainResponse = request(false, listeners.get(1).port()).toFuture();
                 assertTrue(entered.await(5, TimeUnit.SECONDS));
