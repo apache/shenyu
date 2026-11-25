@@ -1,0 +1,207 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.shenyu.admin.controller;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.annotation.Resource;
+import org.apache.shenyu.admin.AbstractSpringIntegrationTest;
+import org.apache.shenyu.admin.service.PasswordHashService;
+import org.apache.shenyu.common.constant.Constants;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class GraphDraftHttpIntegrationTest extends AbstractSpringIntegrationTest {
+
+    private final String graphId = "http-draft-" + UUID.randomUUID();
+
+    private final String graphPath = "/graph/" + Constants.SYS_DEFAULT_NAMESPACE_ID + "/" + graphId;
+
+    private final String draftPath = graphPath + "/draft";
+
+    @Resource
+    private TestRestTemplate http;
+
+    @Resource
+    private JdbcTemplate jdbc;
+
+    @Resource
+    private PasswordHashService passwords;
+
+    @AfterEach
+    void removeDraft() {
+        jdbc.update("DELETE FROM plugin_graph_draft WHERE namespace_id = ? AND graph_id = ?", Constants.SYS_DEFAULT_NAMESPACE_ID, graphId);
+    }
+
+    @Test
+    void missingAndInvalidTokensReturnUnauthorized() {
+        HttpHeaders invalid = new HttpHeaders();
+        invalid.set(Constants.X_ACCESS_TOKEN, "invalid-test-token");
+        for (HttpHeaders headers : List.of(new HttpHeaders(), invalid)) {
+            ResponseEntity<JsonNode> response = http.exchange(draftPath, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class);
+            assertEquals(HttpStatus.UNAUTHORIZED, response.getStatusCode(), () -> String.valueOf(response.getBody()));
+            JsonNode body = response.getBody();
+            assertEquals(600, body.required("code").intValue());
+            assertEquals("token is error", body.required("message").textValue());
+            assertFalse(body.has("data"));
+        }
+    }
+
+    @Test
+    void viewerRequiresMembershipToReadAndEditPermissionToSave() {
+        String edit = createDraftForEditing(login());
+        String viewer = "viewer-" + UUID.randomUUID();
+        String roleId = "role-" + viewer;
+        String password = UUID.randomUUID().toString();
+        try {
+            jdbc.update("INSERT INTO role (id, role_name) VALUES (?, 'graph viewer')", roleId);
+            jdbc.update("INSERT INTO permission (id, object_id, resource_id) SELECT ?, ?, id FROM resource WHERE perms = 'system:graph:view'", viewer, roleId);
+            jdbc.update("INSERT INTO dashboard_user (id, user_name, password, role, enabled) VALUES (?, ?, ?, 0, 1)", viewer, viewer, passwords.encode(password));
+            jdbc.update("INSERT INTO user_role (id, user_id, role_id) VALUES (?, ?, ?)", viewer, viewer, roleId);
+            HttpHeaders headers = login(viewer, password);
+            HttpEntity<Void> read = new HttpEntity<>(headers);
+            assertGraphError(http.exchange(draftPath, HttpMethod.GET, read, JsonNode.class), HttpStatus.FORBIDDEN, "Graph access denied");
+
+            jdbc.update("INSERT INTO namespace_user_rel (id, namespace_id, user_id) VALUES (?, ?, ?)", viewer, Constants.SYS_DEFAULT_NAMESPACE_ID, viewer);
+            ResponseEntity<JsonNode> before = http.exchange(draftPath, HttpMethod.GET, read, JsonNode.class);
+            assertEquals(HttpStatus.OK, before.getStatusCode());
+            assertEquals(1L, before.getBody().requiredAt("/data/draftVersion").asLong());
+            assertGraphError(http.exchange(edit, HttpMethod.PUT, draft(headers, "blue"), JsonNode.class), HttpStatus.FORBIDDEN, "Graph access denied");
+            ResponseEntity<JsonNode> after = http.exchange(draftPath, HttpMethod.GET, read, JsonNode.class);
+            assertEquals(HttpStatus.OK, after.getStatusCode());
+            assertEquals(before.getBody().required("data"), after.getBody().required("data"));
+        } finally {
+            jdbc.update("DELETE FROM namespace_user_rel WHERE user_id = ?", viewer);
+            jdbc.update("DELETE FROM user_role WHERE user_id = ?", viewer);
+            jdbc.update("DELETE FROM dashboard_user WHERE id = ?", viewer);
+            jdbc.update("DELETE FROM permission WHERE object_id = ?", roleId);
+            jdbc.update("DELETE FROM role WHERE id = ?", roleId);
+        }
+    }
+
+    @Test
+    void authorizedReadsDistinguishMissingDraftAndMissingRevision() {
+        HttpHeaders headers = login();
+        HttpEntity<Void> read = new HttpEntity<>(headers);
+        assertGraphError(http.exchange(draftPath, HttpMethod.GET, read, JsonNode.class), HttpStatus.NOT_FOUND, "Graph not found");
+        createDraftForEditing(headers);
+        assertGraphError(http.exchange(graphPath + "/revisions/1", HttpMethod.GET, read, JsonNode.class), HttpStatus.NOT_FOUND, "Graph revision not found");
+    }
+
+    @Test
+    void staleEditReturnsConflictAndPreservesFirstSave() {
+        HttpHeaders headers = login();
+        String edit = createDraftForEditing(headers);
+        ResponseEntity<JsonNode> first = http.exchange(edit, HttpMethod.PUT, draft(headers, "blue"), JsonNode.class);
+        ResponseEntity<JsonNode> stale = http.exchange(edit, HttpMethod.PUT, draft(headers, "green"), JsonNode.class);
+        assertSaveOutcome(headers, "blue", first, stale);
+    }
+
+    @Test
+    void concurrentEditsOfSameVersionCommitExactlyOneDraft() throws Exception {
+        HttpHeaders headers = login();
+        String edit = createDraftForEditing(headers);
+        CyclicBarrier start = new CyclicBarrier(2);
+        ExecutorService writers = Executors.newFixedThreadPool(2);
+        try {
+            Future<ResponseEntity<JsonNode>> blue = writers.submit(concurrentEdit(start, edit, draft(headers, "blue")));
+            Future<ResponseEntity<JsonNode>> green = writers.submit(concurrentEdit(start, edit, draft(headers, "green")));
+            ResponseEntity<JsonNode> blueResult = blue.get(10, TimeUnit.SECONDS);
+            ResponseEntity<JsonNode> greenResult = green.get(10, TimeUnit.SECONDS);
+            if (HttpStatus.OK.equals(blueResult.getStatusCode())) {
+                assertSaveOutcome(headers, "blue", blueResult, greenResult);
+            } else {
+                assertSaveOutcome(headers, "green", greenResult, blueResult);
+            }
+        } finally {
+            writers.shutdownNow();
+        }
+    }
+
+    private Callable<ResponseEntity<JsonNode>> concurrentEdit(final CyclicBarrier start, final String edit, final HttpEntity<Map<String, String>> body) {
+        return () -> {
+            start.await(5, TimeUnit.SECONDS);
+            return http.exchange(edit, HttpMethod.PUT, body, JsonNode.class);
+        };
+    }
+
+    private String createDraftForEditing(final HttpHeaders headers) {
+        ResponseEntity<JsonNode> created = http.postForEntity(draftPath, draft(headers, "initial"), JsonNode.class);
+        assertEquals(HttpStatus.OK, created.getStatusCode());
+        long initialVersion = created.getBody().requiredAt("/data/draftVersion").asLong();
+        assertEquals(1L, initialVersion);
+        return draftPath + "?expectedDraftVersion=" + initialVersion;
+    }
+
+    private void assertSaveOutcome(final HttpHeaders headers, final String winningBinding, final ResponseEntity<JsonNode> saved, final ResponseEntity<JsonNode> stale) {
+        ResponseEntity<JsonNode> stored = http.exchange(draftPath, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class);
+        assertAll(
+                () -> assertEquals(HttpStatus.OK, saved.getStatusCode(), () -> String.valueOf(saved.getBody())),
+                () -> assertEquals(2L, saved.getBody().requiredAt("/data/draftVersion").asLong()),
+                () -> assertEquals(winningBinding, saved.getBody().requiredAt("/data/graph/deploymentBinding").asText()),
+                () -> assertGraphError(stale, HttpStatus.CONFLICT, "Graph changed; reload the draft version"),
+                () -> assertEquals(HttpStatus.OK, stored.getStatusCode()),
+                () -> assertEquals(2L, stored.getBody().requiredAt("/data/draftVersion").asLong()),
+                () -> assertEquals(saved.getBody().requiredAt("/data/graph"), stored.getBody().requiredAt("/data/graph")));
+    }
+
+    private void assertGraphError(final ResponseEntity<JsonNode> response, final HttpStatus status, final String message) {
+        assertEquals(status, response.getStatusCode(), () -> String.valueOf(response.getBody()));
+        JsonNode body = response.getBody();
+        assertEquals(status.value(), body.required("code").intValue());
+        assertEquals(message, body.required("message").textValue());
+        assertTrue(body.required("data").isNull());
+    }
+
+    private HttpHeaders login() {
+        return login("admin", "123456");
+    }
+
+    private HttpHeaders login(final String userName, final String password) {
+        ResponseEntity<JsonNode> response = http.postForEntity("/platform/login", Map.of("userName", userName, "password", password), JsonNode.class);
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(Constants.X_ACCESS_TOKEN, response.getBody().requiredAt("/data/token").asText());
+        return headers;
+    }
+
+    private HttpEntity<Map<String, String>> draft(final HttpHeaders headers, final String deployment) {
+        return new HttpEntity<>(Map.of("namespaceId", Constants.SYS_DEFAULT_NAMESPACE_ID, "graphId", graphId, "deploymentBinding", deployment), headers);
+    }
+}

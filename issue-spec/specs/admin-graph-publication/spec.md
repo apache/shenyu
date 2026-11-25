@@ -49,6 +49,27 @@ transformation and response writing when they have no namespace configuration.
 Explicit namespace disablement takes precedence. The gateway resolves the
 transport selected by its own HTTP client configuration.
 
+### HTTP error responses
+
+For the draft and revision requests below, use the HTTP status to identify the
+failure. The JSON body contains a numeric `code` and a `message`. Clients can
+send the dashboard token in the `X-Access-Token` header. The authentication
+filter rejects missing or invalid tokens before the graph controller runs.
+
+| Request and condition | HTTP status | JSON `code` | JSON `message` |
+| --- | --- | --- | --- |
+| `GET /{graphId}/draft` with a missing or invalid access token | 401 | 600 | `token is error` |
+| `GET /{graphId}/draft` by a delegated viewer without membership in the namespace | 403 | 403 | `Graph access denied` |
+| `PUT /{graphId}/draft` by a namespace member with only graph view permission | 403 | 403 | `Graph access denied` |
+| `GET /{graphId}/draft` by an authorized caller when the graph has no draft record | 404 | 404 | `Graph not found` |
+| `GET /{graphId}/revisions/{revision}` by an authorized caller when the revision does not exist | 404 | 404 | `Graph revision not found` |
+| `PUT /{graphId}/draft` with a stale `expectedDraftVersion` | 409 | 409 | `Graph changed; reload the draft version` |
+
+The 401 response omits `data`. The 403, 404 and 409 responses listed above
+include `"data": null`. When two authorized editors save valid changes against
+the same current draft version, one receives HTTP 200 and advances the version
+once. The other receives HTTP 409. The next read returns the successful edit.
+
 ## Publication and recovery
 
 A successful publication appends the complete graph definition to immutable

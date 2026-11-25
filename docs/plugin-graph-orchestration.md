@@ -305,6 +305,8 @@ graph publication/validation state.
   existing live-update behaviour (documented limitation).
 - Publication alone never changes executor mode; receiving/publishing a graph never switches a LEGACY
   deployment to GRAPH.
+- For errors when reading or saving drafts and reading revisions, see the
+  [Admin graph HTTP error responses](../issue-spec/specs/admin-graph-publication/spec.md#http-error-responses).
 
 ## 15. Unsupported-plugin behavior
 
