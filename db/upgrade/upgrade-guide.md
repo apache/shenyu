@@ -26,6 +26,16 @@ Fresh installations create the table and the wide column directly; an existing
 persistent H2 database requires `2.7.2-upgrade-2.7.3-h2.sql`. No gateway change
 is required.
 
+### Namespace-scoped role bindings table in 2.7.3
+
+The `2.7.2-upgrade-2.7.3-<dialect>.sql` scripts add the empty
+`namespace_user_role` table, which binds a user to a role in one namespace.
+The existing `user_role` table keeps the global bindings and is not migrated.
+In 2.7.3 Admin does not read the new table for authorization yet, so existing
+roles keep their current permissions. Fresh installations create the table
+directly; an existing persistent H2 database requires
+`2.7.2-upgrade-2.7.3-h2.sql`. No gateway change is required.
+
 ### API-debug request headers in 2.7.3
 
 Stop Admin writers and back up `mock_request_record` before applying the
