@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Set;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasItem;
@@ -94,7 +95,41 @@ public class GraphValidatorTest {
     public void testDraftWithMissingEntryReturnsValidationError() {
         final GraphData graph = linearGraph();
         graph.setEntryNodeId(null);
-        assertThat(validator.validate(graph), hasItem(containsString("entryNodeId must not be blank")));
+        assertThat(validator.validate(graph), contains("entryNodeId must not be blank"));
+    }
+
+    @Test
+    public void testHeaderErrorsDoNotHideAnUnknownSuccessor() {
+        final GraphData graph = graph(null, plugin("n0", "global", "missing"));
+        graph.setSchemaVersion(2);
+        assertThat(validator.validate(graph), contains(containsString("unsupported schemaVersion"), containsString("entryNodeId must not be blank"),
+                containsString("successor 'next' -> unknown node 'missing'")));
+    }
+
+    @Test
+    public void testMissingPluginDoesNotHideCycleOrUnreachableNode() {
+        final GraphData graph = graph("n0", plugin("n0", "uninstalled", "n0"), end("end"));
+        assertThat(validator.validate(graph), contains(containsString("not installed"), containsString("contains a cycle"),
+                containsString("node 'end' is not reachable")));
+    }
+
+    @Test
+    public void testUnknownEntryStillAllowsCycleDetection() {
+        final GraphData graph = graph("missing", plugin("n0", "global", "n0"));
+        assertThat(validator.validate(graph), contains(containsString("entryNodeId 'missing' does not reference a node"), containsString("contains a cycle")));
+    }
+
+    @Test
+    public void testMissingSuccessorDoesNotHideAnIndependentCycle() {
+        final GraphData graph = graph("n0", plugin("n0", "global", null), plugin("loop", "divide", "loop"));
+        assertThat(validator.validate(graph), contains(containsString("must have exactly one successor"), containsString("contains a cycle")));
+    }
+
+    @Test
+    public void testHeaderErrorDoesNotHideDuplicatePluginOnPath() {
+        final GraphData graph = graph("n0", plugin("n0", "divide", "n1"), plugin("n1", "divide", "end"), end("end"));
+        graph.setNamespaceId(null);
+        assertThat(validator.validate(graph), contains(containsString("namespaceId must not be blank"), containsString("executes plugin 'divide' more than once")));
     }
 
     @Test
@@ -189,7 +224,7 @@ public class GraphValidatorTest {
                 plugin("n0", "global", "n1"),
                 plugin("n1", "divide", null));
         final List<String> violations = validator.validate(graph);
-        assertThat(violations, hasItem(containsString("must have exactly one successor")));
+        assertThat(violations, contains(containsString("must have exactly one successor")));
     }
 
     @Test
@@ -240,6 +275,14 @@ public class GraphValidatorTest {
     public void testMaxNodesLimit() {
         final GraphValidator small = new GraphValidator(limits(2, 16, 32, 64), PLUGINS);
         assertThat(small.validate(linearGraph()), hasItem(containsString("exceeding max 2")));
+    }
+
+    @Test
+    public void testOversizedGraphSkipsTopologyChecks() {
+        final GraphValidator small = new GraphValidator(limits(1, 16, 32, 64), PLUGINS);
+        final GraphData graph = graph("n0", plugin("n0", "global", "n0"), end("end"));
+        graph.setSchemaVersion(2);
+        assertThat(small.validate(graph), contains(containsString("unsupported schemaVersion"), containsString("exceeding max 1")));
     }
 
     @Test
