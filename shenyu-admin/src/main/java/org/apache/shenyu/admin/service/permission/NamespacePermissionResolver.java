@@ -30,6 +30,7 @@ import org.apache.shiro.authz.UnauthorizedException;
 import org.apache.shiro.authz.permission.WildcardPermission;
 import org.springframework.stereotype.Service;
 
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -82,9 +83,20 @@ public class NamespacePermissionResolver {
         if (SessionUtil.isAdmin()) {
             return true;
         }
+        return implies(getEffectivePermissions(namespaceId), permission);
+    }
+
+    /**
+     * Whether the granted permissions imply the permission.
+     *
+     * @param grantedPermissions granted permissions
+     * @param permission permission
+     * @return true if implied
+     */
+    public static boolean implies(final Collection<String> grantedPermissions, final String permission) {
         // match as Shiro does for @RequiresPermissions, so a grant means the same in both checks
         final Permission required = new WildcardPermission(permission);
-        return getEffectivePermissions(namespaceId).stream()
+        return grantedPermissions.stream()
                 .filter(StringUtils::isNotBlank)
                 .anyMatch(granted -> new WildcardPermission(granted).implies(required));
     }
