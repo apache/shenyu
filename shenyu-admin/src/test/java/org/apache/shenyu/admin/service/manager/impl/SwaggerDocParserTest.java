@@ -171,6 +171,74 @@ public class SwaggerDocParserTest {
         assertOperationPath(docRoot, operationPath, expectedPath);
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "false, false, false, 201, createdId",
+            "true, false, false, 201, createdId",
+            "false, true, false, 201, createdId",
+            "false, true, true, 201, okId",
+            "false, false, false, 400, ''"
+    })
+    public void testImportsSchemaFromSuccessfulResponse(final boolean swagger, final boolean includeOk, final boolean okHasSchema,
+                                                        final String status, final String expectedField) {
+        JsonObject docRoot = new JsonObject();
+        docRoot.addProperty(swagger ? "swagger" : "openapi", swagger ? "2.0" : "3.0.3");
+        JsonObject schemas = new JsonObject();
+        schemas.add("Created", responseModel("createdId"));
+        schemas.add("Ok", responseModel("okId"));
+        if (swagger) {
+            docRoot.add("definitions", schemas);
+        } else {
+            JsonObject components = new JsonObject();
+            components.add("schemas", schemas);
+            docRoot.add("components", components);
+        }
+        JsonObject responses = new JsonObject();
+        responses.add(status, responseWithSchema(swagger, "Created"));
+        if (includeOk) {
+            responses.add("200", okHasSchema ? responseWithSchema(swagger, "Ok") : new JsonObject());
+        }
+        JsonObject operation = new JsonObject();
+        operation.add("responses", responses);
+        JsonObject pathItem = new JsonObject();
+        pathItem.add("post", operation);
+        JsonObject paths = new JsonObject();
+        paths.add("/orders", pathItem);
+        docRoot.add("paths", paths);
+
+        DocInfo result = swaggerDocParser.parseJson(docRoot);
+        List<DocParameter> parameters = result.getDocModuleList().get(0).getDocItems().get(0).getResponseParameters();
+        assertEquals(expectedField.isEmpty() ? List.of() : List.of(expectedField), parameters.stream().map(DocParameter::getName).toList());
+    }
+
+    private JsonObject responseModel(final String fieldName) {
+        JsonObject field = new JsonObject();
+        field.addProperty("type", "string");
+        JsonObject properties = new JsonObject();
+        properties.add(fieldName, field);
+        JsonObject model = new JsonObject();
+        model.addProperty("type", "object");
+        model.add("properties", properties);
+        return model;
+    }
+
+    private JsonObject responseWithSchema(final boolean swagger, final String name) {
+        JsonObject schema = new JsonObject();
+        schema.addProperty("$ref", (swagger ? "#/definitions/" : "#/components/schemas/") + name);
+        JsonObject response = new JsonObject();
+        response.addProperty("description", "Response");
+        if (swagger) {
+            response.add("schema", schema);
+        } else {
+            JsonObject mediaType = new JsonObject();
+            mediaType.add("schema", schema);
+            JsonObject content = new JsonObject();
+            content.add("application/json", mediaType);
+            response.add("content", content);
+        }
+        return response;
+    }
+
     private void assertOperationPath(final JsonObject docRoot, final String operationPath, final String expectedPath) {
         JsonObject pathItem = new JsonObject();
         pathItem.add("get", new JsonObject());
