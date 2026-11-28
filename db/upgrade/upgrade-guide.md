@@ -31,8 +31,10 @@ is required.
 The `2.7.2-upgrade-2.7.3-<dialect>.sql` scripts add the empty
 `namespace_user_role` table, which binds a user to a role in one namespace.
 The existing `user_role` table keeps the global bindings and is not migrated.
-In 2.7.3 Admin does not read the new table for authorization yet, so existing
-roles keep their current permissions. Fresh installations create the table
+Admin reads the new table when it authorizes selector and rule writes and when
+it builds the permission menu of a namespace, but the table starts empty and
+nothing in 2.7.3 writes it, so existing roles keep their current permissions.
+Fresh installations create the table
 directly; an existing persistent H2 database requires
 `2.7.2-upgrade-2.7.3-h2.sql`. No gateway change is required.
 
