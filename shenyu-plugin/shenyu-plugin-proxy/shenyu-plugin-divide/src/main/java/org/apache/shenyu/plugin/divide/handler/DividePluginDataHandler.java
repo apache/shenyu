@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.divide.handler;
 
+import com.google.common.collect.MapMaker;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -31,8 +32,10 @@ import org.apache.shenyu.plugin.base.condition.judge.PredicateJudgeFactory;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.base.utils.BeanHolder;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
+import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -44,6 +47,22 @@ public class DividePluginDataHandler implements PluginDataHandler {
     
     public static final Supplier<CommonHandleCache<String, DivideRuleHandle>> CACHED_HANDLE = new BeanHolder<>(CommonHandleCache::new);
     
+    // Weak identity keys follow the lifetime of the parsed rule. Values own defensive copies, so
+    // retaining a partition for an in-flight retry cannot retain the original rule's label map.
+    private static final Map<Map<String, String>, UpstreamRoutingContext> ROUTING_CONTEXTS = new MapMaker().weakKeys().makeMap();
+
+    /**
+     * Resolve the immutable retry partition for the labels actually selected by Divide.
+     *
+     * @param selectorId matched selector
+     * @param labels selected labels, including a possible Stable fallback
+     * @return a reusable partition, or a snapshot of labels supplied or changed at runtime
+     */
+    public static UpstreamRoutingContext routingContext(final String selectorId, final Map<String, String> labels) {
+        UpstreamRoutingContext context = Objects.isNull(labels) ? null : ROUTING_CONTEXTS.get(labels);
+        return Objects.nonNull(context) && context.matches(selectorId, labels) ? context : new UpstreamRoutingContext(selectorId, labels);
+    }
+
     @Override
     public void handlerSelector(final SelectorData selectorData) {
         if (Objects.isNull(selectorData) || Objects.isNull(selectorData.getId())) {
@@ -75,8 +94,9 @@ public class DividePluginDataHandler implements PluginDataHandler {
             }
             String key = CacheKeyUtils.INST.getKey(ruleData);
             if (Objects.nonNull(divideRuleHandle.getCanary())) {
-                UpstreamCacheManager.getInstance().registerLabelSubsets(ruleData.getSelectorId(), key,
-                        List.of(divideRuleHandle.getCanary().getStableLabels(), divideRuleHandle.getCanary().getCanaryLabels()));
+                List<Map<String, String>> predicates = List.of(divideRuleHandle.getCanary().getStableLabels(), divideRuleHandle.getCanary().getCanaryLabels());
+                UpstreamCacheManager.getInstance().registerLabelSubsets(ruleData.getSelectorId(), key, predicates);
+                predicates.forEach(labels -> ROUTING_CONTEXTS.put(labels, new UpstreamRoutingContext(ruleData.getSelectorId(), labels)));
             } else {
                 UpstreamCacheManager.getInstance().unregisterLabelSubsets(ruleData.getSelectorId(), key);
             }
