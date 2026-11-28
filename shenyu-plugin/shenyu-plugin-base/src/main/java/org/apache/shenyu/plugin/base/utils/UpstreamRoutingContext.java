@@ -53,7 +53,7 @@ public final class UpstreamRoutingContext {
      * @return whether the snapshot can be shared by this request
      */
     public boolean matches(final String currentSelectorId, final Map<String, String> currentLabels) {
-        return Objects.equals(selectorId, currentSelectorId) && labels.equals(currentLabels);
+        return Objects.equals(selectorId, currentSelectorId) && Objects.equals(currentLabels, labels);
     }
 
     /**

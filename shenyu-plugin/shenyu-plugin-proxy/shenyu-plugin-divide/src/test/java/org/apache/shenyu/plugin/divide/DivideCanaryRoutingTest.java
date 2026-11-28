@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.divide;
 
+import org.apache.commons.lang3.SerializationUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
@@ -56,6 +57,7 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.io.Serializable;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -168,6 +170,15 @@ class DivideCanaryRoutingTest {
             assertEquals(List.of(canary), canaryPartition.filter(selector.getId(), nodes));
             assertTrue(canaryPartition.filter("another-selector", nodes).isEmpty());
         }
+    }
+
+    @Test
+    void testSyncedLabelsRetainTheirSerializedForm() {
+        rule.setHandle(GsonUtils.getGson().toJson(handle));
+        new DividePluginDataHandler().handlerRule(rule);
+        CanaryConfig synced = DividePluginDataHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(rule)).getCanary();
+        assertEquals(config.getStableLabels(), SerializationUtils.roundtrip((Serializable) synced.getStableLabels()));
+        assertEquals(config.getCanaryLabels(), SerializationUtils.roundtrip((Serializable) synced.getCanaryLabels()));
     }
 
     @Test

@@ -35,6 +35,8 @@ import org.apache.shenyu.plugin.base.utils.BeanHolder;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 
+import java.io.Serial;
+import java.io.Serializable;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -87,13 +89,10 @@ public class DividePluginDataHandler implements PluginDataHandler {
     public void handlerRule(final RuleData ruleData) {
         Optional.ofNullable(ruleData.getHandle()).ifPresent(s -> {
             DivideRuleHandle divideRuleHandle = CanaryConfigValidator.parseHandle(s);
-            if (Objects.nonNull(divideRuleHandle.getCanary())) {
-                CanaryConfigValidator.validateExtensions(divideRuleHandle.getCanary(),
-                        ParameterDataFactory::newInstance, PredicateJudgeFactory::newInstance);
-            }
             String key = CacheKeyUtils.INST.getKey(ruleData);
-            if (Objects.nonNull(divideRuleHandle.getCanary())) {
-                CanaryConfig config = divideRuleHandle.getCanary();
+            CanaryConfig config = divideRuleHandle.getCanary();
+            if (Objects.nonNull(config)) {
+                CanaryConfigValidator.validateExtensions(config, ParameterDataFactory::newInstance, PredicateJudgeFactory::newInstance);
                 String selectorId = ruleData.getSelectorId();
                 UpstreamCacheManager.getInstance().registerLabelSubsets(selectorId, key, List.of(config.getStableLabels(), config.getCanaryLabels()));
                 config.setStableLabels(new SyncedLabels(selectorId, config.getStableLabels()));
@@ -123,7 +122,10 @@ public class DividePluginDataHandler implements PluginDataHandler {
 
     // Keep the prepared snapshot on the rule itself. Custom decision services still see
     // a mutable Map, including its live entry/key/value views. The snapshot never holds that map.
-    private static final class SyncedLabels extends ForwardingMap<String, String> {
+    private static final class SyncedLabels extends ForwardingMap<String, String> implements Serializable {
+
+        @Serial
+        private static final long serialVersionUID = 1L;
 
         private final Map<String, String> labels;
 
@@ -132,6 +134,11 @@ public class DividePluginDataHandler implements PluginDataHandler {
         private SyncedLabels(final String selectorId, final Map<String, String> labels) {
             this.labels = labels;
             this.context = new UpstreamRoutingContext(selectorId, labels);
+        }
+
+        @Serial
+        private Object writeReplace() {
+            return labels;
         }
 
         @Override
