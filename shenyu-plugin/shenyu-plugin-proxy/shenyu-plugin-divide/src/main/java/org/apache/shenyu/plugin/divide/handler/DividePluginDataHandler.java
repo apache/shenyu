@@ -17,10 +17,11 @@
 
 package org.apache.shenyu.plugin.divide.handler;
 
-import com.google.common.collect.MapMaker;
+import com.google.common.collect.ForwardingMap;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.dto.convert.rule.canary.CanaryConfig;
 import org.apache.shenyu.common.dto.convert.rule.canary.CanaryConfigValidator;
 import org.apache.shenyu.common.dto.convert.rule.impl.DivideRuleHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
@@ -47,10 +48,6 @@ public class DividePluginDataHandler implements PluginDataHandler {
     
     public static final Supplier<CommonHandleCache<String, DivideRuleHandle>> CACHED_HANDLE = new BeanHolder<>(CommonHandleCache::new);
     
-    // Weak identity keys follow the lifetime of the parsed rule. Values own defensive copies, so
-    // retaining a partition for an in-flight retry cannot retain the original rule's label map.
-    private static final Map<Map<String, String>, UpstreamRoutingContext> ROUTING_CONTEXTS = new MapMaker().weakKeys().makeMap();
-
     /**
      * Resolve the immutable retry partition for the labels actually selected by Divide.
      *
@@ -59,8 +56,10 @@ public class DividePluginDataHandler implements PluginDataHandler {
      * @return a reusable partition, or a snapshot of labels supplied or changed at runtime
      */
     public static UpstreamRoutingContext routingContext(final String selectorId, final Map<String, String> labels) {
-        UpstreamRoutingContext context = Objects.isNull(labels) ? null : ROUTING_CONTEXTS.get(labels);
-        return Objects.nonNull(context) && context.matches(selectorId, labels) ? context : new UpstreamRoutingContext(selectorId, labels);
+        if (labels instanceof SyncedLabels synced && synced.context.matches(selectorId, synced.delegate())) {
+            return synced.context;
+        }
+        return new UpstreamRoutingContext(selectorId, labels);
     }
 
     @Override
@@ -94,9 +93,11 @@ public class DividePluginDataHandler implements PluginDataHandler {
             }
             String key = CacheKeyUtils.INST.getKey(ruleData);
             if (Objects.nonNull(divideRuleHandle.getCanary())) {
-                List<Map<String, String>> predicates = List.of(divideRuleHandle.getCanary().getStableLabels(), divideRuleHandle.getCanary().getCanaryLabels());
-                UpstreamCacheManager.getInstance().registerLabelSubsets(ruleData.getSelectorId(), key, predicates);
-                predicates.forEach(labels -> ROUTING_CONTEXTS.put(labels, new UpstreamRoutingContext(ruleData.getSelectorId(), labels)));
+                CanaryConfig config = divideRuleHandle.getCanary();
+                String selectorId = ruleData.getSelectorId();
+                UpstreamCacheManager.getInstance().registerLabelSubsets(selectorId, key, List.of(config.getStableLabels(), config.getCanaryLabels()));
+                config.setStableLabels(new SyncedLabels(selectorId, config.getStableLabels()));
+                config.setCanaryLabels(new SyncedLabels(selectorId, config.getCanaryLabels()));
             } else {
                 UpstreamCacheManager.getInstance().unregisterLabelSubsets(ruleData.getSelectorId(), key);
             }
@@ -120,4 +121,22 @@ public class DividePluginDataHandler implements PluginDataHandler {
         return PluginEnum.DIVIDE.getName();
     }
 
+    // Keep the prepared snapshot on the rule itself. Custom decision services still see
+    // a mutable Map, including its live entry/key/value views. The snapshot never holds that map.
+    private static final class SyncedLabels extends ForwardingMap<String, String> {
+
+        private final Map<String, String> labels;
+
+        private final UpstreamRoutingContext context;
+
+        private SyncedLabels(final String selectorId, final Map<String, String> labels) {
+            this.labels = labels;
+            this.context = new UpstreamRoutingContext(selectorId, labels);
+        }
+
+        @Override
+        protected Map<String, String> delegate() {
+            return labels;
+        }
+    }
 }
