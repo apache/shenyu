@@ -43,6 +43,7 @@ import org.apache.shenyu.admin.model.vo.PluginSnapshotVO;
 import org.apache.shenyu.admin.model.vo.PluginVO;
 import org.apache.shenyu.admin.service.NamespacePluginService;
 import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.service.publish.NamespacePluginEventPublisher;
 import org.apache.shenyu.admin.transfer.PluginTransfer;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
@@ -51,6 +52,7 @@ import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.utils.ListUtil;
 import org.apache.shenyu.common.utils.UUIDUtils;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -63,6 +65,12 @@ import java.util.stream.Collectors;
 @Service
 public class NamespacePluginServiceImpl implements NamespacePluginService {
     
+    private static final String EDIT_PERMISSION = "system:plugin:edit";
+    
+    private static final String DELETE_PERMISSION = "system:plugin:delete";
+    
+    private static final String DISABLE_PERMISSION = "system:plugin:disable";
+    
     private final NamespacePluginRelMapper namespacePluginRelMapper;
     
     private final NamespacePluginEventPublisher namespacePluginEventPublisher;
@@ -73,21 +81,33 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     
     private final PluginHandleMapper pluginHandleMapper;
     
+    private final NamespacePermissionResolver namespacePermissionResolver;
+    
     public NamespacePluginServiceImpl(final NamespacePluginRelMapper namespacePluginRelMapper,
                                       final NamespacePluginEventPublisher namespacePluginEventPublisher,
                                       final PluginMapper pluginMapper,
                                       final SelectorMapper selectorMapper,
-                                      final PluginHandleMapper pluginHandleMapper) {
+                                      final PluginHandleMapper pluginHandleMapper,
+                                      // resolved on first use: the resolver reads the permission service, which lists the plugins of a namespace through this service
+                                      @Lazy final NamespacePermissionResolver namespacePermissionResolver) {
         this.namespacePluginRelMapper = namespacePluginRelMapper;
         this.namespacePluginEventPublisher = namespacePluginEventPublisher;
         this.pluginMapper = pluginMapper;
         this.selectorMapper = selectorMapper;
         this.pluginHandleMapper = pluginHandleMapper;
+        this.namespacePermissionResolver = namespacePermissionResolver;
     }
     
     @Override
     public NamespacePluginVO findById(final String id) {
         return namespacePluginRelMapper.selectById(id);
+    }
+    
+    @Override
+    public NamespacePluginVO findDetailById(final String id) {
+        final NamespacePluginVO namespacePluginVO = namespacePluginRelMapper.selectById(id);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(namespacePluginVO), EDIT_PERMISSION);
+        return namespacePluginVO;
     }
     
     @Override
@@ -97,6 +117,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     
     @Override
     public NamespacePluginVO create(final String namespaceId, final String pluginId) {
+        namespacePermissionResolver.requirePermission(namespaceId, EDIT_PERMISSION);
         NamespacePluginVO existNamespacePluginVO = namespacePluginRelMapper.selectByPluginIdAndNamespaceId(pluginId, namespaceId);
         if (Objects.nonNull(existNamespacePluginVO)) {
             throw new ShenyuAdminException(AdminConstants.NAMESPACE_PLUGIN_EXIST);
@@ -116,6 +137,8 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     @Transactional(rollbackFor = Exception.class)
     public String update(final NamespacePluginDTO namespacePluginDTO) {
         final NamespacePluginVO before = namespacePluginRelMapper.selectById(namespacePluginDTO.getId());
+        // authorized against the namespace the relation is stored in, whichever namespace the request names
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(before), EDIT_PERMISSION);
         Assert.notNull(before, "Namespace plugin relation does not exist: " + namespacePluginDTO.getId());
         Assert.isTrue(Objects.equals(before.getNamespaceId(), namespacePluginDTO.getNamespaceId()),
                 "Namespace plugin relation does not belong to namespace: " + namespacePluginDTO.getNamespaceId());
@@ -133,6 +156,8 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public String delete(final List<String> ids, final String namespaceId) {
+        // only the relations of the request namespace are deleted below, so that namespace is the one to authorize
+        namespacePermissionResolver.requirePermission(namespaceId, DELETE_PERMISSION);
         // select namespace plugin by ns plugin rel Ids, scoped to the request namespace.
         List<NamespacePluginVO> namespacePluginVOS = this.namespacePluginRelMapper.selectByIds(ids).stream()
                 .filter(vo -> Objects.equals(vo.getNamespaceId(), namespaceId))
@@ -186,6 +211,8 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     
     @Override
     public String enabled(final List<String> ids, final Boolean enabled, final String namespaceId) {
+        // only the relations of the request namespace are changed below, so that namespace is the one to authorize
+        namespacePermissionResolver.requirePermission(namespaceId, DISABLE_PERMISSION);
         // select namespace plugin by ns plugin rel Ids, scoped to the request namespace.
         List<NamespacePluginVO> namespacePluginVOList = namespacePluginRelMapper.selectByIds(ids).stream()
                 .filter(vo -> Objects.equals(vo.getNamespaceId(), namespaceId))
@@ -204,6 +231,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     
     @Override
     public String enabled(final String namespaceId, final List<String> pluginIds, final Boolean enabled) {
+        namespacePermissionResolver.requirePermission(namespaceId, DISABLE_PERMISSION);
         
         List<NamespacePluginVO> namespacePluginList = namespacePluginRelMapper.selectByNamespaceId(namespaceId);
         
@@ -317,5 +345,13 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
         }
         List<String> pluginIds = namespacePluginList.stream().map(NamespacePluginVO::getPluginId).distinct().collect(Collectors.toList());
         return ListUtil.map(pluginMapper.selectByIds(pluginIds), PluginTransfer.INSTANCE::mapToData);
+    }
+    
+    /**
+     * The namespace the relation is stored in, or none for a relation that does not exist,
+     * which leaves only the grant of a global role to permit the request.
+     */
+    private String persistedNamespaceOf(final NamespacePluginVO namespacePluginVO) {
+        return Objects.isNull(namespacePluginVO) ? null : namespacePluginVO.getNamespaceId();
     }
 }
