@@ -79,6 +79,7 @@
                                 </goals>
                                 <configuration>
                                     <test>GeneratorFactoryTest#testJsonRequestBodyUsesUtf8</test>
+                                    <reportNameSuffix>mock-json-non-utf8</reportNameSuffix>
                                     <argLine>@{argLine} -Dfile.encoding=US-ASCII</argLine>
                                     <systemPropertyVariables>
                                         <mock.requireNonUtf8>true</mock.requireNonUtf8>
