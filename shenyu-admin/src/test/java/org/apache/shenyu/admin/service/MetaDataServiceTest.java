@@ -30,19 +30,16 @@ import org.apache.shenyu.admin.model.query.MetaDataQuery;
 import org.apache.shenyu.admin.model.result.ConfigImportResult;
 import org.apache.shenyu.admin.model.vo.MetaDataVO;
 import org.apache.shenyu.admin.service.impl.MetaDataServiceImpl;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.service.publish.MetaDataEventPublisher;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 import org.apache.shiro.authz.UnauthorizedException;
-import org.apache.shiro.subject.Subject;
-import org.apache.shiro.util.ThreadContext;
 import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -67,6 +64,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doNothing;
@@ -77,6 +76,7 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -111,7 +111,7 @@ public final class MetaDataServiceTest {
     private NamespaceMapper namespaceMapper;
 
     @Mock
-    private Subject subject;
+    private NamespacePermissionResolver namespacePermissionResolver;
 
     @BeforeAll
     public static void beforeClass() {
@@ -123,16 +123,6 @@ public final class MetaDataServiceTest {
     @AfterAll
     public static void afterClass() {
         loggerFactoryMockedStatic.close();
-    }
-
-    @BeforeEach
-    public void setUp() {
-        ThreadContext.bind(subject);
-    }
-
-    @AfterEach
-    public void tearDown() {
-        ThreadContext.unbindSubject();
     }
 
     /**
@@ -190,8 +180,8 @@ public final class MetaDataServiceTest {
 
         assertEquals(ShenyuResultMessage.CREATE_SUCCESS, metaDataService.createOrUpdate(dto));
 
-        verify(subject).checkPermission("system:meta:add");
-        verify(subject, never()).checkPermission("system:meta:edit");
+        verify(namespacePermissionResolver).requirePermission(SYS_DEFAULT_NAMESPACE_ID, "system:meta:add");
+        verify(namespacePermissionResolver, never()).requirePermission(nullable(String.class), eq("system:meta:edit"));
         verify(metaDataMapper).insert(any());
     }
 
@@ -242,8 +232,8 @@ public final class MetaDataServiceTest {
 
         assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, metaDataService.createOrUpdate(dto));
 
-        verify(subject).checkPermission("system:meta:edit");
-        verify(subject, never()).checkPermission("system:meta:add");
+        verify(namespacePermissionResolver).requirePermission(nullable(String.class), eq("system:meta:edit"));
+        verify(namespacePermissionResolver, never()).requirePermission(nullable(String.class), eq("system:meta:add"));
         verify(metaDataMapper).update(any());
     }
 
@@ -253,7 +243,7 @@ public final class MetaDataServiceTest {
     @Test
     public void testEditOnlyPermissionCannotCreate() {
         MetaDataDTO dto = new MetaDataDTO();
-        doThrow(new UnauthorizedException()).when(subject).checkPermission("system:meta:add");
+        doThrow(new UnauthorizedException()).when(namespacePermissionResolver).requirePermission(nullable(String.class), eq("system:meta:add"));
 
         assertThrows(UnauthorizedException.class, () -> metaDataService.createOrUpdate(dto));
 
@@ -267,11 +257,14 @@ public final class MetaDataServiceTest {
     public void testAddOnlyPermissionCannotUpdateMissingMetadata() {
         MetaDataDTO dto = new MetaDataDTO();
         dto.setId("missing");
-        doThrow(new UnauthorizedException()).when(subject).checkPermission("system:meta:edit");
+        doThrow(new UnauthorizedException()).when(namespacePermissionResolver).requirePermission(nullable(String.class), eq("system:meta:edit"));
 
         assertThrows(UnauthorizedException.class, () -> metaDataService.createOrUpdate(dto));
 
-        verifyNoInteractions(metaDataMapper, eventPublisher, publisher);
+        // the id is only looked up to learn the namespace the metadata is stored in
+        verify(metaDataMapper).selectById("missing");
+        verifyNoMoreInteractions(metaDataMapper);
+        verifyNoInteractions(eventPublisher, publisher);
     }
 
     /**
@@ -279,7 +272,7 @@ public final class MetaDataServiceTest {
      */
     @Test
     public void testNoPermissionRejectsCreateAndUpdate() {
-        doThrow(new UnauthorizedException()).when(subject).checkPermission(anyString());
+        doThrow(new UnauthorizedException()).when(namespacePermissionResolver).requirePermission(nullable(String.class), anyString());
         MetaDataDTO create = new MetaDataDTO();
         MetaDataDTO update = new MetaDataDTO();
         update.setId("id");
@@ -287,7 +280,10 @@ public final class MetaDataServiceTest {
         assertThrows(UnauthorizedException.class, () -> metaDataService.createOrUpdate(create));
         assertThrows(UnauthorizedException.class, () -> metaDataService.createOrUpdate(update));
 
-        verifyNoInteractions(metaDataMapper, eventPublisher, publisher);
+        // the id is only looked up to learn the namespace the metadata is stored in
+        verify(metaDataMapper).selectById("id");
+        verifyNoMoreInteractions(metaDataMapper);
+        verifyNoInteractions(eventPublisher, publisher);
     }
 
     /**

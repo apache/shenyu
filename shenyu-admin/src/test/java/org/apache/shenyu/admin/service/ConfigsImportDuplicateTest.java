@@ -64,6 +64,7 @@ import org.apache.shenyu.admin.service.impl.ProxySelectorServiceImpl;
 import org.apache.shenyu.admin.service.impl.RuleServiceImpl;
 import org.apache.shenyu.admin.service.impl.SelectorServiceImpl;
 import org.apache.shenyu.admin.service.impl.ShenyuDictServiceImpl;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.service.permission.PluginDataPermissionChecker;
 import org.apache.shenyu.admin.service.publish.DictEventPublisher;
 import org.apache.shenyu.admin.service.publish.MetaDataEventPublisher;
@@ -190,7 +191,8 @@ public final class ConfigsImportDuplicateTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     public void testMetadataDeduplicatesPaths(final boolean existing) {
-        final MetaDataServiceImpl service = new MetaDataServiceImpl(metaDataMapper, mock(ApplicationEventPublisher.class), mock(MetaDataEventPublisher.class));
+        final MetaDataServiceImpl service = new MetaDataServiceImpl(metaDataMapper, mock(ApplicationEventPublisher.class), mock(MetaDataEventPublisher.class),
+                mock(NamespacePermissionResolver.class));
         when(metaDataMapper.findAllByNamespaceId(NAMESPACE)).thenReturn(existing
                 ? Collections.singletonList(MetaDataDO.builder().path("/same").build()) : Collections.emptyList());
         when(metaDataMapper.insert(any())).thenReturn(1);
@@ -318,7 +320,8 @@ public final class ConfigsImportDuplicateTest {
 
     @Test
     public void testMetadataOnlyReservesPathsAfterSuccessfulInsert() {
-        final MetaDataServiceImpl service = new MetaDataServiceImpl(metaDataMapper, mock(ApplicationEventPublisher.class), mock(MetaDataEventPublisher.class));
+        final MetaDataServiceImpl service = new MetaDataServiceImpl(metaDataMapper, mock(ApplicationEventPublisher.class), mock(MetaDataEventPublisher.class),
+                mock(NamespacePermissionResolver.class));
         when(metaDataMapper.insert(any())).thenReturn(0, 1);
         when(metaDataMapper.pathExisted(anyString(), anyString())).thenReturn(null);
 

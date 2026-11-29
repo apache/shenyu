@@ -21,7 +21,6 @@ import com.google.common.collect.Sets;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
-import org.apache.shenyu.admin.aspect.annotation.Pageable;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.MetaDataMapper;
 import org.apache.shenyu.admin.model.dto.MetaDataDTO;
@@ -32,6 +31,7 @@ import org.apache.shenyu.admin.model.query.MetaDataQuery;
 import org.apache.shenyu.admin.model.result.ConfigImportResult;
 import org.apache.shenyu.admin.model.vo.MetaDataVO;
 import org.apache.shenyu.admin.service.MetaDataService;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.service.publish.MetaDataEventPublisher;
 import org.apache.shenyu.admin.transfer.MetaDataTransfer;
 import org.apache.shenyu.admin.utils.Assert;
@@ -43,7 +43,6 @@ import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.utils.ListUtil;
 import org.apache.shenyu.common.utils.UUIDUtils;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
-import org.apache.shiro.SecurityUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
@@ -72,18 +71,28 @@ public class MetaDataServiceImpl implements MetaDataService {
 
     private static final String UPDATE_PERMISSION = "system:meta:edit";
 
+    private static final String DELETE_PERMISSION = "system:meta:delete";
+
+    private static final String DISABLE_PERMISSION = "system:meta:disable";
+
+    private static final String LIST_PERMISSION = "system:meta:list";
+
     private final MetaDataMapper metaDataMapper;
 
     private final ApplicationEventPublisher eventPublisher;
 
     private final MetaDataEventPublisher publisher;
 
+    private final NamespacePermissionResolver namespacePermissionResolver;
+
     public MetaDataServiceImpl(final MetaDataMapper metaDataMapper,
                                final ApplicationEventPublisher eventPublisher,
-                               final MetaDataEventPublisher publisher) {
+                               final MetaDataEventPublisher publisher,
+                               final NamespacePermissionResolver namespacePermissionResolver) {
         this.metaDataMapper = metaDataMapper;
         this.eventPublisher = eventPublisher;
         this.publisher = publisher;
+        this.namespacePermissionResolver = namespacePermissionResolver;
     }
 
     @Override
@@ -112,18 +121,32 @@ public class MetaDataServiceImpl implements MetaDataService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public String createOrUpdate(final MetaDataDTO metaDataDTO) {
-        final boolean create = StringUtils.isBlank(metaDataDTO.getId());
-        SecurityUtils.getSubject().checkPermission(create ? CREATE_PERMISSION : UPDATE_PERMISSION);
-        if (create) {
+        if (StringUtils.isBlank(metaDataDTO.getId())) {
+            // nothing is stored yet, so the namespace is the one the metadata is created in
+            namespacePermissionResolver.requirePermission(metaDataDTO.getNamespaceId(), CREATE_PERMISSION);
             create(metaDataDTO);
             return ShenyuResultMessage.CREATE_SUCCESS;
         }
+        // authorized against the namespace the metadata is stored in, whichever namespace the request names
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(metaDataMapper.selectById(metaDataDTO.getId())), UPDATE_PERMISSION);
         return update(metaDataDTO);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int deleteByIdsAndNamespaceId(final List<String> ids, final String namespaceId) {
+        // only the metadata of the request namespace is deleted, so that namespace is the one to authorize
+        namespacePermissionResolver.requirePermission(namespaceId, DELETE_PERMISSION);
+        return delete(ids, namespaceId);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public int deleteForApiDoc(final List<String> ids, final String namespaceId) {
+        return delete(ids, namespaceId);
+    }
+
+    private int delete(final List<String> ids, final String namespaceId) {
         List<MetaDataDO> deletedMetaData = metaDataMapper.selectByIdListAndNamespaceId(ids, namespaceId);
         if (CollectionUtils.isEmpty(deletedMetaData)) {
             return 0;
@@ -138,6 +161,8 @@ public class MetaDataServiceImpl implements MetaDataService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public String enabledByIdsAndNamespaceId(final List<String> ids, final Boolean enabled, final String namespaceId) {
+        // only the metadata of the request namespace is changed, so that namespace is the one to authorize
+        namespacePermissionResolver.requirePermission(namespaceId, DISABLE_PERMISSION);
         List<MetaDataDO> metaDataDoList = metaDataMapper.selectByIdListAndNamespaceId(ids, namespaceId);
         if (CollectionUtils.isEmpty(metaDataDoList)) {
             return AdminConstants.ID_NOT_EXIST;
@@ -172,13 +197,17 @@ public class MetaDataServiceImpl implements MetaDataService {
 
     @Override
     public MetaDataVO findById(final String id) {
-        return Optional.ofNullable(MetaDataTransfer.INSTANCE.mapToVO(metaDataMapper.selectById(id))).orElseGet(MetaDataVO::new);
+        final MetaDataDO metaDataDO = metaDataMapper.selectById(id);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(metaDataDO), UPDATE_PERMISSION);
+        return Optional.ofNullable(MetaDataTransfer.INSTANCE.mapToVO(metaDataDO)).orElseGet(MetaDataVO::new);
     }
 
     @Override
-    @Pageable
     public CommonPager<MetaDataVO> listByPage(final MetaDataQuery metaDataQuery) {
-        return PageResultUtils.result(metaDataQuery.getPageParameter(), () -> metaDataMapper.selectByQuery(metaDataQuery)
+        // a query without a namespace is not limited to one, which leaves only the grant of a global role to permit it
+        namespacePermissionResolver.requirePermission(metaDataQuery.getNamespaceId(), LIST_PERMISSION);
+        // paged here and not by @Pageable, whose page would be taken by the permission lookup above
+        return PageResultUtils.paged(metaDataQuery.getPageParameter(), () -> metaDataMapper.selectByQuery(metaDataQuery)
                 .stream()
                 .map(MetaDataTransfer.INSTANCE::mapToVO)
                 .collect(Collectors.toList()));
@@ -366,6 +395,14 @@ public class MetaDataServiceImpl implements MetaDataService {
             eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.META_DATA, DataEventTypeEnum.UPDATE, changedMetaData));
         }
         return ShenyuResultMessage.UPDATE_SUCCESS;
+    }
+
+    /**
+     * The namespace the metadata is stored in, or none for metadata that does not exist,
+     * which leaves only the grant of a global role to permit the request.
+     */
+    private String persistedNamespaceOf(final MetaDataDO metaDataDO) {
+        return Objects.isNull(metaDataDO) ? null : metaDataDO.getNamespaceId();
     }
 
 }
