@@ -1,0 +1,174 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.shenyu.admin.scale.scaler;
+
+import io.kubernetes.client.openapi.ApiException;
+import io.kubernetes.client.openapi.apis.AppsV1Api;
+import io.kubernetes.client.openapi.models.V1Deployment;
+import io.kubernetes.client.openapi.models.V1DeploymentSpec;
+import io.kubernetes.client.openapi.models.V1DeploymentStatus;
+import io.kubernetes.client.openapi.models.V1ObjectMeta;
+import io.kubernetes.client.openapi.models.V1Scale;
+import io.kubernetes.client.openapi.models.V1ScaleSpec;
+import org.apache.shenyu.admin.config.properties.DeploymentProperties;
+import org.apache.shenyu.admin.scale.config.ScaleControllerMode;
+import org.apache.shenyu.admin.scale.config.ScaleProperties;
+import org.apache.shenyu.admin.scale.scaler.dynamic.ScaleAction;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/**
+ * Tests single-writer ownership, replica clamping, and null-safe DeploymentStatus gating in {@link KubernetesScaler}.
+ */
+public final class KubernetesScalerGuardTest {
+
+    private static final String DEPLOY_NAME = "shenyu-bootstrap";
+
+    private static final String DEPLOY_NAMESPACE = "shenyu";
+
+    private AppsV1Api appsV1Api;
+
+    private DeploymentProperties deploymentProperties;
+
+    private ScaleProperties scaleProperties;
+
+    private KubernetesScaler scaler;
+
+    @BeforeEach
+    public void setUp() {
+        appsV1Api = mock(AppsV1Api.class);
+        deploymentProperties = new DeploymentProperties();
+        deploymentProperties.setName(DEPLOY_NAME);
+        deploymentProperties.setNamespace(DEPLOY_NAMESPACE);
+        scaleProperties = new ScaleProperties();
+        scaleProperties.setEnabled(true);
+        scaleProperties.setController(ScaleControllerMode.ADMIN);
+        scaleProperties.setMinReplicas(2);
+        scaleProperties.setMaxReplicas(5);
+        scaler = new KubernetesScaler(Optional.of(appsV1Api), deploymentProperties, scaleProperties);
+    }
+
+    @Test
+    public void testExternalOwnershipRefusesAllWrites() throws Exception {
+        scaleProperties.setController(ScaleControllerMode.EXTERNAL);
+        assertFalse(scaler.scaleByNum(3));
+        assertFalse(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP)));
+        assertFalse(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)));
+        verifyNoInteractions(appsV1Api);
+    }
+
+    @Test
+    public void testNullActionOrActionTypeReturnsFalseWithoutCallingKubernetes() throws Exception {
+        assertFalse(scaler.scaleByAction(null));
+        assertFalse(scaler.scaleByAction(new ScaleAction(null)));
+        verifyNoInteractions(appsV1Api);
+    }
+
+    @Test
+    public void testReplicaClampingAndScaleUpCeiling() throws Exception {
+        assertTrue(scaler.scaleByNum(0));
+        ArgumentCaptor<V1Scale> captor = ArgumentCaptor.forClass(V1Scale.class);
+        verify(appsV1Api).replaceNamespacedDeploymentScale(eq(DEPLOY_NAME), eq(DEPLOY_NAMESPACE),
+                captor.capture(), isNull(), isNull(), isNull(), isNull());
+        assertEquals(2, captor.getValue().getSpec().getReplicas());
+        assertEquals(DEPLOY_NAME, captor.getValue().getMetadata().getName());
+        assertEquals(DEPLOY_NAMESPACE, captor.getValue().getMetadata().getNamespace());
+
+        V1Scale atMax = new V1Scale().spec(new V1ScaleSpec().replicas(5));
+        when(appsV1Api.readNamespacedDeploymentScale(DEPLOY_NAME, DEPLOY_NAMESPACE, null)).thenReturn(atMax);
+        assertFalse(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP)));
+    }
+
+    @Test
+    public void testScaleDownUsesSingleDeploymentReadAndHandlesNullUnavailableReplicas() throws Exception {
+        V1Deployment healthy = deployment(3, 2L, 2L, 3, 3, 3, null);
+        when(appsV1Api.readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null)).thenReturn(healthy);
+
+        assertTrue(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)));
+
+        verify(appsV1Api, never()).readNamespacedDeploymentScale(any(), any(), any());
+        ArgumentCaptor<V1Scale> captor = ArgumentCaptor.forClass(V1Scale.class);
+        verify(appsV1Api).replaceNamespacedDeploymentScale(eq(DEPLOY_NAME), eq(DEPLOY_NAMESPACE),
+                captor.capture(), isNull(), isNull(), isNull(), isNull());
+        assertEquals(2, captor.getValue().getSpec().getReplicas());
+        assertEquals(DEPLOY_NAME, captor.getValue().getMetadata().getName());
+        assertEquals(DEPLOY_NAMESPACE, captor.getValue().getMetadata().getNamespace());
+    }
+
+    @Test
+    public void testScaleDownBlockedOnUnobservedTerminatingRollingUnreadyMissingAndApiError() throws Exception {
+        // observedGeneration < generation
+        assertScaleDownBlocked(deployment(3, 3L, 2L, 3, 3, 3, null));
+        // terminating Pods (status.replicas > spec.replicas)
+        assertScaleDownBlocked(deployment(3, 2L, 2L, 4, 3, 3, null));
+        // rolling update (updatedReplicas < spec.replicas)
+        assertScaleDownBlocked(deployment(3, 2L, 2L, 3, 2, 3, null));
+        // unready Pods (readyReplicas < spec.replicas)
+        assertScaleDownBlocked(deployment(3, 2L, 2L, 3, 3, 2, null));
+        // unavailable Pods
+        assertScaleDownBlocked(deployment(3, 2L, 2L, 3, 3, 3, 1));
+        // null spec or replicas (no NPE)
+        assertScaleDownBlocked(new V1Deployment().status(new V1DeploymentStatus()));
+        // at minReplicas floor
+        assertScaleDownBlocked(deployment(2, 2L, 2L, 2, 2, 2, null));
+
+        // ApiException
+        when(appsV1Api.readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null))
+                .thenThrow(new ApiException("apiserver unreachable"));
+        assertFalse(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)));
+        verify(appsV1Api, never()).replaceNamespacedDeploymentScale(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    private void assertScaleDownBlocked(final V1Deployment candidate) throws Exception {
+        when(appsV1Api.readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null)).thenReturn(candidate);
+        assertFalse(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)));
+    }
+
+    private V1Deployment deployment(final int specReplicas,
+                                    final Long generation,
+                                    final Long observedGeneration,
+                                    final Integer statusReplicas,
+                                    final Integer updatedReplicas,
+                                    final Integer readyReplicas,
+                                    final Integer unavailableReplicas) {
+        return new V1Deployment()
+                .metadata(new V1ObjectMeta().generation(generation))
+                .spec(new V1DeploymentSpec().replicas(specReplicas))
+                .status(new V1DeploymentStatus()
+                        .observedGeneration(observedGeneration)
+                        .replicas(statusReplicas)
+                        .updatedReplicas(updatedReplicas)
+                        .readyReplicas(readyReplicas)
+                        .unavailableReplicas(unavailableReplicas));
+    }
+}

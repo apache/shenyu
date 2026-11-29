@@ -17,15 +17,24 @@
 
 package org.apache.shenyu.admin.scale.monitor.observer;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.model.entity.ScaleRuleDO;
+import org.apache.shenyu.admin.scale.collector.PrometheusMetricsProvider;
 import org.apache.shenyu.admin.scale.collector.provider.MetricData;
-import org.apache.shenyu.admin.scale.scaler.dynamic.ScaleRuleEvaluator;
+import org.apache.shenyu.admin.scale.config.ScaleControllerMode;
+import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.apache.shenyu.admin.scale.scaler.KubernetesScaler;
 import org.apache.shenyu.admin.scale.scaler.dynamic.ScaleAction;
+import org.apache.shenyu.admin.scale.scaler.dynamic.ScaleRuleEvaluator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 
 @Component
@@ -33,24 +42,209 @@ public class ScaleObserver implements Observer {
 
     private static final Logger LOG = LoggerFactory.getLogger(ScaleObserver.class);
 
+    private static final String ACTIVE_STREAMS_METRIC = "active_streams";
+
     private final KubernetesScaler kubernetesScaler;
 
     private final ScaleRuleEvaluator ruleEvaluator;
 
+    private final PrometheusMetricsProvider metricsProvider;
+
+    private final ScaleProperties scaleProperties;
+
+    private final Clock clock;
+
+    private Instant startedAt;
+
+    private Instant lastScaleUpAt;
+
+    private Instant lastScaleDownAt;
+
     public ScaleObserver(final KubernetesScaler kubernetesScaler, final ScaleRuleEvaluator ruleEvaluator) {
+        this(kubernetesScaler, ruleEvaluator, null, null, Clock.systemUTC());
+    }
+
+    @Autowired
+    public ScaleObserver(final KubernetesScaler kubernetesScaler,
+                         final ScaleRuleEvaluator ruleEvaluator,
+                         final ObjectProvider<PrometheusMetricsProvider> metricsProvider,
+                         final ObjectProvider<ScaleProperties> scaleProperties) {
+        this(kubernetesScaler, ruleEvaluator,
+                metricsProvider.getIfAvailable(),
+                scaleProperties.getIfAvailable(),
+                Clock.systemUTC());
+    }
+
+    ScaleObserver(final KubernetesScaler kubernetesScaler,
+                  final ScaleRuleEvaluator ruleEvaluator,
+                  final PrometheusMetricsProvider metricsProvider,
+                  final ScaleProperties scaleProperties,
+                  final Clock clock) {
         this.kubernetesScaler = kubernetesScaler;
         this.ruleEvaluator = ruleEvaluator;
+        this.metricsProvider = metricsProvider;
+        this.scaleProperties = scaleProperties;
+        this.clock = Objects.nonNull(clock) ? clock : Clock.systemUTC();
+        this.startedAt = this.clock.instant();
+    }
+
+    /**
+     * Mark scaling activation timestamp to arm the cold-start grace window.
+     */
+    public synchronized void markScalingStarted() {
+        this.startedAt = clock.instant();
     }
 
     @Override
     public void update(final MetricData metricData, final ScaleRuleDO rule) {
+        onEvaluationRound(List.of(new RuleObservation(rule, metricData)));
+    }
+
+    /**
+     * Evaluate all enabled rules for one monitoring tick and actuate at most one scaling step.
+     *
+     * @param observations all enabled rule observations for the current tick
+     */
+    public synchronized void onEvaluationRound(final List<RuleObservation> observations) {
+        if (Objects.isNull(observations) || observations.isEmpty() || !isAdminOwned()) {
+            return;
+        }
+        Instant now = clock.instant();
+        RoundSummary summary = summarizeRound(observations, now);
+        if (summary.hasScaleUp) {
+            actuateScaleUp(now);
+            return;
+        }
+        if (summary.hasScaleDown) {
+            actuateScaleDown(summary, now);
+        }
+    }
+
+    private RoundSummary summarizeRound(final List<RuleObservation> observations, final Instant now) {
+        boolean hasScaleUp = false;
+        boolean hasScaleDown = false;
+        boolean hasMissingMetric = false;
+        boolean hasOpposingRule = false;
+        for (RuleObservation observation : observations) {
+            MetricData data = observation.metricData();
+            if (Objects.isNull(data) || isStale(data, now)) {
+                hasMissingMetric = true;
+                continue;
+            }
+            ScaleAction action = ruleEvaluator.evaluate(data, observation.rule());
+            if (Objects.nonNull(action) && action.getActionType() == ScaleAction.ActionType.SCALE_UP) {
+                hasScaleUp = true;
+            } else if (Objects.nonNull(action) && action.getActionType() == ScaleAction.ActionType.SCALE_DOWN) {
+                hasScaleDown = true;
+            } else if (StringUtils.isNotBlank(observation.rule().getMinimum())) {
+                hasOpposingRule = true;
+            }
+        }
+        return new RoundSummary(hasScaleUp, hasScaleDown, hasMissingMetric, hasOpposingRule);
+    }
+
+    private void actuateScaleUp(final Instant now) {
+        long cooldownMs = Objects.nonNull(scaleProperties) ? scaleProperties.getScaleUpStabilizationMs() : 0L;
+        if (isWithinWindow(lastScaleUpAt, now, cooldownMs)) {
+            LOG.info("Skipping scale-up during stabilization window ({}ms)", cooldownMs);
+            return;
+        }
+        if (applyAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP))) {
+            lastScaleUpAt = now;
+        }
+    }
+
+    private void actuateScaleDown(final RoundSummary summary, final Instant now) {
+        if (summary.hasMissingMetric) {
+            LOG.warn("Skipping scale-down because one or more enabled rules have missing or stale metrics");
+            return;
+        }
+        if (summary.hasOpposingRule) {
+            LOG.info("Skipping scale-down because another enabled rule is above its minimum threshold");
+            return;
+        }
+        if (isWithinScaleDownCooldown(now) || isVetoedByActiveStreams()) {
+            return;
+        }
+        if (applyAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN))) {
+            lastScaleDownAt = now;
+        }
+    }
+
+    private boolean isWithinScaleDownCooldown(final Instant now) {
+        if (Objects.isNull(scaleProperties)) {
+            return false;
+        }
+        long graceMs = scaleProperties.getStartupGraceMs();
+        if (isWithinWindow(startedAt, now, graceMs) || isWithinWindow(lastScaleUpAt, now, graceMs)) {
+            LOG.info("Skipping scale-down during cold-start / post-scale-up grace window ({}ms)", graceMs);
+            return true;
+        }
+        long downCooldownMs = scaleProperties.getScaleDownStabilizationMs();
+        if (isWithinWindow(lastScaleDownAt, now, downCooldownMs)) {
+            LOG.info("Skipping scale-down during stabilization window ({}ms)", downCooldownMs);
+            return true;
+        }
+        return false;
+    }
+
+    private boolean isVetoedByActiveStreams() {
+        if (Objects.isNull(scaleProperties) || !scaleProperties.isBlockScaleDownWithActiveStreams()) {
+            return false;
+        }
+        MetricData activeStreams = Objects.nonNull(metricsProvider)
+                ? metricsProvider.getMetricDataByQuery(ACTIVE_STREAMS_METRIC, scaleProperties.getActiveStreamsQuery())
+                : null;
+        if (Objects.isNull(activeStreams)) {
+            LOG.warn("Skipping scale-down: active_streams metric is missing, stale, or failed to query "
+                    + "(check Prometheus reachability/scrape targets and verify gateway shenyu.metrics.enabled=true)");
+            return true;
+        }
+        long threshold = scaleProperties.effectiveMaxActiveStreamsForScaleDown();
+        if (activeStreams.value() > threshold) {
+            LOG.info("Skipping scale-down: active SSE/WebSocket streams ({}) exceed maxActiveStreamsForScaleDown ({})",
+                    activeStreams.value(), threshold);
+            return true;
+        }
+        return false;
+    }
+
+    private boolean applyAction(final ScaleAction action) {
         try {
-            ScaleAction action = ruleEvaluator.evaluate(metricData, rule);
-            if (Objects.nonNull(action) && !kubernetesScaler.scaleByAction(action)) {
+            boolean applied = kubernetesScaler.scaleByAction(action);
+            if (!applied) {
                 LOG.warn("scale action {} was not applied to the deployment", action.getActionType());
             }
+            return applied;
         } catch (Exception e) {
-            LOG.error("update observer error. cause: {} ", e.getMessage());
+            LOG.error("update observer error. cause: {}", e.getMessage());
+            return false;
         }
+    }
+
+    private boolean isAdminOwned() {
+        return Objects.isNull(scaleProperties)
+                || scaleProperties.resolveControllerMode() == ScaleControllerMode.ADMIN;
+    }
+
+    private boolean isStale(final MetricData data, final Instant now) {
+        if (Objects.isNull(scaleProperties) || scaleProperties.getMaxMetricStalenessMs() <= 0L
+                || Objects.isNull(data.sampleTime())) {
+            return false;
+        }
+        return now.toEpochMilli() - data.sampleTime().toEpochMilli() > scaleProperties.getMaxMetricStalenessMs();
+    }
+
+    private boolean isWithinWindow(final Instant reference, final Instant now, final long windowMs) {
+        if (Objects.isNull(reference) || windowMs <= 0L) {
+            return false;
+        }
+        return now.toEpochMilli() - reference.toEpochMilli() < windowMs;
+    }
+
+    private record RoundSummary(boolean hasScaleUp,
+                                boolean hasScaleDown,
+                                boolean hasMissingMetric,
+                                boolean hasOpposingRule) {
     }
 }

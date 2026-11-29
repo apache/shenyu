@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.scale.scaler;
 
 import org.apache.shenyu.admin.model.entity.ScalePolicyDO;
+import org.apache.shenyu.admin.scale.config.ScaleControllerMode;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.apache.shenyu.admin.scale.monitor.subject.MetricsMonitor;
 import org.apache.shenyu.admin.scale.scaler.cache.ScalePolicyCache;
@@ -97,6 +98,9 @@ public class ScaleService {
      */
     public synchronized void start() {
         active = true;
+        if (isAdminOwned()) {
+            metricsMonitor.onScalingStarted();
+        }
         executeScaling();
     }
 
@@ -117,6 +121,14 @@ public class ScaleService {
      */
     public synchronized void executeScaling() {
         if (!active) {
+            return;
+        }
+        if (!isAdminOwned()) {
+            stopDynamicTask();
+            cancelWindowTasks();
+            appliedTarget = null;
+            LOG.info("Kubernetes scaling controller mode is {}; skipping Admin scaling reconciliation",
+                    scaleProperties.resolveControllerMode());
             return;
         }
         cancelWindowTasks();
@@ -262,6 +274,11 @@ public class ScaleService {
      */
     public void stopDynamicTask() {
         schedulerManager.cancelMonitorTask(DYNAMIC_TASK_NAME);
+    }
+
+    private boolean isAdminOwned() {
+        return Objects.isNull(scaleProperties)
+                || scaleProperties.resolveControllerMode() == ScaleControllerMode.ADMIN;
     }
 
     private record AppliedTarget(String policyId, int num) {

@@ -17,15 +17,27 @@
 
 package org.apache.shenyu.admin.scale.collector.provider;
 
+import java.time.Instant;
 import java.util.Objects;
 
-public record MetricData(String metricName, double value) {
+public record MetricData(String metricName, double value, Instant sampleTime) {
+
+    /**
+     * Convenience constructor without an explicit sample timestamp.
+     *
+     * @param metricName metric name
+     * @param value metric value
+     */
+    public MetricData(final String metricName, final double value) {
+        this(metricName, value, null);
+    }
 
     @Override
     public String toString() {
         return "MetricData{"
                 + "metricName='" + metricName + '\''
                 + ", value=" + value
+                + ", sampleTime=" + sampleTime
                 + '}';
     }
 

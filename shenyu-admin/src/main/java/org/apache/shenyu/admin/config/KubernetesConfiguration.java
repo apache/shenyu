@@ -20,22 +20,32 @@ package org.apache.shenyu.admin.config;
 import io.kubernetes.client.openapi.ApiClient;
 import io.kubernetes.client.openapi.apis.AppsV1Api;
 import io.kubernetes.client.util.Config;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.config.properties.DeploymentProperties;
+import org.apache.shenyu.admin.scale.config.ScaleControllerMode;
+import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.Locale;
+import java.util.Objects;
 
 @Configuration
 public class KubernetesConfiguration {
+
+    private static final String CONTROLLER_PROPERTY = "shenyu.k8s.scale.controller";
+
+    private static final String ENABLED_PROPERTY = "shenyu.k8s.scale.enabled";
 
     private final Logger logger = LoggerFactory.getLogger(KubernetesConfiguration.class);
 
@@ -57,13 +67,22 @@ public class KubernetesConfiguration {
 
     /**
      * kubernetes apiClient.
+     *
      * @param deploymentProperties deploymentProperties
-     * @return AppsV1Api
+     * @param scalePropertiesProvider optional scale properties
+     * @param environment Spring environment
+     * @return AppsV1Api, or {@code null} when ownership is not ADMIN or client creation fails
      */
     @Bean
-    @ConditionalOnProperty(value = "shenyu.k8s.scale.enabled", havingValue = "true")
     @ConditionalOnMissingBean(AppsV1Api.class)
-    public AppsV1Api apiClient(final DeploymentProperties deploymentProperties) {
+    public AppsV1Api apiClient(final DeploymentProperties deploymentProperties,
+                               final ObjectProvider<ScaleProperties> scalePropertiesProvider,
+                               final Environment environment) {
+        ScaleControllerMode mode = resolveControllerMode(scalePropertiesProvider.getIfAvailable(), environment);
+        if (mode != ScaleControllerMode.ADMIN) {
+            logger.info("Kubernetes scaling controller mode is {}; skipping Admin AppsV1Api creation", mode);
+            return null;
+        }
         try {
             ApiClient client = Config.fromToken(
                     deploymentProperties.getApiServer(),
@@ -84,6 +103,24 @@ public class KubernetesConfiguration {
             logger.error("kubernetes apiClient create error", e);
         }
         return null;
+    }
+
+    private ScaleControllerMode resolveControllerMode(final ScaleProperties scaleProperties,
+                                                      final Environment environment) {
+        if (Objects.nonNull(scaleProperties)) {
+            return scaleProperties.resolveControllerMode();
+        }
+        String raw = environment.getProperty(CONTROLLER_PROPERTY);
+        if (StringUtils.isBlank(raw)) {
+            boolean enabled = Boolean.TRUE.equals(environment.getProperty(ENABLED_PROPERTY, Boolean.class, Boolean.FALSE));
+            return enabled ? ScaleControllerMode.ADMIN : ScaleControllerMode.DISABLED;
+        }
+        try {
+            return ScaleControllerMode.valueOf(raw.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            logger.warn("Invalid {} value '{}'; disabling Admin AppsV1Api client", CONTROLLER_PROPERTY, raw);
+            return ScaleControllerMode.DISABLED;
+        }
     }
 
 }

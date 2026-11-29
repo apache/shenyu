@@ -20,8 +20,14 @@ package org.apache.shenyu.admin.scale.monitor.subject;
 import org.apache.shenyu.admin.model.entity.ScaleRuleDO;
 import org.apache.shenyu.admin.scale.collector.PrometheusMetricsProvider;
 import org.apache.shenyu.admin.scale.collector.provider.MetricData;
+import org.apache.shenyu.admin.scale.config.ScaleControllerMode;
+import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.apache.shenyu.admin.scale.monitor.observer.Observer;
+import org.apache.shenyu.admin.scale.monitor.observer.RuleObservation;
+import org.apache.shenyu.admin.scale.monitor.observer.ScaleObserver;
 import org.apache.shenyu.admin.scale.monitor.subject.cache.ScaleRuleCache;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -38,12 +44,31 @@ public class MetricsMonitor implements Subject {
 
     private final ScaleRuleCache scaleRuleCache;
 
+    private final ScaleProperties scaleProperties;
+
     public MetricsMonitor(final PrometheusMetricsProvider metricsProvider,
                           final ScaleRuleCache scaleRuleCache,
                           final List<Observer> observers) {
+        this(metricsProvider, scaleRuleCache, observers, (ScaleProperties) null);
+    }
+
+    @Autowired
+    public MetricsMonitor(final PrometheusMetricsProvider metricsProvider,
+                          final ScaleRuleCache scaleRuleCache,
+                          final List<Observer> observers,
+                          final ObjectProvider<ScaleProperties> scalePropertiesProvider) {
+        this(metricsProvider, scaleRuleCache, observers,
+                Objects.nonNull(scalePropertiesProvider) ? scalePropertiesProvider.getIfAvailable() : null);
+    }
+
+    MetricsMonitor(final PrometheusMetricsProvider metricsProvider,
+                   final ScaleRuleCache scaleRuleCache,
+                   final List<Observer> observers,
+                   final ScaleProperties scaleProperties) {
         this.metricsProvider = metricsProvider;
         this.scaleRuleCache = scaleRuleCache;
         this.observers = new ArrayList<>(observers);
+        this.scaleProperties = scaleProperties;
     }
 
     @Override
@@ -64,20 +89,50 @@ public class MetricsMonitor implements Subject {
     }
 
     /**
-     * monitor metrics.
+     * Notify scaling observers that scaling lifecycle has started (arms cold-start grace window).
      */
-    public void monitorMetrics() {
-        List<ScaleRuleDO> sortedRules = scaleRuleCache.getAllRules().stream()
-                .filter(rule -> rule.getStatus() == 1)
-                .sorted(Comparator.comparingInt(ScaleRuleDO::getSort))
-                .toList();
-
-        for (ScaleRuleDO rule : sortedRules) {
-            MetricData metricData = metricsProvider.getMetricData(rule.getMetricName());
-
-            if (Objects.nonNull(metricData)) {
-                notifyObservers(metricData, rule);
+    public void onScalingStarted() {
+        for (Observer observer : observers) {
+            if (observer instanceof ScaleObserver scaleObserver) {
+                scaleObserver.markScalingStarted();
             }
         }
+    }
+
+    /**
+     * Query all enabled rules for the current monitoring tick and evaluate them holistically.
+     */
+    public void monitorMetrics() {
+        if (!isAdminOwned()) {
+            return;
+        }
+        List<ScaleRuleDO> sortedRules = scaleRuleCache.getAllRules().stream()
+                .filter(rule -> Integer.valueOf(1).equals(rule.getStatus()))
+                .sorted(Comparator.comparingInt(ScaleRuleDO::getSort))
+                .toList();
+        if (sortedRules.isEmpty()) {
+            return;
+        }
+        List<RuleObservation> observations = new ArrayList<>(sortedRules.size());
+        for (ScaleRuleDO rule : sortedRules) {
+            MetricData metricData = metricsProvider.getMetricData(rule.getMetricName());
+            observations.add(new RuleObservation(rule, metricData));
+        }
+        for (Observer observer : observers) {
+            if (observer instanceof ScaleObserver scaleObserver) {
+                scaleObserver.onEvaluationRound(observations);
+            } else {
+                for (RuleObservation observation : observations) {
+                    if (Objects.nonNull(observation.metricData())) {
+                        observer.update(observation.metricData(), observation.rule());
+                    }
+                }
+            }
+        }
+    }
+
+    private boolean isAdminOwned() {
+        return Objects.isNull(scaleProperties)
+                || scaleProperties.resolveControllerMode() == ScaleControllerMode.ADMIN;
     }
 }

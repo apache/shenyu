@@ -21,6 +21,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.apache.shenyu.admin.config.properties.DeploymentProperties;
 import org.apache.shenyu.admin.scale.collector.provider.MetricData;
 import org.apache.shenyu.admin.scale.config.PrometheusProperties;
+import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -29,10 +30,15 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * Tests the Prometheus query request at the HTTP boundary.
@@ -67,6 +73,100 @@ class PrometheusMetricsProviderTest {
     void shouldKeepPrometheusBasePath() throws IOException {
         URI uri = executeQuery("/prometheus/", "up");
         assertEquals("/prometheus/api/v1/query", uri.getRawPath());
+    }
+
+    @Test
+    void shouldRejectStaleSampleAndAcceptFreshSampleWithPlaceholders() throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicReference<byte[]> responseRef = new AtomicReference<>();
+        server.createContext("/", exchange -> {
+            byte[] payload = responseRef.get();
+            exchange.sendResponseHeaders(200, payload.length);
+            try (OutputStream response = exchange.getResponseBody()) {
+                response.write(payload);
+            }
+        });
+        server.start();
+        try {
+            PrometheusProperties prom = new PrometheusProperties();
+            prom.setUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            DeploymentProperties deploy = new DeploymentProperties();
+            deploy.setNamespace("shenyu");
+            deploy.setName("shenyu-bootstrap");
+            ScaleProperties scale = new ScaleProperties();
+            scale.setMaxMetricStalenessMs(60_000L);
+            Clock fixedClock = Clock.fixed(Instant.ofEpochSecond(1_700_000_100L), ZoneOffset.UTC);
+            PrometheusMetricsProvider provider = new PrometheusMetricsProvider(prom, deploy, scale, fixedClock);
+
+            // Stale sample (100s old > 60s)
+            responseRef.set("{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[1700000000,\"0\"]}]}}"
+                    .getBytes(StandardCharsets.UTF_8));
+            assertNull(provider.getMetricDataByQuery("active_streams", ScaleProperties.DEFAULT_ACTIVE_STREAMS_QUERY));
+
+            // Fresh sample (10s old <= 60s) with 1-placeholder query
+            responseRef.set("{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[1700000090,\"3\"]}]}}"
+                    .getBytes(StandardCharsets.UTF_8));
+            MetricData fresh = provider.getMetricDataByQuery("active_streams",
+                    "sum(shenyu_gateway_streams_active{namespace='%s'})");
+            assertNotNull(fresh);
+            assertEquals(3.0D, fresh.value());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void shouldReturnNullOnErrorEmptyNonFiniteAndInvalidInputs() throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicReference<Integer> statusRef = new AtomicReference<>(200);
+        AtomicReference<byte[]> responseRef = new AtomicReference<>("{}".getBytes(StandardCharsets.UTF_8));
+        server.createContext("/", exchange -> {
+            byte[] payload = responseRef.get();
+            exchange.sendResponseHeaders(statusRef.get(), payload.length);
+            try (OutputStream response = exchange.getResponseBody()) {
+                response.write(payload);
+            }
+        });
+        server.start();
+        try {
+            PrometheusProperties prom = new PrometheusProperties();
+            prom.setUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            DeploymentProperties deploy = new DeploymentProperties();
+            deploy.setNamespace("shenyu");
+            deploy.setName("shenyu-bootstrap");
+            ScaleProperties scale = new ScaleProperties();
+            scale.setMaxMetricStalenessMs(60_000L);
+            Clock fixedClock = Clock.fixed(Instant.ofEpochSecond(1_700_000_100L), ZoneOffset.UTC);
+            PrometheusMetricsProvider provider = new PrometheusMetricsProvider(prom, deploy, scale, fixedClock);
+
+            // Missing query template, blank query, invalid format string, invalid URL
+            assertNull(provider.getMetricData("missing_metric"));
+            assertNull(provider.getMetricDataByQuery(METRIC, " "));
+            assertNull(provider.getMetricDataByQuery(METRIC, "metric{%d}"));
+            PrometheusProperties badUrl = new PrometheusProperties();
+            badUrl.setUrl("not a url");
+            assertNull(new PrometheusMetricsProvider(badUrl, deploy, scale, fixedClock)
+                    .getMetricDataByQuery(METRIC, "up"));
+
+            // Non-200 HTTP response
+            statusRef.set(500);
+            assertNull(provider.getMetricDataByQuery(METRIC, "up"));
+            statusRef.set(200);
+
+            // Error status, empty result, short value array, missing timestamp, NaN, non-numeric
+            for (String body : new String[]{
+                    "{\"status\":\"error\"}",
+                    "{\"status\":\"success\",\"data\":{\"result\":[]}}",
+                    "{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[1700000090]}]}}",
+                    "{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[null,\"1\"]}]}}",
+                    "{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[1700000090,\"NaN\"]}]}}",
+                    "{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[1700000090,\"bad\"]}]}}"}) {
+                responseRef.set(body.getBytes(StandardCharsets.UTF_8));
+                assertNull(provider.getMetricDataByQuery(METRIC, "up"));
+            }
+        } finally {
+            server.stop(0);
+        }
     }
 
     private URI executeQuery(final String basePath, final String query) throws IOException {
