@@ -324,8 +324,13 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
             Optional.ofNullable(pool.getEvictionInterval()).map(Duration::ofMillis).ifPresent(builder::evictInBackground);
             builder.metrics(pool.getMetrics());
             ConnectionProvider provider = builder.build();
-            return new HttpClientConnectionProvider(provider, pool.getMetrics());
+            return new HttpClientConnectionProvider(provider, pool.getMetrics(), resolvePendingAcquireMaxCount(pool));
         }
+    }
+
+    private int resolvePendingAcquireMaxCount(final Pool pool) {
+        return Optional.ofNullable(pool.getPendingAcquireMaxCount())
+                .orElseGet(() -> (int) Math.min(2L * pool.getMaxConnections(), Integer.MAX_VALUE));
     }
 
     /**
@@ -342,8 +347,7 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
         if (Objects.isNull(pool.getAcquireTimeout()) || pool.getAcquireTimeout() < 0) {
             throw new IllegalArgumentException("Acquire Timeout value must be non-negative");
         }
-        int pendingAcquireMaxCount = Optional.ofNullable(pool.getPendingAcquireMaxCount())
-                .orElseGet(() -> (int) Math.min(2L * pool.getMaxConnections(), Integer.MAX_VALUE));
+        int pendingAcquireMaxCount = resolvePendingAcquireMaxCount(pool);
         if (pendingAcquireMaxCount != -1 && pendingAcquireMaxCount <= 0) {
             throw new IllegalArgumentException("Pending Acquire Max Count must be positive or -1");
         }

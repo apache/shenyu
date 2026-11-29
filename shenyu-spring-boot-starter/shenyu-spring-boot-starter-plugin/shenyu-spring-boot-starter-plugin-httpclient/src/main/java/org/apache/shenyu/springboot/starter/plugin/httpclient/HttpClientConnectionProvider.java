@@ -18,6 +18,8 @@
 package org.apache.shenyu.springboot.starter.plugin.httpclient;
 
 import io.netty.resolver.AddressResolverGroup;
+import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics;
+import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics.Outcome;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.netty.Connection;
@@ -29,6 +31,8 @@ import java.net.SocketAddress;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
@@ -39,13 +43,33 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
 
     private static final Object CANCELLATION = new Object();
 
+    private static final int MAX_CAUSE_DEPTH = 16;
+
+    private static final String PENDING_LIMIT_EXCEPTION = "PoolAcquirePendingLimitException";
+
+    private static final String ACQUIRE_TIMEOUT_EXCEPTION = "PoolAcquireTimeoutException";
+
     private final ConnectionProvider delegate;
 
     private final HttpClientPoolMetrics metrics;
 
+    private final HttpClientPoolAutoscalingMetrics autoscalingMetrics;
+
     HttpClientConnectionProvider(final ConnectionProvider delegate, final boolean metricsEnabled) {
+        this(delegate, metricsEnabled, -1);
+    }
+
+    HttpClientConnectionProvider(final ConnectionProvider delegate,
+                                 final boolean metricsEnabled,
+                                 final int maxPendingAcquires) {
         this.delegate = delegate;
-        metrics = metricsEnabled ? new HttpClientPoolMetrics(delegate.name()) : null;
+        this.metrics = metricsEnabled ? new HttpClientPoolMetrics(delegate.name()) : null;
+        this.autoscalingMetrics = Objects.nonNull(delegate.name())
+                ? new HttpClientPoolAutoscalingMetrics(delegate.name(), delegate.maxConnections(), maxPendingAcquires)
+                : null;
+        if (Objects.nonNull(this.autoscalingMetrics)) {
+            this.autoscalingMetrics.register();
+        }
     }
 
     static Mono<? extends Connection> propagateCancellation(final Mono<? extends Connection> connector) {
@@ -61,6 +85,9 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
                                               final Supplier<? extends SocketAddress> remoteAddress, final AddressResolverGroup<?> resolver) {
         return Mono.deferContextual(context -> {
             Mono<? extends Connection> pending = delegate.acquire(config, observer, remoteAddress, resolver);
+            if (Objects.nonNull(autoscalingMetrics)) {
+                pending = observeAutoscaling(pending);
+            }
             if (Objects.nonNull(metrics)) {
                 pending = metrics.observe(pending);
             }
@@ -71,6 +98,48 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
         });
     }
 
+    private Mono<? extends Connection> observeAutoscaling(final Mono<? extends Connection> acquisition) {
+        return Mono.defer(() -> {
+            autoscalingMetrics.acquireStarted();
+            AtomicBoolean recorded = new AtomicBoolean(false);
+            return acquisition
+                    .doOnNext(connection -> finishOnce(recorded, Outcome.SUCCESS))
+                    .doOnError(cause -> finishOnce(recorded, classifyOutcome(cause)))
+                    .doOnCancel(() -> finishOnce(recorded, Outcome.CANCELLED))
+                    .doFinally(signalType -> finishOnce(recorded, Outcome.ERROR));
+        });
+    }
+
+    private void finishOnce(final AtomicBoolean recorded, final Outcome outcome) {
+        if (recorded.compareAndSet(false, true)) {
+            autoscalingMetrics.acquireFinished(outcome);
+        }
+    }
+
+    static Outcome classifyOutcome(final Throwable cause) {
+        Throwable current = cause;
+        int depth = 0;
+        while (Objects.nonNull(current) && depth < MAX_CAUSE_DEPTH) {
+            String simpleName = current.getClass().getSimpleName();
+            if (PENDING_LIMIT_EXCEPTION.equals(simpleName)) {
+                return Outcome.REJECTED;
+            }
+            if (current instanceof TimeoutException || ACQUIRE_TIMEOUT_EXCEPTION.equals(simpleName)) {
+                return Outcome.TIMEOUT;
+            }
+            if (current instanceof CancellationException) {
+                return Outcome.CANCELLED;
+            }
+            Throwable next = current.getCause();
+            if (next == current) {
+                break;
+            }
+            current = next;
+            depth++;
+        }
+        return Outcome.ERROR;
+    }
+
     @Override
     public void disposeWhen(final SocketAddress remoteAddress) {
         delegate.disposeWhen(remoteAddress);
@@ -79,11 +148,18 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
     @Override
     public void dispose() {
         delegate.dispose();
+        unregisterAutoscalingMetrics();
     }
 
     @Override
     public Mono<Void> disposeLater() {
-        return delegate.disposeLater();
+        return delegate.disposeLater().doOnSuccess(ignored -> unregisterAutoscalingMetrics());
+    }
+
+    private void unregisterAutoscalingMetrics() {
+        if (Objects.nonNull(autoscalingMetrics)) {
+            autoscalingMetrics.unregister();
+        }
     }
 
     @Override
