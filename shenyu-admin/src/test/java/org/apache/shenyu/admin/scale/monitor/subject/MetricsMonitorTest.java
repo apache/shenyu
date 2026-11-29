@@ -20,6 +20,8 @@ package org.apache.shenyu.admin.scale.monitor.subject;
 import org.apache.shenyu.admin.model.entity.ScaleRuleDO;
 import org.apache.shenyu.admin.scale.collector.PrometheusMetricsProvider;
 import org.apache.shenyu.admin.scale.collector.provider.MetricData;
+import org.apache.shenyu.admin.scale.config.ScaleControllerMode;
+import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.apache.shenyu.admin.scale.monitor.observer.Observer;
 import org.apache.shenyu.admin.scale.monitor.observer.ScaleObserver;
 import org.apache.shenyu.admin.scale.monitor.subject.cache.ScaleRuleCache;
@@ -128,6 +130,25 @@ public final class MetricsMonitorTest {
 
         verify(observer).update(metricData, rule);
         verifyNoMoreInteractions(observer);
+    }
+
+    @Test
+    public void testNonAdminControllerModeSkipsPrometheusPolling() {
+        final ScaleProperties externalProps = new ScaleProperties();
+        externalProps.setEnabled(true);
+        externalProps.setController(ScaleControllerMode.EXTERNAL);
+        final MetricsMonitor externalMonitor = new MetricsMonitor(
+                metricsProvider, scaleRuleCache, List.of(mock(Observer.class)), externalProps);
+
+        when(scaleRuleCache.getAllRules()).thenReturn(List.of(rule(1)));
+        externalMonitor.monitorMetrics();
+        verifyNoInteractions(metricsProvider, kubernetesScaler);
+
+        final ScaleProperties disabledProps = new ScaleProperties();
+        final MetricsMonitor disabledMonitor = new MetricsMonitor(
+                metricsProvider, scaleRuleCache, List.of(mock(Observer.class)), disabledProps);
+        disabledMonitor.monitorMetrics();
+        verifyNoInteractions(metricsProvider, kubernetesScaler);
     }
 
     private MetricData prepareMetric(final ScaleRuleDO rule, final double value) {
