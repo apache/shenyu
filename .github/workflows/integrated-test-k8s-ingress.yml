@@ -124,9 +124,12 @@ jobs:
         id: examples
         env:
           INTEGRATION_CASE: ${{ matrix.case }}
-        run: echo "projects=$(python3 .github/scripts/resolve-example-projects.py "$INTEGRATION_CASE")" >> "$GITHUB_OUTPUT"
+        run: |
+          projects=$(python3 .github/scripts/resolve-example-projects.py "$INTEGRATION_CASE")
+          echo "projects=$projects" >> "$GITHUB_OUTPUT"
 
       - name: Build examples
+        if: steps.examples.outputs.projects != ''
         shell: bash
         run: |
           ./mvnw -B -T 1C clean install -Pexample -Dmaven.javadoc.skip=true -Dmaven.test.skip=true -pl "${{ steps.examples.outputs.projects }}" -am -f ./shenyu-examples/pom.xml

@@ -16,8 +16,14 @@
 # limitations under the License.
 #
 
-kind load docker-image "shenyu-examples-grpc:latest"
-kind load docker-image "apache/shenyu-integrated-test-k8s-ingress-grpc:latest"
-kubectl apply -f ./shenyu-examples/shenyu-examples-grpc/k8s/shenyu-examples-grpc.yml
-kubectl apply -f ./shenyu-integrated-test/shenyu-integrated-test-k8s-ingress-grpc/deploy/deploy-shenyu.yaml
-kubectl apply -f ./shenyu-examples/shenyu-examples-grpc/k8s/ingress.yml
+set -euo pipefail
+
+fixture="shenyu-e2e/shenyu-e2e-case/compose/fixtures/grpc"
+deployment="shenyu-integrated-test/shenyu-integrated-test-k8s-ingress-grpc/deploy"
+docker build --tag shenyu-grpc-test-fixture:local "$fixture"
+kind load docker-image shenyu-grpc-test-fixture:local
+kind load docker-image apache/shenyu-integrated-test-k8s-ingress-grpc:latest
+kubectl apply -f "$deployment/grpc-fixture.yaml"
+kubectl -n shenyu-ingress rollout status deployment/grpc-fixture --timeout=120s
+kubectl apply -f "$deployment/deploy-shenyu.yaml"
+kubectl apply -f "$deployment/grpc-ingress.yaml"
