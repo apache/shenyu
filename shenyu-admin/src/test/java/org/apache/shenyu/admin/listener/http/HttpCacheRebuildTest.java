@@ -49,6 +49,7 @@ import java.util.List;
 import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -217,6 +218,32 @@ class HttpCacheRebuildTest {
         event(rule("1", "a", "same"), DataEventTypeEnum.UPDATE);
         tasks.remove().run();
         assertSame(before, listener.cached("a"));
+    }
+
+    @Test
+    void genuineChangeQueuedBeforeUnchangedResyncStillWakesLongPoll() throws Exception {
+        final AsyncContext client = client("a");
+        scheduler().submit(() -> { }).get(5, TimeUnit.SECONDS);
+        CountDownLatch schedulerBlocked = new CountDownLatch(1);
+        CountDownLatch releaseScheduler = new CountDownLatch(1);
+        scheduler().execute(() -> {
+            schedulerBlocked.countDown();
+            try {
+                releaseScheduler.await();
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(schedulerBlocked.await(5, TimeUnit.SECONDS));
+
+        commit("1", "a", "same");
+        tasks.remove().run();
+        event(rule("1", "a", "same"), DataEventTypeEnum.UPDATE);
+        tasks.remove().run();
+
+        releaseScheduler.countDown();
+        scheduler().submit(() -> { }).get(5, TimeUnit.SECONDS);
+        verify(client).complete();
     }
 
     @Test
