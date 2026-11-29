@@ -119,6 +119,7 @@ public final class OkHttpRequestContentTypeTest {
         "POST | Content-Type | application/json;charset=ISO-8859-1 | {\"name\":\"café\"} | ISO-8859-1",
         "POST | Content-Type | application/json;charset=UTF-8 | {\"name\":\"中文\"} | UTF-8",
         "POST | Content-Type | text/plain; charset=UTF-8 | café | UTF-8",
+        "POST | Content-Type | text/plain; format=flowed; charset=UTF-8 | café | UTF-8",
         "POST | Content-Type | Text/Plain; charset=\"ISO-8859-1\" | café | ISO-8859-1"
     })
     public void testDeclaredContentTypeAndCharsetReachServer(final ShenyuRequest.HttpMethod method, final String headerName,
@@ -195,7 +196,8 @@ public final class OkHttpRequestContentTypeTest {
         assertAll(
                 () -> assertEquals(expectedType.type(), actualType.type()),
                 () -> assertEquals(expectedType.subtype(), actualType.subtype()),
-                () -> assertEquals(expectedType.charset(), actualType.charset()));
+                () -> assertEquals(expectedType.charset(), actualType.charset()),
+                () -> assertEquals(expectedType.parameter("format"), actualType.parameter("format")));
     }
 
     private ShenyuRequest request(final ShenyuRequest.HttpMethod method, final Map<String, Collection<String>> headers, final String body) {
