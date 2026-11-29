@@ -63,6 +63,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Collections;
 import java.util.Optional;
+import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
@@ -165,18 +166,27 @@ public class ApiServiceImpl implements ApiService {
         return ShenyuResultMessage.CREATE_SUCCESS;
     }
 
-    private void removeRegister(final ApiDO apiDO) {
+    private void removeRegister(final ApiDO apiDO,
+                                final BiConsumer<List<String>, String> ruleRemover,
+                                final BiConsumer<List<String>, String> selectorRemover) {
         final String path = apiDO.getApiPath();
         RuleQueryCondition condition = new RuleQueryCondition();
         condition.setKeyword(path);
         //clean rule
         final List<RuleVO> rules = ruleService.searchByCondition(condition);
         if (CollectionUtils.isNotEmpty(rules)) {
-            ruleService.deleteByIdsAndNamespaceId(rules.stream()
+            // The keyword search matches rule names by substring, so it also returns rules
+            // registered for longer paths that merely contain this one; only the rule named
+            // exactly the deleted API path belongs to it.
+            final List<String> exactRuleIds = rules.stream()
+                    .filter(rule -> path.equals(rule.getName()))
                     .map(RuleVO::getId)
                     .distinct()
                     // todo:[To be refactored with namespace]  Temporarily  hardcode
-                    .collect(Collectors.toList()), SYS_DEFAULT_NAMESPACE_ID);
+                    .collect(Collectors.toList());
+            if (CollectionUtils.isNotEmpty(exactRuleIds)) {
+                ruleRemover.accept(exactRuleIds, SYS_DEFAULT_NAMESPACE_ID);
+            }
         }
         //clean selector
         List<SelectorDO> selectorDOList = selectorService.findByNameAndPluginNamesAndNamespaceId(apiDO.getContextPath(), PluginEnum.getUpstreamNames(), SYS_DEFAULT_NAMESPACE_ID);
@@ -190,7 +200,7 @@ public class ApiServiceImpl implements ApiService {
         });
         if (CollectionUtils.isNotEmpty(selectorIds)) {
             // todo:[To be refactored with namespace]  Temporarily  hardcode
-            selectorService.deleteByNamespaceId(selectorIds, SYS_DEFAULT_NAMESPACE_ID);
+            selectorRemover.accept(selectorIds, SYS_DEFAULT_NAMESPACE_ID);
         }
         //clean metadata
         Optional.ofNullable(metaDataService.findByPathAndNamespaceId(path, SYS_DEFAULT_NAMESPACE_ID))
@@ -223,6 +233,7 @@ public class ApiServiceImpl implements ApiService {
                 .parameterTypes(ext.getParameterTypes())
                 .rpcExt(ext.getRpcExt())
                 .rpcType(apiDO.getRpcType())
+                .namespaceId(SYS_DEFAULT_NAMESPACE_ID)
                 .enabled(true)
                 .build());
     }
@@ -240,7 +251,8 @@ public class ApiServiceImpl implements ApiService {
         final int deleteRows = this.apiMapper.deleteByIds(apiIds);
         if (deleteRows > 0) {
             tagRelationMapper.deleteByApiIds(apiIds);
-            apis.forEach(this::removeRegister);
+            // a user deletion goes through the plugin data permission checks of the selector and rule services
+            apis.forEach(api -> removeRegister(api, ruleService::deleteByIdsAndNamespaceId, selectorService::deleteByNamespaceId));
         }
         return StringUtils.EMPTY;
     }
@@ -299,7 +311,8 @@ public class ApiServiceImpl implements ApiService {
             final int deleteRows = this.apiMapper.deleteByIds(apiIds);
             if (deleteRows > 0) {
                 tagRelationMapper.deleteByApiIds(apiIds);
-                apiDOs.forEach(this::removeRegister);
+                // registration has no login user, so it uses the unchecked registration deletes
+                apiDOs.forEach(api -> removeRegister(api, ruleService::deleteForRegistration, selectorService::deleteForRegistration));
             }
             return deleteRows;
         }
