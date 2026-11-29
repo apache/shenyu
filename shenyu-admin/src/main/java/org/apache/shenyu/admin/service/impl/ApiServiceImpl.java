@@ -191,12 +191,15 @@ public class ApiServiceImpl implements ApiService {
         }
         final String selectorId = selector.getId();
         final String path = apiDO.getApiPath();
-        final RuleDO rule = ruleService.findBySelectorIdAndName(selectorId, path);
-        if (Objects.isNull(rule) || !Objects.equals(path, rule.getRuleName())) {
+        final List<String> ruleIds = ruleService.listBySelectorIdAndName(selectorId, path).stream()
+                .filter(rule -> Objects.equals(path, rule.getRuleName()))
+                .map(RuleDO::getId)
+                .toList();
+        if (ruleIds.isEmpty()) {
             return;
         }
-        ruleRemover.accept(List.of(rule.getId()), SYS_DEFAULT_NAMESPACE_ID);
-        if (CollectionUtils.isEmpty(ruleService.findBySelectorId(selectorId))) {
+        ruleRemover.accept(ruleIds, SYS_DEFAULT_NAMESPACE_ID);
+        if (!ruleService.hasRulesForSelector(selectorId)) {
             selectorRemover.accept(List.of(selectorId), SYS_DEFAULT_NAMESPACE_ID);
         }
     }

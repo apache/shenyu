@@ -151,8 +151,8 @@ public final class ApiServiceTest {
         when(apiMapper.deleteByIds(Collections.singletonList("123"))).thenReturn(1);
         when(selectorService.findByNameAndPluginNameAndNamespaceId("/string", PluginEnum.DIVIDE.getName(), SYS_DEFAULT_NAMESPACE_ID))
                 .thenReturn(selector);
-        when(ruleService.findBySelectorIdAndName("selector-1", apiDO.getApiPath())).thenReturn(rule);
-        when(ruleService.findBySelectorId("selector-1")).thenReturn(Collections.emptyList());
+        when(ruleService.listBySelectorIdAndName("selector-1", apiDO.getApiPath())).thenReturn(List.of(rule));
+        when(ruleService.hasRulesForSelector("selector-1")).thenReturn(false);
         when(metaDataService.findByPathAndNamespaceId(apiDO.getApiPath(), SYS_DEFAULT_NAMESPACE_ID)).thenReturn(metadata);
 
         apiService.delete(Collections.singletonList("123"));
@@ -172,7 +172,7 @@ public final class ApiServiceTest {
         when(apiMapper.deleteByIds(Collections.singletonList("123"))).thenReturn(1);
         when(selectorService.findByNameAndPluginNameAndNamespaceId("/string", PluginEnum.DIVIDE.getName(), SYS_DEFAULT_NAMESPACE_ID))
                 .thenReturn(SelectorDO.builder().id("selector-1").build());
-        when(ruleService.findBySelectorIdAndName("selector-1", apiDO.getApiPath())).thenReturn(rule);
+        when(ruleService.listBySelectorIdAndName("selector-1", apiDO.getApiPath())).thenReturn(List.of(rule));
         doThrow(new UnauthorizedException()).when(ruleService)
                 .deleteByIdsAndNamespaceId(Collections.singletonList("rule-1"), SYS_DEFAULT_NAMESPACE_ID);
 
@@ -193,8 +193,8 @@ public final class ApiServiceTest {
         when(apiMapper.deleteByIds(Collections.singletonList("123"))).thenReturn(1);
         when(selectorService.findByNameAndPluginNameAndNamespaceId("/string", PluginEnum.DIVIDE.getName(), SYS_DEFAULT_NAMESPACE_ID))
                 .thenReturn(selector);
-        when(ruleService.findBySelectorIdAndName("selector-1", apiDO.getApiPath())).thenReturn(rule);
-        when(ruleService.findBySelectorId("selector-1")).thenReturn(Collections.emptyList());
+        when(ruleService.listBySelectorIdAndName("selector-1", apiDO.getApiPath())).thenReturn(List.of(rule));
+        when(ruleService.hasRulesForSelector("selector-1")).thenReturn(false);
 
         assertEquals(1, apiService.deleteByApiPathHttpMethodRpcType(apiDO.getApiPath(), apiDO.getHttpMethod(), apiDO.getRpcType()));
 

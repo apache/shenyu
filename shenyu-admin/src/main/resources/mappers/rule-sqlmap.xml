@@ -88,13 +88,20 @@
          WHERE rule_name = #{name, jdbcType=VARCHAR}
     </select>
 
-    <select id="findBySelectorIdAndName" resultMap="BaseResultMap">
+    <sql id="Select_By_Selector_Id_And_Name">
         SELECT
                <include refid="Base_Column_List"/>
           FROM rule
-         WHERE 1=1
+         WHERE selector_id = #{selectorId, jdbcType=VARCHAR}
            AND rule_name = #{name, jdbcType=VARCHAR}
-           AND selector_id = #{selectorId, jdbcType=VARCHAR}
+    </sql>
+
+    <select id="findBySelectorIdAndName" resultMap="BaseResultMap">
+        <include refid="Select_By_Selector_Id_And_Name"/>
+    </select>
+
+    <select id="listBySelectorIdAndName" resultMap="BaseResultMap">
+        <include refid="Select_By_Selector_Id_And_Name"/>
     </select>
 
     <select id="selectByQuery" parameterType="org.apache.shenyu.admin.model.query.RuleQuery" resultMap="BaseResultMap">

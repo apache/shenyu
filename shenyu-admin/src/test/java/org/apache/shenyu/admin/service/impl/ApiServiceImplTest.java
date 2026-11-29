@@ -35,7 +35,6 @@ import org.apache.shenyu.admin.service.SelectorService;
 import org.apache.shenyu.admin.service.register.ShenyuClientRegisterService;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.Constants;
-import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.enums.ApiHttpMethodEnum;
 import org.apache.shenyu.common.enums.ApiSourceEnum;
 import org.apache.shenyu.common.enums.ApiStateEnum;
@@ -160,9 +159,9 @@ public class ApiServiceImplTest {
         when(ruleService.searchByCondition(any(RuleQueryCondition.class))).thenReturn(Arrays.asList(exactRule, longerRule, sameNameInOtherSelector));
         when(selectorService.findByNameAndPluginNameAndNamespaceId("/order", PluginEnum.DIVIDE.getName(), Constants.SYS_DEFAULT_NAMESPACE_ID))
                 .thenReturn(SelectorDO.builder().id("registered-selector").build());
-        when(ruleService.findBySelectorIdAndName("registered-selector", "/order/get"))
-                .thenReturn(RuleDO.builder().id("rule-exact").ruleName("/order/get").build());
-        when(ruleService.findBySelectorId("registered-selector")).thenReturn(List.of(RuleData.builder().id("rule-longer").build()));
+        when(ruleService.listBySelectorIdAndName("registered-selector", "/order/get"))
+                .thenReturn(List.of(RuleDO.builder().id("rule-exact").ruleName("/order/get").build()));
+        when(ruleService.hasRulesForSelector("registered-selector")).thenReturn(true);
 
         apiServiceImpl.delete(Collections.singletonList("api-1"));
 
@@ -195,8 +194,8 @@ public class ApiServiceImplTest {
         when(apiMapper.deleteByIds(List.of("api-1"))).thenReturn(1);
         when(selectorService.findByNameAndPluginNameAndNamespaceId("/order", PluginEnum.DIVIDE.getName(), Constants.SYS_DEFAULT_NAMESPACE_ID))
                 .thenReturn(SelectorDO.builder().id("registered-selector").build());
-        when(ruleService.findBySelectorIdAndName("registered-selector", "/order/get"))
-                .thenReturn(RuleDO.builder().id("rule-uppercase").ruleName("/order/GET").build());
+        when(ruleService.listBySelectorIdAndName("registered-selector", "/order/get"))
+                .thenReturn(List.of(RuleDO.builder().id("rule-uppercase").ruleName("/order/GET").build()));
 
         apiServiceImpl.delete(List.of("api-1"));
 
