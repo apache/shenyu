@@ -53,4 +53,28 @@ public interface NamespaceUserRoleMapper {
      * @return rows int
      */
     int delete(String id);
+
+    /**
+     * delete the role bindings in the namespaces.
+     *
+     * @param namespaceIdList namespace ids
+     * @return the count of deleted rows
+     */
+    int deleteByNamespaceIdList(@Param("namespaceIdList") List<String> namespaceIdList);
+
+    /**
+     * delete the namespace role bindings of the users.
+     *
+     * @param userIdList user ids
+     * @return the count of deleted rows
+     */
+    int deleteByUserIdList(@Param("userIdList") List<String> userIdList);
+
+    /**
+     * delete the namespace bindings of the roles.
+     *
+     * @param roleIdList role ids
+     * @return the count of deleted rows
+     */
+    int deleteByRoleIdList(@Param("roleIdList") List<String> roleIdList);
 }

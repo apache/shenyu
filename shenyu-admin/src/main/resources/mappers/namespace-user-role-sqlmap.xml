@@ -66,4 +66,31 @@
           FROM namespace_user_role
          WHERE id = #{id, jdbcType=VARCHAR}
     </delete>
+
+    <delete id="deleteByNamespaceIdList">
+        DELETE
+          FROM namespace_user_role
+         WHERE namespace_id in
+         <foreach collection="namespaceIdList" index="index" item="namespaceId" open="(" separator="," close=")">
+             #{namespaceId, jdbcType=VARCHAR}
+         </foreach>
+    </delete>
+
+    <delete id="deleteByUserIdList">
+        DELETE
+          FROM namespace_user_role
+         WHERE user_id in
+         <foreach collection="userIdList" index="index" item="userId" open="(" separator="," close=")">
+             #{userId, jdbcType=VARCHAR}
+         </foreach>
+    </delete>
+
+    <delete id="deleteByRoleIdList">
+        DELETE
+          FROM namespace_user_role
+         WHERE role_id in
+         <foreach collection="roleIdList" index="index" item="roleId" open="(" separator="," close=")">
+             #{roleId, jdbcType=VARCHAR}
+         </foreach>
+    </delete>
 </mapper>

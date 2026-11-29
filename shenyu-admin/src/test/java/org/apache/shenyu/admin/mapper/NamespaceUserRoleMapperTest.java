@@ -92,6 +92,26 @@ public class NamespaceUserRoleMapperTest extends AbstractSpringIntegrationTest {
     }
 
     @Test
+    public void testDeleteByNamespaceUserAndRoleIdList() {
+        final NamespaceUserRoleDO otherNamespace = buildNamespaceUserRoleDO(OTHER_NAMESPACE_ID, ADMIN_USER_ID, ADMIN_ROLE_ID);
+        final NamespaceUserRoleDO otherUser = buildNamespaceUserRoleDO(OTHER_NAMESPACE_ID, "2", ADMIN_ROLE_ID);
+        final NamespaceUserRoleDO otherRole = buildNamespaceUserRoleDO(OTHER_NAMESPACE_ID, "2", DEFAULT_ROLE_ID);
+        namespaceUserRoleMapper.insert(otherNamespace);
+        namespaceUserRoleMapper.insert(otherUser);
+        namespaceUserRoleMapper.insert(otherRole);
+
+        assertEquals(1, namespaceUserRoleMapper.deleteByNamespaceIdList(List.of(NAMESPACE_ID)));
+        assertTrue(namespaceUserRoleMapper.findByUserIdAndNamespaceId(ADMIN_USER_ID, NAMESPACE_ID).isEmpty());
+        assertEquals(1, namespaceUserRoleMapper.deleteByUserIdList(List.of(ADMIN_USER_ID)));
+        assertTrue(namespaceUserRoleMapper.findByUserIdAndNamespaceId(ADMIN_USER_ID, OTHER_NAMESPACE_ID).isEmpty());
+        assertEquals(1, namespaceUserRoleMapper.deleteByRoleIdList(List.of(DEFAULT_ROLE_ID)));
+        final List<NamespaceUserRoleDO> remaining = namespaceUserRoleMapper.findByUserIdAndNamespaceId("2", OTHER_NAMESPACE_ID);
+        assertEquals(1, remaining.size());
+        assertEquals(otherUser.getId(), remaining.get(0).getId());
+        namespaceUserRoleMapper.delete(otherUser.getId());
+    }
+
+    @Test
     public void testInsertDuplicateBinding() {
         NamespaceUserRoleDO duplicate = buildNamespaceUserRoleDO(NAMESPACE_ID, ADMIN_USER_ID, ADMIN_ROLE_ID);
         assertThrows(DuplicateKeyException.class, () -> namespaceUserRoleMapper.insert(duplicate));

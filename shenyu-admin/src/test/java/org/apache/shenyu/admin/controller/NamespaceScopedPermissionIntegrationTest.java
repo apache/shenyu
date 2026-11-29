@@ -100,7 +100,7 @@ public final class NamespaceScopedPermissionIntegrationTest extends AbstractSpri
         dividePluginId = jdbcTemplate.queryForObject("SELECT id FROM plugin WHERE name = 'divide'", String.class);
         grpcPluginId = jdbcTemplate.queryForObject("SELECT id FROM plugin WHERE name = 'grpc'", String.class);
         for (String namespace : NAMESPACES) {
-            jdbcTemplate.update("INSERT INTO namespace (id, namespace_id, name, description) VALUES (?, ?, ?, ?)", namespace, namespace, namespace, namespace);
+            insertNamespace(namespace);
         }
         adminToken = login("admin");
     }
@@ -222,6 +222,18 @@ public final class NamespaceScopedPermissionIntegrationTest extends AbstractSpri
         assertTrue(authOfA.contains(LIST) && authOfA.contains(EDIT), authOfA.toString());
         assertTrue(authOfB.contains(LIST), authOfB.toString());
         assertFalse(authOfB.contains(EDIT), authOfB.toString());
+    }
+
+    @Test
+    public void testBindingsDoNotOutliveTheirNamespace() throws Exception {
+        final String token = loginAsEditorInAAndReaderInB();
+
+        assertEquals(CommonErrorCode.SUCCESSFUL, send(adminToken, HttpMethod.DELETE, "/namespace/batch", "[\"" + NAMESPACE_A + "\"]"));
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(1) FROM namespace_user_role WHERE namespace_id = ?", Integer.class, NAMESPACE_A));
+
+        // a namespace created later under the same namespace id does not inherit the bindings of the deleted one
+        insertNamespace(NAMESPACE_A);
+        assertWritesDenied(token, NAMESPACE_A, dividePluginId);
     }
 
     @Test
@@ -363,6 +375,10 @@ public final class NamespaceScopedPermissionIntegrationTest extends AbstractSpri
             jdbcTemplate.update("INSERT INTO namespace_user_rel (id, namespace_id, user_id) VALUES (?, ?, ?)", nextName(), namespace, id);
         }
         return id;
+    }
+
+    private void insertNamespace(final String namespace) {
+        jdbcTemplate.update("INSERT INTO namespace (id, namespace_id, name, description) VALUES (?, ?, ?, ?)", namespace, namespace, namespace, namespace);
     }
 
     private void bindGlobally(final String userId, final String roleId) {
