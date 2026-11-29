@@ -34,6 +34,7 @@ import org.apache.shenyu.admin.service.impl.RuleServiceImpl;
 import org.apache.shenyu.admin.service.permission.PluginDataPermissionChecker;
 import org.apache.shenyu.admin.service.publish.RuleEventPublisher;
 import org.apache.shenyu.admin.utils.ZipUtil;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.common.constant.ExportImportConstants;
 import org.apache.shenyu.common.exception.CommonErrorCode;
 import org.apache.shenyu.common.utils.JsonUtils;
@@ -109,7 +110,8 @@ public final class ConfigsServiceTest {
     @BeforeEach
     public void setUp() {
         configsService = new ConfigsServiceImpl(appAuthService, pluginService, namespacePluginService, pluginHandleService, selectorService, ruleService,
-                metaDataService, shenyuDictService, proxySelectorService, discoveryService, discoveryUpstreamService, Collections.emptyList());
+                metaDataService, shenyuDictService, proxySelectorService, discoveryService, discoveryUpstreamService, Collections.emptyList(),
+                mock(NamespacePermissionResolver.class));
         ReflectionTestUtils.setField(configsService, "maxEntrySize", MAX_ENTRY_SIZE);
         ReflectionTestUtils.setField(configsService, "maxTotalSize", MAX_TOTAL_SIZE);
         ReflectionTestUtils.setField(configsService, "maxEntryCount", MAX_ENTRY_COUNT);
@@ -176,7 +178,8 @@ public final class ConfigsServiceTest {
                 mock(PluginDataPermissionChecker.class));
         ConfigsServiceImpl importService = new ConfigsServiceImpl(appAuthService, pluginService, namespacePluginService,
                 pluginHandleService, selectorService, ruleServiceImpl, metaDataService, shenyuDictService,
-                proxySelectorService, discoveryService, discoveryUpstreamService, Collections.emptyList());
+                proxySelectorService, discoveryService, discoveryUpstreamService, Collections.emptyList(),
+                mock(NamespacePermissionResolver.class));
         ReflectionTestUtils.setField(importService, "maxEntrySize", MAX_ENTRY_SIZE);
         ReflectionTestUtils.setField(importService, "maxTotalSize", MAX_TOTAL_SIZE);
         ReflectionTestUtils.setField(importService, "maxEntryCount", MAX_ENTRY_COUNT);

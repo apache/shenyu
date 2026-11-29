@@ -85,7 +85,6 @@ public class ConfigsExportImportController {
      * @return ZIP archive
      */
     @PostMapping("/exportBySelectors")
-    @RequiresPermissions("system:manager:exportConfig")
     public ResponseEntity<byte[]> exportConfigsBySelectors(@Valid @RequestBody final SelectorExportDTO request, final HttpServletResponse response) {
         byte[] archive = selectiveConfigsExportService.export(request);
         HttpHeaders headers = new HttpHeaders();
@@ -122,7 +121,6 @@ public class ConfigsExportImportController {
      * @return the shenyu result
      */
     @GetMapping("/exportByNamespace")
-    @RequiresPermissions("system:manager:exportConfig")
     public ResponseEntity<byte[]> exportConfigsByNamespace(final String namespace, final HttpServletResponse response) {
         ShenyuAdminResult result = configsService.configsExport(namespace);
         if (!Objects.equals(CommonErrorCode.SUCCESSFUL, result.getCode())) {
