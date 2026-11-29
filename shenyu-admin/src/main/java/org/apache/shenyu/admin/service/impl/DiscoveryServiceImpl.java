@@ -49,6 +49,7 @@ import org.apache.shenyu.admin.service.DiscoveryService;
 import org.apache.shenyu.admin.service.SelectorService;
 import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.transfer.DiscoveryTransfer;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.exception.ShenyuException;
@@ -80,6 +81,10 @@ public class DiscoveryServiceImpl implements DiscoveryService {
 
     private static final Logger LOG = LoggerFactory.getLogger(DiscoveryServiceImpl.class);
 
+    private static final String EDIT_PERMISSION = "system:plugin:edit";
+
+    private static final String DELETE_PERMISSION = "system:plugin:delete";
+
     private final DiscoveryMapper discoveryMapper;
 
     private final ProxySelectorMapper proxySelectorMapper;
@@ -98,6 +103,8 @@ public class DiscoveryServiceImpl implements DiscoveryService {
 
     private final TransactionTemplate discoveryActivation;
 
+    private final NamespacePermissionResolver namespacePermissionResolver;
+
     public DiscoveryServiceImpl(final DiscoveryMapper discoveryMapper,
                                 final ProxySelectorMapper proxySelectorMapper,
                                 final DiscoveryRelMapper discoveryRelMapper,
@@ -106,7 +113,8 @@ public class DiscoveryServiceImpl implements DiscoveryService {
                                 final SelectorMapper selectorMapper,
                                 final DiscoveryProcessorHolder discoveryProcessorHolder,
                                 final RegistrationFencingGuard registrationFencingGuard,
-                                final PlatformTransactionManager transactionManager) {
+                                final PlatformTransactionManager transactionManager,
+                                final NamespacePermissionResolver namespacePermissionResolver) {
         this.discoveryMapper = discoveryMapper;
         this.discoveryProcessorHolder = discoveryProcessorHolder;
         this.proxySelectorMapper = proxySelectorMapper;
@@ -117,6 +125,7 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         this.registrationFencingGuard = registrationFencingGuard;
         this.discoveryActivation = new TransactionTemplate(transactionManager);
         this.discoveryActivation.setPropagationBehavior(TransactionDefinition.PROPAGATION_NOT_SUPPORTED);
+        this.namespacePermissionResolver = namespacePermissionResolver;
     }
 
     @Override
@@ -170,7 +179,14 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         if (discoveryDTO.hasDiscoveryBinding()) {
             throw new UnsupportedDiscoveryBindingException();
         }
-        return StringUtils.isBlank(discoveryDTO.getId()) ? this.create(discoveryDTO) : this.update(discoveryDTO);
+        if (StringUtils.isBlank(discoveryDTO.getId())) {
+            // nothing is stored yet, so the namespace is the one the discovery is created in
+            namespacePermissionResolver.requirePermission(discoveryDTO.getNamespaceId(), EDIT_PERMISSION);
+            return this.create(discoveryDTO);
+        }
+        // authorized against the namespace the discovery is stored in, whichever namespace the request names
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(discoveryMapper.selectById(discoveryDTO.getId())), EDIT_PERMISSION);
+        return this.update(discoveryDTO);
     }
 
     @Override
@@ -262,12 +278,14 @@ public class DiscoveryServiceImpl implements DiscoveryService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public String delete(final String discoveryId, final String namespaceId) {
+        DiscoveryDO discoveryDO = discoveryMapper.selectById(discoveryId);
+        // authorized against the namespace the discovery is stored in, whichever namespace the request names
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(discoveryDO), DELETE_PERMISSION);
         List<DiscoveryHandlerDO> discoveryHandlerDOS = discoveryHandlerMapper.selectByDiscoveryId(discoveryId);
         if (CollectionUtils.isNotEmpty(discoveryHandlerDOS)) {
             LOG.warn("shenyu this discovery has discoveryHandler can't be delete");
             throw new ShenyuException("shenyu this discovery has discoveryHandler can't be delete");
         }
-        DiscoveryDO discoveryDO = discoveryMapper.selectById(discoveryId);
         if (Objects.isNull(discoveryDO) || !Objects.equals(discoveryDO.getNamespaceId(), namespaceId)) {
             LOG.warn("shenyu discovery {} is not found in namespace {}", discoveryId, namespaceId);
             throw new ShenyuException("shenyu this discovery is not found in current namespace");
@@ -276,6 +294,14 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         discoveryProcessor.removeDiscovery(discoveryDO);
         discoveryMapper.delete(discoveryId, namespaceId);
         return ShenyuResultMessage.DELETE_SUCCESS;
+    }
+
+    /**
+     * The namespace the discovery is stored in, or none for a discovery that does not exist,
+     * which leaves only the grant of a global role to permit the request.
+     */
+    private String persistedNamespaceOf(final DiscoveryDO discoveryDO) {
+        return Objects.isNull(discoveryDO) ? null : discoveryDO.getNamespaceId();
     }
 
     private DiscoveryVO create(final DiscoveryDTO discoveryDTO) {
