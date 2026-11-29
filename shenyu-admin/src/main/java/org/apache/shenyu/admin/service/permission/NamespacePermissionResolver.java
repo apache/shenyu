@@ -15,7 +15,6 @@
  * limitations under the License.
  */
 
-
 package org.apache.shenyu.admin.service.permission;
 
 import org.apache.commons.lang3.StringUtils;

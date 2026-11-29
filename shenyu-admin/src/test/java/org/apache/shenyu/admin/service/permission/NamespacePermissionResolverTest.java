@@ -15,7 +15,6 @@
  * limitations under the License.
  */
 
-
 package org.apache.shenyu.admin.service.permission;
 
 import org.apache.shenyu.admin.config.properties.DashboardProperties;

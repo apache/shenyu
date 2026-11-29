@@ -15,7 +15,6 @@
  * limitations under the License.
  */
 
-
 package org.apache.shenyu.admin.model.entity;
 
 import java.sql.Timestamp;
