@@ -161,6 +161,23 @@ public final class NamespaceScopedPermissionIntegrationTest extends AbstractSpri
     }
 
     @Test
+    public void testRuleCannotLeaveTheNamespaceItIsAuthorizedIn() throws Exception {
+        final String token = loginAsEditorInAAndReaderInB();
+        final String selectorA = createSelector(adminToken, NAMESPACE_A, dividePluginId);
+        final String selectorB = createSelector(adminToken, NAMESPACE_B, dividePluginId);
+        final String ruleA = createRule(token, NAMESPACE_A, selectorA);
+
+        // the update is authorized in namespace A, where the rule is stored, so it cannot move the rule under namespace B
+        assertEquals(CommonErrorCode.ERROR, send(token, HttpMethod.PUT, "/rule/" + ruleA, rule(NAMESPACE_A, selectorB, nextName())));
+        assertEquals(selectorA, jdbcTemplate.queryForObject("SELECT selector_id FROM rule WHERE id = ?", String.class, ruleA));
+
+        // the create is authorized in namespace A, where the selector is stored, so it cannot store the rule in namespace B
+        final String escapedRule = nextName();
+        assertEquals(CommonErrorCode.ERROR, send(token, HttpMethod.POST, "/rule", rule(NAMESPACE_B, selectorA, escapedRule)));
+        assertEquals(0, count("rule", escapedRule));
+    }
+
+    @Test
     public void testPluginGrantsOfANamespaceRoleAreLimitedToThatPluginAndNamespace() throws Exception {
         final String role = createRole("divide", DIVIDE_GRANTS);
         final String user = createUser("divide-in-a");
