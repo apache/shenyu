@@ -1,0 +1,78 @@
+# Kubernetes Autoscaling and Graceful Draining Guide
+
+This guide documents Apache ShenYu's standard gateway autoscaling metrics, mutually exclusive replica ownership between ShenYu Admin and Kubernetes autoscalers (HPA / KEDA), and safe scale-down coordination with graceful draining.
+
+## 1. Mutually Exclusive Replica Ownership
+
+Only **one** controller may write `Deployment/scale` replicas for a gateway Deployment:
+
+| Ownership Mode | `shenyu.k8s.scale.controller` | `shenyu.k8s.scale.enabled` | Who Writes Replicas | Recommended For |
+|---|---|---|---|---|
+| Disabled | `DISABLED` (or omitted) | `false` | None (static Deployment) | Non-K8s or static clusters |
+| External (HPA / KEDA) | `EXTERNAL` | `false` or `true` (Admin ignores writes) | Kubernetes HPA v2 **or** KEDA (not both) | Production Kubernetes clusters |
+| Admin-Managed | `ADMIN` (or omitted) | `true` | `shenyu-admin` (`KubernetesScaler`) | Legacy Admin-driven policy setups |
+
+> **Important**: Never run `shenyu-admin` in `ADMIN` mode alongside a Kubernetes HPA or KEDA `ScaledObject`, and never deploy both a standalone `HorizontalPodAutoscaler` and a KEDA `ScaledObject` targeting the same Deployment.
+
+## 2. Standard Gateway Autoscaling Metrics
+
+Enable the existing Prometheus exporter on `shenyu-bootstrap`:
+
+```yaml
+shenyu:
+  metrics:
+    enabled: true
+    name: prometheus
+    host: 0.0.0.0
+    port: 8090
+```
+
+The built-in `GatewayAutoscalingMetricsCollector` exports the following strictly bounded metrics on port `8090` (no `micrometer-registry-prometheus` dependency required):
+
+| Metric Name | Type | Labels (Bounded) | Description |
+|---|---|---|---|
+| `shenyu_gateway_requests_inflight` | Gauge | none | Active gateway requests currently executing in `ShenyuWebHandler` |
+| `shenyu_gateway_streams_active` | Gauge | `protocol` (`sse`, `websocket`) | Active long-lived SSE and WebSocket sessions (both series always emitted, including `0`) |
+| `shenyu_gateway_draining` | Gauge | none (`0` / `1`) | `1` when the instance has entered graceful draining, `0` when serving |
+| `shenyu_gateway_threadpool_active_threads` | Gauge | `pool` (`shared`) | Active worker threads in the data-plane shared executor |
+| `shenyu_gateway_threadpool_max_threads` | Gauge | `pool` (`shared`) | Configured maximum threads in the shared executor |
+| `shenyu_gateway_threadpool_queue_size` | Gauge | `pool` (`shared`) | Queued task backlog in the shared executor |
+| `shenyu_gateway_threadpool_rejected_total` | Counter | `pool` (`shared`) | Cumulative rejected executions in the shared executor |
+| `shenyu_httpclient_pool_pending_acquires` | Gauge | `pool` (default + configured `pool-groups`) | Current pending HTTP client connection acquisitions |
+| `shenyu_httpclient_pool_max_connections` | Gauge | `pool` | Configured maximum connections per pool |
+| `shenyu_httpclient_pool_max_pending_acquires` | Gauge | `pool` | Configured maximum pending acquires per pool |
+| `shenyu_httpclient_pool_acquire_total` | Counter | `pool`, `outcome` (`success`, `timeout`, `rejected`, `cancelled`, `error`) | Cumulative connection acquisition outcomes (`PoolAcquirePendingLimitException` is reported as `rejected`) |
+
+Logging queue saturation continues to be exported by `LoggingQueueMetricsCollector` (`shenyu_logging_queue_size`, `shenyu_logging_queue_capacity`, `shenyu_logging_queue_dropped_total`).
+
+## 3. Graceful Shutdown and Drain Coordination
+
+When Kubernetes terminates a gateway Pod during scale-down or rollout:
+
+1. `preStop` sleeps (e.g., `10s`) while EndpointSlice / Ingress controllers stop routing new traffic.
+2. Spring triggers `SmartLifecycle` shutdown in descending phase order:
+   - `GatewayDrainLifecycle` (`phase = Integer.MAX_VALUE`) immediately sets `shenyu_gateway_draining = 1` and publishes `ReadinessState.REFUSING_TRAFFIC` so Spring Boot's native `readiness` probe flips to `OUT_OF_SERVICE` while leaving `liveness` unaffected.
+   - Spring Boot's `WebServerGracefulShutdownLifecycle` (`Integer.MAX_VALUE - 1024`) drains active HTTP/streaming requests up to `spring.lifecycle.timeout-per-shutdown-phase`.
+   - `ShenyuThreadPoolExecutorDestructor` (`Integer.MAX_VALUE - 4096`) shuts down the shared data-plane thread pool only **after** web server draining finishes.
+3. Size `terminationGracePeriodSeconds` strictly greater than `preStop + spring.lifecycle.timeout-per-shutdown-phase` (for example: `10s + 30s + 20s margin = 60s`).
+
+## 4. Admin Scaling Safety Guards (`shenyu.k8s.scale.*`)
+
+When operating in `ADMIN` mode, configure safety bounds in `shenyu-admin/src/main/resources/application.yml` (no database schema changes required):
+
+- `min-replicas` (default `1`) and `max-replicas` (default `20`): hard bounds enforced on all scaling policies.
+- `scale-up-stabilization-ms` (default `60000`), `scale-down-stabilization-ms` (default `300000`), `startup-grace-ms` (default `120000`): cooldown and cold-start protection windows.
+- `max-metric-staleness-ms` (default `60000`): rejects Prometheus responses whose returned timestamp (`value[0]`) lags the local clock beyond this window and fails safe to `HOLD` on scale-down. Note that `/api/v1/query` stamps `value[0]` with the query evaluation time, so detecting missing scrapes relies on Prometheus's native staleness handling and `lookback-delta` returning empty results (which Admin also treats as missing / `HOLD`).
+- `block-scale-down-with-active-streams` (default `true`), `max-active-streams-for-scale-down` (default `0`), and `active-streams-query` (default `sum(shenyu_gateway_streams_active{namespace='%s', pod=~'%s.*'})`):
+  - Prevents QPS-only rules from scaling down Pods holding long-lived SSE or WebSocket streams (`INFO` log when streams exceed threshold; `WARN` log with troubleshooting hint when missing/stale/unreachable).
+  - **Prefix-overlap tip**: If multiple Deployments in the same namespace share a name prefix (for example `gateway` and `gateway-canary`), tighten the pod selector regex to a full Deployment pod-name pattern such as `pod=~'%s-[a-z0-9]+-[a-z0-9]+'`.
+- **DeploymentStatus gate**: Before every `SCALE_DOWN`, `KubernetesScaler` reads the Deployment once (`readNamespacedDeployment`) and skips scale-down if `observedGeneration < generation`, `status.replicas > spec.replicas` (extra/unreconciled replicas still counted in Deployment status), `updatedReplicas < spec.replicas`, `readyReplicas < spec.replicas`, or `unavailableReplicas > 0`. Note that Kubernetes excludes deleting (`Terminating`) Pods from active `status.replicas`, so this gate catches Deployment transition states rather than guaranteeing all terminating Pods have finished draining.
+
+## 5. Examples and Tested Versions
+
+Example manifests live under `shenyu-examples/shenyu-examples-http/k8s/autoscaling/`:
+
+- `shenyu-gateway-deployment-graceful.yml`: Gateway Deployment with graceful shutdown, probes, and `:8090` Prometheus scraping.
+- `prometheus-adapter-rules.yml`: Custom-metrics rules for `prometheus-adapter >= 0.11.x`.
+- `shenyu-gateway-hpa.yml`: Multi-metric Kubernetes `autoscaling/v2` HPA (Kubernetes `>= 1.26`).
+- `shenyu-gateway-keda-scaledobject.yml`: Optional KEDA `>= 2.12` (`keda.sh/v1alpha1`) alternative.
