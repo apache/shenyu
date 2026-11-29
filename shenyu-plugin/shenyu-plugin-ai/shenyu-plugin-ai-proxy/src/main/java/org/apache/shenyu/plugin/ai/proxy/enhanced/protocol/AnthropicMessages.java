@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.ShenyuAiRequest;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiUpstreamUsageTap;
 
 import java.util.Objects;
 
@@ -37,6 +38,12 @@ public final class AnthropicMessages implements AiProxyProtocol {
     @Override
     public boolean supportsAutoDetection() {
         return false;
+    }
+
+    @Override
+    public AiProtocolResponseInspector responseInspector() {
+        return (response, observation, stream) -> new AiUpstreamUsageTap(
+                observation, response.getHeaders(), stream, NAME, false).attach(response);
     }
 
     @Override

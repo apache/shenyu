@@ -25,6 +25,8 @@ import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.ledger.LedgerPriceBook;
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.AiProtocolConverterFactory;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.ConnectResponsesToChatConverter;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiResponses;
@@ -33,6 +35,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactor
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAi;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiCompatible;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiProviderOptions;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiProtocolRouteResolver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.WebClientAiProxyTransport;
@@ -307,9 +310,10 @@ class LedgerNetworkTest {
             AiProxyRetryProperties retries = new AiProxyRetryProperties(scenario.name().endsWith("RETRY") ? 1 : 0, 0, Duration.ZERO);
             retries.setRequestDeadline(Duration.ofSeconds(20));
             AiCallObserver observer = enabled ? AiCallObserver.select(context.getBeansOfType(AiCallObserver.class).values().stream().toList()) : null;
-            AiProxyEngine engine = new AiProxyEngine(new AiProxyProtocolFactory(List.of(new OpenAiChat(), new OpenAiResponses(), new AnthropicMessages())),
+            AiProxyEngine engine = AiProxyEngine.builder(new AiProxyProtocolFactory(List.of(new OpenAiChat(), new OpenAiResponses(), new AnthropicMessages())),
                     new AiProxyProviderFactory(List.of(new OpenAi(), new OpenAiCompatible("anthropic", OpenAiProviderOptions.anthropicMessages()))),
-                    new WebClientAiProxyTransport(WebClient.create()), retries, observer);
+                    new AiProtocolRouteResolver(new AiProtocolConverterFactory(List.of(new ConnectResponsesToChatConverter()))),
+                    new WebClientAiProxyTransport(WebClient.create())).retryProperties(retries).observer(observer).build();
             WebHandler exports = enabled ? RouterFunctions.toWebHandler((RouterFunction<ServerResponse>) context.getBean("ledgerExports"))
                     : exchange -> exchange.getResponse().setComplete();
             WebHandler routes = exchange -> {

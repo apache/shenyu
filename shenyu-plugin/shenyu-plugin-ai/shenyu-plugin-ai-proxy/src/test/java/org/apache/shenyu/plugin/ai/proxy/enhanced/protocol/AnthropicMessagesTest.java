@@ -48,7 +48,7 @@ class AnthropicMessagesTest {
         config.setBaseUrl("https://example.com");
         config.setApiKey("fixture-secret");
         OpenAiCompatible provider = new OpenAiCompatible("anthropic", OpenAiProviderOptions.anthropicMessages());
-        AiUpstreamRequest request = provider.buildRequest(protocol.decodeRequest(prepared.toString(), prepared), config);
+        AiUpstreamRequest request = provider.prepareRequest(protocol.decodeRequest(prepared.toString(), prepared), config).request();
         assertEquals("https://example.com/v1/messages", request.getUri().toString());
         assertEquals(List.of("fixture-secret"), request.getHeaders().get("x-api-key"));
         assertEquals(List.of("2023-06-01"), request.getHeaders().get("anthropic-version"));
