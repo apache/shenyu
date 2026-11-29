@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.scale.scaler;
 
 import org.apache.shenyu.admin.model.entity.ScalePolicyDO;
+import org.apache.shenyu.admin.scale.config.ScaleControllerMode;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.apache.shenyu.admin.scale.monitor.subject.MetricsMonitor;
 import org.apache.shenyu.admin.scale.scaler.cache.ScalePolicyCache;
@@ -34,6 +35,7 @@ import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
@@ -73,6 +75,7 @@ public final class ScaleServiceTest {
         when(kubernetesScaler.scaleByNum(anyInt())).thenReturn(true);
 
         final ScaleProperties properties = new ScaleProperties();
+        properties.setEnabled(true);
         properties.setMonitorInterval(1000L);
 
         service = new ScaleService(
@@ -274,6 +277,42 @@ public final class ScaleServiceTest {
         callback.getValue().run();
 
         verify(kubernetesScaler).scaleByNum(3);
+    }
+
+    @Test
+    public void testNonAdminControllerModeSkipsSchedulingAndScaling() {
+        final ScaleProperties externalProps = new ScaleProperties();
+        externalProps.setEnabled(true);
+        externalProps.setController(ScaleControllerMode.EXTERNAL);
+        externalProps.setMonitorInterval(1000L);
+        final MetricsMonitor monitor = mock(MetricsMonitor.class);
+        final ScaleService externalService = new ScaleService(
+                monitor, schedulerManager, policyCache, externalProps, kubernetesScaler, clock);
+
+        policyCache.initialize(List.of(
+                windowPolicy(3, now.plusSeconds(60), now.plusSeconds(120)),
+                policy("3", 1, 3)));
+        clearInvocations(schedulerManager, kubernetesScaler, monitor);
+
+        externalService.start();
+
+        verify(monitor, never()).onScalingStarted();
+        verify(schedulerManager, never()).registerMonitorTask(any(), any(), anyLong());
+        verify(schedulerManager, never()).registerOnceTask(any(), any(), any());
+        verifyNoInteractions(kubernetesScaler);
+
+        final ScaleProperties disabledProps = new ScaleProperties();
+        disabledProps.setMonitorInterval(1000L);
+        final ScaleService disabledService = new ScaleService(
+                monitor, schedulerManager, policyCache, disabledProps, kubernetesScaler, clock);
+        clearInvocations(schedulerManager, kubernetesScaler, monitor);
+
+        disabledService.start();
+
+        verify(monitor, never()).onScalingStarted();
+        verify(schedulerManager, never()).registerMonitorTask(any(), any(), anyLong());
+        verify(schedulerManager, never()).registerOnceTask(any(), any(), any());
+        verifyNoInteractions(kubernetesScaler);
     }
 
     private ScalePolicyDO windowPolicy(final int num, final Instant begin, final Instant end) {
