@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.service.manager.impl;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import org.apache.shenyu.admin.model.bean.DocInfo;
 import org.apache.shenyu.admin.model.bean.DocItem;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InjectMocks;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -198,6 +200,50 @@ public class SwaggerDocParserTest {
         if (includeOk) {
             responses.add("200", okHasSchema ? responseWithSchema(swagger, "Ok") : new JsonObject());
         }
+        assertResponseFields(docRoot, responses, expectedField.isEmpty() ? List.of() : List.of(expectedField));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"type\":\"array\"}", "{\"type\":\"array\",\"items\":true}", "{\"type\":\"array\",\"items\":{}}",
+            "false", "{\"type\":\"array\",\"items\":{\"$ref\":\"\"}}"})
+    public void testOpenApi31SkipsSchemaWithoutAReference(final String schema) {
+        JsonObject docRoot = GsonUtils.getInstance().fromJson("""
+                {"openapi":"3.1.0","components":{"schemas":{}}}
+                """, JsonObject.class);
+        docRoot.getAsJsonObject("components").getAsJsonObject("schemas").add("Created", responseModel("createdId"));
+        JsonObject responses = new JsonObject();
+        JsonObject response = responseWithSchema(false, "Created");
+        response.getAsJsonObject("content").getAsJsonObject("application/json")
+                .add("schema", GsonUtils.getInstance().fromJson(schema, JsonElement.class));
+        responses.add("201", response);
+        assertResponseFields(docRoot, responses, List.of());
+
+        responses.add("202", responseWithSchema(false, "Created"));
+        assertResponseFields(docRoot, responses, List.of("createdId"));
+    }
+
+    @Test
+    public void testOpenApi31ImportsReferencedArrayItems() {
+        JsonObject docRoot = GsonUtils.getInstance().fromJson("""
+                {"openapi":"3.1.0","components":{"schemas":{}}}
+                """, JsonObject.class);
+        docRoot.getAsJsonObject("components").getAsJsonObject("schemas").add("Created", responseModel("createdId"));
+        JsonObject responses = GsonUtils.getInstance().fromJson("""
+                {"201":{"description":"Created","content":{"application/json":{"schema":{
+                  "type":"array","items":{"$ref":"#/components/schemas/Created"}
+                }}}}}
+                """, JsonObject.class);
+        List<DocParameter> fields = responseFields(docRoot, responses);
+        assertEquals(1, fields.size());
+        assertEquals("items", fields.get(0).getName());
+        assertEquals(List.of("createdId"), fields.get(0).getRefs().stream().map(DocParameter::getName).toList());
+    }
+
+    private void assertResponseFields(final JsonObject docRoot, final JsonObject responses, final List<String> expectedFields) {
+        assertEquals(expectedFields, responseFields(docRoot, responses).stream().map(DocParameter::getName).toList());
+    }
+
+    private List<DocParameter> responseFields(final JsonObject docRoot, final JsonObject responses) {
         JsonObject operation = new JsonObject();
         operation.add("responses", responses);
         JsonObject pathItem = new JsonObject();
@@ -207,8 +253,7 @@ public class SwaggerDocParserTest {
         docRoot.add("paths", paths);
 
         DocInfo result = swaggerDocParser.parseJson(docRoot);
-        List<DocParameter> parameters = result.getDocModuleList().get(0).getDocItems().get(0).getResponseParameters();
-        assertEquals(expectedField.isEmpty() ? List.of() : List.of(expectedField), parameters.stream().map(DocParameter::getName).toList());
+        return result.getDocModuleList().get(0).getDocItems().get(0).getResponseParameters();
     }
 
     private JsonObject responseModel(final String fieldName) {
