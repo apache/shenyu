@@ -24,12 +24,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.math.BigDecimal;
-import java.math.MathContext;
+import java.math.BigInteger;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * RFC 8785 (JSON Canonicalization Scheme) canonicalizer for the MCP tools/list canonicalization fixtures: a test utility, not
@@ -41,9 +42,10 @@ import java.util.List;
  * units (section 3.2.3). Every JSON number is taken as a double, so an integer that a double cannot hold is rounded the way the
  * RFC requires: 9007199254740993 (2^53 + 1) is written as 9007199254740992. A lone surrogate is rejected (section 3.2.2.2).</p>
  *
- * <p>The shortest-form search by BigDecimal rounding matches every measured case (the Appendix B rows and these fixtures), but it
- * is not proven for every double; the tests therefore compare against the expected literals in the fixtures, not against this
- * writer.</p>
+ * <p>The shortest form is searched in the double's exact round-trip interval (every n-digit decimal in it, checked with
+ * Double.parseDouble), the nearest one taken, as ECMA-262 Number::toString prescribes; the rounding of the exact value alone
+ * misses candidates at powers of two, where the interval is asymmetric. The tests still compare against expected literals (the
+ * fixtures and a Node-generated table of the powers of two and their neighbours), not against this writer.</p>
  */
 public final class Rfc8785TestCanonicalizer {
 
@@ -51,6 +53,8 @@ public final class Rfc8785TestCanonicalizer {
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build());
 
     private static final int MAX_SIGNIFICANT_DIGITS = 17;
+
+    private static final BigDecimal TWO = BigDecimal.valueOf(2);
 
     private static final int MAX_FIXED_EXPONENT = 21;
 
@@ -192,17 +196,75 @@ public final class Rfc8785TestCanonicalizer {
     }
 
     /**
-     * The fewest significant digits that read back as the same double, nearest to the exact value (ECMA-262 7.1.12.1).
+     * The fewest significant digits that read back as the same double, nearest to the exact value (ECMA-262 6.1.6.1.20 step 5,
+     * RFC 8785 section 3.2.2.3).
+     *
+     * <p>The double's round-trip interval is computed exactly: its bounds are the midpoints between the double and its two
+     * neighbouring doubles (at a power of two the lower half is half as wide, since the neighbour below is closer), and a bound
+     * itself reads back as this double only when the significand is even (the parse rounds half to even). For n = 1 to 17 every
+     * n-digit decimal in the interval is listed (the interval's ends rounded to n digits give its first and last one) and checked
+     * with {@link Double#parseDouble}; at the first n with a candidate that reads back, the one nearest to the exact value is
+     * taken, the one with the even last digit on a tie.</p>
      */
     private static BigDecimal shortestRoundTrip(final double value) {
         final BigDecimal exact = new BigDecimal(value);
-        for (int precision = 1; precision < MAX_SIGNIFICANT_DIGITS; precision++) {
-            final BigDecimal candidate = exact.round(new MathContext(precision, RoundingMode.HALF_EVEN));
-            if (Double.parseDouble(candidate.toString()) == value) {
-                return candidate.stripTrailingZeros();
+        final BigDecimal below = new BigDecimal(Math.nextDown(value));
+        final double next = Math.nextUp(value);
+        final BigDecimal above = Double.isInfinite(next) ? exact.add(new BigDecimal(Math.ulp(value))) : new BigDecimal(next);
+        final BigDecimal low = exact.add(below).divide(TWO);
+        final BigDecimal high = exact.add(above).divide(TWO);
+        for (int digits = 1; digits <= MAX_SIGNIFICANT_DIGITS; digits++) {
+            final BigDecimal chosen = nearestCandidate(value, exact, low, high, digits);
+            if (Objects.nonNull(chosen)) {
+                return chosen.stripTrailingZeros();
             }
         }
-        return exact.round(new MathContext(MAX_SIGNIFICANT_DIGITS, RoundingMode.HALF_EVEN)).stripTrailingZeros();
+        throw new IllegalStateException("no decimal of at most 17 digits reads back as " + value);
+    }
+
+    /**
+     * The n-digit decimal in [low, high] that reads back as the value and is nearest to its exact value (the even last digit on a
+     * tie), or null if none reads back. The interval can cross a power of ten, so both decimal exponents of its ends are tried.
+     */
+    private static BigDecimal nearestCandidate(final double value, final BigDecimal exact, final BigDecimal low, final BigDecimal high, final int digits) {
+        BigDecimal best = null;
+        BigInteger bestDigits = null;
+        BigDecimal bestDistance = null;
+        final int lowShift = exponentOf(low) - digits + 1;
+        final int highShift = exponentOf(high) - digits + 1;
+        for (int shift : lowShift == highShift ? new int[] {lowShift} : new int[] {lowShift, highShift}) {
+            final BigInteger first = low.scaleByPowerOfTen(-shift).setScale(0, RoundingMode.CEILING).toBigIntegerExact()
+                    .max(BigInteger.TEN.pow(digits - 1));
+            final BigInteger last = high.scaleByPowerOfTen(-shift).setScale(0, RoundingMode.FLOOR).toBigIntegerExact()
+                    .min(BigInteger.TEN.pow(digits).subtract(BigInteger.ONE));
+            for (BigInteger k = first; k.compareTo(last) <= 0; k = k.add(BigInteger.ONE)) {
+                final BigDecimal candidate = new BigDecimal(k, -shift);
+                if (Double.parseDouble(candidate.toString()) != value) {
+                    continue;
+                }
+                final BigDecimal distance = candidate.subtract(exact).abs();
+                if (nearer(distance, k, bestDistance, bestDigits)) {
+                    best = candidate;
+                    bestDigits = k;
+                    bestDistance = distance;
+                }
+            }
+        }
+        return best;
+    }
+
+    /** Whether a candidate beats the best so far: nearer to the exact value, or as near with an even last digit (the best's odd). */
+    private static boolean nearer(final BigDecimal distance, final BigInteger digits, final BigDecimal bestDistance, final BigInteger bestDigits) {
+        if (Objects.isNull(bestDistance)) {
+            return true;
+        }
+        final int order = distance.compareTo(bestDistance);
+        return order < 0 || order == 0 && !digits.testBit(0) && bestDigits.testBit(0);
+    }
+
+    /** The decimal exponent of a positive BigDecimal: floor(log10(x)). */
+    private static int exponentOf(final BigDecimal x) {
+        return x.precision() - x.scale() - 1;
     }
 
     /**
