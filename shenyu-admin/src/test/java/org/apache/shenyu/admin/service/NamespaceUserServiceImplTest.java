@@ -22,6 +22,7 @@ import org.apache.shenyu.admin.mapper.NamespaceUserRelMapper;
 import org.apache.shenyu.admin.model.entity.NamespaceDO;
 import org.apache.shenyu.admin.model.entity.NamespaceUserRelDO;
 import org.apache.shenyu.admin.model.event.namespace.NamespaceCreatedEvent;
+import org.apache.shenyu.admin.service.impl.MachineMembershipCache;
 import org.apache.shenyu.admin.service.impl.NamespaceUserServiceImpl;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -43,6 +44,9 @@ import static org.mockito.Mockito.when;
 public final class NamespaceUserServiceImplTest {
     @Mock
     private NamespaceUserRelMapper mapper;
+
+    @Mock
+    private MachineMembershipCache machineMembershipCache;
 
     @InjectMocks
     private NamespaceUserServiceImpl service;

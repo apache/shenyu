@@ -29,6 +29,7 @@ import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
 import org.apache.shenyu.admin.model.vo.InstanceDiagnosticsVO;
 import org.apache.shenyu.admin.model.vo.InstanceInfoVO;
 import org.apache.shenyu.admin.service.InstanceInfoService;
+import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.service.PageService;
 import org.apache.shenyu.admin.service.impl.InstanceCheckService;
 import org.apache.shenyu.admin.service.impl.InstanceDiagnosticsService;
@@ -55,12 +56,16 @@ public class InstanceController implements PagedController<InstanceQueryConditio
 
     private final InstanceDiagnosticsService instanceDiagnosticsService;
 
+    private final MachineAccessPolicy machineAccessPolicy;
+
     public InstanceController(final InstanceInfoService instanceInfoService,
                               final InstanceCheckService instanceCheckService,
-                              final InstanceDiagnosticsService instanceDiagnosticsService) {
+                              final InstanceDiagnosticsService instanceDiagnosticsService,
+                              final MachineAccessPolicy machineAccessPolicy) {
         this.instanceInfoService = instanceInfoService;
         this.instanceCheckService = instanceCheckService;
         this.instanceDiagnosticsService = instanceDiagnosticsService;
+        this.machineAccessPolicy = machineAccessPolicy;
     }
 
     /**
@@ -150,6 +155,7 @@ public class InstanceController implements PagedController<InstanceQueryConditio
      */
     @PostMapping("/beat")
     public String beat(@Valid @RequestBody final InstanceBeatInfoDTO instanceBeatInfoDTO) {
+        machineAccessPolicy.requireHeartbeat(instanceBeatInfoDTO.getNamespaceId());
         boolean accepted = instanceCheckService.handleBeatInfo(instanceBeatInfoDTO);
         return accepted ? ShenyuResultMessage.SUCCESS : ShenyuResultMessage.PARAMETER_ERROR;
     }
