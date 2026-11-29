@@ -23,11 +23,14 @@ import java.util.concurrent.RejectedExecutionHandler;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
  * ShenyuThreadPoolExecutor.
  */
 public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements EagerExecutorService {
+
+    private final LongAdder rejectedCount = new LongAdder();
 
     public ShenyuThreadPoolExecutor(final int corePoolSize,
                                     final int maximumPoolSize,
@@ -38,6 +41,15 @@ public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements Eage
                                     final RejectedExecutionHandler handler) {
         super(corePoolSize, maximumPoolSize, keepAliveTime, unit, workQueue, threadFactory, handler);
         workQueue.setExecutor(this);
+    }
+
+    /**
+     * Get cumulative executions rejected after queue retry.
+     *
+     * @return cumulative rejected task count
+     */
+    public long getRejectedCount() {
+        return rejectedCount.sum();
     }
 
     @Override
@@ -55,7 +67,11 @@ public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements Eage
                 if (!queue.retryOffer(command, 0, TimeUnit.MILLISECONDS)) {
                     throw new RejectedExecutionException("Queue capacity is full.", e);
                 }
+            } catch (RejectedExecutionException retryRejected) {
+                rejectedCount.increment();
+                throw retryRejected;
             } catch (InterruptedException t) {
+                rejectedCount.increment();
                 throw new RejectedExecutionException(t);
             }
         }
