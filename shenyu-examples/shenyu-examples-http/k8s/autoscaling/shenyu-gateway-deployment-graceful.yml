@@ -1,0 +1,90 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Prerequisites:
+#   - Kubernetes >= 1.26
+#   - Apache ShenYu Bootstrap >= 2.7.3
+#   - When autoscaling with HPA or KEDA, set shenyu.k8s.scale.controller=EXTERNAL on shenyu-admin
+#     so only one controller writes Deployment replicas.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shenyu-bootstrap
+  namespace: shenyu
+  labels:
+    app: shenyu-bootstrap
+spec:
+  # Omit spec.replicas when managed by HPA or KEDA to avoid GitOps/controller drift.
+  selector:
+    matchLabels:
+      app: shenyu-bootstrap
+  template:
+    metadata:
+      labels:
+        app: shenyu-bootstrap
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8090"
+        prometheus.io/path: "/metrics"
+    spec:
+      # Must exceed preStop sleep (10s) + spring.lifecycle.timeout-per-shutdown-phase (30s) + safety margin.
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: shenyu-bootstrap
+          image: apache/shenyu-bootstrap:latest
+          ports:
+            - name: http
+              containerPort: 9195
+            - name: metrics
+              containerPort: 8090
+          env:
+            - name: SERVER_SHUTDOWN
+              value: "graceful"
+            - name: SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE
+              value: "30s"
+            - name: MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED
+              value: "true"
+            - name: SHENYU_METRICS_ENABLED
+              value: "true"
+            - name: SHENYU_METRICS_HOST
+              value: "0.0.0.0"
+            - name: SHENYU_METRICS_PORT
+              value: "8090"
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "2000m"
+              memory: "2Gi"
+          lifecycle:
+            preStop:
+              exec:
+                # Allow EndpointSlice / Ingress propagation before Spring begins draining.
+                command: ["/bin/sh", "-c", "sleep 10"]
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 3

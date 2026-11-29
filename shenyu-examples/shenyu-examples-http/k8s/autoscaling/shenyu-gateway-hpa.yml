@@ -1,0 +1,83 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Prerequisites:
+#   - Kubernetes >= 1.26 (autoscaling/v2)
+#   - metrics-server (for CPU resource metric)
+#   - Prometheus + prometheus-adapter configured with prometheus-adapter-rules.yml
+#   - shenyu-admin configured with shenyu.k8s.scale.controller=EXTERNAL (do NOT run Admin scaler or KEDA concurrently)
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: shenyu-bootstrap-hpa
+  namespace: shenyu
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: shenyu-bootstrap
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    # Active HTTP/streaming requests currently in flight per Pod.
+    - type: Pods
+      pods:
+        metric:
+          name: shenyu_gateway_requests_inflight
+        target:
+          type: AverageValue
+          averageValue: "100"
+    # Active SSE + WebSocket streams per Pod; prevents QPS-only scale-down during long-lived streams.
+    - type: Pods
+      pods:
+        metric:
+          name: shenyu_gateway_streams_active
+        target:
+          type: AverageValue
+          averageValue: "200"
+    # Upstream HTTP client connection-pool waiting queue per Pod.
+    - type: Pods
+      pods:
+        metric:
+          name: shenyu_httpclient_pool_pending_acquires
+        target:
+          type: AverageValue
+          averageValue: "10"
+    # Baseline CPU saturation safety net.
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 30
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 60
+        - type: Percent
+          value: 50
+          periodSeconds: 60
+      selectPolicy: Max
+    scaleDown:
+      # Conservative scale-down stabilization to protect long SSE/WebSocket workloads and cold-start Pods.
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
+      selectPolicy: Min
