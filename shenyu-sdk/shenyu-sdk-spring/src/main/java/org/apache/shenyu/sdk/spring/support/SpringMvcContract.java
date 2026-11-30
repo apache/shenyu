@@ -18,6 +18,7 @@
 package org.apache.shenyu.sdk.spring.support;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
 import org.apache.shenyu.sdk.spring.ShenyuClientFactoryBean;
@@ -84,9 +85,9 @@ public class SpringMvcContract extends Contract.BaseContract {
             if (StringUtils.isNotBlank(pathValue)) {
                 pathValue = resolve(pathValue);
                 // Append path from @RequestMapping if value is present on method
-                if (!pathValue.startsWith("/")
-                        && StringUtils.isNotBlank(shenyuClientFactoryBean.getPath())
-                        && !shenyuClientFactoryBean.getPath().endsWith("/")) {
+                final String clientPath = shenyuClientFactoryBean.getPath();
+                if (!StringUtils.isAllBlank(clientPath, pathValue)
+                        && !pathValue.startsWith("/") && !Strings.CS.endsWith(clientPath, "/")) {
                     pathValue = "/" + pathValue;
                 }
                 requestTemplate.setPath(pathValue);
