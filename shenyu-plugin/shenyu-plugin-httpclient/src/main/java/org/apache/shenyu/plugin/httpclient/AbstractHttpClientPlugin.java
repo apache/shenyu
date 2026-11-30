@@ -106,12 +106,12 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         final ShenyuContext shenyuContext = exchange.getAttribute(Constants.CONTEXT);
         Objects.requireNonNull(shenyuContext);
         final URI uri = exchange.getAttribute(Constants.HTTP_URI);
-        if (Objects.nonNull(guard)) {
-            guard.verify(exchange, uri);
-        }
         if (Objects.isNull(uri)) {
             Object error = ShenyuResultWrap.error(exchange, ShenyuResultEnum.CANNOT_FIND_URL);
             return WebFluxResultUtils.result(exchange, error);
+        }
+        if (Objects.nonNull(guard)) {
+            guard.verify(exchange, uri);
         }
         final long timeout = (long) Optional.ofNullable(exchange.getAttribute(Constants.HTTP_TIME_OUT)).orElse(DEFAULT_TIMEOUT_MILLIS);
         final Duration duration = Duration.ofMillis(timeout);
@@ -136,7 +136,7 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
     private void logRequestFailure(final HttpToolDispatchGuard guard, final Throwable error) {
         if (Objects.nonNull(guard)) {
             // A connector exception may embed the outbound Authorization header.
-            LOG.error("Delegated HTTP transport failed");
+            LOG.error("Delegated HTTP transport failed ({})", error.getClass().getName());
         } else {
             LOG.error(error.getMessage(), error);
         }

@@ -36,6 +36,7 @@ public interface ShenyuPluginChain {
 
     /**
      * Create an independent cursor over this request's plugin snapshot from the first plugin.
+     * An isolated cursor on a guarded request inherits its dispatch guard.
      * Custom chains must explicitly support internal dispatch rather than sharing a mutable cursor.
      * @return independent chain
      */

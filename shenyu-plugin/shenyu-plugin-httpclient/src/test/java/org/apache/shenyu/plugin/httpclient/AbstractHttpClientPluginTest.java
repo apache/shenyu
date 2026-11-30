@@ -22,11 +22,14 @@ import org.apache.shenyu.common.enums.RetryEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
+import org.apache.shenyu.plugin.api.result.ShenyuResultWrap;
 import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.http.HttpStatus;
@@ -49,6 +52,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -205,6 +210,20 @@ public final class AbstractHttpClientPluginTest {
         exchange.getAttributes().put(HttpToolDispatchGuard.ATTRIBUTE, mock(HttpToolDispatchGuard.class));
         StepVerifier.create(plugin.execute(exchange, chain)).expectError(IllegalStateException.class).verify();
         assertEquals(1, attempts.get());
+    }
+
+    @Test
+    public void delegatedRequestWithoutUpstreamReportsMissingUrlBeforeDispatch() {
+        TestHttpClientPlugin plugin = new TestHttpClientPlugin(exchange -> Mono.error(new AssertionError("Unexpected dispatch")));
+        ServerWebExchange exchange = createExchange(0, null, null);
+        HttpToolDispatchGuard guard = mock(HttpToolDispatchGuard.class);
+        exchange.getAttributes().remove(Constants.HTTP_URI);
+        exchange.getAttributes().put(HttpToolDispatchGuard.ATTRIBUTE, guard);
+        try (MockedStatic<ShenyuResultWrap> result = mockStatic(ShenyuResultWrap.class)) {
+            StepVerifier.create(plugin.execute(exchange, chain)).verifyComplete();
+            result.verify(() -> ShenyuResultWrap.error(exchange, ShenyuResultEnum.CANNOT_FIND_URL));
+        }
+        verifyNoInteractions(guard, chain);
     }
 
     private ServerWebExchange createExchange(final int retryTimes, final String retryStrategy, final String retrySpec) {
