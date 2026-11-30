@@ -105,6 +105,20 @@ VALUES ('1890000000000000002', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_A
 INSERT IGNORE INTO shenyu_dict (`id`, `type`, `dict_code`, `dict_name`, `dict_value`, `desc`, `sort`, `enabled`)
 VALUES ('1890000000000000003', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_REJECT', 'REJECT', 'REJECT', 'Reject requests when the Redis backend fails', 1, 1);
 
+-- Namespace-scoped role bindings. user_role keeps the global bindings.
+CREATE TABLE IF NOT EXISTS namespace_user_role (
+    id VARCHAR(128) NOT NULL PRIMARY KEY,
+    namespace_id VARCHAR(50) NOT NULL,
+    user_id VARCHAR(128) NOT NULL,
+    role_id VARCHAR(128) NOT NULL,
+    date_created TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    date_updated TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_namespace_user_role_ns_user_role
+    ON namespace_user_role (namespace_id, user_id, role_id);
+CREATE INDEX IF NOT EXISTS idx_namespace_user_role_user_ns
+    ON namespace_user_role (user_id, namespace_id);
+
 -- Versioned AI prompt manifests, evaluation receipts and tenant release snapshots.
 CREATE TABLE IF NOT EXISTS ai_prompt_registry (
     record_key VARCHAR(64) NOT NULL PRIMARY KEY,

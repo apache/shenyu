@@ -1409,6 +1409,19 @@ CREATE TABLE IF NOT EXISTS `namespace_user_rel`
     PRIMARY KEY (`id`)
 );
 
+-- ----------------------------
+-- Table structure for namespace_user_role
+-- ----------------------------
+CREATE TABLE IF NOT EXISTS `namespace_user_role` (
+    `id` varchar(128) NOT NULL COMMENT 'primary key id',
+    `namespace_id` varchar(50) NOT NULL COMMENT 'namespace_id',
+    `user_id` varchar(128) NOT NULL COMMENT 'user primary key',
+    `role_id` varchar(128) NOT NULL COMMENT 'role primary key',
+    `date_created` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'create time',
+    `date_updated` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'update time',
+    PRIMARY KEY (`id`)
+    );
+
 
 CREATE TABLE IF NOT EXISTS instance_info
 (
@@ -1625,6 +1638,8 @@ CREATE INDEX idx_mock_record_api ON `mock_request_record` (api_id);
 CREATE INDEX idx_namespace_user_ns_user ON `namespace_user_rel` (namespace_id, user_id);
 CREATE INDEX idx_namespace_user_user_ns ON `namespace_user_rel` (user_id, namespace_id);
 CREATE INDEX idx_user_role_user_role ON `user_role` (user_id, role_id);
+CREATE UNIQUE INDEX uk_namespace_user_role_ns_user_role ON `namespace_user_role` (namespace_id, user_id, role_id);
+CREATE INDEX idx_namespace_user_role_user_ns ON `namespace_user_role` (user_id, namespace_id);
 CREATE INDEX idx_resource_parent ON `resource` (parent_id);
 
 -- Plugin snapshot and permission query indexes.
