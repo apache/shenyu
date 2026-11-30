@@ -200,6 +200,16 @@ public final class UpstreamCircuitBreaker {
     }
 
     /**
+     * Inspect ordinary admission and recovery without claiming a recovery probe.
+     * @param key the existing selector and upstream key
+     * @return the gateway-local phase and the remaining open wait in milliseconds
+     */
+    public Admission inspectAdmission(final String key) {
+        CircuitBreakerState state = breakers.get(key);
+        return Objects.isNull(state) ? Admission.ALLOWED : state.inspectAdmission();
+    }
+
+    /**
      * Remove the state for the given key, mainly for testing.
      *
      * @param key the breaker key
@@ -261,6 +271,19 @@ public final class UpstreamCircuitBreaker {
         synchronized (state) {
             return INSTANCE.new HalfOpenProbe(key, state, state.generation).recordOutcome(source);
         }
+    }
+
+    /**
+     * Read-only recovery observation. The remaining wait is meaningful only in WAITING.
+     * @param phase ordinary admission or recovery phase
+     * @param remainingWaitMillis remaining wait before a recovery probe may compete
+     */
+    public record Admission(String phase, long remainingWaitMillis) {
+        private static final Admission ALLOWED = new Admission("ORDINARY_ALLOWED", 0);
+
+        private static final Admission ELIGIBLE = new Admission("PROBE_ELIGIBLE", 0);
+
+        private static final Admission PROBING = new Admission("PROBE_IN_FLIGHT", 0);
     }
 
     /**
@@ -340,6 +363,17 @@ public final class UpstreamCircuitBreaker {
 
         synchronized boolean isBlocking() {
             return !isRequestAllowed();
+        }
+
+        synchronized Admission inspectAdmission() {
+            if (state == State.CLOSED) {
+                return Admission.ALLOWED;
+            }
+            if (state == State.HALF_OPEN) {
+                return Admission.PROBING;
+            }
+            long remaining = halfOpenWaitMillis - (System.currentTimeMillis() - openedAtMillis);
+            return remaining > 0 ? new Admission("WAITING", remaining) : Admission.ELIGIBLE;
         }
 
         synchronized boolean tryAcquireHalfOpen() {
