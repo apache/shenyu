@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -70,6 +71,32 @@ public final class TlsCertificateCatalog {
      */
     public List<CertificateSnapshot> snapshots() {
         return snapshots.values().stream().sorted(Comparator.comparing(CertificateSnapshot::domain)).toList();
+    }
+
+    /**
+     * Record a rejected replacement on the active entry without changing the serving certificate.
+     *
+     * @param domain the host pattern
+     * @param reason a bounded description without key material
+     */
+    public void recordFailure(final String domain, final String reason) {
+        CertificateSnapshot updated = snapshots.computeIfPresent(domain, (key, previous) ->
+                new CertificateSnapshot(previous.domain(), previous.subject(), previous.issuer(),
+                        previous.notBefore(), previous.notAfter(), previous.sourceId(), previous.revision(),
+                        previous.loadedAt(), reason));
+        if (Objects.nonNull(updated)) {
+            notifyListeners();
+        }
+    }
+
+    /**
+     * Get the active snapshot for a host pattern.
+     *
+     * @param domain the host pattern
+     * @return the snapshot when the pattern is active
+     */
+    public Optional<CertificateSnapshot> snapshot(final String domain) {
+        return Optional.ofNullable(snapshots.get(domain));
     }
 
     /**

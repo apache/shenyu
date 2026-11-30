@@ -17,7 +17,10 @@
 
 package org.apache.shenyu.springboot.starter.netty;
 
+import org.apache.shenyu.common.config.ssl.CertificateActivation;
 import org.apache.shenyu.common.config.ssl.CertificateMaterial;
+import org.apache.shenyu.common.config.ssl.CertificateSource;
+import org.apache.shenyu.common.config.ssl.CertificateValidationException;
 import org.apache.shenyu.common.config.ssl.CertificateValidator;
 import org.apache.shenyu.common.config.ssl.FileCertificateSource;
 import org.apache.shenyu.common.config.ssl.ShenyuSniAsyncMapping;
@@ -25,25 +28,27 @@ import org.apache.shenyu.common.config.ssl.SslCrtAndKeyFile;
 import org.apache.shenyu.common.config.ssl.TlsCertificateCatalog;
 import org.apache.shenyu.common.config.ssl.ValidatedCertificate;
 import org.apache.shenyu.common.exception.ShenyuException;
-import reactor.netty.tcp.SslProvider;
-import reactor.netty.tcp.TcpSslContextSpec;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
 /**
  * Validates certificate sources and activates their providers on the gateway SNI mapping.
  *
- * <p>Startup activation goes through this component so configuration, validation and provider
- * construction use the same path.</p>
+ * <p>Startup and rotation share this component so both use the same validation and activation
+ * path. A source revision that was already activated is not rebuilt, and a rejected replacement
+ * never removes the provider that is currently serving new handshakes.</p>
  */
 public final class TlsCertificateManager {
 
     private final ShenyuSniAsyncMapping shenyuSniAsyncMapping;
 
     private final TlsCertificateCatalog catalog;
+
+    private final ConcurrentMap<String, String> appliedRevisions = new ConcurrentHashMap<>();
 
     /**
      * Instantiates a new TLS certificate manager.
@@ -93,10 +98,43 @@ public final class TlsCertificateManager {
      * @param certificate the validated certificate
      */
     public void activate(final ValidatedCertificate certificate) {
-        TcpSslContextSpec sslContextSpec = TcpSslContextSpec.forServer(
-                new ByteArrayInputStream(certificate.getCertificateChain()),
-                new ByteArrayInputStream(certificate.getPrivateKey()));
-        shenyuSniAsyncMapping.addSslProvider(certificate.getDomain(), SslProvider.builder().sslContext(sslContextSpec).build());
-        catalog.register(certificate.getSnapshot());
+        shenyuSniAsyncMapping.addSslProvider(certificate.getDomain(), CertificateActivation.toProvider(certificate));
+        catalog.register(CertificateActivation.snapshotFor(certificate.getDomain(), certificate));
+        appliedRevisions.put(certificate.getDomain(), certificate.getSnapshot().revision());
+    }
+
+    /**
+     * Re-read a source and activate it only when its revision changed.
+     *
+     * <p>A source that cannot be read or validated leaves the active provider untouched and records
+     * one bounded failure on the catalog entry.</p>
+     *
+     * @param domain the host pattern the source serves
+     * @param source the source to re-read
+     * @return true when a new revision was activated
+     */
+    public boolean refresh(final String domain, final CertificateSource source) {
+        CertificateMaterial material;
+        try {
+            material = source.load();
+        } catch (IOException e) {
+            recordFailure(domain, "The certificate source cannot be read");
+            throw new ShenyuException("Cannot read the TLS certificate source " + source.id(), e);
+        }
+        if (material.getRevision().equals(appliedRevisions.get(domain))) {
+            return false;
+        }
+        try {
+            ValidatedCertificate validated = CertificateValidator.validate(material, Instant.now());
+            activate(validated);
+            return true;
+        } catch (CertificateValidationException e) {
+            recordFailure(domain, e.getMessage());
+            throw e;
+        }
+    }
+
+    private void recordFailure(final String domain, final String reason) {
+        catalog.recordFailure(domain, reason);
     }
 }

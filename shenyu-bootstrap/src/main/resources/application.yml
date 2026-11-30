@@ -141,6 +141,8 @@ shenyu:
         defaultK8sSecretNamespace: shenyu-ingress
         defaultK8sSecretName: default-cert
 #        mod: manual
+#        # Re-read the certificate files when their content changes. 0 disables polling.
+#        reloadIntervalSeconds: 0
 #        certificates:
 #          - domain: 'localhost'
 #            keyCertChainFile: '/Users/zhukunshuai/Desktop/cert/example.com+1.pem'
