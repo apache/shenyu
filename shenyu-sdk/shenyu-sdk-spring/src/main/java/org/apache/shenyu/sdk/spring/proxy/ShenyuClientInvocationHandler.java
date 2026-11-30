@@ -20,6 +20,7 @@ package org.apache.shenyu.sdk.spring.proxy;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.sdk.core.client.ShenyuSdkClient;
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
+import org.apache.shenyu.sdk.core.util.Util;
 import org.apache.shenyu.sdk.spring.FallbackFactory;
 import org.apache.shenyu.sdk.spring.NoFallbackAvailableException;
 import org.apache.shenyu.sdk.spring.ShenyuClient;
@@ -81,6 +82,9 @@ public class ShenyuClientInvocationHandler implements InvocationHandler {
     public Object invoke(final Object proxy, final Method method, final Object[] args) throws Throwable {
         if (method.getDeclaringClass() == Object.class) {
             return invokeObjectMethod(proxy, method, args);
+        }
+        if (Util.isDefault(method)) {
+            return InvocationHandler.invokeDefault(proxy, method, args);
         }
         ShenyuClientMethodHandler handler = methodHandlerMap.get(method);
         if (ObjectUtils.isEmpty(handler)) {
