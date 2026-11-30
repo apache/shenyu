@@ -115,6 +115,16 @@ class ShenyuClientHttpStatusTest {
         });
     }
 
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void resolvesRelativeMethodPathWithoutAClientPath(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            final StatusClient client = context.getBean(StatusClient.class);
+            assertEquals(42, client.readValue());
+            assertEquals(42, client.readRelativeValue());
+        });
+    }
+
     private static void assertOriginTimeout(final Throwable cause) {
         final HttpClientErrorException failure = assertInstanceOf(HttpClientErrorException.class, cause);
         assertEquals(ORIGIN_TIMEOUT, failure.getStatusCode().value());
@@ -192,6 +202,9 @@ class ShenyuClientHttpStatusTest {
 
         @GetMapping("/value")
         Integer readValue();
+
+        @GetMapping("value")
+        Integer readRelativeValue();
 
         @GetMapping("/item")
         Item readItem();
