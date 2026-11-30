@@ -466,11 +466,23 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
                         .ifPresent(data -> removeCacheData(classData));
             }
         } catch (Exception e) {
+            if (classData instanceof PluginData plugin && PluginEnum.DIVIDE.getName().equals(plugin.getName())) {
+                reportDivideConfigurationFailure(dataType);
+                return;
+            }
             if (InitialSyncApplication.isActive()) {
                 throw new IllegalStateException("Initial configuration application failed", e);
             }
             LOG.error("subscribe data handler error, classData: {}, dataType: {}", JsonUtils.toJson(classData), dataType, e);
         }
+    }
+
+    private void reportDivideConfigurationFailure(final DataEventTypeEnum dataType) {
+        // A rejected probe configuration or its handler exception may contain credentials.
+        if (InitialSyncApplication.isActive()) {
+            throw new IllegalStateException("Initial Divide plugin configuration application failed");
+        }
+        LOG.error("Failed to apply Divide plugin configuration for event {}", dataType);
     }
     
     /**
