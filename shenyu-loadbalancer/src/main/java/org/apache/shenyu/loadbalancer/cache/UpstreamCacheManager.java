@@ -59,6 +59,9 @@ public final class UpstreamCacheManager {
 
     private final RegisteredReadiness readiness = new RegisteredReadiness();
 
+    // Routing pools coalesce equal endpoint identities. Keep the latest discovery rows for selectors advertising probes.
+    private final Map<String, List<Upstream>> registeredProbeSources = new HashMap<>();
+
     private UpstreamCheckTask task;
 
     /**
@@ -233,6 +236,7 @@ public final class UpstreamCacheManager {
      */
     public void removeByKey(final String key) {
         task.withBatch(() -> {
+            registeredProbeSources.remove(key);
             readiness.members(key, Stream.empty());
             UPSTREAM_MAP.remove(key);
             LEGACY_GRAY_SELECTORS.remove(key);
@@ -258,9 +262,7 @@ public final class UpstreamCacheManager {
     public void configureReadiness(final String namespace, final Map<String, ReadinessProbePolicy> policies) {
         task.withLock(() -> {
             readiness.configure(namespace, policies);
-            policies.keySet().forEach(id -> readiness.members(id, Stream.concat(
-                    task.getHealthyUpstream().getOrDefault(id, List.of()).stream(),
-                    task.getUnhealthyUpstream().getOrDefault(id, List.of()).stream())));
+            policies.keySet().forEach(id -> readiness.members(id, registeredProbeSources.getOrDefault(id, List.of()).stream()));
         });
     }
 
@@ -284,7 +286,7 @@ public final class UpstreamCacheManager {
         }
 
         LEGACY_GRAY_SELECTORS.put(selectorId, actualUpstreamList.stream().anyMatch(Upstream::isGray));
-        readiness.members(selectorId, actualUpstreamList.stream());
+        reconcileProbeSources(selectorId, actualUpstreamList);
         initializeUpstreamHealthStatus(actualUpstreamList);
 
         Predicate<Upstream> admitted = upstream -> !upstream.isDraining() && upstream.isReady();
@@ -305,6 +307,15 @@ public final class UpstreamCacheManager {
 
         List<Upstream> healthyUpstreamList = task.getHealthyUpstreamListBySelectorId(selectorId);
         UPSTREAM_MAP.put(selectorId, Objects.isNull(healthyUpstreamList) ? Lists.newArrayList() : healthyUpstreamList);
+    }
+
+    private void reconcileProbeSources(final String selectorId, final List<Upstream> upstreams) {
+        if (upstreams.stream().anyMatch(upstream -> Objects.nonNull(upstream.getReadinessMembership()))) {
+            registeredProbeSources.put(selectorId, List.copyOf(upstreams));
+        } else {
+            registeredProbeSources.remove(selectorId);
+        }
+        readiness.members(selectorId, upstreams.stream());
     }
 
     private void removeStaleUpstreams(final String selectorId, final List<Upstream> actualUpstreamList,

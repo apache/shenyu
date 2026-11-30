@@ -22,9 +22,13 @@ import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
+import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamKey;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.time.Duration;
@@ -114,6 +118,73 @@ class DivideRegisteredReadinessTest {
             cache.removeLabelSubsets(selector);
             server.stop(0);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void policyReplayRequiresUnambiguousDiscoveryBeforeProbing(final boolean policyFirst) throws Exception {
+        AtomicInteger targetCalls = new AtomicInteger();
+        AtomicInteger witnessCalls = new AtomicInteger();
+        HttpServer target = healthyService(targetCalls);
+        HttpServer witness = healthyService(witnessCalls);
+        final String selector = "conflicting-source-" + policyFirst;
+        final String targetUrl = "127.0.0.1:" + target.getAddress().getPort();
+        final String witnessUrl = "127.0.0.1:" + witness.getAddress().getPort();
+        final UpstreamCacheManager cache = UpstreamCacheManager.getInstance();
+        final DivideUpstreamDataHandler discovery = new DivideUpstreamDataHandler();
+        try (DividePluginDataHandler plugins = new DividePluginDataHandler()) {
+            String config = """
+                    {"readinessProbes":[{"selectorId":"%s","targets":["%s","%s"],"intervalMillis":1000,"concurrency":2,
+                    "successThreshold":1,"probe":{"type":"HTTP","method":"GET","path":"/ready","expectedStatus":"200"}}]}
+                    """.formatted(selector, targetUrl, witnessUrl);
+            PluginData policy = PluginData.builder().name("divide").namespaceId("edge").enabled(true).config(config).build();
+            DiscoveryUpstreamData first = registeredMember(targetUrl, "one");
+            DiscoveryUpstreamData other = registeredMember(targetUrl, "two");
+            DiscoveryUpstreamData witnessMember = registeredMember(witnessUrl, "witness");
+            DiscoverySyncData snapshot = new DiscoverySyncData();
+            snapshot.setSelectorId(selector);
+            snapshot.setNamespaceId("edge");
+            snapshot.setPluginName("divide");
+            snapshot.setUpstreamDataList(List.of(first, other, witnessMember));
+            if (policyFirst) {
+                plugins.handlerPlugin(policy);
+            }
+            discovery.handlerDiscoveryUpstreamData(snapshot);
+            plugins.handlerPlugin(policy);
+
+            // Two successful witness probes establish scheduler progress while the target remains ambiguous.
+            await(() -> witnessCalls.get() >= 2);
+            assertEquals(List.of(witnessUrl), cache.findUpstreamListBySelectorId(selector).stream().map(Upstream::getUrl).toList());
+            assertEquals(0, targetCalls.get());
+            snapshot.setUpstreamDataList(List.of(first, witnessMember));
+            discovery.handlerDiscoveryUpstreamData(snapshot);
+            await(() -> cache.findUpstreamListBySelectorId(selector).stream().anyMatch(up -> targetUrl.equals(up.getUrl())));
+            assertTrue(targetCalls.get() > 0);
+        } finally {
+            cache.removeByKey(selector);
+            target.stop(0);
+            witness.stop(0);
+        }
+    }
+
+    private static DiscoveryUpstreamData registeredMember(final String endpoint, final String id) {
+        DiscoveryUpstreamData row = DiscoveryUpstreamData.builder().url(endpoint).protocol("http").status(0).weight(1)
+                .props("{\"healthCheckEnabled\":false,\"readinessProbe\":\"GET /ready 200\"}").build();
+        row.setId(id);
+        row.setDiscoveryHandlerId("registry");
+        return row;
+    }
+
+    private static HttpServer healthyService(final AtomicInteger calls) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        server.createContext("/ready", exchange -> {
+            try (exchange) {
+                calls.incrementAndGet();
+                exchange.sendResponseHeaders(200, -1);
+            }
+        });
+        server.start();
+        return server;
     }
 
     private static void await(final BooleanSupplier condition) throws InterruptedException {
