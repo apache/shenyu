@@ -36,18 +36,27 @@ import org.springframework.core.env.MapPropertySource;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.client.HttpClientErrorException;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class ShenyuClientHttpStatusTest {
+
+    private static final String PLAIN_TEXT = "text/plain; charset=UTF-8";
+
+    private static final String TEXT = "hello world";
 
     private static final int UNLISTED_SUCCESS = 299;
 
@@ -63,10 +72,33 @@ class ShenyuClientHttpStatusTest {
 
     @ParameterizedTest
     @EnumSource(Transport.class)
+    void preservesDtoTypesInGenericJsonResponses(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            final StatusClient client = context.getBean(StatusClient.class);
+            assertEquals(new Item("sample"), client.readItem());
+            assertEquals(new Item("sample"), client.readItems().get(0));
+            assertEquals(new Item("sample"), client.readItemGroups().get("group").get(0));
+        });
+    }
+
+    @ParameterizedTest
+    @EnumSource(Transport.class)
     void preservesStatusInFallbackFactoryCause(final Transport transport) throws Exception {
         withProxy(transport, context -> {
             assertEquals(FALLBACK_RESULT, context.getBean(FallbackStatusClient.class).readTimeout());
             assertOriginTimeout(context.getBean(StatusFallbackFactory.class).cause);
+        });
+    }
+
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void propagatesExceptionsThrownByTheFallback(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            final ThrowingClient client = context.getBean(ThrowingClient.class);
+            final ThrowingFallback fallback = context.getBean(ThrowingFallback.class);
+            assertAll(
+                    () -> assertSame(fallback.unavailable, assertThrows(IllegalStateException.class, client::unchecked)),
+                    () -> assertSame(fallback.offline, assertThrows(IOException.class, client::checked)));
         });
     }
 
@@ -86,6 +118,18 @@ class ShenyuClientHttpStatusTest {
         withProxy(transport, context -> assertEquals(ORIGIN_TIMEOUT, context.getBean(StatusClient.class).rawTimeout().getStatus()));
     }
 
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void preservesPlainTextWithoutChangingJsonDecoding(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            final StatusClient client = context.getBean(StatusClient.class);
+            assertEquals(TEXT, client.rawText().getBody());
+            assertEquals(TEXT, client.readJsonString());
+            assertEquals(TEXT, client.readText());
+            assertEquals(" \t", client.readWhitespace());
+        });
+    }
+
     private static void assertOriginTimeout(final Throwable cause) {
         final HttpClientErrorException failure = assertInstanceOf(HttpClientErrorException.class, cause);
         assertEquals(ORIGIN_TIMEOUT, failure.getStatusCode().value());
@@ -95,7 +139,14 @@ class ShenyuClientHttpStatusTest {
         final HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         try (ShenyuSdkClient client = transport.create(); AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             serve(server, "/value", UNLISTED_SUCCESS);
+            serveBody(server, "/item", 200, "application/json", "{\"name\":\"sample\"}");
+            serveBody(server, "/items", 200, "application/json", "[{\"name\":\"sample\"}]");
+            serveBody(server, "/item-groups", 200, "application/json", "{\"group\":[{\"name\":\"sample\"}]}");
             serve(server, "/timeout", ORIGIN_TIMEOUT);
+            serve(server, "/unavailable", 503);
+            serveBody(server, "/text", 200, PLAIN_TEXT, TEXT);
+            serveBody(server, "/whitespace", 200, PLAIN_TEXT, " \t");
+            serveBody(server, "/json-string", 200, "application/json", "\"hello world\"");
             server.start();
             final String address = "127.0.0.1:" + server.getAddress().getPort();
 
@@ -106,7 +157,7 @@ class ShenyuClientHttpStatusTest {
 
             context.getEnvironment().getPropertySources().addFirst(new MapPropertySource(
                     "sdk-status-test", Collections.singletonMap("sdk.status.test.url", "http://" + address)));
-            context.register(ClientConfiguration.class, SpringMvcContract.class, StatusFallbackFactory.class);
+            context.register(ClientConfiguration.class, SpringMvcContract.class, StatusFallbackFactory.class, ThrowingFallback.class);
             context.getBeanFactory().registerSingleton("shenyuSdkClient", client);
             context.refresh();
             test.accept(context);
@@ -116,10 +167,14 @@ class ShenyuClientHttpStatusTest {
     }
 
     private static void serve(final HttpServer server, final String path, final int status) {
-        final byte[] body = "42".getBytes(StandardCharsets.UTF_8);
+        serveBody(server, path, status, "application/json", "42");
+    }
+
+    private static void serveBody(final HttpServer server, final String path, final int status, final String contentType, final String text) {
+        final byte[] body = text.getBytes(StandardCharsets.UTF_8);
         server.createContext(path, exchange -> {
             try {
-                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.getResponseHeaders().set("Content-Type", contentType);
                 exchange.sendResponseHeaders(status, body.length);
                 exchange.getResponseBody().write(body);
             } finally {
@@ -154,11 +209,35 @@ class ShenyuClientHttpStatusTest {
         @GetMapping("/value")
         Integer readValue();
 
+        @GetMapping("/item")
+        Item readItem();
+
+        @GetMapping("/items")
+        List<Item> readItems();
+
+        @GetMapping("/item-groups")
+        Map<String, List<Item>> readItemGroups();
+
         @GetMapping("/timeout")
         Integer readTimeout();
 
         @GetMapping("/timeout")
         ShenyuResponse rawTimeout();
+
+        @GetMapping(value = "/text", produces = "text/plain")
+        String readText();
+
+        @GetMapping("/text")
+        ShenyuResponse rawText();
+
+        @GetMapping("/whitespace")
+        String readWhitespace();
+
+        @GetMapping("/json-string")
+        String readJsonString();
+    }
+
+    public record Item(String name) {
     }
 
     @ShenyuClient(name = "fallback-status-client", url = "${sdk.status.test.url}", fallbackFactory = StatusFallbackFactory.class)
@@ -166,6 +245,33 @@ class ShenyuClientHttpStatusTest {
 
         @GetMapping("/timeout")
         Integer readTimeout();
+    }
+
+    @ShenyuClient(name = "throwing-client", url = "${sdk.status.test.url}", fallback = ThrowingFallback.class)
+    public interface ThrowingClient {
+
+        @GetMapping("/unavailable")
+        Integer unchecked();
+
+        @GetMapping("/unavailable")
+        Integer checked() throws IOException;
+    }
+
+    public static class ThrowingFallback implements ThrowingClient {
+
+        private final IllegalStateException unavailable = new IllegalStateException("Service unavailable");
+
+        private final IOException offline = new IOException("No local copy");
+
+        @Override
+        public Integer unchecked() {
+            throw unavailable;
+        }
+
+        @Override
+        public Integer checked() throws IOException {
+            throw offline;
+        }
     }
 
     public static class StatusFallbackFactory implements FallbackFactory<FallbackStatusClient> {
