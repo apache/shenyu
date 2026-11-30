@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.plugin.logging.console;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.plugin.logging.console.handler.LoggingConsolePluginDataHandler;
@@ -34,7 +37,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.mock.http.server.reactive.MockServerHttpResponse;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
@@ -202,6 +208,39 @@ public final class LoggingConsolePluginTest {
         assertFalse(md5ResponseLog.toString().contains(replaceValue));
         assertTrue(replaceResponseLog.toString().contains(replaceValue));
         assertFalse(replaceResponseLog.toString().contains(md5Value));
+    }
+
+    @Test
+    public void testFlushedGroupsLogHeadersWithoutResponseBody() {
+        final Logger logger = (Logger) LoggerFactory.getLogger(LoggingConsolePlugin.class);
+        final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            final MockServerHttpResponse response = new MockServerHttpResponse();
+            response.setStatusCode(HttpStatus.ACCEPTED);
+            response.getHeaders().set(HttpHeaders.SET_COOKIE, "private-cookie");
+            final StringBuilder requestLog = new StringBuilder("POST /v1/chat/completions");
+            final LoggingConsolePlugin.LoggingServerHttpResponse decorator = loggingConsolePlugin.new LoggingServerHttpResponse(
+                    response, requestLog, false, new KeyWordMatch(Collections.emptySet()), null);
+            requestLog.append("private-prompt");
+            decorator.writeAndFlushWith(Flux.just(Mono.just(response.bufferFactory().wrap("first".getBytes(StandardCharsets.UTF_8))),
+                    Mono.just(response.bufferFactory().wrap("last".getBytes(StandardCharsets.UTF_8))))).block();
+
+            assertEquals("firstlast", response.getBodyAsString().block());
+            assertEquals(1, appender.list.size());
+            final String entry = appender.list.get(0).getFormattedMessage();
+            assertTrue(entry.contains("POST /v1/chat/completions"));
+            assertTrue(entry.contains("202"));
+            assertTrue(entry.contains("Set-Cookie: ***"));
+            assertFalse(entry.contains("private-cookie"));
+            assertFalse(entry.contains("first"));
+            assertFalse(entry.contains("last"));
+            assertFalse(entry.contains("private-prompt"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test

@@ -33,10 +33,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -98,6 +102,34 @@ public class LoggingServerHttpResponseTest {
         requestInfo.setPath(serverHttpRequest.getURI().getRawPath());
         this.loggingServerHttpResponse = new LoggingServerHttpResponse(exchange.getResponse(), requestInfo,
                 logCollector, false, new KeyWordMatch(Collections.emptySet()), "dataMaskByCharReplace");
+    }
+
+    @Test
+    public void testFlushedGroupsProduceOneMetadataOnlyAccessLog() {
+        loggingServerHttpResponse.setExchange(exchange);
+        requestInfo.setRequestBody("private-prompt");
+        loggingServerHttpResponse.getHeaders().setContentLength(2);
+        loggingServerHttpResponse.setStatusCode(HttpStatus.ACCEPTED);
+        loggingServerHttpResponse.getHeaders().set(HttpHeaders.SET_COOKIE, "private-cookie");
+        loggingServerHttpResponse.writeAndFlushWith(Flux.just(Mono.just(exchange.getResponse().bufferFactory().wrap(new byte[] {1})),
+                Mono.just(exchange.getResponse().bufferFactory().wrap(new byte[] {2})))).block();
+        Mockito.verify(logCollector).collect(requestInfo);
+        Assertions.assertEquals(HttpStatus.ACCEPTED.value(), requestInfo.getStatus());
+        Assertions.assertEquals(2, requestInfo.getResponseContentLength());
+        Assertions.assertFalse(requestInfo.getResponseHeader().contains("private-cookie"));
+        Assertions.assertEquals("shenyu-agent-trace-id", requestInfo.getTraceId());
+        Assertions.assertNull(requestInfo.getResponseBody());
+        Assertions.assertNull(requestInfo.getRequestBody());
+        requestInfo.setRequestBody("late-private-prompt");
+        Assertions.assertNull(requestInfo.getRequestBody());
+    }
+
+    @Test
+    public void testFailedFlushDoesNotCollectASuccessLog() {
+        loggingServerHttpResponse.setExchange(exchange);
+        Assertions.assertThrows(IllegalStateException.class, () -> loggingServerHttpResponse.writeAndFlushWith(
+                Flux.just(Mono.error(new IllegalStateException("failed group")))).block());
+        Mockito.verifyNoInteractions(logCollector);
     }
 
     @Test
