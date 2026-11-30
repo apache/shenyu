@@ -214,10 +214,13 @@ public final class AiUpstreamUsageTap {
         Long prompt = count(input);
         Long completion = count(output);
         Long total = count(usage.get("total_tokens"));
-        AiUsage.Status quality = invalid(input) || invalid(output) || invalid(usage.get("total_tokens"))
-                ? AiUsage.Status.INVALID : Objects.isNull(prompt) && Objects.isNull(completion) && Objects.isNull(total) ? AiUsage.Status.UNKNOWN : AiUsage.Status.REPORTED;
+        if (invalid(input) || invalid(output) || invalid(usage.get("total_tokens"))) {
+            observation.usage(new AiUsage(null, null, null, AiUsage.Status.INVALID));
+            return;
+        }
+        AiUsage.Status quality = Objects.isNull(prompt) && Objects.isNull(completion) && Objects.isNull(total) ? AiUsage.Status.UNKNOWN : AiUsage.Status.REPORTED;
         // Replace the snapshot, never sum cumulative SSE counters or fill fields from an older event.
-        observation.usage(quality == AiUsage.Status.INVALID ? new AiUsage(null, null, null, quality) : new AiUsage(prompt, completion, total, quality));
+        observation.usage(new AiUsage(prompt, completion, total, quality));
     }
 
     private Long count(final JsonNode node) {

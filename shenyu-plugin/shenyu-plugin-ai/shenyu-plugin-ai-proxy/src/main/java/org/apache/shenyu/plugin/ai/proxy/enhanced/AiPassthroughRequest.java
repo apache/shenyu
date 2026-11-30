@@ -40,6 +40,8 @@ import java.util.Set;
  */
 record AiPassthroughRequest(AiUpstreamRequest upstream, String protocol) {
 
+    private static final String PATH_SEPARATOR = "/";
+
     private static final Set<String> HOP_HEADERS = Set.of("connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
             "te", "trailer", "transfer-encoding", "upgrade");
 
@@ -50,7 +52,7 @@ record AiPassthroughRequest(AiUpstreamRequest upstream, String protocol) {
         String path = vendorPath(client.getURI().getRawPath(), selector.getStripPrefix());
         URI base = AiProxyConfigValidator.parseBaseUrl(selector.getBaseUrl());
         String directory = base.getRawPath();
-        if (directory.endsWith("/")) {
+        if (directory.endsWith(PATH_SEPARATOR)) {
             directory = directory.substring(0, directory.length() - 1);
         }
         String query = client.getURI().getRawQuery();
@@ -65,16 +67,16 @@ record AiPassthroughRequest(AiUpstreamRequest upstream, String protocol) {
     }
 
     private static String vendorPath(final String rawPath, final String prefix) {
-        if (!rawPath.isEmpty() && !rawPath.startsWith("/")) {
+        if (!rawPath.isEmpty() && !rawPath.startsWith(PATH_SEPARATOR)) {
             throw new AiProxyException(AiProxyException.Kind.REQUEST, "AI passthrough requires an absolute request path", null);
         }
         if (Objects.isNull(prefix) || prefix.isEmpty()) {
-            return rawPath.isEmpty() ? "/" : rawPath;
+            return rawPath.isEmpty() ? PATH_SEPARATOR : rawPath;
         }
         if (rawPath.equals(prefix)) {
-            return "/";
+            return PATH_SEPARATOR;
         }
-        if (!rawPath.startsWith(prefix + "/")) {
+        if (!rawPath.startsWith(prefix + PATH_SEPARATOR)) {
             throw new AiProxyException(AiProxyException.Kind.REQUEST, "Request path does not match the AI passthrough prefix", null);
         }
         return rawPath.substring(prefix.length());

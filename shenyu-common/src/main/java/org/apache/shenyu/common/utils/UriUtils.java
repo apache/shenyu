@@ -48,12 +48,16 @@ public class UriUtils {
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("baseUrl.invalidSyntax");
         }
-        if (!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
-                || Objects.isNull(uri.getHost()) || Objects.nonNull(uri.getRawUserInfo())
-                || Objects.nonNull(uri.getRawQuery()) || Objects.nonNull(uri.getRawFragment()) || uri.getPort() == 0 || uri.getPort() > MAX_PORT) {
+        if (!isHttpOrigin(uri) || Objects.nonNull(uri.getRawQuery()) || Objects.nonNull(uri.getRawFragment())) {
             throw new IllegalArgumentException("baseUrl.invalidEndpoint");
         }
         return uri;
+    }
+
+    private static boolean isHttpOrigin(final URI uri) {
+        boolean http = "http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme());
+        boolean validPort = uri.getPort() != 0 && uri.getPort() <= MAX_PORT;
+        return http && validPort && Objects.nonNull(uri.getHost()) && Objects.isNull(uri.getRawUserInfo());
     }
 
     /**

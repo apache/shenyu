@@ -164,7 +164,7 @@ final class AiPassthroughExecutor {
         boolean streaming = response.getHeaders().entrySet().stream().filter(entry -> HttpHeaders.CONTENT_TYPE.equalsIgnoreCase(entry.getKey()))
                 .flatMap(entry -> entry.getValue().stream()).anyMatch(value -> MediaType.TEXT_EVENT_STREAM_VALUE.equalsIgnoreCase(value.split(";", 2)[0].trim()));
         attempt.response(response.getStatusCode(), streaming);
-        if (response.getStatusCode() < 200 || response.getStatusCode() >= 300) {
+        if (response.getStatusCode() < HttpStatus.OK.value() || response.getStatusCode() >= HttpStatus.MULTIPLE_CHOICES.value()) {
             return response;
         }
         if (OpenAiChat.NAME.equals(protocol) || OpenAiResponses.NAME.equals(protocol)) {

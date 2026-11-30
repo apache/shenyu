@@ -53,6 +53,8 @@ import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_
  */
 public final class AiPassthroughSelectorGuard {
 
+    private static final String PATH_SEPARATOR = "/";
+
     private static final String PROXY = PluginEnum.AI_PROXY.getName();
 
     private static final Set<String> PATH_REWRITERS = Set.of(PluginEnum.CONTEXT_PATH.getName(), PluginEnum.REWRITE.getName(),
@@ -112,16 +114,25 @@ public final class AiPassthroughSelectorGuard {
         Map<String, SelectorDO> rows = selectors.findByPluginIdsAndNamespaceIdForUpdate(new ArrayList<>(names.keySet()), namespace).stream()
                 .collect(Collectors.toMap(SelectorDO::getId, Function.identity()));
         SelectorDO stored = rows.getOrDefault(change.getId(), before);
-        SelectorDO candidate = SelectorDO.builder().id(change.getId()).pluginId(pluginId)
-                .enabled(Objects.nonNull(change.getEnabled()) ? change.getEnabled() : stored.getEnabled())
-                .handle(Objects.nonNull(change.getHandle()) ? change.getHandle() : stored.getHandle())
-                .selectorType(Objects.nonNull(change.getSelectorType()) ? change.getSelectorType() : stored.getSelectorType())
-                .matchRestful(Objects.nonNull(change.getMatchRestful()) ? change.getMatchRestful() : stored.getMatchRestful()).build();
+        SelectorDO candidate = mergeSelector(change, stored, pluginId);
         if (Objects.isNull(change.getHandle())) {
             AiProxySelectorValidation.validateHandle(owner.getName(), candidate.getHandle());
         }
         rows.put(candidate.getId(), candidate);
         List<SelectorDO> enabled = rows.values().stream().filter(row -> !Boolean.FALSE.equals(row.getEnabled())).toList();
+        validateEnabledRoutes(enabled, names, candidate.getId(), replacement);
+    }
+
+    private static SelectorDO mergeSelector(final SelectorDO change, final SelectorDO stored, final String pluginId) {
+        return SelectorDO.builder().id(change.getId()).pluginId(pluginId)
+                .enabled(Objects.nonNull(change.getEnabled()) ? change.getEnabled() : stored.getEnabled())
+                .handle(Objects.nonNull(change.getHandle()) ? change.getHandle() : stored.getHandle())
+                .selectorType(Objects.nonNull(change.getSelectorType()) ? change.getSelectorType() : stored.getSelectorType())
+                .matchRestful(Objects.nonNull(change.getMatchRestful()) ? change.getMatchRestful() : stored.getMatchRestful()).build();
+    }
+
+    private void validateEnabledRoutes(final List<SelectorDO> enabled, final Map<String, String> names, final String candidateId,
+                                       final List<SelectorConditionDTO> replacement) {
         List<SelectorDO> nativeRoutes = enabled.stream().filter(row -> PROXY.equals(names.get(row.getPluginId())) && isPassthrough(row)).toList();
         if (nativeRoutes.isEmpty()) {
             return;
@@ -135,12 +146,12 @@ public final class AiPassthroughSelectorGuard {
         }
         Map<String, List<ConditionData>> predicates = new HashMap<>();
         List<String> conditionIds = Stream.concat(nativeRoutes.stream(), bodyPolicies.stream()).map(SelectorDO::getId)
-                .filter(id -> Objects.isNull(replacement) || !id.equals(candidate.getId())).toList();
+                .filter(id -> Objects.isNull(replacement) || !id.equals(candidateId)).toList();
         for (List<String> batch : Lists.partition(conditionIds, CONDITION_BATCH_SIZE)) {
             conditions.selectBySelectorIdsForUpdate(batch).forEach(condition -> addCondition(predicates, condition));
         }
         if (Objects.nonNull(replacement)) {
-            predicates.put(candidate.getId(), replacement.stream().map(ConditionTransfer.INSTANCE::mapToSelectorDTO).toList());
+            predicates.put(candidateId, replacement.stream().map(ConditionTransfer.INSTANCE::mapToSelectorDTO).toList());
         }
         boolean stablePath = enabled.stream().map(row -> names.get(row.getPluginId()))
                 .noneMatch(name -> PATH_REWRITERS.contains(name) || PluginEnum.AI_REQUEST_TRANSFORMER.getName().equals(name));
@@ -179,22 +190,26 @@ public final class AiPassthroughSelectorGuard {
     private static String literalPathPrefix(final SelectorDO selector, final Map<String, List<ConditionData>> predicates) {
         List<ConditionData> list = predicates.getOrDefault(selector.getId(), List.of());
         if (!Objects.equals(selector.getSelectorType(), SelectorTypeEnum.CUSTOM_FLOW.getCode()) || Boolean.TRUE.equals(selector.getMatchRestful()) || list.size() != 1) {
-            return "/";
+            return PATH_SEPARATOR;
         }
         ConditionData condition = list.get(0);
         if (!ParamTypeEnum.URI.getName().equals(condition.getParamType()) || Objects.isNull(condition.getParamValue())) {
-            return "/";
+            return PATH_SEPARATOR;
         }
         String path = condition.getParamValue().trim();
         String operator = condition.getOperator();
         if (OperatorEnum.STARTS_WITH.getAlias().equals(operator)) {
-            path = StringUtils.substringBeforeLast(path, "/");
+            path = StringUtils.substringBeforeLast(path, PATH_SEPARATOR);
         } else if (!OperatorEnum.EQ.getAlias().equals(operator) && !OperatorEnum.MATCH.getAlias().equals(operator)) {
-            return "/";
+            return PATH_SEPARATOR;
         }
-        StringBuilder prefix = new StringBuilder("/");
-        if (path.startsWith("/")) {
-            for (String segment : path.substring(1).split("/", -1)) {
+        return literalSegments(path);
+    }
+
+    private static String literalSegments(final String path) {
+        StringBuilder prefix = new StringBuilder(PATH_SEPARATOR);
+        if (path.startsWith(PATH_SEPARATOR)) {
+            for (String segment : path.substring(1).split(PATH_SEPARATOR, -1)) {
                 if (!LITERAL_PATH_SEGMENT.matcher(segment).matches()) {
                     break;
                 }
