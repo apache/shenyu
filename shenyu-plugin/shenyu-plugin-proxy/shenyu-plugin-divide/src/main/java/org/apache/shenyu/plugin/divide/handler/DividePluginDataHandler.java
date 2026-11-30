@@ -27,6 +27,7 @@ import org.apache.shenyu.common.dto.convert.rule.impl.ReadinessProbePolicy;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.plugin.base.cache.CommonHandleCache;
+import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
 import org.apache.shenyu.plugin.base.condition.data.ParameterDataFactory;
 import org.apache.shenyu.plugin.base.condition.judge.PredicateJudgeFactory;
@@ -47,6 +48,16 @@ public class DividePluginDataHandler implements PluginDataHandler, AutoCloseable
     
     public static final Supplier<CommonHandleCache<String, DivideRuleHandle>> CACHED_HANDLE = new BeanHolder<>(CommonHandleCache::new);
     
+    private final DivideEligibilityEvidence evidence;
+
+    public DividePluginDataHandler() {
+        this(null);
+    }
+
+    public DividePluginDataHandler(final DivideEligibilityEvidence evidence) {
+        this.evidence = evidence;
+    }
+
     @Override
     public void handlerPlugin(final PluginData pluginData) {
         UpstreamCacheManager.getInstance().configureReadiness(pluginData.getNamespaceId(), Boolean.TRUE.equals(pluginData.getEnabled())
@@ -79,7 +90,12 @@ public class DividePluginDataHandler implements PluginDataHandler, AutoCloseable
     @Override
     public void removeSelector(final SelectorData selectorData) {
         UpstreamCacheManager.getInstance().removeLabelSubsets(selectorData.getId());
-        UpstreamCacheManager.getInstance().removeByKey(selectorData.getId());
+        String selector = selectorData.getId();
+        if (Objects.isNull(evidence)) {
+            UpstreamCacheManager.getInstance().removeByKey(selector);
+        } else {
+            evidence.apply(null, selector, List.of(), () -> UpstreamCacheManager.getInstance().removeByKey(selector));
+        }
         MetaDataCache.getInstance().clean();
         CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));
     }

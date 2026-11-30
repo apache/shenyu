@@ -165,7 +165,17 @@ public final class UpstreamCacheManager {
      * @return a read-only snapshot of all healthy upstreams, or null when the selector has no healthy pool
      */
     public List<Upstream> findAllUpstreamListBySelectorId(final String selectorId) {
-        return readiness.filter(selectorId, task.getHealthySnapshot(selectorId));
+        return readiness.filter(selectorId, getHealthySnapshot(selectorId));
+    }
+
+    /**
+     * Observe the read-only healthy pool before selector readiness, labels or gray routing narrow it.
+     *
+     * @param selectorId selector identifier
+     * @return the current healthy snapshot or null if the selector has no published pool
+     */
+    public List<Upstream> getHealthySnapshot(final String selectorId) {
+        return task.getHealthySnapshot(selectorId);
     }
 
     /**

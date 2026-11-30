@@ -24,6 +24,7 @@ import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
+import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
 import org.apache.shenyu.plugin.base.handler.AbstractDiscoveryUpstreamDataHandler;
 import org.apache.shenyu.plugin.base.utils.UpstreamProps;
 import org.springframework.util.ObjectUtils;
@@ -41,15 +42,36 @@ import java.util.stream.Collectors;
  */
 public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHandler<Upstream> {
 
+    private final DivideEligibilityEvidence evidence;
+
+    public DivideUpstreamDataHandler() {
+        this(null);
+    }
+
+    public DivideUpstreamDataHandler(final DivideEligibilityEvidence evidence) {
+        this.evidence = evidence;
+    }
+
     @Override
     public void handlerDiscoveryUpstreamData(final DiscoverySyncData discoverySyncData) {
         if (Objects.isNull(discoverySyncData) || Objects.isNull(discoverySyncData.getSelectorId())) {
             return;
         }
         // A selector may serve both Canary and legacy rules; retain both pools for per-request selection.
-        List<Upstream> upstreams = convertUpstreamList(discoverySyncData.getUpstreamDataList());
-        for (int index = 0; index < upstreams.size(); index++) {
-            Upstream up = upstreams.get(index);
+        String selector = discoverySyncData.getSelectorId();
+        List<Upstream> endpoints = convertUpstreamList(discoverySyncData.getUpstreamDataList());
+        attachReadinessMembership(discoverySyncData, endpoints);
+        if (Objects.isNull(evidence)) {
+            submitUpstreamData(selector, endpoints);
+        } else {
+            evidence.apply(discoverySyncData.getNamespaceId(), selector, endpoints, () -> submitUpstreamData(selector, endpoints));
+        }
+        afterSubmitUpstreamData(selector);
+    }
+
+    private void attachReadinessMembership(final DiscoverySyncData discoverySyncData, final List<Upstream> endpoints) {
+        for (int index = 0; index < endpoints.size(); index++) {
+            Upstream up = endpoints.get(index);
             DiscoveryUpstreamData row = discoverySyncData.getUpstreamDataList().get(index);
             boolean sameNamespace = Objects.isNull(row.getNamespaceId()) || Objects.equals(row.getNamespaceId(), discoverySyncData.getNamespaceId());
             if (up.isStatus() && sameNamespace && up.getMetadata().containsKey(ReadinessProbePolicy.CAPABILITY)) {
@@ -57,8 +79,6 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
                 up.setReadinessMembership(new Upstream.ReadinessMembership(discoverySyncData.getNamespaceId(), handlerId, row.getId()));
             }
         }
-        submitUpstreamData(discoverySyncData.getSelectorId(), upstreams);
-        afterSubmitUpstreamData(discoverySyncData.getSelectorId());
     }
 
     @Override
@@ -111,6 +131,10 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
 
     @Override
     protected void removeUpstreamData(final String selectorId) {
-        UpstreamCacheManager.getInstance().removeByKey(selectorId);
+        if (Objects.isNull(evidence)) {
+            UpstreamCacheManager.getInstance().removeByKey(selectorId);
+        } else {
+            evidence.apply(null, selectorId, List.of(), () -> UpstreamCacheManager.getInstance().removeByKey(selectorId));
+        }
     }
 }
