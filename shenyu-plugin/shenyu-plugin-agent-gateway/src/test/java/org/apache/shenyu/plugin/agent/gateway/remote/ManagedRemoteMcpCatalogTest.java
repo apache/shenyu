@@ -23,6 +23,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import io.modelcontextprotocol.common.McpTransportContext;
+import org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig;
 import org.apache.shenyu.common.dto.AgentGatewayAggregationConfig.ProtocolProfile;
 import org.apache.shenyu.common.dto.AgentGatewayMcpConfig;
 import org.apache.shenyu.common.dto.PluginData;
@@ -31,6 +32,7 @@ import org.apache.shenyu.plugin.agent.gateway.AgentTrafficContext;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpDispatcher;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpHttpHandler;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpRemoteCatalog;
+import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpResourceAdmission;
 import org.apache.shenyu.plugin.agent.gateway.security.AgentMcpIdentity;
 import org.apache.shenyu.plugin.agent.gateway.tool.AgentToolRegistry;
 import org.springframework.http.HttpHeaders;
@@ -323,6 +325,29 @@ class ManagedRemoteMcpCatalogTest {
         }
     }
 
+    @Test
+    void validConfigurationReplacesAdmissionLimitsAfterCredentialResolution() throws InterruptedException {
+        AgentMcpResourceAdmission.ResourceAdmissionController admission = AgentMcpResourceAdmission.create(
+                new org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig(128, 64, 32, 16, 8, 16));
+        ManagedRemoteMcpCatalog catalog = new ManagedRemoteMcpCatalog(Set.of(URI.create("https://192.0.2.10:443/mcp")), Set.of(), target ->
+                new RemoteServerBinding.Credential(target, "fixed-test-token"), admission, false);
+        try {
+            assertEquals(128, catalog.admissionConfig().globalInFlight());
+            catalog.accept(event(true, configWithAdmission(16, 8, 4)));
+            admission.replace(AgentMcpResourceAdmission.create(
+                    new org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig(16, 32, 16, 8, 8, 4)));
+            await(() -> catalog.diagnosticsState().lifecycle().currentVersion() > 1L);
+            assertEquals(16, catalog.admissionConfig().globalInFlight());
+            assertEquals(8, catalog.admissionConfig().remoteInFlight());
+            assertEquals(4, catalog.admissionConfig().remoteQueued());
+            assertEquals(16, admission.snapshot().stream()
+                    .filter(state -> state.scope() == org.apache.shenyu.common.metrics.AgentAdmissionMetrics.Scope.GLOBAL)
+                    .findFirst().orElseThrow().inFlightLimit());
+        } finally {
+            catalog.close();
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void withdrawnDuringSuccessfulCredentialResolutionDoesNotStartRemoteHandshake(final boolean emptyConfiguration) throws Exception {
@@ -528,6 +553,12 @@ class ManagedRemoteMcpCatalogTest {
                 + "\"credentialRef\":\"service/orders\",\"credentialVersion\":\"v1\"}]}}";
     }
 
+    private static String configWithAdmission(final int global, final int remoteInFlight, final int remoteQueued) {
+        return "{\"aggregation\":{\"revision\":\"admission\",\"servers\":[]},\"admission\":{"
+                + "\"globalInFlight\":" + global + ",\"globalQueued\":32,\"localInFlight\":16,"
+                + "\"localQueued\":8,\"remoteInFlight\":" + remoteInFlight + ",\"remoteQueued\":" + remoteQueued + "}}";
+    }
+
     private static void await(final BooleanSupplier condition) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
@@ -570,7 +601,8 @@ class ManagedRemoteMcpCatalogTest {
         }
 
         ManagedRemoteMcpCatalog catalog() {
-            return new ManagedRemoteMcpCatalog(Set.of(ENDPOINT), Set.of(), target -> new RemoteServerBinding.Credential(target, "service-secret"), true);
+            return new ManagedRemoteMcpCatalog(Set.of(ENDPOINT), Set.of(), target -> new RemoteServerBinding.Credential(target, "service-secret"),
+                    AgentMcpResourceAdmission.create(AgentGatewayAdmissionConfig.parse(null)), true);
         }
 
         String config(final ProtocolProfile profile) {
