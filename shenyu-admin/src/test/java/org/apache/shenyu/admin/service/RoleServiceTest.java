@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.service;
 
+import org.apache.shenyu.admin.mapper.NamespaceUserRoleMapper;
 import org.apache.shenyu.admin.mapper.PermissionMapper;
 import org.apache.shenyu.admin.mapper.ResourceMapper;
 import org.apache.shenyu.admin.mapper.RoleMapper;
@@ -85,6 +86,9 @@ public class RoleServiceTest {
     @Mock
     private UserRoleMapper userRoleMapper;
 
+    @Mock
+    private NamespaceUserRoleMapper namespaceUserRoleMapper;
+
     @Test
     public void testCreateOrUpdate() {
         //test save
@@ -147,6 +151,7 @@ public class RoleServiceTest {
         roleService.delete(ids);
 
         verify(userRoleMapper).deleteByRoleIdList(ids);
+        verify(namespaceUserRoleMapper).deleteByRoleIdList(ids);
         verify(roleMapper, times(1)).delete(ids);
         verify(publisher).onDeleted(roles);
     }
@@ -160,6 +165,7 @@ public class RoleServiceTest {
         assertThrows(IllegalArgumentException.class, () -> roleService.delete(ids));
 
         verify(userRoleMapper, never()).deleteByRoleIdList(ids);
+        verify(namespaceUserRoleMapper, never()).deleteByRoleIdList(ids);
         verify(roleMapper, never()).delete(ids);
     }
 

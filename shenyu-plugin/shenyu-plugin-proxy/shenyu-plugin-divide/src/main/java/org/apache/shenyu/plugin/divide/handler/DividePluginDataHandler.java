@@ -25,6 +25,7 @@ import org.apache.shenyu.common.dto.convert.rule.impl.DivideRuleHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.plugin.base.cache.CommonHandleCache;
+import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
 import org.apache.shenyu.plugin.base.condition.data.ParameterDataFactory;
 import org.apache.shenyu.plugin.base.condition.judge.PredicateJudgeFactory;
@@ -32,6 +33,7 @@ import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.base.utils.BeanHolder;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -43,6 +45,16 @@ public class DividePluginDataHandler implements PluginDataHandler {
     
     public static final Supplier<CommonHandleCache<String, DivideRuleHandle>> CACHED_HANDLE = new BeanHolder<>(CommonHandleCache::new);
     
+    private final DivideEligibilityEvidence evidence;
+
+    public DividePluginDataHandler() {
+        this(null);
+    }
+
+    public DividePluginDataHandler(final DivideEligibilityEvidence evidence) {
+        this.evidence = evidence;
+    }
+
     @Override
     public void handlerSelector(final SelectorData selectorData) {
         if (Objects.isNull(selectorData) || Objects.isNull(selectorData.getId())) {
@@ -58,7 +70,13 @@ public class DividePluginDataHandler implements PluginDataHandler {
 
     @Override
     public void removeSelector(final SelectorData selectorData) {
-        UpstreamCacheManager.getInstance().removeByKey(selectorData.getId());
+        UpstreamCacheManager.getInstance().removeLabelSubsets(selectorData.getId());
+        String selector = selectorData.getId();
+        if (Objects.isNull(evidence)) {
+            UpstreamCacheManager.getInstance().removeByKey(selector);
+        } else {
+            evidence.apply(null, selector, List.of(), () -> UpstreamCacheManager.getInstance().removeByKey(selector));
+        }
         MetaDataCache.getInstance().clean();
         CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));
     }
@@ -71,7 +89,14 @@ public class DividePluginDataHandler implements PluginDataHandler {
                 CanaryConfigValidator.validateExtensions(divideRuleHandle.getCanary(),
                         ParameterDataFactory::newInstance, PredicateJudgeFactory::newInstance);
             }
-            CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), divideRuleHandle);
+            String key = CacheKeyUtils.INST.getKey(ruleData);
+            if (Objects.nonNull(divideRuleHandle.getCanary())) {
+                UpstreamCacheManager.getInstance().registerLabelSubsets(ruleData.getSelectorId(), key,
+                        List.of(divideRuleHandle.getCanary().getStableLabels(), divideRuleHandle.getCanary().getCanaryLabels()));
+            } else {
+                UpstreamCacheManager.getInstance().unregisterLabelSubsets(ruleData.getSelectorId(), key);
+            }
+            CACHED_HANDLE.get().cachedHandle(key, divideRuleHandle);
             // the update is also need to clean, but there is no way to
             // distinguish between crate and update, so it is always clean
             MetaDataCache.getInstance().clean();
@@ -80,7 +105,9 @@ public class DividePluginDataHandler implements PluginDataHandler {
 
     @Override
     public void removeRule(final RuleData ruleData) {
-        Optional.ofNullable(ruleData.getHandle()).ifPresent(s -> CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(ruleData)));
+        String key = CacheKeyUtils.INST.getKey(ruleData);
+        UpstreamCacheManager.getInstance().unregisterLabelSubsets(ruleData.getSelectorId(), key);
+        CACHED_HANDLE.get().removeHandle(key);
         MetaDataCache.getInstance().clean();
     }
 
