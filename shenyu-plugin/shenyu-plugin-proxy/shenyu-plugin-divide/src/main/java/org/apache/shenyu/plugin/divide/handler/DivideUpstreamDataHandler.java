@@ -26,6 +26,7 @@ import org.apache.shenyu.plugin.base.cache.MetaDataCache;
 import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
 import org.apache.shenyu.plugin.base.handler.AbstractDiscoveryUpstreamDataHandler;
 import org.apache.shenyu.plugin.base.utils.UpstreamProps;
+import org.apache.shenyu.plugin.divide.DivideProfileRoutes;
 import org.springframework.util.ObjectUtils;
 
 import java.sql.Timestamp;
@@ -43,12 +44,19 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
 
     private final DivideEligibilityEvidence evidence;
 
+    private final DivideProfileRoutes profileRoutes;
+
     public DivideUpstreamDataHandler() {
         this(null);
     }
 
     public DivideUpstreamDataHandler(final DivideEligibilityEvidence evidence) {
+        this(evidence, DivideProfileRoutes.DEFAULT);
+    }
+
+    public DivideUpstreamDataHandler(final DivideEligibilityEvidence evidence, final DivideProfileRoutes profileRoutes) {
         this.evidence = evidence;
+        this.profileRoutes = profileRoutes;
     }
 
     @Override
@@ -59,12 +67,19 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
         // A selector may serve both Canary and legacy rules; retain both pools for per-request selection.
         String selector = discoverySyncData.getSelectorId();
         List<Upstream> endpoints = convertUpstreamList(discoverySyncData.getUpstreamDataList());
+        String namespace = discoverySyncData.getNamespaceId();
+        boolean scoped = Objects.isNull(discoverySyncData.getUpstreamDataList()) || discoverySyncData.getUpstreamDataList().stream()
+                .allMatch(member -> Objects.isNull(member.getNamespaceId()) || member.getNamespaceId().equals(namespace));
+        profileRoutes.applyDiscovery(selector, scoped ? namespace : null, () -> applyMembership(namespace, selector, endpoints));
+        afterSubmitUpstreamData(selector);
+    }
+
+    private void applyMembership(final String namespace, final String selector, final List<Upstream> endpoints) {
         if (Objects.isNull(evidence)) {
             submitUpstreamData(selector, endpoints);
         } else {
-            evidence.apply(discoverySyncData.getNamespaceId(), selector, endpoints, () -> submitUpstreamData(selector, endpoints));
+            evidence.apply(namespace, selector, endpoints, () -> submitUpstreamData(selector, endpoints));
         }
-        afterSubmitUpstreamData(discoverySyncData.getSelectorId());
     }
 
     @Override
@@ -117,10 +132,12 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
 
     @Override
     protected void removeUpstreamData(final String selectorId) {
-        if (Objects.isNull(evidence)) {
-            UpstreamCacheManager.getInstance().removeByKey(selectorId);
-        } else {
-            evidence.apply(null, selectorId, List.of(), () -> UpstreamCacheManager.getInstance().removeByKey(selectorId));
-        }
+        profileRoutes.applyDiscovery(selectorId, null, () -> {
+            if (Objects.isNull(evidence)) {
+                UpstreamCacheManager.getInstance().removeByKey(selectorId);
+            } else {
+                evidence.apply(null, selectorId, List.of(), () -> UpstreamCacheManager.getInstance().removeByKey(selectorId));
+            }
+        });
     }
 }

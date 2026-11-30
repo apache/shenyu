@@ -59,6 +59,7 @@ import org.apache.shenyu.admin.utils.Assert;
 import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shenyu.admin.validation.validator.AgentGatewayRuleHandleValidator;
 import org.apache.shenyu.admin.validation.validator.RewriteRuleHandleValidator;
+import org.apache.shenyu.admin.validation.validator.DivideProfileValidator;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.RuleData;
@@ -110,6 +111,8 @@ public class RuleServiceImpl implements RuleService {
 
     private final PluginDataPermissionChecker pluginDataPermissionChecker;
 
+    private final DivideProfileValidator divideProfiles;
+
     public RuleServiceImpl(final RuleMapper ruleMapper,
                            final RuleConditionMapper ruleConditionMapper,
                            final SelectorMapper selectorMapper,
@@ -117,7 +120,8 @@ public class RuleServiceImpl implements RuleService {
                            final RuleEventPublisher ruleEventPublisher,
                            final ShenyuDictMapper shenyuDictMapper,
                            final DataPermissionChecker dataPermissionChecker,
-                           final PluginDataPermissionChecker pluginDataPermissionChecker) {
+                           final PluginDataPermissionChecker pluginDataPermissionChecker,
+                           final DivideProfileValidator divideProfiles) {
         this.ruleMapper = ruleMapper;
         this.ruleConditionMapper = ruleConditionMapper;
         this.selectorMapper = selectorMapper;
@@ -126,6 +130,7 @@ public class RuleServiceImpl implements RuleService {
         this.shenyuDictMapper = shenyuDictMapper;
         this.dataPermissionChecker = dataPermissionChecker;
         this.pluginDataPermissionChecker = pluginDataPermissionChecker;
+        this.divideProfiles = divideProfiles;
     }
 
     @Override
@@ -171,6 +176,7 @@ public class RuleServiceImpl implements RuleService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public String registerDefault(final RuleDTO ruleDTO) {
         if (Objects.nonNull(ruleMapper.findBySelectorIdAndName(ruleDTO.getSelectorId(), ruleDTO.getName()))) {
             return "";
@@ -201,6 +207,7 @@ public class RuleServiceImpl implements RuleService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public int create(final RuleDTO ruleDTO) {
         validateRuleHandle(ruleDTO);
         validateRuleNamespaceMatchesSelector(ruleDTO);
@@ -215,6 +222,7 @@ public class RuleServiceImpl implements RuleService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public int update(final RuleDTO ruleDTO) {
         validateRuleHandle(ruleDTO);
         final RuleDO before = ruleMapper.selectById(ruleDTO.getId());
@@ -228,6 +236,13 @@ public class RuleServiceImpl implements RuleService {
             // matched no rows, so the conditions and change event of this (foreign)
             // rule must be left untouched
             return 0;
+        }
+
+        if (Objects.isNull(ruleDO.getHandle())) {
+            // A selective update retains the stored handle, including when moving a rule to another selector.
+            // Re-read it under the update's row lock so validation and sync use the actual winning value.
+            ruleDO.setHandle(ruleMapper.selectById(ruleDO.getId()).getHandle());
+            validateCanaryAndStickyConfig(ruleDO.getSelectorId(), ruleDO.getHandle());
         }
 
         // need old data for cleaning
@@ -277,6 +292,9 @@ public class RuleServiceImpl implements RuleService {
         try {
             DivideRuleHandle divide = CanaryConfigValidator.parseHandle(handle);
             if (Objects.nonNull(divide.getCanary())) {
+                if (divide.getCanary().isEnabled()) {
+                    divideProfiles.validateEnabledCanary(selector);
+                }
                 CanaryConfigValidator.validateExtensions(divide.getCanary(),
                         name -> validateCanaryDictionary("paramType", name), name -> validateCanaryDictionary("operator", name));
             }
