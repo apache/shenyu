@@ -39,11 +39,10 @@ public final class RewriteHandleUtils {
      *
      * <p>The plugin expands the replacement with {@link String#replaceAll(String, String)}, so the
      * replacement is a template in which a dollar sign references a regex group. The configured
-     * expression is validated on its own first: appending the empty alternative that makes the
-     * dry-run match would turn a trailing backslash into an escaped pipe and hide an invalid
-     * expression. The dry-run that follows only validates the replacement template. An incomplete
-     * expression and the placeholder mode, where both values contain a left brace, are always
-     * applicable because the plugin skips them or substitutes them literally.</p>
+     * expression is validated on its own first. The dry-run then prefixes an empty alternative
+     * so the replacement is parsed even when the pattern cannot match empty input. An incomplete
+     * expression and path-placeholder mode are applicable because the plugin skips them or
+     * substitutes them literally.</p>
      *
      * @param regex the configured regular expression
      * @param replace the configured replacement template
@@ -59,15 +58,30 @@ public final class RewriteHandleUtils {
             return INVALID_REGEX + ex.getDescription();
         }
         try {
-            // the trailing empty alternative makes the empty input match, so the replacement is parsed too
-            Pattern.compile(regex + "|").matcher("").replaceAll(replace);
+            Pattern.compile("|" + regex).matcher("").replaceAll(replace);
             return null;
         } catch (IllegalArgumentException | IndexOutOfBoundsException ex) {
             return INVALID_REPLACEMENT + ex.getMessage();
         }
     }
 
+    /**
+     * Distinguish literal path placeholders from Java named-group replacements.
+     *
+     * @param regex the nonblank rewrite expression
+     * @param replace the nonblank replacement
+     * @return whether to use literal path substitution
+     */
+    public static boolean usesPathPlaceholders(final String regex, final String replace) {
+        final int start = regex.indexOf('{');
+        if (start < 0 || !replace.contains("{")) {
+            return false;
+        }
+        // Legacy path rules substitute the suffix beginning at the first brace, even after a literal dollar sign.
+        return !regex.contains("(?<") || !replace.contains("${") || replace.contains(regex.substring(start));
+    }
+
     private static boolean isSkipped(final String regex, final String replace) {
-        return StringUtils.isAnyBlank(regex, replace) || replace.contains("{") && regex.contains("{");
+        return StringUtils.isAnyBlank(regex, replace) || usesPathPlaceholders(regex, replace);
     }
 }

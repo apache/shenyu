@@ -25,6 +25,7 @@ import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.RewriteHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
+import org.apache.shenyu.common.utils.RewriteHandleUtils;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
 import org.apache.shenyu.plugin.base.utils.PathMatchUtils;
@@ -75,7 +76,7 @@ public class RewritePlugin extends AbstractShenyuPlugin {
         if (StringUtils.isNoneBlank(rewriteHandle.getRegex(), rewriteHandle.getReplace())
                 && ThreadLocalRandom.current().nextInt(100) < percentage) {
             try {
-                rewriteUri = rewriteHandle.getReplace().contains("{") && rewriteHandle.getRegex().contains("{")
+                rewriteUri = RewriteHandleUtils.usesPathPlaceholders(rewriteHandle.getRegex(), rewriteHandle.getReplace())
                         ? PathMatchUtils.replaceAll(rewriteHandle.getReplace(), rewriteHandle.getRegex().substring(rewriteHandle.getRegex().indexOf("{")),
                         rewriteUri.substring(rewriteHandle.getRegex().indexOf("{")))
                         : rewriteUri.replaceAll(rewriteHandle.getRegex(), rewriteHandle.getReplace());
