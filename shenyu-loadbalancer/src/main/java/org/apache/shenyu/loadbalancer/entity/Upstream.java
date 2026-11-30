@@ -33,6 +33,10 @@ public final class Upstream {
 
     private static final String DEFAULT_PROTOCOL = "http://";
 
+    private static final String COLON = ":";
+
+    private static final String INSTANCE_ID_DELIMITER = "#";
+
     /**
      * protocol.
      */
@@ -98,6 +102,12 @@ public final class Upstream {
      */
     private String version;
 
+    /**
+     * Optional backing instance identifier (such as a Kubernetes Pod UID) to prevent
+     * stale health/breaker/load state reuse when an IP:port is reassigned to a new instance.
+     */
+    private final String instanceId;
+
     private transient UpstreamIdentity identity;
 
     /**
@@ -159,6 +169,7 @@ public final class Upstream {
         this.warmup = builder.warmup;
         this.group = builder.group;
         this.version = builder.version;
+        this.instanceId = StringUtils.trimToNull(builder.instanceId);
         this.gray = builder.gray;
         this.healthCheckEnabled = builder.healthCheckEnabled;
         this.draining = builder.draining;
@@ -587,7 +598,9 @@ public final class Upstream {
             return cached.key;
         }
         String domain = protocolPrefix + (Objects.isNull(currentUrl) ? null : currentUrl.trim());
-        SelectorKey updated = new SelectorKey(selectorId, currentUrl, selectorId + ":" + domain);
+        String baseKey = selectorId + COLON + domain;
+        String key = Objects.nonNull(instanceId) ? baseKey + INSTANCE_ID_DELIMITER + instanceId : baseKey;
+        SelectorKey updated = new SelectorKey(selectorId, currentUrl, key);
         selectorKey = updated;
         return updated.key;
     }
@@ -626,9 +639,19 @@ public final class Upstream {
      */
     public UpstreamIdentity identity() {
         if (Objects.isNull(identity)) {
-            identity = new UpstreamIdentity(protocol, url, group, version, buildDomain());
+            identity = new UpstreamIdentity(protocol, url, group, version, buildDomain())
+                    .withInstanceId(instanceId);
         }
         return identity;
+    }
+
+    /**
+     * Get the optional backing instance identifier (such as a Kubernetes Pod UID).
+     *
+     * @return instance identifier, or {@code null} when unspecified
+     */
+    public String getInstanceId() {
+        return instanceId;
     }
 
     @Override
@@ -724,6 +747,11 @@ public final class Upstream {
          * version.
          */
         private String version;
+
+        /**
+         * instanceId.
+         */
+        private String instanceId;
 
         /**
          * gray.
@@ -890,6 +918,17 @@ public final class Upstream {
          */
         public Builder ready(final boolean ready) {
             this.ready = ready;
+            return this;
+        }
+
+        /**
+         * build instanceId.
+         *
+         * @param instanceId optional backing instance identifier
+         * @return this builder
+         */
+        public Builder instanceId(final String instanceId) {
+            this.instanceId = instanceId;
             return this;
         }
 
