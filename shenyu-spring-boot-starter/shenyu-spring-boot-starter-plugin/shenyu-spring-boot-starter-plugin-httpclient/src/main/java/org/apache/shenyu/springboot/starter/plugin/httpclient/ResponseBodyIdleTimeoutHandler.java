@@ -21,6 +21,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelPipeline;
 import io.netty.handler.codec.http.HttpContent;
+import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.LastHttpContent;
 import io.netty.handler.codec.http2.Http2StreamChannel;
 import io.netty.handler.timeout.ReadTimeoutHandler;
@@ -71,7 +72,7 @@ final class ResponseBodyIdleTimeoutHandler extends ChannelInboundHandlerAdapter 
 
     static void onResponse(final HttpClientResponse response, final Connection connection) {
         ResponseBodyIdleTimeout timeout = response.currentContextView().getOrDefault(ResponseBodyIdleTimeout.class, null);
-        if (Objects.isNull(timeout) || response.status().code() < 200) {
+        if (Objects.isNull(timeout) || response.status().code() < HttpResponseStatus.OK.code()) {
             return;
         }
         ChannelPipeline pipeline = connection.channel().pipeline();

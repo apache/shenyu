@@ -139,14 +139,20 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
                 .onErrorMap(AbstractHttpClientPlugin::mapUpstreamTimeout)
                 .onErrorMap(DataBufferLimitException.class, th -> new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
                         "Request body exceeds the maxInMemorySize limit and cannot be cached for retry", th))
-                .flatMap(o -> {
-                    HttpRouteDeadline attempt = exchange.getAttribute(HttpRouteDeadline.ATTEMPT);
-                    return Objects.isNull(attempt) ? chain.execute(exchange)
-                            : attempt.finish(Mono.defer(() -> chain.execute(exchange)))
-                                    .onErrorMap(TimeoutException.class, HttpRouteDeadline::gatewayTimeout);
-                });
+                .flatMap(ignored -> finishAttempt(exchange, chain));
+        Mono<Void> watched = watchIdle(exchange, result, idleTimeout);
+        return releaseRequestResources(exchange, watched, idleTimeout, cacheRequestBody);
+    }
+
+    private Mono<Void> finishAttempt(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
+        HttpRouteDeadline attempt = exchange.getAttribute(HttpRouteDeadline.ATTEMPT);
+        return Objects.isNull(attempt) ? chain.execute(exchange)
+                : attempt.finish(Mono.defer(() -> chain.execute(exchange))).onErrorMap(TimeoutException.class, HttpRouteDeadline::gatewayTimeout);
+    }
+
+    private Mono<Void> watchIdle(final ServerWebExchange exchange, final Mono<Void> result, final ResponseBodyIdleTimeout idleTimeout) {
         if (Objects.nonNull(idleTimeout)) {
-            result = idleTimeout.watch(result).onErrorMap(StreamIdleTimeoutException.class, error -> {
+            return idleTimeout.watch(result).onErrorMap(StreamIdleTimeoutException.class, error -> {
                 LOG.warn("{} {}", exchange.getLogPrefix(), error.getMessage());
                 if (exchange.getResponse().isCommitted()) {
                     return error;
@@ -155,6 +161,11 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
                 return new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, error.getMessage(), error);
             });
         }
+        return result;
+    }
+
+    private Mono<Void> releaseRequestResources(final ServerWebExchange exchange, final Mono<Void> result,
+                                               final ResponseBodyIdleTimeout idleTimeout, final boolean cacheRequestBody) {
         // The aggregation subscription intentionally outlives individual retry attempts: a timed out
         // attempt must not discard the body that a later retry still needs. It is disposed when the
         // logical request terminates, which also releases the buffers accumulated so far.
