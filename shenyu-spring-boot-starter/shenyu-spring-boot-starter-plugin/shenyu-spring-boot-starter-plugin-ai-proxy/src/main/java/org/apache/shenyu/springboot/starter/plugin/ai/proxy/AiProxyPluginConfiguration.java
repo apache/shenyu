@@ -17,13 +17,20 @@
 
 package org.apache.shenyu.springboot.starter.plugin.ai.proxy;
 
+import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
+import org.apache.shenyu.common.audit.AgentInvocationAuditObserver;
+
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyPlugin;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiExactResponseCache;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScopeResolver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.AiProtocolConverter;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.AiProtocolConverterFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.ConnectResponsesToChatConverter;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocol;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiStreamCompletionProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiProtocolRouteResolver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
@@ -33,10 +40,10 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactor
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAi;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiProviderOptions;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiCompatible;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyAttemptListener;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptListener;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.subscriber.CommonAiProxyApiKeyDataSubscriber;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransportProperties;
@@ -65,33 +72,51 @@ import java.util.List;
 public class AiProxyPluginConfiguration {
 
     /**
+     * Bind the explicit Chat SSE completion policy; compatibility remains the default.
+     * @return completion properties
+     */
+    @Bean
+    @ConfigurationProperties(prefix = "shenyu.ai.proxy.stream-completion")
+    public AiStreamCompletionProperties aiStreamCompletionProperties() {
+        return new AiStreamCompletionProperties();
+    }
+
+    /**
      * Ai proxy plugin.
      *
      * @param aiProxyConfigService the aiProxyConfigService
      * @param aiProxyEngine        the aiProxyEngine
      * @param aiProxyPluginHandler the aiProxyPluginHandler
      * @param observers optional application terminal sink
+     * @param auditors optional unified audit sink
+     * @param cacheProperties exact response cache properties
+     * @param scopeResolvers optional application-owned cache authorization adapter
      * @return the shenyu plugin
      */
     @Bean
     public ShenyuPlugin aiProxyPlugin(
             final AiProxyConfigService aiProxyConfigService,
             final AiProxyEngine aiProxyEngine,
-            final AiProxyPluginHandler aiProxyPluginHandler, final ObjectProvider<AiCallObserver> observers) {
+            final AiProxyPluginHandler aiProxyPluginHandler, final ObjectProvider<AiCallObserver> observers,
+            final ObjectProvider<AgentInvocationAuditObserver> auditors,
+            final AiResponseCacheProperties cacheProperties, final ObjectProvider<AiResponseCacheScopeResolver> scopeResolvers) {
         return new AiProxyPlugin(
                 aiProxyConfigService,
                 aiProxyEngine,
-                aiProxyPluginHandler, observer(observers));
+                aiProxyPluginHandler, AgentInvocationAuditBridge.ai(observer(observers), auditors.getIfAvailable()),
+                cacheProperties.isEnabled() ? scopeResolvers.getIfAvailable() : null);
     }
 
     /**
      * Ai proxy plugin handler.
      *
+     * @param providerFactory registered providers
+     * @param protocolFactory registered protocols
      * @return the shenyu plugin handler
      */
     @Bean
-    public AiProxyPluginHandler aiProxyPluginHandler() {
-        return new AiProxyPluginHandler();
+    public AiProxyPluginHandler aiProxyPluginHandler(final AiProxyProviderFactory providerFactory, final AiProxyProtocolFactory protocolFactory) {
+        return new AiProxyPluginHandler(providerFactory, protocolFactory);
     }
 
     @Bean
@@ -119,6 +144,7 @@ public class AiProxyPluginConfiguration {
      * @param observers optional application terminal sink
      * @param retryProperties        retry properties
      * @param attemptListener        optional attempt listener
+     * @param responseCache          optional exact response cache
      * @return the AI proxy engine
      */
     @Bean
@@ -128,11 +154,16 @@ public class AiProxyPluginConfiguration {
                                        final AiProxyTransport aiProxyTransport,
                                        final ObjectProvider<AiCallObserver> observers,
                                        final AiProxyRetryProperties retryProperties,
-                                       final ObjectProvider<AiProxyAttemptListener> attemptListener) {
-        return new AiProxyEngine(aiProxyProtocolFactory, aiProxyProviderFactory,
-                aiProtocolRouteResolver, aiProxyTransport, retryProperties,
-                observer(observers), attemptListener.getIfAvailable(() -> event -> {
-                }));
+                                       final ObjectProvider<AiProxyAttemptListener> attemptListener,
+                                       final ObjectProvider<AiExactResponseCache> responseCache) {
+        return AiProxyEngine.builder(aiProxyProtocolFactory, aiProxyProviderFactory,
+                        aiProtocolRouteResolver, aiProxyTransport)
+                .retryProperties(retryProperties)
+                .observer(observer(observers))
+                .attemptListener(attemptListener.getIfAvailable(() -> event -> {
+                }))
+                .responseCache(responseCache.getIfAvailable())
+                .build();
     }
 
     private AiCallObserver observer(final ObjectProvider<AiCallObserver> provider) {
@@ -185,11 +216,11 @@ public class AiProxyPluginConfiguration {
      */
     @Bean
     public OpenAiChat openAiChat() {
-        return new OpenAiChat();
+        return new OpenAiChat(aiStreamCompletionProperties().getMode());
     }
 
     /**
-     * OpenAI Responses protocol backed by Connect conversion to Chat upstreams.
+     * Native OpenAI Responses protocol; routing selects conversion for Chat-only upstreams.
      *
      * @return the OpenAI Responses protocol
      */
@@ -322,6 +353,27 @@ public class AiProxyPluginConfiguration {
     @ConfigurationProperties(prefix = "shenyu.plugins.ai.proxy.transport")
     public AiProxyTransportProperties aiProxyTransportProperties() {
         return new AiProxyTransportProperties();
+    }
+
+    /**
+     * Startup limits for the opt-in exact response cache.
+     * @return cache properties
+     */
+    @Bean
+    @ConfigurationProperties(prefix = "shenyu.plugins.ai.proxy.response-cache")
+    public AiResponseCacheProperties aiResponseCacheProperties() {
+        return new AiResponseCacheProperties();
+    }
+
+    /**
+     * Create a local cache only when explicitly enabled.
+     * @param properties startup cache limits
+     * @return bounded cache, cleared when the application context closes
+     */
+    @Bean(destroyMethod = "invalidateAll")
+    @ConditionalOnProperty(name = "shenyu.plugins.ai.proxy.response-cache.enabled", havingValue = "true")
+    public AiExactResponseCache aiExactResponseCache(final AiResponseCacheProperties properties) {
+        return new AiExactResponseCache(properties);
     }
 
     /**
