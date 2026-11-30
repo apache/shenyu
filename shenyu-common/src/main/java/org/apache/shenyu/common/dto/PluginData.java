@@ -30,6 +30,8 @@ public class PluginData extends BaseData {
 
     private String role;
 
+    private String promptRegistry;
+
     private String pluginJar;
 
     /**
@@ -126,6 +128,24 @@ public class PluginData extends BaseData {
     }
 
     /**
+     * Server-produced namespace prompt release, independent of the editable plugin config.
+     *
+     * @return the server-produced release projection
+     */
+    public String getPromptRegistry() {
+        return promptRegistry;
+    }
+
+    /**
+     * Set the committed namespace projection on a sync payload.
+     *
+     * @param promptRegistry independently projected namespace snapshot
+     */
+    public void setPromptRegistry(final String promptRegistry) {
+        this.promptRegistry = promptRegistry;
+    }
+
+    /**
      * get role.
      *
      * @return role
@@ -171,13 +191,14 @@ public class PluginData extends BaseData {
         }
         PluginData that = (PluginData) o;
         return Objects.equals(getId(), that.getId()) && Objects.equals(getName(), that.getName()) && Objects.equals(config, that.config)
-                && Objects.equals(role, that.role) && Objects.equals(getEnabled(), that.getEnabled()) && Objects.equals(getSort(), that.getSort())
+                && Objects.equals(promptRegistry, that.promptRegistry) && Objects.equals(role, that.role) && Objects.equals(getEnabled(), that.getEnabled())
+                && Objects.equals(getSort(), that.getSort())
                 && Objects.equals(pluginJar, that.pluginJar) && Objects.equals(getNamespaceId(), that.getNamespaceId());
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(getId(), getName(), config, role, getEnabled(), getSort(), pluginJar, getNamespaceId());
+        return Objects.hash(promptRegistry, getId(), getName(), config, role, getEnabled(), getSort(), pluginJar, getNamespaceId());
     }
 
     public static final class Builder {

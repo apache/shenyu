@@ -29,7 +29,7 @@ public final class AgentInvocationAuditEvent {
     /**
      * Stable metadata contract version. Bump it only when fields or semantics change.
      */
-    public static final int SCHEMA_VERSION = 1;
+    public static final int SCHEMA_VERSION = 2;
 
     private final RecordType recordType;
 
@@ -40,6 +40,10 @@ public final class AgentInvocationAuditEvent {
     private final String subject;
 
     private final String apiKeyId;
+
+    private final String promptId;
+
+    private final String promptVersion;
 
     private final String selectorId;
 
@@ -71,6 +75,8 @@ public final class AgentInvocationAuditEvent {
         tenant = nullableText(builder.tenant, "tenant");
         subject = nullableText(builder.subject, "subject");
         apiKeyId = nullableText(builder.apiKeyId, "apiKeyId");
+        promptId = nullableText(builder.promptId, "promptId");
+        promptVersion = nullableText(builder.promptVersion, "promptVersion");
         selectorId = nullableText(builder.selectorId, "selectorId");
         ruleId = nullableText(builder.ruleId, "ruleId");
         configurationVersion = text(builder.configurationVersion, "configurationVersion");
@@ -121,6 +127,14 @@ public final class AgentInvocationAuditEvent {
 
     public int getSchemaVersion() {
         return SCHEMA_VERSION;
+    }
+
+    public Optional<String> getPromptId() {
+        return Optional.ofNullable(promptId);
+    }
+
+    public Optional<String> getPromptVersion() {
+        return Optional.ofNullable(promptVersion);
     }
 
     public Optional<String> getSelectorId() {
@@ -208,6 +222,10 @@ public final class AgentInvocationAuditEvent {
 
         private String apiKeyId;
 
+        private String promptId;
+
+        private String promptVersion;
+
         private String selectorId;
 
         private String ruleId;
@@ -253,6 +271,12 @@ public final class AgentInvocationAuditEvent {
 
         public Builder apiKeyId(final String value) {
             apiKeyId = value;
+            return this;
+        }
+
+        public Builder promptRevision(final String id, final String version) {
+            promptId = id;
+            promptVersion = version;
             return this;
         }
 

@@ -68,7 +68,7 @@ import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_
  *
  * @since 2.0.0
  */
-public abstract class AbstractDataChangedListener implements DataChangedListener, InitializingBean {
+public abstract class AbstractDataChangedListener implements GatewayDataChangedListener, InitializingBean {
 
     /**
      * The constant CACHE.
@@ -352,17 +352,21 @@ public abstract class AbstractDataChangedListener implements DataChangedListener
     protected <T> void updateCache(final ConfigGroupEnum group, final List<T> data, final String namespaceId) {
         String json = GsonUtils.getInstance().toJson(data);
         String newMd5 = DigestUtils.md5Hex(json);
-        ConfigDataCache oldConfig = CACHE.get(HttpLongPollingDataChangedListener.buildCacheKey(namespaceId, group.name()));
-        if (Objects.nonNull(oldConfig) && StringUtils.isNotBlank(oldConfig.getMd5())) {
-            if (oldConfig.getMd5().equals(newMd5)) {
+        String cacheKey = HttpLongPollingDataChangedListener.buildCacheKey(namespaceId, group.name());
+        CACHE.compute(cacheKey, (key, previous) -> {
+            if (Objects.nonNull(previous) && newMd5.equals(previous.getMd5())) {
                 LOG.info("config cache[{}] is not changed, skip update.", group);
-                return;
+                return previous;
             }
-        }
-        String configDataCacheKey = HttpLongPollingDataChangedListener.buildCacheKey(namespaceId, group.name());
-        ConfigDataCache newVal = new ConfigDataCache(configDataCacheKey, json, newMd5, System.currentTimeMillis(), namespaceId);
-        ConfigDataCache oldVal = CACHE.put(newVal.getGroup(), newVal);
-        LOG.info("update config cache[{}], old: {}, updated: {}", group, oldVal, newVal);
+            long cursor = System.currentTimeMillis();
+            if (group == ConfigGroupEnum.PLUGIN && Objects.nonNull(previous)) {
+                // HTTP gateways require a strictly newer cursor even if two releases commit within one millisecond.
+                cursor = Math.max(cursor, previous.getLastModifyTime() + 1);
+            }
+            ConfigDataCache updated = new ConfigDataCache(key, json, newMd5, cursor, namespaceId);
+            LOG.info("update config cache[{}], old: {}, updated: {}", group, previous, updated);
+            return updated;
+        });
     }
 
     /**

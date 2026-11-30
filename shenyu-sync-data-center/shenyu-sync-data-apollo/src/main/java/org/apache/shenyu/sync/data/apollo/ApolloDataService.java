@@ -104,7 +104,7 @@ public class ApolloDataService extends AbstractNodeDataSyncService implements Sy
                     if (PropertyChangeType.DELETED.equals(configChange.getChangeType())) {
                         unCachePluginData(changeKey);
                     } else {
-                        cachePluginData(newValue);
+                        applyPluginRow(newValue, namespaceId, false);
                     }
                 } else if (changeKey.startsWith(namespacePrefix + ApolloPathConstants.SELECTOR_DATA_ID)) {
                     if (PropertyChangeType.DELETED.equals(configChange.getChangeType())) {

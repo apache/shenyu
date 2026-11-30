@@ -26,10 +26,11 @@ import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.PluginHandlerEventEnum;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
-import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
+import org.apache.shenyu.plugin.base.handler.PluginSnapshotDataHandler;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -144,10 +145,15 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
 
     @Override
     public void onSubscribe(final PluginData pluginData) {
-        LOG.info("subscribe plugin data for plugin: [id: {}, name: {}, config: {}]", pluginData.getId(), pluginData.getName(), pluginData.getConfig());
+        LOG.info("subscribe plugin data for plugin: [id: {}, name: {}]", pluginData.getId(), pluginData.getName());
         subscribeDataHandler(pluginData, DataEventTypeEnum.UPDATE);
     }
     
+    @Override
+    public void onPluginSnapshotRow(final PluginData pluginData) {
+        subscribeDataHandler(pluginData, DataEventTypeEnum.UPDATE, true);
+    }
+
     @Override
     public void unSubscribe(final PluginData pluginData) {
         LOG.info("unSubscribe plugin data for plugin: [id: {}, name: {}]", pluginData.getId(), pluginData.getName());
@@ -187,8 +193,12 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
                 .filter(data -> namespaceId.equals(data.getNamespaceId()))
                 .filter(data -> !pluginNames.contains(data.getName()))
                 .collect(Collectors.toList());
-        dataList.forEach(this::onSubscribe);
+        dataList.forEach(this::onPluginSnapshotRow);
         stale.forEach(this::unSubscribe);
+        handlerMap.values().stream().filter(PluginSnapshotDataHandler.class::isInstance)
+                .map(PluginSnapshotDataHandler.class::cast)
+                .filter(handler -> !pluginNames.contains(handler.pluginNamed()))
+                .forEach(handler -> handler.removePluginSnapshot(namespaceId));
     }
 
     @Override
@@ -445,19 +455,27 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
     }
     
     private <T> void subscribeDataHandler(final T classData, final DataEventTypeEnum dataType) {
+        subscribeDataHandler(classData, dataType, false);
+    }
+
+    private <T> void subscribeDataHandler(final T classData, final DataEventTypeEnum dataType, final boolean snapshot) {
         try {
             if (dataType == DataEventTypeEnum.UPDATE) {
                 Optional.ofNullable(classData)
-                        .ifPresent(data -> updateCacheData(classData));
+                        .ifPresent(data -> updateCacheData(classData, snapshot));
             } else if (dataType == DataEventTypeEnum.DELETE) {
                 Optional.ofNullable(classData)
                         .ifPresent(data -> removeCacheData(classData));
             }
         } catch (Exception e) {
+            if (classData instanceof PluginData plugin && PluginEnum.AI_PROMPT.getName().equals(plugin.getName())) {
+                // Propagate the rejection to reconciliation without logging manifests or renderer input.
+                throw new IllegalStateException("Prompt registry configuration application failed");
+            }
             if (InitialSyncApplication.isActive()) {
                 throw new IllegalStateException("Initial configuration application failed", e);
             }
-            LOG.error("subscribe data handler error, classData: {}, dataType: {}", JsonUtils.toJson(classData), dataType, e);
+            LOG.error("subscribe data handler error for {} event on {}", dataType, classData.getClass().getSimpleName(), e);
         }
     }
     
@@ -467,12 +485,12 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
      * @param data data is plugin mate data, data is not null
      * @param <T>  data type, support is [{@link PluginData},{@link SelectorData},{@link RuleData}]
      */
-    private <T> void updateCacheData(@NonNull final T data) {
+    private <T> void updateCacheData(@NonNull final T data, final boolean snapshot) {
         if (data instanceof PluginData) {
             PluginData pluginData = (PluginData) data;
             final PluginData oldPluginData = BaseDataCache.getInstance().obtainPluginData(pluginData.getName());
             Optional.ofNullable(handlerMap.get(pluginData.getName()))
-                    .ifPresent(handler -> handler.handlerPlugin(pluginData));
+                    .ifPresent(handler -> applyPluginRow(handler, pluginData, snapshot));
 
             BaseDataCache.getInstance().cachePluginData(pluginData);
             notifyPluginData(oldPluginData, pluginData);
@@ -484,6 +502,14 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
             RuleData ruleData = (RuleData) data;
             BaseDataCache.getInstance().cacheRuleData(ruleData);
             handleRuleData(ruleData);
+        }
+    }
+
+    private void applyPluginRow(final PluginDataHandler handler, final PluginData plugin, final boolean snapshot) {
+        if (snapshot && handler instanceof PluginSnapshotDataHandler aware) {
+            aware.handlerPluginSnapshot(plugin);
+        } else {
+            handler.handlerPlugin(plugin);
         }
     }
 
@@ -625,7 +651,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
             if (InitialSyncApplication.isActive()) {
                 throw new IllegalStateException("Initial configuration application failed", e);
             }
-            LOG.error("snapshot handler error, classData: {}", JsonUtils.toJson(data), e);
+            LOG.error("snapshot handler error for {}", data.getClass().getSimpleName(), e);
             return false;
         }
     }
@@ -729,7 +755,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
             return;
         }
         dataList.forEach(data -> Optional.ofNullable(handlerMap.get(data.getName()))
-                .ifPresent(handler -> handler.handlerPlugin(data)));
+                .ifPresent(handler -> applyPluginRow(handler, data, false)));
         BaseDataCache.getInstance().refreshPluginData(dataList);
         // Legacy refresh removed the old entries before subscription, so it always notified sorting.
         dataList.forEach(data -> notifyPluginData(null, data));

@@ -48,12 +48,18 @@ import okhttp3.OkHttpClient;
 import wiremock.org.apache.hc.core5.http.ContentType;
 import wiremock.org.apache.hc.core5.http.HttpHeaders;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
@@ -62,11 +68,13 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 public final class HttpSyncDataServiceTest {
@@ -165,10 +173,47 @@ public final class HttpSyncDataServiceTest {
         AtomicBoolean running = (AtomicBoolean) ReflectionTestUtils.getField(httpSyncDataService, "RUNNING");
         assertTrue(Objects.requireNonNull(running).get());
 
-        verify(pluginDataSubscriber, atLeastOnce()).refreshPluginDataAll();
+        verify(pluginDataSubscriber, atLeastOnce()).applyPluginDataSnapshot(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyList());
         verify(metaDataSubscriber, atLeastOnce()).refresh();
         verify(authDataSubscriber, atLeastOnce()).refresh();
         verify(proxySelectorDataSubscriber, atLeastOnce()).refresh();
+    }
+
+    @Test
+    void closingWhileAListenerRequestIsInFlightDoesNotSendAnyRetries() throws Exception {
+        httpSyncDataService.close();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger attempts = new AtomicInteger();
+        OkHttpClient client = new OkHttpClient.Builder().addInterceptor(call -> {
+            if (!"/configs/listener".equals(call.request().url().encodedPath())) {
+                return call.proceed(call.request());
+            }
+            attempts.incrementAndGet();
+            entered.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IOException("listener disconnected");
+        }).build();
+        HttpConfig http = new HttpConfig();
+        http.setUrl(getMockServerUrl());
+        AccessTokenManager token = mock(AccessTokenManager.class);
+        when(token.getAccessToken()).thenReturn("test");
+        httpSyncDataService = new HttpSyncDataService(http, pluginDataSubscriber, client, List.of(), List.of(), List.of(), List.of(), List.of(), token, new ShenyuConfig());
+        ExecutorService worker = (ExecutorService) ReflectionTestUtils.getField(httpSyncDataService, "executor");
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            httpSyncDataService.close();
+            release.countDown();
+            assertTrue(Objects.requireNonNull(worker).awaitTermination(5, TimeUnit.SECONDS));
+            assertEquals(1, attempts.get());
+        } finally {
+            release.countDown();
+            httpSyncDataService.close();
+        }
     }
 
     @Test

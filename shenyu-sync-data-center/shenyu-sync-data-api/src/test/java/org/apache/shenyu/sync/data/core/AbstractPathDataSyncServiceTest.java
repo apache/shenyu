@@ -19,6 +19,7 @@ package org.apache.shenyu.sync.data.core;
 
 import org.apache.shenyu.common.constant.DefaultPathConstants;
 import org.apache.shenyu.common.dto.AppAuthData;
+import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.ProxySelectorData;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
@@ -40,6 +41,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -79,6 +81,23 @@ public class AbstractPathDataSyncServiceTest {
                 List.of(proxySelectorDataSubscriber),
                 List.of(discoveryUpstreamDataSubscriber)
         );
+    }
+
+    @Test
+    public void registryRowsRetainNamespaceAndAuthoritativeReadProvenance() {
+        String root = "/alpha" + DefaultPathConstants.PLUGIN_PARENT;
+        String key = root + "/aiPrompt";
+        String json = "{\"name\":\"aiPrompt\",\"namespaceId\":\"alpha\",\"promptRegistry\":\"frame\"}";
+        pathDataSyncService.event("/alpha", key, json, root, AbstractPathDataSyncService.EventType.INITIAL);
+        verify(pluginDataSubscriber).onPluginSnapshotRow(any());
+        pathDataSyncService.event("/alpha", key, json, root, AbstractPathDataSyncService.EventType.PUT);
+        verify(pluginDataSubscriber).onSubscribe(any());
+        assertThrows(IllegalArgumentException.class, () -> pathDataSyncService.event("/alpha", key,
+                json.replace("alpha", "another"), root, AbstractPathDataSyncService.EventType.INITIAL));
+        pathDataSyncService.event("/alpha", key, null, root, AbstractPathDataSyncService.EventType.DELETE);
+        ArgumentCaptor<PluginData> removed = ArgumentCaptor.forClass(PluginData.class);
+        verify(pluginDataSubscriber).unSubscribe(removed.capture());
+        assertEquals("alpha", removed.getValue().getNamespaceId());
     }
 
     @Test

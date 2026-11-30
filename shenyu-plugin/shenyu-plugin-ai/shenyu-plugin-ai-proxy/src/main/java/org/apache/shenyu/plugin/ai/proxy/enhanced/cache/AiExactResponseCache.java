@@ -27,6 +27,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Ticker;
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import reactor.core.publisher.Flux;
@@ -73,6 +74,8 @@ public final class AiExactResponseCache {
     private static final int MAX_DEPTH = 32;
 
     private static final int ENTRY_OVERHEAD = 256;
+
+    private static final int MAX_SCOPE_VALUE_LENGTH = 256;
 
     private final AiResponseCacheProperties properties;
 
@@ -127,10 +130,7 @@ public final class AiExactResponseCache {
             String key;
             Entry entry;
             try {
-                key = key(request.keySource().originalBody(), request.keySource().preparedRequest(),
-                        (AiResponseCacheScope) scope,
-                        request.identity().provider(), request.identity().clientProtocol(),
-                        request.identity().targetProtocol());
+                key = key(request, (AiResponseCacheScope) scope);
                 if (Objects.isNull(key)) {
                     return bypass(consumer, upstream);
                 }
@@ -189,19 +189,11 @@ public final class AiExactResponseCache {
         return false;
     }
 
-    private String key(final String original, final AiUpstreamRequest request, final AiResponseCacheScope scope,
-                       final String provider, final String clientProtocol, final String targetProtocol) throws IOException, NoSuchAlgorithmException {
-        String[] isolation = {scope.tenant(), scope.subject(), scope.accessScope(), scope.policyRevision(), scope.promptVersion(), scope.selectorId(), scope.ruleId()};
-        ArrayNode key = MAPPER.createArrayNode();
-        for (String value : isolation) {
-            if (Objects.isNull(value) || value.isBlank() || value.length() > 256) {
-                return null;
-            }
-            key.add(value);
-        }
-        if (Objects.isNull(original) || original.length() > properties.getMaxRequestBytes() || Objects.isNull(request)
-                || Objects.isNull(request.getBody()) || request.getBody().length > properties.getMaxRequestBytes()
-                || Objects.isNull(request.getUri()) || !"POST".equalsIgnoreCase(request.getMethod())) {
+    private String key(final CacheRequest cacheRequest, final AiResponseCacheScope scope) throws IOException, NoSuchAlgorithmException {
+        final String original = cacheRequest.keySource().originalBody();
+        final AiUpstreamRequest request = cacheRequest.keySource().preparedRequest();
+        ArrayNode key = isolationKey(scope, cacheRequest.prompt());
+        if (Objects.isNull(key) || !eligibleRequest(original, request)) {
             return null;
         }
         byte[] originalBytes = original.getBytes(StandardCharsets.UTF_8);
@@ -217,10 +209,40 @@ public final class AiExactResponseCache {
         if (headerWeight(headers) > properties.getMaxRequestBytes()) {
             return null;
         }
-        key.add(canonical(originalJson)).add(canonical(effectiveJson)).add(provider).add(clientProtocol).add(targetProtocol)
+        key.add(canonical(originalJson)).add(canonical(effectiveJson)).add(cacheRequest.identity().provider())
+                .add(cacheRequest.identity().clientProtocol()).add(cacheRequest.identity().targetProtocol())
                 .add(request.getUri().toString()).add(request.getMethod()).add(MAPPER.valueToTree(headers));
         // Only this digest enters the store: prompts, credentials and identity are not retained as keys.
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(MAPPER.writeValueAsBytes(key)));
+    }
+
+    private ArrayNode isolationKey(final AiResponseCacheScope scope, final AiPromptRequestFacts prompt) {
+        String[] isolation = {scope.tenant(), scope.subject(), scope.accessScope(), scope.policyRevision(), scope.promptVersion(), scope.selectorId(), scope.ruleId()};
+        ArrayNode key = MAPPER.createArrayNode();
+        for (String value : isolation) {
+            if (Objects.isNull(value) || value.isBlank() || value.length() > MAX_SCOPE_VALUE_LENGTH) {
+                return null;
+            }
+            key.add(value);
+        }
+        if (Objects.nonNull(prompt)) {
+            if (!scope.tenant().equals(prompt.tenant())) {
+                return null;
+            }
+            key.addArray().add(prompt.namespaceId()).add(prompt.revision().promptId())
+                    .add(prompt.revision().promptVersion()).add(prompt.revision().digest());
+        }
+        return key;
+    }
+
+    private boolean eligibleRequest(final String original, final AiUpstreamRequest request) {
+        return Objects.nonNull(original) && original.length() <= properties.getMaxRequestBytes()
+                && Objects.nonNull(request) && eligiblePreparedRequest(request);
+    }
+
+    private boolean eligiblePreparedRequest(final AiUpstreamRequest request) {
+        return Objects.nonNull(request.getBody()) && request.getBody().length <= properties.getMaxRequestBytes()
+                && Objects.nonNull(request.getUri()) && "POST".equalsIgnoreCase(request.getMethod());
     }
 
     private JsonNode parse(final byte[] bytes) throws IOException {
@@ -397,11 +419,17 @@ public final class AiExactResponseCache {
      * @param keySource original and effective request representations used to derive the key
      * @param identity independently verified provider and protocol identity
      * @param eligible whether the complete execution profile permits exact caching
+     * @param prompt immutable prompt snapshot, or null for an unbound request
      */
     public record CacheRequest(
             CacheKeySource keySource,
             CacheIdentity identity,
-            boolean eligible) {
+            boolean eligible,
+            AiPromptRequestFacts prompt) {
+
+        public CacheRequest(final CacheKeySource keySource, final CacheIdentity identity, final boolean eligible) {
+            this(keySource, identity, eligible, null);
+        }
 
         public CacheRequest {
             Objects.requireNonNull(keySource, "keySource must not be null");

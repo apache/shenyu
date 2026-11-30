@@ -94,7 +94,7 @@ public class EtcdSyncDataService extends AbstractPathDataSyncService {
                     // fix the update path
                     String updatePath = String.join(Constants.PATH_SEPARATOR, registerPath, nodePath);
                     final String nodeData = etcdClient.get(updatePath);
-                    super.event(configNamespace, updatePath, nodeData, registerPath, EventType.PUT);
+                    super.event(configNamespace, updatePath, nodeData, registerPath, EventType.INITIAL);
                 });
             } else {
                 LOG.info("etcd watcher path {} is empty", registerPath);

@@ -57,6 +57,17 @@ public final class PluginDataHandlerTest {
     }
 
     @Test
+    void negotiatedLegacyRefreshIsScopedAndForeignRegistryUpdatesAreRejected() {
+        String wire = "[{\"name\":\"aiPrompt\",\"namespaceId\":\"another\",\"promptRegistry\":\"private\"}]";
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> pluginDataHandler.handleScoped(wire, "UPDATE", "ns"));
+        verifyNoMoreInteractions(subscriber);
+        pluginDataHandler.handleScoped("[]", "MYSELF", "ns");
+        verify(subscriber).applyPluginDataSnapshot("ns", List.of());
+        pluginDataHandler.handleScoped("[]", "REFRESH", "ns");
+        verify(subscriber, org.mockito.Mockito.times(2)).applyPluginDataSnapshot("ns", List.of());
+    }
+
+    @Test
     public void testDoRefresh() {
         List<PluginData> pluginDataList = createFakePluginDataObjects(3);
         pluginDataHandler.doRefresh(pluginDataList);

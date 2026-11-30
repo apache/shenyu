@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.plugin.ai.prompt;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.apache.shenyu.common.ai.AiNormalizedRequestView;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.convert.plugin.AiPromptConfig;
@@ -27,6 +30,8 @@ import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ServerCodecConfigurer;
@@ -40,6 +45,7 @@ import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -126,6 +132,48 @@ class AiPromptPluginViewTest {
         assertTrue(report.get(1).current());
     }
 
+    @ParameterizedTest
+    @CsvSource({"true, false", "false, true", "true, true", "false, false"})
+    void chatDecorationPreservesStructuredMessagesAndToolArguments(final boolean prepend, final boolean append) {
+        String body = """
+                {
+                  "tools": [{"type":"function","function":{"name":"weather","parameters":{"type":"object"}}}],
+                  "messages": [
+                    {"role":"user","content":[{"type":"text","text":"weather?"}]},
+                    {"role":"assistant","content":null,"tool_calls":[{"id":"call1","type":"function",
+                      "function":{"name":"weather","arguments":"{\\"city\\":\\"Paris\\"}"}}]},
+                    {"role":"tool","tool_call_id":"call1","content":"{\\"temperature\\":16}"}
+                  ]
+                }""";
+        Singleton.INST.single(AiPromptConfig.class, config("system", prepend ? "prefix" : null, "user", append ? "suffix" : null));
+        JsonObject expected = JsonParser.parseString(body).getAsJsonObject();
+        JsonArray messages = new JsonArray();
+        if (prepend) {
+            messages.add(JsonParser.parseString("{\"role\":\"system\",\"content\":\"prefix\"}"));
+        }
+        messages.addAll(expected.getAsJsonArray("messages"));
+        if (append) {
+            messages.add(JsonParser.parseString("{\"role\":\"user\",\"content\":\"suffix\"}"));
+        }
+        expected.add("messages", messages);
+
+        String forwarded = forwardedBody(body);
+        assertEquals(expected, JsonParser.parseString(forwarded));
+        if (!prepend && !append) {
+            assertEquals(body, forwarded);
+        }
+    }
+
+    @Test
+    void responsesInputWithoutMessagesReachesTheNextPluginUnchanged() {
+        String body = """
+                {"instructions":"summarize","input":[
+                  {"type":"function_call_output","call_id":"call1","output":"{\\"temperature\\":16}"}
+                ]}""";
+        Singleton.INST.single(AiPromptConfig.class, config("system", "prefix", "user", "suffix"));
+        assertEquals(body, forwardedBody(body));
+    }
+
     @Test
     void aBodyStreamedInSplitsStillYieldsOneView() {
         DefaultDataBufferFactory buffers = DefaultDataBufferFactory.sharedInstance;
@@ -143,6 +191,16 @@ class AiPromptPluginViewTest {
         assertEquals(1L, view.generation());
         assertEquals(1, view.messages().size());
         assertEquals("hello", view.messages().get(0).textPrefix());
+    }
+
+    private String forwardedBody(final String body) {
+        AtomicReference<String> received = new AtomicReference<>();
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/ai/prompt")
+                .contentType(MediaType.APPLICATION_JSON).body(body));
+        ShenyuPluginChain chain = forwarded -> ServerRequest.create(forwarded, ServerCodecConfigurer.create().getReaders())
+                .bodyToMono(String.class).doOnNext(received::set).then();
+        StepVerifier.create(plugin.doExecute(exchange, chain, null, rule())).verifyComplete();
+        return received.get();
     }
 
     private MockServerWebExchange promptExchange() {

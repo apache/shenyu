@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.ai.prompt.handler;
 
+import java.util.Map;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.convert.plugin.AiPromptConfig;
@@ -24,8 +25,9 @@ import org.apache.shenyu.common.dto.convert.rule.AiPromptHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.Singleton;
+import org.apache.shenyu.plugin.ai.prompt.PromptGatewayRegistry;
 import org.apache.shenyu.plugin.base.cache.CommonHandleCache;
-import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
+import org.apache.shenyu.plugin.base.handler.PluginSnapshotDataHandler;
 import org.apache.shenyu.plugin.base.utils.BeanHolder;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 
@@ -36,13 +38,46 @@ import java.util.function.Supplier;
 /**
  * The type ai prompt plugin data subscriber.
  */
-public class AiPromptPluginDataHandler implements PluginDataHandler {
+public class AiPromptPluginDataHandler implements PluginSnapshotDataHandler {
 
     public static final Supplier<CommonHandleCache<String, AiPromptHandle>> CACHED_HANDLE = new BeanHolder<>(CommonHandleCache::new);
     
+    private final PromptGatewayRegistry registry;
+
+    public AiPromptPluginDataHandler() {
+        this(new PromptGatewayRegistry(Map.of()));
+    }
+
+    public AiPromptPluginDataHandler(final PromptGatewayRegistry registry) {
+        this.registry = registry;
+    }
+
+    @Override
+    public void removePlugin(final PluginData pluginData) {
+        registry.remove(pluginData);
+    }
+
     @Override
     public void handlerPlugin(final PluginData pluginData) {
-        if (Objects.nonNull(pluginData) && pluginData.getEnabled()) {
+        apply(pluginData, false);
+    }
+
+    @Override
+    public void removePluginSnapshot(final String namespaceId) {
+        registry.removeNamespace(namespaceId);
+    }
+
+    @Override
+    public void handlerPluginSnapshot(final PluginData pluginData) {
+        apply(pluginData, true);
+    }
+
+    private void apply(final PluginData pluginData, final boolean authoritative) {
+        if (Objects.isNull(pluginData)) {
+            return;
+        }
+        registry.install(pluginData, authoritative);
+        if (pluginData.getEnabled()) {
             AiPromptConfig aiPromptConfig = GsonUtils.getInstance().fromJson(pluginData.getConfig(), AiPromptConfig.class);
             if (Objects.isNull(aiPromptConfig)) {
                 return;

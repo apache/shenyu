@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.listener.websocket;
 
+import org.apache.shenyu.admin.service.prompt.PromptRegistryPolicy;
 import jakarta.servlet.ServletContext;
 import jakarta.servlet.http.HttpSession;
 import jakarta.websocket.HandshakeResponse;
@@ -39,6 +40,7 @@ import java.security.MessageDigest;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 import static org.apache.tomcat.websocket.server.Constants.BINARY_BUFFER_SIZE_SERVLET_CONTEXT_INIT_PARAM;
@@ -62,9 +64,16 @@ public class WebsocketConfigurator extends ServerEndpointConfig.Configurator imp
     public void modifyHandshake(final ServerEndpointConfig sec, final HandshakeRequest request, final HandshakeResponse response) {
         checkSyncToken(request);
         HttpSession httpSession = (HttpSession) request.getHttpSession();
+        String namespace = (String) httpSession.getAttribute(Constants.SHENYU_NAMESPACE_ID);
+        boolean capable = Constants.PROMPT_REGISTRY_V1.equals(getHeader(request.getHeaders(), Constants.X_SHENYU_PROMPT_REGISTRY));
+        PromptRegistryPolicy policy = SpringBeanUtils.getInstance().getBean(PromptRegistryPolicy.class);
+        if (Objects.nonNull(policy) && Objects.nonNull(namespace) && policy.getNamespaces().containsKey(namespace) && !capable) {
+            throw new ShenyuException("Gateway lacks the required prompt registry capability");
+        }
+        sec.getUserProperties().put(Constants.X_SHENYU_PROMPT_REGISTRY, capable);
         sec.getUserProperties().put(WebsocketListener.CLIENT_IP_NAME, httpSession.getAttribute(WebsocketListener.CLIENT_IP_NAME));
         sec.getUserProperties().put(Constants.CLIENT_PORT_NAME, httpSession.getAttribute(Constants.CLIENT_PORT_NAME));
-        sec.getUserProperties().put(Constants.SHENYU_NAMESPACE_ID, httpSession.getAttribute(Constants.SHENYU_NAMESPACE_ID));
+        sec.getUserProperties().put(Constants.SHENYU_NAMESPACE_ID, namespace);
         sec.getUserProperties().put(Constants.X_SHENYU_DISCOVERY_PAYLOAD,
                 Constants.COMPACT_DISCOVERY_PAYLOAD_V1.equals(getHeader(request.getHeaders(), Constants.X_SHENYU_DISCOVERY_PAYLOAD)));
         super.modifyHandshake(sec, request, response);

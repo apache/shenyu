@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
 import org.springframework.core.io.FileSystemResource;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 import java.io.InputStream;
@@ -83,6 +84,7 @@ public final class MockRequestHeaderMigrationTest {
             statement.execute("CREATE TABLE shenyu_dict (id VARCHAR(128) PRIMARY KEY, type VARCHAR(100), dict_code VARCHAR(100),"
                     + " dict_name VARCHAR(100), dict_value VARCHAR(2048), `desc` VARCHAR(255), sort INT, enabled INT,"
                     + " date_created TIMESTAMP DEFAULT CURRENT_TIMESTAMP, date_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
+            H2UpgradeResources.create(new JdbcTemplate(dataSource));
             new ResourceDatabasePopulator(new FileSystemResource(upgradeScript())).execute(dataSource);
 
             MockRequestRecordDO restored = mapper.queryById("legacy");

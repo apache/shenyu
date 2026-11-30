@@ -56,6 +56,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -159,6 +160,24 @@ public final class AbstractDataChangedListenerTest {
 
         // clear first
         listener.getCache().clear();
+    }
+
+    @Test
+    void changedPluginBatchesAlwaysAdvanceTheGatewayCursorEvenWhenTheWallClockDoesNot() {
+        String namespace = "fast-releases";
+        String key = HttpLongPollingDataChangedListener.buildCacheKey(namespace, ConfigGroupEnum.PLUGIN.name());
+        final long previousTime = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(1);
+        listener.getCache().put(key, new ConfigDataCache(key, "[]", "initial", previousTime, namespace));
+        int changes = 16;
+        IntStream.range(0, changes).parallel().forEach(index -> listener.updateCache(ConfigGroupEnum.PLUGIN,
+                List.of(PluginData.builder().name("plugin-" + index).namespaceId(namespace).build()), namespace));
+        assertEquals(previousTime + changes, listener.getCache().get(key).getLastModifyTime());
+
+        listener.updateCache(ConfigGroupEnum.PLUGIN, List.of(), namespace);
+        ConfigDataCache empty = listener.getCache().get(key);
+        assertEquals(previousTime + changes + 1, empty.getLastModifyTime());
+        listener.updateCache(ConfigGroupEnum.PLUGIN, List.of(), namespace);
+        assertSame(empty, listener.getCache().get(key));
     }
 
     @Test

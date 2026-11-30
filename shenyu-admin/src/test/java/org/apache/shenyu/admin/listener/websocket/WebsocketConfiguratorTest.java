@@ -24,6 +24,7 @@ import jakarta.websocket.server.HandshakeRequest;
 import jakarta.websocket.server.ServerEndpointConfig;
 import org.apache.shenyu.admin.config.properties.WebsocketSyncProperties;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
+import org.apache.shenyu.admin.service.prompt.PromptRegistryPolicy;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.junit.jupiter.api.BeforeEach;
@@ -59,15 +60,37 @@ public class WebsocketConfiguratorTest {
 
     private WebsocketSyncProperties websocketSyncProperties;
 
+    private ApplicationContext applicationContext;
+
     @BeforeEach
     void setUp() {
         websocketConfigurator = new WebsocketConfigurator();
         websocketSyncProperties = new WebsocketSyncProperties();
         ReflectionTestUtils.setField(websocketConfigurator, "websocketSyncProperties", websocketSyncProperties);
 
-        ApplicationContext applicationContext = mock(ApplicationContext.class);
+        applicationContext = mock(ApplicationContext.class);
         when(applicationContext.getBean(WebsocketSyncProperties.class)).thenReturn(websocketSyncProperties);
         SpringBeanUtils.getInstance().setApplicationContext(applicationContext);
+    }
+
+    @Test
+    void onlyUpgradedWebsocketGatewaysCanJoinAnEnrolledNamespace() {
+        PromptRegistryPolicy enrollment = new PromptRegistryPolicy();
+        enrollment.setNamespaces(Map.of("enrolled", Map.of()));
+        when(applicationContext.getBean(PromptRegistryPolicy.class)).thenReturn(enrollment);
+        websocketSyncProperties.setToken("sync");
+        HandshakeRequest request = mock(HandshakeRequest.class);
+        ServerEndpointConfig config = mock(ServerEndpointConfig.class);
+        Map<String, Object> attributes = new HashMap<>();
+        when(config.getUserProperties()).thenReturn(attributes);
+        HttpSession session = mock(HttpSession.class);
+        when(request.getHttpSession()).thenReturn(session);
+        when(session.getAttribute(Constants.SHENYU_NAMESPACE_ID)).thenReturn("enrolled");
+        when(request.getHeaders()).thenReturn(Map.of(Constants.X_SHENYU_SYNC_TOKEN, List.of("sync")));
+        assertThrows(ShenyuException.class, () -> websocketConfigurator.modifyHandshake(config, request, mock(HandshakeResponse.class)));
+        when(request.getHeaders()).thenReturn(Map.of(Constants.X_SHENYU_SYNC_TOKEN, List.of("sync"), Constants.X_SHENYU_PROMPT_REGISTRY, List.of(Constants.PROMPT_REGISTRY_V1)));
+        websocketConfigurator.modifyHandshake(config, request, mock(HandshakeResponse.class));
+        assertEquals(Boolean.TRUE, attributes.get(Constants.X_SHENYU_PROMPT_REGISTRY));
     }
 
     @Test
