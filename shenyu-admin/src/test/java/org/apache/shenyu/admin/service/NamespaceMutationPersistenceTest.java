@@ -31,6 +31,7 @@ import org.apache.shenyu.admin.mapper.MetaDataMapper;
 import org.apache.shenyu.admin.mapper.NamespaceMapper;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
 import org.apache.shenyu.admin.mapper.NamespaceUserRelMapper;
+import org.apache.shenyu.admin.mapper.NamespaceUserRoleMapper;
 import org.apache.shenyu.admin.mapper.RuleMapper;
 import org.apache.shenyu.admin.mapper.SelectorMapper;
 import org.apache.shenyu.admin.model.custom.UserInfo;
@@ -144,7 +145,7 @@ public final class NamespaceMutationPersistenceTest {
         return new NamespaceServiceImpl(namespaceMapper, namespaceUserService, publisher,
                 mock(NamespacePluginRelMapper.class), mock(SelectorMapper.class), mock(RuleMapper.class),
                 mock(AuthPathMapper.class), mock(MetaDataMapper.class), mock(DiscoveryMapper.class),
-                mock(AppAuthMapper.class));
+                mock(AppAuthMapper.class), mock(NamespaceUserRoleMapper.class));
     }
 
     private SqlSession openSession(final DriverManagerDataSource dataSource) throws Exception {
