@@ -138,4 +138,17 @@ public final class ShadowComparatorTest {
         headers.set(HttpHeaders.CONTENT_TYPE, contentType);
         return new ShadowObservation(status, headers, body.getBytes(StandardCharsets.UTF_8), truncated, 0L);
     }
+
+    @Test
+    public void testComparesNdjsonAsBytes() {
+        ShadowComparison identical = ShadowComparator.compare(handle(),
+                observation(200, "application/x-ndjson", "{\"a\":1}\n{\"a\":2}\n"),
+                observation(200, "application/x-ndjson", "{\"a\":1}\n{\"a\":2}\n"));
+        assertEquals(ShadowOutcome.MATCH, identical.getOutcome());
+        ShadowComparison different = ShadowComparator.compare(handle(),
+                observation(200, "application/x-ndjson", "{\"a\":1}\n"),
+                observation(200, "application/x-ndjson", "{\"a\":2}\n"));
+        assertEquals(ShadowOutcome.MISMATCH, different.getOutcome());
+        assertTrue(different.getDetail().contains("body bytes"));
+    }
 }

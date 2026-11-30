@@ -22,11 +22,12 @@ import com.google.gson.JsonParser;
 import com.google.gson.JsonSyntaxException;
 import org.apache.shenyu.common.dto.convert.rule.ShadowHandle;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.InvalidMediaTypeException;
+import org.springframework.http.MediaType;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -40,7 +41,7 @@ public final class ShadowComparator {
 
     private static final String CONTENT_TYPE = "Content-Type";
 
-    private static final String JSON = "json";
+    private static final String JSON_SUFFIX = "+json";
 
     private ShadowComparator() {
     }
@@ -119,8 +120,25 @@ public final class ShadowComparator {
         return ShadowComparison.mismatch("body path " + path + " differs");
     }
 
+    /**
+     * Structural comparison applies only to single-document JSON media types.
+     *
+     * <p>NDJSON and other line-delimited payloads can contain several top-level
+     * documents, which a single-document parser rejects; they are compared byte
+     * for byte instead so two identical streams cannot be reported as a
+     * mismatch.</p>
+     */
     private static boolean isJson(final HttpHeaders headers) {
         String contentType = headers.getFirst(CONTENT_TYPE);
-        return Objects.nonNull(contentType) && contentType.toLowerCase(Locale.ROOT).contains(JSON);
+        if (Objects.isNull(contentType) || contentType.isBlank()) {
+            return false;
+        }
+        try {
+            MediaType mediaType = MediaType.parseMediaType(contentType);
+            return MediaType.APPLICATION_JSON.isCompatibleWith(mediaType)
+                    || mediaType.getSubtype().endsWith(JSON_SUFFIX);
+        } catch (InvalidMediaTypeException e) {
+            return false;
+        }
     }
 }

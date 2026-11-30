@@ -19,6 +19,8 @@ package org.apache.shenyu.plugin.shadow.compare;
 
 import org.springframework.http.HttpHeaders;
 
+import java.util.ArrayList;
+
 /**
  * One bounded response observation, for the primary or the shadow call.
  *
@@ -41,7 +43,7 @@ public final class ShadowObservation {
                              final boolean truncated, final long durationNanos) {
         this.status = status;
         this.headers = new HttpHeaders();
-        this.headers.putAll(headers);
+        headers.forEach((name, values) -> this.headers.put(name, new ArrayList<>(values)));
         this.body = body;
         this.truncated = truncated;
         this.durationNanos = durationNanos;
