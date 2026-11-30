@@ -2625,6 +2625,30 @@ COMMENT ON COLUMN "public"."namespace_user_rel"."user_id" IS 'user_id';
 COMMENT ON COLUMN "public"."namespace_user_rel"."date_created" IS 'create time';
 COMMENT ON COLUMN "public"."namespace_user_rel"."date_updated" IS 'update time';
 
+-- ----------------------------
+-- Table structure for namespace_user_role
+-- ----------------------------
+DROP TABLE IF EXISTS "public"."namespace_user_role";
+CREATE TABLE "public"."namespace_user_role" (
+  "id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "namespace_id" varchar(50) COLLATE "pg_catalog"."default" NOT NULL,
+  "user_id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "role_id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "date_created" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone),
+  "date_updated" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone)
+)
+;
+COMMENT ON COLUMN "public"."namespace_user_role"."id" IS 'primary key id';
+COMMENT ON COLUMN "public"."namespace_user_role"."namespace_id" IS 'namespace_id';
+COMMENT ON COLUMN "public"."namespace_user_role"."user_id" IS 'user primary key';
+COMMENT ON COLUMN "public"."namespace_user_role"."role_id" IS 'role primary key';
+COMMENT ON COLUMN "public"."namespace_user_role"."date_created" IS 'create time';
+COMMENT ON COLUMN "public"."namespace_user_role"."date_updated" IS 'update time';
+COMMENT ON TABLE "public"."namespace_user_role" IS 'namespace user and role bind table';
+ALTER TABLE "public"."namespace_user_role" ADD CONSTRAINT "namespace_user_role_pkey" PRIMARY KEY ("id");
+CREATE UNIQUE INDEX "uk_namespace_user_role_ns_user_role" ON "public"."namespace_user_role" USING btree ("namespace_id", "user_id", "role_id");
+CREATE INDEX "idx_namespace_user_role_user_ns" ON "public"."namespace_user_role" USING btree ("user_id", "namespace_id");
+
 INSERT INTO "public"."resource" VALUES ('1844026099075534849', '1346775491550474240', 'aiProxy', 'aiProxy', '/plug/aiProxy', 'aiProxy', 1, 0, 'pic-center', 0, 0, '', 1, '2022-05-25 18:02:58', '2022-05-25 18:02:58');
 INSERT INTO "public"."resource" VALUES ('1844026099075534850', '1844026099075534849', 'SHENYU.BUTTON.PLUGIN.SELECTOR.ADD', '', '', '', 2, 0, '', 1, 0, 'plugin:aiProxySelector:add', 1, '2022-05-25 18:02:58', '2022-05-25 18:02:58');
 INSERT INTO "public"."resource" VALUES ('1844026099075534851', '1844026099075534849', 'SHENYU.BUTTON.PLUGIN.SELECTOR.QUERY', '', '', '', 2, 0, '', 1, 0, 'plugin:aiProxySelector:query', 1, '2022-05-25 18:02:58', '2022-05-25 18:02:58');

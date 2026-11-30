@@ -2793,6 +2793,36 @@ comment on column NAMESPACE_USER_REL.date_created
 comment on column NAMESPACE_USER_REL.date_updated
     is 'update time';
 
+create table namespace_user_role
+(
+    id           VARCHAR2(128) not null,
+    namespace_id VARCHAR2(50) not null,
+    user_id      VARCHAR2(128) not null,
+    role_id      VARCHAR2(128) not null,
+    date_created timestamp(3) default SYSDATE not null,
+    date_updated timestamp(3) default SYSDATE not null,
+    PRIMARY KEY (id)
+);
+
+CREATE UNIQUE INDEX uk_namespace_user_role_ns_user_role ON namespace_user_role (namespace_id, user_id, role_id);
+create index idx_namespace_user_role_user_ns on namespace_user_role (user_id, namespace_id);
+-- Add comments to the table
+comment on table NAMESPACE_USER_ROLE
+  is 'namespace user and role bind table';
+-- Add comments to the columns
+comment on column NAMESPACE_USER_ROLE.id
+  is 'primary key id';
+comment on column NAMESPACE_USER_ROLE.namespace_id
+  is 'namespace_id';
+comment on column NAMESPACE_USER_ROLE.user_id
+  is 'user primary key';
+comment on column NAMESPACE_USER_ROLE.role_id
+  is 'role primary key';
+comment on column NAMESPACE_USER_ROLE.date_created
+  is 'create time';
+comment on column NAMESPACE_USER_ROLE.date_updated
+  is 'update time';
+
 
 INSERT /*+ IGNORE_ROW_ON_DUPKEY_INDEX(resource(id)) */ INTO "resource" (id, parent_id, title, name, url, component, resource_type, sort, icon, is_leaf, is_route, perms, status)
 VALUES ('1844026099075534849', '1346775491550474240', 'aiProxy', 'aiProxy', '/plug/aiProxy', 'aiProxy', 1, 0, 'pic-center', 0, 0, '', 1);

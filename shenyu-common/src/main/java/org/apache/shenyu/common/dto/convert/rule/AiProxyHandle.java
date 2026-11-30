@@ -56,6 +56,10 @@ public class AiProxyHandle {
      */
     private String apiKey;
 
+    private String credentialRef;
+
+    private String credentialVersion;
+
     /**
      * model.
      */
@@ -166,6 +170,9 @@ public class AiProxyHandle {
         }
         if (!isPassthrough()) {
             throw new IllegalArgumentException("mode.unsupported");
+        }
+        if (Objects.nonNull(credentialRef) || Objects.nonNull(credentialVersion)) {
+            throw new IllegalArgumentException("mode.passthroughManagedCredential");
         }
         UriUtils.parseHttpEndpoint(baseUrl);
         if (Objects.nonNull(stripPrefix) && !stripPrefix.isEmpty() && !PATH_PREFIX.matcher(stripPrefix).matches()) {
@@ -287,6 +294,38 @@ public class AiProxyHandle {
      */
     public void setApiKey(final String apiKey) {
         this.apiKey = apiKey;
+    }
+
+    /**
+     * Get the optional gateway-mounted credential reference.
+     * @return credential reference
+     */
+    public String getCredentialRef() {
+        return credentialRef;
+    }
+
+    /**
+     * Configure the gateway-mounted credential reference.
+     * @param credentialRef credential reference
+     */
+    public void setCredentialRef(final String credentialRef) {
+        this.credentialRef = credentialRef;
+    }
+
+    /**
+     * Get the optional version selected by the trusted configuration.
+     * @return credential version
+     */
+    public String getCredentialVersion() {
+        return credentialVersion;
+    }
+
+    /**
+     * Set the version of the referenced outbound credential.
+     * @param credentialVersion immutable source version
+     */
+    public void setCredentialVersion(final String credentialVersion) {
+        this.credentialVersion = credentialVersion;
     }
 
     /**
@@ -553,6 +592,8 @@ public class AiProxyHandle {
                 && Objects.equals(stripPrefix, that.stripPrefix)
                 && Objects.equals(baseUrl, that.baseUrl)
                 && Objects.equals(apiKey, that.apiKey)
+                && Objects.equals(credentialRef, that.credentialRef)
+                && Objects.equals(credentialVersion, that.credentialVersion)
                 && Objects.equals(model, that.model)
                 && Objects.equals(temperature, that.temperature)
                 && Objects.equals(maxTokens, that.maxTokens)
@@ -567,7 +608,7 @@ public class AiProxyHandle {
 
     @Override
     public int hashCode() {
-        return Objects.hash(provider, mode, stripPrefix, baseUrl, apiKey, model, temperature, maxTokens, stream, fallbackConfig,
+        return Objects.hash(provider, mode, stripPrefix, baseUrl, apiKey, credentialRef, credentialVersion, model, temperature, maxTokens, stream, fallbackConfig,
                 requestBodyOverrides, requestBodyForceOverride, dynamicFallbackEnabled, fallbackTargets, proxyEnabled);
     }
 

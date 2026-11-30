@@ -174,6 +174,14 @@ class AiPassthroughSelectorGuardTest {
     }
 
     @Test
+    void rejectsMountedCredentialsOnCallerOwnedNativeSelectors() {
+        SelectorDTO mixed = selector("aiProxy", "/vendor/**");
+        mixed.setHandle("{\"mode\":\"passthrough\",\"baseUrl\":\"https://vendor.example\",\"credentialRef\":\"account\"}");
+        assertThrows(ShenyuAdminException.class, () -> service.create(mixed));
+        assertEquals(0, count());
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void moreThanOneThousandPoliciesAreCheckedInBoundedBatches() {
         SelectorDTO route = selector("aiProxy", "/claude/**");
