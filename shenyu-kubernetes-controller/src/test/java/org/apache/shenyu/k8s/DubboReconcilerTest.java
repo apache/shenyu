@@ -174,7 +174,7 @@ public final class DubboReconcilerTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"zookeeper, zookeeper", "zookeeper, zoo", "zk, zk"})
+    @CsvSource({"zookeeper, zookeeper", "zookeeper, zoo", "zk, zk", "ZooKeeper, zookeeper"})
     public void testReconcilePreservesZookeeperScheme(final String scheme, final String serviceName) {
         V1Ingress ingress = ingressInformer.getIndexer().getByKey(NAMESPACE + "/" + INGRESS_NAME);
         ingress.getMetadata().getAnnotations().put("shenyu.apache.org/zookeeper-register-address", scheme + "://" + serviceName + ":2181");

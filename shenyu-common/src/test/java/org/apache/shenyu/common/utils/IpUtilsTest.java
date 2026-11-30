@@ -124,6 +124,8 @@ public final class IpUtilsTest {
         "zookeeper://zookeeper:2181, zookeeper://192.0.2.10:2181",
         "zookeeper://zoo:2181, zookeeper://192.0.2.10:2181",
         "zk://zk:2181, zk://192.0.2.10:2181",
+        "ZK://zk:2181, ZK://192.0.2.10:2181",
+        "ZooKeeper://u%40zookeeper:p%2F@zookeeper:2181/a%2Fb#zookeeper, ZooKeeper://u%40zookeeper:p%2F@192.0.2.10:2181/a%2Fb#zookeeper",
         "zookeeper://zookeeper:2181/zookeeper?backup=zookeeper:2182, zookeeper://192.0.2.10:2181/zookeeper?backup=zookeeper:2182",
         "zookeeper://zookeeper:2181/a%2Fb?key=a%26b#zookeeper, zookeeper://192.0.2.10:2181/a%2Fb?key=a%26b#zookeeper",
         "zookeeper://zookeeper:password@zookeeper:2181, zookeeper://zookeeper:password@192.0.2.10:2181",

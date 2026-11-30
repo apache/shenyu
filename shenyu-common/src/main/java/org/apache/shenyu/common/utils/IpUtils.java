@@ -403,7 +403,7 @@ public final class IpUtils {
         try {
             URI uri = new URI(zookeeperUrl);
             String scheme = uri.getScheme();
-            if (Objects.nonNull(scheme) && ("zookeeper".equals(scheme) || "zk".equals(scheme))) {
+            if (Objects.nonNull(scheme) && ("zookeeper".equalsIgnoreCase(scheme) || "zk".equalsIgnoreCase(scheme))) {
                 return uri.getHost();
             }
         } catch (URISyntaxException ignored) {
@@ -429,7 +429,7 @@ public final class IpUtils {
                 return zookeeperUrl;
             }
             // Preserve the scheme and user info even when they contain the host name.
-            String hostPattern = "^((?:zookeeper|zk)://(?:[^/?#]*@)?)?" + Pattern.quote(extractedHost);
+            String hostPattern = "^((?i:zookeeper|zk)://(?:[^/?#]*@)?)?" + Pattern.quote(extractedHost);
             return zookeeperUrl.replaceFirst(hostPattern, "$1" + Matcher.quoteReplacement(replacement));
         }
         return zookeeperUrl;
