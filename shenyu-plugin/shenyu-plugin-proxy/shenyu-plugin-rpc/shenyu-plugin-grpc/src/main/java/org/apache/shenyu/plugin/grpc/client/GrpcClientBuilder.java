@@ -72,8 +72,19 @@ public final class GrpcClientBuilder {
                 .executor(buildExecutor())
                 .disableRetry();
         ManagedChannel channel = builder.build();
-        channel.getState(true);
-        return new ShenyuGrpcClient(channel);
+        try {
+            channel.getState(true);
+            return new ShenyuGrpcClient(channel);
+        } catch (RuntimeException ex) {
+            try {
+                channel.shutdownNow();
+            } catch (RuntimeException shutdownFailure) {
+                if (shutdownFailure != ex) {
+                    ex.addSuppressed(shutdownFailure);
+                }
+            }
+            throw ex;
+        }
     }
 
     /**

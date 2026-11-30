@@ -39,17 +39,24 @@ public class GrpcPluginDataHandler implements PluginDataHandler {
 
     @Override
     public void handlerPlugin(final PluginData pluginData) {
-        if (Objects.nonNull(pluginData) && Boolean.TRUE.equals(pluginData.getEnabled())) {
-            GrpcRegisterConfig grpcRegisterConfig = GsonUtils.getInstance().fromJson(pluginData.getConfig(), GrpcRegisterConfig.class);
-            GrpcRegisterConfig exist = Singleton.INST.get(GrpcRegisterConfig.class);
-            if (Objects.isNull(grpcRegisterConfig)) {
-                return;
-            }
-            if (Objects.isNull(exist) || !grpcRegisterConfig.equals(exist)) {
-                // If it is null, cache it
-                Singleton.INST.single(GrpcRegisterConfig.class, grpcRegisterConfig);
-            }
+        if (Objects.isNull(pluginData)) {
+            return;
         }
+        if (!Boolean.TRUE.equals(pluginData.getEnabled())) {
+            GrpcClientCache.setEnabled(false);
+            return;
+        }
+        GrpcRegisterConfig config = GsonUtils.getInstance().fromJson(pluginData.getConfig(), GrpcRegisterConfig.class);
+        if (Objects.nonNull(config) && !config.equals(Singleton.INST.get(GrpcRegisterConfig.class))) {
+            Singleton.INST.single(GrpcRegisterConfig.class, config);
+        }
+        GrpcClientCache.configureRetirement(Objects.isNull(config) ? new GrpcRegisterConfig() : config);
+        GrpcClientCache.setEnabled(true);
+    }
+
+    @Override
+    public void removePlugin(final PluginData pluginData) {
+        GrpcClientCache.removePlugin();
     }
 
     @Override

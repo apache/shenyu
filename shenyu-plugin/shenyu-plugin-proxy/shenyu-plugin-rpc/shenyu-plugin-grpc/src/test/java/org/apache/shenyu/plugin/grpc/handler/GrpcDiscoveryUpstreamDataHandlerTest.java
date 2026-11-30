@@ -73,4 +73,17 @@ public final class GrpcDiscoveryUpstreamDataHandlerTest {
 
         assertNull(GrpcClientCache.getGrpcClient(SELECTOR_ID));
     }
+
+    @Test
+    public void testEmptyDiscoveryDoesNotImmediatelyRecreateClient() {
+        GrpcClientCache.initGrpcClient(SELECTOR_ID);
+        assertNotNull(GrpcClientCache.getGrpcClient(SELECTOR_ID));
+        DiscoverySyncData discovery = new DiscoverySyncData();
+        discovery.setSelectorId(SELECTOR_ID);
+        discovery.setUpstreamDataList(Collections.emptyList());
+
+        new GrpcDiscoveryUpstreamDataHandler().handlerDiscoveryUpstreamData(discovery);
+
+        assertNull(GrpcClientCache.getGrpcClient(SELECTOR_ID));
+    }
 }
