@@ -142,6 +142,19 @@ public final class RewritePluginTest {
     }
 
     @Test
+    public void shouldLeaveUpstreamPathUnsetWhenBoundedNamedGroupDoesNotMatch() {
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"^/orders/(?<id>[0-9]{4})$\",\"replace\":\"/items/${id}\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        ServerWebExchange order = MockServerWebExchange.from(MockServerHttpRequest.get("/orders/123").build());
+        when(chain.execute(order)).thenReturn(Mono.empty());
+
+        StepVerifier.create(rewritePlugin.doExecute(order, chain, new SelectorData(), data)).verifyComplete();
+
+        assertNull(order.getAttribute(Constants.REWRITE_URI));
+    }
+
+    @Test
     public void shouldKeepLiteralDollarBeforePathVariable() {
         RuleData data = new RuleData();
         data.setHandle("{\"regex\":\"/orders/{id}\",\"replace\":\"/items/${id}\"}");
