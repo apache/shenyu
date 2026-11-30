@@ -89,6 +89,7 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
                     .healthCheckEnabled(props.isHealthCheckEnabled())
                     .draining(props.isDraining())
                     .ready(props.isReady())
+                    .instanceId(props.getInstanceId())
                     .status(0 == u.getStatus())
                     .timestamp(Optional.ofNullable(u.getDateCreated()).map(Timestamp::getTime).orElse(System.currentTimeMillis()))
                     .build();
