@@ -122,22 +122,26 @@ def verify_index_rows(rows, postgres=False):
 
 
 class Engine:
-    def __init__(self, dialect, flow, output):
+    def __init__(self, dialect, flow, output, password=PASSWORD):
         self.dialect = dialect
         self.name = f"shenyu-sql-{dialect}-{flow}-{uuid.uuid4().hex[:8]}"
         self.output = output
+        self.password = password
 
-    def start(self):
+    def start(self, *, jdbc_port=None, platform=None):
         image, _ = DIALECTS[self.dialect]
-        run(["docker", "pull", image], timeout=900)
+        platform_args = ["--platform", platform] if platform else []
+        run(["docker", "pull", *platform_args, image], timeout=900)
         environment = {
-            "mysql": ["MYSQL_ROOT_PASSWORD=" + PASSWORD],
+            "mysql": ["MYSQL_ROOT_PASSWORD=" + self.password],
             "ob": ["MODE=mini", "OB_TENANT_NAME=test"],
-            "pg": ["POSTGRES_PASSWORD=" + PASSWORD, "POSTGRES_DB=shenyu"],
-            "og": ["GS_PASSWORD=" + PASSWORD, "GS_DB=shenyu"],
-            "oracle": ["ORACLE_PASSWORD=" + PASSWORD, "APP_USER=sqlmatrix", "APP_USER_PASSWORD=" + PASSWORD],
+            "pg": ["POSTGRES_PASSWORD=" + self.password, "POSTGRES_DB=shenyu"],
+            "og": ["GS_PASSWORD=" + self.password, "GS_DB=shenyu"],
+            "oracle": ["ORACLE_PASSWORD=" + self.password, "APP_USER=sqlmatrix", "APP_USER_PASSWORD=" + self.password],
         }[self.dialect]
-        command = ["docker", "run", "-d", "--name", self.name, "--shm-size=1g"]
+        command = ["docker", "run", "-d", *platform_args, "--name", self.name, "--shm-size=1g"]
+        if jdbc_port is not None:
+            command += ["--publish", f"127.0.0.1::{jdbc_port}"]
         if self.dialect == "ob":
             # OceanBase requires at least 20000 file descriptors. Docker daemon
             # defaults vary, so set the limit for this disposable container only.
@@ -173,17 +177,17 @@ class Engine:
             user = "root" if self.dialect == "mysql" else "root@test"
             command += [client, "-h127.0.0.1", "-P3306" if self.dialect == "mysql" else "-P2881", "-u" + user, "-N", "-B"]
             if self.dialect == "mysql":
-                command += ["-p" + PASSWORD]
+                command += ["-p" + self.password]
             if database:
                 command += ["shenyu"]
         elif self.dialect in ("pg", "og"):
             if self.dialect == "pg":
                 command += ["psql", "-U", "postgres"]
             else:
-                command += ["/usr/local/opengauss/bin/gsql", "-U", "gaussdb", "--password", PASSWORD, "-h", "127.0.0.1"]
+                command += ["/usr/local/opengauss/bin/gsql", "-U", "gaussdb", "--password", self.password, "-h", "127.0.0.1"]
             command += ["-X", "-d", "shenyu", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A"]
         else:
-            command += ["sqlplus", "-s", "-L", f'sqlmatrix/"{PASSWORD}"@//localhost:1521/FREEPDB1']
+            command += ["sqlplus", "-s", "-L", f'sqlmatrix/"{self.password}"@//localhost:1521/FREEPDB1']
             sql = ("whenever sqlerror exit failure rollback\nwhenever oserror exit failure\n"
                    "set define off feedback off heading off pagesize 0 linesize 32767 trimspool on sqlblanklines on\n"
                    + sql + "\ncommit;\nexit;\n")
@@ -194,11 +198,12 @@ class Engine:
             raise RuntimeError("Oracle client/SQL error:\n" + output)
         return output
 
-    def cleanup(self):
+    def cleanup(self, *, remove_volumes=False):
         logs = subprocess.run(["docker", "logs", self.name], capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=30)
-        (self.output / (self.name + ".log")).write_text(logs.stdout + logs.stderr, encoding="utf-8")
-        subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, timeout=30, check=False)
+        (self.output / (self.name + ".log")).write_text((logs.stdout + logs.stderr).replace(self.password, "[redacted]"), encoding="utf-8")
+        volume_args = ["-v"] if remove_volumes else []
+        subprocess.run(["docker", "rm", "-f", *volume_args, self.name], capture_output=True, timeout=30, check=False)
 
     def table(self, name):
         return '"resource"' if self.dialect == "oracle" and name == "resource" else name
