@@ -316,6 +316,8 @@ public final class ModifyResponsePluginTest {
         "text/plain;charset=UTF-16LE, text/plain;charset=UTF-16LE",
         "application/json;charset=ISO-8859-1, application/json;charset=UTF-8",
         "application/json;charset=UTF-8, text/plain;charset=UTF-16LE",
+        "application/problem+json;charset=ISO-8859-1, application/problem+json;charset=ISO-8859-1",
+        "application/vnd.example+json;charset=UTF-16LE, application/json;charset=UTF-8",
         "application/json, application/json",
         "text/plain, text/plain"
     })
