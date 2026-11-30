@@ -23,11 +23,14 @@ import org.apache.ibatis.plugin.Invocation;
 import org.apache.ibatis.session.Configuration;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.stream.Stream;
 
@@ -62,6 +65,28 @@ public class PostgreSQLPrepareInterceptorTest {
 
         Assertions.assertDoesNotThrow(() -> new PostgreSQLPrepareInterceptor().intercept(invocation));
         Assertions.assertEquals(expected, boundSql.getSql());
+    }
+
+    @Test
+    @ResourceLock(Resources.LOCALE)
+    public void interceptUsesLocaleIndependentLowercase() {
+        final Locale original = Locale.getDefault();
+        final Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        final Locale format = Locale.getDefault(Locale.Category.FORMAT);
+        final Invocation invocation = mock(Invocation.class);
+        final StatementHandler statementHandler = mock(StatementHandler.class);
+        final BoundSql boundSql = new BoundSql(new Configuration(), "SELECT `ID` FROM Items WHERE Label = 'Istanbul'", List.of(), null);
+        when(invocation.getTarget()).thenReturn(statementHandler);
+        when(statementHandler.getBoundSql()).thenReturn(boundSql);
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            Assertions.assertDoesNotThrow(() -> new PostgreSQLPrepareInterceptor().intercept(invocation));
+            Assertions.assertEquals("select \"id\" from items where label = 'Istanbul'", boundSql.getSql());
+        } finally {
+            Locale.setDefault(original);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
+        }
     }
 
     @Test
