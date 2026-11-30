@@ -30,6 +30,7 @@ import org.apache.shenyu.common.dto.ProxySelectorData;
 import org.apache.shenyu.common.dto.ProxyApiKeyData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.utils.JsonUtils;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
@@ -108,7 +109,7 @@ public class DataChangedEventDispatcher implements ApplicationListener<DataChang
                         ? ((java.util.Collection<?>) event.getSource()).size() : 1;
                 LOG.info("received DataChangedEvent, group={}, size={}, type={}",
                         event.getGroupKey(), size, event.getEventType());
-                if (LOG.isDebugEnabled()) {
+                if (LOG.isDebugEnabled() && event.getGroupKey() != ConfigGroupEnum.PLUGIN) {
                     LOG.debug("received DataChangedEvent payload: {}", JsonUtils.toJson(event));
                 }
                 switch (event.getGroupKey()) {

@@ -31,7 +31,6 @@ import org.apache.shenyu.common.timer.TimerTask;
 import org.apache.shenyu.common.timer.WheelTimerFactory;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.JsonUtils;
-import org.apache.shenyu.common.utils.LogUtils;
 import org.apache.shenyu.common.utils.SystemInfoUtils;
 import org.apache.shenyu.plugin.sync.data.websocket.handler.WebsocketDataHandler;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
@@ -490,7 +489,6 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
      * @param result result
      */
     private void handleResult(final String result) {
-        LogUtils.debug(LOG, "server [{}] handleResult({})", this.getURI().toString(), result);
         WebsocketData<?> websocketData;
         try {
             websocketData = GsonUtils.getInstance().fromJson(result, WebsocketData.class);
@@ -519,13 +517,17 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
             return;
         }
         try {
+            if (groupEnum == ConfigGroupEnum.PLUGIN && Objects.nonNull(namespaceId) && Objects.nonNull(websocketData.getNamespaceId())
+                    && !namespaceId.equals(websocketData.getNamespaceId())) {
+                throw new IllegalArgumentException("Plugin frame namespace does not match the connection");
+            }
             if (websocketData.isFullSnapshot()) {
                 if (!DataEventTypeEnum.REFRESH.name().equals(eventType) && !DataEventTypeEnum.MYSELF.name().equals(eventType)) {
                     throw new IllegalArgumentException("Snapshot requires a refresh event");
                 }
                 websocketDataHandler.snapshot(groupEnum, json, websocketData.getNamespaceId(), namespaceId);
             } else {
-                websocketDataHandler.executor(groupEnum, json, eventType);
+                websocketDataHandler.executor(groupEnum, json, eventType, namespaceId);
             }
             // Individual payloads, including legacy MYSELF and standalone snapshots,
             // cannot prove that the complete sync cycle succeeded. Only the framed

@@ -19,6 +19,7 @@ package org.apache.shenyu.web.controller;
 
 import com.google.common.collect.Lists;
 import com.google.common.reflect.TypeToken;
+import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.config.ShenyuConfig.RuleMatchCache;
 import org.apache.shenyu.common.config.ShenyuConfig.SelectorMatchCache;
 import org.apache.shenyu.common.dto.ConditionData;
@@ -68,6 +69,8 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 
@@ -162,6 +165,21 @@ public final class LocalPluginControllerTest {
                 .getResponse();
         assertThat(response.getStatus()).isEqualTo(HttpStatus.OK.value());
         assertThat(baseDataCache.obtainPluginData(testPluginName)).isNull();
+    }
+
+    @Test
+    void localRemovalUsesTheConfiguredNamespaceAndOnlyTheRequestedScope() throws Exception {
+        PluginDataSubscriber changes = mock(PluginDataSubscriber.class);
+        ShenyuConfig config = new ShenyuConfig();
+        config.setNamespace("local");
+        MockMvc local = MockMvcBuilders.standaloneSetup(
+                new LocalPluginController(changes, mock(DiscoveryUpstreamDataSubscriber.class), config)).build();
+        local.perform(MockMvcRequestBuilders.get("/shenyu/cleanPlugin").param("name", "cache")).andExpect(status().isOk());
+        local.perform(MockMvcRequestBuilders.get("/shenyu/plugin/delete").param("name", "cache")).andExpect(status().isOk());
+        verify(changes, times(2)).removePluginResources("local", "cache");
+        local.perform(MockMvcRequestBuilders.get("/shenyu/cleanAll")).andExpect(status().isOk());
+        local.perform(MockMvcRequestBuilders.get("/shenyu/plugin/deleteAll")).andExpect(status().isOk());
+        verify(changes, times(2)).reconcilePluginResources("local", Collections.emptyList());
     }
 
     @Test

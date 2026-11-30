@@ -80,12 +80,28 @@ public class WebsocketDataHandler {
      * @param eventType the event type
      */
     public void executor(final ConfigGroupEnum type, final String json, final String eventType) {
+        executor(type, json, eventType, null);
+    }
+
+    /**
+     * Apply a legacy frame using the receiving namespace for complete plugin refreshes.
+     * @param type group
+     * @param json payload
+     * @param eventType event from Admin
+     * @param namespaceId namespace of the established connection
+     */
+    public void executor(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId) {
         final String fingerprint = fingerprintOf(json, eventType);
         if (Objects.equals(fingerprint, lastAppliedFingerprints.get(type))) {
             LOG.info("ignore duplicated {} event of group {}, this payload has already been applied", eventType, type);
             return;
         }
-        handlers.get(type).handle(json, eventType);
+        DataHandler handler = handlers.get(type);
+        if (handler instanceof PluginDataHandler plugin && Objects.nonNull(namespaceId)) {
+            plugin.handleNamespace(json, eventType, namespaceId);
+        } else {
+            handler.handle(json, eventType);
+        }
         lastAppliedFingerprints.put(type, fingerprint);
     }
 

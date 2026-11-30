@@ -119,6 +119,35 @@ public final class WebsocketDataHandlerTest {
     }
 
     @Test
+    void pluginResourcesOnlyReconcileOnCompleteArraysForTheReceivingConnection() {
+        websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, "[]", DataEventTypeEnum.UPDATE.name(), "ns");
+        websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, "null", DataEventTypeEnum.REFRESH.name(), "ns");
+        Mockito.verify(pluginDataSubscriber).preparePluginRefresh("ns", null);
+        Mockito.verify(pluginDataSubscriber, Mockito.never()).preparePluginRefresh("ns", Collections.emptyList());
+        websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, "[]", DataEventTypeEnum.REFRESH.name(), "ns");
+        websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, "[]", DataEventTypeEnum.MYSELF.name(), "ns");
+        Mockito.verify(pluginDataSubscriber, Mockito.times(2)).preparePluginRefresh("ns", Collections.emptyList());
+    }
+
+    @Test
+    void mixedPluginFramesDoNotDeliverEvenTheFirstValidRow() {
+        String mixed = """
+                [{"name":"cache","namespaceId":"ns"},{"name":"cache","namespaceId":"foreign"}]
+                """;
+        for (DataEventTypeEnum event : List.of(DataEventTypeEnum.MYSELF, DataEventTypeEnum.REFRESH, DataEventTypeEnum.CREATE,
+                DataEventTypeEnum.UPDATE, DataEventTypeEnum.DELETE)) {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, mixed, event.name(), "ns"));
+        }
+        Mockito.verifyNoInteractions(pluginDataSubscriber);
+        String legacy = """
+                [{"name":"legacy"}]
+                """;
+        websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, legacy, DataEventTypeEnum.UPDATE.name(), "ns");
+        Mockito.verify(pluginDataSubscriber).onSubscribe(PluginData.builder().name("legacy").build());
+    }
+
+    @Test
     public void testPluginRefreshExecutor() {
         String json = getJson();
         websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.REFRESH.name());

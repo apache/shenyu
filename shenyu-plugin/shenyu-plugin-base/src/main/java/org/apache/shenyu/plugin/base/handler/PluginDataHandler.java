@@ -43,6 +43,24 @@ public interface PluginDataHandler {
     }
     
     /**
+     * Release owned resources when a complete snapshot omits this plugin. Legacy handlers
+     * retain their original update and deletion callbacks.
+     *
+     * @param namespaceId receiving namespace
+     */
+    default void onPluginSnapshotAbsent(String namespaceId) {
+    }
+
+    /**
+     * Keep this plugin's previous metadata available until candidate resource preparation succeeds.
+     * @param pluginData synchronized plugin row
+     * @return whether this namespace and configuration opt into resource ownership
+     */
+    default boolean retainsPluginDuringRefresh(PluginData pluginData) {
+        return false;
+    }
+
+    /**
      * Handler selector.
      *
      * @param selectorData the selector data
