@@ -12,6 +12,20 @@ The Admin API, instance charts, dashboard, and `instance_info.instance_state` us
 
 Unrecognized numeric codes are displayed as `UNKNOWN`, rather than being relabeled as `DELETED`. Unknown is a presentation fallback, not a new stored code. The dashboard also uses that fallback for absent or malformed values; Admin continues its existing handling of legacy null states.
 
+## Interpreting an online business instance
+
+A service can keep sending heartbeats while its process accepts TCP connections and its HTTP readiness endpoint returns 503. The instance chart, active checks and request circuit breaker observe different parts of that example.
+
+| Signal | Observer and scope | What the current implementation measures |
+| --- | --- | --- |
+| Registration heartbeat | Admin, for the registered instance | For an ordinary HTTP registration, an accepted heartbeat refreshes instance information. In central probe mode the heartbeat path also requests an active discovery status. In local probe mode it skips that status write. See [client registration](../shenyu-admin/src/main/java/org/apache/shenyu/admin/service/register/AbstractShenyuClientRegisterServiceImpl.java). |
+| Declared admission | Client declaration, synchronized through Admin | A registered service can declare itself unready or draining. On a snapshot update the gateway removes those upstreams from both health pools. A successful socket check cannot admit an endpoint excluded by that declaration. See [gateway membership updates](../shenyu-loadbalancer/src/main/java/org/apache/shenyu/loadbalancer/cache/UpstreamCacheManager.java). |
+| Central active check | Admin, shared through discovery and selector updates | With HTTP registration, checking enabled and central probe mode, the [Admin checker](../shenyu-admin/src/main/java/org/apache/shenyu/admin/service/impl/UpstreamCheckService.java) checks the registered address from the Admin network. A failure here can affect multiple gateways. |
+| Local active check | Each gateway with upstream checking enabled | The [gateway checker](../shenyu-loadbalancer/src/main/java/org/apache/shenyu/loadbalancer/cache/UpstreamCheckTask.java) updates its own healthy upstream snapshot. Two gateways can observe different results for the same address. In local probe mode, enable gateway checking on each bootstrap as described in [Admin configuration](../shenyu-admin/src/main/resources/application.yml). |
+| Forwarded request outcome | Divide and the HTTP client, within one gateway | The [upstream circuit breaker](../shenyu-plugin/shenyu-plugin-base/src/main/java/org/apache/shenyu/plugin/base/circuitbreaker/UpstreamCircuitBreaker.java) records outcomes for the selector and selected upstream. A half-open trial uses a forwarded call. This signal depends on request traffic. |
+
+Both active checkers call [UpstreamCheckUtils.checkUrl](../shenyu-common/src/main/java/org/apache/shenyu/common/utils/UpstreamCheckUtils.java). Even with an `https://` address, the check opens and closes a TCP socket. It sends no TLS handshake or HTTP request. A listening port can therefore pass the check while an application returns 503. An operator investigating this case needs the application's readiness result from the affected gateway's network and the independently reported registration state.
+
 ## Compatibility
 
 The backend has always defined code `0` as `DELETED`. Older dashboard versions called it “unknown”; schema comments repeated that label. The fix corrects those labels and leaves all stored numeric values and timeout transitions intact. Do not convert historical `0` records to a new code. Upgrade SQL updates only the column description, preserving the existing column type and constraint.
