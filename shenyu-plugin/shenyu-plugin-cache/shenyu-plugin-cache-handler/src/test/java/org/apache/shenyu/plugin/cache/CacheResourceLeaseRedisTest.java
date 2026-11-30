@@ -31,6 +31,7 @@ import org.apache.shenyu.plugin.base.lifecycle.SharedResourcePool.Reason;
 import org.apache.shenyu.plugin.cache.handler.CachePluginDataHandler;
 import org.apache.shenyu.plugin.cache.redis.RedisCache;
 import org.apache.shenyu.plugin.cache.utils.CacheUtils;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
@@ -40,6 +41,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import redis.embedded.RedisExecProvider;
 import redis.embedded.RedisServer;
+import redis.embedded.exceptions.OsDetectionException;
 import redis.embedded.util.OS;
 
 import java.io.IOException;
@@ -58,6 +60,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.abort;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class CacheResourceLeaseRedisTest {
 
@@ -65,13 +69,46 @@ class CacheResourceLeaseRedisTest {
 
     private static final String NAMESPACE = "redis-lease-test";
 
+    private static final String REDIS_BINARY_HINT = "Set -Dshenyu.test.redis-server to a compatible Redis 2.8.19 executable";
+
+    private final RedisExecProvider binaries = RedisExecProvider.defaultProvider();
+
     private final SelectorData selector = SelectorData.builder().id("lease-selector").namespaceId(NAMESPACE).handle("{}").build();
 
     private final RuleData rule = RuleData.builder().id("lease-rule").selectorId(selector.getId()).namespaceId(NAMESPACE).handle("{}").build();
 
+    @BeforeEach
+    void selectRedisExecutable() throws InterruptedException {
+        String executable = System.getProperty("shenyu.test.redis-server");
+        if (Objects.isNull(executable)) {
+            executable = availableBundledExecutable();
+        }
+        for (OS os : OS.values()) {
+            binaries.override(os, executable);
+        }
+    }
+
+    private String availableBundledExecutable() throws InterruptedException {
+        try {
+            String executable = binaries.get().getAbsolutePath();
+            Process version = new ProcessBuilder(executable, "--version")
+                    .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+            try {
+                assumeTrue(version.waitFor(5, TimeUnit.SECONDS) && version.exitValue() == 0, REDIS_BINARY_HINT);
+                return executable;
+            } finally {
+                if (version.isAlive()) {
+                    version.destroyForcibly();
+                }
+            }
+        } catch (IOException | OsDetectionException ex) {
+            return abort(REDIS_BINARY_HINT + " (" + ex.getMessage() + ")");
+        }
+    }
+
     @Test
     void pinsMissesAndDetachedWritesThroughRedisReplacement() throws Exception {
-        try (Endpoint first = new Endpoint(); Endpoint second = new Endpoint(); Endpoint third = new Endpoint();
+        try (Endpoint first = new Endpoint(binaries); Endpoint second = new Endpoint(binaries); Endpoint third = new Endpoint(binaries);
              CacheResourceLeases leases = new CacheResourceLeases(NAMESPACE, 2, TIMEOUT)) {
             CachePlugin plugin = new CachePlugin(leases);
             CachePluginDataHandler handler = new CachePluginDataHandler(leases);
@@ -122,7 +159,7 @@ class CacheResourceLeaseRedisTest {
 
     @Test
     void validatesCredentialsBeforePublishingAndCanReenableAfterRetirement() throws Exception {
-        try (Endpoint endpoint = new Endpoint(); CacheResourceLeases leases = new CacheResourceLeases(NAMESPACE, 2, TIMEOUT)) {
+        try (Endpoint endpoint = new Endpoint(binaries); CacheResourceLeases leases = new CacheResourceLeases(NAMESPACE, 2, TIMEOUT)) {
             CachePluginDataHandler handler = new CachePluginDataHandler(leases);
             CachePlugin plugin = new CachePlugin(leases);
             CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(handler), event -> { }, new SelectorMatchCache(), new RuleMatchCache());
@@ -187,16 +224,9 @@ class CacheResourceLeaseRedisTest {
 
         private final RedisCache probe;
 
-        private Endpoint() throws IOException {
+        private Endpoint(final RedisExecProvider binaries) throws IOException {
             try (ServerSocket socket = new ServerSocket(0)) {
                 port = socket.getLocalPort();
-            }
-            RedisExecProvider binaries = RedisExecProvider.defaultProvider();
-            String executable = System.getProperty("shenyu.test.redis-server");
-            if (Objects.nonNull(executable)) {
-                for (OS os : OS.values()) {
-                    binaries.override(os, executable);
-                }
             }
             server = RedisServer.builder().redisExecProvider(binaries).port(port).setting("bind 127.0.0.1").setting("save \"\"")
                     .setting("requirepass test-password").setting("maxmemory 32m").build();
