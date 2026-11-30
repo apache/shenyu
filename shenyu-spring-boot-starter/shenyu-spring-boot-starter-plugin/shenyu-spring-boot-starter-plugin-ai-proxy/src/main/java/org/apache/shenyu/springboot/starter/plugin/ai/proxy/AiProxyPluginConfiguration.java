@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.springboot.starter.plugin.ai.proxy;
 
+import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
+import org.apache.shenyu.common.audit.AgentInvocationAuditObserver;
+
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyPlugin;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiExactResponseCache;
@@ -37,10 +40,10 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactor
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAi;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiProviderOptions;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiCompatible;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyAttemptListener;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptListener;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.subscriber.CommonAiProxyApiKeyDataSubscriber;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransportProperties;
@@ -85,6 +88,7 @@ public class AiProxyPluginConfiguration {
      * @param aiProxyEngine        the aiProxyEngine
      * @param aiProxyPluginHandler the aiProxyPluginHandler
      * @param observers optional application terminal sink
+     * @param auditors optional unified audit sink
      * @param cacheProperties exact response cache properties
      * @param scopeResolvers optional application-owned cache authorization adapter
      * @return the shenyu plugin
@@ -94,11 +98,13 @@ public class AiProxyPluginConfiguration {
             final AiProxyConfigService aiProxyConfigService,
             final AiProxyEngine aiProxyEngine,
             final AiProxyPluginHandler aiProxyPluginHandler, final ObjectProvider<AiCallObserver> observers,
+            final ObjectProvider<AgentInvocationAuditObserver> auditors,
             final AiResponseCacheProperties cacheProperties, final ObjectProvider<AiResponseCacheScopeResolver> scopeResolvers) {
         return new AiProxyPlugin(
                 aiProxyConfigService,
                 aiProxyEngine,
-                aiProxyPluginHandler, observer(observers), cacheProperties.isEnabled() ? scopeResolvers.getIfAvailable() : null);
+                aiProxyPluginHandler, AgentInvocationAuditBridge.ai(observer(observers), auditors.getIfAvailable()),
+                cacheProperties.isEnabled() ? scopeResolvers.getIfAvailable() : null);
     }
 
     /**
@@ -150,10 +156,14 @@ public class AiProxyPluginConfiguration {
                                        final AiProxyRetryProperties retryProperties,
                                        final ObjectProvider<AiProxyAttemptListener> attemptListener,
                                        final ObjectProvider<AiExactResponseCache> responseCache) {
-        return new AiProxyEngine(aiProxyProtocolFactory, aiProxyProviderFactory,
-                aiProtocolRouteResolver, aiProxyTransport, retryProperties,
-                observer(observers), attemptListener.getIfAvailable(() -> event -> {
-                }), responseCache.getIfAvailable());
+        return AiProxyEngine.builder(aiProxyProtocolFactory, aiProxyProviderFactory,
+                        aiProtocolRouteResolver, aiProxyTransport)
+                .retryProperties(retryProperties)
+                .observer(observer(observers))
+                .attemptListener(attemptListener.getIfAvailable(() -> event -> {
+                }))
+                .responseCache(responseCache.getIfAvailable())
+                .build();
     }
 
     private AiCallObserver observer(final ObjectProvider<AiCallObserver> provider) {
@@ -210,7 +220,7 @@ public class AiProxyPluginConfiguration {
     }
 
     /**
-     * OpenAI Responses protocol backed by Connect conversion to Chat upstreams.
+     * Native OpenAI Responses protocol; routing selects conversion for Chat-only upstreams.
      *
      * @return the OpenAI Responses protocol
      */
