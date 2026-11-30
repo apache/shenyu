@@ -34,6 +34,7 @@ import org.apache.shenyu.admin.model.entity.SelectorDO;
 import org.apache.shenyu.admin.service.register.FencedRegisterService;
 import org.apache.shenyu.admin.utils.CommonUpstreamUtils;
 import org.apache.shenyu.admin.model.enums.DiscoveryTypeEnum;
+import org.apache.shenyu.common.dto.convert.rule.impl.ReadinessProbePolicy;
 import org.apache.shenyu.common.utils.ContextPathUtils;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.PluginNameAdapter;
@@ -291,11 +292,13 @@ public class RegistrationFencingServiceImpl implements RegistrationFencingServic
             return error(RegistrationFencingProtocol.STALE_SESSION, "session is not active");
         }
         RegistrationFencingTargetDO target = lockTargetWithSelector(sessionTarget.getId());
-        if (Objects.isNull(target) || !Objects.equals(target.getDomainId(), request.domainId())
-                || !Objects.equals(target.getSelectorId(), request.selectorId())
-                || !Objects.equals(target.getSessionId(), request.sessionId())
-                || !Objects.equals(target.getPrincipalId(), principalId)) {
+        if (!ownsSession(target, request, principalId)) {
             return error(RegistrationFencingProtocol.STALE_SESSION, "session is not active");
+        }
+        try {
+            ReadinessProbePolicy.descriptor(request.payload().getReadinessProbe());
+        } catch (IllegalArgumentException error) {
+            return error(RegistrationFencingProtocol.INVALID_REQUEST, "Invalid readiness capability");
         }
         URIRegisterDTO payload = canonicalPayload(request.payload());
         SelectorDO selector = selectorMapper.selectById(target.getSelectorId());
@@ -353,6 +356,15 @@ public class RegistrationFencingServiceImpl implements RegistrationFencingServic
                 String.valueOf(generation), String.valueOf(sequence), request.operation(), result));
     }
 
+    private boolean ownsSession(final RegistrationFencingTargetDO target, final RegistrationFencingProtocol.MutationRequest request,
+                                final String principalId) {
+        if (Objects.isNull(target) || !Objects.equals(target.getDomainId(), request.domainId())) {
+            return false;
+        }
+        return Objects.equals(target.getSelectorId(), request.selectorId()) && Objects.equals(target.getSessionId(), request.sessionId())
+                && Objects.equals(target.getPrincipalId(), principalId);
+    }
+
     private String applyFencedOperation(final FencedRegisterService service,
                                         final RegistrationFencingTargetDO target,
                                         final RegistrationFencingProtocol.MutationRequest request,
@@ -402,6 +414,7 @@ public class RegistrationFencingServiceImpl implements RegistrationFencingServic
             URIRegisterDTO copy = GsonUtils.getInstance().fromJson(GsonUtils.getInstance().toJson(payload), URIRegisterDTO.class);
             copy.setHost(RegistrationFencingAddress.canonicalHost(copy.getHost()));
             copy.setProtocol(RegistrationFencingAddress.canonicalProtocol(copy.getProtocol()));
+            copy.setReadinessProbe(copy.getReadinessProbe());
             return copy;
         } catch (IllegalArgumentException exception) {
             throw new RegistrationFencingException(RegistrationFencingProtocol.SOURCE_CONFLICT, exception.getMessage());

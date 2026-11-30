@@ -193,6 +193,14 @@ public interface DiscoveryUpstreamService {
     void markReadyBySelectorIdAndUrl(String selectorId, String url);
 
     /**
+     * Record the fresh registration and replace only its declared readiness capability.
+     * @param selectorId owning selector
+     * @param url registered endpoint
+     * @param descriptor canonical advertised probe, or null to withdraw it
+     */
+    void markRegisteredBySelectorIdAndUrl(String selectorId, String url, String descriptor);
+
+    /**
      * Import the discoveryUpstream data list.
      *
      * @param discoveryUpstreamList the discoveryUpstream data

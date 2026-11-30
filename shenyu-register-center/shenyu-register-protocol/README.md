@@ -84,11 +84,15 @@ No fields are designated deprecated in this initial contract.
 - Missing/null `eventType` is dispatched as `REGISTER` by the URI subscriber.
   `HEARTBEAT` renews the upstream; `OFFLINE` removes it according to the registration
   service's existing lifecycle. The `/offline` path alone does not change the event.
-- Existing enum spellings are `REGISTER`, `UPDATED`, `DELETED`, `IGNORED`, `OFFLINE`,
-  `HEARTBEAT`. Preserve all spellings; the current URI subscriber dispatches only
-  `REGISTER`, `HEARTBEAT`, and `OFFLINE`. Do not reinterpret the other values as
-  removal events during extraction. In particular legacy shutdown's `DELETED`
-  payload is not evidence of an `OFFLINE` transition.
+- A `REGISTER` may advertise a `readinessProbe`. For TCP send `{"type":"TCP"}`. For HTTP send
+  `{"type":"HTTP","method":"GET","path":"/readyz","expectedStatus":"200"}`. A new registration
+  replaces the prior declaration or withdraws it when absent. `HEARTBEAT`, `READY`, `NOT_READY`
+  and `DRAINING` update their existing signals independently of this declaration.
+- Divide sends no readiness traffic until a matching namespace policy authorizes both the declaration
+  and the registered endpoint. Supported probes use the registered address. Inline credentials,
+  credential references, request headers and alternate destinations are rejected. Fenced registrations
+  carry the same field inside the mutation payload. Other legacy event names retain their existing behavior.
+
 
 ### API documentation
 

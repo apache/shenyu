@@ -95,6 +95,21 @@ class RegistrationProtocolCompatibilityTest {
                 .addInterceptors(new RegistrationProtocolInterceptor()).build();
     }
 
+    @org.junit.jupiter.api.Test
+    void acceptsReadinessDeclarationAndRejectsInvalidInputBeforeEnqueue() throws Exception {
+        ObjectNode body = (ObjectNode) mapper.readTree(fixture("uri"));
+        body.putObject("readinessProbe").put("type", "HTTP").put("method", "GET").put("path", "/readyz").put("expectedStatus", "200");
+        mvc.perform(post(RegistrationProtocol.URI_PATH).contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsBytes(body)))
+                .andExpect(status().isOk());
+        ArgumentCaptor<DataTypeParent> published = ArgumentCaptor.forClass(DataTypeParent.class);
+        verify(publisher).publish(published.capture());
+        assertEquals(body.get("readinessProbe"), mapper.valueToTree(published.getValue()).get("readinessProbe"));
+        body.putObject("readinessProbe").put("type", "unsupported");
+        mvc.perform(post(RegistrationProtocol.URI_PATH).contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsBytes(body)))
+                .andExpect(status().isBadRequest());
+        org.mockito.Mockito.verifyNoMoreInteractions(publisher);
+    }
+
     @ParameterizedTest
     @MethodSource("acceptedRequests")
     void acceptsV1Fixtures(final String fixture, final String path, final String version, final boolean unknownFields) throws Exception {

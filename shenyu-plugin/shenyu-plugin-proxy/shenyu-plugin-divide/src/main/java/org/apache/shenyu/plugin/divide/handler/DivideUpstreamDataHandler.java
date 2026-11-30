@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.divide.handler;
 
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
+import org.apache.shenyu.common.dto.convert.rule.impl.ReadinessProbePolicy;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
@@ -46,7 +47,17 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
             return;
         }
         // A selector may serve both Canary and legacy rules; retain both pools for per-request selection.
-        submitUpstreamData(discoverySyncData.getSelectorId(), convertUpstreamList(discoverySyncData.getUpstreamDataList()));
+        List<Upstream> upstreams = convertUpstreamList(discoverySyncData.getUpstreamDataList());
+        for (int index = 0; index < upstreams.size(); index++) {
+            Upstream up = upstreams.get(index);
+            DiscoveryUpstreamData row = discoverySyncData.getUpstreamDataList().get(index);
+            boolean sameNamespace = Objects.isNull(row.getNamespaceId()) || Objects.equals(row.getNamespaceId(), discoverySyncData.getNamespaceId());
+            if (up.isStatus() && sameNamespace && up.getMetadata().containsKey(ReadinessProbePolicy.CAPABILITY)) {
+                String handlerId = Objects.requireNonNullElse(row.getDiscoveryHandlerId(), Objects.toString(discoverySyncData.getDiscoveryHandlerId(), ""));
+                up.setReadinessMembership(new Upstream.ReadinessMembership(discoverySyncData.getNamespaceId(), handlerId, row.getId()));
+            }
+        }
+        submitUpstreamData(discoverySyncData.getSelectorId(), upstreams);
         afterSubmitUpstreamData(discoverySyncData.getSelectorId());
     }
 

@@ -399,6 +399,17 @@ public final class CommonPluginDataSubscriberTest {
     }
 
     @Test
+    void completeRefreshRetiresOnlyAnOmittedDivideProbeOwner() {
+        PluginData divide = PluginData.builder().name("divide").enabled(true).namespaceId("probe-ns").build();
+        baseDataCache.cachePluginData(divide);
+        commonPluginDataSubscriber.refreshPluginDataAll(List.of(divide));
+        verify(handler, never()).removePlugin(divide);
+        baseDataCache.cachePluginData(divide);
+        commonPluginDataSubscriber.refreshPluginDataAll(List.of());
+        verify(handler).removePlugin(divide);
+    }
+
+    @Test
     public void testRefreshPluginDataAll() {
         baseDataCache.cleanPluginData();
         PluginData firstCachedPluginData = PluginData.builder().name(mockName1).build();
