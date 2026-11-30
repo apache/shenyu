@@ -1,0 +1,779 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+openapi: "3.1.0"
+info:
+  title: "Apache ShenYu HTTP registration"
+  version: "1"
+  description: >-
+    Contract for Admin HTTP registration v1. Schemas describe useful client payloads. Legacy controllers can
+    acknowledge incomplete inputs before the subscriber validates them. The legacy publisher uses trusted
+    Admin credentials. Its caller-supplied namespace and service fields identify data and do not authorize
+    access. Give business workloads only a service/namespace-enforcing ingress or an explicitly restricted
+    registration identity and allow-listed operations. A fenced target limits its acquire/mutate operations
+    to its bound principal, selector and address. Restrict access to the broad legacy publisher and root
+    management endpoints independently.
+
+    A source registers metadata before referencing that service in an instance update. For an HTTP instance,
+    keep namespace, RPC type, selector (context path or app name) and endpoint stable from register through
+    heartbeat and offline. Legacy writes have no idempotency key, per-startup ownership or ordering guarantee
+    across concurrent publishers. After an ambiguous timeout, verify observed state before retrying or
+    withdrawing an instance. Serialize changes for the same service instance. Where the deployment advertises
+    boot-session-fencing-v1, use fenced membership for deterministic replay and stale-owner rejection.
+
+    Distinguish three observations: the exact legacy success response confirms submission, an authorized
+    operator inspects Admin metadata and upstream membership for persistence; a request through the intended
+    gateway must reach the expected upstream for that instance to prove readiness. After OFFLINE, wait for
+    sync and verify that new requests no longer reach the withdrawn instance. No business-client status or
+    gateway readiness receipt is implied.
+
+    Version 1 accepts additional optional fields and preserves headerless requests. Keep compatibility
+    fixtures immutable. An incompatible change requires a separately negotiated version and an Admin release
+    accepting both before retiring v1. Roll back clients to v1 while dual support remains. Never downgrade a
+    fenced target to legacy publication.
+security: [{"AdminToken": []}]
+paths:
+  /platform/login:
+    post:
+      operationId: "login"
+      tags: ["Authentication"]
+      summary: "Log in with Admin credentials"
+      description: >-
+        Use TLS. Renew by logging in before the returned lifetime expires or after an authentication
+        rejection. Keep credentials and token out of logs.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json: {"schema": {"$ref": "#/components/schemas/Login"}}
+      responses:
+        "200": {"$ref": "#/components/responses/LoginReply"}
+    get:
+      operationId: "legacyQueryLogin"
+      tags: ["Authentication"]
+      summary: "Legacy login via query parameters"
+      description: "Retained for existing integrations. New clients use POST to avoid exposing credentials in URLs."
+      deprecated: true
+      security: []
+      parameters:
+        - {"name": "userName", "in": "query", "required": true, "schema": {"type": "string"}}
+        - {"name": "password", "in": "query", "required": true, "schema": {"type": "string"}}
+        - {"name": "clientId", "in": "query", "required": false, "schema": {"type": "string"}}
+      responses:
+        "200": {"$ref": "#/components/responses/LoginReply"}
+  /shenyu-client/register-metadata:
+    post:
+      operationId: "registerMetadata"
+      tags: ["Trusted publisher"]
+      summary: "Publish service metadata"
+      description: "A trusted publisher can create selectors and rules through this endpoint."
+      parameters:
+        - {"$ref": "#/components/parameters/LegacyVersion"}
+        - {"$ref": "#/components/parameters/ClientVersion"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"$ref": "#/components/schemas/Metadata"}
+            examples:
+              metadata: {"externalValue": "metadata.json"}
+      responses:
+        "200": {"$ref": "#/components/responses/Accepted"}
+        "400": {"$ref": "#/components/responses/LegacyBadRequest"}
+        "401": {"$ref": "#/components/responses/Unauthorized"}
+  /shenyu-client/register-uri:
+    post:
+      operationId: "publishUri"
+      tags: ["Trusted publisher"]
+      summary: "Publish a business URI or a lifecycle event"
+      description: >-
+        Publish under the namespace, RPC type and selector identified by non-empty contextPath or otherwise
+        appName. Host and port identify the instance within this scope. HEARTBEAT renews liveness, OFFLINE
+        removes membership and DRAINING, NOT_READY and READY change admission on supported services. UPDATED,
+        DELETED and IGNORED do not dispatch lifecycle effects in the URI subscriber.
+      parameters:
+        - {"$ref": "#/components/parameters/LegacyVersion"}
+        - {"$ref": "#/components/parameters/ClientVersion"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"$ref": "#/components/schemas/Uri"}
+            examples:
+              uri: {"externalValue": "uri.json"}
+              uri-heartbeat: {"externalValue": "uri-heartbeat.json"}
+      responses:
+        "200": {"$ref": "#/components/responses/Accepted"}
+        "400": {"$ref": "#/components/responses/LegacyBadRequest"}
+        "401": {"$ref": "#/components/responses/Unauthorized"}
+  /shenyu-client/register-apiDoc:
+    post:
+      operationId: "registerApiDoc"
+      tags: ["Trusted publisher"]
+      summary: "Publish or offline API documentation"
+      parameters:
+        - {"$ref": "#/components/parameters/LegacyVersion"}
+        - {"$ref": "#/components/parameters/ClientVersion"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"$ref": "#/components/schemas/ApiDoc"}
+            examples:
+              api-doc: {"externalValue": "api-doc.json"}
+      responses:
+        "200": {"$ref": "#/components/responses/Accepted"}
+        "400": {"$ref": "#/components/responses/LegacyBadRequest"}
+        "401": {"$ref": "#/components/responses/Unauthorized"}
+  /shenyu-client/register-discoveryConfig:
+    post:
+      operationId: "registerDiscoveryConfig"
+      tags: ["Trusted publisher"]
+      summary: "Configure Admin discovery for a selector"
+      parameters:
+        - {"$ref": "#/components/parameters/LegacyVersion"}
+        - {"$ref": "#/components/parameters/ClientVersion"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"$ref": "#/components/schemas/DiscoveryConfig"}
+            examples:
+              discovery-config: {"externalValue": "discovery-config.json"}
+      responses:
+        "200": {"$ref": "#/components/responses/Accepted"}
+        "400": {"$ref": "#/components/responses/LegacyBadRequest"}
+        "401": {"$ref": "#/components/responses/Unauthorized"}
+  /shenyu-client/register-mcp:
+    post:
+      operationId: "registerMcpTools"
+      tags: ["Trusted publisher"]
+      summary: "Publish MCP tool configuration"
+      parameters:
+        - {"$ref": "#/components/parameters/LegacyVersion"}
+        - {"$ref": "#/components/parameters/ClientVersion"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"$ref": "#/components/schemas/McpTools"}
+            examples:
+              mcp: {"externalValue": "mcp.json"}
+      responses:
+        "200": {"$ref": "#/components/responses/Accepted"}
+        "400": {"$ref": "#/components/responses/LegacyBadRequest"}
+        "401": {"$ref": "#/components/responses/Unauthorized"}
+  /shenyu-client/offline:
+    post:
+      operationId: "offlineBusinessInstance"
+      tags: ["Trusted publisher"]
+      summary: "Offline a business instance"
+      description: "Send eventType OFFLINE explicitly. The endpoint publishes the supplied event and does not override it."
+      parameters:
+        - {"$ref": "#/components/parameters/LegacyVersion"}
+        - {"$ref": "#/components/parameters/ClientVersion"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"$ref": "#/components/schemas/Uri"}
+            examples:
+              offline: {"externalValue": "offline.json"}
+      responses:
+        "200": {"$ref": "#/components/responses/Accepted"}
+        "400": {"$ref": "#/components/responses/LegacyBadRequest"}
+        "401": {"$ref": "#/components/responses/Unauthorized"}
+  /instance/beat:
+    post:
+      operationId: "beatGateway"
+      tags: ["Gateway heartbeat"]
+      summary: "Renew a gateway instance heartbeat"
+      description: "Use register-uri with HEARTBEAT for a business service."
+      parameters:
+        - {"$ref": "#/components/parameters/LegacyVersion"}
+        - {"$ref": "#/components/parameters/ClientVersion"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"$ref": "#/components/schemas/GatewayBeat"}
+            examples:
+              heartbeat: {"externalValue": "heartbeat.json"}
+      responses:
+        "200": {"$ref": "#/components/responses/BeatResult"}
+        "400": {"$ref": "#/components/responses/LegacyBadRequest"}
+        "401": {"$ref": "#/components/responses/Unauthorized"}
+  /registration-fencing/targets:
+    post:
+      operationId: "provisionTarget"
+      tags: ["Fencing administration"]
+      summary: "Provision a target for a business principal"
+      description: >-
+        Requires a matching, existing operator-owned selector and upstream. Keep root authentication outside
+        business clients.
+      parameters: [{"$ref": "#/components/parameters/FencingVersion"}]
+      requestBody:
+        required: true
+        content:
+          application/json: {"schema": {"$ref": "#/components/schemas/FencingTarget"}}
+      responses:
+        "200":
+          description: "Committed fencing result. Gateway sync remains asynchronous."
+          content:
+            application/json: {"schema": {"$ref": "#/components/schemas/TargetResult"}}
+        "401": {"$ref": "#/components/responses/Unauthorized"}
+        "400": {"$ref": "#/components/responses/FencingError"}
+        "403": {"$ref": "#/components/responses/FencingError"}
+        "404": {"$ref": "#/components/responses/FencingError"}
+        "409": {"$ref": "#/components/responses/FencingError"}
+        "503": {"$ref": "#/components/responses/FencingError"}
+  /registration-fencing/targets/{targetId}/replace:
+    post:
+      operationId: "replaceOwner"
+      tags: ["Fencing administration"]
+      summary: "Replace the owner by compare-and-swap"
+      description: >-
+        Replay the same request ID and payload after response loss. A changed payload under the same retained
+        ID conflicts.
+      parameters:
+        - {"$ref": "#/components/parameters/FencingVersion"}
+        - {"$ref": "#/components/parameters/TargetId"}
+      requestBody:
+        required: true
+        content:
+          application/json: {"schema": {"$ref": "#/components/schemas/Replace"}}
+      responses:
+        "200":
+          description: "Committed fencing result. Gateway sync remains asynchronous."
+          content:
+            application/json: {"schema": {"$ref": "#/components/schemas/SessionResult"}}
+        "401": {"$ref": "#/components/responses/Unauthorized"}
+        "400": {"$ref": "#/components/responses/FencingError"}
+        "403": {"$ref": "#/components/responses/FencingError"}
+        "404": {"$ref": "#/components/responses/FencingError"}
+        "409": {"$ref": "#/components/responses/FencingError"}
+        "503": {"$ref": "#/components/responses/FencingError"}
+  /registration-fencing/targets/{targetId}/disable:
+    post:
+      operationId: "disableTarget"
+      tags: ["Fencing administration"]
+      summary: "Disable a target and terminate its session"
+      description: "Root operation."
+      parameters:
+        - {"$ref": "#/components/parameters/FencingVersion"}
+        - {"$ref": "#/components/parameters/TargetId"}
+      responses:
+        "200":
+          description: "Committed fencing result. Gateway sync remains asynchronous."
+          content:
+            application/json: {"schema": {"$ref": "#/components/schemas/TargetResult"}}
+        "401": {"$ref": "#/components/responses/Unauthorized"}
+        "400": {"$ref": "#/components/responses/FencingError"}
+        "403": {"$ref": "#/components/responses/FencingError"}
+        "404": {"$ref": "#/components/responses/FencingError"}
+        "409": {"$ref": "#/components/responses/FencingError"}
+        "503": {"$ref": "#/components/responses/FencingError"}
+  /shenyu-client/registration-sessions/acquire:
+    post:
+      operationId: "acquireSession"
+      tags: ["Fenced business instance"]
+      summary: "Acquire a pre-provisioned target"
+      description: >-
+        Persist one startup UUID for this process lifetime. The same active owner can recover its session. A
+        different live owner conflicts. Acquire separately for each registration domain.
+      parameters: [{"$ref": "#/components/parameters/FencingVersion"}]
+      requestBody:
+        required: true
+        content:
+          application/json: {"schema": {"$ref": "#/components/schemas/Acquire"}}
+      responses:
+        "200":
+          description: "Committed fencing result. Gateway sync remains asynchronous."
+          content:
+            application/json: {"schema": {"$ref": "#/components/schemas/SessionResult"}}
+        "401": {"$ref": "#/components/responses/Unauthorized"}
+        "400": {"$ref": "#/components/responses/FencingError"}
+        "403": {"$ref": "#/components/responses/FencingError"}
+        "404": {"$ref": "#/components/responses/FencingError"}
+        "409": {"$ref": "#/components/responses/FencingError"}
+        "503": {"$ref": "#/components/responses/FencingError"}
+  /shenyu-client/registration-sessions/{sessionId}/mutate:
+    post:
+      operationId: "mutateSession"
+      tags: ["Fenced business instance"]
+      summary: "Apply a sequenced operation"
+      description: >-
+        Start at lastSequence + 1. Serialize mutations per session. Replay the identical sequence and payload
+        after an unknown outcome. A committed OFFLINE releases the session. Never redirect a stale operation
+        to a new session or fall back to legacy writes.
+      parameters:
+        - {"$ref": "#/components/parameters/FencingVersion"}
+        - {"$ref": "#/components/parameters/SessionId"}
+      requestBody:
+        required: true
+        content:
+          application/json: {"schema": {"$ref": "#/components/schemas/Mutation"}}
+      responses:
+        "200":
+          description: "Committed fencing result. Gateway sync remains asynchronous."
+          content:
+            application/json: {"schema": {"$ref": "#/components/schemas/MutationResult"}}
+        "401": {"$ref": "#/components/responses/Unauthorized"}
+        "400": {"$ref": "#/components/responses/FencingError"}
+        "403": {"$ref": "#/components/responses/FencingError"}
+        "404": {"$ref": "#/components/responses/FencingError"}
+        "409": {"$ref": "#/components/responses/FencingError"}
+        "503": {"$ref": "#/components/responses/FencingError"}
+components:
+  securitySchemes:
+    AdminToken:
+      type: "apiKey"
+      in: "header"
+      name: "X-Access-Token"
+      description: "Token from platform login on the authenticated Admin deployment."
+  parameters:
+    LegacyVersion:
+      name: "X-Shenyu-Register-Protocol-Version"
+      in: "header"
+      required: false
+      description: >-
+        Omit for legacy v1 or send exactly one header with value 1. Empty, repeated and unsupported values
+        receive HTTP 400.
+      schema: {"type": "string", "const": "1"}
+    FencingVersion:
+      name: "X-Shenyu-Register-Protocol-Version"
+      in: "header"
+      required: true
+      description: "Fencing operations require explicit version 1."
+      schema: {"type": "string", "const": "1"}
+    ClientVersion:
+      name: "X-Shenyu-Client-Version"
+      in: "header"
+      required: false
+      description: "Optional client release information for diagnostics."
+      schema: {"type": "string"}
+    TargetId:
+      name: "targetId"
+      in: "path"
+      required: true
+      description: "Opaque ID returned by the root provisioning operation."
+      schema: {"type": "string"}
+    SessionId:
+      name: "sessionId"
+      in: "path"
+      required: true
+      description: "Session ID returned by acquisition."
+      schema:
+        type: "string"
+        format: "uuid"
+        description: "Canonical lowercase UUID."
+  responses:
+    Accepted:
+      description: >-
+        Event accepted for asynchronous processing. The unquoted success body does not acknowledge
+        persistence or gateway application.
+      content:
+        text/plain: {"schema": {"type": "string", "const": "success"}}
+        application/json: {"schema": {"$ref": "#/components/schemas/AdminError"}}
+      headers:
+        X-Shenyu-Register-Protocol-Version: {"schema": {"type": "string", "const": "1"}}
+        X-Shenyu-Register-Capabilities:
+          description: >-
+            Comma-separated supported registration features. The optional boot-session-fencing-v1 capability
+            requires cluster-wide rollout. Older Admins can omit these headers.
+          schema:
+            type: "string"
+            example: "metadata,uri,api-doc,discovery-config,mcp,offline,heartbeat"
+    BeatResult:
+      description: "HTTP 200 includes an application outcome. Only success means the heartbeat was accepted."
+      content:
+        text/plain: {"schema": {"type": "string", "enum": ["success", "parameter error"]}}
+        application/json: {"schema": {"$ref": "#/components/schemas/AdminError"}}
+      headers:
+        X-Shenyu-Register-Protocol-Version: {"schema": {"type": "string", "const": "1"}}
+        X-Shenyu-Register-Capabilities:
+          description: >-
+            Comma-separated supported registration features. The optional boot-session-fencing-v1 capability
+            requires cluster-wide rollout. Older Admins can omit these headers.
+          schema:
+            type: "string"
+            example: "metadata,uri,api-doc,discovery-config,mcp,offline,heartbeat"
+    LegacyBadRequest:
+      description: "An explicit empty, unsupported or repeated protocol version is rejected before dispatch."
+      content:
+        text/plain: {"schema": {"type": "string", "const": "Unsupported registration protocol version"}}
+      headers:
+        X-Shenyu-Register-Protocol-Version: {"schema": {"type": "string", "const": "1"}}
+        X-Shenyu-Register-Capabilities:
+          description: >-
+            Comma-separated supported registration features. The optional boot-session-fencing-v1 capability
+            requires cluster-wide rollout. Older Admins can omit these headers.
+          schema:
+            type: "string"
+            example: "metadata,uri,api-doc,discovery-config,mcp,offline,heartbeat"
+    Unauthorized:
+      description: >-
+        Missing, expired, invalid or revoked token on a protected deployment. Obtain a fresh login with
+        authorized credentials.
+      content:
+        application/json: {"schema": {"$ref": "#/components/schemas/AdminError"}}
+    FencingError:
+      description: "Inspect the stable fencing error code. Preserve the same operation when retrying a lost response."
+      content:
+        application/json: {"schema": {"$ref": "#/components/schemas/FencingError"}}
+    LoginReply:
+      description: "Admin application result. Use data.token on successful authentication."
+      content:
+        application/json: {"schema": {"$ref": "#/components/schemas/LoginResult"}}
+  schemas:
+    Login:
+      type: "object"
+      required: ["userName", "password"]
+      properties:
+        userName: {"type": "string", "minLength": 1}
+        password: {"type": "string", "format": "password", "writeOnly": true, "minLength": 1}
+        clientId: {"type": ["string", "null"]}
+    LoginData:
+      type: "object"
+      required: ["token"]
+      properties:
+        token: {"type": "string"}
+        expiredTime:
+          type: "integer"
+          format: "int64"
+          description: "Lifetime in seconds from issuance."
+        id: {"type": ["string", "null"]}
+        userName: {"type": ["string", "null"]}
+        clientId: {"type": ["string", "null"]}
+        dateCreated: {"type": ["string", "null"]}
+        dateUpdated: {"type": ["string", "null"]}
+        enabled: {"type": ["boolean", "null"]}
+        role: {"type": ["integer", "null"], "format": "int32"}
+        tokenVersion: {"type": ["integer", "null"], "format": "int64"}
+    LoginResult:
+      type: "object"
+      description: >-
+        Check application code 200 and data.token. A declined login can also return HTTP 200 with an error
+        code and no token.
+      required: ["code"]
+      properties:
+        code: {"type": "integer"}
+        message: {"type": ["string", "null"]}
+        data:
+          oneOf: [{"$ref": "#/components/schemas/LoginData"}, {"type": "null"}]
+    AdminError:
+      type: "object"
+      required: ["code"]
+      properties:
+        code: {"type": "integer"}
+        message: {"type": ["string", "null"]}
+        data: {}
+    Metadata:
+      type: "object"
+      description: "Service and method fields are RPC-specific. Send intended booleans explicitly."
+      required: ["appName", "rpcType", "path"]
+      properties:
+        appName: {"type": "string"}
+        contextPath: {"type": ["string", "null"]}
+        path: {"type": "string"}
+        pathDesc: {"type": ["string", "null"]}
+        rpcType: {"type": "string"}
+        serviceName: {"type": ["string", "null"]}
+        methodName: {"type": ["string", "null"]}
+        ruleName: {"type": ["string", "null"]}
+        parameterTypes: {"type": ["string", "null"]}
+        rpcExt:
+          type: ["string", "null"]
+          description: "JSON encoded inside a string."
+        enabled: {"type": "boolean", "default": false}
+        host: {"type": ["string", "null"]}
+        port: {"type": ["integer", "null"], "format": "int32"}
+        pluginNames: {"type": ["array", "null"], "items": {"type": "string"}}
+        registerMetaData: {"type": "boolean", "default": false}
+        timeMillis: {"type": "integer", "format": "int64", "default": 0}
+        addPrefixed: {"type": "boolean", "default": false}
+        namespaceId:
+          type: ["string", "null"]
+          description: >-
+            When omitted or null at the top level, Admin supplies 649330b6-c2d7-4edc-be8e-8a54df9eb385. This
+            identifies data and confers no permissions.
+    Uri:
+      type: "object"
+      description: >-
+        Publish under the namespace, RPC type and selector identified by non-empty contextPath or otherwise
+        appName. Host and port identify the instance within this scope. HEARTBEAT renews liveness, OFFLINE
+        removes membership and DRAINING, NOT_READY and READY change admission on supported services. UPDATED,
+        DELETED and IGNORED do not dispatch lifecycle effects in the URI subscriber.
+      required: ["rpcType", "host", "port"]
+      properties:
+        protocol: {"type": ["string", "null"]}
+        appName: {"type": ["string", "null"]}
+        contextPath: {"type": ["string", "null"]}
+        rpcType: {"type": "string"}
+        host: {"type": "string"}
+        port: {"type": "integer", "format": "int32"}
+        eventType:
+          type: ["string", "null"]
+          enum: ["REGISTER", "UPDATED", "DELETED", "IGNORED", "OFFLINE", "HEARTBEAT", "DRAINING", "NOT_READY", "READY", null]
+          description: "Omission or null dispatches REGISTER."
+        namespaceId:
+          type: ["string", "null"]
+          description: >-
+            When omitted or null at the top level, Admin supplies 649330b6-c2d7-4edc-be8e-8a54df9eb385. This
+            identifies data and confers no permissions.
+        instanceInfo:
+          type: ["string", "null"]
+          description: "JSON encoded inside a string."
+      anyOf:
+        - {"required": ["contextPath"], "properties": {"contextPath": {"type": "string", "minLength": 1}}}
+        - {"required": ["appName"], "properties": {"appName": {"type": "string", "minLength": 1}}}
+    ApiDoc:
+      type: "object"
+      description: >-
+        Explicit REGISTER creates documentation and requires the API path, RPC type and integer HTTP method.
+        OFFLINE acts on the context. This payload has no namespace field.
+      required: ["contextPath", "eventType"]
+      properties:
+        contextPath: {"type": "string"}
+        apiPath: {"type": ["string", "null"]}
+        httpMethod: {"type": ["integer", "null"], "format": "int32"}
+        consume: {"type": ["string", "null"]}
+        produce: {"type": ["string", "null"]}
+        version: {"type": ["string", "null"]}
+        rpcType: {"type": ["string", "null"]}
+        state: {"type": ["integer", "null"], "format": "int32"}
+        ext:
+          type: ["string", "null"]
+          description: "JSON encoded inside a string."
+        apiOwner: {"type": ["string", "null"]}
+        apiDesc: {"type": ["string", "null"]}
+        apiSource: {"type": ["integer", "null"], "format": "int32"}
+        document: {"type": ["string", "null"]}
+        eventType: {"type": "string", "enum": ["REGISTER", "OFFLINE"]}
+        tags: {"type": ["array", "null"], "items": {"type": "string"}}
+      if:
+        properties:
+          eventType: {"const": "REGISTER"}
+      then: {"required": ["apiPath", "httpMethod", "rpcType"]}
+    DiscoveryConfig:
+      type: "object"
+      description: "Supply provider properties and the serialized handler required by the selected discovery implementation."
+      required: ["selectorName", "name", "discoveryType", "serverList", "listenerNode", "pluginName"]
+      properties:
+        selectorName: {"type": "string"}
+        name: {"type": "string"}
+        discoveryType: {"type": "string"}
+        serverList: {"type": "string"}
+        listenerNode: {"type": "string"}
+        handler:
+          type: ["string", "null"]
+          description: "JSON encoded inside a string."
+        pluginName: {"type": "string"}
+        props:
+          type: ["object", "null"]
+          additionalProperties: true
+        namespaceId:
+          type: ["string", "null"]
+          description: >-
+            When omitted or null at the top level, Admin supplies 649330b6-c2d7-4edc-be8e-8a54df9eb385. This
+            identifies data and confers no permissions.
+    McpTools:
+      type: "object"
+      description: >-
+        Send the same namespace in nested metadata. A default for the outer object does not rewrite the
+        nested object.
+      required: ["metaDataRegisterDTO", "mcpConfig"]
+      properties:
+        metaDataRegisterDTO: {"$ref": "#/components/schemas/Metadata"}
+        namespaceId:
+          type: ["string", "null"]
+          description: >-
+            When omitted or null at the top level, Admin supplies 649330b6-c2d7-4edc-be8e-8a54df9eb385. This
+            identifies data and confers no permissions.
+        mcpConfig:
+          type: "string"
+          description: "JSON encoded inside a string."
+    GatewayBeat:
+      type: "object"
+      description: >-
+        Admin tracks (namespace, instance type, IP, port). Port is a string. Renewing gateway presence does
+        not renew a business URI.
+      required: ["instanceIp", "instancePort", "instanceType"]
+      properties:
+        instanceIp: {"type": "string"}
+        instancePort: {"type": "string"}
+        instanceType: {"type": "string"}
+        instanceInfo:
+          type: ["string", "null"]
+          description: "JSON encoded inside a string."
+        namespaceId:
+          type: ["string", "null"]
+          description: "Missing or blank selects the system default in the heartbeat service."
+    FencingTarget:
+      type: "object"
+      required: ["domainId", "namespaceId", "selectorId", "protocol", "host", "port", "principalId"]
+      properties:
+        domainId: {"type": "string", "minLength": 1}
+        namespaceId: {"type": "string", "minLength": 1}
+        selectorId: {"type": "string", "minLength": 1}
+        protocol: {"type": "string", "minLength": 1}
+        host: {"type": "string", "minLength": 1}
+        port: {"type": "integer", "minimum": 1, "maximum": 65535}
+        principalId: {"type": "string", "minLength": 1}
+    Acquire:
+      type: "object"
+      required: ["domainId", "targetId", "startupId", "expectedGeneration"]
+      properties:
+        domainId: {"type": "string"}
+        targetId: {"type": "string"}
+        startupId:
+          type: "string"
+          format: "uuid"
+          description: "Canonical lowercase UUID."
+        expectedGeneration:
+          type: "string"
+          pattern: "^(0|[1-9][0-9]*)$"
+          description: "Nonnegative decimal string within signed 64-bit range."
+    Replace:
+      type: "object"
+      description: "Supply the principal to bind for the replacement. An absent expected startup matches an unowned target."
+      required: ["requestId", "expectedGeneration", "startupId", "principalId"]
+      properties:
+        requestId:
+          type: "string"
+          format: "uuid"
+          description: "Canonical lowercase UUID."
+        expectedStartupId: {"type": ["string", "null"]}
+        expectedGeneration:
+          type: "string"
+          pattern: "^(0|[1-9][0-9]*)$"
+          description: "Nonnegative decimal string within signed 64-bit range."
+        startupId:
+          type: "string"
+          format: "uuid"
+          description: "Canonical lowercase UUID."
+        principalId: {"type": "string", "minLength": 1}
+    Mutation:
+      type: "object"
+      description: >-
+        Use the session ID from acquire in the path and body. The path wins. Payload namespace, service,
+        address and protocol must match the provisioned target.
+      required: ["domainId", "selectorId", "generation", "clientSequence", "operation", "payload"]
+      properties:
+        domainId: {"type": "string"}
+        sessionId:
+          type: "string"
+          format: "uuid"
+          description: "Canonical lowercase UUID."
+        selectorId: {"type": "string"}
+        generation:
+          type: "string"
+          pattern: "^(0|[1-9][0-9]*)$"
+          description: "Nonnegative decimal string within signed 64-bit range."
+        clientSequence:
+          type: "string"
+          pattern: "^(0|[1-9][0-9]*)$"
+          description: "Nonnegative decimal string within signed 64-bit range."
+        operation: {"type": "string", "enum": ["REGISTER", "UPDATE", "HEARTBEAT", "OFFLINE"]}
+        payload: {"$ref": "#/components/schemas/Uri"}
+    TargetData:
+      type: "object"
+      required: ["targetId", "generation", "state"]
+      properties:
+        targetId: {"type": "string"}
+        domainId: {"type": "string", "minLength": 1}
+        namespaceId: {"type": "string", "minLength": 1}
+        selectorId: {"type": "string", "minLength": 1}
+        protocol: {"type": "string", "minLength": 1}
+        host: {"type": "string", "minLength": 1}
+        port: {"type": "integer", "minimum": 1, "maximum": 65535}
+        generation:
+          type: "string"
+          pattern: "^(0|[1-9][0-9]*)$"
+          description: "Nonnegative decimal string within signed 64-bit range."
+        state: {"type": "string"}
+    SessionData:
+      type: "object"
+      required: ["targetId", "sessionId", "generation", "lastSequence"]
+      properties:
+        targetId: {"type": "string"}
+        domainId: {"type": "string", "minLength": 1}
+        namespaceId: {"type": "string", "minLength": 1}
+        selectorId: {"type": "string", "minLength": 1}
+        protocol: {"type": "string", "minLength": 1}
+        host: {"type": "string", "minLength": 1}
+        port: {"type": "integer", "minimum": 1, "maximum": 65535}
+        sessionId:
+          type: "string"
+          format: "uuid"
+          description: "Canonical lowercase UUID."
+        startupId:
+          type: "string"
+          format: "uuid"
+          description: "Canonical lowercase UUID."
+        generation:
+          type: "string"
+          pattern: "^(0|[1-9][0-9]*)$"
+          description: "Nonnegative decimal string within signed 64-bit range."
+        state: {"type": "string"}
+        lastSequence:
+          type: "string"
+          pattern: "^(0|[1-9][0-9]*)$"
+          description: "Nonnegative decimal string within signed 64-bit range."
+    MutationData:
+      type: "object"
+      required: ["generation", "clientSequence", "operation"]
+      properties:
+        generation:
+          type: "string"
+          pattern: "^(0|[1-9][0-9]*)$"
+          description: "Nonnegative decimal string within signed 64-bit range."
+        clientSequence:
+          type: "string"
+          pattern: "^(0|[1-9][0-9]*)$"
+          description: "Nonnegative decimal string within signed 64-bit range."
+        operation: {"type": "string"}
+        result: {"type": ["string", "null"]}
+    TargetResult:
+      type: "object"
+      required: ["code", "message", "data"]
+      properties:
+        code: {"type": "string", "const": "OK"}
+        message: {"type": "string"}
+        data: {"$ref": "#/components/schemas/TargetData"}
+    SessionResult:
+      type: "object"
+      required: ["code", "message", "data"]
+      properties:
+        code: {"type": "string", "const": "OK"}
+        message: {"type": "string"}
+        data: {"$ref": "#/components/schemas/SessionData"}
+    MutationResult:
+      type: "object"
+      required: ["code", "message", "data"]
+      properties:
+        code: {"type": "string", "const": "OK"}
+        message: {"type": "string"}
+        data: {"$ref": "#/components/schemas/MutationData"}
+    FencingError:
+      type: "object"
+      description: "On failure data is null or omitted."
+      required: ["code", "message"]
+      properties:
+        code:
+          type: "string"
+          enum: ["INVALID_REQUEST", "FORBIDDEN", "OWNER_CONFLICT", "CAS_MISMATCH", "STALE_SESSION", "SUPERSEDED", "SESSION_RELEASED", "FENCING_REQUIRED", "SOURCE_CONFLICT", "SEQUENCE_CONFLICT", "SEQUENCE_GAP", "OBSOLETE_OPERATION", "IDEMPOTENCY_CONFLICT", "TARGET_NOT_FOUND", "FENCING_NOT_ENABLED"]
+        message: {"type": "string"}
+        data: {"type": "null"}
