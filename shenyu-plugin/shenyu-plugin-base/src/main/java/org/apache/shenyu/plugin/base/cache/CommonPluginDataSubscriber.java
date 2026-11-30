@@ -233,8 +233,11 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
         if (StringUtils.isBlank(namespaceId) || Objects.isNull(plugins)) {
             return false;
         }
-        return plugins.stream().allMatch(plugin -> Objects.nonNull(plugin) && StringUtils.isNotBlank(plugin.getName())
-                && namespaceId.equals(plugin.getNamespaceId()));
+        return plugins.stream().allMatch(plugin -> belongsToPluginSnapshot(namespaceId, plugin));
+    }
+
+    private boolean belongsToPluginSnapshot(final String namespaceId, final PluginData plugin) {
+        return Objects.nonNull(plugin) && StringUtils.isNotBlank(plugin.getName()) && Objects.equals(namespaceId, plugin.getNamespaceId());
     }
 
     private void withPluginUpdate(final String name, final Runnable action) {
@@ -441,7 +444,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
         boolean complete = Objects.nonNull(plugins) && StringUtils.isNotBlank(namespaceId);
         if (Objects.nonNull(plugins)) {
             for (PluginData row : plugins) {
-                if (Objects.nonNull(row) && StringUtils.isNotBlank(row.getName()) && Objects.equals(namespaceId, row.getNamespaceId())) {
+                if (belongsToPluginSnapshot(namespaceId, row)) {
                     incoming.put(row.getName(), row);
                 } else {
                     complete = false;
