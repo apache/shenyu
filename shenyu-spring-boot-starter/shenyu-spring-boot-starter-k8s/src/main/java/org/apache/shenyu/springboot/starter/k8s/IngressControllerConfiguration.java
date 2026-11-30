@@ -21,6 +21,10 @@ import io.kubernetes.client.extended.controller.Controller;
 import io.kubernetes.client.extended.controller.ControllerManager;
 import io.kubernetes.client.extended.controller.builder.ControllerBuilder;
 import io.kubernetes.client.extended.controller.builder.DefaultControllerBuilder;
+import io.kubernetes.client.extended.controller.reconciler.Request;
+import io.kubernetes.client.extended.workqueue.DefaultRateLimitingQueue;
+import io.kubernetes.client.extended.workqueue.RateLimitingQueue;
+import io.kubernetes.client.extended.workqueue.WorkQueue;
 import io.kubernetes.client.informer.SharedIndexInformer;
 import io.kubernetes.client.informer.SharedInformerFactory;
 import io.kubernetes.client.openapi.ApiClient;
@@ -37,12 +41,20 @@ import io.kubernetes.client.openapi.models.V1ServiceList;
 import io.kubernetes.client.util.generic.GenericKubernetesApi;
 import org.apache.commons.collections4.MapUtils;
 import org.apache.shenyu.common.config.NettyHttpProperties;
+import org.apache.shenyu.common.config.ssl.CertificateHosts;
+import org.apache.shenyu.common.config.ssl.CertificateActivation;
+import org.apache.shenyu.common.config.ssl.CertificateMaterial;
+import org.apache.shenyu.common.config.ssl.CertificateValidator;
+import org.apache.shenyu.common.config.ssl.CertificateValidationException;
 import org.apache.shenyu.common.config.ssl.ShenyuSniAsyncMapping;
+import org.apache.shenyu.common.config.ssl.TlsCertificateCatalog;
+import org.apache.shenyu.common.config.ssl.ValidatedCertificate;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.k8s.parser.IngressPluginDefinition;
 import org.apache.shenyu.k8s.parser.IngressParser;
 import org.apache.shenyu.k8s.reconciler.EndpointsReconciler;
 import org.apache.shenyu.k8s.reconciler.IngressReconciler;
+import org.apache.shenyu.k8s.reconciler.TlsSecretReconciler;
 import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
 import org.apache.shenyu.plugin.base.cache.CommonDiscoveryUpstreamDataSubscriber;
 import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
@@ -54,10 +66,11 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import reactor.netty.tcp.SslProvider;
 import reactor.netty.tcp.TcpSslContextSpec;
 
 import java.io.ByteArrayInputStream;
-import java.io.InputStream;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -81,13 +94,25 @@ public class IngressControllerConfiguration {
      * @param sharedInformerFactory sharedInformerFactory
      * @param ingressController ingressController
      * @param endpointsController endpointsController
+     * @param tlsSecretController tlsSecretController
      * @return Controller Manager
      */
     @Bean("controller-manager")
     public ControllerManager controllerManager(final SharedInformerFactory sharedInformerFactory,
                                                @Qualifier("ingress-controller") final Controller ingressController,
-                                               @Qualifier("endpoints-controller") final Controller endpointsController) {
-        return new ControllerManager(sharedInformerFactory, ingressController, endpointsController);
+                                               @Qualifier("endpoints-controller") final Controller endpointsController,
+                                               @Qualifier("tls-secret-controller") final Controller tlsSecretController) {
+        return new ControllerManager(sharedInformerFactory, ingressController, endpointsController, tlsSecretController);
+    }
+
+    /**
+     * Shared work queue for ingress reconciliation.
+     *
+     * @return the ingress work queue
+     */
+    @Bean("ingressWorkQueue")
+    public RateLimitingQueue<Request> ingressWorkQueue() {
+        return new DefaultRateLimitingQueue<>();
     }
 
     /**
@@ -122,12 +147,15 @@ public class IngressControllerConfiguration {
      * @param sharedInformerFactory sharedInformerFactory
      * @param ingressReconciler ingressReconciler
      * @param properties controller properties
+     * @param ingressWorkQueue shared ingress work queue
      * @return Ingress Controller
      */
     @Bean("ingress-controller")
     public Controller ingressController(final SharedInformerFactory sharedInformerFactory, final IngressReconciler ingressReconciler,
-                                        final ShenyuKubernetesControllerProperties properties) {
+                                        final ShenyuKubernetesControllerProperties properties,
+                                        @Qualifier("ingressWorkQueue") final RateLimitingQueue<Request> ingressWorkQueue) {
         DefaultControllerBuilder builder = ControllerBuilder.defaultBuilder(sharedInformerFactory);
+        builder.withWorkQueue(ingressWorkQueue);
         builder = builder.watch(q -> ControllerBuilder.controllerWatchBuilder(V1Ingress.class, q)
                                 .withResyncPeriod(properties.getResyncPeriod())
                                 .build());
@@ -136,12 +164,72 @@ public class IngressControllerConfiguration {
     }
 
     /**
+     * Resolve the optional TLS targets once for the Secret reconciler and the default certificate.
+     *
+     * @param shenyuSniAsyncMappingProvider shenyuSniAsyncMappingProvider
+     * @param certificateCatalogProvider certificateCatalogProvider
+     * @param properties NettyHttpProperties
+     * @return the resolved TLS targets
+     */
+    @Bean
+    public TlsSecretTargets tlsSecretTargets(final ObjectProvider<ShenyuSniAsyncMapping> shenyuSniAsyncMappingProvider,
+                                             final ObjectProvider<TlsCertificateCatalog> certificateCatalogProvider,
+                                             final ObjectProvider<NettyHttpProperties> properties) {
+        NettyHttpProperties nettyHttpProperties = Optional.ofNullable(properties.getIfAvailable()).orElse(new NettyHttpProperties());
+        NettyHttpProperties.SniProperties sniProperties = nettyHttpProperties.getSni();
+        return new TlsSecretTargets(shenyuSniAsyncMappingProvider.getIfAvailable(), certificateCatalogProvider.getIfAvailable(),
+                sniProperties.getDefaultK8sSecretNamespace(), sniProperties.getDefaultK8sSecretName());
+    }
+
+    /**
+     * TLS Secret Reconciler.
+     *
+     * @param ingressInformer ingressInformer
+     * @param secretInformer secretInformer
+     * @param ingressWorkQueue shared ingress work queue
+     * @param targets optional TLS targets
+     * @return TLS Secret Reconciler
+     */
+    @Bean
+    public TlsSecretReconciler tlsSecretReconciler(final SharedIndexInformer<V1Ingress> ingressInformer,
+                                                   final SharedIndexInformer<V1Secret> secretInformer,
+                                                   @Qualifier("ingressWorkQueue") final WorkQueue<Request> ingressWorkQueue,
+                                                   final TlsSecretTargets targets) {
+        return new TlsSecretReconciler(ingressInformer, secretInformer, ingressWorkQueue,
+                targets.shenyuSniAsyncMapping(), targets.certificateCatalog(),
+                targets.defaultSecretNamespace(), targets.defaultSecretName());
+    }
+
+    /**
+     * TLS Secret Controller.
+     *
+     * @param sharedInformerFactory sharedInformerFactory
+     * @param tlsSecretReconciler tlsSecretReconciler
+     * @param properties controller properties
+     * @return TLS Secret Controller
+     */
+    @Bean("tls-secret-controller")
+    public Controller tlsSecretController(final SharedInformerFactory sharedInformerFactory, final TlsSecretReconciler tlsSecretReconciler,
+                                          final ShenyuKubernetesControllerProperties properties) {
+        DefaultControllerBuilder builder = ControllerBuilder.defaultBuilder(sharedInformerFactory);
+        builder = builder.watch(q -> ControllerBuilder.controllerWatchBuilder(V1Secret.class, q)
+                .withResyncPeriod(properties.getResyncPeriod())
+                .withOnAddFilter(TlsSecretReconciler::isTlsSecret)
+                .withOnDeleteFilter((secret, deleted) -> TlsSecretReconciler.isTlsSecret(secret))
+                .withOnUpdateFilter((oldSecret, newSecret) -> TlsSecretReconciler.isTlsSecret(newSecret)
+                        && !TlsSecretReconciler.sameData(oldSecret, newSecret))
+                .build());
+        builder.withWorkerCount(1);
+        return builder.withReconciler(tlsSecretReconciler).withName("tlsSecretController").build();
+    }
+
+    /**
      * Ingress Reconciler.
      *
      * @param ingressInformer ingress shared informer
      * @param secretInformer secret shared informer
      * @param shenyuCacheRepository ShenyuCacheRepository
-     * @param shenyuSniAsyncMappingProvider shenyuSniAsyncMappingProvider
+     * @param targets optional TLS targets
      * @param ingressParser IngressParser
      * @param apiClient ApiClient
      * @return Ingress Reconciler
@@ -150,11 +238,12 @@ public class IngressControllerConfiguration {
     public IngressReconciler ingressReconciler(final SharedIndexInformer<V1Ingress> ingressInformer,
                                                final SharedIndexInformer<V1Secret> secretInformer,
                                                final ShenyuCacheRepository shenyuCacheRepository,
-                                               final ObjectProvider<ShenyuSniAsyncMapping> shenyuSniAsyncMappingProvider,
+                                               final TlsSecretTargets targets,
                                                final IngressParser ingressParser,
                                                final ApiClient apiClient) {
-        ShenyuSniAsyncMapping shenyuSniAsyncMapping = Optional.ofNullable(shenyuSniAsyncMappingProvider.getIfAvailable()).orElse(new ShenyuSniAsyncMapping());
-        return new IngressReconciler(ingressInformer, secretInformer, shenyuCacheRepository, shenyuSniAsyncMapping, ingressParser, apiClient);
+        ShenyuSniAsyncMapping shenyuSniAsyncMapping = Optional.ofNullable(targets.shenyuSniAsyncMapping()).orElse(new ShenyuSniAsyncMapping());
+        return new IngressReconciler(ingressInformer, secretInformer, shenyuCacheRepository, shenyuSniAsyncMapping,
+                ingressParser, apiClient, targets.certificateCatalog());
     }
 
     /**
@@ -286,12 +375,14 @@ public class IngressControllerConfiguration {
      *
      * @param properties NettyHttpProperties
      * @param apiClient ApiClient
+     * @param targets optional TLS targets
      * @return TcpSslContextSpec
      * @throws ApiException the exception when use apiClient directly
      */
     @Bean
     @ConditionalOnProperty(value = {"shenyu.netty.http.web-server-factory-enabled", "shenyu.netty.http.sni.enabled"}, havingValue = "true")
-    public TcpSslContextSpec tcpSslContextSpec(final ObjectProvider<NettyHttpProperties> properties, final ApiClient apiClient) throws ApiException {
+    public TcpSslContextSpec tcpSslContextSpec(final ObjectProvider<NettyHttpProperties> properties, final ApiClient apiClient,
+                                               final TlsSecretTargets targets) throws ApiException {
         NettyHttpProperties nettyHttpProperties = Optional.ofNullable(properties.getIfAvailable()).orElse(new NettyHttpProperties());
         NettyHttpProperties.SniProperties sniProperties = nettyHttpProperties.getSni();
         if (Objects.nonNull(sniProperties) && sniProperties.getEnabled() && "k8s".equals(sniProperties.getMod())) {
@@ -301,14 +392,64 @@ public class IngressControllerConfiguration {
             V1Secret secret = coreV1Api.readNamespacedSecret(defaultName, defaultNamespace, "true");
 
             Map<String, byte[]> secretData = secret.getData();
-            if (MapUtils.isEmpty(secretData)) {
-                InputStream crtStream = new ByteArrayInputStream(secretData.get("tls.crt"));
-                InputStream keyStream = new ByteArrayInputStream(secretData.get("tls.key"));
-                return TcpSslContextSpec.forServer(crtStream, keyStream);
-            } else {
+            if (MapUtils.isEmpty(secretData) || Objects.isNull(secretData.get("tls.crt")) || Objects.isNull(secretData.get("tls.key"))) {
                 throw new ShenyuException(String.format("Can not read cert and key from default secret %s/%s", defaultNamespace, defaultName));
             }
+            byte[] certificateChain = secretData.get("tls.crt");
+            byte[] privateKey = secretData.get("tls.key");
+            TcpSslContextSpec defaultSpec = TcpSslContextSpec.forServer(new ByteArrayInputStream(certificateChain),
+                    new ByteArrayInputStream(privateKey));
+            applyDefaultCertificate(targets.shenyuSniAsyncMapping(), targets.certificateCatalog(),
+                    new DefaultCertificate(defaultName, defaultNamespace, certificateChain, privateKey));
+            return defaultSpec;
         }
         return TcpSslContextSpec.forServer(new ByteArrayInputStream(new byte[]{}), new ByteArrayInputStream(new byte[]{}));
+    }
+
+    private static void applyDefaultCertificate(final ShenyuSniAsyncMapping shenyuSniAsyncMapping,
+                                                final TlsCertificateCatalog certificateCatalog,
+                                                final DefaultCertificate certificate) {
+        CertificateMaterial material = new CertificateMaterial(certificate.name(), certificate.certificateChain(),
+                certificate.privateKey(), "kubernetes-secret:" + certificate.namespace() + "/" + certificate.name(), Instant.now());
+        ValidatedCertificate validated;
+        try {
+            validated = CertificateValidator.validate(material, Instant.now());
+        } catch (CertificateValidationException e) {
+            throw new ShenyuException("The default TLS secret " + certificate.namespace() + "/" + certificate.name()
+                    + " is unusable: " + e.getMessage(), e);
+        }
+        if (Objects.isNull(shenyuSniAsyncMapping)) {
+            return;
+        }
+        SslProvider provider = CertificateActivation.toProvider(validated);
+        for (String host : CertificateHosts.of(validated.getChain().get(0))) {
+            shenyuSniAsyncMapping.addSslProvider(host, provider);
+            if (Objects.nonNull(certificateCatalog)) {
+                certificateCatalog.register(CertificateActivation.snapshotFor(host, validated));
+            }
+        }
+    }
+
+    /**
+     * Optional TLS targets resolved from the environment.
+     *
+     * @param shenyuSniAsyncMapping the SNI mapping, or null when SNI is disabled
+     * @param certificateCatalog the active certificate catalog, or null when unavailable
+     * @param defaultSecretNamespace the default Secret namespace, or null for the built-in default
+     * @param defaultSecretName the default Secret name, or null for the built-in default
+     */
+    public record TlsSecretTargets(ShenyuSniAsyncMapping shenyuSniAsyncMapping, TlsCertificateCatalog certificateCatalog,
+                                   String defaultSecretNamespace, String defaultSecretName) {
+    }
+
+    /**
+     * The default Secret certificate read at startup.
+     *
+     * @param name the Secret name
+     * @param namespace the Secret namespace
+     * @param certificateChain the PEM certificate chain
+     * @param privateKey the PEM private key
+     */
+    private record DefaultCertificate(String name, String namespace, byte[] certificateChain, byte[] privateKey) {
     }
 }
