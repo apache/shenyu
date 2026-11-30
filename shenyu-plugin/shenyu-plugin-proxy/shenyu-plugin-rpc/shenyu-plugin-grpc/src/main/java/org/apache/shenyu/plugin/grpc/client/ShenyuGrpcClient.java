@@ -25,9 +25,11 @@ import com.google.protobuf.DynamicMessage;
 import io.grpc.CallOptions;
 import io.grpc.ClientCall;
 import io.grpc.ForwardingClientCall;
+import io.grpc.ForwardingClientCallListener;
 import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
+import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -52,6 +54,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import static io.grpc.stub.ClientCalls.asyncServerStreamingCall;
@@ -69,6 +72,8 @@ public class ShenyuGrpcClient implements Closeable {
     private final ManagedChannel channel;
 
     private final Object admissionLock = new Object();
+
+    private final AtomicInteger activeCalls = new AtomicInteger();
 
     private volatile boolean retired;
     
@@ -251,6 +256,15 @@ public class ShenyuGrpcClient implements Closeable {
         // ManagedChannel drains calls already started before retirement.
         channel.shutdown();
     }
+
+    /**
+     * Count admitted RPCs whose transport has not delivered its terminal status.
+     *
+     * @return number of active calls
+     */
+    public int activeCalls() {
+        return activeCalls.get();
+    }
     
     private ClientCall<DynamicMessage, DynamicMessage> createGuardedCall(final ShenyuGrpcCallRequest callParams) {
         ClientCall<DynamicMessage, DynamicMessage> transport = callParams.getChannel().newCall(
@@ -261,7 +275,7 @@ public class ShenyuGrpcClient implements Closeable {
             public void start(final Listener<DynamicMessage> responseListener, final Metadata headers) {
                 synchronized (admissionLock) {
                     if (!retired) {
-                        super.start(responseListener, headers);
+                        startLeasedCall(transport, responseListener, headers);
                         return;
                     }
                 }
@@ -283,6 +297,33 @@ public class ShenyuGrpcClient implements Closeable {
                 }
             }
         };
+    }
+
+    private void startLeasedCall(final ClientCall<DynamicMessage, DynamicMessage> transport,
+                                 final ClientCall.Listener<DynamicMessage> listener, final Metadata headers) {
+        AtomicBoolean released = new AtomicBoolean();
+        activeCalls.incrementAndGet();
+        boolean started = false;
+        try {
+            transport.start(new ForwardingClientCallListener.SimpleForwardingClientCallListener<>(listener) {
+                @Override
+                public void onClose(final Status status, final Metadata trailers) {
+                    releaseCall(released);
+                    super.onClose(status, trailers);
+                }
+            }, headers);
+            started = true;
+        } finally {
+            if (!started) {
+                releaseCall(released);
+            }
+        }
+    }
+
+    private void releaseCall(final AtomicBoolean released) {
+        if (released.compareAndSet(false, true)) {
+            activeCalls.decrementAndGet();
+        }
     }
 
     private void ensureActive() {
