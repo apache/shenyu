@@ -34,30 +34,39 @@ differ between AI Proxy, managed remote MCP servers and ordinary HTTP forwarding
 | Versioned credential sources | [ManagedRemoteMcpCatalog], [FileRemoteServiceCredentialResolver] and [RemoteServerBinding] | Plugin updates run on a serialized configuration worker. The file resolver checks the mounted file against the configured server name, endpoint, credential reference and version. The binding separately checks the endpoint allow-list and resolved target. Resolution errors omit secret-store details. |
 | MCP session ownership | [RemoteCatalogLifecycle] | The catalog owns the directory generations and endpoint clients. A subscribed operation leases a generation. Completion, error and cancellation release the lease so updates can retire old clients safely. The file resolver owns only its credential input stream. |
 
-## First candidate for reuse
+## Shared outbound credential preparation
 
-Consider rotating the credential for one explicitly configured AI upstream.
-Today [AiProxyPlugin] can authenticate an incoming proxy key using a
-selector-scoped mapping and use the mapped real key in the request configuration.
-[OpenAi] consumes that configuration to prepare the upstream request. Managed
-remote MCP already demonstrates a different part of the flow by resolving a
-versioned credential for a trusted target before a request needs it.
+[OutboundCredentialProvider] prepares a [target-bound credential][PreparedOutboundCredential]
+on a configuration worker. The target includes the protocol capability, owner,
+namespace, exact configured endpoint (including any base path), reference and
+immutable version. The [mounted source][MountedOutboundCredentialProvider]
+opens at most one bounded document for a preparation, verifies its binding
+independently, and closes the stream before publishing the prepared result.
+A source failure produces a fixed diagnostic without its path, parser input
+or backend exception.
 
-The smallest pilot suggested in [#8063] is to investigate sharing the
-**preparation of a target-bound outbound credential** across the two paths.
-The MCP credential object contains bearer-specific authorization. AI provider
-adapters also support other placements. A shared preparation step would
-therefore need to preserve target and version checks while leaving wire
-formatting to each adapter. The existing inbound proxy-key mapping and the
-transport pool lifecycle have separate owners.
+[FileRemoteServiceCredentialResolver] adapts this source to the existing MCP
+bearer document and retains the MCP endpoint allowlist, own protocol profile,
+and directory-generation client leases. [AiSelectorCredentials] admits
+subscriptions to a prepared version and rotates it on a trusted selector update.
+[OpenAi] owns the header or query formatting and [WebClientAiProxyTransport]
+retains its existing client and pool. An admitted request holds its version
+until its response writer finishes, fails or is cancelled. Retirement prevents
+new admissions and drops the generation's reference to the secret. JVM strings
+already held by an admitted adapter are released through its normal request
+lifetime.
 
-A pilot can be evaluated with two configured targets and two credential
-versions. An attempt using target A must never send its credential to B.
-Preparing the next version should exercise resolution failures, in-flight
-requests and cancellation as well as successful rotation. The applicable
-revocation policy and lifetime of prepared credentials need to be settled
-with the resource lifecycle work in [#8061]. The inventory above describes
-the current implementation. The pilot is proposed work.
+The [AI Proxy configuration example][AI-managed-credentials] shows the
+operator file, selector handle, rotation and failure behavior. The pilot uses
+existing application injection and the existing plugin chain. General-purpose
+SDK leases and executor sharing remain tracked in [#8061] and [#8009].
+
+[OutboundCredentialProvider]: ../shenyu-plugin/shenyu-plugin-api/src/main/java/org/apache/shenyu/plugin/api/credential/OutboundCredentialProvider.java
+[PreparedOutboundCredential]: ../shenyu-plugin/shenyu-plugin-api/src/main/java/org/apache/shenyu/plugin/api/credential/PreparedOutboundCredential.java
+[MountedOutboundCredentialProvider]: ../shenyu-plugin/shenyu-plugin-base/src/main/java/org/apache/shenyu/plugin/base/credential/MountedOutboundCredentialProvider.java
+[AiSelectorCredentials]: ../shenyu-plugin/shenyu-plugin-ai/shenyu-plugin-ai-proxy/src/main/java/org/apache/shenyu/plugin/ai/proxy/enhanced/handler/AiSelectorCredentials.java
+[AI-managed-credentials]: ../shenyu-plugin/shenyu-plugin-ai/shenyu-plugin-ai-proxy/README.md#managed-outbound-credentials
+[#8009]: https://github.com/apache/shenyu/issues/8009
 
 [ShenyuPlugin]: ../shenyu-plugin/shenyu-plugin-api/src/main/java/org/apache/shenyu/plugin/api/ShenyuPlugin.java
 [AiProxyProviderFactory]: ../shenyu-plugin/shenyu-plugin-ai/shenyu-plugin-ai-proxy/src/main/java/org/apache/shenyu/plugin/ai/proxy/enhanced/provider/AiProxyProviderFactory.java
