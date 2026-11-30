@@ -86,10 +86,7 @@ public class RewritePlugin extends AbstractShenyuPlugin {
                 } else if (regex.contains("{") && replacement.contains("{")) {
                     // A named replacement that used to enter placeholder mode must not overwrite the upstream path on a miss.
                     final Matcher matcher = Pattern.compile(regex).matcher(rewriteUri);
-                    if (!matcher.find()) {
-                        return chain.execute(exchange);
-                    }
-                    rewriteUri = matcher.replaceAll(replacement);
+                    rewriteUri = matcher.find() ? matcher.replaceAll(replacement) : null;
                 } else {
                     rewriteUri = rewriteUri.replaceAll(regex, replacement);
                 }
@@ -97,6 +94,9 @@ public class RewritePlugin extends AbstractShenyuPlugin {
                 // an unusable rule must not break the request, skip the rewrite and keep the original uri.
                 LOG.error("failed to rewrite the uri [{}] with rule [{}], regex: {}, replace: {}",
                         rewriteUri, rule.getId(), rewriteHandle.getRegex(), rewriteHandle.getReplace(), ex);
+                return chain.execute(exchange);
+            }
+            if (Objects.isNull(rewriteUri)) {
                 return chain.execute(exchange);
             }
             Map<String, Object> attributes = exchange.getAttributes();
