@@ -82,6 +82,9 @@ public final class AgentGovernanceDecisionRouter {
     public AgentGovernanceDecision deny(final String correlationId, final Instant effectiveTime,
                                         final AgentGovernanceDecision.Reason reason) {
         Objects.requireNonNull(reason, "reason");
+        if (reason.isMandatory()) {
+            return mandatoryDeny(correlationId, effectiveTime, reason);
+        }
         AgentGovernanceDecision.Result result = mode == AgentGovernanceDecision.Mode.SHADOW
                 ? AgentGovernanceDecision.Result.WOULD_DENY : AgentGovernanceDecision.Result.DENY;
         if (reason == AgentGovernanceDecision.Reason.ALLOWED) {
@@ -92,11 +95,13 @@ public final class AgentGovernanceDecisionRouter {
 
     public AgentGovernanceDecision mandatoryDeny(final String correlationId, final Instant effectiveTime,
                                                  final AgentGovernanceDecision.Reason reason) {
-        AgentGovernanceDecision.Reason mandatory = mandatoryReason(reason);
+        if (Objects.isNull(reason) || !reason.isMandatory()) {
+            throw new IllegalArgumentException("reason is not mandatory");
+        }
         return AgentGovernanceDecision.builder(consumer, AgentGovernanceDecision.Mode.ENFORCE)
                 .policyVersion(policyVersion).configurationVersion(configurationVersion)
                 .correlationId(correlationId).ledgerGeneration(ledgerGeneration).effectiveTime(effectiveTime)
-                .result(AgentGovernanceDecision.Result.DENY).reason(mandatory).build();
+                .result(AgentGovernanceDecision.Result.DENY).reason(reason).build();
     }
 
     private AgentGovernanceDecision decision(final String correlationId, final Instant effectiveTime,
@@ -106,15 +111,6 @@ public final class AgentGovernanceDecisionRouter {
                 .policyVersion(policyVersion).configurationVersion(configurationVersion)
                 .correlationId(correlationId).ledgerGeneration(ledgerGeneration).effectiveTime(effectiveTime)
                 .result(result).reason(reason).build();
-    }
-
-    private AgentGovernanceDecision.Reason mandatoryReason(final AgentGovernanceDecision.Reason reason) {
-        if (reason != AgentGovernanceDecision.Reason.AUTHENTICATION_REJECTED
-                && reason != AgentGovernanceDecision.Reason.AUTHORIZATION_REJECTED
-                && reason != AgentGovernanceDecision.Reason.RESOURCE_LIMIT_REJECTED) {
-            throw new IllegalArgumentException("reason is not mandatory");
-        }
-        return reason;
     }
 
     private void requireOwned(final AgentGovernanceDecision decision, final AgentGovernanceDecision.Mode expectedMode) {
