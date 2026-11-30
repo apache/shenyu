@@ -28,6 +28,7 @@ import org.apache.shenyu.admin.config.properties.JwtProperties;
 import org.apache.shenyu.admin.config.properties.LdapProperties;
 import org.apache.shenyu.admin.config.properties.SecretProperties;
 import org.apache.shenyu.admin.mapper.DashboardUserMapper;
+import org.apache.shenyu.admin.mapper.NamespaceUserRoleMapper;
 import org.apache.shenyu.admin.mapper.RoleMapper;
 import org.apache.shenyu.admin.mapper.UserRoleMapper;
 import org.apache.shenyu.admin.model.dto.DashboardUserDTO;
@@ -97,6 +98,8 @@ public class DashboardUserServiceImpl implements DashboardUserService {
 
     private final UserRoleMapper userRoleMapper;
 
+    private final NamespaceUserRoleMapper namespaceUserRoleMapper;
+
     private final RoleMapper roleMapper;
 
     @Nullable
@@ -119,6 +122,7 @@ public class DashboardUserServiceImpl implements DashboardUserService {
 
     public DashboardUserServiceImpl(final DashboardUserMapper dashboardUserMapper,
                                     final UserRoleMapper userRoleMapper,
+                                    final NamespaceUserRoleMapper namespaceUserRoleMapper,
                                     final RoleMapper roleMapper,
                                     @Nullable final LdapProperties ldapProperties,
                                     @Nullable final LdapTemplate ldapTemplate,
@@ -130,6 +134,7 @@ public class DashboardUserServiceImpl implements DashboardUserService {
                                     final PasswordHashService passwordHashService) {
         this.dashboardUserMapper = dashboardUserMapper;
         this.userRoleMapper = userRoleMapper;
+        this.namespaceUserRoleMapper = namespaceUserRoleMapper;
         this.roleMapper = roleMapper;
         this.ldapProperties = ldapProperties;
         this.ldapTemplate = ldapTemplate;
@@ -229,6 +234,7 @@ public class DashboardUserServiceImpl implements DashboardUserService {
         int deleteCount = dashboardUserMapper.deleteByIdList(deletedIds);
         if (deleteCount > 0) {
             userRoleMapper.deleteByUserIdList(deletedIds);
+            namespaceUserRoleMapper.deleteByUserIdList(deletedIds);
             publisher.onDeleted(deletedUser);
 
         }
