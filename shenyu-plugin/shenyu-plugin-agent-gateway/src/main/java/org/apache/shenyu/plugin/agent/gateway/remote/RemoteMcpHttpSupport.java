@@ -59,6 +59,8 @@ final class RemoteMcpHttpSupport {
 
     private static final int BYTE_LIMIT = 8192;
 
+    private static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(4);
+
     private static final int MAX_IN_FLIGHT = 64;
 
     private static final String ENCODED_PREFIX = "=?base64?";
@@ -88,7 +90,7 @@ final class RemoteMcpHttpSupport {
 
     Mono<HttpResponse<byte[]>> post(final HttpRequest.Builder builder, final ObjectNode message, final McpTransportContext context,
                                     final Function<byte[], HttpRequest.BodyPublisher> publisher) {
-        Instant deadline = context.get("deadline") instanceof Instant value ? value : Instant.now().plusSeconds(4);
+        Instant deadline = context.get("deadline") instanceof Instant value ? value : Instant.now().plus(DEFAULT_REQUEST_TIMEOUT);
         Duration budget = Duration.between(Instant.now(), deadline);
         if (budget.isNegative() || budget.isZero()) {
             return Mono.error(new TimeoutException("Deadline expired before upstream side effect"));
@@ -150,15 +152,19 @@ final class RemoteMcpHttpSupport {
         if (Objects.isNull(value) || value.isEmpty()) {
             throw new IllegalArgumentException("Missing upstream tool name");
         }
-        if (value.charAt(0) <= ' ' || value.charAt(value.length() - 1) <= ' '
-                || (value.startsWith(ENCODED_PREFIX) && value.endsWith(ENCODED_SUFFIX))
-                || value.chars().anyMatch(c -> c > '~' || (c < ' ' && c != '\t'))) {
+        boolean padded = value.charAt(0) <= ' ' || value.charAt(value.length() - 1) <= ' ';
+        boolean reserved = value.startsWith(ENCODED_PREFIX) && value.endsWith(ENCODED_SUFFIX);
+        if (padded || reserved || value.chars().anyMatch(RemoteMcpHttpSupport::requiresEncoding)) {
             if (!StandardCharsets.UTF_8.newEncoder().canEncode(value)) {
                 throw new IllegalArgumentException("Invalid upstream tool name");
             }
             return ENCODED_PREFIX + Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8)) + ENCODED_SUFFIX;
         }
         return value;
+    }
+
+    private static boolean requiresEncoding(final int character) {
+        return character > '~' || (character < ' ' && character != '\t');
     }
 
     /**
@@ -223,23 +229,33 @@ final class RemoteMcpHttpSupport {
         String event = "";
         boolean hasData = false;
         for (String line : block.split("\n")) {
-            if (line.startsWith("data:") || requireMessageEvent && "data".equals(line)) {
+            if (sseField(line, "data", requireMessageEvent)) {
                 if (hasData) {
                     data.append('\n');
                 }
                 data.append(sseValue(line));
                 hasData = requireMessageEvent || data.length() > 0;
-            } else if (requireMessageEvent && (line.startsWith("event:") || "event".equals(line))) {
+            } else if (requireMessageEvent && sseField(line, "event", true)) {
                 event = sseValue(line);
             }
         }
         if (!hasData) {
             return null;
         }
-        if (requireMessageEvent && (!terminated || !event.isEmpty() && !"message".equals(event))) {
-            throw new IllegalArgumentException("Expected a complete SSE message event");
+        if (requireMessageEvent) {
+            requireCompleteMessage(terminated, event);
         }
         return data.toString();
+    }
+
+    private static boolean sseField(final String line, final String field, final boolean allowBareField) {
+        return line.startsWith(field + ':') || (allowBareField && field.equals(line));
+    }
+
+    private static void requireCompleteMessage(final boolean terminated, final String event) {
+        if (!terminated || (!event.isEmpty() && !"message".equals(event))) {
+            throw new IllegalArgumentException("Expected a complete SSE message event");
+        }
     }
 
     private static String sseValue(final String line) {

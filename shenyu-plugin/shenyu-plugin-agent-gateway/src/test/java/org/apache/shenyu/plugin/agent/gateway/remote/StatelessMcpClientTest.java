@@ -281,6 +281,39 @@ class StatelessMcpClientTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"properties\":{\"ids\":{\"type\":\"array\",\"items\":{\"x-mcp-header\":\"Id\"}}}}",
+            "{\"$defs\":{\"id\":{\"x-mcp-header\":\"Id\"}},\"properties\":{\"id\":{\"$ref\":\"#/$defs/id\"}}}",
+            "{\"properties\":{\"group\":{\"allOf\":[{\"x-mcp-header\":\"Id\"}]}}}",
+            "{\"properties\":{\"group\":{\"additionalProperties\":{\"x-mcp-header\":\"Id\"}}}}"})
+    void rejectsParameterHeaderInNestedSchemaBeforePublishing(final String fields) throws IOException {
+        Fixture fixture = new Fixture();
+        fixture.client.initialize().block(WAIT);
+        ObjectNode inputSchema = (ObjectNode) JSON.readTree(fields);
+        fixture.mutate = envelope -> {
+            ((ObjectNode) envelope.at("/result/tools/0/inputSchema")).setAll(inputSchema);
+            return envelope;
+        };
+        StepVerifier.create(fixture.client.listTools(null)).expectErrorMessage("Custom mirrored parameter headers are not supported").verify(WAIT);
+        assertEquals(List.of("server/discover", "tools/list"), fixture.methods());
+        assertEquals(0, fixture.sideEffects.get());
+    }
+
+    @Test
+    void preservesLiteralHeaderNamesAndAnnotationData() {
+        Fixture fixture = new Fixture();
+        fixture.client.initialize().block(WAIT);
+        fixture.mutate = envelope -> {
+            ObjectNode schema = (ObjectNode) envelope.at("/result/tools/0/inputSchema");
+            schema.putObject("properties").putObject("x-mcp-header").put("type", "string")
+                    .putObject("default").put("x-mcp-header", "literal");
+            schema.putArray("examples").addObject().put("x-mcp-header", "literal");
+            return envelope;
+        };
+        assertEquals("lookup", fixture.client.listTools(null).block(WAIT).tools().get(0).name());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"event: unrelated\ndata: %s\n\n", "data: %s\n", "data: %s\n\ndata: torn", "data\n\ndata: %s\n\n"})
     void rejectsUnsupportedOrIncompleteSseWithoutReplay(final String stream) {
         Fixture fixture = new Fixture();

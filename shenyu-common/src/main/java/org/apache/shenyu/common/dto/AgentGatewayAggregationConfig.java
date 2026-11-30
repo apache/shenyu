@@ -32,6 +32,14 @@ import java.util.Set;
 /** Strict, secret-free configuration shared by Admin and gateway. */
 public record AgentGatewayAggregationConfig(String revision, List<Server> servers, AgentGatewayAdmissionConfig admission) {
 
+    private static final String AGGREGATION = "aggregation";
+
+    private static final String ADMISSION = "admission";
+
+    private static final String SERVERS = "servers";
+
+    private static final String PROTOCOL_PROFILE = "protocolProfile";
+
     private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
@@ -67,26 +75,26 @@ public record AgentGatewayAggregationConfig(String revision, List<Server> server
             if (root.isEmpty()) {
                 return new AgentGatewayAggregationConfig("empty", List.of(), DEFAULT_ADMISSION);
             }
-            allowFields(root, Set.of("aggregation", "admission"));
-            if (!root.has("aggregation")) {
+            allowFields(root, Set.of(AGGREGATION, ADMISSION));
+            if (!root.has(AGGREGATION)) {
                 return new AgentGatewayAggregationConfig("empty", List.of(),
-                        AgentGatewayAdmissionConfig.parse(root.get("admission")));
+                        AgentGatewayAdmissionConfig.parse(root.get(ADMISSION)));
             }
-            JsonNode aggregation = root.get("aggregation");
-            allowFields(aggregation, Set.of("revision", "servers"));
-            if (!aggregation.path("servers").isArray()) {
+            JsonNode aggregation = root.get(AGGREGATION);
+            allowFields(aggregation, Set.of("revision", SERVERS));
+            if (!aggregation.path(SERVERS).isArray()) {
                 throw new IllegalArgumentException("Expected MCP Server array");
             }
             List<Server> servers = new ArrayList<>();
-            for (JsonNode server : aggregation.get("servers")) {
-                allowFields(server, Set.of("name", "endpoint", "credentialRef", "credentialVersion", "protocolProfile"));
-                ProtocolProfile profile = server.has("protocolProfile")
-                        ? ProtocolProfile.parse(text(server, "protocolProfile")) : ProtocolProfile.LEGACY_2025_06_18;
+            for (JsonNode server : aggregation.get(SERVERS)) {
+                allowFields(server, Set.of("name", "endpoint", "credentialRef", "credentialVersion", PROTOCOL_PROFILE));
+                ProtocolProfile profile = server.has(PROTOCOL_PROFILE)
+                        ? ProtocolProfile.parse(text(server, PROTOCOL_PROFILE)) : ProtocolProfile.LEGACY_2025_06_18;
                 servers.add(new Server(text(server, "name"), URI.create(text(server, "endpoint")),
                         text(server, "credentialRef"), text(server, "credentialVersion"), profile));
             }
             return new AgentGatewayAggregationConfig(text(aggregation, "revision"), servers,
-                    AgentGatewayAdmissionConfig.parse(root.get("admission")));
+                    AgentGatewayAdmissionConfig.parse(root.get(ADMISSION)));
         } catch (Exception error) {
             // Do not include raw config or a parse exception which could contain a supplied secret.
             throw new IllegalArgumentException("Invalid Agent Gateway aggregation configuration");

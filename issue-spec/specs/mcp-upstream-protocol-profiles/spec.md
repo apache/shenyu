@@ -1,65 +1,50 @@
-<!--
-Licensed to the Apache Software Foundation (ASF) under one or more
-contributor license agreements. See the NOTICE file distributed with
-this work for additional information regarding copyright ownership.
-The ASF licenses this file to You under the Apache License, Version 2.0
-(the "License"); you may not use this file except in compliance with
-the License. You may obtain a copy of the License at
+# mcp-upstream-protocol-profiles
 
-    http://www.apache.org/licenses/LICENSE-2.0
+## Purpose
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
--->
+Define the long-lived behavior contract for this capability.
 
-# MCP upstream protocol profiles
+Proposal Issues:
+- https://github.com/apache/shenyu/issues/8785
 
-The Agent Gateway tools entry accepts MCP `2026-07-28` requests. An operator
-selects the outbound protocol separately for each server in the aggregation
-configuration. The requirements originate in [ShenYu #8196](https://github.com/apache/shenyu/issues/8196).
+## Requirements
 
-## Configuration
+### Requirement: Select a compatible upstream tools profile per binding
 
-Admin and Gateway MUST interpret `aggregation.servers[].protocolProfile`
-identically. Omission selects `legacy-2025-06-18`. The only other identifier is
-`native-2026-07-28`. Explicit null, non-string, blank and unknown values MUST be
-rejected before persistence or catalog replacement. Both profiles use the same
-four-field service credential binding and deployment endpoint allowlist.
+Admin and Gateway MUST interpret `aggregation.servers[].protocolProfile` identically. Omission selects `legacy-2025-06-18`. The only other identifier is `native-2026-07-28`. Explicit null, non-string, blank and unknown values MUST be rejected before persistence or catalog replacement. Both profiles use the same four-field service credential binding and deployment endpoint allowlist. A native binding MUST only publish callable input contracts.
 
-## Native tools
+A native catalog refresh MUST verify that `server/discover` advertises `2026-07-28` and the tools capability before `tools/list`. Each POST MUST carry its own protocol version and client capabilities, and mirror its method, version and applicable tool name in headers. Names requiring encoding use the MCP Base64 sentinel. The bounded adapter accepts JSON and single-final-frame SSE. It MUST accept only complete results, surface unsupported results as errors, and never replay a dispatched call. It MUST never initialize a session, send a session ID, perform GET recovery or delete a session.
 
-A native catalog refresh MUST verify that `server/discover` advertises
-`2026-07-28` and the tools capability before `tools/list`. Each POST MUST carry
-its own protocol version and client capabilities, and mirror its method,
-version and applicable tool name in headers. Names requiring encoding use
-the MCP Base64 sentinel. The bounded adapter accepts JSON and single-final-frame
-SSE. It MUST accept only complete results, surface unsupported results as
-errors, and never replay a dispatched call. It MUST never initialize a session,
-send a session ID, perform GET recovery or delete a session.
+Native resources are unsupported. A mixed catalog with resource aggregation enabled MUST skip native resource discovery and keep eligible legacy resources accessible. Native resource operations MUST fail before dispatch. The legacy profile retains its existing handshake, session and cleanup behavior.
 
-Native resources are unsupported. A mixed catalog with resource aggregation
-enabled MUST skip native resource discovery and keep eligible legacy
-resources accessible. Native resource operations MUST fail before dispatch.
-The legacy profile retains its existing handshake, session and cleanup behavior.
+Rule and identity grants MUST apply to both profiles. An admitted call retains its original binding and deadline until completion or cancellation, including through replacement and rollback. Independent gateways MUST be able to call the same native upstream without a shared protocol session. Diagnostics MUST describe each active binding's ingress and outbound versions, outbound profile, supported operations, results, response modes and known translation limits. These descriptors exclude endpoint credentials, agent identity and tool payloads.
 
-## Isolation and visibility
+The [versioned SDK evidence](../../../shenyu-plugin/shenyu-plugin-agent-gateway/src/test/interop/interop-evidence-v1.json) records the native JSON and SSE, legacy default and independent raw SSE paths for #8047 and preserves the historical #7424 observations.
 
-Rule and identity grants MUST apply to both profiles. An admitted call retains
-its original binding and deadline until completion or cancellation, including
-through replacement and rollback. Independent gateways MUST be able to call the
-same native upstream without a shared protocol session.
+#### Scenario: Select a profile
 
-Diagnostics MUST describe each active binding's ingress and outbound versions,
-outbound profile, supported operations, results, response modes and known
-translation limits. These descriptors exclude endpoint credentials, Agent
-identity and tool payloads.
+- **WHEN** a configuration is published, replaced, rejected or rolled back
+- **THEN** a valid binding captures its original legacy or native profile, endpoint and identity policy throughout an admitted request
 
-## Verification evidence
+#### Scenario: Negotiate native tools
 
-Versioned real-SDK interoperability evidence (official TypeScript SDK `2.4.0`
-across JSON, SSE, legacy default and independent raw SSE paths, preserving
-historical `#7424` observations for `#8047`) is recorded in
-[interop-evidence-v1.json](interop-evidence-v1.json).
+- **WHEN** a native SDK server advertises the supported version and tools capability
+- **THEN** independent gateway instances list and call authorized tools using the declared JSON or single-final-SSE modes without legacy sessions or replay
+
+#### Scenario: Validate advertised capabilities
+
+- **WHEN** a tool needs parameter-header mirroring in a nested schema, including array items or local definitions
+- **THEN** the native adapter rejects the tool page before publication and dispatch, while ordinary property names and literal annotation values remain usable
+
+#### Scenario: Report unsupported interactions
+
+- **WHEN** an upstream sends an unsupported result or loses its connection during a side-effecting call
+- **THEN** the adapter returns an explicit bounded failure, releases request-owned resources, and does not repeat the business call
+
+#### Scenario: Verify interoperability
+
+- **WHEN** a contributor uses the versioned fixture and lockfile through the documented entry point
+- **THEN** pinned SDK client and server exercise native and legacy traffic, operation counts and side effects without exposing credentials or tool payloads in capability reports
+
+Source SPEC comments:
+- https://github.com/apache/shenyu/issues/8785#issuecomment-7281526234

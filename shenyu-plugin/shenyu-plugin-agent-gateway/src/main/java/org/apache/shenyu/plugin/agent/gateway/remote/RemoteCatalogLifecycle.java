@@ -43,6 +43,10 @@ import java.util.function.Supplier;
 /** Owns complete directory generations, operation leases and bounded session cleanup. */
 public final class RemoteCatalogLifecycle {
 
+    private static final int MAX_TOOL_PAGES = 4;
+
+    private static final int MAX_TOOLS = 16;
+
     private final Object lock = new Object();
 
     private final Set<Generation> generations = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -248,7 +252,7 @@ public final class RemoteCatalogLifecycle {
             .flatMap(discovered -> {
                 candidate.capabilities = discovered.stream().map(DiscoveredTarget::capability).toList();
                 return discovered.isEmpty() ? Mono.just(RemoteToolDirectory.empty())
-                        : RemoteToolDirectory.discover(discovered.stream().map(DiscoveredTarget::target).toList(), 4, 16, refreshConcurrency);
+                        : RemoteToolDirectory.discover(discovered.stream().map(DiscoveredTarget::target).toList(), MAX_TOOL_PAGES, MAX_TOOLS, refreshConcurrency);
             });
     }
 

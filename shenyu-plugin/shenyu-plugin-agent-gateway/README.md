@@ -553,8 +553,18 @@ on failure. A tool requiring custom `Mcp-Param-*` headers or input schema
 constraints that the catalog cannot represent causes the refresh to fail.
 Optional display metadata can be omitted when mapping a tool definition into
 the catalog. The invocation path retains the upstream's complete raw tool result.
-See the [versioned interoperability evidence](../../docs/issues/8196/interop-evidence.md)
-for the SDK pins, host command and verification status.
+The [versioned interoperability evidence](src/test/interop/interop-evidence-v1.json)
+records the SDK revisions, transport modes and observed calls. To reproduce it
+from the repository root with Java 17, Node.js and npm, run:
+
+```sh
+npm --prefix shenyu-plugin/shenyu-plugin-agent-gateway/src/test/interop ci --ignore-scripts --no-audit --no-fund
+SHENYU_MCP_SDK_INTEROP=true ./mvnw -pl shenyu-plugin/shenyu-plugin-agent-gateway -am test \
+  -Dtest=McpSdkInteropTest -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+The test starts local SDK processes and two independent gateways. The Surefire
+report for `McpSdkInteropTest` should show one executed test and zero skips.
 
 Admin validates unknown/duplicate/missing fields, bounds and endpoint syntax
 before saving or importing; the gateway uses the same parser. Existing data-sync

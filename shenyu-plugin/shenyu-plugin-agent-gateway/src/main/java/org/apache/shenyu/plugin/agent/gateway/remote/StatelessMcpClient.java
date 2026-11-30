@@ -19,13 +19,16 @@ package org.apache.shenyu.plugin.agent.gateway.remote;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.google.gson.JsonParser;
 import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.apache.shenyu.common.dto.AgentGatewayAggregationConfig.ProtocolProfile;
 import org.apache.shenyu.common.tracing.AgentTraceContext;
+import org.apache.shenyu.plugin.agent.gateway.tool.AgentToolDefinition;
 import reactor.core.publisher.Mono;
 
 import java.io.ByteArrayInputStream;
+import java.net.HttpURLConnection;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -37,12 +40,15 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
+import static org.apache.shenyu.common.constant.Constants.METHOD;
 import static org.apache.shenyu.plugin.agent.gateway.remote.RemoteMcpHttpSupport.JSON;
 
 /** Request-owned, tools-only adapter for the stateless MCP 2026-07-28 protocol. */
 final class StatelessMcpClient implements RemoteMcpEndpoint {
 
     private static final String VERSION = ProtocolProfile.NATIVE_2026_07_28.version();
+
+    private static final String REQUEST_ID = "id";
 
     private static final String META_PREFIX = "io.modelcontextprotocol/";
 
@@ -131,9 +137,7 @@ final class StatelessMcpClient implements RemoteMcpEndpoint {
         if (!tool.path("name").isTextual() || !tool.path("description").isTextual() || !"object".equals(schema.path("type").textValue())) {
             throw new IllegalArgumentException("Invalid upstream tool definition");
         }
-        if (requiresParameterHeaders(schema)) {
-            throw new IllegalArgumentException("Upstream parameter header mirroring is unsupported");
-        }
+        AgentToolDefinition.validateParameterHeaders(JsonParser.parseString(schema.toString()));
         // The pinned catalog model represents only a subset of root JSON Schema keywords.
         // Never publish a tool with weaker constraints than those supplied by its upstream.
         JsonNode projected = JSON.valueToTree(definition.inputSchema());
@@ -144,18 +148,6 @@ final class StatelessMcpClient implements RemoteMcpEndpoint {
                 throw new IllegalArgumentException("Unsupported upstream tool input schema");
             }
         }
-    }
-
-    private boolean requiresParameterHeaders(final JsonNode schema) {
-        if (schema.has("x-mcp-header")) {
-            return true;
-        }
-        for (JsonNode property : schema.path("properties")) {
-            if (requiresParameterHeaders(property)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     @Override
@@ -185,7 +177,7 @@ final class StatelessMcpClient implements RemoteMcpEndpoint {
             meta.put(META_PREFIX + "protocolVersion", VERSION);
             meta.putObject(META_PREFIX + "clientCapabilities");
             String id = prefix + "-" + sequence.incrementAndGet();
-            ObjectNode message = JSON.createObjectNode().put("jsonrpc", "2.0").put("id", id).put("method", method);
+            ObjectNode message = JSON.createObjectNode().put("jsonrpc", "2.0").put(REQUEST_ID, id).put(METHOD, method);
             message.set("params", arguments);
             HttpRequest.Builder builder = HttpRequest.newBuilder(binding.config().endpoint())
                     .header("Authorization", binding.authorization())
@@ -212,14 +204,14 @@ final class StatelessMcpClient implements RemoteMcpEndpoint {
     }
 
     private ObjectNode result(final HttpResponse<byte[]> response, final String method, final String id) {
-        observer.accept(Map.of("event", "http-response", "server", binding.config().name(), "method", method,
-                "id", id, "status", response.statusCode(), "bytes", response.body().length));
-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+        observer.accept(Map.of("event", "http-response", "server", binding.config().name(), METHOD, method,
+                REQUEST_ID, id, "status", response.statusCode(), "bytes", response.body().length));
+        if (response.statusCode() < HttpURLConnection.HTTP_OK || response.statusCode() >= HttpURLConnection.HTTP_MULT_CHOICE) {
             throw new IllegalStateException("Upstream HTTP " + response.statusCode());
         }
         String contentType = response.headers().firstValue("Content-Type").orElse("").split(";", 2)[0].trim();
         ObjectNode envelope = RemoteMcpHttpSupport.decodeEnvelope(response.body(), contentType, true);
-        if (!"2.0".equals(envelope.path("jsonrpc").textValue()) || !id.equals(envelope.path("id").textValue()) || envelope.has("method")) {
+        if (!"2.0".equals(envelope.path("jsonrpc").textValue()) || !id.equals(envelope.path(REQUEST_ID).textValue()) || envelope.has(METHOD)) {
             throw new IllegalArgumentException("Invalid upstream response envelope");
         }
         if (envelope.has("error")) {
