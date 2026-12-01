@@ -148,6 +148,21 @@ public class RequestHeaderParameterProcessorTest {
         assertTrue(request.getHeaders().get("header2").contains("value2"));
     }
 
+    @Test
+    public void processArgumentMapWithoutNameTest() {
+        final RequestHeader header = spy(RequestHeader.class);
+        when(header.value()).thenReturn("");
+        when(header.name()).thenReturn("");
+
+        Map<String, String> map = Maps.newHashMap();
+        map.put("header1", "value1");
+        map.put("header2", "value2");
+        processor.processArgument(request, header, map);
+
+        assertTrue(request.getHeaders().get("header1").contains("value1"), "unnamed map entries should be sent using their own keys");
+        assertTrue(request.getHeaders().get("header2").contains("value2"), "unnamed map entries should be sent using their own keys");
+    }
+
     @AfterEach
     public void clear() {
         headers.clear();
