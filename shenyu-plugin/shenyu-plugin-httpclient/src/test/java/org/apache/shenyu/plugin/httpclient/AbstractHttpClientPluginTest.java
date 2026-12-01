@@ -20,8 +20,10 @@ package org.apache.shenyu.plugin.httpclient;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.enums.RetryEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
+import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -39,6 +41,9 @@ import reactor.test.StepVerifier;
 
 import java.net.ConnectException;
 import java.net.URI;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -74,6 +79,32 @@ public final class AbstractHttpClientPluginTest {
         ServerWebExchange exchange = createExchange(retryTimes, null, null);
         StepVerifier.create(plugin.execute(exchange, chain))
                 .verifyComplete();
+        assertEquals(1, attempts.get());
+    }
+
+    @Test
+    public void testRetryRejectsAChangedSelectorBeforeLookingUpOrDispatchingCandidates() {
+        ServerWebExchange exchange = createExchange(1, RetryEnum.CURRENT.getName(), null);
+        String selector = "orders";
+        Upstream upstream = Upstream.builder().protocol("http://").url("localhost:8080").build();
+        AtomicInteger lookups = new AtomicInteger();
+        exchange.getAttributes().put(Constants.DIVIDE_SELECTOR_ID, selector);
+        exchange.getAttributes().put(UpstreamRoutingContext.ATTRIBUTE, new UpstreamRoutingContext(selector, Map.of(), labels -> {
+            lookups.incrementAndGet();
+            return List.of(upstream);
+        }));
+        AtomicInteger attempts = new AtomicInteger();
+        TestHttpClientPlugin plugin = new TestHttpClientPlugin(request -> {
+            attempts.incrementAndGet();
+            request.getAttributes().put(Constants.DIVIDE_SELECTOR_ID, "inventory");
+            return Mono.error(new TimeoutException("first attempt"));
+        });
+
+        StepVerifier.withVirtualTime(() -> plugin.execute(exchange, chain))
+                .thenAwait(Duration.ofSeconds(5))
+                .expectErrorSatisfies(error -> assertEquals(HttpStatus.SERVICE_UNAVAILABLE, assertInstanceOf(ResponseStatusException.class, error).getStatusCode()))
+                .verify();
+        assertEquals(1, lookups.get());
         assertEquals(1, attempts.get());
     }
 
