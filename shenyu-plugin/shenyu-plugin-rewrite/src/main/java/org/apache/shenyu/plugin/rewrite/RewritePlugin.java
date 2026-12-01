@@ -80,10 +80,10 @@ public class RewritePlugin extends AbstractShenyuPlugin {
             try {
                 final String regex = rewriteHandle.getRegex();
                 final String replacement = rewriteHandle.getReplace();
-                if (RewriteHandleUtils.usesPathPlaceholders(regex, replacement)) {
-                    final int placeholderStart = regex.indexOf('{');
+                final int placeholderStart = RewriteHandleUtils.pathPlaceholderStart(regex, replacement);
+                if (placeholderStart >= 0) {
                     rewriteUri = PathMatchUtils.replaceAll(replacement, regex.substring(placeholderStart), rewriteUri.substring(placeholderStart));
-                } else if (regex.contains("{") && replacement.contains("{")) {
+                } else if (placeholderStart == RewriteHandleUtils.GUARDED_REGEX) {
                     // A named replacement that used to enter placeholder mode must not overwrite the upstream path on a miss.
                     final Matcher matcher = Pattern.compile(regex).matcher(rewriteUri);
                     rewriteUri = matcher.find() ? matcher.replaceAll(replacement) : null;
