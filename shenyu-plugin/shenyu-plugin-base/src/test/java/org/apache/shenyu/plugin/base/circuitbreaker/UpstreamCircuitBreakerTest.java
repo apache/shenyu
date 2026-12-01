@@ -32,6 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -45,6 +46,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public final class UpstreamCircuitBreakerTest {
 
     private static final String KEY = "selector:http://127.0.0.1:9090";
+
+    @Test
+    void inspectionsLeaveOneRecoveryPermitAcrossConcurrentReaders() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, 0);
+        assertEquals("ORDINARY_ALLOWED", breaker.inspectAdmission(KEY).phase());
+        breaker.recordFailure(KEY);
+        IntStream.range(0, 100).parallel()
+                .forEach(ignored -> assertEquals("PROBE_ELIGIBLE", breaker.inspectAdmission(KEY).phase()));
+        assertNotNull(breaker.acquireHalfOpenProbe(KEY));
+        assertEquals("PROBE_IN_FLIGHT", breaker.inspectAdmission(KEY).phase());
+        assertNull(breaker.acquireHalfOpenProbe(KEY));
+        assertEquals("PROBE_IN_FLIGHT", breaker.inspectAdmission(KEY).phase());
+
+        UpstreamCircuitBreaker waiting = UpstreamCircuitBreaker.create(1, TimeUnit.HOURS.toMillis(1));
+        waiting.recordFailure(KEY);
+        UpstreamCircuitBreaker.Admission state = waiting.inspectAdmission(KEY);
+        assertEquals("WAITING", state.phase());
+        assertTrue(state.remainingWaitMillis() > 0);
+    }
 
     @Test
     public void testRequestsAllowedByDefault() {
