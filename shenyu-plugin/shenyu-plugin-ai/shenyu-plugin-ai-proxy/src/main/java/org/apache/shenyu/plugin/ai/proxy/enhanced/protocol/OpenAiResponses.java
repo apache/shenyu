@@ -47,7 +47,7 @@ public final class OpenAiResponses implements AiProxyProtocol {
     @Override
     public AiProtocolResponseInspector responseInspector() {
         return (response, observation, stream) -> new AiUpstreamUsageTap(
-                observation, response.getHeaders(), stream, false).attach(response);
+                observation, response.getHeaders(), stream, NAME, false).attach(response);
     }
 
     @Override
