@@ -209,7 +209,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
         exchange.getAttributes().put(Constants.SHENYU_CANARY_CONTEXT, new CanaryContext(selectorId, ruleId, decision.getName(), null,
                 actual != decision && !candidates.isEmpty() ? CanaryContext.CANARY_POOL_EMPTY : null, rejectReason, decisionDuration));
         // Retry the resolved partition, including an initial fallback, without repeating the decision.
-        exchange.getAttributes().put(UpstreamRoutingContext.ATTRIBUTE, new UpstreamRoutingContext(selectorId, labels));
+        exchange.getAttributes().put(UpstreamRoutingContext.ATTRIBUTE, DividePluginDataHandler.routingContext(selectorId, labels));
         // Resolve the pool before circuit-breaker probes and load balancing; neither may escape it.
         return candidates;
     }
