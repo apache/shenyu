@@ -35,6 +35,7 @@ import org.springframework.util.StringUtils;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Collection;
 import java.util.Comparator;
@@ -94,7 +95,11 @@ public class ShenyuClientInvocationHandler implements InvocationHandler {
                 throw new NoFallbackAvailableException("No fallback available.", throwable);
             }
             Object fallback = fallbackFactory.create(throwable);
-            result = method.invoke(fallback, args);
+            try {
+                result = method.invoke(fallback, args);
+            } catch (InvocationTargetException e) {
+                throw e.getCause();
+            }
         }
         return result;
     }
