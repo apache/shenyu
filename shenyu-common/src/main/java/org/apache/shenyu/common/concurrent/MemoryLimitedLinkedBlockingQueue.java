@@ -190,8 +190,14 @@ public class MemoryLimitedLinkedBlockingQueue<E> extends LinkedBlockingQueue<E> 
 
             @Override
             public void remove() {
+                // the underlying iterator silently skips a last returned element that has already
+                // been removed by another queue operation, so only release the memory reservation
+                // when an element was actually unlinked
+                final int sizeBefore = MemoryLimitedLinkedBlockingQueue.this.size();
                 delegate.remove();
-                memoryLimiter.release(current);
+                if (MemoryLimitedLinkedBlockingQueue.this.size() < sizeBefore) {
+                    memoryLimiter.release(current);
+                }
             }
         };
     }

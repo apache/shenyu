@@ -84,6 +84,24 @@ public class MemoryLimitedLinkedBlockingQueueAccountingTest {
     }
 
     @Test
+    void testIteratorRemoveAfterExternalRemovalKeepsReservation() {
+        Integer first = 1;
+        Integer second = 2;
+        long itemSize = instrumentation.getObjectSize(first);
+        MemoryLimitedLinkedBlockingQueue<Integer> queue = new MemoryLimitedLinkedBlockingQueue<>(itemSize * 4, instrumentation);
+        assertTrue(queue.offer(first));
+        assertTrue(queue.offer(second));
+        Iterator<Integer> iterator = queue.iterator();
+        assertEquals(first, iterator.next());
+        // the element returned by the iterator is removed by a queue operation in between
+        assertEquals(first, queue.poll());
+        iterator.remove();
+        assertEquals(1, queue.size());
+        assertEquals(second, queue.peek());
+        assertEquals(itemSize, queue.getCurrentMemory());
+    }
+
+    @Test
     void testRemoveIfReleasesReservedMemory() {
         Integer first = 1;
         Integer second = 2;
