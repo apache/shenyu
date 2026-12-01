@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -42,6 +43,32 @@ import java.util.Objects;
 public class UpstreamCacheManagerTest {
 
     private static final String SELECTOR_ID = "SELECTOR_ID";
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testOfflineUpstreamRecoversFromSyncWithoutLocalProbes(final boolean initiallyOnline) {
+        final UpstreamCacheManager manager = new UpstreamCacheManager(new ShenyuConfig.UpstreamCheck());
+        final String selectorId = "ADMIN_UPSTREAM_RECOVERY";
+        final String url = "upstream.example:9081";
+        try {
+            if (initiallyOnline) {
+                manager.submit(selectorId, List.of(Upstream.builder().url(url).status(true).build()));
+                Assertions.assertTrue(poolContainsUrl(manager.findUpstreamListBySelectorId(selectorId), url));
+            }
+            final Upstream offline = Upstream.builder().url(url).status(false).build();
+            manager.submit(selectorId, List.of(offline));
+            Assertions.assertFalse(poolContainsUrl(manager.findUpstreamListBySelectorId(selectorId), url));
+            // Admin can report the node offline several times before it recovers.
+            manager.submit(selectorId, List.of(offline));
+            Assertions.assertFalse(poolContainsUrl(manager.findUpstreamListBySelectorId(selectorId), url));
+
+            final Upstream recovered = Upstream.builder().url(url).status(true).build();
+            manager.submit(selectorId, List.of(recovered));
+            Assertions.assertEquals(List.of(recovered), manager.findUpstreamListBySelectorId(selectorId));
+        } finally {
+            manager.removeByKey(selectorId);
+        }
+    }
 
     @Test
     @Order(1)
