@@ -99,6 +99,9 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
     
     @Override
     public String importSwagger(final SwaggerImportRequest request) {
+        if (StringUtils.isBlank(request.getProjectName())) {
+            throw new IllegalArgumentException("project name cannot be empty");
+        }
         LOG.info("Start importing Swagger document: {}", request);
         
         try {
@@ -313,8 +316,7 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
     
     private UpstreamInstance createVirtualInstance(final SwaggerImportRequest request) {
         UpstreamInstance instance = new UpstreamInstance();
-        final String projectName = request.getProjectName();
-        instance.setContextPath(projectName.startsWith(PATH_SEPARATOR) ? projectName : PATH_SEPARATOR + projectName);
+        instance.setContextPath(PATH_SEPARATOR + StringUtils.strip(request.getProjectName(), PATH_SEPARATOR));
         
         // Try to parse IP and port from URL
         try {
