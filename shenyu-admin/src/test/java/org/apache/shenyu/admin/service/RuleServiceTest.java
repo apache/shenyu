@@ -687,6 +687,29 @@ public final class RuleServiceTest {
     }
 
     @Test
+    public void testUpdateRejectsMovingRuleToSelectorOfAnotherNamespace() {
+        publishEvent();
+        RuleDTO dto = buildRuleDTO("123");
+        dto.setSelectorId("target-selector");
+        given(ruleMapper.selectById("123")).willReturn(buildRuleDO("123"));
+        given(selectorMapper.selectById("target-selector"))
+                .willReturn(SelectorDO.builder().id("target-selector").pluginId("789").namespaceId("other-namespace").build());
+        ShenyuAdminException exception = assertThrows(ShenyuAdminException.class, () -> ruleService.createOrUpdate(dto));
+        assertEquals("a rule cannot be moved to a selector of another namespace", exception.getMessage());
+        verify(ruleMapper, never()).updateSelective(any());
+    }
+
+    @Test
+    public void testCreateRejectsRuleOutsideTheNamespaceOfItsSelector() {
+        publishEvent();
+        RuleDTO dto = buildRuleDTO("");
+        dto.setNamespaceId("other-namespace");
+        ShenyuAdminException exception = assertThrows(ShenyuAdminException.class, () -> ruleService.createOrUpdate(dto));
+        assertEquals("a rule must belong to the namespace of its selector", exception.getMessage());
+        verify(ruleMapper, never()).insertSelective(any());
+    }
+
+    @Test
     public void testUpdateRejectsBlankSelectorIdAsMissingSelector() {
         publishEvent();
         RuleDTO dto = buildRuleDTO("123");
@@ -703,7 +726,8 @@ public final class RuleServiceTest {
         RuleDTO dto = buildRuleDTO("123");
         dto.setSelectorId("target-selector");
         given(ruleMapper.selectById("123")).willReturn(buildRuleDO("123"));
-        given(selectorMapper.selectById("target-selector")).willReturn(SelectorDO.builder().id("target-selector").pluginId("789").build());
+        given(selectorMapper.selectById("target-selector"))
+                .willReturn(SelectorDO.builder().id("target-selector").pluginId("789").namespaceId(SYS_DEFAULT_NAMESPACE_ID).build());
         given(ruleMapper.updateSelective(any())).willReturn(1);
         assertEquals(1, ruleService.createOrUpdate(dto));
         ArgumentCaptor<RuleDO> captor = ArgumentCaptor.forClass(RuleDO.class);
@@ -981,6 +1005,7 @@ public final class RuleServiceTest {
                 .matchMode(0)
                 .handle("{\"test1\":\"\"}")
                 .name("456")
+                .namespaceId(SYS_DEFAULT_NAMESPACE_ID)
                 .build();
         if (StringUtils.isNotBlank(id)) {
             ruleDTO.setId(id);
@@ -1050,6 +1075,7 @@ public final class RuleServiceTest {
         return SelectorDO.builder()
                 .pluginId("789")
                 .id("456")
+                .namespaceId(SYS_DEFAULT_NAMESPACE_ID)
                 .build();
     }
 

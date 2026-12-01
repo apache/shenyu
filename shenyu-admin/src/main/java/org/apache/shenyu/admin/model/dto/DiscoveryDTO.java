@@ -79,12 +79,18 @@ public class DiscoveryDTO implements Serializable {
 
     /**
      * discoveryHandler.
+     *
+     * @deprecated Omit from discovery insert or update requests. Use POST /proxy-selector/binding for selector bindings.
      */
+    @Deprecated
     private DiscoveryHandlerDTO discoveryHandler;
 
     /**
      * discoveryRel.
+     *
+     * @deprecated Omit from discovery insert or update requests. Use POST /proxy-selector/binding for selector bindings.
      */
+    @Deprecated
     private DiscoveryRelDTO discoveryRel;
 
     /**
@@ -261,6 +267,15 @@ public class DiscoveryDTO implements Serializable {
      */
     public void setDiscoveryRel(final DiscoveryRelDTO discoveryRel) {
         this.discoveryRel = discoveryRel;
+    }
+
+    /**
+     * Check whether the request includes nested selector binding data.
+     *
+     * @return whether a handler or relation is present
+     */
+    public boolean hasDiscoveryBinding() {
+        return Objects.nonNull(discoveryHandler) || Objects.nonNull(discoveryRel);
     }
 
     @Override

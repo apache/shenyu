@@ -23,6 +23,10 @@ package org.apache.shenyu.admin.utils;
 public final class ShenyuResultMessage {
     
     public static final String SUCCESS = "success";
+
+    public static final String UNSUPPORTED_NESTED_DISCOVERY =
+            "Omit discoveryHandler and discoveryRel when saving discovery configuration, including when reusing a GET response. "
+                    + "Use POST /proxy-selector/binding to create a selector discovery binding.";
     
     public static final String CREATE_SUCCESS = "create success";
     
