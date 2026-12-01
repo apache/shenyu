@@ -42,18 +42,21 @@ public final class RewriteHandleUtils {
     }
 
     /**
-     * Explain why a rewrite expression cannot be applied.
+     * Check the syntax of a regex rewrite pattern and replacement.
      *
      * <p>The plugin expands the replacement with {@link String#replaceAll(String, String)}, so the
      * replacement is a template in which a dollar sign references a regex group. The configured
      * expression is validated on its own first. The dry-run then prefixes an empty alternative
      * so the replacement is parsed even when the pattern cannot match empty input. An incomplete
-     * expression and path-placeholder mode are applicable because the plugin skips them or
-     * substitutes them literally.</p>
+     * expression or a legacy path-placeholder rule skips this regex replacement check.
+     * To reference a named regex group, use {@code ${name}}. A bare {@code {name}} can select
+     * legacy substitution when the pattern also contains braces, rather than referencing
+     * the named group.</p>
      *
      * @param regex the configured regular expression
      * @param replace the configured replacement template
-     * @return {@code null} when the plugin can apply the expression, otherwise the reason why it cannot
+     * @return {@code null} if validation finds no regex or replacement error, or does not apply to the rule;
+     *     otherwise the validation error
      */
     public static String applicabilityProblem(final String regex, final String replace) {
         if (isSkipped(regex, replace)) {
