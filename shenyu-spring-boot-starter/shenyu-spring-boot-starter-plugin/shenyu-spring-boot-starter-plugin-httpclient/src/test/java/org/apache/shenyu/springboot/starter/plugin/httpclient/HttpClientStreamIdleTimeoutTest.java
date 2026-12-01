@@ -20,16 +20,6 @@ package org.apache.shenyu.springboot.starter.plugin.httpclient;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
-import io.netty.channel.ChannelHandlerContext;
-import io.netty.channel.ChannelOutboundHandlerAdapter;
-import io.netty.channel.ChannelPromise;
-import io.netty.channel.EventLoopGroup;
-import io.netty.channel.local.LocalAddress;
-import io.netty.channel.local.LocalChannel;
-import io.netty.channel.local.LocalServerChannel;
-import io.netty.channel.nio.NioEventLoopGroup;
-import io.netty.channel.socket.ServerSocketChannel;
-import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.timeout.ReadTimeoutException;
@@ -78,14 +68,12 @@ import reactor.netty.http.server.HttpServerRequest;
 import reactor.netty.http.server.HttpServerResponse;
 import reactor.netty.resources.LoopResources;
 
-import java.net.SocketAddress;
 import java.net.SocketException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -106,9 +94,9 @@ class HttpClientStreamIdleTimeoutTest {
 
     private static final Duration TEST_TIMEOUT = Duration.ofSeconds(15);
 
-    private static final String BASE_URL = "http://127.0.0.1";
+    private final LoopResources loops = LoopResources.create("stream-idle-test", 1, true);
 
-    private final LocalLoops loops = new LocalLoops();
+    private String baseUrl;
 
     private DisposableServer server;
 
@@ -127,7 +115,7 @@ class HttpClientStreamIdleTimeoutTest {
         if (Objects.nonNull(server)) {
             server.disposeNow();
         }
-        loops.eventLoops.shutdownGracefully(0, 1, TimeUnit.SECONDS).syncUninterruptibly();
+        loops.disposeLater(Duration.ZERO, TEST_TIMEOUT).block(TEST_TIMEOUT);
     }
 
     @ParameterizedTest
@@ -139,6 +127,7 @@ class HttpClientStreamIdleTimeoutTest {
             return switch (request.uri()) {
                 case "/slow" -> sendFirstChunk(response, Mono.delay(Duration.ofSeconds(5)).map(tick -> "payload"));
                 case "/legacy" -> sendFirstChunk(response, Mono.never());
+                case "/head" -> response.header(HttpHeaderNames.CONTENT_LENGTH, "2").send();
                 case "/empty" -> response.status(204).send();
                 default -> response.sendString(Mono.just("ok"));
             };
@@ -217,7 +206,7 @@ class HttpClientStreamIdleTimeoutTest {
         assertTrue(downstream.cancel(false));
         closed.get(5, TimeUnit.SECONDS);
         // Cancellation can schedule a body subscription back onto the channel event loop.
-        loops.eventLoops.next().submit(() -> { }).sync();
+        loops.onClient(LoopResources.DEFAULT_NATIVE).next().submit(() -> { }).sync();
         assertFalse(logs.getAll().contains("due to cancellation."));
         assertFalse(logs.getAll().contains("Rejecting additional inbound receiver"));
     }
@@ -248,7 +237,7 @@ class HttpClientStreamIdleTimeoutTest {
         properties.setResponseTimeout(responseTimeout ? 400L : 0L);
         properties.setReadTimeout(responseTimeout ? 0 : 400);
         defaultClient = new HttpClientFactory(properties, loops, new ServerProperties()).createInstance();
-        Mono<String> transfer = defaultClient.get().uri(BASE_URL + "/no-headers")
+        Mono<String> transfer = defaultClient.get().uri(baseUrl + "/no-headers")
                 .responseContent().aggregate().asString()
                 .contextWrite(context -> context.put(ResponseBodyIdleTimeout.class, new ResponseBodyIdleTimeout(10000L)));
         assertThrows(ReadTimeoutException.class, () -> transfer.block(TEST_TIMEOUT));
@@ -271,7 +260,7 @@ class HttpClientStreamIdleTimeoutTest {
                     finishUpload.tryEmitEmpty();
                 });
         Flux<ByteBuf> upload = Flux.just(Unpooled.wrappedBuffer(new byte[]{1})).concatWith(finishUpload.asMono().then(Mono.empty()));
-        String result = defaultClient.post().uri(BASE_URL + "/upload")
+        String result = defaultClient.post().uri(baseUrl + "/upload")
                 .send((request, outbound) -> outbound.send(upload, chunk -> true))
                 .responseContent().aggregate().asString()
                 .contextWrite(context -> context.put(ResponseBodyIdleTimeout.class, new ResponseBodyIdleTimeout(5000L)))
@@ -295,7 +284,7 @@ class HttpClientStreamIdleTimeoutTest {
                         acquisitionsWithBodyTimer.incrementAndGet();
                     }
                 });
-        Mono<String> transfer = defaultClient.get().uri(BASE_URL + "/full").responseContent().aggregate().asString();
+        Mono<String> transfer = defaultClient.get().uri(baseUrl + "/full").responseContent().aggregate().asString();
         assertEquals("full", transfer.contextWrite(context -> context.put(ResponseBodyIdleTimeout.class, new ResponseBodyIdleTimeout(1000L))).block(TEST_TIMEOUT));
         assertEquals("full", transfer.block(TEST_TIMEOUT));
         assertEquals(1, channels.size());
@@ -322,13 +311,14 @@ class HttpClientStreamIdleTimeoutTest {
         MockServerWebExchange exchange = exchange(usePoolGroup, path, idleTimeout);
         StringBuilder received = new StringBuilder();
         return plugin.execute(exchange, current -> body(current).map(this::readAndRelease).doOnNext(received::append).then())
+                .onErrorMap(error -> new IllegalStateException(path + " failed", error))
                 .then(Mono.fromSupplier(received::toString));
     }
 
     private MockServerWebExchange exchange(final boolean usePoolGroup, final String path, final Long idleTimeout) {
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.method("/head".equals(path) ? HttpMethod.HEAD : HttpMethod.GET, path));
         exchange.getAttributes().put(Constants.CONTEXT, new ShenyuContext());
-        exchange.getAttributes().put(Constants.HTTP_URI, URI.create(BASE_URL + path));
+        exchange.getAttributes().put(Constants.HTTP_URI, URI.create(baseUrl + path));
         if (usePoolGroup) {
             exchange.getAttributes().put(Constants.HTTP_POOL_GROUP, "bulk");
         }
@@ -444,7 +434,7 @@ class HttpClientStreamIdleTimeoutTest {
     }
 
     private CompletableFuture<String> streamRequest(final String path, final Long idleTimeout, final CompletableFuture<Channel> headers) {
-        Mono<String> transfer = defaultClient.get().uri(BASE_URL + path).responseConnection((response, connection) -> {
+        Mono<String> transfer = defaultClient.get().uri(baseUrl + path).responseConnection((response, connection) -> {
             headers.complete(connection.channel());
             return connection.inbound().receive().aggregate().asString();
         }).single();
@@ -455,7 +445,8 @@ class HttpClientStreamIdleTimeoutTest {
     }
 
     private void start(final HttpProtocol protocol, final BiFunction<HttpServerRequest, HttpServerResponse, Publisher<Void>> handler) {
-        server = HttpServer.create().bindAddress(() -> loops.address).runOn(loops, false).protocol(protocol).handle(handler).bindNow();
+        server = HttpServer.create().host("127.0.0.1").port(0).runOn(loops).protocol(protocol).handle(handler).bindNow();
+        baseUrl = "http://127.0.0.1:" + server.port();
     }
 
     private static Mono<Void> stream(final HttpServerResponse response, final Mono<String> payload) {
@@ -472,35 +463,4 @@ class HttpClientStreamIdleTimeoutTest {
         return false;
     }
 
-    /** Routes ordinary HTTP URIs over Netty's in-memory transport while retaining the production pool and HTTP codecs. */
-    private static final class LocalLoops implements LoopResources {
-
-        private final EventLoopGroup eventLoops = new NioEventLoopGroup(1);
-
-        private final LocalAddress address = new LocalAddress(UUID.randomUUID().toString());
-
-        @Override
-        public EventLoopGroup onServer(final boolean useNative) {
-            return eventLoops;
-        }
-
-        @Override
-        @SuppressWarnings("unchecked")
-        public <C extends Channel> C onChannel(final Class<C> channelType, final EventLoopGroup group) {
-            if (ServerSocketChannel.class.equals(channelType)) {
-                return (C) new LocalServerChannel();
-            }
-            if (SocketChannel.class.equals(channelType)) {
-                LocalChannel channel = new LocalChannel();
-                channel.pipeline().addLast(new ChannelOutboundHandlerAdapter() {
-                    @Override
-                    public void connect(final ChannelHandlerContext context, final SocketAddress remote, final SocketAddress local, final ChannelPromise promise) {
-                        context.connect(address, local, promise);
-                    }
-                });
-                return (C) channel;
-            }
-            return LoopResources.super.onChannel(channelType, group);
-        }
-    }
 }
