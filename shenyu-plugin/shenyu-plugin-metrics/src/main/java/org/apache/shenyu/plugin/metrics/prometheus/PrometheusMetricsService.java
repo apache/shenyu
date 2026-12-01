@@ -141,6 +141,7 @@ public final class PrometheusMetricsService implements MetricsService {
         registerCollector(new AgentAdmissionMetricsCollector());
         registerCollector(new GatewayAutoscalingMetricsCollector());
         registerCollector(new GrpcAggregationMetricsCollector());
+        registerCollector(new AdaptiveConcurrencyMetricsCollector());
         try {
             String jmxConfig = config.getJmxConfig();
             if (!"null".equals(jmxConfig) && StringUtils.isNotEmpty(jmxConfig)) {
