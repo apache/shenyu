@@ -137,8 +137,8 @@ class HttpClientStreamIdleTimeoutTest {
         start(HttpProtocol.HTTP11, (request, response) -> {
             request.withConnection(connection -> channels.add(connection.channel()));
             return switch (request.uri()) {
-                case "/slow" -> stream(response, Mono.delay(Duration.ofSeconds(5)).map(tick -> "payload"));
-                case "/legacy" -> stream(response, Mono.never());
+                case "/slow" -> sendFirstChunk(response, Mono.delay(Duration.ofSeconds(5)).map(tick -> "payload"));
+                case "/legacy" -> sendFirstChunk(response, Mono.never());
                 case "/empty" -> response.status(204).send();
                 default -> response.sendString(Mono.just("ok"));
             };
@@ -148,7 +148,7 @@ class HttpClientStreamIdleTimeoutTest {
         assertEquals("ok", request(plugin, webClient, "/fast", null).block(TEST_TIMEOUT));
         assertEquals("", request(plugin, webClient, "/head", 10000L).block(TEST_TIMEOUT));
         assertEquals("", request(plugin, webClient, "/empty", 10000L).block(TEST_TIMEOUT));
-        assertEquals("payload", request(plugin, webClient, "/slow", 10000L).block(TEST_TIMEOUT));
+        assertEquals("firstpayload", request(plugin, webClient, "/slow", 10000L).block(TEST_TIMEOUT));
         Throwable legacyTimeout = assertThrows(RuntimeException.class, () -> request(plugin, webClient, "/legacy", null).block(TEST_TIMEOUT));
         assertTrue(hasCause(legacyTimeout, ReadTimeoutException.class), legacyTimeout.toString());
         assertEquals(1, channels.size(), "all five requests must use the same physical connection");
@@ -163,7 +163,7 @@ class HttpClientStreamIdleTimeoutTest {
         start(HttpProtocol.HTTP11, (request, response) -> {
             attempts.incrementAndGet();
             request.withConnection(connection -> connection.channel().closeFuture().addListener(done -> upstreamClosed.complete(null)));
-            return committed ? sendFirstChunk(response) : stream(response, Mono.never());
+            return committed ? sendFirstChunk(response, Mono.never()) : stream(response, Mono.never());
         });
         ShenyuPlugin plugin = plugin(webClient);
         MockServerWebExchange exchange = exchange(webClient, "/stalled", 400L);
@@ -204,7 +204,7 @@ class HttpClientStreamIdleTimeoutTest {
         CompletableFuture<Void> closed = new CompletableFuture<>();
         start(HttpProtocol.HTTP11, (request, response) -> {
             request.withConnection(connection -> connection.channel().closeFuture().addListener(done -> closed.complete(null)));
-            return sendFirstChunk(response);
+            return sendFirstChunk(response, Mono.never());
         });
         ShenyuPlugin plugin = plugin(webClient);
         CompletableFuture<Void> writerEntered = new CompletableFuture<>();
@@ -359,9 +359,10 @@ class HttpClientStreamIdleTimeoutTest {
         }
     }
 
-    private Mono<Void> sendFirstChunk(final HttpServerResponse response) {
-        return response.header(HttpHeaderNames.CONTENT_TYPE, "text/plain")
-                .sendGroups(Flux.just(Mono.just(Unpooled.copiedBuffer("first", StandardCharsets.UTF_8))).concatWith(Mono.never())).then();
+    private Mono<Void> sendFirstChunk(final HttpServerResponse response, final Mono<String> remainder) {
+        // Flush real body data before stalling; header delivery must precede the interval under test.
+        return response.header(HttpHeaderNames.CONTENT_TYPE, "text/plain").chunkedTransfer(true)
+                .send(Flux.just("first").concatWith(remainder).map(value -> Unpooled.copiedBuffer(value, StandardCharsets.UTF_8)), chunk -> true).then();
     }
 
     @ParameterizedTest
