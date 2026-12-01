@@ -203,6 +203,7 @@ public class RuleServiceImpl implements RuleService {
     @Override
     public int create(final RuleDTO ruleDTO) {
         validateRuleHandle(ruleDTO);
+        validateRuleNamespaceMatchesSelector(ruleDTO);
         validateCanaryAndStickyConfig(ruleDTO.getSelectorId(), ruleDTO.getHandle());
         RuleDO ruleDO = RuleDO.buildRuleDO(ruleDTO);
         final int ruleCount = ruleMapper.insertSelective(ruleDO);
@@ -218,7 +219,7 @@ public class RuleServiceImpl implements RuleService {
         validateRuleHandle(ruleDTO);
         final RuleDO before = ruleMapper.selectById(ruleDTO.getId());
         Assert.notNull(before, "the updated rule is not found");
-        validateRulePluginUnchanged(before, ruleDTO.getSelectorId());
+        validateRuleMove(before, ruleDTO.getSelectorId());
         validateCanaryAndStickyConfig(ruleDTO.getSelectorId(), ruleDTO.getHandle());
         RuleDO ruleDO = RuleDO.buildRuleDO(ruleDTO);
         final int ruleCount = ruleMapper.updateSelective(ruleDO);
@@ -285,7 +286,20 @@ public class RuleServiceImpl implements RuleService {
         }
     }
 
-    private void validateRulePluginUnchanged(final RuleDO before, final String targetSelectorId) {
+    /**
+     * The rule is authorized in the namespace of its selector, so it has to be stored in that namespace.
+     */
+    private void validateRuleNamespaceMatchesSelector(final RuleDTO ruleDTO) {
+        final SelectorDO selector = selectorMapper.selectById(ruleDTO.getSelectorId());
+        if (Objects.nonNull(selector) && !Objects.equals(selector.getNamespaceId(), ruleDTO.getNamespaceId())) {
+            throw new ShenyuAdminException("a rule must belong to the namespace of its selector");
+        }
+    }
+
+    /**
+     * The rule is authorized in the namespace and plugin it is stored under, so its new selector has to keep both.
+     */
+    private void validateRuleMove(final RuleDO before, final String targetSelectorId) {
         if (Objects.equals(before.getSelectorId(), targetSelectorId)) {
             return;
         }
@@ -299,6 +313,9 @@ public class RuleServiceImpl implements RuleService {
         }
         if (!Objects.equals(currentSelector.getPluginId(), targetSelector.getPluginId())) {
             throw new ShenyuAdminException("a rule cannot be moved to a selector of another plugin");
+        }
+        if (!Objects.equals(before.getNamespaceId(), targetSelector.getNamespaceId())) {
+            throw new ShenyuAdminException("a rule cannot be moved to a selector of another namespace");
         }
     }
 
