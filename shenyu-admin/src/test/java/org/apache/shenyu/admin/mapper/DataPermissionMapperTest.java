@@ -18,7 +18,11 @@
 package org.apache.shenyu.admin.mapper;
 
 import org.apache.shenyu.admin.AbstractSpringIntegrationTest;
+import org.apache.shenyu.admin.model.dto.DataPermissionDTO;
 import org.apache.shenyu.admin.model.entity.DataPermissionDO;
+import org.apache.shenyu.admin.model.entity.RuleDO;
+import org.apache.shenyu.admin.service.DataPermissionService;
+import org.apache.shenyu.common.enums.AdminDataPermissionTypeEnum;
 import org.apache.shenyu.common.utils.UUIDUtils;
 import org.assertj.core.util.Lists;
 import org.junit.jupiter.api.Test;
@@ -27,6 +31,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import jakarta.annotation.Resource;
+import java.sql.Timestamp;
 import java.util.List;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -34,6 +39,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -49,6 +55,12 @@ public class DataPermissionMapperTest extends AbstractSpringIntegrationTest {
 
     @Resource
     private PlatformTransactionManager transactionManager;
+
+    @Resource
+    private DataPermissionService dataPermissionService;
+
+    @Resource
+    private RuleMapper ruleMapper;
 
     @Test
     public void testDuplicateGrantIsRejected() {
@@ -69,6 +81,35 @@ public class DataPermissionMapperTest extends AbstractSpringIntegrationTest {
 
         assertThrows(DuplicateKeyException.class, () -> dataPermissionMapper.insertBatch(List.of(other, duplicate)));
         assertEquals(1, dataPermissionMapper.listByUserId(permission.getUserId()).size());
+    }
+
+    @Test
+    public void testSelectorGrantDoesNotPersistWhenInheritedRuleGrantConflicts() {
+        String selectorId = UUIDUtils.getInstance().generateShortUuid();
+        String ruleId = UUIDUtils.getInstance().generateShortUuid();
+        String userId = UUIDUtils.getInstance().generateShortUuid();
+        Timestamp now = new Timestamp(System.currentTimeMillis());
+        RuleDO rule = RuleDO.builder().id(ruleId).selectorId(selectorId).ruleName(ruleId)
+                .enabled(true).logged(false).matchRestful(false).matchMode(1).sortCode(1)
+                .namespaceId(SYS_DEFAULT_NAMESPACE_ID).dateCreated(now).dateUpdated(now).build();
+        DataPermissionDO existingGrant = DataPermissionDO.buildCreatePermissionDO(ruleId, userId, AdminDataPermissionTypeEnum.RULE.ordinal());
+        DataPermissionDTO selectorGrant = new DataPermissionDTO();
+        selectorGrant.setDataId(selectorId);
+        selectorGrant.setUserId(userId);
+
+        ruleMapper.insert(rule);
+        try {
+            dataPermissionMapper.insertSelective(existingGrant);
+
+            assertThrows(DuplicateKeyException.class, () -> dataPermissionService.createSelector(selectorGrant));
+
+            List<DataPermissionDO> grants = dataPermissionMapper.listByUserId(userId);
+            assertEquals(1, grants.size());
+            assertEquals(existingGrant.getId(), grants.get(0).getId());
+        } finally {
+            dataPermissionMapper.deleteByUserId(userId);
+            ruleMapper.delete(ruleId);
+        }
     }
 
     @Test
