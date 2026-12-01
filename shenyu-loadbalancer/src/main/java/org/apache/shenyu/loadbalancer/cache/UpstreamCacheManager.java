@@ -81,6 +81,7 @@ public final class UpstreamCacheManager {
 
     private UpstreamCacheManager() {
         this(Optional.ofNullable(Singleton.INST.<ShenyuConfig>get(ShenyuConfig.class)).orElseGet(ShenyuConfig::new).getUpstreamCheck());
+        scheduleHealthCheck();
     }
 
     UpstreamCacheManager(final UpstreamCheck upstreamCheck) {
@@ -93,7 +94,6 @@ public final class UpstreamCacheManager {
         printEnable = upstreamCheck.getPrintEnabled();
         printInterval = upstreamCheck.getPrintInterval();
         createTask();
-        scheduleHealthCheck();
     }
 
     private void createTask() {
