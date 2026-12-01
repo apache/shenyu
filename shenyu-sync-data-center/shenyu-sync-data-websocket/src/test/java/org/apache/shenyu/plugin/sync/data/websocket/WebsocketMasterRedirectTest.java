@@ -143,6 +143,7 @@ class WebsocketMasterRedirectTest {
         assertEquals(1, clients().size());
         assertSame(client, clients().get(0));
         assertTrue(client.isOpen());
+        await().atMost(Duration.ofSeconds(5)).until(() -> Objects.nonNull(server.connection));
         server.sendMode();
         awaitModes();
         check();
