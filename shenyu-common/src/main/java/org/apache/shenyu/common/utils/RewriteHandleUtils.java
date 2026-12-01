@@ -27,6 +27,13 @@ import java.util.regex.PatternSyntaxException;
  */
 public final class RewriteHandleUtils {
 
+    /**
+     * A named-group replacement that would previously have used the legacy placeholder path.
+     */
+    public static final int GUARDED_REGEX = -2;
+
+    private static final int REGEX = -1;
+
     private static final String INVALID_REGEX = "invalid regular expression: ";
 
     private static final String INVALID_REPLACEMENT = "invalid replacement template: ";
@@ -66,22 +73,26 @@ public final class RewriteHandleUtils {
     }
 
     /**
-     * Distinguish literal path placeholders from Java named-group replacements.
+     * Select the rewrite path and locate the start of a legacy path placeholder.
      *
      * @param regex the nonblank rewrite expression
      * @param replace the nonblank replacement
-     * @return whether to use literal path substitution
+     * @return the legacy placeholder index, {@link #GUARDED_REGEX} for a named replacement
+     *     that needs a match check, or a negative value for ordinary regex replacement
      */
-    public static boolean usesPathPlaceholders(final String regex, final String replace) {
+    public static int pathPlaceholderStart(final String regex, final String replace) {
         final int start = regex.indexOf('{');
         if (start < 0 || !replace.contains("{")) {
-            return false;
+            return REGEX;
         }
         // Legacy path rules substitute the suffix beginning at the first brace, even after a literal dollar sign.
-        return !regex.contains("(?<") || !replace.contains("${") || replace.contains(regex.substring(start));
+        if (regex.contains("(?<") && replace.contains("${") && !replace.contains(regex.substring(start))) {
+            return GUARDED_REGEX;
+        }
+        return start;
     }
 
     private static boolean isSkipped(final String regex, final String replace) {
-        return StringUtils.isAnyBlank(regex, replace) || usesPathPlaceholders(regex, replace);
+        return StringUtils.isAnyBlank(regex, replace) || pathPlaceholderStart(regex, replace) >= 0;
     }
 }
