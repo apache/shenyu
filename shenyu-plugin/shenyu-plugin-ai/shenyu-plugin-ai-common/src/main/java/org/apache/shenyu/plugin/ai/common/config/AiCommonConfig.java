@@ -394,7 +394,7 @@ public class AiCommonConfig {
         return "AiCommonConfig{"
                 + "provider='" + provider + '\''
                 + ", model='" + model + '\''
-                + ", apiKey='" + AiProxyHandle.maskApiKey(apiKey) + '\''
+                + ", apiKey=[REDACTED]"
                 + ", baseUrl='" + baseUrl + '\''
                 + ", temperature=" + temperature
                 + ", maxTokens=" + maxTokens
