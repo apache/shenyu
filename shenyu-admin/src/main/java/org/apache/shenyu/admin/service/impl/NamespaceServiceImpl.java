@@ -30,6 +30,7 @@ import org.apache.shenyu.admin.mapper.MetaDataMapper;
 import org.apache.shenyu.admin.mapper.NamespaceMapper;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
 import org.apache.shenyu.admin.mapper.NamespaceUserRoleMapper;
+import org.apache.shenyu.admin.mapper.NamespaceRevisionMapper;
 import org.apache.shenyu.admin.mapper.RuleMapper;
 import org.apache.shenyu.admin.mapper.SelectorMapper;
 import org.apache.shenyu.admin.model.dto.NamespaceDTO;
@@ -97,6 +98,8 @@ public class NamespaceServiceImpl implements NamespaceService {
 
     private final NamespaceUserRoleMapper namespaceUserRoleMapper;
 
+    private final NamespaceRevisionMapper revisionMapper;
+
 
     public NamespaceServiceImpl(final NamespaceMapper namespaceMapper,
                                 final NamespaceUserService namespaceUserService,
@@ -108,7 +111,7 @@ public class NamespaceServiceImpl implements NamespaceService {
                                 final MetaDataMapper metaDataMapper,
                                 final DiscoveryMapper discoveryMapper,
                                 final AppAuthMapper appAuthMapper,
-                                final NamespaceUserRoleMapper namespaceUserRoleMapper) {
+                                final NamespaceUserRoleMapper namespaceUserRoleMapper, final NamespaceRevisionMapper revisionMapper) {
         this.namespaceMapper = namespaceMapper;
         this.namespaceUserService = namespaceUserService;
         this.namespaceEventPublisher = namespaceEventPublisher;
@@ -120,6 +123,7 @@ public class NamespaceServiceImpl implements NamespaceService {
         this.discoveryMapper = discoveryMapper;
         this.appAuthMapper = appAuthMapper;
         this.namespaceUserRoleMapper = namespaceUserRoleMapper;
+        this.revisionMapper = revisionMapper;
     }
 
     @Override
@@ -190,6 +194,14 @@ public class NamespaceServiceImpl implements NamespaceService {
         List<DiscoveryDO> discoveryDOList = discoveryMapper.selectAllByNamespaceIds(namespaceIdList);
         if (CollectionUtils.isNotEmpty(discoveryDOList)) {
             throw new ShenyuAdminException("discovery exist under those namespace!");
+        }
+        for (String namespaceId : namespaceIdList.stream().sorted().toList()) {
+            revisionMapper.lockNamespace(namespaceId);
+            if (Objects.nonNull(revisionMapper.lockScope(namespaceId))) {
+                revisionMapper.deleteTargets(namespaceId);
+                revisionMapper.deleteHistory(namespaceId);
+                revisionMapper.deleteScope(namespaceId);
+            }
         }
         namespaceMapper.deleteByIds(ids);
         // a binding left behind would grant its role in a namespace created later under the same namespace id

@@ -20,6 +20,7 @@ package org.apache.shenyu.plugin.sync.data.websocket.client;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.InstanceTypeConstants;
 import org.apache.shenyu.common.constant.RunningModeConstants;
+import org.apache.shenyu.common.dto.NamespaceConfigRevision;
 import org.apache.shenyu.common.dto.WebsocketData;
 import org.apache.shenyu.common.dto.WebsocketSyncFrame;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
@@ -37,6 +38,7 @@ import org.apache.shenyu.plugin.sync.data.websocket.handler.WebsocketDataHandler
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
+import org.apache.shenyu.sync.data.api.NamespaceRevisionSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.sync.data.api.ProxySelectorDataSubscriber;
 import org.apache.shenyu.sync.data.api.AiProxyApiKeyDataSubscriber;
@@ -100,6 +102,10 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
 
 
     private final WebsocketDataHandler websocketDataHandler;
+
+    private NamespaceRevisionSubscriber revisionSubscriber;
+
+    private String revisionTarget;
 
     private final Timer timer;
 
@@ -248,6 +254,10 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
                                  final AtomicBoolean initialSyncReady,
                                  final Consumer<ShenyuWebsocketClient> onMasterLostCallback) {
         super(serverUri, headers);
+        this.revisionTarget = Objects.isNull(headers) ? null : headers.get(NamespaceConfigRevision.TARGET_HEADER);
+        if (Objects.nonNull(revisionTarget)) {
+            this.revisionSubscriber = (NamespaceRevisionSubscriber) pluginDataSubscriber;
+        }
         if (Objects.nonNull(initialSyncReady)) {
             this.initialSyncState = new InitialSyncState(initialSyncReady, this::resetSyncFailures);
         }
@@ -306,6 +316,9 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         isConnectedToMaster = false;
         LOG.info("websocket connection server[{}] is opened, sending sync msg", this.getURI().toString());
         send(DataEventTypeEnum.RUNNING_MODE.name());
+        if (Objects.nonNull(revisionSubscriber)) {
+            send(NamespaceConfigRevision.EVENT_TYPE);
+        }
         if (!alreadySync) {
             if (Objects.nonNull(initialSyncState)) {
                 send(WebsocketSyncFrame.REQUEST_PREFIX + initialSyncState.begin());
@@ -330,6 +343,9 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         }
         try {
             Object eventType = jsonToMap.get(RunningModeConstants.EVENT_TYPE);
+            if (acceptAssignedRevision(eventType, jsonToMap.get("target"), result)) {
+                return;
+            }
             if (Objects.equals(WebsocketSyncFrame.EVENT_TYPE, eventType) && Objects.nonNull(initialSyncState)) {
                 initialSyncState.accept(GsonUtils.getInstance().fromJson(result, WebsocketSyncFrame.class), this::handleResult);
             } else if (Objects.equals(DataEventTypeEnum.RUNNING_MODE.name(), eventType)) {
@@ -354,6 +370,21 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
             }
             LOG.warn("Failed to handle websocket frame from server[{}]", this.getURI(), ex);
         }
+    }
+
+    private boolean acceptAssignedRevision(final Object eventType, final Object target, final String frame) {
+        if (!NamespaceConfigRevision.EVENT_TYPE.equals(eventType)) {
+            return false;
+        }
+        if (Objects.nonNull(revisionSubscriber) && revisionTarget.equals(target)) {
+            try {
+                revisionSubscriber.applyNamespaceRevision(GsonUtils.getInstance().fromJson(frame, NamespaceConfigRevision.class));
+            } catch (RuntimeException ex) {
+                // A rejected assignment leaves the active revision and the independent raw sync attempt intact.
+                LOG.warn("Rejected namespace revision from server[{}]", this.getURI(), ex);
+            }
+        }
+        return true;
     }
 
     @Override

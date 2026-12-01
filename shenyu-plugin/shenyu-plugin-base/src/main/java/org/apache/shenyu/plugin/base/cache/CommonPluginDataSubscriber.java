@@ -22,14 +22,18 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.config.ShenyuConfig.RuleMatchCache;
 import org.apache.shenyu.common.config.ShenyuConfig.SelectorMatchCache;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.NamespaceConfigRevision;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.PluginHandlerEventEnum;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
+import org.apache.shenyu.plugin.base.revision.NamespaceRevisionRegistry;
+import org.apache.shenyu.sync.data.api.NamespaceRevisionSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,10 +56,12 @@ import java.util.stream.Stream;
 /**
  * The type Common plugin data subscriber.
  */
-public class CommonPluginDataSubscriber implements PluginDataSubscriber {
+public class CommonPluginDataSubscriber implements PluginDataSubscriber, NamespaceRevisionSubscriber {
     
     private static final Logger LOG = LoggerFactory.getLogger(CommonPluginDataSubscriber.class);
     
+    private NamespaceRevisionRegistry revisions = new NamespaceRevisionRegistry();
+
     private final Map<String, PluginDataHandler> handlerMap;
 
     private final Set<String> builtInHandlerNames;
@@ -101,6 +107,32 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
         this.ruleMatchCacheConfig = ruleMatchCacheConfig;
     }
     
+    /**
+     * Attach the same registry used by the gateway request entry.
+     * @param revisions registry owned by this gateway application
+     */
+    public void setNamespaceRevisionRegistry(final NamespaceRevisionRegistry revisions) {
+        this.revisions = Objects.requireNonNull(revisions);
+    }
+
+    @Override
+    public void expectNamespaceRevision(final String namespaceId) {
+        if (!builtInHandlerNames.contains(PluginEnum.REWRITE.getName())) {
+            throw new IllegalStateException("The Rewrite plugin starter is required for namespace revision assignments");
+        }
+        revisions.expectNamespaceRevision(namespaceId);
+    }
+
+    @Override
+    public boolean hasActiveNamespaceRevision() {
+        return revisions.hasActiveNamespaceRevision();
+    }
+
+    @Override
+    public void applyNamespaceRevision(final NamespaceConfigRevision revision) {
+        revisions.applyNamespaceRevision(revision);
+    }
+
     /**
      * Add or replace extension handlers without overriding built-in handlers.
      *

@@ -122,3 +122,26 @@ CREATE TABLE IF NOT EXISTS `namespace_user_role` (
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = 'namespace user and role bind table' ROW_FORMAT = Dynamic;
 CREATE UNIQUE INDEX uk_namespace_user_role_ns_user_role ON `namespace_user_role` (namespace_id, user_id, role_id);
 CREATE INDEX idx_namespace_user_role_user_ns ON `namespace_user_role` (user_id, namespace_id);
+
+-- Explicit publication of namespace-scoped Rewrite configuration.
+CREATE TABLE IF NOT EXISTS rewrite_revision_scope (
+    namespace_id VARCHAR(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    latest_revision BIGINT NOT NULL,
+    PRIMARY KEY (namespace_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS rewrite_revision (
+    namespace_id VARCHAR(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    revision BIGINT NOT NULL,
+    base_revision BIGINT NOT NULL,
+    digest VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    payload MEDIUMTEXT NOT NULL,
+    PRIMARY KEY (namespace_id, revision)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS rewrite_revision_target (
+    namespace_id VARCHAR(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    target_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    revision BIGINT NOT NULL,
+    PRIMARY KEY (namespace_id, target_id)
+) ENGINE=InnoDB;

@@ -129,3 +129,26 @@ COMMENT ON COLUMN "public"."namespace_user_role"."date_updated" IS 'update time'
 COMMENT ON TABLE "public"."namespace_user_role" IS 'namespace user and role bind table';
 CREATE UNIQUE INDEX IF NOT EXISTS "uk_namespace_user_role_ns_user_role" ON "public"."namespace_user_role" USING btree ("namespace_id", "user_id", "role_id");
 CREATE INDEX IF NOT EXISTS "idx_namespace_user_role_user_ns" ON "public"."namespace_user_role" USING btree ("user_id", "namespace_id");
+
+-- Explicit publication of namespace-scoped Rewrite configuration.
+CREATE TABLE IF NOT EXISTS rewrite_revision_scope (
+    namespace_id VARCHAR(50) NOT NULL,
+    latest_revision BIGINT NOT NULL,
+    PRIMARY KEY (namespace_id)
+);
+
+CREATE TABLE IF NOT EXISTS rewrite_revision (
+    namespace_id VARCHAR(50) NOT NULL,
+    revision BIGINT NOT NULL,
+    base_revision BIGINT NOT NULL,
+    digest VARCHAR(64) NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (namespace_id, revision)
+);
+
+CREATE TABLE IF NOT EXISTS rewrite_revision_target (
+    namespace_id VARCHAR(50) NOT NULL,
+    target_id VARCHAR(128) NOT NULL,
+    revision BIGINT NOT NULL,
+    PRIMARY KEY (namespace_id, target_id)
+);

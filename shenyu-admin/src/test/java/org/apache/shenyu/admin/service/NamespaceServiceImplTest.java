@@ -24,6 +24,7 @@ import org.apache.shenyu.admin.mapper.DiscoveryMapper;
 import org.apache.shenyu.admin.mapper.MetaDataMapper;
 import org.apache.shenyu.admin.mapper.NamespaceMapper;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
+import org.apache.shenyu.admin.mapper.NamespaceRevisionMapper;
 import org.apache.shenyu.admin.mapper.NamespaceUserRoleMapper;
 import org.apache.shenyu.admin.mapper.RuleMapper;
 import org.apache.shenyu.admin.mapper.SelectorMapper;
@@ -103,6 +104,9 @@ public final class NamespaceServiceImplTest {
 
     @Mock
     private AppAuthMapper appAuthMapper;
+
+    @Mock
+    private NamespaceRevisionMapper revisionMapper;
 
     @Mock
     private NamespaceUserRoleMapper namespaceUserRoleMapper;

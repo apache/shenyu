@@ -27,6 +27,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.config.properties.ClusterProperties;
 import org.apache.shenyu.admin.mode.cluster.service.ClusterSelectMasterService;
 import org.apache.shenyu.admin.model.event.instance.InstanceInfoReportEvent;
+import org.apache.shenyu.admin.service.NamespaceRevisionAssignmentService;
 import org.apache.shenyu.admin.service.SyncDataService;
 import org.apache.shenyu.admin.service.publish.InstanceInfoReportEventPublisher;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
@@ -34,6 +35,7 @@ import org.apache.shenyu.admin.utils.ThreadLocalUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.InstanceTypeConstants;
 import org.apache.shenyu.common.constant.RunningModeConstants;
+import org.apache.shenyu.common.dto.NamespaceConfigRevision;
 import org.apache.shenyu.common.dto.WebsocketSyncFrame;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.enums.RunningModeEnum;
@@ -189,6 +191,10 @@ public class WebsocketCollector {
      */
     @OnMessage
     public void onMessage(final String message, final Session session) {
+        if (NamespaceConfigRevision.EVENT_TYPE.equals(message)) {
+            sendAssignedRevision(session);
+            return;
+        }
         if (message.startsWith(WebsocketSyncFrame.REQUEST_PREFIX)) {
             initialSync(message.substring(WebsocketSyncFrame.REQUEST_PREFIX.length()), session);
             return;
@@ -393,6 +399,32 @@ public class WebsocketCollector {
             String message = messages.computeIfAbsent(compact, key -> key ? compactMessage.get() : legacyMessage.get());
             sendMessageBySession(recipient, message);
         }
+    }
+
+    /**
+     * Reconcile each negotiated recipient with its own persistent assignment.
+     * @param namespaceId changed namespace
+     */
+    public static void refreshConfigRevision(final String namespaceId) {
+        for (Session session : new ArrayList<>(NAMESPACE_SESSION_MAP.getOrDefault(namespaceId, Collections.emptySet()))) {
+            if (session.isOpen() && namespaceId.equals(getNamespaceId(session))) {
+                sendAssignedRevision(session);
+            }
+        }
+    }
+
+    private static void sendAssignedRevision(final Session session) {
+        Object target = session.getUserProperties().get(NamespaceConfigRevision.TARGET_HEADER);
+        if (!(target instanceof String) || !NamespaceConfigRevision.validTarget((String) target)) {
+            return;
+        }
+        NamespaceRevisionAssignmentService service = SpringBeanUtils.getInstance().getBean(NamespaceRevisionAssignmentService.class);
+        service.findAssignedRevision(getNamespaceId(session), (String) target).ifPresent(revision -> {
+            JsonObject frame = GsonUtils.getGson().toJsonTree(revision).getAsJsonObject();
+            frame.addProperty("eventType", NamespaceConfigRevision.EVENT_TYPE);
+            frame.addProperty("target", (String) target);
+            sendMessageBySession(session, frame.toString());
+        });
     }
 
     private void reportInstanceInfo(final String message, final Session session) {
