@@ -32,6 +32,7 @@ import org.springframework.util.ClassUtils;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import reactor.netty.http.client.PrematureCloseException;
 
 import javax.net.ssl.SSLException;
@@ -148,10 +149,17 @@ public final class WebClientAiProxyTransport implements AiProxyTransport {
             if (!sent.compareAndSet(false, true)) {
                 return Mono.error(new IllegalStateException("AI passthrough requests cannot be replayed"));
             }
-            final Flux<byte[]> upload = uploadChunks(body, limit, length);
+            final Sinks.Empty<Void> uploadRejection = Sinks.empty();
+            final Flux<byte[]> upload = uploadChunks(body, limit, length)
+                    .doOnError(AiTransportException.class, uploadRejection::tryEmitError)
+                    .doOnError(AiProxyException.class, uploadRejection::tryEmitError);
             final WebClient.RequestBodySpec spec = prepare(streamingClient, request);
+            // The connector may expose response headers before it observes a request write error.
+            // Keep local validation errors visible until the downstream response body terminates.
             return exchange(spec.body((output, ignored) -> output.writeAndFlushWith(upload.map(bytes ->
                     Mono.fromSupplier(() -> output.bufferFactory().wrap(bytes)).doOnDiscard(DataBuffer.class, DataBufferUtils::release)))))
+                    .takeUntilOther(uploadRejection.asMono())
+                    .map(response -> new AiUpstreamResponse(response.getStatusCode(), response.getHeaders(), response.getBody().takeUntilOther(uploadRejection.asMono())))
                     .onErrorMap(error -> !(error instanceof AiTransportException) && !(error instanceof AiProxyException), this::uploadFailure);
         });
     }

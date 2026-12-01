@@ -21,6 +21,8 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.http.HttpHeaders;
@@ -92,6 +94,39 @@ class WebClientAiProxyTransportIntegrationTest {
                         .flatMapMany(this::asStrings).collectList().map(parts -> String.join("", parts)))
                 .expectNext("ab")
                 .verifyComplete();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testUploadOverflowAfterVendorHeadersTerminatesResponse(final boolean sendResponsePrefix) throws InterruptedException {
+        final Sinks.Empty<Void> firstUploadChunkReceived = Sinks.empty();
+        final Sinks.Empty<Void> sendRemainingUpload = Sinks.empty();
+        final CountDownLatch connectionClosed = new CountDownLatch(1);
+        server = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((request, response) -> {
+                    response.withConnection(connection -> connection.onDispose(connectionClosed::countDown));
+                    final Mono<Void> read = request.receive().doOnNext(ignored -> firstUploadChunkReceived.tryEmitEmpty()).then();
+                    final Flux<String> prefix = sendResponsePrefix ? Flux.just("first") : Flux.empty();
+                    final Mono<Void> write = firstUploadChunkReceived.asMono()
+                            .then(Mono.defer(() -> response.sendHeaders().then()))
+                            .then(Mono.defer(() -> response.sendString(prefix.concatWith(Flux.never())).then()));
+                    return Mono.when(read, write);
+                }).bindNow();
+        final AiProxyTransportProperties properties = defaultProperties();
+        properties.setMaxRequestBytes(3);
+        final DefaultDataBufferFactory buffers = DefaultDataBufferFactory.sharedInstance;
+        final Flux<DataBuffer> upload = Flux.concat(Mono.fromSupplier(() -> buffers.wrap(new byte[]{'a', 'b'})),
+                sendRemainingUpload.asMono().then(Mono.fromSupplier(() -> buffers.wrap(new byte[]{'c', 'd'}))));
+
+        final AiUpstreamResponse response = transport(properties).prepareStreaming(request(), upload).block(Duration.ofSeconds(5));
+        assertNotNull(response);
+        assertEquals(200, response.getStatusCode());
+        final StepVerifier.FirstStep<String> body = StepVerifier.create(asStrings(response));
+        final StepVerifier.Step<String> received = sendResponsePrefix ? body.expectNext("first") : body;
+        received.then(() -> sendRemainingUpload.tryEmitEmpty())
+                .expectErrorSatisfies(error -> assertKind(error, AiTransportException.Kind.REQUEST_TOO_LARGE))
+                .verify(Duration.ofSeconds(5));
+        assertTrue(connectionClosed.await(5, TimeUnit.SECONDS), "the vendor connection must close on upload overflow");
     }
 
     @Test
