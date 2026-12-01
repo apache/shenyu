@@ -64,6 +64,18 @@ public final class SelectorDataRefreshTest {
     }
 
     @Test
+    public void shouldCarryVersionedModelPolicyInFullSelectorSnapshot() {
+        String handle = "{\"modelRouting\":{\"revision\":27,\"targets\":{},\"tenants\":{}}}";
+        SelectorData selector = SelectorData.builder().id("ai").namespaceId("production").handle(handle).build();
+        ConfigData<SelectorData> snapshot = new ConfigData<>();
+        snapshot.setData(List.of(selector));
+        JsonObject wire = GsonUtils.getGson().toJsonTree(snapshot).getAsJsonObject();
+        SelectorData received = mockSelectorDataRefresh.fromJson(wire).getData().get(0);
+        assertThat(received.getNamespaceId(), is("production"));
+        assertThat(received.getHandle(), is(handle));
+    }
+
+    @Test
     public void testUpdateCacheIfNeed() {
         final SelectorDataRefresh selectorDataRefresh = mockSelectorDataRefresh;
         // update cache, then assert equals

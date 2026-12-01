@@ -67,11 +67,12 @@ public final class AiObservationSupport {
                 default -> AiCallOutcome.ERROR;
             };
         }
-        if (error instanceof DataBufferLimitException
-                || error instanceof AiProxyException proxy && (proxy.getKind() == AiProxyException.Kind.REQUEST
-                || proxy.getKind() == AiProxyException.Kind.CONTENT)) {
-            return AiCallOutcome.REJECTED;
+        if (error instanceof AiProxyException proxy) {
+            return switch (proxy.getKind()) {
+                case REQUEST, CONTENT, ACCESS_DENIED, ROUTE_UNAVAILABLE -> AiCallOutcome.REJECTED;
+                default -> AiCallOutcome.ERROR;
+            };
         }
-        return AiCallOutcome.ERROR;
+        return error instanceof DataBufferLimitException ? AiCallOutcome.REJECTED : AiCallOutcome.ERROR;
     }
 }

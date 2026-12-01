@@ -89,7 +89,7 @@ public final class MountedOutboundCredentialProvider implements OutboundCredenti
             OutboundCredentialTarget binding = new OutboundCredentialTarget(target.capability(), mcp ? "" : document.get(NAMESPACE).textValue(),
                     document.get(NAME).textValue(), URI.create(document.get(ENDPOINT).textValue()),
                     document.get(REFERENCE).textValue(), document.get(VERSION).textValue());
-            if (!target.equals(binding) || !mcp && !"openai".equals(document.get(PROVIDER).textValue())) {
+            if (!target.equals(binding) || !mcp && !providerName(target).equals(document.get(PROVIDER).textValue())) {
                 throw new IllegalArgumentException();
             }
             return new PreparedOutboundCredential(binding, document.get(mcp ? BEARER : API_KEY).textValue());
@@ -97,6 +97,14 @@ public final class MountedOutboundCredentialProvider implements OutboundCredenti
             // Filesystem paths, parsed source fragments and provider exceptions can all include a credential.
             throw new SecurityException("Service credential resolution failed");
         }
+    }
+
+    private static String providerName(final OutboundCredentialTarget target) {
+        return switch (target.capability()) {
+            case AI_OPENAI -> "openai";
+            case AI_DEEPSEEK -> "deepseek";
+            case MCP_BEARER -> throw new IllegalArgumentException("Unexpected AI credential capability");
+        };
     }
 
     private JsonNode read(final OutboundCredentialTarget target) throws IOException {

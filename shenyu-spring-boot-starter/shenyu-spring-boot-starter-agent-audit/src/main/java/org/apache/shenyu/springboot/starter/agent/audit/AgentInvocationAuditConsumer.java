@@ -35,12 +35,18 @@ public interface AgentInvocationAuditConsumer {
 
     private static void log(final List<AgentInvocationAuditEvent> events) {
         Logger logger = LoggerFactory.getLogger("org.apache.shenyu.agent.invocation.audit");
-        events.forEach(event -> logger.info("schema={} type={} request={} tenant={} subject={} apiKeyId={} selector={} rule={} "
-                        + "configuration={} policy={} target={} decision={} outcome={} reason={} status={} attempt={} elapsedMs={} timestamp={}",
+        events.forEach(event -> logEvent(logger, event));
+    }
+
+    private static void logEvent(final Logger logger, final AgentInvocationAuditEvent event) {
+        String routeFields = event.getModelRoute().map(route -> " logicalModel=" + route.alias()
+                + " modelTarget=" + route.targetId() + " modelRoutingRevision=" + route.revision()).orElse("");
+        logger.info("schema={} type={} request={} tenant={} subject={} apiKeyId={} selector={} rule={} "
+                        + "configuration={} policy={} target={} decision={} outcome={} reason={} status={} attempt={} elapsedMs={} timestamp={}{}",
                 event.getSchemaVersion(), event.getRecordType(), event.getRequestId(), event.getTenant().orElse(null),
                 event.getSubject().orElse(null), event.getApiKeyId().orElse(null), event.getSelectorId().orElse(null),
                 event.getRuleId().orElse(null), event.getConfigurationVersion(), event.getPolicyVersion(), event.getTarget().orElse(null),
                 event.getDecision(), event.getOutcome(), event.getReason(), event.getHttpStatus().orElse(null), event.getAttempt().orElse(null),
-                event.getElapsedMillis(), event.getTimestamp()));
+                event.getElapsedMillis(), event.getTimestamp(), routeFields);
     }
 }

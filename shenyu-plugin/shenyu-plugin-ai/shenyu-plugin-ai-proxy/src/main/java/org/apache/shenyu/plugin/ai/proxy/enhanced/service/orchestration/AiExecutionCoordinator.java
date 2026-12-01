@@ -22,6 +22,7 @@ import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiExactResponseCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiRoutedCall;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiStructuredOutputPolicy;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiExecutionState;
@@ -70,18 +71,19 @@ public final class AiExecutionCoordinator {
                 return copy;
             });
 
+            AiRoutedCall routedCall = view.getOrDefault(AiRoutedCall.class, null);
             Function<Function<AiUpstreamResponse, Mono<Void>>, Mono<Void>> upstream = consumer -> {
                 AiExecutionState execution = new AiExecutionState(
                         new AiExecutionState.RequestExecution(
                                 request.payload(),
                                 new AiExecutionState.ActiveUpstream(request.primaryConfig()),
                                 new AiStructuredOutputSession(structuredOutputPolicy)),
-                        new AiExecutionState.AttemptLifecycle(requestDeadline, observation),
+                        new AiExecutionState.AttemptLifecycle(requestDeadline, observation, routedCall),
                         new AiExecutionState.ResponseBoundary(consumer));
                 return attemptOrchestrator.execute(execution, request.primary(), fallback);
             };
 
-            if (Objects.nonNull(responseCache)) {
+            if (Objects.nonNull(responseCache) && Objects.isNull(routedCall)) {
                 return responseCache.execute(
                                 new AiExactResponseCache.CacheRequest(
                                         new AiExactResponseCache.CacheKeySource(

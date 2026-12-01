@@ -72,6 +72,8 @@ final class AiProxyFailureMapper {
     private static AiProxyFailureResponse mapProxyFailure(final AiProxyException failure) {
         HttpStatus status = switch (failure.getKind()) {
             case REQUEST -> HttpStatus.BAD_REQUEST;
+            case ACCESS_DENIED -> HttpStatus.FORBIDDEN;
+            case ROUTE_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE;
             case PROVIDER, TRANSPORT, PROTOCOL, CONTENT -> HttpStatus.BAD_GATEWAY;
         };
         return response(status);

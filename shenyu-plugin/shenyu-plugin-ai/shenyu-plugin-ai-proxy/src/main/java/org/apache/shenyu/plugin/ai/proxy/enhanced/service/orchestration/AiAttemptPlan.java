@@ -22,6 +22,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptEv
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiExecutionState;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.planning.AiPreparedExchange;
 
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -39,6 +40,26 @@ public record AiAttemptPlan(
         Optional<FallbackPlan> fallback,
         RetryBudget retryBudget,
         AiProxyAttemptEvent.Phase phase) {
+
+    /**
+     * Check the live cooldown and grant before replaying this captured target.
+     * @return admitted retry allowance
+     */
+    public int availableRetries() {
+        return Objects.isNull(execution.lifecycle().routedCall()) || execution.lifecycle().routedCall().eligible() ? retryBudget.remaining() : 0;
+    }
+
+    /**
+     * Select an alternate from this invocation's tenant, policy and capability set.
+     * @return the currently available fallback with its actual replay capability
+     */
+    public Optional<FallbackPlan> availableFallback() {
+        if (Objects.isNull(execution.lifecycle().routedCall())) {
+            return fallback;
+        }
+        return phase == AiProxyAttemptEvent.Phase.PRIMARY
+                ? execution.lifecycle().routedCall().fallback(prepared.operation()) : Optional.empty();
+    }
 
     public AiAttemptPlan nextRetry() {
         return new AiAttemptPlan(execution, prepared, fallback, retryBudget.consume(), phase);

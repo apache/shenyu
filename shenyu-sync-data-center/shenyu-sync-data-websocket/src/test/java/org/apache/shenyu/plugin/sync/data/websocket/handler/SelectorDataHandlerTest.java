@@ -31,6 +31,7 @@ import java.util.List;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.core.Is.is;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -103,6 +104,14 @@ public final class SelectorDataHandlerTest {
         selectorDataHandler.handle("[]", "REFRESH");
         verify(subscriber).refreshSelectorDataScoped(Collections.emptyList());
         verifyNoMoreInteractions(subscriber);
+    }
+
+    @Test
+    void shouldDeliverVersionedModelPolicyInIncrementalUpdate() {
+        String handle = "{\"modelRouting\":{\"revision\":27,\"targets\":{},\"tenants\":{}}}";
+        SelectorData selector = SelectorData.builder().id("ai").namespaceId("production").handle(handle).build();
+        selectorDataHandler.handle(new Gson().toJson(List.of(selector)), "UPDATE");
+        verify(subscriber).onSelectorSubscribe(argThat(received -> "production".equals(received.getNamespaceId()) && handle.equals(received.getHandle())));
     }
 
     @Test
