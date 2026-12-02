@@ -107,11 +107,10 @@ public final class WebsocketDataChangedListenerTest {
         RuleData other = new RuleData().setId("ordinary-rule").setNamespaceId("ordinary").setPluginName("rewrite");
         try (MockedStatic<WebsocketCollector> collector = mockStatic(WebsocketCollector.class)) {
             websocketDataChangedListener.onSelectorChanged(List.of(draft, live), DataEventTypeEnum.UPDATE);
-            collector.verify(() -> WebsocketCollector.send(eq("enrolled"), argThat(frame -> frame.contains("ordinary-selector")
-                    && !frame.contains("draft-selector")), eq(DataEventTypeEnum.UPDATE)));
+            collector.verify(() -> WebsocketCollector.sendConfiguration(eq("enrolled"), argThat(frame -> frame.getData().equals(List.of(live))), eq(DataEventTypeEnum.UPDATE)));
             websocketDataChangedListener.onRuleChanged(List.of(draftRule, other), DataEventTypeEnum.UPDATE);
-            collector.verify(() -> WebsocketCollector.send(eq("ordinary"), argThat(frame -> frame.contains("ordinary-rule")), eq(DataEventTypeEnum.UPDATE)));
-            collector.verify(() -> WebsocketCollector.send(eq("enrolled"), anyString(), eq(DataEventTypeEnum.UPDATE)), org.mockito.Mockito.times(1));
+            collector.verify(() -> WebsocketCollector.sendConfiguration(eq("ordinary"), argThat(frame -> frame.getData().equals(List.of(other))), eq(DataEventTypeEnum.UPDATE)));
+            collector.verify(() -> WebsocketCollector.sendConfiguration(eq("enrolled"), any(), eq(DataEventTypeEnum.UPDATE)), org.mockito.Mockito.times(1));
             websocketDataChangedListener.onRuleChanged(List.of(draftRule), DataEventTypeEnum.REFRESH, "enrolled");
             collector.verify(() -> WebsocketCollector.send(eq("enrolled"), argThat(frame -> frame.contains("\"fullSnapshot\":true")
                     && frame.contains("\"data\":[]") && !frame.contains("draft-content")), eq(DataEventTypeEnum.REFRESH)));
@@ -280,16 +279,10 @@ public final class WebsocketDataChangedListenerTest {
     @Test
     public void testRefreshWithoutNamespaceKeepsPayloadScopedMessage() {
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
-            mockedStatic.when(() -> WebsocketCollector.send(anyString(), anyString(), any()))
-                .thenAnswer(invocation -> null);
             websocketDataChangedListener.onSelectorChanged(selectorDataList, DataEventTypeEnum.REFRESH, null);
-            mockedStatic.verify(() -> WebsocketCollector.send(
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(
                 eq(Constants.SYS_DEFAULT_NAMESPACE_ID),
-                argThat(actualMsg -> {
-                    JsonObject frame = JsonParser.parseString(actualMsg).getAsJsonObject();
-                    return "REFRESH".equals(frame.get("eventType").getAsString())
-                            && !frame.get("fullSnapshot").getAsBoolean();
-                }),
+                argThat(frame -> "REFRESH".equals(frame.getEventType()) && !frame.isFullSnapshot()),
                 eq(DataEventTypeEnum.REFRESH)
             ));
         }
