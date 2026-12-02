@@ -19,13 +19,17 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.shenyu.common.config.ShenyuConfig.RuleMatchCache;
+import org.apache.shenyu.common.config.ShenyuConfig.SelectorMatchCache;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.ProxyApiKeyData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
+import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiProxyApiKeyCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
@@ -33,18 +37,24 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiResponses;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAi;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiCompatible;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyConfigService;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.WebClientAiProxyTransport;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.api.credential.PreparedOutboundCredential;
+import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
+import org.apache.shenyu.plugin.base.credential.MountedOutboundCredentialProvider;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.netty.DisposableServer;
@@ -52,13 +62,19 @@ import reactor.netty.http.server.HttpServer;
 import reactor.test.StepVerifier;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyTestUtils.protocolRouteResolver;
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -74,6 +90,113 @@ class AiProxyHttpCompatibilityTest {
     private static final String CHAT_REPLY = "{\"id\":\"chatcmpl-http\",\"model\":\"model\",\"choices\":[{\"index\":0,"
             + "\"message\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":\"stop\"}],"
             + "\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}";
+
+    @Test
+    void mountedCredentialsRotateThroughTheExistingHttpAdapter(final @TempDir Path mount) throws Exception {
+        List<String> received = new CopyOnWriteArrayList<>();
+        DisposableServer upstream = HttpServer.create().host("127.0.0.1").port(0).handle((request, response) -> {
+            received.add(request.requestHeaders().get("Authorization"));
+            return response.header("Content-Type", "application/json").sendString(Mono.just(CHAT_REPLY));
+        }).bindNow(TIMEOUT);
+        try (AiSelectorCredentials credentials = new AiSelectorCredentials(new MountedOutboundCredentialProvider(mount))) {
+            String endpoint = "http://127.0.0.1:" + upstream.port();
+            AiProxyPluginHandler handler = new AiProxyPluginHandler(new AiProxyProviderFactory(List.of(new OpenAi())),
+                    new AiProxyProtocolFactory(List.of(new OpenAiChat())), credentials);
+            AiProxyPlugin plugin = plugin(handler);
+            SelectorData selector = selector();
+            selector.setNamespaceId("orders");
+            selector.setPluginName(handler.pluginNamed());
+            selector.setSort(1);
+            selector.setEnabled(true);
+            CommonPluginDataSubscriber sync = new CommonPluginDataSubscriber(List.of(handler), new SelectorMatchCache(), new RuleMatchCache());
+            Files.createDirectory(mount.resolve("account"));
+            for (String version : List.of("v1", "v2")) {
+                Files.write(mount.resolve("account").resolve(version + ".json"), MAPPER.writeValueAsBytes(Map.of(
+                        "name", selector.getId(), "namespaceId", "orders", "provider", "openai", "endpoint", endpoint,
+                        "credentialRef", "account", "credentialVersion", version, "apiKey", "test-" + version)));
+                selector.setHandle(MAPPER.writeValueAsString(Map.of("provider", "OpenAI", "baseUrl", endpoint, "model", "model",
+                        "protocol", OpenAiChat.NAME, "credentialRef", "account", "credentialVersion", version)));
+                sync.onSelectorSubscribe(selector);
+                await().atMost(TIMEOUT).ignoreException(IllegalStateException.class).untilAsserted(() -> {
+                    try (PreparedOutboundCredential.Lease lease = handler.acquireCredential(selector, handler.scopedHandle(selector),
+                            new AiProxyConfigService(handler).resolvePrimaryConfig(handler.scopedHandle(selector)))) {
+                        assertEquals("test-" + version, lease.apply(key -> key));
+                    }
+                });
+                MockServerWebExchange exchange = exchange(false);
+                StepVerifier.create(plugin.doExecute(exchange, mock(ShenyuPluginChain.class), selector, new RuleData())).expectComplete().verify(TIMEOUT);
+                assertEquals(200, exchange.getResponse().getStatusCode().value());
+            }
+            assertEquals(List.of("Bearer test-v1", "Bearer test-v2"), received);
+            SelectorData other = selector();
+            other.setNamespaceId("other");
+            other.setPluginName(handler.pluginNamed());
+            other.setSort(1);
+            other.setEnabled(true);
+            other.setHandle(selector.getHandle());
+            sync.onSelectorSubscribe(other);
+            MockServerWebExchange denied = exchange(false);
+            StepVerifier.create(plugin.doExecute(denied, mock(ShenyuPluginChain.class), other, new RuleData())).expectComplete().verify(TIMEOUT);
+            assertTrue(denied.getResponse().getStatusCode().isError());
+            assertEquals(2, received.size());
+            sync.unSelectorSubscribe(other);
+            sync.unSelectorSubscribe(selector);
+        } finally {
+            upstream.disposeNow(TIMEOUT);
+        }
+    }
+
+    @Test
+    void releasesManagedCredentialWhenABodyIsCancelledOrInvalid() {
+        AtomicReference<PreparedOutboundCredential.Lease> requestLease = new AtomicReference<>();
+        try (AiSelectorCredentials credentials = new AiSelectorCredentials(target -> new PreparedOutboundCredential(target, "test-bound-key"))) {
+            AiProxyPluginHandler handler = new AiProxyPluginHandler(new AiProxyProviderFactory(List.of(new OpenAi())),
+                    new AiProxyProtocolFactory(List.of(new OpenAiChat())), credentials) {
+                @Override
+                public PreparedOutboundCredential.Lease acquireCredential(final SelectorData selector, final AiProxyHandle handle, final AiCommonConfig actual) {
+                    PreparedOutboundCredential.Lease lease = super.acquireCredential(selector, handle, actual);
+                    requestLease.set(lease);
+                    lease.apply(key -> {
+                        actual.setApiKey(key);
+                        assertTrue(!actual.toString().contains("tes") && !actual.toString().contains("-key"));
+                        return true;
+                    });
+                    return lease;
+                }
+            };
+            SelectorData selector = selector();
+            selector.setNamespaceId("orders");
+            selector.setHandle("{\"provider\":\"openai\",\"baseUrl\":\"https://provider.example\",\"credentialRef\":\"orders\",\"credentialVersion\":\"v1\"}");
+            handler.handlerSelector(selector);
+            AiProxyHandle handle = handler.scopedHandle(selector);
+            AiCommonConfig config = new AiProxyConfigService(handler).resolvePrimaryConfig(handle);
+            await().atMost(TIMEOUT).ignoreException(IllegalStateException.class).untilAsserted(() -> {
+                try (PreparedOutboundCredential.Lease lease = handler.acquireCredential(selector, handle, config)) {
+                    assertEquals("test-bound-key", lease.apply(key -> key));
+                }
+            });
+            AiProxyPlugin plugin = plugin(handler);
+            requestLease.set(null);
+            AtomicBoolean bodyCancelled = new AtomicBoolean();
+            MockServerWebExchange stalled = MockServerWebExchange.from(MockServerHttpRequest.post("/chat")
+                    .body(Flux.<org.springframework.core.io.buffer.DataBuffer>never().doOnCancel(() -> bodyCancelled.set(true))));
+            Mono<Void> operation = plugin.doExecute(stalled, mock(ShenyuPluginChain.class), selector, new RuleData());
+            org.junit.jupiter.api.Assertions.assertNull(requestLease.get());
+            Disposable subscription = operation.subscribe();
+            try {
+                assertEquals("test-bound-key", requestLease.get().apply(key -> key));
+            } finally {
+                subscription.dispose();
+            }
+            assertTrue(bodyCancelled.get());
+            assertThrows(IllegalStateException.class, () -> requestLease.get().apply(key -> key));
+            requestLease.set(null);
+            MockServerWebExchange invalid = MockServerWebExchange.from(MockServerHttpRequest.post("/chat").body("{"));
+            StepVerifier.create(plugin.doExecute(invalid, mock(ShenyuPluginChain.class), selector, new RuleData())).expectComplete().verify(TIMEOUT);
+            assertTrue(invalid.getResponse().getStatusCode().isError());
+            assertThrows(IllegalStateException.class, () -> requestLease.get().apply(key -> key));
+        }
+    }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -357,9 +480,12 @@ class AiProxyHttpCompatibilityTest {
     }
 
     private AiProxyPlugin plugin(final AiProxyPluginHandler handler) {
-        AiProxyEngine engine = new AiProxyEngine(new AiProxyProtocolFactory(List.of(new OpenAiChat(), new OpenAiResponses())),
-                new AiProxyProviderFactory(List.of(new OpenAi(), new OpenAiCompatible("ChatOnly"))),
-                protocolRouteResolver(), new WebClientAiProxyTransport(WebClient.builder().build()), Duration.ZERO);
+        AiProxyEngine engine = AiProxyEngine.builder(
+                        new AiProxyProtocolFactory(List.of(new OpenAiChat(), new OpenAiResponses())),
+                        new AiProxyProviderFactory(List.of(new OpenAi(), new OpenAiCompatible("ChatOnly"))),
+                        protocolRouteResolver(), new WebClientAiProxyTransport(WebClient.builder().build()))
+                .retryProperties(new AiProxyRetryProperties(3, 1, Duration.ZERO))
+                .build();
         return new AiProxyPlugin(new AiProxyConfigService(handler), engine, handler);
     }
 

@@ -49,7 +49,6 @@ import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.base.utils.LoadbalancerUtils;
 import org.apache.shenyu.plugin.base.utils.UpstreamAttemptOwner;
-import org.apache.shenyu.plugin.base.utils.UpstreamLabelUtils;
 import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.apache.shenyu.plugin.divide.canary.CanaryDecision;
 import org.apache.shenyu.plugin.divide.canary.CanaryDecisionService;
@@ -69,6 +68,7 @@ import org.springframework.http.HttpStatusCode;
 import reactor.core.publisher.SignalType;
 import org.springframework.http.server.reactive.ServerHttpRequestDecorator;
 import org.springframework.lang.NonNull;
+import org.apache.shenyu.plugin.base.circuitbreaker.ShenyuLocalRejectException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
@@ -164,13 +164,10 @@ public class DividePlugin extends AbstractShenyuPlugin {
         }
         boolean canaryRouting = Objects.nonNull(ruleHandle.getCanary())
                 && CollectionUtils.isEmpty(effectiveExchange.getRequest().getHeaders().get(Constants.SPECIFY_DOMAIN));
+        // Resolve the intent even for an empty pool so rejected requests can be attributed.
         List<Upstream> upstreamList = canaryRouting
-                ? UpstreamCacheManager.getInstance().findAllUpstreamListBySelectorId(selector.getId())
+                ? selectPartition(exchange, selector.getId(), rule.getId(), ruleHandle.getCanary())
                 : UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(selector.getId());
-        if (canaryRouting) {
-            // Resolve the intent even for an empty snapshot so rejected requests can be attributed.
-            upstreamList = selectPartition(exchange, selector.getId(), rule.getId(), ruleHandle.getCanary(), upstreamList);
-        }
         if (CollectionUtils.isEmpty(upstreamList)) {
             if (canaryRouting) {
                 exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
@@ -196,24 +193,24 @@ public class DividePlugin extends AbstractShenyuPlugin {
     }
 
     private List<Upstream> selectPartition(final ServerWebExchange exchange, final String selectorId, final String ruleId,
-                                           final CanaryConfig config, final List<Upstream> upstreams) {
+                                           final CanaryConfig config) {
         long start = System.nanoTime();
         CanaryDecision decision = canaryDecisionService.decide(exchange, ruleId, config);
         long decisionDuration = System.nanoTime() - start;
         CanaryDecision actual = decision;
         Map<String, String> labels = decision == CanaryDecision.CANARY ? config.getCanaryLabels() : config.getStableLabels();
-        List<Upstream> candidates = UpstreamLabelUtils.filter(upstreams, labels);
+        List<Upstream> candidates = UpstreamCacheManager.getInstance().findUpstreamListByLabels(selectorId, labels);
         if (candidates.isEmpty() && decision == CanaryDecision.CANARY && "STABLE".equals(config.getFallbackPolicy())) {
             actual = CanaryDecision.STABLE;
             labels = config.getStableLabels();
-            candidates = UpstreamLabelUtils.filter(upstreams, labels);
+            candidates = UpstreamCacheManager.getInstance().findUpstreamListByLabels(selectorId, labels);
         }
         String rejectReason = candidates.isEmpty()
                 ? (actual == CanaryDecision.CANARY ? CanaryContext.CANARY_POOL_EMPTY : CanaryContext.STABLE_POOL_EMPTY) : null;
         exchange.getAttributes().put(Constants.SHENYU_CANARY_CONTEXT, new CanaryContext(selectorId, ruleId, decision.getName(), null,
                 actual != decision && !candidates.isEmpty() ? CanaryContext.CANARY_POOL_EMPTY : null, rejectReason, decisionDuration));
         // Retry the resolved partition, including an initial fallback, without repeating the decision.
-        exchange.getAttributes().put(UpstreamRoutingContext.ATTRIBUTE, new UpstreamRoutingContext(selectorId, labels));
+        exchange.getAttributes().put(UpstreamRoutingContext.ATTRIBUTE, DividePluginDataHandler.routingContext(selectorId, labels));
         // Resolve the pool before circuit-breaker probes and load balancing; neither may escape it.
         return candidates;
     }
@@ -278,6 +275,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
         // set the http timeout
         exchange.getAttributes().put(Constants.HTTP_TIME_OUT, ruleHandle.getTimeout());
         exchange.getAttributes().put(Constants.HTTP_RETRY, ruleHandle.getRetry());
+        exchange.getAttributes().put(Constants.PRESERVE_RAW_QUERY, ruleHandle.isPreserveRawQuery());
         // set retry strategy stuff
         exchange.getAttributes().put(Constants.HTTP_RETRY_BACK_OFF_SPEC, StringUtils.defaultIfEmpty(ruleHandle.getRetryBackOffSpec(), HttpRetryBackoffSpecEnum.getDefault()));
         exchange.getAttributes().put(Constants.RETRY_STRATEGY, StringUtils.defaultIfEmpty(ruleHandle.getRetryStrategy(), RetryEnum.CURRENT.getName()));
@@ -601,7 +599,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
                                 if (forwarded > maxSize) {
                                     DataBufferUtils.release(buffer);
                                     LOG.error("request entity is too large");
-                                    throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "request entity is too large");
+                                    throw new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE, "request entity is too large");
                                 }
                             });
                 });
