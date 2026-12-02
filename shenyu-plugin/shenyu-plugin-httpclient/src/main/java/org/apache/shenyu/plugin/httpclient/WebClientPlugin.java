@@ -189,8 +189,11 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
                 })
                 // cover DefaultResponseSpec#DEFAULT_STATUS_HANDLER
                 .onRawStatus(httpStatus -> httpStatus >= 400, clientResponse -> Mono.empty());
-        return responseSpec.toEntityFlux(DataBuffer.class)
-                .map(entity -> Objects.isNull(attempt) ? entity : ownResponse(entity, attempt, Objects.nonNull(operation) && Objects.nonNull(operation.get())))
+        HttpRouteDeadline attempt = exchange.getAttribute(HttpRouteDeadline.ATTEMPT);
+        // the client is resolved and a deadline is admitted by now: from this point on every
+        // transport subscription is one observed attempt (#8209)
+        return observeAttempt(exchange, uri, httpMethod, responseSpec.toEntityFlux(DataBuffer.class)
+                .map(entity -> Objects.isNull(attempt) ? entity : ownResponse(entity, attempt, Objects.nonNull(operation) && Objects.nonNull(operation.get()))));
                 .flatMap(fluxResponseEntity -> {
                     if (fluxResponseEntity.getStatusCode().is2xxSuccessful()) {
                         exchange.getAttributes().put(Constants.CLIENT_RESPONSE_RESULT_TYPE, ResultEnum.SUCCESS.getName());
@@ -205,7 +208,7 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
                     });
                     exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, fluxResponseEntity);
                     return Mono.just(fluxResponseEntity);
-                });
+                }));
     }
 
     private ResponseEntity<Flux<DataBuffer>> ownResponse(final ResponseEntity<Flux<DataBuffer>> entity, final HttpRouteDeadline attempt,
