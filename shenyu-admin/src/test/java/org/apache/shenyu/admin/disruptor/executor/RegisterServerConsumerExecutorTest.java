@@ -330,15 +330,20 @@ class RegisterServerConsumerExecutorTest {
                 .contextPath("/unsupported").rpcType("http").namespaceId("default")
                 .readinessProbe(Map.of("type", "unknown")).build();
 
+        URIRegisterDTO supportedCapability = URIRegisterDTO.builder()
+                .contextPath("/supported").rpcType("http").namespaceId("default")
+                .readinessProbe(Map.of("type", "HTTP", "method", "GET", "path", "/readyz", "expectedStatus", "200")).build();
+
         List<DataTypeParent> data = new ArrayList<>();
         data.add(validURI);
         data.add(invalidURI);
         data.add(unsupportedCapability);
+        data.add(supportedCapability);
 
         final RegisterServerConsumerExecutor executor = (RegisterServerConsumerExecutor) factory.create();
         executor.setData(data);
         executor.run();
 
-        verify(mockSubscriber).executor(List.of(validURI));
+        verify(mockSubscriber).executor(List.of(validURI, supportedCapability));
     }
 }

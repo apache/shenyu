@@ -31,10 +31,10 @@ import org.apache.shenyu.admin.model.entity.DiscoveryDO;
 import org.apache.shenyu.admin.model.entity.PluginDO;
 import org.apache.shenyu.admin.model.entity.RegistrationFencingTargetDO;
 import org.apache.shenyu.admin.model.entity.SelectorDO;
+import org.apache.shenyu.admin.register.UriRegistrationValidator;
 import org.apache.shenyu.admin.service.register.FencedRegisterService;
 import org.apache.shenyu.admin.utils.CommonUpstreamUtils;
 import org.apache.shenyu.admin.model.enums.DiscoveryTypeEnum;
-import org.apache.shenyu.common.dto.convert.rule.impl.ReadinessProbePolicy;
 import org.apache.shenyu.common.utils.ContextPathUtils;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.PluginNameAdapter;
@@ -295,9 +295,7 @@ public class RegistrationFencingServiceImpl implements RegistrationFencingServic
         if (!ownsSession(target, request, principalId)) {
             return error(RegistrationFencingProtocol.STALE_SESSION, "session is not active");
         }
-        try {
-            ReadinessProbePolicy.descriptor(request.payload().getReadinessProbe());
-        } catch (IllegalArgumentException error) {
+        if (!UriRegistrationValidator.hasValidReadinessProbe(request.payload())) {
             return error(RegistrationFencingProtocol.INVALID_REQUEST, "Invalid readiness capability");
         }
         URIRegisterDTO payload = canonicalPayload(request.payload());

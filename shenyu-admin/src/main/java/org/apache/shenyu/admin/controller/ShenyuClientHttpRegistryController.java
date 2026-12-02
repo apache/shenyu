@@ -21,10 +21,10 @@ import jakarta.annotation.Resource;
 
 import org.apache.shenyu.admin.model.vo.NamespaceVO;
 import org.apache.shenyu.admin.register.ShenyuClientServerRegisterPublisher;
+import org.apache.shenyu.admin.register.UriRegistrationValidator;
 import org.apache.shenyu.admin.service.NamespaceService;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.common.constant.Constants;
-import org.apache.shenyu.common.dto.convert.rule.impl.ReadinessProbePolicy;
 import org.apache.shenyu.register.common.dto.ApiDocRegisterDTO;
 import org.apache.shenyu.register.common.dto.DiscoveryConfigRegisterDTO;
 import org.apache.shenyu.register.common.dto.McpToolsRegisterDTO;
@@ -82,9 +82,7 @@ public class ShenyuClientHttpRegistryController {
     @PostMapping(RegistrationProtocol.URI_PATH)
     @ResponseBody
     public String registerURI(@RequestBody final URIRegisterDTO uriRegisterDTO) {
-        try {
-            ReadinessProbePolicy.descriptor(uriRegisterDTO.getReadinessProbe());
-        } catch (IllegalArgumentException invalidDescriptor) {
+        if (!UriRegistrationValidator.hasValidReadinessProbe(uriRegisterDTO)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid readiness capability");
         }
         if (Objects.isNull(uriRegisterDTO.getNamespaceId())) {
