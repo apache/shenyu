@@ -4,9 +4,11 @@ Agent Gateway and AI Proxy can emit metadata-only invocation audit events when `
 
 ## Record contract
 
-Every event has schema version `2`, a logical request id, selector/rule ids, configuration version, policy version, target, decision, bounded outcome/reason, optional HTTP status, and timestamp. Logical records are terminal results; attempt records are separately numbered and correlated by the same request id.
+Logical and attempt events have schema version `2`, a logical request id, selector/rule ids, configuration version, policy version, target, decision, bounded outcome/reason, optional HTTP status, and timestamp. Logical records are terminal results; attempt records are separately numbered and correlated by the same request id.
 
 For a registry-rendered AI request, the logical record and each actual upstream attempt carry the effective `promptId` and `promptVersion`. A cache hit emits the logical record with the same captured revision. Other requests omit these fields.
+
+Schema version `3` adds non-terminal `GOVERNANCE` observations. Their outcome is a policy result (`ALLOW`, `WOULD_DENY`, `DENY`). They share the request id for correlation and are excluded from logical calls, attempts and billable usage. Consumers that do not support version 3 must skip these records.
 
 Trusted tenant and subject are included when a server-side identity adapter resolves them. No prompt, arguments, response body, credential, raw API key, header map, or trace id is stored. W3C trace ids are correlation-only when used by tracing, never identity.
 

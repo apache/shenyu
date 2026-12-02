@@ -115,8 +115,9 @@ public class HttpSyncDataService implements SyncDataService {
                 authDataSubscribers,
                 proxySelectorDataSubscribers,
                 discoveryUpstreamDataSubscribers,
-                aiProxyApiKeyDataSubscribers
-        ).forNamespace(StringUtils.defaultIfBlank(shenyuConfig.getNamespace(), Constants.SYS_DEFAULT_NAMESPACE_ID));
+                aiProxyApiKeyDataSubscribers,
+                StringUtils.defaultIfBlank(shenyuConfig.getNamespace(), Constants.SYS_DEFAULT_NAMESPACE_ID)
+        );
         this.serverList = Lists.newArrayList(Splitter.on(",").split(httpConfig.getUrl()));
         this.okHttpClient = okHttpClient;
         this.shenyuConfig = shenyuConfig;

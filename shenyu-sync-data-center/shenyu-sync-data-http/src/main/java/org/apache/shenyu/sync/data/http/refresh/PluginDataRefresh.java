@@ -63,10 +63,6 @@ public class PluginDataRefresh extends AbstractDataRefresh<PluginData> {
         this.namespace = namespace;
     }
 
-    PluginDataRefresh scoped(final String connectionNamespace) {
-        return new PluginDataRefresh(pluginDataSubscriber, connectionNamespace);
-    }
-
     @Override
     public synchronized Boolean refresh(final JsonObject data) {
         if (Objects.isNull(namespace)) {

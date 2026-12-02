@@ -84,9 +84,10 @@ public class SpringMvcContract extends Contract.BaseContract {
             if (StringUtils.isNotBlank(pathValue)) {
                 pathValue = resolve(pathValue);
                 // Append path from @RequestMapping if value is present on method
-                if (!pathValue.startsWith("/")
-                        && StringUtils.isNotBlank(shenyuClientFactoryBean.getPath())
-                        && !shenyuClientFactoryBean.getPath().endsWith("/")) {
+                final String clientPath = shenyuClientFactoryBean.getPath();
+                final boolean clientPathEndsWithSlash = Objects.nonNull(clientPath) && clientPath.endsWith("/");
+                if (!StringUtils.isAllBlank(clientPath, pathValue)
+                        && !pathValue.startsWith("/") && !clientPathEndsWithSlash) {
                     pathValue = "/" + pathValue;
                 }
                 requestTemplate.setPath(pathValue);

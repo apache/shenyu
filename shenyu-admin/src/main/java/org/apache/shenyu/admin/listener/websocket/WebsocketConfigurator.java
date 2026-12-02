@@ -25,6 +25,7 @@ import jakarta.websocket.server.HandshakeRequest;
 import jakarta.websocket.server.ServerEndpointConfig;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.config.properties.WebsocketSyncProperties;
+import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.exception.ShenyuException;
@@ -60,20 +61,27 @@ public class WebsocketConfigurator extends ServerEndpointConfig.Configurator imp
     @Autowired
     private WebsocketSyncProperties websocketSyncProperties;
 
+    @Autowired
+    private MachineAccessPolicy machineAccessPolicy;
+
     @Override
     public void modifyHandshake(final ServerEndpointConfig sec, final HandshakeRequest request, final HandshakeResponse response) {
-        checkSyncToken(request);
         HttpSession httpSession = (HttpSession) request.getHttpSession();
-        String namespace = (String) httpSession.getAttribute(Constants.SHENYU_NAMESPACE_ID);
+        final String namespaceId = Objects.isNull(httpSession) ? null : (String) httpSession.getAttribute(Constants.SHENYU_NAMESPACE_ID);
+        // scoped path: a dashboard access token validated against the machine policy replaces
+        // the legacy shared-token handshake; without one the legacy check stays authoritative
+        if (!getMachineAccessPolicy().tryScopedHandshake(getHeader(request.getHeaders(), Constants.X_ACCESS_TOKEN), namespaceId)) {
+            checkSyncToken(request);
+        }
         boolean capable = Constants.PROMPT_REGISTRY_V1.equals(getHeader(request.getHeaders(), Constants.X_SHENYU_PROMPT_REGISTRY));
         PromptRegistryPolicy policy = SpringBeanUtils.getInstance().getBean(PromptRegistryPolicy.class);
-        if (Objects.nonNull(policy) && Objects.nonNull(namespace) && policy.getNamespaces().containsKey(namespace) && !capable) {
+        if (Objects.nonNull(policy) && Objects.nonNull(namespaceId) && policy.getNamespaces().containsKey(namespaceId) && !capable) {
             throw new ShenyuException("Gateway lacks the required prompt registry capability");
         }
         sec.getUserProperties().put(Constants.X_SHENYU_PROMPT_REGISTRY, capable);
         sec.getUserProperties().put(WebsocketListener.CLIENT_IP_NAME, httpSession.getAttribute(WebsocketListener.CLIENT_IP_NAME));
         sec.getUserProperties().put(Constants.CLIENT_PORT_NAME, httpSession.getAttribute(Constants.CLIENT_PORT_NAME));
-        sec.getUserProperties().put(Constants.SHENYU_NAMESPACE_ID, namespace);
+        sec.getUserProperties().put(Constants.SHENYU_NAMESPACE_ID, namespaceId);
         sec.getUserProperties().put(Constants.X_SHENYU_DISCOVERY_PAYLOAD,
                 Constants.COMPACT_DISCOVERY_PAYLOAD_V1.equals(getHeader(request.getHeaders(), Constants.X_SHENYU_DISCOVERY_PAYLOAD)));
         super.modifyHandshake(sec, request, response);
@@ -115,6 +123,11 @@ public class WebsocketConfigurator extends ServerEndpointConfig.Configurator imp
         if (StringUtils.isBlank(requestToken) || !isSameToken(configuredToken, requestToken)) {
             throw new ShenyuException("websocket sync token is invalid");
         }
+    }
+
+    private MachineAccessPolicy getMachineAccessPolicy() {
+        return Optional.ofNullable(machineAccessPolicy)
+                .orElseGet(() -> SpringBeanUtils.getInstance().getBean(MachineAccessPolicy.class));
     }
 
     private WebsocketSyncProperties getWebsocketSyncProperties() {
