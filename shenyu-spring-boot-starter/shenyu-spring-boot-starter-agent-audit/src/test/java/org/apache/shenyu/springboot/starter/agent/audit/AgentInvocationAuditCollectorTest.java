@@ -103,9 +103,9 @@ class AgentInvocationAuditCollectorTest {
             collector.record(AgentInvocationAuditEvent.logical().requestId("one").outcome("SERVER_ERROR").build());
             await().atMost(Duration.ofSeconds(5)).until(() -> delivered.size() == 2);
             assertEquals(1, delivered.stream().filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL).count());
-            assertEquals(3, delivered.get(0).getSchemaVersion());
+            assertEquals(AgentInvocationAuditEvent.GOVERNANCE_SCHEMA_VERSION, delivered.get(0).getSchemaVersion());
             assertEquals("WOULD_DENY", delivered.get(0).getOutcome());
-            assertEquals(2, delivered.get(1).getSchemaVersion());
+            assertEquals(AgentInvocationAuditEvent.SCHEMA_VERSION, delivered.get(1).getSchemaVersion());
             assertEquals("SERVER_ERROR", delivered.get(1).getOutcome());
         }
     }
