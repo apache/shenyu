@@ -138,6 +138,30 @@ public class SwaggerImportServiceImplTest {
     }
 
     @Test
+    public void importSwaggerShouldPrefixProjectNameWithSlash() throws IOException {
+        httpUtils.setResponse(response(responseBody(
+                SWAGGER_JSON, SWAGGER_JSON.getBytes(StandardCharsets.UTF_8).length, JSON_UTF_8)));
+        SwaggerImportRequest request = request();
+        request.setProjectName("inventory");
+
+        service.importSwagger(request);
+
+        assertEquals("/inventory", docManager.instance.getContextPath());
+    }
+
+    @Test
+    public void importSwaggerShouldKeepTheLeadingSlashOfProjectName() throws IOException {
+        httpUtils.setResponse(response(responseBody(
+                SWAGGER_JSON, SWAGGER_JSON.getBytes(StandardCharsets.UTF_8).length, JSON_UTF_8)));
+        SwaggerImportRequest request = request();
+        request.setProjectName("/inventory");
+
+        service.importSwagger(request);
+
+        assertEquals("/inventory", docManager.instance.getContextPath());
+    }
+
+    @Test
     public void importSwaggerShouldRejectKnownContentLengthGreaterThanLimit() throws IOException {
         ReflectionTestUtils.setField(service, "maxSwaggerBodySize", 10L);
         httpUtils.setResponse(response(responseBody("small", 11L, JSON_UTF_8)));
