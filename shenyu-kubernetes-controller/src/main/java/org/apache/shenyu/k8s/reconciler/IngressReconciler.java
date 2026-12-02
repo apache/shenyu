@@ -619,10 +619,7 @@ public class IngressReconciler implements Reconciler {
                 .orElseGet(HashSet::new);
         Set<String> newDomainSet = new HashSet<>();
         for (SslCrtAndKeyStream sslCrtAndKeyStream : CollectionUtils.emptyIfNull(shenyuMemoryConfig.getTlsConfigList())) {
-            final String domain = sslCrtAndKeyStream.getDomain();
-            if (newDomainSet.add(domain) && !oldDomainSet.contains(domain)) {
-                IngressSecretCache.getInstance().getAndIncrementDomainNums(domain);
-            }
+            newDomainSet.add(sslCrtAndKeyStream.getDomain());
             applyTlsCertificate(namespace, ingressName, sslCrtAndKeyStream);
         }
 
@@ -636,6 +633,14 @@ public class IngressReconciler implements Reconciler {
             }
         }
 
+        // Derive the reference counts from the stored sets: a domain that is newly stored but was
+        // not counted before is incremented, so it can always be decremented exactly once when the
+        // Ingress later drops it.
+        for (String domain : newDomainSet) {
+            if (!oldDomainSet.contains(domain)) {
+                IngressSecretCache.getInstance().getAndIncrementDomainNums(domain);
+            }
+        }
         Set<String> removedDomainSet = new HashSet<>(oldDomainSet);
         removedDomainSet.removeAll(newDomainSet);
         for (String domain : removedDomainSet) {

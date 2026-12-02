@@ -60,8 +60,10 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -83,7 +85,8 @@ class IngressReconcilerTlsTest {
 
     @AfterEach
     void cleanUp() {
-        for (String name : List.of("keep-ingress", "multi-ingress", "invalid-ingress", "valid-ingress", "deleted-ingress")) {
+        for (String name : List.of("keep-ingress", "multi-ingress", "invalid-ingress", "valid-ingress", "deleted-ingress",
+                "retain-ingress", "retain-delete-ingress", "never-counted-ingress")) {
             IngressCache.getInstance().remove(NAMESPACE, name);
             IngressSecretCache.getInstance().removeDomainByIngress(NAMESPACE, name);
             IngressSelectorCache.getInstance().remove(NAMESPACE, name, DIVIDE);
@@ -152,6 +155,61 @@ class IngressReconcilerTlsTest {
         assertFalse(IngressSecretCache.getInstance().isTlsDirty(NAMESPACE, "deleted-ingress"));
     }
 
+    @Test
+    void shouldCleanUpWhenTheFirstReconcileCouldNotReadTheSecret() {
+        String name = "never-counted-ingress";
+        ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
+        V1Ingress declared = tlsIngress(name, "never.example.com", "tls-missing");
+        reconciler(declared, parser(List.of(configWithoutTls())), mapping).reconcile(new Request(NAMESPACE, name));
+
+        V1Ingress removed = plainIngress(name);
+        assertDoesNotThrow(() -> reconciler(removed, parser(List.of(configWithoutTls())), mapping)
+                .reconcile(new Request(NAMESPACE, name)));
+    }
+
+    @Test
+    void shouldRemoveTlsWithoutExceptionWhenTheDomainWasRetainedThroughAnUnreadableSecret() throws IOException {
+        String name = "retain-ingress";
+        String domain = "retain.example.com";
+        ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
+        V1Ingress declared = tlsIngress(name, domain, "tls-retain");
+        reconciler(declared, parser(List.of(configWithTls(domain, resource(CERTIFICATE_CHAIN), resource(PRIVATE_KEY)))), mapping)
+                .reconcile(new Request(NAMESPACE, name));
+        assertNotNull(resolve(mapping, domain));
+
+        // The Secret becomes unreadable while the Ingress still declares the host.
+        IngressSecretCache.getInstance().markTlsDirty(NAMESPACE, name);
+        reconciler(declared, parser(List.of(configWithoutTls())), mapping).reconcile(new Request(NAMESPACE, name));
+        assertNotNull(resolve(mapping, domain));
+
+        // Removing the TLS block must decrement the retained domain instead of throwing.
+        V1Ingress removed = plainIngress(name);
+        assertDoesNotThrow(() -> reconciler(removed, parser(List.of(configWithoutTls())), mapping)
+                .reconcile(new Request(NAMESPACE, name)));
+        assertNull(resolve(mapping, domain));
+        Set<String> stored = IngressSecretCache.getInstance().getDomainByIngress(NAMESPACE, name);
+        assertTrue(Objects.isNull(stored) || !stored.contains(domain));
+    }
+
+    @Test
+    void shouldDeleteIngressWithoutExceptionWhenTheDomainWasRetainedThroughAnUnreadableSecret() throws IOException {
+        String name = "retain-delete-ingress";
+        String domain = "retain-delete.example.com";
+        ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
+        V1Ingress declared = tlsIngress(name, domain, "tls-retain-delete");
+        reconciler(declared, parser(List.of(configWithTls(domain, resource(CERTIFICATE_CHAIN), resource(PRIVATE_KEY)))), mapping)
+                .reconcile(new Request(NAMESPACE, name));
+        IngressSecretCache.getInstance().markTlsDirty(NAMESPACE, name);
+        reconciler(declared, parser(List.of(configWithoutTls())), mapping).reconcile(new Request(NAMESPACE, name));
+        assertNotNull(resolve(mapping, domain));
+
+        // Deleting the Ingress must decrement the retained domain instead of throwing.
+        assertDoesNotThrow(() -> reconciler(null, parser(Collections.emptyList()), mapping)
+                .reconcile(new Request(NAMESPACE, name)));
+        assertNull(resolve(mapping, domain));
+        assertNull(IngressSecretCache.getInstance().getDomainByIngress(NAMESPACE, name));
+    }
+
     private static ShenyuMemoryConfig configWithTls(final String domain, final byte[] certificate, final byte[] key) {
         return config(new SslCrtAndKeyStream(domain, new ByteArrayInputStream(certificate), new ByteArrayInputStream(key)));
     }
@@ -210,6 +268,15 @@ class IngressReconcilerTlsTest {
         V1Ingress ingress = new V1IngressBuilder().withNewMetadata().withName(name).withNamespace(NAMESPACE)
                 .withAnnotations(annotations).endMetadata().build();
         ingress.setSpec(spec);
+        return ingress;
+    }
+
+    private static V1Ingress plainIngress(final String name) {
+        Map<String, String> annotations = new HashMap<>();
+        annotations.put("kubernetes.io/ingress.class", "shenyu");
+        V1Ingress ingress = new V1IngressBuilder().withNewMetadata().withName(name).withNamespace(NAMESPACE)
+                .withAnnotations(annotations).endMetadata().build();
+        ingress.setSpec(new V1IngressSpec());
         return ingress;
     }
 
