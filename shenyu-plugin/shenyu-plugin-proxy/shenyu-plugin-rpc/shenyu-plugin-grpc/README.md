@@ -10,12 +10,17 @@ The gRPC plugin configuration accepts two positive values:
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `retirementGraceMillis` | `30000` | Grace before the retired channel is forcefully shut down. This value is captured when a client retires. |
-| `maxRetiredClientsPerSelector` | `2` | Capacity for retired clients of one selector. A lower setting applies to subsequent admissions while already-retired channels drain. |
+| `maxRetiredClientsPerSelector` | `2` | Normal retirement capacity per selector. A lower setting applies to subsequent admissions while already-retired channels drain. |
 
 Missing or non-positive values use the defaults. The gateway checks retired
-channels once per second. It observes channel termination before freeing a slot.
+channels once per second. After grace expires it makes up to three forced
+shutdown attempts on successive checks. If shutdown is still pending after these
+attempts, a selector at its normal retirement limit can create one active
+replacement. The total remains bounded by the retirement limit plus one
+channel. All retired channels remain tracked until actual termination.
 If an active client was removed and all slots are full, creation waits for a
-slot. A new removal cancels that waiting creation. Disabling and re-enabling the
-plugin preserves requested selectors; deleting the plugin drops those requests.
+slot. A new removal cancels that waiting creation. Re-enabling the plugin restores
+requested selectors before returning when capacity is available. Deleting the
+plugin drops those requests.
 An ordinary discovery refresh keeps the existing active client. Calls cancelled
 at the grace deadline are never replayed.

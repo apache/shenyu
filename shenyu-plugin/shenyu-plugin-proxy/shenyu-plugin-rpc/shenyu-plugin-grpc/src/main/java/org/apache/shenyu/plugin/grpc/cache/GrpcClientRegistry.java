@@ -37,6 +37,8 @@ final class GrpcClientRegistry {
 
     private static final Logger LOG = LoggerFactory.getLogger(GrpcClientRegistry.class);
 
+    private static final int MAX_FORCE_ATTEMPTS = 3;
+
     private final ConcurrentMap<String, ShenyuGrpcClient> active;
 
     private final Map<String, List<RetiredClient>> retired = new HashMap<>();
@@ -76,14 +78,23 @@ final class GrpcClientRegistry {
             return;
         }
         removeTerminated(selectorId);
-        if (!enabled || retired.getOrDefault(selectorId, List.of()).size() >= maxRetired) {
+        List<RetiredClient> generations = retired.getOrDefault(selectorId, List.of());
+        if (!enabled || atCapacity(generations)) {
             if (pending.add(selectorId) && enabled) {
-                LOG.warn("Deferring gRPC client creation: retiring generations are at capacity");
+                LOG.warn("Deferring gRPC client creation for selector {} with {} retired clients", selectorId, generations.size());
             }
             return;
         }
         pending.remove(selectorId);
         active.put(selectorId, clientFactory.apply(selectorId));
+    }
+
+    private boolean atCapacity(final List<RetiredClient> generations) {
+        if (generations.size() < maxRetired) {
+            return false;
+        }
+        // Reserve one recovery slot for an exhausted shutdown while still tracking the channel.
+        return generations.size() > maxRetired || generations.stream().noneMatch(RetiredClient::shutdownExhausted);
     }
 
     void remove(final String selectorId) {
@@ -101,6 +112,7 @@ final class GrpcClientRegistry {
 
     private void setEnabled(final boolean enabled, final boolean retainSelectors) {
         List<ShenyuGrpcClient> clients = new ArrayList<>();
+        Set<String> restore;
         synchronized (this) {
             this.enabled = enabled;
             if (!enabled) {
@@ -113,8 +125,10 @@ final class GrpcClientRegistry {
                     clients.add(retire(selectorId));
                 }
             }
+            restore = enabled ? new HashSet<>(pending) : Set.of();
         }
         clients.forEach(this::closeGracefully);
+        restore.forEach(this::resume);
     }
 
     void removePlugin() {
@@ -122,16 +136,15 @@ final class GrpcClientRegistry {
     }
 
     void reap() {
-        List<ShenyuGrpcClient> expired = new ArrayList<>();
+        List<RetiredClient> expired = new ArrayList<>();
         Set<String> retry;
         synchronized (this) {
             long now = nanoTime.getAsLong();
             for (String selectorId : new ArrayList<>(retired.keySet())) {
                 removeTerminated(selectorId);
                 for (RetiredClient entry : retired.getOrDefault(selectorId, List.of())) {
-                    if (!entry.forced && now - entry.started >= entry.graceNanos) {
-                        entry.forced = true;
-                        expired.add(entry.client);
+                    if (!entry.shutdownExhausted() && now - entry.started >= entry.graceNanos) {
+                        expired.add(entry);
                     }
                 }
             }
@@ -179,13 +192,20 @@ final class GrpcClientRegistry {
         }
     }
 
-    private void forceExpired(final ShenyuGrpcClient client) {
+    private void forceExpired(final RetiredClient entry) {
+        ShenyuGrpcClient client = entry.client;
         if (!client.isTerminated()) {
-            LOG.warn("gRPC client retirement grace expired with {} outstanding calls", client.activeCalls());
             try {
                 client.forceShutdown();
             } catch (RuntimeException ex) {
                 LOG.warn("Forced gRPC client shutdown failed", ex);
+            } finally {
+                synchronized (this) {
+                    entry.forceAttempts++;
+                }
+            }
+            if (entry.shutdownExhausted() && !client.isTerminated()) {
+                LOG.warn("Exhausted gRPC client shutdown attempts with {} outstanding calls", client.activeCalls());
             }
         }
     }
@@ -198,12 +218,16 @@ final class GrpcClientRegistry {
 
         private final long graceNanos;
 
-        private boolean forced;
+        private int forceAttempts;
 
         private RetiredClient(final ShenyuGrpcClient client, final long started, final long graceNanos) {
             this.client = client;
             this.started = started;
             this.graceNanos = graceNanos;
+        }
+
+        private boolean shutdownExhausted() {
+            return forceAttempts >= MAX_FORCE_ATTEMPTS;
         }
     }
 }

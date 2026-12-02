@@ -46,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -104,7 +105,6 @@ class GrpcClientRegistryTest {
 
         clock.set(GRACE.toNanos());
         registry.reap();
-        registry.reap();
         verify(first).forceShutdown();
         assertNull(registry.get(SELECTOR));
         verify(factory).apply(SELECTOR);
@@ -147,8 +147,43 @@ class GrpcClientRegistryTest {
         verify(factory).apply(SELECTOR);
 
         registry.setEnabled(true);
-        registry.reap();
         assertSame(second, registry.get(SELECTOR));
+    }
+
+    @Test
+    void testShutdownFailureRetriesAndAllowsBoundedRecovery() {
+        ShenyuGrpcClient third = mock(ShenyuGrpcClient.class);
+        when(factory.apply(SELECTOR)).thenReturn(first, second, third);
+        doThrow(new IllegalStateException("shutdown failed")).when(first).forceShutdown();
+        registry.init(SELECTOR);
+        registry.remove(SELECTOR);
+        registry.init(SELECTOR);
+
+        clock.set(GRACE.toNanos());
+        registry.reap();
+        registry.reap();
+        registry.reap();
+        registry.reap();
+
+        verify(first, times(3)).forceShutdown();
+        assertSame(second, registry.get(SELECTOR));
+
+        registry.remove(SELECTOR);
+        registry.init(SELECTOR);
+        clock.addAndGet(GRACE.toNanos());
+        registry.reap();
+        registry.reap();
+        registry.reap();
+        registry.reap();
+
+        assertNull(registry.get(SELECTOR));
+        verify(factory, times(2)).apply(SELECTOR);
+        verify(first, times(3)).forceShutdown();
+
+        when(first.isTerminated()).thenReturn(true);
+        registry.reap();
+        verify(factory, times(3)).apply(SELECTOR);
+        assertSame(third, registry.get(SELECTOR));
     }
 
     @Test
