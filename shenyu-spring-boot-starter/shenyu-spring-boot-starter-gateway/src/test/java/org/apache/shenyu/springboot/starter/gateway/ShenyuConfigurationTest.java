@@ -20,6 +20,7 @@ package org.apache.shenyu.springboot.starter.gateway;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.plugin.api.RemoteAddressResolver;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
+import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.web.controller.LocalAppAuthController;
 import org.apache.shenyu.web.controller.LocalMetadataController;
@@ -191,6 +192,22 @@ public class ShenyuConfigurationTest {
             ShenyuResult<?> shenyuResult = context.getBean(ShenyuResult.class);
             assertEquals(CustomShenyuResultConfig.CustomShenyuResult.class, shenyuResult.getClass());
         });
+    }
+
+    @Test
+    public void testPluginDataSubscriberIsResolvableByConcreteType() {
+        baseRunner()
+                .withUserConfiguration(ConcreteSubscriberConsumer.class)
+                .run(context -> assertNotNull(context.getBean("concreteSubscriberConsumer")));
+    }
+
+    @Configuration
+    static class ConcreteSubscriberConsumer {
+
+        @Bean
+        public String concreteSubscriberConsumer(final CommonPluginDataSubscriber subscriber) {
+            return subscriber.getClass().getSimpleName();
+        }
     }
 
     @Configuration
