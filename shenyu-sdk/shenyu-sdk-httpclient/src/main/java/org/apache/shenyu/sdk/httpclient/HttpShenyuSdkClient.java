@@ -17,7 +17,6 @@
 
 package org.apache.shenyu.sdk.httpclient;
 
-import org.apache.commons.lang3.StringUtils;
 import org.apache.http.Header;
 import org.apache.http.HttpResponse;
 import org.apache.http.client.config.RequestConfig;
@@ -159,7 +158,7 @@ public class HttpShenyuSdkClient extends AbstractShenyuSdkClient {
                 requestBuilder.addHeader(name, value);
             }
         }
-        if (StringUtils.isNotBlank(body)) {
+        if (Objects.nonNull(body) && !body.isEmpty()) {
             requestBuilder.setEntity(createStringEntity(body, requestBuilder.getFirstHeader("Content-Type")));
         }
         Future<HttpResponse> execute = httpAsyncClient.execute(requestBuilder.build(), new FutureCallback<>() {
