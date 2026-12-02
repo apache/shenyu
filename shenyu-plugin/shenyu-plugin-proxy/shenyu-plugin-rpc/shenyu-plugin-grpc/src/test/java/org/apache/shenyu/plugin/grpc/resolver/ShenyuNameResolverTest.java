@@ -115,10 +115,9 @@ public class ShenyuNameResolverTest {
         resolver.start(listener);
         updateUpstream("127.0.0.1:8080");
 
-        cache.invalidate(APP_NAME);
+        cache.handlerUpstream(APP_NAME, Collections.emptyList());
         resolver.refresh();
         updateUpstream("127.0.0.1:8080");
-        resolver.refresh();
 
         verify(listener, times(2)).onResult(any(NameResolver.ResolutionResult.class));
         ArgumentCaptor<Status> error = ArgumentCaptor.forClass(Status.class);

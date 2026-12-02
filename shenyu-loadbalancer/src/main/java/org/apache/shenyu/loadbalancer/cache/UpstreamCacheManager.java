@@ -87,12 +87,11 @@ public final class UpstreamCacheManager {
     private Integer printInterval;
 
     private UpstreamCacheManager() {
-        initHealthCheck();
+        this(Optional.ofNullable(Singleton.INST.<ShenyuConfig>get(ShenyuConfig.class)).orElseGet(ShenyuConfig::new).getUpstreamCheck());
+        scheduleHealthCheck();
     }
 
-    private void initHealthCheck() {
-        ShenyuConfig shenyuConfig = Optional.ofNullable(Singleton.INST.get(ShenyuConfig.class)).orElse(new ShenyuConfig());
-        UpstreamCheck upstreamCheck = shenyuConfig.getUpstreamCheck();
+    UpstreamCacheManager(final UpstreamCheck upstreamCheck) {
         checkEnable = upstreamCheck.getEnabled();
         poolSize = upstreamCheck.getPoolSize();
         checkTimeout = upstreamCheck.getTimeout();
@@ -102,7 +101,6 @@ public final class UpstreamCacheManager {
         printEnable = upstreamCheck.getPrintEnabled();
         printInterval = upstreamCheck.getPrintInterval();
         createTask();
-        scheduleHealthCheck();
     }
 
     private void createTask() {
@@ -377,6 +375,11 @@ public final class UpstreamCacheManager {
 
     private void processOfflineUpstreams(final String selectorId, final List<Upstream> offlineUpstreamList,
                                          final List<Upstream> existUpstreamList) {
+        if (!checkEnable) {
+            // Without local probes, only a subsequent online update can re-admit an offline node.
+            offlineUpstreamList.forEach(upstream -> task.triggerRemoveOne(selectorId, upstream));
+            return;
+        }
         Map<UpstreamIdentity, Upstream> currentUnhealthyMap = getCurrentUnhealthyMap(selectorId);
         Set<UpstreamIdentity> existUpstreamSet = existUpstreamList.stream().map(Upstream::identity).collect(Collectors.toSet());
 
