@@ -146,7 +146,9 @@ The module tests cover:
   detail that never carries response values;
 - a real shadow target (WireMock): mirroring with the shadow marker header,
   `MATCH`/`MISMATCH` reporting, a timeout reported as `SHADOW_FAILED`, non-blocking
-  dispatch, queue overflow and rejection after close.
+  dispatch and queue overflow;
+- rejection after close, and isolation of a malformed task that cannot be turned
+  into a request.
 
 Not covered here: live-cluster measurement of the primary path (#7650), response
 decompression limits (the platform HTTP client applies its own bounds) and an

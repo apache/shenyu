@@ -29,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -158,14 +159,14 @@ public final class ShadowDispatcherTest {
         String pathA = "/api/a";
         String pathB = "/api/b";
         server.stubFor(get(urlEqualTo(pathA)).willReturn(jsonResponse(200, "{\"a\":1}")));
-        server.stubFor(get(urlEqualTo(pathB)).willReturn(jsonResponse(500, "{\"b\":2}")));
+        server.stubFor(get(urlEqualTo(pathB)).willReturn(jsonResponse(200, "{\"b\":2}")));
         RecordingReporter reporter = new RecordingReporter();
         ShadowDispatcher dispatcher = dispatcher(handle(), reporter);
         try {
             assertTrue(dispatcher.dispatch(task(pathA, 2000), primary(200, "{\"a\":1}")));
             assertTrue(dispatcher.dispatch(task(pathB, 2000), primary(500, "{\"b\":3}")));
             await().atMost(Duration.ofSeconds(10)).until(() -> reporter.size() == 2);
-            assertEquals(Set.of("200:200", "500:500"), reporter.statusPairs());
+            assertEquals(Set.of("200:{\"a\":1}|200:{\"a\":1}", "500:{\"b\":3}|200:{\"b\":2}"), reporter.pairs());
             assertTrue(reporter.outcomes().contains(ShadowOutcome.MATCH));
             assertTrue(reporter.outcomes().contains(ShadowOutcome.MISMATCH));
         } finally {
@@ -250,17 +251,21 @@ public final class ShadowDispatcherTest {
 
         private final List<ShadowComparison> comparisons = new CopyOnWriteArrayList<>();
 
-        private final List<String> statusPairs = new CopyOnWriteArrayList<>();
+        private final List<String> pairs = new CopyOnWriteArrayList<>();
 
         @Override
         public void report(final String ruleId, final ShadowComparison comparison,
                            final ShadowObservation primary, final ShadowObservation shadow) {
             comparisons.add(comparison);
-            statusPairs.add(primary.getStatus() + ":" + shadow.getStatus());
+            pairs.add(key(primary) + "|" + key(shadow));
         }
 
-        private Set<String> statusPairs() {
-            return new HashSet<>(statusPairs);
+        private static String key(final ShadowObservation observation) {
+            return observation.getStatus() + ":" + new String(observation.getBody(), StandardCharsets.UTF_8);
+        }
+
+        private Set<String> pairs() {
+            return new HashSet<>(pairs);
         }
 
         private int size() {
