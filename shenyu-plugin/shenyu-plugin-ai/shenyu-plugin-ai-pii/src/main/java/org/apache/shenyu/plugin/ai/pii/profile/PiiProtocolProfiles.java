@@ -27,7 +27,7 @@ import java.util.Objects;
  * members used by extraction, not the complete provider schema. Malformed
  * extraction shapes are unsupported modes and follow the rule's failure policy;
  * a textual base64 {@code file_data} that cannot be decoded and a tool call
- * {@code arguments} that is not parseable JSON are malformed rather than
+ * {@code arguments} with an unsupported shape are malformed rather than
  * silently skipped, so neither can leak under a fail closed rule. A valid
  * message with no scannable text, such as an image only message, is not a
  * malformed payload.
@@ -118,10 +118,8 @@ public final class PiiProtocolProfiles {
     }
 
     /**
-     * A tool call argument list is malformed when it is a non blank string that is
-     * not parseable JSON: its decoded values are claimed to be scanned, so passing
-     * them through silently would leak an identifier hidden behind the escaping.
-     * An absent or blank argument list carries no text and stays valid.
+     * A tool call argument list is malformed unless absent, blank or a string
+     * containing a JSON object or array. An absent or blank list carries no text.
      */
     private static boolean validCallArguments(final JsonObject message) {
         JsonElement calls = message.get("tool_calls");

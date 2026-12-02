@@ -32,8 +32,7 @@ import java.util.Objects;
  * {@code file} part lives in a textual base64 {@code file_data}; binary
  * document sources, images and audio are left out of scope. The arguments of a
  * tool call are a serialized JSON document, so they are parsed and their decoded
- * string values are extracted, which scans an identifier hidden behind JSON
- * escaping instead of passing it through unredacted; see {@link ToolCallArguments}.
+ * scalar values are extracted for scanning; see {@link ToolCallArguments}.
  */
 final class PiiContentParts {
 

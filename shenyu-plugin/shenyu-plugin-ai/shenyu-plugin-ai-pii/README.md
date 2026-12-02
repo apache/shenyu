@@ -34,8 +34,11 @@ extraction and configurable actions.
   redaction) is extracted too, and so are the `arguments` of a tool call
   (`tool_calls[].function.arguments`, the legacy `function_call.arguments`, and the
   `arguments` of a responses `function_call` item). The arguments are parsed as JSON and
-  each decoded string value is scanned, so an identifier hidden behind JSON escaping is
-  still caught, then the argument object is re-serialized after a redaction. Binary
+  decoded strings, numbers and booleans are scanned. Redaction re-serializes the
+  argument document and writes a masked number or boolean as a JSON string.
+  Unmatched values retain their types. A present argument member must be a blank
+  string or contain a serialized JSON object or array. Textual base64 attachments
+  must decode as UTF-8 to be scanned and re-encoded without corrupting other text. Binary
   content — an `image_url`,
   `input_audio`, a base64 `document` source and a non textual `file_data` — is left out of
   scope, since it cannot be meaningfully regex scanned; tool definitions and other nontext

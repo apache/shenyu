@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.plugin.ai.pii.profile;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Locale;
@@ -25,9 +27,9 @@ import java.util.Objects;
 /**
  * The base64 {@code data:} URL text carriers of a payload, for example the
  * {@code file_data} of an OpenAI file content part. Only a textual media type
- * is scannable, so {@code text/*} and {@code application/json} are decoded and
- * every other media type, a plain non data URL string and a corrupt payload are
- * reported as not scannable and left untouched. Decoding tolerates the two
+ * is scannable, so {@code text/*} and {@code application/json} are decoded as
+ * UTF-8. Other media types and plain strings stay out of scope. Textual data URLs
+ * with invalid base64 or UTF-8 follow the rule's failure policy. Decoding tolerates the two
  * base64 flavours real clients emit: MIME wrapped payloads with line breaks and
  * the URL safe alphabet, so a wrapped or URL safe {@code file_data} is scanned
  * instead of silently passed through.
@@ -81,7 +83,7 @@ final class Base64TextData {
      *
      * @param value the member value
      * @return the decoded text, or null when the value is not a textual base64
-     *         data URL or its payload is corrupt
+     *         data URL or its payload is not valid base64 and UTF-8
      */
     static String decode(final String value) {
         String header = prefix(value);
@@ -89,7 +91,14 @@ final class Base64TextData {
             return null;
         }
         byte[] bytes = decodePayload(value.substring(header.length()));
-        return Objects.isNull(bytes) ? null : new String(bytes, StandardCharsets.UTF_8);
+        if (Objects.isNull(bytes)) {
+            return null;
+        }
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException e) {
+            return null;
+        }
     }
 
     /**

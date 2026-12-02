@@ -111,7 +111,7 @@ public interface PiiTextSlot {
      * A slot for a base64 {@code data:} URL member that carries text, for
      * example the {@code file_data} of an OpenAI file content part. The text is
      * the decoded payload, so detection scans the readable characters; it is
-     * decoded once and cached for the lifetime of the slot, so a large payload
+     * decoded as UTF-8 and cached for the lifetime of the slot, so a large payload
      * is not decoded again per read. A replacement re encodes the redacted text
      * under the original data URL header, so the member stays a valid base64
      * {@code data:} URL. The re encoding uses the standard padded alphabet, so
@@ -119,7 +119,8 @@ public interface PiiTextSlot {
      * not keep its exact encoding style outside the redacted range, which is a
      * documented tradeoff rather than a corruption. A binary media type or a
      * non data URL string yields no slot and is left untouched, since binary
-     * content cannot be meaningfully regex scanned; see {@link Base64TextData}.
+     * content cannot be meaningfully regex scanned. Invalid UTF-8 follows the
+     * profile's malformed-payload policy; see {@link Base64TextData}.
      *
      * @param parent the object that holds the member
      * @param member the member name

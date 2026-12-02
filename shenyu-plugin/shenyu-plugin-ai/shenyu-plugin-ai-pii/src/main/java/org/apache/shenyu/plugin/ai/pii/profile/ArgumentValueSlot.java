@@ -24,13 +24,14 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * One decoded string value inside a parsed tool or function call
+ * One decoded scalar value inside a parsed tool or function call
  * {@code arguments} document, created by {@link ToolCallArguments}. The text is
  * the decoded value, so a detector sees the identifier the tool recovers rather
  * than its JSON escaping. A replacement writes the redacted value back into the
  * shared parsed document and re serializes the whole document into the member,
  * so the sibling values and the surrounding structure are preserved and the
- * member stays valid JSON.
+ * member stays valid JSON. A matched number or boolean becomes a JSON string
+ * containing the masked value. Unmatched values retain their JSON types.
  */
 final class ArgumentValueSlot implements PiiTextSlot {
 

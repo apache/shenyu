@@ -287,6 +287,33 @@ public final class PiiProtocolProfilesTest {
     }
 
     @Test
+    public void testToolArgumentsExposeScalarsAndPreserveUnmatchedTypes() {
+        JsonObject output = parse("{\"type\":\"function_call\"}");
+        output.addProperty("arguments", "{\"quantity\":42,\"options\":[7,true,null,\"label\"]}");
+        JsonObject root = new JsonObject();
+        JsonArray items = new JsonArray();
+        items.add(output);
+        root.add("output", items);
+
+        List<PiiTextSlot> slots = PiiProtocolProfiles.selectResponse(root).responseSlots(root);
+        assertEquals(List.of("42", "7", "true", "label"), slots.stream().map(PiiTextSlot::text).toList());
+        slots.get(0).replace("<VALUE>");
+        slots.get(1).replace("<VALUE>");
+        assertEquals(parse("{\"quantity\":\"<VALUE>\",\"options\":[\"<VALUE>\",true,null,\"label\"]}"),
+                parse(output.get("arguments").getAsString()));
+    }
+
+    @Test
+    public void testNonStringAndSerializedScalarArgumentsAreUnsupported() {
+        assertNull(PiiProtocolProfiles.select(parse("{\"messages\":[{\"role\":\"assistant\","
+                + "\"tool_calls\":[{\"type\":\"function\",\"function\":{\"arguments\":{\"quantity\":42}}}]}]}")));
+        assertNull(PiiProtocolProfiles.select(parse("{\"messages\":[{\"role\":\"assistant\","
+                + "\"function_call\":{\"name\":\"f\",\"arguments\":null}}]}")));
+        assertNull(PiiProtocolProfiles.selectResponse(parse("{\"output\":[{\"type\":\"function_call\","
+                + "\"arguments\":\"42\"}]}")));
+    }
+
+    @Test
     public void testMalformedToolCallArgumentsAreUnsupported() {
         // a non blank arguments member that is not parseable JSON cannot have its decoded
         // values scanned, so it is malformed and follows the failure policy instead of leaking
@@ -347,19 +374,23 @@ public final class PiiProtocolProfilesTest {
 
     @Test
     public void testUrlSafeFileDataIsScanned() {
-        // the URL safe alphabet encodes byte sequences the standard alphabet cannot express with + and /
-        byte[] bytes = {(byte) 0xfb, (byte) 0xef, (byte) 0xbe, (byte) 0x6d, (byte) 0x79, (byte) 0x20,
-                (byte) 0x69, (byte) 0x64, (byte) 0x20, (byte) 0x69, (byte) 0x73, (byte) 0x20,
-                (byte) 0x31, (byte) 0x33, (byte) 0x38, (byte) 0x30, (byte) 0x30, (byte) 0x31,
-                (byte) 0x33, (byte) 0x38, (byte) 0x30, (byte) 0x30, (byte) 0x30};
-        String urlSafe = Base64.getUrlEncoder().encodeToString(bytes);
+        String text = "😀 report";
+        String urlSafe = Base64.getUrlEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
         assertTrue(urlSafe.contains("-") || urlSafe.contains("_"));
         JsonObject root = parse("{\"messages\":[{\"role\":\"user\",\"content\":["
                 + "{\"type\":\"file\",\"file\":{\"file_data\":\"data:text/plain;base64," + urlSafe + "\"}}]}]}");
         assertEquals(OpenAiChatProfile.ID, PiiProtocolProfiles.select(root).id());
         List<PiiTextSlot> slots = new OpenAiChatProfile().requestSlots(root);
         assertEquals(1, slots.size());
-        assertEquals(new String(bytes, StandardCharsets.UTF_8), slots.get(0).text());
+        assertEquals(text, slots.get(0).text());
+    }
+
+    @Test
+    public void testTextualFileDataWithInvalidUtf8IsUnsupported() {
+        String encoded = Base64.getEncoder().encodeToString("café".getBytes(StandardCharsets.ISO_8859_1));
+        JsonObject root = parse("{\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":["
+                + "{\"type\":\"file\",\"file\":{\"file_data\":\"data:text/plain;base64," + encoded + "\"}}]}]}");
+        assertNull(PiiProtocolProfiles.select(root));
     }
 
     @Test

@@ -29,16 +29,15 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * The decoded string values of a tool or function call {@code arguments} member.
+ * The decoded scalar values of a tool or function call {@code arguments} member.
  * The arguments are themselves a serialized JSON document, so scanning the raw
  * member text misses any identifier the tool recovers by parsing it:
  * {@code {"email":"alice\u0040example.com"}} carries no literal {@code @} yet
  * decodes to {@code alice@example.com}. The member is therefore parsed and every
- * string value inside it is exposed as a slot over its decoded text, see
+ * string, number and boolean inside it is exposed as a text slot, see
  * {@link ArgumentValueSlot}. A blank member carries no text and yields no slot;
- * a member that is neither blank nor parseable JSON is malformed and is rejected
- * at selection by {@link PiiProtocolProfiles}, so it follows the rule failure
- * policy instead of leaking an unscannable value.
+ * a present member other than a blank string or a string containing an object
+ * or array is malformed and follows the rule failure policy at profile selection.
  */
 final class ToolCallArguments {
 
@@ -46,7 +45,7 @@ final class ToolCallArguments {
     }
 
     /**
-     * Collect a slot per decoded string value of the {@code arguments} member.
+     * Collect a slot per decoded scalar value of the {@code arguments} member.
      *
      * @param holder the object that holds the member
      * @param member the member name
@@ -66,15 +65,17 @@ final class ToolCallArguments {
     }
 
     /**
-     * Whether the member is a non blank string that is not parseable JSON, a
-     * malformed extraction shape rather than an empty argument list.
+     * Whether the member is present and has an unsupported extraction shape.
      *
      * @param element the member value
-     * @return true when the arguments are present but cannot be parsed
+     * @return true when the arguments are present but cannot be scanned
      */
     static boolean isMalformed(final JsonElement element) {
-        if (!isString(element)) {
+        if (Objects.isNull(element)) {
             return false;
+        }
+        if (!isString(element)) {
+            return true;
         }
         String value = element.getAsString();
         // a blank argument list carries no text and is not malformed
@@ -87,9 +88,9 @@ final class ToolCallArguments {
             JsonObject object = current.getAsJsonObject();
             for (Map.Entry<String, JsonElement> entry : object.entrySet()) {
                 String key = entry.getKey();
-                if (isString(entry.getValue())) {
+                if (entry.getValue().isJsonPrimitive()) {
                     slots.add(new ArgumentValueSlot(holder, member, root,
-                            () -> stringOf(object.get(key)), value -> object.addProperty(key, value)));
+                            () -> object.get(key).getAsString(), value -> object.addProperty(key, value)));
                 } else {
                     walk(holder, member, root, entry.getValue(), slots);
                 }
@@ -98,9 +99,9 @@ final class ToolCallArguments {
             JsonArray array = current.getAsJsonArray();
             for (int i = 0; i < array.size(); i++) {
                 final int index = i;
-                if (isString(array.get(index))) {
+                if (array.get(index).isJsonPrimitive()) {
                     slots.add(new ArgumentValueSlot(holder, member, root,
-                            () -> stringOf(array.get(index)), value -> array.set(index, new JsonPrimitive(value))));
+                            () -> array.get(index).getAsString(), value -> array.set(index, new JsonPrimitive(value))));
                 } else {
                     walk(holder, member, root, array.get(index), slots);
                 }
@@ -113,14 +114,11 @@ final class ToolCallArguments {
             return null;
         }
         try {
-            return JsonParser.parseString(arguments);
+            JsonElement parsed = JsonParser.parseString(arguments);
+            return parsed.isJsonObject() || parsed.isJsonArray() ? parsed : null;
         } catch (JsonParseException e) {
             return null;
         }
-    }
-
-    private static String stringOf(final JsonElement element) {
-        return isString(element) ? element.getAsString() : null;
     }
 
     private static boolean isString(final JsonElement element) {
