@@ -30,7 +30,6 @@ import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
 import org.apache.shenyu.registry.api.config.RegisterConfig;
 import org.apache.shenyu.registry.api.event.ChangedEventListener;
 import org.apache.shenyu.spi.ExtensionLoader;
-import org.junit.Before;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -83,11 +82,6 @@ public class DefaultDiscoveryProcessorTest {
 
     @Mock
     private ApplicationEventPublisher eventPublisher;
-
-    @Before
-    public void setUp() {
-        defaultDiscoveryProcessor = new DefaultDiscoveryProcessor(discoveryUpstreamMapper);
-    }
 
     @BeforeEach
     public void testCreateDiscovery() {
