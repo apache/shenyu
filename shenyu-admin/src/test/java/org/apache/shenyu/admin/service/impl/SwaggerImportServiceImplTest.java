@@ -23,6 +23,8 @@ import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import okio.Buffer;
 import okio.BufferedSource;
 import org.apache.shenyu.admin.config.properties.SwaggerImportProperties;
@@ -135,7 +137,7 @@ public class SwaggerImportServiceImplTest {
     public void importMcpConfigRegistersSwaggerTwoOperation() throws IOException {
         String document = "{\"swagger\":\"2.0\",\"info\":{\"title\":\"Warehouse\",\"version\":\"1.0\"},"
                 + "\"host\":\"warehouse.example:8080\",\"basePath\":\"/\",\"schemes\":[\"http\"],"
-                + "\"paths\":{\"/items\":{\"get\":{\"operationId\":\"listItems\",\"parameters\":[],"
+                + "\"paths\":{\"/items\":{\"get\":{\"operationId\":\"listItems\","
                 + "\"responses\":{\"200\":{\"description\":\"OK\"}}}}}}";
         httpUtils.setResponse(response(responseBody(document, -1, JSON_UTF_8)));
 
@@ -145,6 +147,25 @@ public class SwaggerImportServiceImplTest {
         ArgumentCaptor<McpToolsRegisterDTO> captor = ArgumentCaptor.forClass(McpToolsRegisterDTO.class);
         verify(mcpService).registerMcpTools(captor.capture());
         assertEquals("listItems", captor.getValue().getMetaDataRegisterDTO().getMethodName());
+        assertEquals("warehouse.example", captor.getValue().getMetaDataRegisterDTO().getHost());
+        assertEquals(8080, captor.getValue().getMetaDataRegisterDTO().getPort());
+        JsonObject mcpConfig = JsonParser.parseString(captor.getValue().getMcpConfig()).getAsJsonObject();
+        assertEquals(0, mcpConfig.getAsJsonArray("parameters").size());
+    }
+
+    @Test
+    public void importMcpConfigShouldRejectNonObjectDocument() throws IOException {
+        httpUtils.setResponse(response(responseBody("[]", -1, JSON_UTF_8)));
+
+        assertThrows(IllegalArgumentException.class, () -> service.importMcpConfig(request()));
+    }
+
+    @Test
+    public void importMcpConfigShouldRejectNullSwaggerVersion() throws IOException {
+        String document = "{\"swagger\":null,\"paths\":{}}";
+        httpUtils.setResponse(response(responseBody(document, -1, JSON_UTF_8)));
+
+        assertThrows(IllegalArgumentException.class, () -> service.importMcpConfig(request()));
     }
 
     @Test

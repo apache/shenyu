@@ -39,7 +39,9 @@ public class McpToolsRegisterDTOGenerator {
         JsonObject paths = openApiJsonObject.getAsJsonObject(OpenApiConstants.OPEN_API_PATH_KEY);
         JsonObject path = paths.getAsJsonObject(url);
         JsonObject method = path.getAsJsonObject(shenyuMcpTool.getMethod());
-        JsonArray parameters = method.getAsJsonArray(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_KEY);
+        JsonArray parameters = method.has(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_KEY)
+                ? method.getAsJsonArray(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_KEY)
+                : new JsonArray();
 
         JsonObject requestConfig = McpRequestConfigGenerator.generateRequestConfig(openApiJsonObject, shenyuMcpTool.getRequestConfig());
         root.addProperty(ShenyuToolConfigConstants.REQUEST_CONFIG_KEY, requestConfig.toString());
