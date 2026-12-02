@@ -37,12 +37,17 @@ public class MqttPluginDataHandler implements PluginDataHandler {
 
     @Override
     public synchronized void handlerPlugin(final PluginData pluginData) {
-        if (!pluginData.getEnabled()) {
+        // an unset enabled flag behaves like disabled, and a blank config parses to null:
+        // both are skipped instead of throwing (see the grpc handler's guards)
+        if (Objects.isNull(pluginData) || !Boolean.TRUE.equals(pluginData.getEnabled())) {
             server.shutdown();
             runningConfiguration = null;
             return;
         }
         MqttServerConfiguration configuration = GsonUtils.getInstance().fromJson(pluginData.getConfig(), MqttServerConfiguration.class);
+        if (Objects.isNull(configuration)) {
+            return;
+        }
         if (configuration.hasSameRuntimeSettings(runningConfiguration) && server.isRunning()) {
             return;
         }
