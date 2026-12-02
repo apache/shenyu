@@ -85,6 +85,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static org.apache.shenyu.common.utils.ListUtil.map;
@@ -224,25 +225,14 @@ public class RuleServiceImpl implements RuleService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int update(final RuleDTO ruleDTO) {
-        validateRuleHandle(ruleDTO);
-        final RuleDO before = ruleMapper.selectById(ruleDTO.getId());
-        Assert.notNull(before, "the updated rule is not found");
-        validateRuleMove(before, ruleDTO.getSelectorId());
-        validateCanaryAndStickyConfig(ruleDTO.getSelectorId(), ruleDTO.getHandle());
         RuleDO ruleDO = RuleDO.buildRuleDO(ruleDTO);
+        final RuleDO before = prepareRuleUpdate(ruleDO);
         final int ruleCount = ruleMapper.updateSelective(ruleDO);
         if (ruleCount <= 0) {
             // the id matches but the stored namespace differs: the update intentionally
             // matched no rows, so the conditions and change event of this (foreign)
             // rule must be left untouched
             return 0;
-        }
-
-        if (Objects.isNull(ruleDO.getHandle())) {
-            // A selective update retains the stored handle, including when moving a rule to another selector.
-            // Re-read it under the update's row lock so validation and sync use the actual winning value.
-            ruleDO.setHandle(ruleMapper.selectById(ruleDO.getId()).getHandle());
-            validateCanaryAndStickyConfig(ruleDO.getSelectorId(), ruleDO.getHandle());
         }
 
         // need old data for cleaning
@@ -277,6 +267,34 @@ public class RuleServiceImpl implements RuleService {
         return ruleCount;
     }
 
+    private RuleDO prepareRuleUpdate(final RuleDO update) {
+        SelectorDO selector = selectorMapper.selectById(update.getSelectorId());
+        boolean divide = PluginEnum.DIVIDE.getName().equals(validateRuleHandle(selector, update.getHandle()));
+        RuleDO stored;
+        Supplier<String> profileConfig;
+        if (Objects.isNull(update.getHandle())) {
+            // An omitted handle may retain an enabled Canary. Take the same lock order as a profile edit
+            // before reading the winning handle, including when the rule moves between selectors.
+            String lockedConfig = divide ? divideProfiles.lockConfiguration(selector) : null;
+            stored = ruleMapper.selectByIdForUpdate(update.getId());
+            profileConfig = () -> lockedConfig;
+        } else {
+            stored = ruleMapper.selectById(update.getId());
+            profileConfig = () -> divideProfiles.lockConfiguration(selector);
+        }
+        Assert.notNull(stored, "the updated rule is not found");
+        validateRuleMove(stored, update.getSelectorId());
+        if (Objects.equals(stored.getNamespaceId(), update.getNamespaceId())) {
+            if (Objects.isNull(update.getHandle())) {
+                update.setHandle(stored.getHandle());
+            }
+            if (divide) {
+                validateDivideHandle(selector, update.getHandle(), profileConfig);
+            }
+        }
+        return stored;
+    }
+
     private void validateCanaryAndStickyConfig(final String selectorId, final String handle) {
         if (StringUtils.isBlank(handle)) {
             return;
@@ -289,11 +307,18 @@ public class RuleServiceImpl implements RuleService {
         if (Objects.isNull(plugin) || !PluginEnum.DIVIDE.getName().equals(plugin.getName())) {
             return;
         }
+        validateDivideHandle(selector, handle, () -> divideProfiles.lockConfiguration(selector));
+    }
+
+    private void validateDivideHandle(final SelectorDO selector, final String handle, final Supplier<String> profileConfig) {
+        if (StringUtils.isBlank(handle)) {
+            return;
+        }
         try {
             DivideRuleHandle divide = CanaryConfigValidator.parseHandle(handle);
             if (Objects.nonNull(divide.getCanary())) {
                 if (divide.getCanary().isEnabled()) {
-                    divideProfiles.validateEnabledCanary(selector);
+                    divideProfiles.validateEnabledCanary(selector, profileConfig.get());
                 }
                 CanaryConfigValidator.validateExtensions(divide.getCanary(),
                         name -> validateCanaryDictionary("paramType", name), name -> validateCanaryDictionary("operator", name));
@@ -534,7 +559,10 @@ public class RuleServiceImpl implements RuleService {
     }
 
     private void validateRuleHandle(final String selectorId, final String handle) {
-        final SelectorDO selector = selectorMapper.selectById(selectorId);
+        validateRuleHandle(selectorMapper.selectById(selectorId), handle);
+    }
+
+    private String validateRuleHandle(final SelectorDO selector, final String handle) {
         if (Objects.isNull(selector)) {
             throw new ShenyuAdminException("rule selector is not found");
         }
@@ -547,6 +575,7 @@ public class RuleServiceImpl implements RuleService {
         } else if (PluginEnum.REWRITE.getName().equals(plugin.getName())) {
             RewriteRuleHandleValidator.validate(handle);
         }
+        return plugin.getName();
     }
     
     @Override

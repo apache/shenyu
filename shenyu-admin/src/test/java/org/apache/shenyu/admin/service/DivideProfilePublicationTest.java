@@ -190,6 +190,34 @@ class DivideProfilePublicationTest extends AbstractSpringIntegrationTest {
         }
     }
 
+    @Test
+    void racingAnOmittedHandleMoveAndAProfileEditCommitOnlyCompatibleState() throws Exception {
+        String source = SELECTOR + "-other";
+        addSelector(source, NAMESPACE, divide);
+        RuleDTO rule = canary();
+        rule.setId("profile-test-moved-rule");
+        rule.setSelectorId(source);
+        assertEquals(1, rules.create(rule));
+        rule.setSelectorId(SELECTOR);
+        rule.setHandle(null);
+
+        String config = policy(SELECTOR);
+        CyclicBarrier start = new CyclicBarrier(2);
+        ExecutorService writers = Executors.newFixedThreadPool(2);
+        try {
+            Future<Boolean> move = writers.submit(() -> tryWrite(start, () -> rules.update(rule)));
+            Future<Boolean> profile = writers.submit(() -> tryWrite(start, () -> update(config)));
+            boolean moved = move.get(10, TimeUnit.SECONDS);
+            boolean configured = profile.get(10, TimeUnit.SECONDS);
+            assertNotEquals(moved, configured);
+            assertEquals(configured ? config : "{}", snapshot());
+            assertEquals(moved ? SELECTOR : source, jdbc.queryForObject("SELECT selector_id FROM rule WHERE id = ?", String.class, rule.getId()));
+            assertEquals(CANARY, jdbc.queryForObject("SELECT handle FROM rule WHERE id = ?", String.class, rule.getId()));
+        } finally {
+            writers.shutdownNow();
+        }
+    }
+
     private boolean tryWrite(final CyclicBarrier start, final Runnable change) throws Exception {
         signIn(OPERATOR);
         try {

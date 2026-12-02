@@ -329,6 +329,35 @@ class DivideDeveloperProfileRoutingTest {
     }
 
     @Test
+    void requestDuringSameNamespaceDiscoveryWaitsForTheRefreshedMembers() throws Exception {
+        refresh(NAMESPACE, node("old", "alice"));
+        assertRoute(exchange(), "old", "personal_match");
+        ServerWebExchange incoming = exchange();
+        CountDownLatch applying = new CountDownLatch(1);
+        CompletableFuture<Void> resume = new CompletableFuture<>();
+        CompletableFuture<Void> writer = CompletableFuture.runAsync(() -> profiles.applyDiscovery(SERVICE, NAMESPACE, () -> {
+            applying.countDown();
+            resume.orTimeout(10, TimeUnit.SECONDS).join();
+            refresh(NAMESPACE, node("new", "alice"));
+        }));
+        CountDownLatch requesting = new CountDownLatch(1);
+        try {
+            assertTrue(applying.await(5, TimeUnit.SECONDS));
+            CompletableFuture<Void> request = CompletableFuture.runAsync(() -> {
+                requesting.countDown();
+                assertRoute(incoming, "new", "personal_match");
+            });
+            assertTrue(requesting.await(5, TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class, () -> request.get(250, TimeUnit.MILLISECONDS));
+            resume.complete(null);
+            request.get(5, TimeUnit.SECONDS);
+        } finally {
+            resume.complete(null);
+            writer.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
     void anInFlightPartitionCannotReadAConcurrentForeignDiscoverySnapshot() throws Exception {
         refresh(NAMESPACE, node("a", "alice"));
         ServerWebExchange request = exchange();

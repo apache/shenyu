@@ -126,11 +126,20 @@ public final class DivideProfileValidator {
     }
 
     /**
+     * Lock the namespace configuration before locking a rule whose Canary status is unknown.
+     * @param selector stored target selector
+     * @return the current configuration
+     */
+    public String lockConfiguration(final SelectorDO selector) {
+        return namespacePlugins.selectConfigForUpdate(selector.getPluginId(), selector.getNamespaceId());
+    }
+
+    /**
      * Check an enabled canary on a rule before saving it.
      * @param selector stored target selector
+     * @param config locked namespace configuration
      */
-    public void validateEnabledCanary(final SelectorDO selector) {
-        String config = namespacePlugins.selectConfigForUpdate(selector.getPluginId(), selector.getNamespaceId());
+    public void validateEnabledCanary(final SelectorDO selector, final String config) {
         DivideDeveloperProfiles profiles = parse(config);
         if (Objects.nonNull(profiles) && profiles.getSelectors().containsKey(selector.getId())) {
             throw new ShenyuAdminException(CANARY_CONFLICT);

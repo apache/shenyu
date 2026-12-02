@@ -225,7 +225,7 @@ public final class DivideProfileRoutes {
                 .map(name -> selectForPrincipal(exchange, id, policy, name));
     }
 
-    private boolean available(final String id, final SelectorPolicy policy) {
+    private synchronized boolean available(final String id, final SelectorPolicy policy) {
         Map<String, SelectorPolicy> current = policies;
         return Objects.nonNull(current) && policy.equals(current.get(id)) && scopedDiscovery.contains(id) && !conflictingRules.containsKey(id);
     }

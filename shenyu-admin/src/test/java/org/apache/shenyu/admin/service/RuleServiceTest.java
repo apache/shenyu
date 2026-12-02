@@ -27,6 +27,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.validation.validator.DivideProfileValidator;
 import org.apache.shenyu.admin.exception.ShenyuAdminException;
 import org.apache.shenyu.admin.mapper.DataPermissionMapper;
+import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
 import org.apache.shenyu.admin.mapper.PluginMapper;
 import org.apache.shenyu.admin.mapper.RuleConditionMapper;
 import org.apache.shenyu.admin.mapper.RuleMapper;
@@ -65,6 +66,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -95,10 +97,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -761,9 +763,35 @@ public final class RuleServiceTest {
         given(ruleMapper.selectById("123")).willReturn(buildRuleDO("123"));
         given(ruleMapper.updateSelective(any())).willReturn(1);
         assertEquals(1, ruleService.createOrUpdate(dto));
-        // one lookup each from validateRuleHandle and validateCanaryConfig; the plugin comparison adds none
-        verify(selectorMapper, times(2)).selectById("456");
+        verify(selectorMapper).selectById("456");
         verify(ruleMapper).updateSelective(any());
+    }
+
+    @Test
+    public void testOmittedHandleLocksNamespaceBeforeReadingTheCurrentRuleAndPublishingIt() {
+        configureDivideSelector();
+        NamespacePluginRelMapper namespacePlugins = mock(NamespacePluginRelMapper.class);
+        DivideProfileValidator profiles = new DivideProfileValidator(namespacePlugins, selectorMapper, ruleMapper, dataPermissionChecker);
+        ruleService = new RuleServiceImpl(ruleMapper, ruleConditionMapper, selectorMapper, pluginMapper, ruleEventPublisher, shenyuDictMapper, dataPermissionChecker,
+                pluginDataPermissionChecker, profiles);
+        RuleDO stored = buildRuleDO("123");
+        stored.setHandle("""
+                {"canary":{"enabled":true,"canaryLabels":{"release":"canary"},"stableLabels":{"release":"stable"}}}
+                """.strip());
+        given(ruleMapper.selectById("123")).willReturn(buildRuleDO("123"));
+        given(ruleMapper.selectByIdForUpdate("123")).willReturn(stored);
+        given(ruleMapper.updateSelective(any())).willReturn(1);
+        RuleDTO dto = buildRuleDTO("123");
+        dto.setHandle(null);
+        assertEquals(1, ruleService.update(dto));
+
+        InOrder order = inOrder(namespacePlugins, ruleMapper, ruleEventPublisher);
+        order.verify(namespacePlugins).selectConfigForUpdate("789", SYS_DEFAULT_NAMESPACE_ID);
+        order.verify(ruleMapper).selectByIdForUpdate("123");
+        ArgumentCaptor<RuleDO> saved = ArgumentCaptor.forClass(RuleDO.class);
+        order.verify(ruleMapper).updateSelective(saved.capture());
+        assertEquals(stored.getHandle(), saved.getValue().getHandle());
+        order.verify(ruleEventPublisher).onUpdated(saved.getValue(), stored, dto.getRuleConditions(), Collections.emptyList());
     }
 
     @Test
@@ -1139,7 +1167,7 @@ public final class RuleServiceTest {
         final RuleDO before = new RuleDO();
         before.setSelectorId("sel-1");
         before.setNamespaceId("foreign");
-        when(ruleMapper.selectById("rule-1")).thenReturn(before);
+        when(ruleMapper.selectByIdForUpdate("rule-1")).thenReturn(before);
         when(ruleMapper.updateSelective(any())).thenReturn(0);
 
         final RuleDTO dto = new RuleDTO();
