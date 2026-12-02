@@ -23,6 +23,9 @@ import org.apache.shenyu.common.dto.GraphData;
 import org.apache.shenyu.common.dto.GraphNodeData;
 import org.apache.shenyu.common.enums.GraphNodeTypeEnum;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -31,11 +34,15 @@ import java.util.List;
 import java.util.Set;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.atMost;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 /**
  * Test case for {@link GraphValidator}.
@@ -81,6 +88,16 @@ public class GraphValidatorTest {
         assertThat(violations, hasItem(containsString("graphId must not be blank")));
         assertThat(violations, hasItem(containsString("namespaceId must not be blank")));
         assertThat(violations, hasItem(containsString("entryNodeId must not be blank")));
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = " ")
+    public void testMissingEntryReportsValidationError(final String entry) {
+        final GraphData graph = graph(entry, end("end"));
+        assertThat(validator.validate(graph), contains("entryNodeId must not be blank"));
+        final GraphValidationException ex = assertThrows(GraphValidationException.class, () -> new GraphCompiler(validator).compile(graph));
+        assertThat(ex.getViolations(), contains("entryNodeId must not be blank"));
     }
 
     @Test
@@ -145,6 +162,17 @@ public class GraphValidatorTest {
         assertThat(validator.validate(graph), hasItem(containsString("branch target 'ghost' -> unknown node")));
     }
 
+    @ParameterizedTest
+    @NullAndEmptySource
+    public void testBranchesRequireConditions(final List<ConditionData> conditions) {
+        final GraphNodeData choice = choice("route", "default",
+                new GraphBranchData(conditions, 0, "and"), new GraphBranchData(conditions, 1, "or"));
+        final GraphData graph = graph("route", choice, end("and"), end("or"), end("default"));
+        final GraphValidationException ex = assertThrows(GraphValidationException.class, () -> new GraphCompiler(validator).compile(graph));
+        assertThat(ex.getViolations(), contains("branch to 'and' on CHOICE node 'route' must declare at least one condition",
+                "branch to 'or' on CHOICE node 'route' must declare at least one condition"));
+    }
+
     @Test
     public void testDuplicateBranchesRejected() {
         final GraphNodeData choice = choice("c", "n1",
@@ -183,6 +211,26 @@ public class GraphValidatorTest {
                 plugin("n1", "divide", null));
         final List<String> violations = validator.validate(graph);
         assertThat(violations, hasItem(containsString("must have exactly one successor")));
+    }
+
+    @Test
+    public void testSharedDeadEndIsCheckedIndependentlyOfIncomingPaths() {
+        final GraphNodeData tail = spy(plugin("tail", "response", null));
+        final GraphNodeData route = choice("route", "left", branch("right", condition("req_method", "GET")));
+        final GraphData graph = graph("route", route, plugin("left", "mock", "tail"), plugin("right", "divide", "tail"), tail, end("orphan"));
+        final List<String> violations = validator.validate(graph);
+        assertThat(violations, hasItem(containsString("has no path terminating at an END node")));
+        assertThat(violations, hasItem(containsString("node 'orphan' is not reachable")));
+        // Reading node shape, references and adjacency is sufficient even when multiple branches lead here.
+        verify(tail, atMost(3)).getNext();
+    }
+
+    @Test
+    public void testDisconnectedCycleIsStillReported() {
+        final GraphData graph = graph("end", end("end"), plugin("loop", "mock", "loop"));
+        final List<String> violations = validator.validate(graph);
+        assertThat(violations, hasItem(containsString("contains a cycle")));
+        assertThat(violations, hasItem(containsString("node 'loop' is not reachable")));
     }
 
     @Test
@@ -227,6 +275,26 @@ public class GraphValidatorTest {
                 plugin("n2", "mock", "end"),
                 end("end"));
         assertThat(validator.validate(graph), hasItem(containsString("executes plugin 'divide' more than once")));
+    }
+
+    @Test
+    public void testPluginIdentityAcrossChoiceAndConvergence() {
+        final GraphNodeData route = choice("route", "left", branch("right", condition("req_method", "GET")));
+        final GraphNodeData right = plugin("right", "mock", "join");
+        final GraphNodeData join = plugin("join", "response", "end");
+        final GraphData graph = graph("route", join, end("end"), right, plugin("left", "mock", "join"), route);
+        assertThat(validator.validate(graph), is(empty()));
+
+        right.setPluginName("response");
+        assertThat(validator.validate(graph), hasItem(containsString("node 'join' executes plugin 'response' more than once")));
+    }
+
+    @Test
+    public void testLongestIncomingPathAtConvergence() {
+        final GraphNodeData route = choice("route", "join", branch("extra", condition("req_method", "GET")));
+        final GraphData graph = graph("route", end("end"), plugin("join", "response", "end"), route, plugin("extra", "mock", "join"));
+        assertThat(new GraphValidator(limits(128, 16, 32, 4), PLUGINS).validate(graph), is(empty()));
+        assertThat(new GraphValidator(limits(128, 16, 32, 3), PLUGINS).validate(graph), hasItem(containsString("path of length 4 exceeding max 3")));
     }
 
     @Test

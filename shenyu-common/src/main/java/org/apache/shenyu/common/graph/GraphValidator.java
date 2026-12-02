@@ -24,10 +24,11 @@ import org.apache.shenyu.common.enums.GraphNodeTypeEnum;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -52,8 +53,6 @@ public final class GraphValidator {
      * the only schema major version accepted in Phase 1.
      */
     public static final int SUPPORTED_SCHEMA_VERSION = 1;
-
-    private static final int MAX_ENUMERATED_PATHS = 100000;
 
     private final GraphLimits limits;
 
@@ -99,12 +98,8 @@ public final class GraphValidator {
         validateLimits(graph, byId, violations);
         validateNodeShape(byId, violations);
         validateChoiceDeterminism(byId, violations);
-        if (validateReferences(graph, byId, violations)) {
-            final boolean acyclic = validateAcyclic(graph, byId, violations);
-            validateReachability(graph, byId, violations);
-            if (acyclic) {
-                validatePaths(graph, byId, violations);
-            }
+        if (validateReferences(graph, byId, violations) && byId.size() <= limits.getMaxNodes()) {
+            validateTopology(graph, byId, violations);
         }
         return dedupe(violations);
     }
@@ -191,7 +186,9 @@ public final class GraphValidator {
                 continue;
             }
             final int conditions = Objects.isNull(branch.getConditions()) ? 0 : branch.getConditions().size();
-            if (conditions > limits.getMaxConditionsPerBranch()) {
+            if (conditions == 0) {
+                violations.add("branch to '" + branch.getTarget() + "' on CHOICE node '" + node.getNodeId() + "' must declare at least one condition");
+            } else if (conditions > limits.getMaxConditionsPerBranch()) {
                 violations.add("branch to '" + branch.getTarget() + "' on CHOICE node '" + node.getNodeId() + "' has "
                         + conditions + " conditions, exceeding max " + limits.getMaxConditionsPerBranch());
             }
@@ -256,8 +253,8 @@ public final class GraphValidator {
     }
 
     private boolean validateReferences(final GraphData graph, final Map<String, GraphNodeData> byId, final List<String> violations) {
-        boolean ok = true;
-        if (!GraphTopology.isBlank(graph.getEntryNodeId()) && !byId.containsKey(graph.getEntryNodeId())) {
+        boolean ok = !GraphTopology.isBlank(graph.getEntryNodeId());
+        if (ok && !byId.containsKey(graph.getEntryNodeId())) {
             violations.add("entryNodeId '" + graph.getEntryNodeId() + "' does not reference a node");
             ok = false;
         }
@@ -291,117 +288,102 @@ public final class GraphValidator {
         return ok;
     }
 
-    private boolean validateAcyclic(final GraphData graph, final Map<String, GraphNodeData> byId, final List<String> violations) {
-        final Set<String> visited = new HashSet<>();
-        final Set<String> onStack = new LinkedHashSet<>();
-        boolean acyclic = true;
-        for (String start : byId.keySet()) {
-            if (!visited.contains(start) && hasCycle(start, byId, visited, onStack)) {
-                violations.add("graph '" + graph.getGraphId() + "' contains a cycle reachable from node '" + start + "'");
-                acyclic = false;
-            }
+    private void validateTopology(final GraphData graph, final Map<String, GraphNodeData> byId, final List<String> violations) {
+        final Map<String, List<String>> successors = new LinkedHashMap<>();
+        byId.forEach((id, node) -> successors.put(id, GraphTopology.successorsOf(node)));
+        validateReachability(graph.getEntryNodeId(), successors, violations);
+        final List<String> order = topologicalOrder(successors);
+        if (order.size() != byId.size()) {
+            violations.add("graph '" + graph.getGraphId() + "' contains a cycle");
+            return;
         }
-        return acyclic;
+        validatePaths(graph, byId, successors, order, violations);
     }
 
-    private boolean hasCycle(final String nodeId, final Map<String, GraphNodeData> byId, final Set<String> visited, final Set<String> onStack) {
-        visited.add(nodeId);
-        onStack.add(nodeId);
-        final GraphNodeData node = byId.get(nodeId);
-        if (Objects.nonNull(node)) {
-            for (String next : GraphTopology.successorsOf(node)) {
-                if (onStack.contains(next)) {
-                    return true;
-                }
-                if (!visited.contains(next) && byId.containsKey(next) && hasCycle(next, byId, visited, onStack)) {
-                    return true;
+    private List<String> topologicalOrder(final Map<String, List<String>> successors) {
+        final Map<String, Integer> inDegree = new LinkedHashMap<>();
+        successors.keySet().forEach(id -> inDegree.put(id, 0));
+        successors.values().forEach(targets -> targets.forEach(target -> inDegree.merge(target, 1, Integer::sum)));
+        final Deque<String> ready = new ArrayDeque<>();
+        inDegree.forEach((id, count) -> {
+            if (count == 0) {
+                ready.add(id);
+            }
+        });
+        final List<String> order = new ArrayList<>();
+        while (!ready.isEmpty()) {
+            final String id = ready.remove();
+            order.add(id);
+            for (String next : successors.get(id)) {
+                if (inDegree.merge(next, -1, Integer::sum) == 0) {
+                    ready.add(next);
                 }
             }
         }
-        onStack.remove(nodeId);
-        return false;
+        return order;
     }
 
-    private void validateReachability(final GraphData graph, final Map<String, GraphNodeData> byId, final List<String> violations) {
+    private void validateReachability(final String entry, final Map<String, List<String>> successors, final List<String> violations) {
         final Set<String> reachable = new HashSet<>();
-        final Deque<String> queue = new ArrayDeque<>();
-        queue.add(graph.getEntryNodeId());
-        while (!queue.isEmpty()) {
-            final String current = queue.poll();
-            if (!reachable.add(current)) {
-                continue;
-            }
-            final GraphNodeData node = byId.get(current);
-            if (Objects.isNull(node)) {
-                continue;
-            }
-            for (String next : GraphTopology.successorsOf(node)) {
-                if (byId.containsKey(next)) {
-                    queue.add(next);
-                }
+        final Deque<String> pending = new ArrayDeque<>();
+        pending.add(entry);
+        while (!pending.isEmpty()) {
+            final String id = pending.remove();
+            if (reachable.add(id)) {
+                pending.addAll(successors.get(id));
             }
         }
-        for (String nodeId : byId.keySet()) {
-            if (!reachable.contains(nodeId)) {
-                violations.add("node '" + nodeId + "' is not reachable from entryNodeId '" + graph.getEntryNodeId() + "'");
+        for (String id : successors.keySet()) {
+            if (!reachable.contains(id)) {
+                violations.add("node '" + id + "' is not reachable from entryNodeId '" + entry + "'");
             }
         }
     }
 
-    private void validatePaths(final GraphData graph, final Map<String, GraphNodeData> byId, final List<String> violations) {
-        final int[] pathCount = {0};
-        final boolean[] overflow = {false};
-        walkPaths(graph, graph.getEntryNodeId(), byId, new ArrayList<>(), new ArrayList<>(), pathCount, overflow, violations);
-        if (pathCount[0] == 0) {
+    private void validatePaths(final GraphData graph, final Map<String, GraphNodeData> byId, final Map<String, List<String>> successors,
+                               final List<String> order, final List<String> violations) {
+        final Map<String, PathState> paths = new HashMap<>();
+        final Map<String, Integer> pluginIndices = new HashMap<>();
+        paths.put(graph.getEntryNodeId(), new PathState());
+        boolean reachedEnd = false;
+        for (String id : order) {
+            final PathState path = paths.get(id);
+            if (Objects.isNull(path)) {
+                continue;
+            }
+            final GraphNodeData node = byId.get(id);
+            if (GraphTopology.isPlugin(node) && !GraphTopology.isBlank(node.getPluginName())) {
+                final int index = pluginIndices.computeIfAbsent(node.getPluginName(), name -> pluginIndices.size());
+                if (path.plugins.get(index)) {
+                    violations.add("path to node '" + id + "' executes plugin '" + node.getPluginName() + "' more than once");
+                }
+                path.plugins.set(index);
+            }
+            if (GraphTopology.isEnd(node)) {
+                reachedEnd = true;
+                if (path.length > limits.getMaxPathLength()) {
+                    violations.add("graph '" + graph.getGraphId() + "' has a path of length " + path.length
+                            + " exceeding max " + limits.getMaxPathLength() + " at END node '" + id + "'");
+                }
+            }
+            for (String next : successors.get(id)) {
+                paths.computeIfAbsent(next, key -> new PathState()).includePredecessor(path);
+            }
+        }
+        if (!reachedEnd) {
             violations.add("graph '" + graph.getGraphId() + "' has no path terminating at an END node");
         }
-        if (overflow[0]) {
-            violations.add("graph '" + graph.getGraphId() + "' exceeds the maximum enumerable path count " + MAX_ENUMERATED_PATHS);
-        }
     }
 
-    private void walkPaths(final GraphData graph, final String nodeId, final Map<String, GraphNodeData> byId,
-                           final List<String> path, final List<String> plugins, final int[] pathCount,
-                           final boolean[] overflow, final List<String> violations) {
-        if (overflow[0] || pathCount[0] > MAX_ENUMERATED_PATHS) {
-            overflow[0] = true;
-            return;
-        }
-        final GraphNodeData node = byId.get(nodeId);
-        if (Objects.isNull(node)) {
-            return;
-        }
-        path.add(nodeId);
-        final boolean tracksPlugin = GraphTopology.isPlugin(node) && !GraphTopology.isBlank(node.getPluginName());
-        if (tracksPlugin) {
-            plugins.add(node.getPluginName());
-        }
-        if (GraphTopology.isEnd(node)) {
-            checkPath(graph, path, plugins, pathCount, violations);
-        } else {
-            for (String next : GraphTopology.successorsOf(node)) {
-                walkPaths(graph, next, byId, path, plugins, pathCount, overflow, violations);
-            }
-        }
-        path.remove(path.size() - 1);
-        if (tracksPlugin) {
-            plugins.remove(plugins.size() - 1);
-        }
-    }
+    private static final class PathState {
 
-    private void checkPath(final GraphData graph, final List<String> path, final List<String> plugins,
-                           final int[] pathCount, final List<String> violations) {
-        pathCount[0] = pathCount[0] + 1;
-        if (path.size() > limits.getMaxPathLength()) {
-            violations.add("graph '" + graph.getGraphId() + "' has a path of length " + path.size()
-                    + " exceeding max " + limits.getMaxPathLength() + ": " + path);
-        }
-        final Set<String> seen = new HashSet<>();
-        for (String pluginName : plugins) {
-            if (!seen.add(pluginName)) {
-                violations.add("graph '" + graph.getGraphId() + "' path " + path + " executes plugin '"
-                        + pluginName + "' more than once");
-            }
+        private int length = 1;
+
+        private final BitSet plugins = new BitSet();
+
+        private void includePredecessor(final PathState predecessor) {
+            length = Math.max(length, predecessor.length + 1);
+            plugins.or(predecessor.plugins);
         }
     }
 }
