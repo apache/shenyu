@@ -14,27 +14,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-version: '3.8'
-
 services:
-  shenyu-examples-grpc:
-    image: shenyu-examples-grpc:latest
-    container_name: shenyu-examples-grpc
-    environment:
-      - shenyu.register.serverLists=http://shenyu-admin:9095
-    ports:
-      - "30290:55290"
-      - "8080:8080"
+  grpc-fixture:
+    image: shenyu-grpc-test-fixture:local
+    build:
+      context: ../../compose/fixtures/grpc
     healthcheck:
-      test: [ "CMD", "wget", "-q", "-O", "-", "http://localhost:55290/actuator/health", "|", "grep", "UP", "||", "exit", "1" ]
-      interval: 10s
-      timeout: 2s
-      retries: 3
+      test: ["CMD", "python", "-c", "import grpc; grpc.channel_ready_future(grpc.insecure_channel('127.0.0.1:38080')).result(timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
     networks:
       - shenyu
 
 networks:
   shenyu:
     name: shenyu
-    driver: bridge
     external: true
