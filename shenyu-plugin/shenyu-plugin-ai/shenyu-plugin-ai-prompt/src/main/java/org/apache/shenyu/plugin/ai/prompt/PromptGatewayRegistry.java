@@ -72,7 +72,7 @@ public class PromptGatewayRegistry implements PromptRegistryCapability {
      * @param authoritative whether this row came from full reconciliation
      */
     public void install(final PluginData plugin, final boolean authoritative) {
-        update(plugin, Boolean.TRUE.equals(plugin.getEnabled()), authoritative);
+        update(plugin, Boolean.TRUE.equals(plugin.getEnabled()) ? Change.ENABLE : Change.DISABLE, authoritative);
     }
 
     /**
@@ -81,7 +81,7 @@ public class PromptGatewayRegistry implements PromptRegistryCapability {
      * @param plugin removed plugin row from synchronization
      */
     public void remove(final PluginData plugin) {
-        update(plugin, false, false);
+        update(plugin, Change.DELETE, false);
     }
 
     /**
@@ -91,19 +91,19 @@ public class PromptGatewayRegistry implements PromptRegistryCapability {
      */
     public void removeNamespace(final String namespace) {
         if (supportsNamespace(namespace)) {
-            snapshots.compute(namespace, (key, previous) -> new Installed(Objects.isNull(previous) ? 0 : previous.watermark(), null, false));
+            snapshots.compute(namespace, (key, previous) -> new Installed(Objects.isNull(previous) ? 0 : previous.watermark(), null, false, false));
         }
     }
 
-    private void update(final PluginData plugin, final boolean enabled, final boolean authoritative) {
+    private void update(final PluginData plugin, final Change change, final boolean authoritative) {
         String namespace = plugin.getNamespaceId();
         if (!supportsNamespace(namespace)) {
             return;
         }
         String wire = plugin.getPromptRegistry();
         if (Objects.isNull(wire)) {
-            if (authoritative || !enabled) {
-                snapshots.compute(namespace, (key, previous) -> new Installed(Objects.isNull(previous) ? 0 : previous.watermark(), null, true));
+            if (authoritative || change != Change.ENABLE) {
+                snapshots.compute(namespace, (key, previous) -> Objects.requireNonNullElse(previous, Installed.EMPTY).withoutPayload(change, authoritative));
             }
             return;
         }
@@ -115,7 +115,7 @@ public class PromptGatewayRegistry implements PromptRegistryCapability {
         } catch (RuntimeException ex) {
             throw new IllegalArgumentException("Invalid prompt release snapshot");
         }
-        snapshots.compute(namespace, (key, previous) -> Installed.apply(previous, next, enabled, authoritative));
+        snapshots.compute(namespace, (key, previous) -> Objects.requireNonNullElse(previous, Installed.EMPTY).apply(next, change, authoritative));
     }
 
     Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final Binding binding,
@@ -139,7 +139,7 @@ public class PromptGatewayRegistry implements PromptRegistryCapability {
             throw new Denied();
         }
         Installed installed = snapshots.get(binding.namespace());
-        if (Objects.isNull(installed) || !installed.initialized() || Objects.isNull(installed.snapshot())) {
+        if (Objects.isNull(installed) || !installed.available()) {
             throw new Unavailable();
         }
         PromptReleaseSnapshot.Release release = installed.snapshot().find(tenant, binding.alias());
@@ -200,24 +200,61 @@ public class PromptGatewayRegistry implements PromptRegistryCapability {
         return exchange.getResponse().setComplete();
     }
 
-    private record Installed(long watermark, PromptReleaseSnapshot snapshot, boolean initialized) {
-        static Installed apply(final Installed previous, final PromptReleaseSnapshot next, final boolean enabled, final boolean authoritative) {
-            boolean ready = authoritative || Objects.nonNull(previous) && previous.initialized();
-            if (Objects.isNull(previous) || next.generation() > previous.watermark()) {
-                return new Installed(next.generation(), enabled ? next : null, ready);
-            }
-            if (next.generation() != previous.watermark()) {
-                return previous;
-            }
-            return previous.replay(next, enabled, ready);
+    private enum Change {
+        ENABLE, DISABLE, DELETE
+    }
+
+    private record Installed(long watermark, PromptReleaseSnapshot snapshot, boolean initialized, boolean enabled) {
+
+        private static final Installed EMPTY = new Installed(0, null, false, false);
+
+        boolean available() {
+            return initialized && enabled && Objects.nonNull(snapshot);
         }
 
-        private Installed replay(final PromptReleaseSnapshot next, final boolean enabled, final boolean ready) {
-            if (!enabled || next.releases().isEmpty() || Objects.isNull(snapshot) || snapshot.releases().isEmpty()) {
-                return new Installed(watermark, null, ready);
+        Installed withoutPayload(final Change change, final boolean authoritative) {
+            return new Installed(watermark, change == Change.DISABLE ? snapshot : null, authoritative || initialized, false);
+        }
+
+        Installed apply(final PromptReleaseSnapshot next, final Change change, final boolean authoritative) {
+            boolean ready = authoritative || initialized;
+            if (next.generation() < watermark) {
+                return this;
             }
-            PromptManifest.require(snapshot.equals(next));
-            return new Installed(watermark, snapshot, ready);
+            if (change == Change.DELETE) {
+                return new Installed(next.generation(), null, ready, false);
+            }
+            // Only a full reconciliation can confirm a suspended transport, even across newer publications.
+            if (!authoritative && transportSuspended()) {
+                return suspended(next, ready);
+            }
+            if (next.generation() == watermark) {
+                return replay(next, change, ready);
+            }
+            return new Installed(next.generation(), next, ready, change == Change.ENABLE);
+        }
+
+        private Installed replay(final PromptReleaseSnapshot next, final Change change, final boolean ready) {
+            if (Objects.isNull(snapshot)) {
+                return new Installed(watermark, null, ready, false);
+            }
+            // Older Admins redacted an existing release with an empty snapshot at the same generation.
+            // A committed withdrawal always advances the generation.
+            if (!snapshot.releases().isEmpty() && next.releases().isEmpty()) {
+                return suspended(next, ready);
+            }
+            if (!snapshot.transportSuspended() && !next.transportSuspended()) {
+                PromptManifest.require(snapshot.equals(next));
+            }
+            return new Installed(watermark, next, ready, change == Change.ENABLE);
+        }
+
+        private boolean transportSuspended() {
+            return Objects.nonNull(snapshot) && snapshot.transportSuspended();
+        }
+
+        private static Installed suspended(final PromptReleaseSnapshot next, final boolean ready) {
+            return new Installed(next.generation(), PromptReleaseSnapshot.suspended(next.namespaceId(), next.generation()), ready, false);
         }
     }
 

@@ -358,10 +358,34 @@ class PromptRegistryLifecycleTest {
     }
 
     @Test
-    void removingFleetConfirmationRedactsAlreadyPublishedManifestsOnReconciliation() {
+    void ordinarySyncKeepsTheCommittedReleaseWhileAnOlderWebsocketPeerIsConnected() {
         PromptManifest first = freeze(A, "v1", 0);
         action(A, "PUBLISH", "v1", 0, offline(A, first), null, 0);
-        String previous = frames.get(0);
+        Gateway gateway = new Gateway();
+        gateway.refresh(frames.get(0));
+        Session legacy = peer(false);
+        WebsocketCollector collector = new WebsocketCollector();
+        collector.onOpen(legacy);
+        try {
+            String projected = GsonUtils.getGson().toJson(List.of(projectedPrompt()));
+            gateway.apply(projected);
+            assertEquals("v1", gateway.version("ann"));
+            gateway.refresh(projected);
+            assertEquals("v1", gateway.version("ann"));
+            assertThrows(ResponseStatusException.class, () -> sync.requireTransport(NS, false));
+        } finally {
+            collector.onClose(legacy);
+        }
+        assertEquals("v1", gateway.version("ann"));
+    }
+
+    @Test
+    void removingFleetConfirmationRedactsManifestsUntilAConfirmedReconciliation() {
+        PromptManifest first = freeze(A, "v1", 0);
+        final PromptRegistryService.History firstRelease = action(A, "PUBLISH", "v1", 0, offline(A, first), null, 0);
+        PromptManifest other = freeze(B, "v2", 0);
+        action(B, "PUBLISH", "v2", 0, offline(B, other), null, 0);
+        String previous = frames.get(frames.size() - 1);
         Gateway gateway = new Gateway();
         gateway.refresh(previous);
         assertEquals("v1", gateway.version("ann"));
@@ -373,6 +397,31 @@ class PromptRegistryLifecycleTest {
         gateway.apply(GsonUtils.getGson().toJson(List.of(projection)));
         gateway.apply(previous);
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, gateway.status("ann", CHAT));
+        action(A, "WITHDRAW", null, firstRelease.generation(), null, null, 0);
+        String withdrawal = frames.get(frames.size() - 1);
+        PluginData withdrawn = GsonUtils.getGson().fromJson(withdrawal, PluginData[].class)[0];
+        assertTrue(GsonUtils.getGson().fromJson(withdrawn.getPromptRegistry(), PromptReleaseSnapshot.class).releases().isEmpty());
+        gateway.apply(withdrawal);
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, gateway.status("bob", CHAT));
+        policies.setConfirmedNonWebsocketNamespaces(Set.of(NS));
+        gateway.refresh(GsonUtils.getGson().toJson(List.of(projectedPrompt())));
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, gateway.status("ann", CHAT));
+        assertEquals("v2", gateway.version("bob"));
+    }
+
+    @Test
+    void pluginDisableAndEnableRestoreTheCommittedReleaseWithoutRepublishing() {
+        PromptManifest first = freeze(A, "v1", 0);
+        action(A, "PUBLISH", "v1", 0, offline(A, first), null, 0);
+        Gateway gateway = new Gateway();
+        gateway.refresh(frames.get(0));
+        PluginData plugin = projectedPrompt();
+        plugin.setEnabled(false);
+        gateway.apply(GsonUtils.getGson().toJson(List.of(plugin)));
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, gateway.status("ann", CHAT));
+        plugin.setEnabled(true);
+        gateway.apply(GsonUtils.getGson().toJson(List.of(plugin)));
+        assertEquals("v1", gateway.version("ann"));
     }
 
     @Test

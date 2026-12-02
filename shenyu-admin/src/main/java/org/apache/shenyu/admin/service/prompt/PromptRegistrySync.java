@@ -83,8 +83,8 @@ public class PromptRegistrySync {
     public void project(final PluginData plugin) {
         if (PluginEnum.AI_PROMPT.getName().equals(plugin.getName()) && Objects.nonNull(plugin.getNamespaceId()) && policy.getNamespaces().containsKey(plugin.getNamespaceId())) {
             PromptRegistryStore.Entry entry = store.find(key(plugin.getNamespaceId()));
-            if (Objects.nonNull(entry) && !fleetCompatible(plugin.getNamespaceId(), true)) {
-                PromptReleaseSnapshot unavailable = new PromptReleaseSnapshot(plugin.getNamespaceId(), entry.generation(), List.of());
+            if (Objects.nonNull(entry) && !policy.getConfirmedNonWebsocketNamespaces().contains(plugin.getNamespaceId()) && hasNonWebsocketListener(listeners())) {
+                PromptReleaseSnapshot unavailable = PromptReleaseSnapshot.suspended(plugin.getNamespaceId(), entry.generation());
                 plugin.setPromptRegistry(GsonUtils.getGson().toJson(unavailable));
                 return;
             }
@@ -106,10 +106,18 @@ public class PromptRegistrySync {
     }
 
     private boolean fleetCompatible(final String namespace, final boolean allowOffline) {
-        List<GatewayDataChangedListener> listeners = context.getBeanProvider(GatewayDataChangedListener.class).stream().toList();
-        boolean nonWebsocket = listeners.stream().anyMatch(listener -> !(listener instanceof WebsocketDataChangedListener));
+        List<GatewayDataChangedListener> listeners = listeners();
+        boolean nonWebsocket = hasNonWebsocketListener(listeners);
         boolean confirmed = nonWebsocket && policy.getConfirmedNonWebsocketNamespaces().contains(namespace);
         return !listeners.isEmpty() && (!nonWebsocket || confirmed) && WebsocketCollector.acceptsPromptReleases(namespace, allowOffline || confirmed);
+    }
+
+    private List<GatewayDataChangedListener> listeners() {
+        return context.getBeanProvider(GatewayDataChangedListener.class).stream().toList();
+    }
+
+    private static boolean hasNonWebsocketListener(final List<GatewayDataChangedListener> listeners) {
+        return listeners.stream().anyMatch(listener -> !(listener instanceof WebsocketDataChangedListener));
     }
 
     void publish(final PromptReleaseSnapshot snapshot) {

@@ -24,7 +24,7 @@ import java.util.Objects;
 import java.util.Set;
 
 /** Complete, bounded namespace snapshot published as one unit with a monotonic generation. */
-public record PromptReleaseSnapshot(String namespaceId, long generation, List<Release> releases) {
+public record PromptReleaseSnapshot(String namespaceId, long generation, List<Release> releases, boolean transportSuspended) {
 
     public static final int BUCKETS = 10000;
 
@@ -36,9 +36,14 @@ public record PromptReleaseSnapshot(String namespaceId, long generation, List<Re
 
     private static final int HEX_RADIX = 16;
 
+    public PromptReleaseSnapshot(final String namespaceId, final long generation, final List<Release> releases) {
+        this(namespaceId, generation, releases, false);
+    }
+
     public PromptReleaseSnapshot {
         PromptManifest.identifier(namespaceId);
         PromptManifest.require(generation > 0 && releases.size() <= MAX_ALIASES);
+        PromptManifest.require(!transportSuspended || releases.isEmpty());
         releases = List.copyOf(releases);
         Set<String> seen = new HashSet<>();
         for (Release release : releases) {
@@ -46,6 +51,16 @@ public record PromptReleaseSnapshot(String namespaceId, long generation, List<Re
             PromptManifest.require(id.namespaceId().equals(namespaceId) && release.generation() <= generation);
             PromptManifest.require(seen.add(id.tenant() + "|" + id.promptId()));
         }
+    }
+
+    /**
+     * Keep the release generation visible while withholding manifests on an unconfirmed transport.
+     * @param namespace owning namespace
+     * @param generation last committed namespace generation
+     * @return projection carrying no prompt content
+     */
+    public static PromptReleaseSnapshot suspended(final String namespace, final long generation) {
+        return new PromptReleaseSnapshot(namespace, generation, List.of(), true);
     }
 
     /** Find the authoritative release within the authenticated tenant. */

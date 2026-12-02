@@ -85,6 +85,8 @@ shenyu:
 
 This list defaults to empty. Any active non-WebSocket channel requires the confirmation, including in a mixed-channel deployment. A connected incompatible WebSocket gateway still prevents release. Withdraw active rules and releases before downgrading gateways, then remove the confirmation from Admin.
 
+Ordinary WebSocket synchronization keeps the committed release when another gateway lacks the capability. Disabling the plugin pauses bound requests. Re-enabling it can serve the same release again. If a non-WebSocket transport loses operator confirmation, Admin omits the manifests until confirmation is restored. A full configuration refresh then restores the committed release. Explicit withdrawals and deletions still prevent a delayed update from reviving a release.
+
 ## Freeze a candidate
 
 Use an authenticated Admin token through `X-Access-Token`. All paths below are relative to `/prompt-registry/edge/helpdesk/support`. In `draft.json` below, substitute the actual SHA-256 value for `MODEL_CONFIG_SHA256`. Preserve `${locale}` as literal template text.

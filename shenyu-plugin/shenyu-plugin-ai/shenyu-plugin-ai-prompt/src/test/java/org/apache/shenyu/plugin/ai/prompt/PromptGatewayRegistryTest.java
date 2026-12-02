@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.plugin.ai.prompt;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.common.ai.prompt.PromptManifest;
 import org.apache.shenyu.common.ai.prompt.PromptReleaseSnapshot;
@@ -71,6 +73,65 @@ class PromptGatewayRegistryTest {
         assertRejected("alice", BODY, HttpStatus.SERVICE_UNAVAILABLE);
         gateway.install(third, true);
         assertEquals(3, admit().generation());
+    }
+
+    @Test
+    void snapshotsPublishedBeforeTransportSuspensionWasIntroducedStillLoad() {
+        PluginData first = release(1, "v1");
+        JsonObject wire = JsonParser.parseString(first.getPromptRegistry()).getAsJsonObject();
+        wire.remove("transportSuspended");
+        first.setPromptRegistry(wire.toString());
+        gateway.install(first, true);
+        gateway.install(release(1, "v1"), false);
+        assertEquals("v1", admit().revision().promptVersion());
+    }
+
+    @Test
+    void anOlderAdminRedactionWaitsForAFullRefreshAtTheLatestObservedGeneration() {
+        PluginData first = release(1, "v1");
+        gateway.install(first, true);
+        PluginData redacted = release(1, "v1");
+        redacted.setPromptRegistry("{\"namespaceId\":\"namespace\",\"generation\":1,\"releases\":[]}");
+        gateway.install(redacted, false);
+        assertRejected("alice", BODY, HttpStatus.SERVICE_UNAVAILABLE);
+        PluginData newer = release(2, "v2");
+        gateway.install(newer, false);
+        gateway.install(first, true);
+        assertRejected("alice", BODY, HttpStatus.SERVICE_UNAVAILABLE);
+        gateway.install(newer, true);
+        assertEquals("v2", admit().revision().promptVersion());
+    }
+
+    @Test
+    void aDisabledReleaseRemainsImmutableAndAStaleEnableCannotRestoreIt() {
+        PluginData first = release(1, "v1");
+        gateway.install(first, true);
+        PluginData second = release(2, "v2");
+        second.setEnabled(false);
+        gateway.install(second, false);
+        gateway.install(first, true);
+        assertRejected("alice", BODY, HttpStatus.SERVICE_UNAVAILABLE);
+        assertThrows(IllegalArgumentException.class, () -> gateway.install(release(2, "different"), true));
+        assertRejected("alice", BODY, HttpStatus.SERVICE_UNAVAILABLE);
+        gateway.install(release(2, "v2"), false);
+        assertEquals("v2", admit().revision().promptVersion());
+    }
+
+    @Test
+    void anUnversionedDisableCannotReopenAnExplicitlyDeletedRelease() {
+        PluginData first = release(1, "v1");
+        gateway.install(first, true);
+        PluginData disabled = new PluginData();
+        disabled.setNamespaceId(NAMESPACE);
+        disabled.setEnabled(false);
+        gateway.install(disabled, false);
+        assertRejected("alice", BODY, HttpStatus.SERVICE_UNAVAILABLE);
+        gateway.install(first, true);
+        assertEquals("v1", admit().revision().promptVersion());
+        gateway.remove(first);
+        gateway.install(disabled, false);
+        gateway.install(first, true);
+        assertRejected("alice", BODY, HttpStatus.SERVICE_UNAVAILABLE);
     }
 
     @Test
