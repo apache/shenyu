@@ -29,6 +29,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -294,7 +295,7 @@ public final class GraphValidator {
         validateReachability(graph.getEntryNodeId(), successors, violations);
         final List<String> order = topologicalOrder(successors);
         if (order.size() != byId.size()) {
-            violations.add("graph '" + graph.getGraphId() + "' contains a cycle");
+            violations.add("graph '" + graph.getGraphId() + "' contains a cycle: " + describeCycle(successors, order));
             return;
         }
         validatePaths(graph, byId, successors, order, violations);
@@ -321,6 +322,32 @@ public final class GraphValidator {
             }
         }
         return order;
+    }
+
+    private String describeCycle(final Map<String, List<String>> successors, final List<String> order) {
+        final Set<String> remaining = new LinkedHashSet<>(successors.keySet());
+        order.forEach(remaining::remove);
+        // Every remaining node has a remaining predecessor, including nodes downstream of the cycle.
+        final Map<String, String> predecessor = new HashMap<>();
+        for (String id : remaining) {
+            for (String next : successors.get(id)) {
+                predecessor.putIfAbsent(next, id);
+            }
+        }
+        String current = remaining.iterator().next();
+        final Set<String> seen = new HashSet<>();
+        while (seen.add(current)) {
+            current = predecessor.get(current);
+        }
+        // The repeated node is on the cycle. Prepend each predecessor to report the edges in forward order.
+        final String start = current;
+        final Deque<String> cycle = new ArrayDeque<>();
+        do {
+            cycle.addFirst(current);
+            current = predecessor.get(current);
+        } while (!start.equals(current));
+        cycle.addFirst(start);
+        return String.join(" -> ", cycle);
     }
 
     private void validateReachability(final String entry, final Map<String, List<String>> successors, final List<String> violations) {

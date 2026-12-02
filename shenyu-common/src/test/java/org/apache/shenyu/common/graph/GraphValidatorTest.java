@@ -38,6 +38,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.in;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.atMost;
@@ -190,9 +191,30 @@ public class GraphValidatorTest {
     public void testCycleRejected() {
         final GraphData graph = graph("n0",
                 plugin("n0", "global", "n1"),
-                plugin("n1", "divide", "n0"),
-                end("end"));
-        assertThat(validator.validate(graph), hasItem(containsString("contains a cycle")));
+                plugin("n1", "divide", "n0"));
+        assertCycleViolation(graph, "n0 -> n1 -> n0", "n1 -> n0 -> n1");
+    }
+
+    @Test
+    public void testCyclePathExcludesPrefixAndDownstreamNodes() {
+        final GraphData graph = graph("prefix", end("tail"),
+                plugin("prefix", "global", "a"), plugin("a", "sign", "b"), plugin("b", "divide", "route"),
+                choice("route", "tail", branch("a", condition("req_method", "GET"))));
+        assertCycleViolation(graph, "a -> b -> route -> a", "b -> route -> a -> b", "route -> a -> b -> route");
+    }
+
+    @Test
+    public void testReportsOneOfTwoIndependentCycles() {
+        final GraphData graph = graph("entry", choice("entry", "left", branch("right", condition("req_method", "GET"))),
+                plugin("left", "mock", "left"), plugin("right", "sign", "other"), plugin("other", "divide", "right"));
+        assertCycleViolation(graph, "left -> left", "right -> other -> right", "other -> right -> other");
+    }
+
+    @Test
+    public void testOverlappingCyclesReportOneClosedPath() {
+        final GraphData graph = graph("join", choice("join", "left", branch("right", condition("req_method", "GET"))),
+                plugin("left", "mock", "join"), plugin("right", "divide", "join"));
+        assertCycleViolation(graph, "join -> left -> join", "left -> join -> left", "join -> right -> join", "right -> join -> right");
     }
 
     @Test
@@ -229,7 +251,7 @@ public class GraphValidatorTest {
     public void testDisconnectedCycleIsStillReported() {
         final GraphData graph = graph("end", end("end"), plugin("loop", "mock", "loop"));
         final List<String> violations = validator.validate(graph);
-        assertThat(violations, hasItem(containsString("contains a cycle")));
+        assertThat(violations, hasItem("graph 'g-test' contains a cycle: loop -> loop"));
         assertThat(violations, hasItem(containsString("node 'loop' is not reachable")));
     }
 
@@ -350,6 +372,12 @@ public class GraphValidatorTest {
     public void testValidateOrThrowPassesForValidGraph() {
         validator.validateOrThrow(linearGraph());
         validator.validateOrThrow(choiceGraph());
+    }
+
+    private void assertCycleViolation(final GraphData graph, final String... possiblePaths) {
+        final GraphValidationException ex = assertThrows(GraphValidationException.class, () -> new GraphCompiler(validator).compile(graph));
+        final List<String> messages = Arrays.stream(possiblePaths).map(path -> "graph '" + graph.getGraphId() + "' contains a cycle: " + path).toList();
+        assertThat(ex.getViolations(), contains(in(messages)));
     }
 
     private GraphData linearGraph() {
