@@ -36,6 +36,9 @@ public final class RewriteHandleUtilsTest {
         assertNull(RewriteHandleUtils.applicabilityProblem("(test)", "/new/$1"));
         assertNull(RewriteHandleUtils.applicabilityProblem("/shenyu/test", "/new"));
         assertNull(RewriteHandleUtils.applicabilityProblem("/shenyu/{id}", "/target/{id}"));
+        assertNull(RewriteHandleUtils.applicabilityProblem("/price/{id}", "/target/${id}"));
+        assertNull(RewriteHandleUtils.applicabilityProblem("/price/{id}", "/target/${literal}"));
+        assertNull(RewriteHandleUtils.applicabilityProblem("^/orders/(?<id>[0-9]{4})$", "/items/${id}"));
     }
 
     @Test
@@ -43,6 +46,8 @@ public final class RewriteHandleUtilsTest {
         final String problem = RewriteHandleUtils.applicabilityProblem("test", "/new/$1");
         assertNotNull(problem);
         assertTrue(problem.startsWith("invalid replacement template"));
+        assertNotNull(RewriteHandleUtils.applicabilityProblem("^/orders/(?<id>[0-9]{4})$", "/items/${missing}"));
+        assertNotNull(RewriteHandleUtils.applicabilityProblem("(?x)^/orders/(?<id>[0-9]{4})$ # order id", "/items/${missing}"));
     }
 
     @Test
