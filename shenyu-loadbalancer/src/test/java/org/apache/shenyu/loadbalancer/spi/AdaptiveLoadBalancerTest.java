@@ -354,13 +354,33 @@ class AdaptiveLoadBalancerTest {
         AdaptiveUpstreamStats sameTimestamp = statsSeededWith(identity, 100L, AdaptiveOutcome.SUCCESS);
         sameTimestamp.record(identity, 1L, AdaptiveOutcome.SUCCESS, 0L);
         AdaptiveUpstreamStats backward = statsSeededWith(identity, 100L, AdaptiveOutcome.SUCCESS);
-        backward.record(identity, 1L, AdaptiveOutcome.SUCCESS, -5L);
+        backward.record(identity, 1L, AdaptiveOutcome.SUCCESS, -100L);
 
         assertEquals(sameTimestamp.statsOf(identity).ewmaLatencyMillis(),
                 backward.statsOf(identity).ewmaLatencyMillis(),
                 "a backward clock must blend with the minimum interval, not amplify the new sample");
         assertEquals(2L, backward.statsOf(identity).samples(),
                 "out-of-order feedback must still count as a latency sample");
+
+        sameTimestamp.record(identity, 1L, AdaptiveOutcome.SUCCESS, 1L);
+        backward.record(identity, 1L, AdaptiveOutcome.SUCCESS, 1L);
+        assertEquals(sameTimestamp.statsOf(identity).ewmaLatency(), backward.statsOf(identity).ewmaLatency(), 1.0e-9,
+                "the next sample must not be overweighted after an out-of-order callback");
+    }
+
+    @Test
+    void outOfOrderFeedbackDoesNotRewindTheActivityTimestamp() {
+        UpstreamIdentity identity = upstream("node:8080", 50).identity();
+        AdaptiveUpstreamStats stats = statsSeededWith(identity, 0L, AdaptiveOutcome.CLIENT_ERROR);
+        stats.record(identity, 25L, AdaptiveOutcome.SUCCESS, -2L);
+        assertEquals(0L, stats.statsOf(identity).lastFeedbackMillis());
+        assertEquals(-2L, stats.statsOf(identity).lastSampleMillis(),
+                "the first latency sample must establish its own timestamp even if neutral feedback arrived first");
+
+        stats.record(identity, 0L, AdaptiveOutcome.CLIENT_ERROR, -1L);
+        assertEquals(0L, stats.statsOf(identity).lastFeedbackMillis());
+        assertEquals(-2L, stats.statsOf(identity).lastSampleMillis());
+        assertEquals(25L, stats.statsOf(identity).ewmaLatencyMillis());
     }
 
     @Test

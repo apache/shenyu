@@ -319,9 +319,9 @@ public class AdaptiveUpstreamStats {
      *                    double in millis so sub-millisecond increments survive
      *                    short feedback intervals; always finite and non-negative
      * @param samples number of latency-bearing observations
-     * @param lastFeedbackMillis receipt time of the last feedback of any class;
+     * @param lastFeedbackMillis latest receipt time of feedback of any class;
      *                           activity bookkeeping for retention and pruning only
-     * @param lastSampleMillis receipt time of the last latency-bearing observation;
+     * @param lastSampleMillis latest receipt time of a latency-bearing observation;
      *                         the decay of the next sample is measured from here, so
      *                         a neutral 4xx cannot reshape the next latency update
      */
@@ -343,14 +343,16 @@ public class AdaptiveUpstreamStats {
         }
 
         Stats next(final long elapsedMillis, final AdaptiveOutcome outcome, final long nowMillis) {
+            long latestFeedbackMillis = Math.max(lastFeedbackMillis, nowMillis);
             if (outcome == AdaptiveOutcome.CLIENT_ERROR) {
-                // neutral: the observation says nothing about the upstream; only the
-                // activity timestamp moves, the effective-sample timing stays intact
-                return new Stats(ewmaLatency, samples, nowMillis, lastSampleMillis);
+                return new Stats(ewmaLatency, samples, latestFeedbackMillis, lastSampleMillis);
             }
             long latency = latencyOf(elapsedMillis, outcome);
-            double updated = samples <= 0L ? latency : smooth(latency, nowMillis - lastSampleMillis);
-            return new Stats(updated, samples + 1L, nowMillis, nowMillis);
+            if (samples <= 0L) {
+                return new Stats(latency, 1L, latestFeedbackMillis, nowMillis);
+            }
+            double updated = smooth(latency, nowMillis - lastSampleMillis);
+            return new Stats(updated, samples + 1L, latestFeedbackMillis, Math.max(lastSampleMillis, nowMillis));
         }
 
         private double smooth(final long latency, final long sinceLastMillis) {
