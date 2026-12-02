@@ -39,8 +39,10 @@ import reactor.core.publisher.Flux;
 import reactor.netty.http.client.HttpClientResponse;
 import reactor.test.StepVerifier;
 
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.Objects;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -76,6 +78,34 @@ class WebFluxResultUtilsTest {
         exchange.getResponse().getHeaders().setContentType(contentType);
 
         assertResponse(result, body, contentType);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ISO-8859-1", "UTF-16LE"})
+    void testStringUsesDeclaredCharset(final String charset) {
+        MediaType contentType = MediaType.parseMediaType("text/plain;charset=" + charset);
+        exchange.getResponse().getHeaders().setContentType(contentType);
+
+        assertResponse("café", "café", contentType);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ISO-8859-1", "UTF-16LE"})
+    void testStructuredResultUsesDeclaredCharset(final String charset) {
+        MediaType contentType = MediaType.parseMediaType("application/json;charset=" + charset);
+        exchange.getResponse().getHeaders().setContentType(contentType);
+
+        assertResponse(Collections.singletonMap("value", "café"), "{\"value\":\"café\"}", contentType);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ISO-8859-1", "UTF-16LE"})
+    void testByteArrayPreservesExistingEncoding(final String charset) {
+        MediaType contentType = MediaType.parseMediaType("text/plain;charset=" + charset);
+        exchange.getResponse().getHeaders().setContentType(contentType);
+        byte[] body = "café".getBytes(Charset.forName(charset));
+
+        assertResponse(body, "café", contentType);
     }
 
     @ParameterizedTest
@@ -155,13 +185,15 @@ class WebFluxResultUtilsTest {
         StepVerifier.create(WebFluxResultUtils.result(exchange, result)).verifyComplete();
 
         assertEquals(contentType, exchange.getResponse().getHeaders().getContentType());
-        assertEquals(body.getBytes(StandardCharsets.UTF_8).length, exchange.getResponse().getHeaders().getContentLength());
+        Charset charset = Objects.isNull(contentType.getCharset()) ? StandardCharsets.UTF_8 : contentType.getCharset();
+        assertEquals(body.getBytes(charset).length, exchange.getResponse().getHeaders().getContentLength());
         StepVerifier.create(exchange.getResponse().getBodyAsString()).expectNext(body).verifyComplete();
     }
 
     private static Stream<Arguments> results() {
         return Stream.of(
                 Arguments.of("hello", "hello", MediaType.TEXT_PLAIN),
+                Arguments.of("café", "café", MediaType.TEXT_PLAIN),
                 Arguments.of(42, "42", MediaType.TEXT_PLAIN),
                 Arguments.of("你好".getBytes(StandardCharsets.UTF_8), "你好", MediaType.APPLICATION_JSON),
                 Arguments.of(Collections.singletonMap("value", true), "{\"value\":true}", MediaType.APPLICATION_JSON));
