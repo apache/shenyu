@@ -24,6 +24,7 @@ import io.netty.channel.EventLoopGroup;
 import io.netty.util.ResourceLeakDetector;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.protocol.mqtt.MqttBootstrapServer;
+import org.apache.shenyu.protocol.mqtt.MqttServerConfiguration;
 import org.apache.shenyu.protocol.mqtt.MqttContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -82,6 +83,24 @@ public class MqttPluginDataHandlerTest {
         server.shutdown();
         new MqttContext().setBossGroupThreadCount(0);
         ResourceLeakDetector.setLevel(ResourceLeakDetector.Level.DISABLED);
+    }
+
+    @Test
+    public void testHandlerPluginToleratesNullEnabledAndBlankConfig() {
+        final PluginData nullEnabled = new PluginData();
+        nullEnabled.setName("mqtt");
+        // enabled left null: must not be treated as enabled, must not throw
+        assertDoesNotThrow(() -> mqttPluginDataHandlerUnderTest.handlerPlugin(nullEnabled));
+        assertNull(getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class));
+
+        final PluginData blankConfig = new PluginData();
+        blankConfig.setName("mqtt");
+        blankConfig.setEnabled(true);
+        blankConfig.setConfig("");
+        // a blank config parses to null: must be skipped, must not throw and must not start the server
+        assertDoesNotThrow(() -> mqttPluginDataHandlerUnderTest.handlerPlugin(blankConfig));
+        assertFalse(server.isRunning());
+        assertNull(getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class));
     }
 
     @Test

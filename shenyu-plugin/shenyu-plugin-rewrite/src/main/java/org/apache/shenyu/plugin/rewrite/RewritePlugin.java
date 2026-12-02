@@ -25,6 +25,7 @@ import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.RewriteHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
+import org.apache.shenyu.common.utils.RewriteHandleUtils;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
@@ -42,6 +43,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Rewrite Plugin.
@@ -92,14 +95,25 @@ public class RewritePlugin extends AbstractShenyuPlugin {
         if (StringUtils.isNoneBlank(rewriteHandle.getRegex(), rewriteHandle.getReplace())
                 && ThreadLocalRandom.current().nextInt(FULL_PERCENTAGE) < percentage) {
             try {
-                rewriteUri = rewriteHandle.getReplace().contains("{") && rewriteHandle.getRegex().contains("{")
-                        ? PathMatchUtils.replaceAll(rewriteHandle.getReplace(), rewriteHandle.getRegex().substring(rewriteHandle.getRegex().indexOf("{")),
-                        rewriteUri.substring(rewriteHandle.getRegex().indexOf("{")))
-                        : rewriteUri.replaceAll(rewriteHandle.getRegex(), rewriteHandle.getReplace());
+                final String regex = rewriteHandle.getRegex();
+                final String replacement = rewriteHandle.getReplace();
+                final int placeholderStart = RewriteHandleUtils.pathPlaceholderStart(regex, replacement);
+                if (placeholderStart >= 0) {
+                    rewriteUri = PathMatchUtils.replaceAll(replacement, regex.substring(placeholderStart), rewriteUri.substring(placeholderStart));
+                } else if (placeholderStart == RewriteHandleUtils.GUARDED_REGEX) {
+                    // A named replacement that used to enter placeholder mode must not overwrite the upstream path on a miss.
+                    final Matcher matcher = Pattern.compile(regex).matcher(rewriteUri);
+                    rewriteUri = matcher.find() ? matcher.replaceAll(replacement) : null;
+                } else {
+                    rewriteUri = rewriteUri.replaceAll(regex, replacement);
+                }
             } catch (IllegalArgumentException | IndexOutOfBoundsException ex) {
                 // an unusable rule must not break the request, skip the rewrite and keep the original uri.
                 LOG.error("failed to rewrite the uri [{}] with rule [{}], regex: {}, replace: {}",
                         rewriteUri, rule.getId(), rewriteHandle.getRegex(), rewriteHandle.getReplace(), ex);
+                return chain.execute(exchange);
+            }
+            if (Objects.isNull(rewriteUri)) {
                 return chain.execute(exchange);
             }
             if (Boolean.TRUE.equals(rewriteHandle.getRewriteMetaData())) {

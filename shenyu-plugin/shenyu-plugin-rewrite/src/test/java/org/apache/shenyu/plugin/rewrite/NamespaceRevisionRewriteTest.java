@@ -77,16 +77,19 @@ class NamespaceRevisionRewriteTest {
 
     @Test
     void retainsOneCompleteRevisionAcrossAdmissionAndRealPluginMatching() {
-        registry.applyNamespaceRevision(publication(1, 0, rows("/old")));
+        String regex = "^/(?<segment>[a-z]{6})$";
+        registry.applyNamespaceRevision(publication(1, 0, rows(regex, "/old/${segment}")));
         Sinks.Empty<Void> admit = Sinks.empty();
         MockServerWebExchange waiting = exchange();
         StepVerifier.create(registry.execute(waiting, () -> admit.asMono().then(execute(waiting))))
                 .then(() -> {
-                    registry.applyNamespaceRevision(publication(2, 1, rows("/new")));
-                    assertRoute("/new");
+                    registry.applyNamespaceRevision(publication(2, 1, rows(regex, "/new/${segment}")));
+                    assertRoute("/new/source");
                     admit.tryEmitEmpty();
                 }).verifyComplete();
-        assertEquals("/old", waiting.getAttribute(Constants.REWRITE_URI));
+        assertEquals("/old/source", waiting.getAttribute(Constants.REWRITE_URI));
+        registry.applyNamespaceRevision(publication(3, 2, rows("^/(?<segment>[a-z]{4})$", "/new/${segment}")));
+        assertRoute(null);
     }
 
     @Test
@@ -176,10 +179,14 @@ class NamespaceRevisionRewriteTest {
     }
 
     private static String rows(final String target) {
+        return rows("/source", target);
+    }
+
+    private static String rows(final String regex, final String target) {
         SelectorData selector = SelectorData.builder().id("s").namespaceId(NAMESPACE).pluginName("rewrite").name("managed")
                 .type(0).matchMode(0).conditionList(List.of()).logged(false).continued(true).enabled(true).sort(1).build();
         RewriteHandle handle = new RewriteHandle();
-        handle.setRegex("/source");
+        handle.setRegex(regex);
         handle.setReplace(target);
         RuleData rule = new RuleData().setId("r").setNamespaceId(NAMESPACE).setSelectorId("s").setPluginName("rewrite")
                 .setMatchMode(0).setLogged(false).setConditionDataList(List.of()).setSort(1).setEnabled(true).setHandle(GsonUtils.getInstance().toJson(handle));

@@ -129,6 +129,61 @@ public final class RewritePluginTest {
     }
 
     @Test
+    public void shouldRewriteBoundedNamedCaptureGroup() {
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"^/orders/(?<id>[0-9]{4})$\",\"replace\":\"/items/${id}\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        ServerWebExchange order = MockServerWebExchange.from(MockServerHttpRequest.get("/orders/1234").build());
+        when(chain.execute(order)).thenReturn(Mono.empty());
+
+        StepVerifier.create(rewritePlugin.doExecute(order, chain, new SelectorData(), data)).verifyComplete();
+
+        assertEquals("/items/1234", order.getAttribute(Constants.REWRITE_URI));
+    }
+
+    @Test
+    public void shouldLeaveUpstreamPathUnsetWhenBoundedNamedGroupDoesNotMatch() {
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"^/orders/(?<id>[0-9]{4})$\",\"replace\":\"/items/${id}\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        ServerWebExchange order = MockServerWebExchange.from(MockServerHttpRequest.get("/orders/123").build());
+        when(chain.execute(order)).thenReturn(Mono.empty());
+
+        StepVerifier.create(rewritePlugin.doExecute(order, chain, new SelectorData(), data)).verifyComplete();
+
+        assertNull(order.getAttribute(Constants.REWRITE_URI));
+    }
+
+    @Test
+    public void shouldNotRetryTheDownstreamChainWhenBoundedNamedGroupDoesNotMatch() {
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"^/orders/(?<id>[0-9]{4})$\",\"replace\":\"/items/${id}\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        ServerWebExchange order = MockServerWebExchange.from(MockServerHttpRequest.get("/orders/123").build());
+        IllegalArgumentException failure = new IllegalArgumentException("downstream");
+        when(chain.execute(order)).thenThrow(failure);
+
+        StepVerifier.create(rewritePlugin.doExecute(order, chain, new SelectorData(), data))
+                .expectErrorMatches(error -> error == failure)
+                .verify();
+
+        verify(chain).execute(order);
+    }
+
+    @Test
+    public void shouldKeepLiteralDollarBeforePathVariable() {
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"/orders/{id}\",\"replace\":\"/items/${id}\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        ServerWebExchange order = MockServerWebExchange.from(MockServerHttpRequest.get("/orders/1234").build());
+        when(chain.execute(order)).thenReturn(Mono.empty());
+
+        StepVerifier.create(rewritePlugin.doExecute(order, chain, new SelectorData(), data)).verifyComplete();
+
+        assertEquals("/items/$1234", order.getAttribute(Constants.REWRITE_URI));
+    }
+
+    @Test
     public void shouldNotThrowWhenOnlyReplaceContainsPlaceholder() {
         RuleData data = new RuleData();
         data.setHandle("{\"regex\":\"/shenyu/.*\",\"replace\":\"/new/{id}\"}");
