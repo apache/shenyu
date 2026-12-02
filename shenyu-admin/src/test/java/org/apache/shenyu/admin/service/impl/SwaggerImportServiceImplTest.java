@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.admin.service.impl;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import okhttp3.MediaType;
 import okhttp3.Dns;
 import okhttp3.Protocol;
@@ -33,8 +35,6 @@ import org.apache.shenyu.admin.service.manager.DocManager;
 import org.apache.shenyu.admin.service.register.ShenyuClientRegisterMcpServiceImpl;
 import org.apache.shenyu.admin.utils.HttpUtils;
 import org.apache.shenyu.register.common.dto.McpToolsRegisterDTO;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
