@@ -33,6 +33,7 @@ import io.kubernetes.client.openapi.models.V1Ingress;
 import io.kubernetes.client.openapi.models.V1IngressBuilder;
 import io.kubernetes.client.openapi.models.V1IngressRule;
 import io.kubernetes.client.openapi.models.V1IngressServiceBackend;
+import io.kubernetes.client.openapi.models.V1IngressTLS;
 import io.kubernetes.client.openapi.models.V1ObjectMeta;
 import io.kubernetes.client.openapi.models.V1Secret;
 import org.apache.commons.collections4.CollectionUtils;
@@ -176,6 +177,8 @@ public class IngressReconciler implements Reconciler {
         final V1Ingress v1Ingress = this.ingressLister.namespace(request.getNamespace()).get(request.getName());
         final V1Ingress oldIngress = IngressCache.getInstance().get(request.getNamespace(), request.getName());
         if (Objects.isNull(v1Ingress)) {
+            // A deleted Ingress is terminal, so its TLS refresh marker can never be consumed again.
+            IngressSecretCache.getInstance().consumeTlsDirty(request.getNamespace(), request.getName());
             if (Objects.nonNull(oldIngress)) {
                 // Delete ingress binding selectors
                 doDeleteConfigByIngress(request, oldIngress);
@@ -610,26 +613,32 @@ public class IngressReconciler implements Reconciler {
     }
 
     private void processTlsConfigurations(final ShenyuMemoryConfig shenyuMemoryConfig, final V1Ingress v1Ingress) throws IOException {
-        List<SslCrtAndKeyStream> tlsConfigList = shenyuMemoryConfig.getTlsConfigList();
         final String namespace = Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace();
         final String ingressName = v1Ingress.getMetadata().getName();
-        Set<String> oldDomainSet = Optional.ofNullable(IngressSecretCache.getInstance().removeDomainByIngress(namespace, ingressName)).orElse(new HashSet<>());
+        Set<String> oldDomainSet = Optional.ofNullable(IngressSecretCache.getInstance().removeDomainByIngress(namespace, ingressName))
+                .orElseGet(HashSet::new);
         Set<String> newDomainSet = new HashSet<>();
+        for (SslCrtAndKeyStream sslCrtAndKeyStream : CollectionUtils.emptyIfNull(shenyuMemoryConfig.getTlsConfigList())) {
+            final String domain = sslCrtAndKeyStream.getDomain();
+            if (newDomainSet.add(domain) && !oldDomainSet.contains(domain)) {
+                IngressSecretCache.getInstance().getAndIncrementDomainNums(domain);
+            }
+            applyTlsCertificate(namespace, ingressName, sslCrtAndKeyStream);
+        }
 
-        if (CollectionUtils.isNotEmpty(tlsConfigList)) {
-            for (SslCrtAndKeyStream sslCrtAndKeyStream : tlsConfigList) {
-                final String domain = sslCrtAndKeyStream.getDomain();
-                if (!oldDomainSet.contains(domain)) {
-                    IngressSecretCache.getInstance().getAndIncrementDomainNums(domain);
-                }
-                applyTlsCertificate(namespace, ingressName, sslCrtAndKeyStream);
+        // Keep a domain the Ingress still declares even when the parser produced no stream, for
+        // example because the Secret is unreadable or because a sibling configuration carries no
+        // TLS. Only the spec decides which domains the Ingress no longer wants.
+        Set<String> declaredDomainSet = declaredTlsDomains(v1Ingress);
+        for (String domain : oldDomainSet) {
+            if (declaredDomainSet.contains(domain)) {
                 newDomainSet.add(domain);
             }
         }
 
-        oldDomainSet.removeAll(newDomainSet);
-
-        for (String domain : oldDomainSet) {
+        Set<String> removedDomainSet = new HashSet<>(oldDomainSet);
+        removedDomainSet.removeAll(newDomainSet);
+        for (String domain : removedDomainSet) {
             IngressSecretCache.getInstance().removeTlsRevision(namespace, ingressName, domain);
             IngressSecretCache.getInstance().releaseDomain(domain, namespace, ingressName);
             if (IngressSecretCache.getInstance().getAndDecrementDomainNums(domain) == 1) {
@@ -640,12 +649,22 @@ public class IngressReconciler implements Reconciler {
         IngressSecretCache.getInstance().putDomainByIngress(namespace, ingressName, newDomainSet);
     }
 
+    private static Set<String> declaredTlsDomains(final V1Ingress ingress) {
+        Set<String> domains = new HashSet<>();
+        if (Objects.isNull(ingress.getSpec()) || CollectionUtils.isEmpty(ingress.getSpec().getTls())) {
+            return domains;
+        }
+        for (V1IngressTLS tls : ingress.getSpec().getTls()) {
+            if (Objects.nonNull(tls.getSecretName()) && CollectionUtils.isNotEmpty(tls.getHosts())) {
+                domains.addAll(tls.getHosts());
+            }
+        }
+        return domains;
+    }
+
     private void applyTlsCertificate(final String namespace, final String ingressName,
                                      final SslCrtAndKeyStream sslCrtAndKeyStream) throws IOException {
         final String domain = sslCrtAndKeyStream.getDomain();
-        if (!IngressSecretCache.getInstance().claimDomain(domain, namespace, ingressName)) {
-            return;
-        }
         byte[] certificateChain = IngressTlsStreams.read(sslCrtAndKeyStream.getKeyCertChainInputStream());
         byte[] privateKey = IngressTlsStreams.read(sslCrtAndKeyStream.getKeyInputStream());
         CertificateMaterial material = new CertificateMaterial(domain, certificateChain, privateKey,
@@ -655,6 +674,11 @@ public class IngressReconciler implements Reconciler {
         }
         try {
             ValidatedCertificate validated = CertificateValidator.validate(material, Instant.now());
+            // Claim only after the replacement is valid so a rejected first Ingress cannot block a
+            // later valid one for the same host.
+            if (!IngressSecretCache.getInstance().claimDomain(domain, namespace, ingressName)) {
+                return;
+            }
             shenyuSniAsyncMapping.addSslProvider(domain, CertificateActivation.toProvider(validated));
             if (Objects.nonNull(certificateCatalog)) {
                 certificateCatalog.register(CertificateActivation.snapshotFor(domain, validated));

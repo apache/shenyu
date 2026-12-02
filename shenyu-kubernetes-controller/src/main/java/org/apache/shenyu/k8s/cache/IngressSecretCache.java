@@ -187,6 +187,16 @@ public final class IngressSecretCache {
     }
 
     /**
+     * Whether an Ingress currently owns the provider of a TLS domain.
+     *
+     * @param domain tls domain
+     * @return true when an Ingress owns the domain
+     */
+    public boolean hasDomainOwner(final String domain) {
+        return DOMAIN_OWNER_MAP.containsKey(domain);
+    }
+
+    /**
      * Get the content revision last activated for a domain of an Ingress.
      *
      * @param namespace namespace

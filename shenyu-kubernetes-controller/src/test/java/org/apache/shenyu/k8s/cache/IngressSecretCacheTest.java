@@ -50,6 +50,18 @@ class IngressSecretCacheTest {
     }
 
     @Test
+    void shouldReportWhetherADomainHasAnOwner() {
+        IngressSecretCache cache = IngressSecretCache.getInstance();
+        assertFalse(cache.hasDomainOwner("probe.example.com"));
+
+        cache.claimDomain("probe.example.com", "probe-ns", "probe-ingress");
+        assertTrue(cache.hasDomainOwner("probe.example.com"));
+
+        cache.releaseDomain("probe.example.com", "probe-ns", "probe-ingress");
+        assertFalse(cache.hasDomainOwner("probe.example.com"));
+    }
+
+    @Test
     void shouldTrackAndRemoveTlsRevisions() {
         IngressSecretCache cache = IngressSecretCache.getInstance();
         cache.putTlsRevision("rev-ns", "rev-ingress", "rev.example.com", "revision-1");

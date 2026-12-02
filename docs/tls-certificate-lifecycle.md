@@ -77,7 +77,8 @@ and skipped.
 
 Rotation never closes an established connection: an existing session keeps the certificate it
 negotiated, and only new handshakes see the replacement. A file or Secret that becomes unreadable or
-invalid keeps the previous certificate serving.
+invalid keeps the previous certificate serving, and a host that an Ingress serves from its own
+Secret is not overwritten or removed by default Secret rotation.
 
 Removing a host from an Ingress removes its mapping only when the last Ingress referencing it no
 longer does (the existing reference count is preserved).

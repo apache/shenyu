@@ -49,6 +49,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -143,6 +144,27 @@ class TlsSecretReconcilerTest {
         reconciler.reconcile(new Request(DEFAULT_NAMESPACE, DEFAULT_NAME));
 
         assertNotNull(catalog.snapshot("localhost").orElseThrow().lastFailure());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldNotOverwriteAnIngressOwnedHostWhenRotatingTheDefaultSecret() throws IOException {
+        ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
+        TlsCertificateCatalog catalog = new TlsCertificateCatalog();
+        SslProvider ingressProvider = mock(SslProvider.class);
+        mapping.addSslProvider("localhost", ingressProvider);
+        assertTrue(IngressSecretCache.getInstance().claimDomain("localhost", "owner-ns", "owner-ingress"));
+        try {
+            TlsSecretReconciler reconciler = new TlsSecretReconciler(ingressInformer(List.of()),
+                    secretInformer(defaultSecret()), mock(WorkQueue.class), mapping, catalog, DEFAULT_NAMESPACE, DEFAULT_NAME);
+
+            reconciler.reconcile(new Request(DEFAULT_NAMESPACE, DEFAULT_NAME));
+
+            assertSame(ingressProvider, resolve(mapping, "localhost"));
+            assertFalse(catalog.snapshot("localhost").isPresent());
+        } finally {
+            IngressSecretCache.getInstance().releaseDomain("localhost", "owner-ns", "owner-ingress");
+        }
     }
 
     @Test

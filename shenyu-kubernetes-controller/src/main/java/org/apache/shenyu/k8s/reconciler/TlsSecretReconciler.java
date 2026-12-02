@@ -169,6 +169,10 @@ public class TlsSecretReconciler implements Reconciler {
             Set<String> staleHosts = new HashSet<>(activeDefaultHosts(sourceId));
             staleHosts.removeAll(hosts);
             for (String host : staleHosts) {
+                if (IngressSecretCache.getInstance().hasDomainOwner(host)) {
+                    // An Ingress still serves this host from its own Secret.
+                    continue;
+                }
                 shenyuSniAsyncMapping.removeSslCertificate(host);
                 if (Objects.nonNull(certificateCatalog)) {
                     certificateCatalog.remove(host);
@@ -176,6 +180,10 @@ public class TlsSecretReconciler implements Reconciler {
             }
             SslProvider provider = CertificateActivation.toProvider(validated);
             for (String host : hosts) {
+                if (IngressSecretCache.getInstance().hasDomainOwner(host)) {
+                    // Do not overwrite a provider that an Ingress owns.
+                    continue;
+                }
                 shenyuSniAsyncMapping.addSslProvider(host, provider);
                 if (Objects.nonNull(certificateCatalog)) {
                     certificateCatalog.register(CertificateActivation.snapshotFor(host, validated));
