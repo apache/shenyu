@@ -41,6 +41,7 @@ import org.apache.shenyu.admin.model.event.namespace.NamespaceCreatedEvent;
 import org.apache.shenyu.admin.model.vo.NamespaceVO;
 import org.apache.shenyu.admin.service.impl.NamespaceServiceImpl;
 import org.apache.shenyu.admin.service.impl.NamespaceUserServiceImpl;
+import org.apache.shenyu.admin.service.impl.MachineMembershipCache;
 import org.apache.shenyu.admin.service.publish.NamespaceEventPublisher;
 import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shiro.authz.UnauthorizedException;
@@ -137,7 +138,7 @@ public final class NamespaceMutationPersistenceTest {
 
     private NamespaceServiceImpl newService(final NamespaceMapper namespaceMapper,
                                             final NamespaceUserRelMapper relMapper) {
-        final NamespaceUserServiceImpl namespaceUserService = new NamespaceUserServiceImpl(relMapper);
+        final NamespaceUserServiceImpl namespaceUserService = new NamespaceUserServiceImpl(relMapper, mock(MachineMembershipCache.class));
         final NamespaceEventPublisher publisher = new NamespaceEventPublisher(event -> {
             if (event instanceof NamespaceCreatedEvent) {
                 namespaceUserService.onNamespaceCreated((NamespaceCreatedEvent) event);

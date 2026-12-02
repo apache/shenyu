@@ -121,9 +121,9 @@ public class ShenyuConfiguration {
      * @return the plugin data subscriber
      */
     @Bean
-    public PluginDataSubscriber pluginDataSubscriber(final ObjectProvider<List<PluginDataHandler>> pluginDataHandlerList,
-                                                     final ObjectProvider<ApplicationEventPublisher> eventPublisher,
-                                                     final ShenyuConfig shenyuConfig) {
+    public CommonPluginDataSubscriber pluginDataSubscriber(final ObjectProvider<List<PluginDataHandler>> pluginDataHandlerList,
+                                                           final ObjectProvider<ApplicationEventPublisher> eventPublisher,
+                                                           final ShenyuConfig shenyuConfig) {
         CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(pluginDataHandlerList.getIfAvailable(Collections::emptyList),
                 eventPublisher.getIfAvailable(), shenyuConfig.getSelectorMatchCache(), shenyuConfig.getRuleMatchCache());
         subscriber.setNamespaceRevisionRegistry(namespaceRevisions);
@@ -188,7 +188,7 @@ public class ShenyuConfiguration {
      */
     @Bean
     @Order(-200)
-    @ConditionalOnProperty(name = "shenyu.local.enabled", havingValue = "true", matchIfMissing = true)
+    @ConditionalOnProperty(name = "shenyu.local.enabled", havingValue = "true", matchIfMissing = false)
     public WebFilter localDispatcherFilter(final DispatcherHandler dispatcherHandler, final ShenyuConfig shenyuConfig) {
         return new LocalDispatcherFilter(dispatcherHandler, shenyuConfig.getLocal().getSha512Key());
     }

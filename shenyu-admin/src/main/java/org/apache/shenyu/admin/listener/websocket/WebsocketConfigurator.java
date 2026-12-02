@@ -24,6 +24,7 @@ import jakarta.websocket.server.HandshakeRequest;
 import jakarta.websocket.server.ServerEndpointConfig;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.config.properties.WebsocketSyncProperties;
+import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.NamespaceConfigRevision;
@@ -40,6 +41,7 @@ import java.security.MessageDigest;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 import static org.apache.tomcat.websocket.server.Constants.BINARY_BUFFER_SIZE_SERVLET_CONTEXT_INIT_PARAM;
@@ -59,13 +61,21 @@ public class WebsocketConfigurator extends ServerEndpointConfig.Configurator imp
     @Autowired
     private WebsocketSyncProperties websocketSyncProperties;
 
+    @Autowired
+    private MachineAccessPolicy machineAccessPolicy;
+
     @Override
     public void modifyHandshake(final ServerEndpointConfig sec, final HandshakeRequest request, final HandshakeResponse response) {
-        checkSyncToken(request);
         HttpSession httpSession = (HttpSession) request.getHttpSession();
+        final String namespaceId = Objects.isNull(httpSession) ? null : (String) httpSession.getAttribute(Constants.SHENYU_NAMESPACE_ID);
+        // scoped path: a dashboard access token validated against the machine policy replaces
+        // the legacy shared-token handshake; without one the legacy check stays authoritative
+        if (!getMachineAccessPolicy().tryScopedHandshake(getHeader(request.getHeaders(), Constants.X_ACCESS_TOKEN), namespaceId)) {
+            checkSyncToken(request);
+        }
         sec.getUserProperties().put(WebsocketListener.CLIENT_IP_NAME, httpSession.getAttribute(WebsocketListener.CLIENT_IP_NAME));
         sec.getUserProperties().put(Constants.CLIENT_PORT_NAME, httpSession.getAttribute(Constants.CLIENT_PORT_NAME));
-        sec.getUserProperties().put(Constants.SHENYU_NAMESPACE_ID, httpSession.getAttribute(Constants.SHENYU_NAMESPACE_ID));
+        sec.getUserProperties().put(Constants.SHENYU_NAMESPACE_ID, namespaceId);
         String target = getHeader(request.getHeaders(), NamespaceConfigRevision.TARGET_HEADER);
         if (NamespaceConfigRevision.validTarget(target)) {
             sec.getUserProperties().put(NamespaceConfigRevision.TARGET_HEADER, target);
@@ -113,6 +123,11 @@ public class WebsocketConfigurator extends ServerEndpointConfig.Configurator imp
         if (StringUtils.isBlank(requestToken) || !isSameToken(configuredToken, requestToken)) {
             throw new ShenyuException("websocket sync token is invalid");
         }
+    }
+
+    private MachineAccessPolicy getMachineAccessPolicy() {
+        return Optional.ofNullable(machineAccessPolicy)
+                .orElseGet(() -> SpringBeanUtils.getInstance().getBean(MachineAccessPolicy.class));
     }
 
     private WebsocketSyncProperties getWebsocketSyncProperties() {

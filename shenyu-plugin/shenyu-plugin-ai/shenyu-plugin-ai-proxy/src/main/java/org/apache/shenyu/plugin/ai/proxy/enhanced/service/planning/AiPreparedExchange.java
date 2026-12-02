@@ -35,6 +35,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProtocolResponseIns
  * @param operation prepared AI operation
  * @param providerDeclaredReplaySafe whether the Provider declares the operation replay-safe
  * @param providerName selected Provider identifier
+ * @param requestedModel client model before provider overrides
  * @param selectedModel final upstream model selected during request preparation
  * @param cacheCompatible whether the prepared exchange is compatible with exact response caching
  */
@@ -49,6 +50,7 @@ public record AiPreparedExchange(
         ShenyuAiRequest.Operation operation,
         boolean providerDeclaredReplaySafe,
         String providerName,
+        String requestedModel,
         String selectedModel,
         boolean cacheCompatible) {
 }

@@ -23,8 +23,10 @@ import jakarta.websocket.HandshakeResponse;
 import jakarta.websocket.server.HandshakeRequest;
 import jakarta.websocket.server.ServerEndpointConfig;
 import org.apache.shenyu.admin.config.properties.WebsocketSyncProperties;
+import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.NamespaceConfigRevision;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -59,11 +61,17 @@ public class WebsocketConfiguratorTest {
 
     private WebsocketSyncProperties websocketSyncProperties;
 
+    private MachineAccessPolicy machineAccessPolicy;
+
     @BeforeEach
     void setUp() {
         websocketConfigurator = new WebsocketConfigurator();
         websocketSyncProperties = new WebsocketSyncProperties();
+        machineAccessPolicy = org.mockito.Mockito.mock(MachineAccessPolicy.class);
+        org.mockito.Mockito.when(machineAccessPolicy.tryScopedHandshake(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(false);
         ReflectionTestUtils.setField(websocketConfigurator, "websocketSyncProperties", websocketSyncProperties);
+        ReflectionTestUtils.setField(websocketConfigurator, "machineAccessPolicy", machineAccessPolicy);
 
         ApplicationContext applicationContext = mock(ApplicationContext.class);
         when(applicationContext.getBean(WebsocketSyncProperties.class)).thenReturn(websocketSyncProperties);
@@ -190,6 +198,57 @@ public class WebsocketConfiguratorTest {
         HandshakeResponse response = mock(HandshakeResponse.class);
 
         assertThrows(ShenyuException.class, () -> websocketConfigurator.modifyHandshake(sec, request, response));
+    }
+
+    @Test
+    void testScopedHandshakeAcceptedReplacesTheSharedToken() {
+        websocketSyncProperties.setToken("websocket-sync-token");
+        when(machineAccessPolicy.tryScopedHandshake("valid-token", "ns-123")).thenReturn(true);
+        Map<String, Object> userProperties = new HashMap<>();
+        ServerEndpointConfig sec = mock(ServerEndpointConfig.class);
+        when(sec.getUserProperties()).thenReturn(userProperties);
+        HandshakeRequest request = mock(HandshakeRequest.class);
+        // no shared sync token at all: the validated scoped handshake alone must be sufficient
+        when(request.getHeaders()).thenReturn(Map.of(Constants.X_ACCESS_TOKEN, List.of("valid-token"),
+                NamespaceConfigRevision.TARGET_HEADER, List.of("blue")));
+        HttpSession httpSession = mock(HttpSession.class);
+        when(request.getHttpSession()).thenReturn(httpSession);
+        when(httpSession.getAttribute(Constants.SHENYU_NAMESPACE_ID)).thenReturn("ns-123");
+
+        websocketConfigurator.modifyHandshake(sec, request, mock(HandshakeResponse.class));
+
+        assertEquals("ns-123", userProperties.get(Constants.SHENYU_NAMESPACE_ID));
+        assertEquals("blue", userProperties.get(NamespaceConfigRevision.TARGET_HEADER));
+    }
+
+    @Test
+    void testScopedHandshakeRejectionIsFatal() {
+        websocketSyncProperties.setToken("websocket-sync-token");
+        when(machineAccessPolicy.tryScopedHandshake("invalid-token", "ns-123"))
+                .thenThrow(new ShenyuException("machine auth handshake failed"));
+        final ServerEndpointConfig sec = mock(ServerEndpointConfig.class);
+        HandshakeRequest request = mock(HandshakeRequest.class);
+        when(request.getHeaders()).thenReturn(Collections.singletonMap(Constants.X_ACCESS_TOKEN, List.of("invalid-token")));
+        HttpSession httpSession = mock(HttpSession.class);
+        when(request.getHttpSession()).thenReturn(httpSession);
+        when(httpSession.getAttribute(Constants.SHENYU_NAMESPACE_ID)).thenReturn("ns-123");
+
+        assertThrows(ShenyuException.class, () -> websocketConfigurator.modifyHandshake(sec, request, mock(HandshakeResponse.class)));
+    }
+
+    @Test
+    void testWithoutScopedHandshakeTheSharedTokenStaysAuthoritative() {
+        websocketSyncProperties.setToken("websocket-sync-token");
+        ServerEndpointConfig sec = mock(ServerEndpointConfig.class);
+        when(sec.getUserProperties()).thenReturn(new HashMap<>());
+        HandshakeRequest request = mock(HandshakeRequest.class);
+        // an access token the policy declines (disabled or not accepted) falls back to the shared token,
+        // which is missing here
+        when(request.getHeaders()).thenReturn(Collections.singletonMap(Constants.X_ACCESS_TOKEN, List.of("some-token")));
+        when(request.getHttpSession()).thenReturn(mock(HttpSession.class));
+
+        assertThrows(ShenyuException.class, () -> websocketConfigurator.modifyHandshake(sec, request, mock(HandshakeResponse.class)));
+        verify(machineAccessPolicy).tryScopedHandshake("some-token", null);
     }
 
     @Test
