@@ -17,9 +17,6 @@
 
 package org.apache.shenyu.admin.model.entity;
 
-import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.annotation.JsonRawValue;
-
 /**
  * One entry in the append-only publication history of a namespace graph.
  */
@@ -92,8 +89,6 @@ public final class GraphRevisionDO {
      *
      * @return published definition, or null for a deletion
      */
-    @JsonProperty("graph")
-    @JsonRawValue
     public String getGraphJson() {
         return graphJson;
     }

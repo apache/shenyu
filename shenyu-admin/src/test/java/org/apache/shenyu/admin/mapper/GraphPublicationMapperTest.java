@@ -17,12 +17,18 @@
 
 package org.apache.shenyu.admin.mapper;
 
+import org.apache.ibatis.mapping.BoundSql;
+import org.apache.ibatis.mapping.ParameterMapping;
+import org.apache.ibatis.type.JdbcType;
 import org.apache.shenyu.admin.model.entity.GraphDraftDO;
 import org.apache.shenyu.admin.model.entity.GraphRevisionDO;
+import org.apache.shenyu.admin.mybatis.oracle.OracleClobStringTypeHandler;
 import org.apache.shenyu.admin.service.impl.NamespaceUserServiceImpl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mybatis.spring.SqlSessionFactoryBean;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.core.io.ClassPathResource;
@@ -35,6 +41,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -79,18 +86,59 @@ class GraphPublicationMapperTest {
         jdbc.execute("SHUTDOWN");
     }
 
-    @Test
-    void postgresDraftUsesPublicNamespaceWhenAnotherSchemaShadowsIt() throws Exception {
-        GraphPublicationMapper postgres = sessionsFor("postgresql").getMapper(GraphPublicationMapper.class);
+    @ParameterizedTest
+    @ValueSource(strings = {"postgresql", "opengauss"})
+    void draftUsesPublicNamespaceWhenAnotherSchemaShadowsIt(final String databaseId) throws Exception {
+        GraphPublicationMapper qualified = sessionsFor(databaseId).getMapper(GraphPublicationMapper.class);
         jdbc.execute("CREATE SCHEMA deployer");
         jdbc.execute("CREATE TABLE deployer.namespace (other_id INT)");
         transactions.executeWithoutResult(status -> {
             jdbc.execute("SET SCHEMA deployer");
             jdbc.execute("SET SCHEMA_SEARCH_PATH public");
-            assertEquals(1, postgres.insertDraft(draft("ns", 1, 0, "{}")));
-            assertEquals(0, postgres.insertDraft(draft("missing", 1, 0, "{}")));
+            assertEquals(1, qualified.insertDraft(draft("ns", 1, 0, "{}")));
+            assertEquals(0, qualified.insertDraft(draft("missing", 1, 0, "{}")));
         });
         assertEquals("one", jdbc.queryForObject("SELECT namespace_pk FROM public.plugin_graph_draft WHERE namespace_id = 'ns' AND graph_id = 'graph'", String.class));
+    }
+
+    @Test
+    void oracleMapperBindsDraftsAndRevisionsAsClobsIncludingWithdrawals() throws Exception {
+        SqlSessionTemplate sessions = sessionsFor("oracle");
+        String json = "\"" + "x".repeat(8000) + "\"";
+        GraphDraftDO draft = draft("ns", 1, 0, json);
+        assertClobParameter(sessions, "insertDraft", draft, "draftJson");
+        assertClobParameter(sessions, "updateDraft", Map.of("draft", draft), "draft.draftJson");
+        assertClobParameter(sessions, "insertRevision", revision(1, json), "graphJson");
+        GraphPublicationMapper oracle = sessions.getMapper(GraphPublicationMapper.class);
+        assertEquals(1, oracle.insertDraft(draft));
+        assertEquals(json, oracle.findDraft("ns", "graph").getDraftJson());
+        assertEquals(1, oracle.insertRevision(revision(1, json)));
+        assertEquals(json, oracle.findRevision("ns", "graph", 1).getGraphJson());
+        assertEquals(1, oracle.updateDraft(draft("ns", 2, 2, null), 1, 0));
+        assertEquals(1, oracle.insertRevision(revision(2, null)));
+        assertNull(oracle.findDraft("ns", "graph").getDraftJson());
+        assertNull(oracle.listPublished("ns").get(0).getGraphJson());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"mysql", "oceanbase"})
+    void legacyNamespaceLookupsUseBinaryEquality(final String databaseId) throws Exception {
+        SqlSessionTemplate sessions = sessionsFor(databaseId);
+        for (String statement : List.of("insertDraft", "listConfiguredPlugins")) {
+            BoundSql sql = boundSql(sessions, statement, Map.of("namespaceId", "ns"));
+            assertTrue(sql.getSql().replaceAll("\\s+", " ").contains("namespace_id = BINARY ?"));
+        }
+    }
+
+    private void assertClobParameter(final SqlSessionTemplate sessions, final String statement, final Object argument, final String property) {
+        ParameterMapping binding = boundSql(sessions, statement, argument).getParameterMappings().stream()
+                .filter(parameter -> property.equals(parameter.getProperty())).findFirst().orElseThrow();
+        assertEquals(JdbcType.CLOB, binding.getJdbcType());
+        assertEquals(OracleClobStringTypeHandler.class, binding.getTypeHandler().getClass());
+    }
+
+    private BoundSql boundSql(final SqlSessionTemplate sessions, final String statement, final Object argument) {
+        return sessions.getConfiguration().getMappedStatement(GraphPublicationMapper.class.getName() + "." + statement).getBoundSql(argument);
     }
 
     @Test

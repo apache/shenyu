@@ -23,12 +23,17 @@ import org.apache.shenyu.admin.config.properties.DashboardProperties;
 import org.apache.shenyu.admin.exception.ExceptionHandlers;
 import org.apache.shenyu.admin.exception.WebI18nException;
 import org.apache.shenyu.admin.model.custom.UserInfo;
+import org.apache.shenyu.admin.exception.GraphConflictException;
+import org.apache.shenyu.admin.exception.ResourceNotFoundException;
+import org.apache.shenyu.admin.exception.ValidFailException;
 import org.apache.shenyu.admin.model.entity.GraphDraftDO;
 import org.apache.shenyu.admin.model.entity.GraphRevisionDO;
 import org.apache.shenyu.admin.service.DashboardUserService;
-import org.apache.shenyu.admin.service.GraphAccessService;
+import org.apache.shenyu.admin.model.vo.GraphDraftVO;
+import org.apache.shenyu.admin.model.vo.GraphRevisionVO;
 import org.apache.shenyu.admin.service.GraphPublicationService;
 import org.apache.shenyu.admin.service.NamespaceUserService;
+import org.apache.shenyu.admin.service.impl.GraphAccessServiceImpl;
 import org.apache.shenyu.admin.utils.FailI18nMessage;
 import org.apache.shenyu.common.dto.GraphData;
 import org.apache.shiro.authz.UnauthorizedException;
@@ -40,12 +45,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.aop.aspectj.annotation.AspectJProxyFactory;
 import org.springframework.context.support.StaticMessageSource;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Set;
@@ -86,7 +89,7 @@ class GraphPublicationControllerTest {
     @BeforeEach
     void setUp() {
         ThreadContext.bind(subject);
-        GraphPublicationController controller = new GraphPublicationController(graphs, new GraphAccessService(namespaceUsers));
+        GraphPublicationController controller = new GraphPublicationController(graphs, new GraphAccessServiceImpl(namespaceUsers));
         AspectJProxyFactory factory = new AspectJProxyFactory(controller);
         factory.addAdvisor(new AuthorizationAttributeSourceAdvisor());
         factory.addAspect(new RestControllerAspect(List.of(new SuperAdminPasswordSafeAdvice(policy, users))));
@@ -134,13 +137,13 @@ class GraphPublicationControllerTest {
         mvc.perform(post(GRAPH + "/validate")).andExpect(status().isOk()).andExpect(jsonPath("$.data[0]").value("node endpoint is missing"));
         GraphDraftDO draft = new GraphDraftDO();
         draft.setDraftJson("{\"graphId\":\"g\"}");
-        when(graphs.getDraft("team", "g")).thenReturn(draft);
+        when(graphs.getDraft("team", "g")).thenReturn(new GraphDraftVO(draft));
         mvc.perform(get(GRAPH + "/draft")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.graph.graphId").value("g")).andExpect(jsonPath("$.data.draftJson").doesNotExist());
         mvc.perform(get(GRAPH + "/revisions")).andExpect(status().isOk());
         GraphRevisionDO revision = new GraphRevisionDO();
         revision.setGraphJson("{\"graphId\":\"g\",\"revision\":3}");
-        when(graphs.getRevision("team", "g", 3L)).thenReturn(revision);
+        when(graphs.getRevision("team", "g", 3L)).thenReturn(new GraphRevisionVO(revision));
         mvc.perform(get(GRAPH + "/revisions/3")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.graph.revision").value(3)).andExpect(jsonPath("$.data.graphJson").doesNotExist());
         mvc.perform(get("/graph/team/snapshot")).andExpect(status().isOk());
@@ -196,12 +199,12 @@ class GraphPublicationControllerTest {
         mvc.perform(post(GRAPH + "/publish")).andExpect(status().isBadRequest());
         mvc.perform(delete(GRAPH).param(VERSION, "bad")).andExpect(status().isBadRequest());
         mvc.perform(post(GRAPH + "/draft").contentType(MediaType.APPLICATION_JSON).content("{")).andExpect(status().isBadRequest());
-        when(graphs.publish("team", "g", 2L)).thenThrow(new ResponseStatusException(HttpStatus.CONFLICT, "Draft version conflict"));
+        when(graphs.publish("team", "g", 2L)).thenThrow(new GraphConflictException("Draft version conflict"));
         mvc.perform(post(GRAPH + "/publish").param(VERSION, "2"))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.message").value("Draft version conflict"));
-        when(graphs.getRevision("team", "g", 2L)).thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "Unknown revision"));
+        when(graphs.getRevision("team", "g", 2L)).thenThrow(new ResourceNotFoundException("Unknown revision"));
         mvc.perform(get(GRAPH + "/revisions/2")).andExpect(status().isNotFound()).andExpect(jsonPath("$.message").value("Unknown revision"));
-        when(graphs.publish("team", "g", 3L)).thenThrow(new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid graph"));
+        when(graphs.publish("team", "g", 3L)).thenThrow(new ValidFailException("Invalid graph"));
         mvc.perform(post(GRAPH + "/publish").param(VERSION, "3"))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value("Invalid graph"));
     }

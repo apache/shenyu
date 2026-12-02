@@ -17,8 +17,11 @@
 
 package org.apache.shenyu.admin.service;
 
+import org.apache.shenyu.admin.exception.GraphConflictException;
+import org.apache.shenyu.admin.exception.ValidFailException;
 import org.apache.shenyu.admin.mapper.GraphPublicationMapper;
-import org.apache.shenyu.admin.model.entity.GraphRevisionDO;
+import org.apache.shenyu.admin.model.vo.GraphRevisionVO;
+import org.apache.shenyu.admin.service.impl.GraphPublicationServiceImpl;
 import org.apache.shenyu.common.dto.GraphData;
 import org.apache.shenyu.common.dto.GraphNodeData;
 import org.junit.jupiter.api.AfterEach;
@@ -35,7 +38,6 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.UUID;
@@ -48,6 +50,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -80,21 +83,21 @@ class GraphPublicationTransactionTest {
         assertThrows(DataIntegrityViolationException.class, () -> writer.publish(SYS_DEFAULT_NAMESPACE_ID, GRAPH, 1));
 
         GraphPublicationService reader = service();
-        assertEquals(1L, reader.getDraft(SYS_DEFAULT_NAMESPACE_ID, GRAPH).getDraftVersion());
-        assertEquals(0L, reader.getDraft(SYS_DEFAULT_NAMESPACE_ID, GRAPH).getPublishedRevision());
+        assertEquals(1L, reader.getDraft(SYS_DEFAULT_NAMESPACE_ID, GRAPH).draftVersion());
+        assertEquals(0L, reader.getDraft(SYS_DEFAULT_NAMESPACE_ID, GRAPH).publishedRevision());
         assertEquals(List.of(), reader.snapshot(SYS_DEFAULT_NAMESPACE_ID));
         jdbc.execute("ALTER TABLE plugin_graph_revision DROP CONSTRAINT fail_insert");
 
-        GraphRevisionDO published = writer.publish(SYS_DEFAULT_NAMESPACE_ID, GRAPH, 1);
-        assertEquals(1L, published.getRevision());
-        assertEquals(published.getGraphJson(), reader.snapshot(SYS_DEFAULT_NAMESPACE_ID).get(0).getGraphJson());
+        GraphRevisionVO published = writer.publish(SYS_DEFAULT_NAMESPACE_ID, GRAPH, 1);
+        assertEquals(1L, published.revision());
+        assertEquals(published.graph(), reader.snapshot(SYS_DEFAULT_NAMESPACE_ID).get(0).graph());
         writer.delete(SYS_DEFAULT_NAMESPACE_ID, GRAPH, 2);
-        GraphRevisionDO withdrawal = reader.snapshot(SYS_DEFAULT_NAMESPACE_ID).get(0);
-        assertEquals(2L, withdrawal.getRevision());
-        assertNull(withdrawal.getGraphJson());
-        assertNotNull(reader.rollback(SYS_DEFAULT_NAMESPACE_ID, GRAPH, 3, 1).getGraphJson());
-        assertEquals(3L, writer.snapshot(SYS_DEFAULT_NAMESPACE_ID).get(0).getRevision());
-        assertEquals(published.getGraphJson(), reader.getRevision(SYS_DEFAULT_NAMESPACE_ID, GRAPH, 1).getGraphJson());
+        GraphRevisionVO withdrawal = reader.snapshot(SYS_DEFAULT_NAMESPACE_ID).get(0);
+        assertEquals(2L, withdrawal.revision());
+        assertNull(withdrawal.graph());
+        assertNotNull(reader.rollback(SYS_DEFAULT_NAMESPACE_ID, GRAPH, 3, 1).graph());
+        assertEquals(3L, writer.snapshot(SYS_DEFAULT_NAMESPACE_ID).get(0).revision());
+        assertEquals(published.graph(), reader.getRevision(SYS_DEFAULT_NAMESPACE_ID, GRAPH, 1).graph());
     }
 
     @Test
@@ -102,12 +105,12 @@ class GraphPublicationTransactionTest {
         GraphPublicationService writer = service();
         writer.createDraft(SYS_DEFAULT_NAMESPACE_ID, GRAPH, definition());
         assertEquals(List.of(), writer.validateDraft(SYS_DEFAULT_NAMESPACE_ID, GRAPH));
-        assertEquals(1L, writer.publish(SYS_DEFAULT_NAMESPACE_ID, GRAPH, 1).getRevision());
+        assertEquals(1L, writer.publish(SYS_DEFAULT_NAMESPACE_ID, GRAPH, 1).revision());
 
         jdbc.update("INSERT INTO plugin (id, name, role, sort, enabled) VALUES ('builtin', 'global', 'system', 0, 1)");
         jdbc.update("INSERT INTO namespace_plugin_rel (id, namespace_id, plugin_id, sort, enabled) VALUES ('override', ?, 'builtin', 0, 0)", SYS_DEFAULT_NAMESPACE_ID);
-        assertEquals(400, assertThrows(ResponseStatusException.class, () -> writer.publish(SYS_DEFAULT_NAMESPACE_ID, GRAPH, 2)).getStatusCode().value());
-        assertEquals(1L, writer.getDraft(SYS_DEFAULT_NAMESPACE_ID, GRAPH).getPublishedRevision());
+        assertThrows(ValidFailException.class, () -> writer.publish(SYS_DEFAULT_NAMESPACE_ID, GRAPH, 2));
+        assertEquals(1L, writer.getDraft(SYS_DEFAULT_NAMESPACE_ID, GRAPH).publishedRevision());
     }
 
     @Test
@@ -118,24 +121,23 @@ class GraphPublicationTransactionTest {
         CyclicBarrier start = new CyclicBarrier(2);
         ExecutorService workers = Executors.newFixedThreadPool(2);
         try {
-            Future<Integer> one = workers.submit(publish(first, start));
-            Future<Integer> two = workers.submit(publish(second, start));
-            List<Integer> statuses = List.of(one.get(10, TimeUnit.SECONDS), two.get(10, TimeUnit.SECONDS));
-            assertEquals(List.of(200, 409), statuses.stream().sorted().toList());
+            Future<Boolean> one = workers.submit(publish(first, start));
+            Future<Boolean> two = workers.submit(publish(second, start));
+            assertNotEquals(one.get(10, TimeUnit.SECONDS), two.get(10, TimeUnit.SECONDS));
             assertEquals(1, second.history(SYS_DEFAULT_NAMESPACE_ID, GRAPH).size());
         } finally {
             workers.shutdownNow();
         }
     }
 
-    private Callable<Integer> publish(final GraphPublicationService service, final CyclicBarrier start) {
+    private Callable<Boolean> publish(final GraphPublicationService service, final CyclicBarrier start) {
         return () -> {
             start.await(5, TimeUnit.SECONDS);
             try {
                 service.publish(SYS_DEFAULT_NAMESPACE_ID, GRAPH, 1);
-                return 200;
-            } catch (ResponseStatusException ex) {
-                return ex.getStatusCode().value();
+                return true;
+            } catch (GraphConflictException ex) {
+                return false;
             }
         };
     }
@@ -170,7 +172,7 @@ class GraphPublicationTransactionTest {
         factory.setDataSource(dataSource);
         factory.setMapperLocations(new ClassPathResource("mappers/graph-publication-sqlmap.xml"));
         SqlSessionTemplate sessions = new SqlSessionTemplate(factory.getObject());
-        ProxyFactory proxy = new ProxyFactory(new GraphPublicationService(sessions.getMapper(GraphPublicationMapper.class)));
+        ProxyFactory proxy = new ProxyFactory(new GraphPublicationServiceImpl(sessions.getMapper(GraphPublicationMapper.class)));
         proxy.addAdvice(new TransactionInterceptor(new DataSourceTransactionManager(dataSource), new AnnotationTransactionAttributeSource()));
         return (GraphPublicationService) proxy.getProxy();
     }

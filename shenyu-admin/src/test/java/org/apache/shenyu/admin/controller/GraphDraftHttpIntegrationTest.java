@@ -98,6 +98,71 @@ class GraphDraftHttpIntegrationTest extends AbstractSpringIntegrationTest {
     }
 
     @Test
+    void blankDeploymentBindingReturnsBadRequest() {
+        HttpHeaders admin = login();
+        assertGraphError(http.postForEntity(draftPath, draft(admin, "  "), JsonNode.class),
+                HttpStatus.BAD_REQUEST, "Deployment binding must be an identity or null for namespace scope");
+        assertGraphError(http.exchange(draftPath, HttpMethod.GET, new HttpEntity<>(admin), JsonNode.class), HttpStatus.NOT_FOUND, "Graph not found");
+    }
+
+    @Test
+    void draftWithMissingEntryCanBeSavedButCannotBePublished() {
+        HttpHeaders admin = login();
+        HttpEntity<Void> request = new HttpEntity<>(admin);
+        Map<String, Object> graph = Map.of("namespaceId", Constants.SYS_DEFAULT_NAMESPACE_ID, "graphId", graphId,
+                "schemaVersion", 1, "nodes", List.of(Map.of("nodeId", "end", "type", "END")));
+        assertEquals(HttpStatus.OK, http.postForEntity(draftPath, new HttpEntity<>(graph, admin), JsonNode.class).getStatusCode());
+        ResponseEntity<JsonNode> validation = http.postForEntity(graphPath + "/validate", request, JsonNode.class);
+        assertEquals(HttpStatus.OK, validation.getStatusCode());
+        JsonNode errors = validation.getBody().required("data");
+        assertTrue(errors.isArray() && errors.toString().contains("entryNodeId must not be blank"), () -> String.valueOf(validation.getBody()));
+        ResponseEntity<JsonNode> rejected = http.postForEntity(graphPath + "/publish?expectedDraftVersion=1", request, JsonNode.class);
+        assertEquals(HttpStatus.BAD_REQUEST, rejected.getStatusCode());
+        assertTrue(rejected.getBody().required("message").asText().contains("entryNodeId must not be blank"));
+        JsonNode head = http.exchange(draftPath, HttpMethod.GET, request, JsonNode.class).getBody().required("data");
+        assertEquals(1L, head.required("draftVersion").longValue());
+        assertEquals(0L, head.required("publishedRevision").longValue());
+        assertFalse(head.required("graph").hasNonNull("entryNodeId"));
+    }
+
+    @Test
+    void snapshotRequiresDashboardAccessAndReturnsThePublishedBindingAndWithdrawal() {
+        String snapshot = "/graph/" + Constants.SYS_DEFAULT_NAMESPACE_ID + "/snapshot";
+        ResponseEntity<JsonNode> anonymous = http.getForEntity(snapshot, JsonNode.class);
+        assertEquals(HttpStatus.UNAUTHORIZED, anonymous.getStatusCode());
+        assertEquals(600, anonymous.getBody().required("code").intValue());
+        HttpEntity<Void> viewer = new HttpEntity<>(loginWithGraphPermission("system:graph:view"));
+        assertGraphError(http.exchange(snapshot, HttpMethod.GET, viewer, JsonNode.class), HttpStatus.FORBIDDEN, "Graph access denied");
+        grantMembership();
+
+        HttpHeaders admin = login();
+        String deployment = "unregistered-" + graphId;
+        Map<String, Object> graph = Map.of("namespaceId", Constants.SYS_DEFAULT_NAMESPACE_ID, "graphId", graphId, "deploymentBinding", deployment,
+                "schemaVersion", 1, "entryNodeId", "end", "nodes", List.of(Map.of("nodeId", "end", "type", "END")));
+        assertEquals(HttpStatus.OK, http.postForEntity(draftPath, new HttpEntity<>(graph, admin), JsonNode.class).getStatusCode());
+        assertEquals(HttpStatus.OK, http.postForEntity(graphPath + "/publish?expectedDraftVersion=1", new HttpEntity<>(admin), JsonNode.class).getStatusCode());
+        JsonNode published = readSnapshotRevision(snapshot, viewer);
+        assertEquals(1L, published.required("revision").longValue());
+        assertEquals(deployment, published.requiredAt("/graph/deploymentBinding").textValue());
+
+        assertEquals(HttpStatus.OK, http.exchange(graphPath + "?expectedDraftVersion=2", HttpMethod.DELETE, new HttpEntity<>(admin), JsonNode.class).getStatusCode());
+        JsonNode withdrawn = readSnapshotRevision(snapshot, viewer);
+        assertEquals(2L, withdrawn.required("revision").longValue());
+        assertTrue(withdrawn.required("graph").isNull());
+    }
+
+    private JsonNode readSnapshotRevision(final String snapshot, final HttpEntity<Void> viewer) {
+        ResponseEntity<JsonNode> result = http.exchange(snapshot, HttpMethod.GET, viewer, JsonNode.class);
+        assertEquals(HttpStatus.OK, result.getStatusCode());
+        for (JsonNode revision : result.getBody().required("data")) {
+            if (graphId.equals(revision.required("graphId").textValue())) {
+                return revision;
+            }
+        }
+        throw new AssertionError("Snapshot lacks graph " + graphId);
+    }
+
+    @Test
     void viewerRequiresMembershipToReadAndEditPermissionToSave() {
         final String edit = createDraftForEditing(login());
         HttpHeaders headers = loginWithGraphPermission("system:graph:view");

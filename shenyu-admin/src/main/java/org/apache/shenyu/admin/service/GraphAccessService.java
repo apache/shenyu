@@ -17,36 +17,15 @@
 
 package org.apache.shenyu.admin.service;
 
-import org.apache.shenyu.admin.model.custom.UserInfo;
-import org.apache.shenyu.common.constant.AdminConstants;
-import org.apache.shiro.SecurityUtils;
-import org.apache.shiro.authz.UnauthenticatedException;
-import org.apache.shiro.authz.UnauthorizedException;
-import org.apache.shiro.subject.Subject;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Isolation;
-import org.springframework.transaction.annotation.Transactional;
-
-import java.util.Collections;
-import java.util.Set;
 import java.util.function.Supplier;
 
 /**
  * Applies dashboard and namespace permissions to graph operations.
  */
-@Service
-public class GraphAccessService {
+public interface GraphAccessService {
 
     /** Permission required by graph mutations and the dashboard password policy. */
-    public static final String EDIT = "system:graph:edit";
-
-    private static final String VIEW = "system:graph:view";
-
-    private final NamespaceUserService namespaceUsers;
-
-    public GraphAccessService(final NamespaceUserService namespaceUsers) {
-        this.namespaceUsers = namespaceUsers;
-    }
+    String EDIT = "system:graph:edit";
 
     /**
      * Read a graph while the caller has a continuous membership grant.
@@ -56,24 +35,7 @@ public class GraphAccessService {
      * @param <T> result type
      * @return the authorized result
      */
-    public <T> T read(final String namespaceId, final Supplier<T> query) {
-        UserInfo user = requirePermission(VIEW);
-        if (AdminConstants.ADMIN_NAME.equals(user.getUserName())) {
-            return query.get();
-        }
-        Set<String> grants = namespaceUsers.findMembershipIds(namespaceId, user.getUserId());
-        if (grants.isEmpty()) {
-            throw new UnauthorizedException();
-        }
-        try {
-            return query.get();
-        } finally {
-            // A fresh lookup also detects deletion and recreation under the same namespace ID.
-            if (Collections.disjoint(grants, namespaceUsers.findMembershipIds(namespaceId, user.getUserId()))) {
-                throw new UnauthorizedException();
-            }
-        }
-    }
+    <T> T read(String namespaceId, Supplier<T> query);
 
     /**
      * Hold the caller's membership lock until the graph write commits.
@@ -84,23 +46,5 @@ public class GraphAccessService {
      * @param <T> result type
      * @return the committed result
      */
-    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
-    public <T> T write(final String namespaceId, final Supplier<T> command) {
-        UserInfo user = requirePermission(EDIT);
-        if (!AdminConstants.ADMIN_NAME.equals(user.getUserName()) && !namespaceUsers.lockMembership(namespaceId, user.getUserId())) {
-            throw new UnauthorizedException();
-        }
-        return command.get();
-    }
-
-    private UserInfo requirePermission(final String permission) {
-        Subject subject = SecurityUtils.getSubject();
-        if (!subject.isAuthenticated() || !(subject.getPrincipal() instanceof UserInfo user)) {
-            throw new UnauthenticatedException("An authenticated dashboard user is required");
-        }
-        if (!subject.isPermitted(permission) && !(VIEW.equals(permission) && subject.isPermitted(EDIT))) {
-            throw new UnauthorizedException();
-        }
-        return user;
-    }
+    <T> T write(String namespaceId, Supplier<T> command);
 }

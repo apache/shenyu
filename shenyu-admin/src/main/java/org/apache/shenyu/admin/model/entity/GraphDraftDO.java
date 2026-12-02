@@ -17,9 +17,6 @@
 
 package org.apache.shenyu.admin.model.entity;
 
-import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.annotation.JsonRawValue;
-
 /**
  * Mutable authoring state and committed revision pointer for one namespace graph.
  */
@@ -94,8 +91,6 @@ public final class GraphDraftDO {
      *
      * @return editable graph definition
      */
-    @JsonProperty("graph")
-    @JsonRawValue
     public String getDraftJson() {
         return draftJson;
     }

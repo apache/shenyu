@@ -37,10 +37,8 @@ import java.util.stream.Collectors;
 /**
  * Validates a {@link GraphData} against the Phase-1 contract before it may be compiled.
  *
- * <p>Validation is fail-closed and reports independent violations together. Cycle detection requires
- * a graph within the resource limits, unambiguous node IDs and resolvable references between nodes.
- * Entry-based checks also require a known entry and complete successor definitions.
- * It enforces the rules derived in {@code docs/plugin-graph-compatibility-audit.md}
+ * <p>Validation is fail-closed and reports every violation at once (each naming the offending node id
+ * or plugin name). It enforces the rules derived in {@code docs/plugin-graph-compatibility-audit.md}
  * (issue #7994) section 5: header/schema integrity, unique node ids, resource limits, per-type node
  * shape, installed-plugin catalog resolution, CHOICE determinism, reference integrity, acyclicity,
  * reachability, and path-wise checks (bounded length, no plugin executed twice on a path, termination
@@ -82,7 +80,7 @@ public final class GraphValidator {
     }
 
     /**
-     * Validate a graph and collect violations from the checks that can be performed.
+     * Validate a graph, returning all violations.
      *
      * @param graph the graph to validate
      * @return the ordered, de-duplicated list of violations; empty when the graph is valid
@@ -94,24 +92,15 @@ public final class GraphValidator {
             return violations;
         }
         validateHeader(graph, violations);
-        final int headerErrors = violations.size();
         final Map<String, GraphNodeData> byId = indexNodes(graph, violations);
-        final boolean validIndex = violations.size() == headerErrors;
-        if (byId.isEmpty() || !validateLimits(graph, byId, violations)) {
+        if (byId.isEmpty()) {
             return dedupe(violations);
         }
-        final boolean edgesDefined = validateNodeShape(byId, violations);
+        validateLimits(graph, byId, violations);
+        validateNodeShape(byId, violations);
         validateChoiceDeterminism(byId, violations);
-        final boolean hasEntry = byId.containsKey(graph.getEntryNodeId());
-        if (!hasEntry && !GraphTopology.isBlank(graph.getEntryNodeId())) {
-            violations.add("entryNodeId '" + graph.getEntryNodeId() + "' does not reference a node");
-        }
-        final boolean edgesResolved = validateEdgeReferences(byId, violations);
-        if (!validIndex || !edgesResolved) {
-            return dedupe(violations);
-        }
-        final boolean acyclic = validateAcyclic(graph, byId, violations);
-        if (hasEntry && edgesDefined) {
+        if (validateReferences(graph, byId, violations)) {
+            final boolean acyclic = validateAcyclic(graph, byId, violations);
             validateReachability(graph, byId, violations);
             if (acyclic) {
                 validatePaths(graph, byId, violations);
@@ -177,8 +166,7 @@ public final class GraphValidator {
         return byId;
     }
 
-    private boolean validateLimits(final GraphData graph, final Map<String, GraphNodeData> byId, final List<String> violations) {
-        final int beforeLimits = violations.size();
+    private void validateLimits(final GraphData graph, final Map<String, GraphNodeData> byId, final List<String> violations) {
         if (byId.size() > limits.getMaxNodes()) {
             violations.add("graph '" + graph.getGraphId() + "' has " + byId.size() + " nodes, exceeding max " + limits.getMaxNodes());
         }
@@ -192,7 +180,6 @@ public final class GraphValidator {
             }
             validateBranchConditionCount(node, violations);
         }
-        return violations.size() == beforeLimits;
     }
 
     private void validateBranchConditionCount(final GraphNodeData node, final List<String> violations) {
@@ -211,21 +198,19 @@ public final class GraphValidator {
         }
     }
 
-    private boolean validateNodeShape(final Map<String, GraphNodeData> byId, final List<String> violations) {
-        boolean edgesDefined = true;
+    private void validateNodeShape(final Map<String, GraphNodeData> byId, final List<String> violations) {
         for (GraphNodeData node : byId.values()) {
             if (GraphTopology.isPlugin(node)) {
-                edgesDefined &= validatePluginNode(node, violations);
+                validatePluginNode(node, violations);
             } else if (GraphTopology.isChoice(node)) {
-                edgesDefined &= validateChoiceNode(node, violations);
+                validateChoiceNode(node, violations);
             } else if (GraphTopology.isEnd(node)) {
-                edgesDefined &= validateEndNode(node, violations);
+                validateEndNode(node, violations);
             }
         }
-        return edgesDefined;
     }
 
-    private boolean validatePluginNode(final GraphNodeData node, final List<String> violations) {
+    private void validatePluginNode(final GraphNodeData node, final List<String> violations) {
         if (GraphTopology.isBlank(node.getPluginName())) {
             violations.add("PLUGIN node '" + node.getNodeId() + "' must bind a pluginName");
         } else if (!installedPlugins.contains(node.getPluginName())) {
@@ -234,33 +219,25 @@ public final class GraphValidator {
         }
         if (GraphTopology.isBlank(node.getNext())) {
             violations.add("PLUGIN node '" + node.getNodeId() + "' must have exactly one successor 'next'");
-            return false;
         }
-        return true;
     }
 
-    private boolean validateChoiceNode(final GraphNodeData node, final List<String> violations) {
-        final boolean hasBranches = Objects.nonNull(node.getConditions()) && !node.getConditions().isEmpty();
-        final boolean hasDefault = !GraphTopology.isBlank(node.getDefaultTarget());
-        if (!hasBranches) {
+    private void validateChoiceNode(final GraphNodeData node, final List<String> violations) {
+        if (Objects.isNull(node.getConditions()) || node.getConditions().isEmpty()) {
             violations.add("CHOICE node '" + node.getNodeId() + "' must declare at least one branch");
         }
-        if (!hasDefault) {
+        if (GraphTopology.isBlank(node.getDefaultTarget())) {
             violations.add("CHOICE node '" + node.getNodeId() + "' must declare a defaultTarget (selection must be total)");
         }
-        return hasBranches && hasDefault;
     }
 
-    private boolean validateEndNode(final GraphNodeData node, final List<String> violations) {
-        final boolean hasNext = !GraphTopology.isBlank(node.getNext());
-        final boolean hasBranches = Objects.nonNull(node.getConditions()) && !node.getConditions().isEmpty();
-        if (hasNext) {
+    private void validateEndNode(final GraphNodeData node, final List<String> violations) {
+        if (!GraphTopology.isBlank(node.getNext())) {
             violations.add("END node '" + node.getNodeId() + "' must not declare a successor 'next'");
         }
-        if (hasBranches) {
+        if (Objects.nonNull(node.getConditions()) && !node.getConditions().isEmpty()) {
             violations.add("END node '" + node.getNodeId() + "' must not declare branches");
         }
-        return !hasNext && !hasBranches;
     }
 
     private void validateChoiceDeterminism(final Map<String, GraphNodeData> byId, final List<String> violations) {
@@ -278,8 +255,12 @@ public final class GraphValidator {
         }
     }
 
-    private boolean validateEdgeReferences(final Map<String, GraphNodeData> byId, final List<String> violations) {
+    private boolean validateReferences(final GraphData graph, final Map<String, GraphNodeData> byId, final List<String> violations) {
         boolean ok = true;
+        if (!GraphTopology.isBlank(graph.getEntryNodeId()) && !byId.containsKey(graph.getEntryNodeId())) {
+            violations.add("entryNodeId '" + graph.getEntryNodeId() + "' does not reference a node");
+            ok = false;
+        }
         for (GraphNodeData node : byId.values()) {
             if (GraphTopology.isPlugin(node) && !GraphTopology.isBlank(node.getNext()) && !byId.containsKey(node.getNext())) {
                 violations.add("PLUGIN node '" + node.getNodeId() + "' successor 'next' -> unknown node '" + node.getNext() + "'");

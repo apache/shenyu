@@ -44,7 +44,8 @@
         </choose>
     </sql>
 
-    <!-- Namespace and namespace-plugin tables can use a case-insensitive default collation. -->
+    <!-- Legacy namespace and plugin grant columns can be case-insensitive. Graph draft and revision
+         identity columns use utf8mb4_bin on MySQL/OceanBase, so their reads and updates use plain equality. -->
     <sql id="exactNamespace">
         <choose>
             <when test="_databaseId == 'mysql' or _databaseId == 'oceanbase'">
@@ -54,8 +55,9 @@
         </choose>
     </sql>
 
-    <!-- The PostgreSQL graph migration references public.namespace regardless of the connection's search_path. -->
+    <!-- Both graph migrations bind the owning namespace to public regardless of the connection search path. -->
     <sql id="namespaceTable" databaseId="postgresql">public.namespace</sql>
+    <sql id="namespaceTable" databaseId="opengauss">public.namespace</sql>
     <sql id="namespaceTable">namespace</sql>
 
     <select id="findDraft" resultMap="draft">

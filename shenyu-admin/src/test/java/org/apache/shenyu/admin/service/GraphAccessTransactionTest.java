@@ -76,8 +76,8 @@ class GraphAccessTransactionTest extends AbstractSpringIntegrationTest {
         try {
             jdbc.update("INSERT INTO namespace_user_rel (id, namespace_id, user_id) VALUES (?, ?, ?)", editor, SYS_DEFAULT_NAMESPACE_ID, editor);
             graphs.createDraft(SYS_DEFAULT_NAMESPACE_ID, graphId, graph);
-            assertEquals(3L, access.write(SYS_DEFAULT_NAMESPACE_ID, () -> graphs.updateDraft(SYS_DEFAULT_NAMESPACE_ID, graphId, 2, graph)).getDraftVersion());
-            assertEquals(3L, graphs.getDraft(SYS_DEFAULT_NAMESPACE_ID, graphId).getDraftVersion());
+            assertEquals(3L, access.write(SYS_DEFAULT_NAMESPACE_ID, () -> graphs.updateDraft(SYS_DEFAULT_NAMESPACE_ID, graphId, 2, graph)).draftVersion());
+            assertEquals(3L, graphs.getDraft(SYS_DEFAULT_NAMESPACE_ID, graphId).draftVersion());
         } finally {
             ThreadContext.unbindSubject();
             jdbc.update("DELETE FROM namespace_user_rel WHERE id = ?", editor);

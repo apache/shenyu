@@ -18,6 +18,9 @@
 package org.apache.shenyu.admin.controller;
 
 import org.apache.shenyu.admin.aspect.annotation.RestApi;
+import org.apache.shenyu.admin.exception.GraphConflictException;
+import org.apache.shenyu.admin.exception.ResourceNotFoundException;
+import org.apache.shenyu.admin.exception.ValidFailException;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
 import org.apache.shenyu.admin.service.GraphAccessService;
 import org.apache.shenyu.admin.service.GraphPublicationService;
@@ -39,7 +42,6 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
-import org.springframework.web.server.ResponseStatusException;
 
 /**
  * Manages graph drafts and published desired state within one namespace.
@@ -216,10 +218,23 @@ public class GraphPublicationController {
         return ResponseEntity.status(status).body(ShenyuAdminResult.error(status.value(), "Graph access denied"));
     }
 
-    @ExceptionHandler(ResponseStatusException.class)
-    ResponseEntity<ShenyuAdminResult> handleGraphError(final ResponseStatusException exception) {
-        int status = exception.getStatusCode().value();
-        return ResponseEntity.status(status).body(ShenyuAdminResult.error(status, exception.getReason()));
+    @ExceptionHandler(ValidFailException.class)
+    ResponseEntity<ShenyuAdminResult> handleInvalidGraph(final ValidFailException exception) {
+        return graphError(HttpStatus.BAD_REQUEST, exception.getMessage());
+    }
+
+    @ExceptionHandler(ResourceNotFoundException.class)
+    ResponseEntity<ShenyuAdminResult> handleMissingGraph(final ResourceNotFoundException exception) {
+        return graphError(HttpStatus.NOT_FOUND, exception.getMessage());
+    }
+
+    @ExceptionHandler(GraphConflictException.class)
+    ResponseEntity<ShenyuAdminResult> handleGraphConflict(final GraphConflictException exception) {
+        return graphError(HttpStatus.CONFLICT, exception.getMessage());
+    }
+
+    private ResponseEntity<ShenyuAdminResult> graphError(final HttpStatus status, final String message) {
+        return ResponseEntity.status(status).body(ShenyuAdminResult.error(status.value(), message));
     }
 
     @ExceptionHandler({HttpMessageNotReadableException.class, MissingServletRequestParameterException.class, MethodArgumentTypeMismatchException.class})
