@@ -190,8 +190,15 @@ public class MemoryLimitedLinkedBlockingQueue<E> extends LinkedBlockingQueue<E> 
 
             @Override
             public void remove() {
-                delegate.remove();
-                memoryLimiter.release(current);
+                if (Objects.isNull(current)) {
+                    throw new IllegalStateException();
+                }
+                final E removed = current;
+                current = null;
+                // Release through the queue's own removal so the reservation is released only
+                // when an element was actually removed. The iterator's node may already have
+                // been unlinked by another operation, for example poll().
+                MemoryLimitedLinkedBlockingQueue.this.remove(removed);
             }
         };
     }

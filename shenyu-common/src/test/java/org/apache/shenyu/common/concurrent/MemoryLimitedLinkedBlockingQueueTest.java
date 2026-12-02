@@ -23,6 +23,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.lang.instrument.Instrumentation;
+import java.util.Iterator;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -38,7 +39,9 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -226,6 +229,36 @@ public class MemoryLimitedLinkedBlockingQueueTest {
         queue.put(testObject);
         assertTrue(queue.remove(testObject));
         assertEquals(0, queue.getCurrentMemory());
+    }
+
+    @Test
+    void testIteratorRemoveAfterPollReleasesReservationOnce() {
+        Instrumentation sizedInstrumentation = mock(Instrumentation.class);
+        when(sizedInstrumentation.getObjectSize(any())).thenReturn(16L);
+        MemoryLimitedLinkedBlockingQueue<String> queue = new MemoryLimitedLinkedBlockingQueue<>(64, sizedInstrumentation);
+        queue.offer("A");
+        queue.offer("B");
+        assertEquals(32, queue.getCurrentMemory());
+
+        Iterator<String> iterator = queue.iterator();
+        assertEquals("A", iterator.next());
+        assertEquals("A", queue.poll());
+        assertEquals(16, queue.getCurrentMemory());
+
+        // The iterated element is already gone, so removing it must not release "B" reservation.
+        iterator.remove();
+
+        assertEquals(1, queue.size());
+        assertEquals("B", queue.peek());
+        assertEquals(16, queue.getCurrentMemory());
+    }
+
+    @Test
+    void testIteratorRemoveWithoutNextThrows() {
+        MemoryLimitedLinkedBlockingQueue<String> queue = new MemoryLimitedLinkedBlockingQueue<>(instrumentation);
+        queue.offer("A");
+        Iterator<String> iterator = queue.iterator();
+        assertThrows(IllegalStateException.class, iterator::remove);
     }
 
     private void awaitWaitingProducers(final MemoryLimitedLinkedBlockingQueue<?> queue, final int count) throws IllegalAccessException {
