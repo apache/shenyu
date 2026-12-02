@@ -30,13 +30,12 @@ import org.apache.shenyu.common.graph.GraphValidationException;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
-import org.apache.shenyu.plugin.base.cache.BaseDataCache;
+import org.apache.shenyu.web.contract.SelectorRuleFixture;
 import org.apache.shenyu.web.handler.ShenyuWebHandler;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
@@ -321,17 +320,10 @@ class GraphRuntimeTest {
                 return 0;
             }
         };
-        ShenyuConfig config = new ShenyuConfig();
-        config.getSelectorMatchCache().getCache().setEnabled(false);
-        config.getRuleMatchCache().getCache().setEnabled(false);
-        ReflectionTestUtils.setField(matching, "selectorMatchConfig", config.getSelectorMatchCache());
-        ReflectionTestUtils.setField(matching, "ruleMatchConfig", config.getRuleMatchCache());
         final BoundGraphPlan plan = bind(linear(matching.named(), "leaf"), List.of(matching, counting("leaf", downstream)));
-        BaseDataCache cache = BaseDataCache.getInstance();
         PluginData pluginData = new PluginData();
         pluginData.setName(matching.named());
         pluginData.setEnabled(true);
-        cache.cachePluginData(pluginData);
         SelectorData selector = new SelectorData();
         selector.setId("graph-matching-selector");
         selector.setPluginName(matching.named());
@@ -341,10 +333,11 @@ class GraphRuntimeTest {
         selector.setContinued(true);
         selector.setLogged(false);
         selector.setSort(0);
-        try {
+        try (SelectorRuleFixture fixture = new SelectorRuleFixture()) {
+            fixture.cachePluginData(pluginData);
             // No selector, then a selector with no rules: both must continue.
             StepVerifier.create(new GraphExecutor().execute(plan, exchange())).verifyComplete();
-            cache.cacheSelectData(selector);
+            fixture.cacheSelectorData(selector);
             StepVerifier.create(new GraphExecutor().execute(plan, exchange())).verifyComplete();
             assertEquals(0, processed.get());
             RuleData rule = new RuleData();
@@ -353,14 +346,10 @@ class GraphRuntimeTest {
             rule.setSelectorId(selector.getId());
             rule.setEnabled(true);
             rule.setSort(0);
-            cache.cacheRuleData(rule);
+            fixture.cacheRuleData(rule);
             StepVerifier.create(new GraphExecutor().execute(plan, exchange())).verifyComplete();
             assertEquals(1, processed.get());
             assertEquals(3, downstream.get());
-        } finally {
-            cache.removeRuleDataBySelectorId(selector.getId());
-            cache.removeSelectData(selector);
-            cache.removePluginData(pluginData);
         }
     }
 
