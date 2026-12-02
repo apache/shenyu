@@ -92,7 +92,7 @@ class AgentInvocationAuditCollectorTest {
             assertEquals(1, delivered.stream().filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL).count());
             assertEquals(3, delivered.get(0).getSchemaVersion());
             assertEquals("WOULD_DENY", delivered.get(0).getOutcome());
-            assertEquals(1, delivered.get(1).getSchemaVersion());
+            assertEquals(2, delivered.get(1).getSchemaVersion());
             assertEquals("SERVER_ERROR", delivered.get(1).getOutcome());
         }
     }
