@@ -25,6 +25,8 @@ import io.swagger.v3.oas.models.PathItem;
 import io.swagger.v3.oas.models.Paths;
 import io.swagger.v3.oas.models.parameters.Parameter;
 import io.swagger.v3.parser.OpenAPIV3Parser;
+import io.swagger.v3.parser.converter.SwaggerConverter;
+import io.swagger.v3.parser.core.models.SwaggerParseResult;
 import okhttp3.Response;
 import okhttp3.Dns;
 import org.apache.commons.lang3.StringUtils;
@@ -161,7 +163,7 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
 
     private List<McpToolsRegisterDTO> buildMcpToolRegisterDTO(final String swaggerJson, final String namespaceId) {
         ArrayList<McpToolsRegisterDTO> mcpToolsRegisterDTOList = new ArrayList<>();
-        OpenAPI openapi = new OpenAPIV3Parser().readContents(swaggerJson, null, null).getOpenAPI();
+        OpenAPI openapi = parseOpenApi(swaggerJson);
         Map<String, List<Map<String, ShenyuMcpTool>>> mcpToolMap = buildShenyuMcpTool(openapi);
         JsonObject openApiJsonObject = JsonParser.parseString(swaggerJson).getAsJsonObject();
         mcpToolMap.forEach((selectorName, mcpToolList) -> {
@@ -175,6 +177,20 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
             });
         });
         return mcpToolsRegisterDTOList;
+    }
+
+    private OpenAPI parseOpenApi(final String swaggerJson) {
+        JsonObject document = JsonParser.parseString(swaggerJson).getAsJsonObject();
+        SwaggerParseResult parseResult;
+        if (document.has("swagger") && "2.0".equals(document.get("swagger").getAsString())) {
+            parseResult = new SwaggerConverter().readContents(swaggerJson, null, null);
+        } else {
+            parseResult = new OpenAPIV3Parser().readContents(swaggerJson, null, null);
+        }
+        if (Objects.isNull(parseResult) || Objects.isNull(parseResult.getOpenAPI())) {
+            throw new IllegalArgumentException("Invalid or unsupported Swagger/OpenAPI document");
+        }
+        return parseResult.getOpenAPI();
     }
 
     private Map<String, List<Map<String, ShenyuMcpTool>>> buildShenyuMcpTool(final OpenAPI openapi) {
