@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.exception;
 
+import org.apache.shenyu.admin.model.dto.DiscoveryDTO;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.exception.CommonErrorCode;
@@ -27,6 +28,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
 import org.springframework.validation.BindingResult;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
@@ -91,13 +94,29 @@ public class ExceptionHandlers {
     }
     
     @ExceptionHandler(MethodArgumentNotValidException.class)
-    protected ShenyuAdminResult handleMethodArgumentNotValidException(final MethodArgumentNotValidException e) {
+    protected ResponseEntity<ShenyuAdminResult> handleMethodArgumentNotValidException(final MethodArgumentNotValidException e) {
         LOG.warn("method argument not valid", e);
         BindingResult bindingResult = e.getBindingResult();
+        if (bindingResult.getTarget() instanceof DiscoveryDTO discovery && discovery.hasDiscoveryBinding()) {
+            return discoveryBadRequest(ShenyuResultMessage.UNSUPPORTED_NESTED_DISCOVERY);
+        }
         String errorMsg = bindingResult.getFieldErrors().stream()
                 .map(f -> f.getField().concat(": ").concat(Optional.ofNullable(f.getDefaultMessage()).orElse("")))
                 .collect(Collectors.joining("| "));
-        return ShenyuAdminResult.error(String.format("Request error! invalid argument [%s]", errorMsg));
+        String message = String.format("Request error! invalid argument [%s]", errorMsg);
+        return bindingResult.getTarget() instanceof DiscoveryDTO
+                ? discoveryBadRequest(message)
+                : ResponseEntity.ok(ShenyuAdminResult.error(message));
+    }
+
+    @ExceptionHandler(UnsupportedDiscoveryBindingException.class)
+    protected ResponseEntity<ShenyuAdminResult> handleUnsupportedDiscoveryBinding(final UnsupportedDiscoveryBindingException e) {
+        LOG.warn("unsupported discovery binding", e);
+        return discoveryBadRequest(e.getMessage());
+    }
+
+    private ResponseEntity<ShenyuAdminResult> discoveryBadRequest(final String message) {
+        return ResponseEntity.badRequest().body(ShenyuAdminResult.error(HttpStatus.BAD_REQUEST.value(), message));
     }
     
     @ExceptionHandler(MissingServletRequestParameterException.class)
