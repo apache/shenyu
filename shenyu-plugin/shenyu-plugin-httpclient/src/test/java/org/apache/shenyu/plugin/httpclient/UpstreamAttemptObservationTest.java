@@ -21,6 +21,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.base.utils.UpstreamAttemptObservation;
 import org.apache.shenyu.plugin.base.utils.UpstreamAttemptObserver;
 import org.apache.shenyu.plugin.base.utils.UpstreamAttemptObserverHolder;
@@ -36,7 +37,9 @@ import reactor.test.StepVerifier;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.reflect.Modifier;
 import java.net.InetSocketAddress;
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -107,6 +110,8 @@ class UpstreamAttemptObservationTest {
         assertEquals("GET", observation.getMethod());
         assertEquals(Integer.valueOf(200), observation.getHeadersStatus());
         assertTrue(observation.isFinished());
+        assertFalse(Modifier.isPublic(observation.getClass().getModifiers()),
+                "the mutable implementation stays package-private and out of the observer's reach");
     }
 
     @Test
@@ -174,6 +179,85 @@ class UpstreamAttemptObservationTest {
     }
 
     @Test
+    void expiredRequestDeadlineProducesNoObservation() throws Exception {
+        serve(200, "ok");
+        pointHttpUriAtServer();
+        final HttpRouteDeadline request = new HttpRouteDeadline(1L);
+        exchange.getAttributes().put(HttpRouteDeadline.REQUEST, request);
+        final long deadline = System.currentTimeMillis() + 2000;
+        while (!request.expired() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(2);
+        }
+        StepVerifier.create(nettyPlugin().execute(exchange, chain)).verifyError();
+
+        assertTrue(observer.events.isEmpty(),
+                "an already expired request deadline admits no transport call, so it is not an attempt");
+    }
+
+    @Test
+    void nettyRejectedPoolGroupProducesNoObservation() {
+        pointHttpUriAtServer();
+        exchange.getAttributes().put(Constants.HTTP_POOL_GROUP, "missing-group");
+        StepVerifier.create(nettyPlugin().execute(exchange, chain)).verifyError();
+
+        assertTrue(observer.events.isEmpty(),
+                "a pool-group rejection before the transport call is not an upstream attempt");
+    }
+
+    @Test
+    void webClientRejectedPoolGroupProducesNoObservation() {
+        pointHttpUriAtServer();
+        exchange.getAttributes().put(Constants.HTTP_POOL_GROUP, "missing-group");
+        StepVerifier.create(webClientPlugin().execute(exchange, chain)).verifyError();
+
+        assertTrue(observer.events.isEmpty(),
+                "a pool-group rejection before the transport call is not an upstream attempt");
+    }
+
+    @Test
+    void gatewayTimeoutFinishesTheAttemptAsError() {
+        serveSilently();
+        pointHttpUriAtServer();
+        exchange.getAttributes().put(Constants.HTTP_TIME_OUT, 100L);
+        StepVerifier.create(nettyPlugin().execute(exchange, chain)).verifyError();
+
+        assertEventsExactly("started:127.0.0.1:" + port, "finished:ERROR:null");
+    }
+
+    @Test
+    void slowObserverDoesNotDelayTheRequest() throws Exception {
+        serve(200, "ok");
+        pointHttpUriAtServer();
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        UpstreamAttemptObserverHolder.register(new UpstreamAttemptObserver() {
+            @Override
+            public void onAttemptStarted(final UpstreamAttemptObservation observation) {
+            }
+
+            @Override
+            public void onHeadersReady(final UpstreamAttemptObservation observation) {
+                entered.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+
+            @Override
+            public void onAttemptFinished(final UpstreamAttemptObservation observation) {
+            }
+        });
+
+        nettyPlugin().execute(exchange, chain).block(Duration.ofSeconds(2));
+
+        assertTrue(entered.await(2, TimeUnit.SECONDS),
+                "the observer must run off the transport path");
+        release.countDown();
+    }
+
+    @Test
     void rejectedStatusWithNoRetriesIsAFailedAttemptNotASuccess() {
         serve(500, "nope");
         pointHttpUriAtServer();
@@ -231,10 +315,23 @@ class UpstreamAttemptObservationTest {
             perRequest.getAttributes().put(Constants.HTTP_TIME_OUT, 5000L);
             StepVerifier.create(nettyPlugin().execute(perRequest, chain)).verifyComplete();
         });
-        assertEquals(8, observer.observations.size());
+        assertEquals(8, awaitObservationCount(8));
         assertEquals(8, observer.observations.stream().filter(UpstreamAttemptObservation::isFinished).count(),
                 "state belongs to the request, not to shared mutable fields");
         assertEquals(8, observer.observations.stream().map(UpstreamAttemptObservation::getAttemptId).distinct().count());
+    }
+
+    private int awaitObservationCount(final int expected) {
+        final long deadline = System.currentTimeMillis() + 5000;
+        while (System.currentTimeMillis() < deadline && observer.observations.size() < expected) {
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        return observer.observations.size();
     }
 
     private void pointHttpUriAtServer() {
@@ -288,6 +385,21 @@ class UpstreamAttemptObservationTest {
             exchange.sendResponseHeaders(200, 0);
             exchange.getResponseBody().write("partial-".getBytes());
             exchange.getResponseBody().flush();
+            try {
+                never.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        });
+    }
+
+    /**
+     * Accepts the request but never sends response headers, so the attempt can only end
+     * through the gateway timeout.
+     */
+    private void serveSilently() {
+        final CountDownLatch never = new CountDownLatch(1);
+        server.createContext("/test", exchange -> {
             try {
                 never.await(10, TimeUnit.SECONDS);
             } catch (InterruptedException ignored) {

@@ -131,7 +131,9 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
             return Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), ex));
         }
         HttpRouteDeadline attempt = exchange.getAttribute(HttpRouteDeadline.ATTEMPT);
-        return Mono.from(client.headers(headers -> {
+        // the client is resolved and a deadline is admitted by now: from this point on every
+        // transport subscription is one observed attempt (#8209)
+        return observeAttempt(exchange, uri, httpMethod, Mono.from(client.headers(headers -> {
             httpHeaders.forEach(headers::set);
             headers.remove(HttpHeaders.HOST);
             Boolean preserveHost = exchange.getAttributeOrDefault(Constants.PRESERVE_HOST, Boolean.FALSE);
@@ -192,7 +194,7 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
                         }
                     });
                     return Mono.just(res);
-                }));
+                })));
     }
 
     /**

@@ -230,13 +230,13 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             // in order not to affect the next retry call, newUri needs to be excluded
             exclude.add(newUri);
             final String breakerKey = UpstreamCircuitBreaker.buildKey(selectorId, upstream);
-            // a resend is its own observed transport attempt: the observation is created at
-            // subscription time with a fresh identity and finishes on error/cancel here, while
-            // a succeeded resend is finished by the terminal callback with the body (#8209)
-            Mono<R> retryResponse = httpClientPlugin.observeAttempt(exchange, newUri, exchange.getRequest().getMethod().name(),
-                    AbstractHttpClientPlugin.withAttemptTimeout(exchange, duration,
+            // a resend is its own observed transport attempt: the client creates the
+            // observation when the transport is subscribed, and the timeout boundary records
+            // a gateway deadline as ERROR while a succeeded resend is finished by the
+            // terminal callback with the body (#8209)
+            Mono<R> retryResponse = AbstractHttpClientPlugin.withAttemptTimeout(exchange, duration,
                             () -> httpClientPlugin.doRequest(exchange, exchange.getRequest().getMethod().name(), newUri, httpClientPlugin.getCachedRequestBody(exchange)))
-                            .doOnError(e -> LOG.error(e.getMessage(), e)));
+                            .doOnError(e -> LOG.error(e.getMessage(), e));
             if (ownerPresent) {
                 retryResponse = retryResponse.doFinally(signal -> {
                     if (signal != SignalType.ON_COMPLETE) {
