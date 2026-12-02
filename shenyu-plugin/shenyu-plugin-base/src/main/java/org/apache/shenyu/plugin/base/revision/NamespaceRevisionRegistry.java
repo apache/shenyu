@@ -20,11 +20,14 @@ package org.apache.shenyu.plugin.base.revision;
 import org.apache.shenyu.common.dto.NamespaceConfigRevision;
 import org.apache.shenyu.plugin.base.PreparedRewriteRevision;
 import org.apache.shenyu.sync.data.api.NamespaceRevisionSubscriber;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
@@ -32,9 +35,13 @@ import java.util.function.Supplier;
  */
 public final class NamespaceRevisionRegistry implements NamespaceRevisionSubscriber {
 
+    private static final Logger LOG = LoggerFactory.getLogger(NamespaceRevisionRegistry.class);
+
     private static final int MAX_GENERATIONS = 8;
 
     private final RevisionGenerations<PreparedRewriteRevision> generations = new RevisionGenerations<>(MAX_GENERATIONS);
+
+    private final AtomicBoolean missingRevisionLogged = new AtomicBoolean();
 
     private volatile String namespaceId;
 
@@ -63,6 +70,9 @@ public final class NamespaceRevisionRegistry implements NamespaceRevisionSubscri
         }
         return Mono.using(generations::acquire, lease -> {
             if (Objects.isNull(lease.getView())) {
+                if (missingRevisionLogged.compareAndSet(false, true)) {
+                    LOG.warn("Returning HTTP 503 while this gateway waits for its first valid configuration revision for namespace [{}]", namespaceId);
+                }
                 exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
                 return exchange.getResponse().setComplete();
             }
