@@ -20,6 +20,7 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution;
 
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
+import org.apache.shenyu.common.metrics.AiAttemptRoute;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptEvent;
@@ -59,8 +60,8 @@ public final class AiAttemptExecutor {
                     .withTarget(prepared.selectedModel(), prepared.operation().name(), null);
             AgentRequestContext target = Objects.isNull(lifecycle.routedCall()) ? actual : lifecycle.routedCall().describe(actual);
             AiRequestObservation.Attempt observation = lifecycle.observation().startAttempt(
-                    target, attemptKind(phase, attemptIndex), prepared.providerName(),
-                    prepared.clientProtocol(), prepared.stream());
+                    target, attemptKind(phase, attemptIndex), new AiAttemptRoute(prepared.providerName(), prepared.clientProtocol(),
+                            prepared.targetProtocol(), observedModel(prepared.requestedModel()), observedModel(prepared.selectedModel())), prepared.stream());
             return transport.execute(prepared.request())
                     .flatMap(response -> handleResponse(response, prepared, observation, responseHandler))
                     .timeout(lifecycle.requestDeadline().remainingTimeout(),
@@ -95,6 +96,11 @@ public final class AiAttemptExecutor {
             return AiAttemptEvent.Kind.REPAIR;
         }
         return attemptIndex == 0 ? AiAttemptEvent.Kind.PRIMARY : AiAttemptEvent.Kind.RETRY;
+    }
+
+    private static String observedModel(final String model) {
+        return Objects.isNull(model) || model.isBlank() || model.length() > 256 || !model.equals(model.strip())
+                || model.chars().anyMatch(Character::isISOControl) ? null : model;
     }
 
 }

@@ -194,6 +194,8 @@ class AiVirtualModelHttpTest {
         assertEquals(List.of("a:/v1/chat/completions:a-model:Bearer a-key", "b:/chat/completions:b-model:Bearer b-key"), calls);
         assertEquals(List.of(AiAttemptEvent.Kind.PRIMARY, AiAttemptEvent.Kind.FALLBACK), attempts.stream().map(AiAttemptEvent::kind).toList());
         assertEquals(List.of("a-model", "b-model"), attempts.stream().map(e -> e.context().getTarget()).toList());
+        assertEquals(List.of(ALIAS, ALIAS), attempts.stream().map(AiAttemptEvent::requestedModel).toList());
+        assertEquals(List.of("a-model", "b-model"), attempts.stream().map(AiAttemptEvent::resolvedModel).toList());
         assertEquals(List.of("a", "b"), attempts.stream().map(e -> e.context().getModelRoute().targetId()).toList());
         assertEquals(ALIAS, terminals.get(0).context().getModelRoute().alias());
         assertEquals(1L, terminals.get(0).context().getModelRoute().revision());
