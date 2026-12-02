@@ -48,8 +48,12 @@ import reactor.core.publisher.Mono;
 import reactor.netty.DisposableServer;
 import reactor.netty.http.server.HttpServer;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** A loopback provider behind the normal AiProxy transport and request-scoped cache. */
 final class PromptRegistryUpstream implements AutoCloseable {
@@ -121,8 +125,10 @@ final class PromptRegistryUpstream implements AutoCloseable {
         return received;
     }
 
-    List<AgentInvocationAuditEvent> audits() {
-        return audits;
+    void awaitLogicalVersions(final String... versions) {
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertEquals(List.of(versions), audits.stream()
+                .filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL)
+                .map(event -> event.getPromptVersion().orElseThrow()).toList()));
     }
 
     @Override

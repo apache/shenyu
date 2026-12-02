@@ -269,7 +269,9 @@ class PromptRegistryLifecycleTest {
         gateway.refresh(frames.get(frames.size() - 1));
         try (PromptRegistryUpstream upstream = new PromptRegistryUpstream()) {
             gateway.run(gateway.exchange("ann", body), upstream::forward).block();
+            upstream.awaitLogicalVersions("r7");
             gateway.run(gateway.exchange("ann", body), upstream::forward).block();
+            upstream.awaitLogicalVersions("r7", "r7");
             assertEquals(1, upstream.received().size());
             assertEquals("unchanged Alice", text(upstream.received().get(0)));
             final PromptRegistryService.History canary = action(A, "CANARY", "r8", initial.generation(), secondReceipt, null, 1000);
@@ -279,10 +281,9 @@ class PromptRegistryLifecycleTest {
             action(A, "PROMOTE", "r8", canary.generation(), secondReceipt, online, 0);
             gateway.apply(frames.get(frames.size() - 1));
             gateway.run(gateway.exchange("ann", body), upstream::forward).block();
+            upstream.awaitLogicalVersions("r7", "r7", "r8");
             assertEquals(2, upstream.received().size());
             assertEquals(text(upstream.received().get(0)), text(upstream.received().get(1)));
-            assertEquals(List.of("r7", "r7", "r8"), upstream.audits().stream().filter(event -> event.getRecordType() == org.apache.shenyu.common.audit.AgentInvocationAuditEvent.RecordType.LOGICAL)
-                    .map(event -> event.getPromptVersion().orElseThrow()).toList());
         }
     }
 
