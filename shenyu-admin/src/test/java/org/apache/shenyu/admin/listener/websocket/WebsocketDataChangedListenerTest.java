@@ -255,16 +255,14 @@ public final class WebsocketDataChangedListenerTest {
     @Test
     public void testRefreshWithoutNamespaceKeepsPayloadScopedMessage() {
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
-            mockedStatic.when(() -> WebsocketCollector.send(anyString(), anyString(), any()))
+            mockedStatic.when(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()))
                 .thenAnswer(invocation -> null);
             websocketDataChangedListener.onSelectorChanged(selectorDataList, DataEventTypeEnum.REFRESH, null);
-            mockedStatic.verify(() -> WebsocketCollector.send(
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(
                 eq(Constants.SYS_DEFAULT_NAMESPACE_ID),
-                argThat(actualMsg -> {
-                    JsonObject frame = JsonParser.parseString(actualMsg).getAsJsonObject();
-                    return "REFRESH".equals(frame.get("eventType").getAsString())
-                            && !frame.get("fullSnapshot").getAsBoolean();
-                }),
+                argThat(actualData -> "SELECTOR".equals(actualData.getGroupType())
+                        && "REFRESH".equals(actualData.getEventType())
+                        && !actualData.isFullSnapshot()),
                 eq(DataEventTypeEnum.REFRESH)
             ));
         }
