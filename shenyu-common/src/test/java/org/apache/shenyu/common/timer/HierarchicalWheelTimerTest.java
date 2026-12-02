@@ -24,6 +24,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -178,14 +180,16 @@ public class HierarchicalWheelTimerTest {
         TimerTask timerTask = new TimerTask(100000) {
             @Override
             public void run(final TaskEntity taskEntity) {
-            
             }
         };
         timerTaskList.add(new TimerTaskList.TimerTaskEntry(timer, timerTask, -1L));
-        assertEquals(taskCount.get(), 1);
-        timerTaskList.foreach(timerTask1 -> assertSame(timerTask1, timerTask1));
+        assertEquals(1, taskCount.get());
+        List<TimerTask> visited = new ArrayList<>();
+        timerTaskList.foreach(visited::add);
+        assertEquals(1, visited.size());
+        assertSame(timerTask, visited.get(0));
     }
-    
+
     /**
      * Test list iterator.
      */
@@ -197,9 +201,12 @@ public class HierarchicalWheelTimerTest {
             }
         };
         timerTaskList.add(new TimerTaskList.TimerTaskEntry(timer, timerTask, -1L));
-        assertEquals(taskCount.get(), 1);
+        assertEquals(1, taskCount.get());
+        List<TimerTask> visited = new ArrayList<>();
         for (final TimerTask task : timerTaskList) {
-            assertSame(timerTask, timerTask);
+            visited.add(task);
         }
+        assertEquals(1, visited.size());
+        assertSame(timerTask, visited.get(0));
     }
 }

@@ -82,6 +82,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -268,6 +269,11 @@ class DivideDeveloperProfileRoutingTest {
                 assertNull(targetRule.getCanary());
             } else {
                 assertTrue(targetRule.getCanary().isEnabled());
+                Map<String, String> labels = targetRule.getCanary().getCanaryLabels();
+                UpstreamRoutingContext partition = DividePluginDataHandler.routingContext(target, labels);
+                assertSame(partition, DividePluginDataHandler.routingContext(target, labels));
+                assertTrue(partition.matches(target, Map.of("x", "c")));
+                assertFalse(partition.matches(SERVICE, labels));
             }
             moved.setHandle(" ");
             subscriber.onRuleSubscribe(moved);

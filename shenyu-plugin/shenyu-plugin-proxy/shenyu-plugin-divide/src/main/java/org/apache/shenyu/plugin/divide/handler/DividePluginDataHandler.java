@@ -17,10 +17,12 @@
 
 package org.apache.shenyu.plugin.divide.handler;
 
+import com.google.common.collect.ForwardingMap;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.dto.convert.rule.canary.CanaryConfig;
 import org.apache.shenyu.common.dto.convert.rule.canary.CanaryConfigValidator;
 import org.apache.shenyu.common.dto.convert.rule.impl.DivideRuleHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
@@ -34,9 +36,13 @@ import org.apache.shenyu.plugin.base.condition.judge.PredicateJudgeFactory;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.base.utils.BeanHolder;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
+import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.apache.shenyu.plugin.divide.DivideProfileRoutes;
 
+import java.io.Serial;
+import java.io.Serializable;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -73,6 +79,20 @@ public class DividePluginDataHandler implements PluginDataHandler {
     @Override
     public void removePlugin(final PluginData pluginData) {
         profileRoutes.remove(pluginData);
+    }
+
+    /**
+     * Resolve the immutable retry partition for the labels actually selected by Divide.
+     *
+     * @param selectorId matched selector
+     * @param labels selected labels, including a possible Stable fallback
+     * @return a reusable partition, or a snapshot of labels supplied or changed at runtime
+     */
+    public static UpstreamRoutingContext routingContext(final String selectorId, final Map<String, String> labels) {
+        if (labels instanceof SyncedLabels synced && synced.context.matches(selectorId, synced.delegate())) {
+            return synced.context;
+        }
+        return new UpstreamRoutingContext(selectorId, labels);
     }
 
     @Override
@@ -138,11 +158,14 @@ public class DividePluginDataHandler implements PluginDataHandler {
     }
 
     private void applyRule(final RuleData ruleData, final DivideRuleHandle divideRuleHandle) {
-        profileRoutes.ruleChanged(ruleData, Objects.nonNull(divideRuleHandle.getCanary()) && divideRuleHandle.getCanary().isEnabled());
+        CanaryConfig config = divideRuleHandle.getCanary();
+        profileRoutes.ruleChanged(ruleData, Objects.nonNull(config) && config.isEnabled());
         String key = CacheKeyUtils.INST.getKey(ruleData);
-        if (Objects.nonNull(divideRuleHandle.getCanary())) {
-            UpstreamCacheManager.getInstance().registerLabelSubsets(ruleData.getSelectorId(), key,
-                    List.of(divideRuleHandle.getCanary().getStableLabels(), divideRuleHandle.getCanary().getCanaryLabels()));
+        if (Objects.nonNull(config)) {
+            String selectorId = ruleData.getSelectorId();
+            UpstreamCacheManager.getInstance().registerLabelSubsets(selectorId, key, List.of(config.getStableLabels(), config.getCanaryLabels()));
+            config.setStableLabels(new SyncedLabels(selectorId, config.getStableLabels()));
+            config.setCanaryLabels(new SyncedLabels(selectorId, config.getCanaryLabels()));
         } else {
             UpstreamCacheManager.getInstance().unregisterLabelSubsets(ruleData.getSelectorId(), key);
         }
@@ -166,4 +189,31 @@ public class DividePluginDataHandler implements PluginDataHandler {
         return PluginEnum.DIVIDE.getName();
     }
 
+    // Keep the prepared snapshot on the rule itself. Custom decision services still see
+    // a mutable Map, including its live entry/key/value views. The snapshot never holds that map.
+    private static final class SyncedLabels extends ForwardingMap<String, String> implements Serializable {
+
+        @Serial
+        private static final long serialVersionUID = 1L;
+
+        private final Map<String, String> labels;
+
+        private final UpstreamRoutingContext context;
+
+        private SyncedLabels(final String selectorId, final Map<String, String> labels) {
+            // A sync delta may move an existing handle to another selector without replacing its labels.
+            this.labels = labels instanceof SyncedLabels synced ? synced.delegate() : labels;
+            this.context = new UpstreamRoutingContext(selectorId, this.labels);
+        }
+
+        @Serial
+        private Object writeReplace() {
+            return labels;
+        }
+
+        @Override
+        protected Map<String, String> delegate() {
+            return labels;
+        }
+    }
 }

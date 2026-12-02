@@ -77,6 +77,18 @@ public final class UpstreamRoutingContext {
     }
 
     /**
+     * Check that the selected labels still describe this snapshot. A custom decision service
+     * can mutate the label map of a cached rule before partition selection.
+     *
+     * @param currentSelectorId matched selector
+     * @param currentLabels selected rule labels
+     * @return whether the snapshot can be shared by this request
+     */
+    public boolean matches(final String currentSelectorId, final Map<String, String> currentLabels) {
+        return Objects.equals(selectorId, currentSelectorId) && Objects.equals(currentLabels, labels);
+    }
+
+    /**
      * Apply the original partition to the current healthy snapshot without repeating the canary decision.
      * Reject a different selector so its candidates cannot inherit this request's partition.
      *

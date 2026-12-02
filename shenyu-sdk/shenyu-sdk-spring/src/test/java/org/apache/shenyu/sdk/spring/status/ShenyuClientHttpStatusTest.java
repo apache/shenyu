@@ -130,15 +130,38 @@ class ShenyuClientHttpStatusTest {
         });
     }
 
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void resolvesRelativeMethodPathWithoutAClientPath(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            final StatusClient client = context.getBean(StatusClient.class);
+            assertEquals(42, client.readValue());
+            assertEquals(42, client.readRelativeValue());
+        });
+    }
+
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void resolvesRelativeMethodPathUnderTheBaseUrlPrefix(final Transport transport) throws Exception {
+        withProxy(transport, "/api", context -> {
+            final StatusClient client = context.getBean(StatusClient.class);
+            assertEquals(42, client.readRelativeValue());
+        });
+    }
+
     private static void assertOriginTimeout(final Throwable cause) {
         final HttpClientErrorException failure = assertInstanceOf(HttpClientErrorException.class, cause);
         assertEquals(ORIGIN_TIMEOUT, failure.getStatusCode().value());
     }
 
     private static void withProxy(final Transport transport, final Consumer<AnnotationConfigApplicationContext> test) throws Exception {
+        withProxy(transport, "", test);
+    }
+
+    private static void withProxy(final Transport transport, final String basePath, final Consumer<AnnotationConfigApplicationContext> test) throws Exception {
         final HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         try (ShenyuSdkClient client = transport.create(); AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
-            serve(server, "/value", UNLISTED_SUCCESS);
+            serve(server, basePath + "/value", UNLISTED_SUCCESS);
             serveBody(server, "/item", 200, "application/json", "{\"name\":\"sample\"}");
             serveBody(server, "/items", 200, "application/json", "[{\"name\":\"sample\"}]");
             serveBody(server, "/item-groups", 200, "application/json", "{\"group\":[{\"name\":\"sample\"}]}");
@@ -156,7 +179,7 @@ class ShenyuClientHttpStatusTest {
             client.init(config, Collections.emptyList(), null);
 
             context.getEnvironment().getPropertySources().addFirst(new MapPropertySource(
-                    "sdk-status-test", Collections.singletonMap("sdk.status.test.url", "http://" + address)));
+                    "sdk-status-test", Collections.singletonMap("sdk.status.test.url", "http://" + address + basePath)));
             context.register(ClientConfiguration.class, SpringMvcContract.class, StatusFallbackFactory.class, ThrowingFallback.class);
             context.getBeanFactory().registerSingleton("shenyuSdkClient", client);
             context.refresh();
@@ -174,6 +197,10 @@ class ShenyuClientHttpStatusTest {
         final byte[] body = text.getBytes(StandardCharsets.UTF_8);
         server.createContext(path, exchange -> {
             try {
+                if (!path.equals(exchange.getRequestURI().getRawPath())) {
+                    exchange.sendResponseHeaders(404, -1);
+                    return;
+                }
                 exchange.getResponseHeaders().set("Content-Type", contentType);
                 exchange.sendResponseHeaders(status, body.length);
                 exchange.getResponseBody().write(body);
@@ -208,6 +235,9 @@ class ShenyuClientHttpStatusTest {
 
         @GetMapping("/value")
         Integer readValue();
+
+        @GetMapping("value")
+        Integer readRelativeValue();
 
         @GetMapping("/item")
         Item readItem();
