@@ -17,12 +17,14 @@
 
 package org.apache.shenyu.plugin.sync.data.websocket.client;
 
+import com.google.gson.JsonElement;
 import org.apache.shenyu.common.constant.RunningModeConstants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.WebsocketData;
 import org.apache.shenyu.common.dto.WebsocketSyncFrame;
+import org.apache.shenyu.common.dto.WebsocketSyncFrameV2;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.enums.RunningModeEnum;
@@ -68,6 +70,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.mockito.Answers;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
@@ -152,6 +155,34 @@ public class ShenyuWebsocketClientTest {
                 """;
         client.onMessage(frame);
         verify(getHandler(client), never()).executor(any(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void structuredSnapshotReconcilesOnlyTheConnectionNamespace() {
+        ShenyuWebsocketClient client = createSyncTestClient();
+        setField(client, "namespaceId", "ns");
+        doNothing().when(client).close();
+        AtomicBoolean ready = new AtomicBoolean();
+        InitialSyncState state = new InitialSyncState(ready);
+        setField(client, "initialSyncState", state);
+        websocketData.setFullSnapshot(true);
+        websocketData.setNamespaceId("foreign");
+        String attempt = state.begin();
+        sendStructuredSnapshot(client, attempt);
+        verify(getHandler(client), never()).snapshot(any(), anyString(), anyString(), anyString());
+        assertFalse(ready.get());
+
+        websocketData.setNamespaceId("ns");
+        sendStructuredSnapshot(client, state.begin());
+        verify(getHandler(client)).snapshot(eq(ConfigGroupEnum.PLUGIN), anyString(),
+                eq("ns"), eq("ns"));
+        assertTrue(ready.get());
+    }
+
+    private void sendStructuredSnapshot(final ShenyuWebsocketClient client, final String attempt) {
+        JsonElement payload = GsonUtils.getGson().toJsonTree(websocketData);
+        client.onMessage(GsonUtils.getInstance().toJson(new WebsocketSyncFrameV2(attempt, 0, payload)));
+        client.onMessage(GsonUtils.getInstance().toJson(new WebsocketSyncFrameV2(attempt, 1, null)));
     }
 
     @Test
