@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.service.impl;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.Operation;
@@ -165,9 +166,9 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
 
     private List<McpToolsRegisterDTO> buildMcpToolRegisterDTO(final String swaggerJson, final String namespaceId, final String swaggerUrl) {
         ArrayList<McpToolsRegisterDTO> mcpToolsRegisterDTOList = new ArrayList<>();
-        OpenAPI openapi = parseOpenApi(swaggerJson);
+        JsonObject openApiJsonObject = parseSwaggerDocument(swaggerJson);
+        OpenAPI openapi = parseOpenApi(openApiJsonObject, swaggerJson);
         Map<String, List<Map<String, ShenyuMcpTool>>> mcpToolMap = buildShenyuMcpTool(openapi);
-        JsonObject openApiJsonObject = JsonParser.parseString(swaggerJson).getAsJsonObject();
         // the document was fetched from this URL, so it parses; do it once instead of per operation
         URL baseUrl = parseBaseUrl(swaggerUrl);
         mcpToolMap.forEach((selectorName, mcpToolList) -> {
@@ -192,10 +193,18 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
         }
     }
 
-    private OpenAPI parseOpenApi(final String swaggerJson) {
-        JsonObject document = JsonParser.parseString(swaggerJson).getAsJsonObject();
+    private JsonObject parseSwaggerDocument(final String swaggerJson) {
+        JsonElement document = JsonParser.parseString(swaggerJson);
+        if (!document.isJsonObject()) {
+            throw new IllegalArgumentException("Invalid or unsupported Swagger/OpenAPI document");
+        }
+        return document.getAsJsonObject();
+    }
+
+    private OpenAPI parseOpenApi(final JsonObject document, final String swaggerJson) {
         SwaggerParseResult parseResult;
-        if (document.has("swagger") && "2.0".equals(document.get("swagger").getAsString())) {
+        JsonElement swaggerVersion = document.get("swagger");
+        if (Objects.nonNull(swaggerVersion) && swaggerVersion.isJsonPrimitive() && "2.0".equals(swaggerVersion.getAsString())) {
             parseResult = new SwaggerConverter().readContents(swaggerJson, null, null);
         } else {
             parseResult = new OpenAPIV3Parser().readContents(swaggerJson, null, null);
