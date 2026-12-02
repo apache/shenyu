@@ -26,6 +26,7 @@ import org.apache.shenyu.admin.config.properties.HttpSyncProperties;
 import org.apache.shenyu.admin.controller.ConfigController;
 import org.apache.shenyu.admin.listener.http.HttpLongPollingDataChangedListener;
 import org.apache.shenyu.admin.model.vo.NamespaceVO;
+import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.service.NamespacePluginService;
 import org.apache.shenyu.admin.service.NamespaceService;
 import org.apache.shenyu.common.config.ShenyuConfig;
@@ -84,7 +85,7 @@ final class PromptRegistryHttpPull extends HttpLongPollingDataChangedListener im
         }
         NamespaceService namespaces = mock(NamespaceService.class);
         when(namespaces.findByNamespaceId(namespace)).thenReturn(new NamespaceVO());
-        ConfigController endpoints = new ConfigController(this, namespaces);
+        ConfigController endpoints = new ConfigController(this, namespaces, mock(MachineAccessPolicy.class));
         TomcatServletWebServerFactory factory = new TomcatServletWebServerFactory(0);
         factory.setAddress(InetAddress.getLoopbackAddress());
         factory.setBaseDirectory(temp.toFile());
