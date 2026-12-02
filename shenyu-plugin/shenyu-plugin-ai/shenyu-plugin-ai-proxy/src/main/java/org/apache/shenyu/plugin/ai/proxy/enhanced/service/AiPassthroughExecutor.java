@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.ai.proxy.enhanced.service;
 
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
+import org.apache.shenyu.common.metrics.AiAttemptRoute;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.common.metrics.AiUsage;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
@@ -103,8 +104,7 @@ final class AiPassthroughExecutor {
             return Objects.nonNull(previousResponse) ? call.write(previousResponse) : Mono.error(nativeDeadlineExceeded());
         }
         Mono<AiUpstreamResponse> prepared = aiProxyTransport.prepareStreaming(call.request(), upload);
-        AiAttemptEvent.Kind kind = retries == 0 ? AiAttemptEvent.Kind.PRIMARY : AiAttemptEvent.Kind.RETRY;
-        AiRequestObservation.Attempt attempt = call.observation().startAttempt(call.observation().getContext(), kind, "passthrough", call.protocol(), false);
+        AiRequestObservation.Attempt attempt = call.startAttempt(retries);
         return prepared.flatMap(response -> {
             AiUpstreamResponse observed = observeNative(response, call.protocol(), attempt);
             if (response.getStatusCode() == HttpStatus.TOO_MANY_REQUESTS.value() && retries < call.maxRetries() && call.uploadCopy().isComplete()) {
@@ -168,7 +168,7 @@ final class AiPassthroughExecutor {
             return response;
         }
         if (OpenAiChat.NAME.equals(protocol) || OpenAiResponses.NAME.equals(protocol)) {
-            return new AiUpstreamUsageTap(attempt, response.getHeaders(), streaming, OpenAiChat.NAME.equals(protocol), OpenAiResponses.NAME.equals(protocol)).attach(response);
+            return new AiUpstreamUsageTap(attempt, response.getHeaders(), streaming, protocol, OpenAiChat.NAME.equals(protocol)).attach(response);
         }
         attempt.usage(new AiUsage(null, null, null, AiUsage.Status.UNSUPPORTED));
         return response;
@@ -176,6 +176,13 @@ final class AiPassthroughExecutor {
 
     private record NativeCall(AiUpstreamRequest request, AiUploadReplayBuffer uploadCopy, String protocol, AiRequestObservation observation,
                               Function<AiUpstreamResponse, Mono<Void>> writer, int maxRetries, long deadline) {
+        private AiRequestObservation.Attempt startAttempt(final int retries) {
+            AiAttemptEvent.Kind kind = retries == 0 ? AiAttemptEvent.Kind.PRIMARY : AiAttemptEvent.Kind.RETRY;
+            String targetProtocol = "unknown".equals(protocol) ? null : protocol;
+            AiAttemptRoute route = new AiAttemptRoute("passthrough", protocol, targetProtocol, null, null);
+            return observation.startAttempt(observation.getContext(), kind, route, false);
+        }
+
         private Mono<Void> write(final AiUpstreamResponse response) {
             uploadCopy.discard();
             return writer.apply(response);

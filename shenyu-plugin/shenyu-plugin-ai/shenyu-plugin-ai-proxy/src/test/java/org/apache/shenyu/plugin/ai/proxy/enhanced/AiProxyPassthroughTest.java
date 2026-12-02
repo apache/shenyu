@@ -20,6 +20,8 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
+import org.apache.shenyu.common.metrics.AiAttemptEvent;
+import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiTerminalEvent;
 import org.apache.shenyu.common.metrics.AiUsage;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
@@ -75,6 +77,8 @@ class AiProxyPassthroughTest {
 
     private final List<AiTerminalEvent> events = new ArrayList<>();
 
+    private final List<AiAttemptEvent> attemptEvents = new ArrayList<>();
+
     private final List<AiUpstreamRequest> sent = new ArrayList<>();
 
     private final AiProxyPluginHandler handler = new AiProxyPluginHandler();
@@ -89,7 +93,17 @@ class AiProxyPassthroughTest {
         handler.handlerSelector(selector);
         AiProxyEngine engine = AiProxyEngine.builder(new AiProxyProtocolFactory(List.of()), new AiProxyProviderFactory(List.of()), protocolRouteResolver(), transport)
                 .retryProperties(retry).build();
-        return new AiProxyPlugin(new AiProxyConfigService(handler), engine, handler, events::add);
+        return new AiProxyPlugin(new AiProxyConfigService(handler), engine, handler, new AiCallObserver() {
+            @Override
+            public void record(final AiTerminalEvent event) {
+                events.add(event);
+            }
+
+            @Override
+            public void recordAttempt(final AiAttemptEvent event) {
+                attemptEvents.add(event);
+            }
+        });
     }
 
     @Test
@@ -299,7 +313,8 @@ class AiProxyPassthroughTest {
     @Test
     void recordsResponsesUsageFromFragmentedSseWithoutRewritingTheBody() {
         String first = "event: response.completed\ndata: {\"response\":{\"usage\":{\"input_tokens\":3,";
-        String last = "\"output_tokens\":2,\"total_tokens\":5}}}\n\n";
+        String last = "\"output_tokens\":2,\"total_tokens\":5,\"input_tokens_details\":{\"cached_tokens\":1}}}}\n\n"
+                + "data: {\"response\":{\"usage\":{\"input_tokens\":99}}}\n\n";
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/native/v1/responses").body("ignored by observer"));
         AiProxyTransport transport = new AiProxyTransport() {
             @Override
@@ -316,7 +331,7 @@ class AiProxyPassthroughTest {
         StepVerifier.create(plugin(transport).doExecute(exchange, unused -> Mono.empty(), selector, new RuleData())).verifyComplete();
         assertEquals(first + last, exchange.getResponse().getBodyAsString().block());
         assertEquals(1, events.get(0).attemptCount());
-        assertEquals(new AiUsage(3L, 2L, 5L, AiUsage.Status.REPORTED), events.get(0).usage());
+        assertEquals(new AiUsage(3L, 2L, 5L, 1L, Map.of(), AiUsage.Status.REPORTED), events.get(0).usage());
     }
 
     @ParameterizedTest
@@ -347,12 +362,13 @@ class AiProxyPassthroughTest {
 
     @ParameterizedTest
     @CsvSource({
-        "/v1/chat/completions,prompt_tokens,completion_tokens,REPORTED",
-        "/v1/responses,input_tokens,output_tokens,REPORTED",
-        "/v1/messages,input_tokens,output_tokens,UNSUPPORTED",
-        "/v1beta/models/gemini:generateContent,input_tokens,output_tokens,UNSUPPORTED"
+        "/v1/chat/completions,prompt_tokens,completion_tokens,REPORTED,openai-chat",
+        "/v1/responses,input_tokens,output_tokens,REPORTED,openai-responses",
+        "/v1/messages,input_tokens,output_tokens,UNSUPPORTED,",
+        "/v1beta/models/gemini:generateContent,input_tokens,output_tokens,UNSUPPORTED,"
     })
-    void forwardsCompleteVendorResponseAndMetersOnlyKnownPaths(final String path, final String input, final String output, final AiUsage.Status expected) {
+    void forwardsCompleteVendorResponseAndMetersOnlyKnownPaths(final String path, final String input, final String output,
+                                                          final AiUsage.Status expected, final String targetProtocol) {
         String body = "{ \"usage\" : {\"" + input + "\":1,\"" + output + "\":2,\"total_tokens\":3} }";
         selector.setHandle("{\"baseUrl\":\"https://vendor.example\",\"mode\":\"passthrough\"}");
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get(path)
@@ -377,5 +393,10 @@ class AiProxyPassthroughTest {
         assertEquals(body, exchange.getResponse().getBodyAsString().block());
         AiUsage usage = expected == AiUsage.Status.REPORTED ? new AiUsage(1L, 2L, 3L, expected) : new AiUsage(null, null, null, expected);
         assertEquals(usage, events.get(0).usage());
+        assertEquals(1, attemptEvents.size());
+        AiAttemptEvent attempt = attemptEvents.get(0);
+        assertEquals(targetProtocol, attempt.targetProtocol());
+        assertEquals(usage, attempt.usage());
+        assertNull(attempt.resolvedModel());
     }
 }
