@@ -345,11 +345,12 @@ the old socket is therefore wrong for the common case, so the two cases are orde
   This stops accepting new calls and releases the listening socket on return, while preexisting calls
   keep running. Only then build and `start()` the replacement on the now-free port. The old server's
   in-flight calls continue against their bound snapshot and upstream, and the executors and channel
-  leases they depend on are **retained** until drain finishes — releasing the listening socket early
-  is not the same as releasing call resources. Drain by awaiting the old server's
-  `awaitTermination(deadline)` off the configuration thread; on termination, or when the deadline
-  elapses, release the old executors and leases. Escalate to `shutdownNow()` only on deadline expiry
-  or for immediate security revocation (drain policy below), never as the routine path.
+  leases they depend on are **retained** during drain. Wait for the old server to terminate off the
+  configuration thread. If the drain deadline expires, call `shutdownNow()` to initiate forced
+  cancellation. Cancellation is asynchronous: each call releases its lease through exactly-once
+  terminal cleanup (section 7.4), and the old server's executors remain available until termination
+  and call cleanup have completed. Use `shutdownNow()` only for deadline expiry or immediate
+  security revocation (drain policy below).
 - **New-port replacement** (port actually changes): there is no bind conflict, so start the
   replacement on the new port *first*, then orderly-`shutdown()` and drain the old one. Both listeners
   are briefly live on different ports and there is no acceptance gap.
@@ -457,7 +458,7 @@ uploaded interceptors and unchanged execution of HTTP-only plugins are out of sc
 
 Every termination path — response complete, upstream error, downstream cancel, upstream reset,
 deadline expiry, write failure, drain deadline, listener shutdown — must run terminal cleanup
-exactly once, releasing the call, retained buffers and concurrency permits. Implementation rule:
+exactly once, releasing the call's channel lease, retained buffers and concurrency permits. Implementation rule:
 a single atomic terminal flag per call guards cleanup, and no path may release permits by relying
 on a `CompletableFuture` dependent-stage cancellation (the mechanism proven broken in section 2.4).
 Acceptance criterion 4 is a test obligation, not an aspiration, so the terminal paths are
@@ -674,7 +675,8 @@ acceptance criteria 1 to 5 and 7 require real-transport suites.
 ### 14.3 Mandatory negative and boundary cases
 
 - Client cancellation, deadline expiry, failed writes, upstream reset and plugin shutdown each
-  release calls, buffers and permits exactly once (criterion 4).
+  release channel leases, buffers and permits exactly once (criterion 4). A forced drain test must
+  hold terminal cleanup open and verify that the old generation keeps its resources until it completes.
 - Slow-reader and slow-writer in both directions show bounded buffering and effective flow control
   (criterion 3).
 - Trailers-only failure, error before the first response message, error after the first response
