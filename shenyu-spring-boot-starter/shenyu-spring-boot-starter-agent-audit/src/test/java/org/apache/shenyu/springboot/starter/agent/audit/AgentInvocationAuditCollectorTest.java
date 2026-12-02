@@ -54,7 +54,7 @@ class AgentInvocationAuditCollectorTest {
             await().atMost(Duration.ofSeconds(5)).until(() -> !messages.isEmpty());
             assertTrue(messages.get(0).contains("request=audit-request"));
             assertTrue(messages.get(0).contains("apiKeyId=internal-id"));
-            assertTrue(messages.get(0).contains("schema=1"));
+            assertTrue(messages.get(0).contains("schema=2"));
             assertTrue(messages.stream().noneMatch(message -> message.contains("Authorization") || message.contains("requestBody")));
         } finally {
             logger.detachAppender(appender);
@@ -79,6 +79,22 @@ class AgentInvocationAuditCollectorTest {
             assertEquals(0, metrics().getDropped());
         }
         assertTrue(LoggingQueueMetrics.registered().stream().noneMatch(metric -> metric.getCollector().equals(AgentInvocationAuditCollector.class.getName())));
+    }
+
+    @Test
+    void governanceAndTerminalRecordsRemainDistinctInTheSameCollector() throws Exception {
+        List<AgentInvocationAuditEvent> delivered = new CopyOnWriteArrayList<>();
+        try (AgentInvocationAuditCollector collector = new AgentInvocationAuditCollector(8, delivered::addAll)) {
+            collector.start();
+            collector.record(AgentInvocationAuditEvent.governance().requestId("one").outcome("WOULD_DENY").build());
+            collector.record(AgentInvocationAuditEvent.logical().requestId("one").outcome("SERVER_ERROR").build());
+            await().atMost(Duration.ofSeconds(5)).until(() -> delivered.size() == 2);
+            assertEquals(1, delivered.stream().filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL).count());
+            assertEquals(3, delivered.get(0).getSchemaVersion());
+            assertEquals("WOULD_DENY", delivered.get(0).getOutcome());
+            assertEquals(1, delivered.get(1).getSchemaVersion());
+            assertEquals("SERVER_ERROR", delivered.get(1).getOutcome());
+        }
     }
 
     @Test
