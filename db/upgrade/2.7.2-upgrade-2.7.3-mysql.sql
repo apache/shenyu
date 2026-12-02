@@ -50,6 +50,9 @@ CREATE UNIQUE INDEX uk_instance_info_identity ON instance_info (namespace_id, in
 -- Stop Admin writers and back up mock_request_record before the one-time migration.
 ALTER TABLE mock_request_record MODIFY COLUMN header TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'the request param in header';
 
+-- Clarify existing instance states; stored numeric values are unchanged.
+ALTER TABLE `instance_info` MODIFY COLUMN `instance_state` tinyint(4) NOT NULL COMMENT '0-deleted 1-online 2-offline';
+
 -- Agent Gateway OpenAPI import ownership: Admin-only provenance, never synchronized to gateways.
 -- Stop Admin writers and back up rule before this one-time migration: handle expands to MEDIUMTEXT.
 CREATE TABLE `agent_gateway_import`  (
@@ -105,3 +108,16 @@ INSERT INTO `shenyu_dict` (`id`, `type`, `dict_code`, `dict_name`, `dict_value`,
 VALUES ('1890000000000000002', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_ALLOW', 'ALLOW', 'ALLOW', 'Allow requests when the Redis backend fails', 0, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00');
 INSERT INTO `shenyu_dict` (`id`, `type`, `dict_code`, `dict_name`, `dict_value`, `desc`, `sort`, `enabled`, `date_created`, `date_updated`)
 VALUES ('1890000000000000003', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_REJECT', 'REJECT', 'REJECT', 'Reject requests when the Redis backend fails', 1, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00');
+
+-- Namespace-scoped role bindings. user_role keeps the global bindings.
+CREATE TABLE IF NOT EXISTS `namespace_user_role` (
+  `id` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'primary key id',
+  `namespace_id` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'namespace_id',
+  `user_id` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'user primary key',
+  `role_id` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'role primary key',
+  `date_created` timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'create time',
+  `date_updated` timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'update time',
+  PRIMARY KEY (`id`) USING BTREE
+) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = 'namespace user and role bind table' ROW_FORMAT = Dynamic;
+CREATE UNIQUE INDEX uk_namespace_user_role_ns_user_role ON `namespace_user_role` (namespace_id, user_id, role_id);
+CREATE INDEX idx_namespace_user_role_user_ns ON `namespace_user_role` (user_id, namespace_id);

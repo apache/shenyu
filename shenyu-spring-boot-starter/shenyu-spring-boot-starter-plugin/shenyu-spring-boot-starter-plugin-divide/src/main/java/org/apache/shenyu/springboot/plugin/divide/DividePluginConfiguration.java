@@ -17,8 +17,10 @@
 
 package org.apache.shenyu.springboot.plugin.divide;
 
+import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.context.ShenyuContextDecorator;
+import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
 import org.apache.shenyu.plugin.base.handler.MetaDataHandler;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.divide.DividePlugin;
@@ -28,6 +30,7 @@ import org.apache.shenyu.plugin.divide.context.DivideShenyuContextDecorator;
 import org.apache.shenyu.plugin.divide.handler.DividePluginDataHandler;
 import org.apache.shenyu.plugin.divide.handler.DivideMetaDataHandler;
 import org.apache.shenyu.plugin.divide.handler.DivideUpstreamDataHandler;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -65,11 +68,12 @@ public class DividePluginConfiguration {
     /**
      * Divide plugin data handler.
      *
+     * @param evidence optional diagnostic store
      * @return the plugin data handler
      */
     @Bean
-    public PluginDataHandler dividePluginDataHandler() {
-        return new DividePluginDataHandler();
+    public PluginDataHandler dividePluginDataHandler(final ObjectProvider<DivideEligibilityEvidence> evidence) {
+        return new DividePluginDataHandler(evidence.getIfAvailable());
     }
 
     /**
@@ -86,11 +90,23 @@ public class DividePluginConfiguration {
     /**
      * divide discovery upstream data handler.
      *
+     * @param evidence optional diagnostic store
      * @return the discovery upstream data handler
      */
     @Bean
-    public DivideUpstreamDataHandler divideUpstreamDataHandler() {
-        return new DivideUpstreamDataHandler();
+    public DivideUpstreamDataHandler divideUpstreamDataHandler(final ObjectProvider<DivideEligibilityEvidence> evidence) {
+        return new DivideUpstreamDataHandler(evidence.getIfAvailable());
+    }
+
+    /**
+     * Collect bounded local observations only in diagnostic-enabled gateways.
+     * @param config gateway configuration
+     * @return the per-process evidence store
+     */
+    @Bean
+    @ConditionalOnProperty(name = "shenyu.diagnostics.enabled", havingValue = "true")
+    public DivideEligibilityEvidence divideEligibilityEvidence(final ShenyuConfig config) {
+        return new DivideEligibilityEvidence(config.getNamespace());
     }
 
     /**

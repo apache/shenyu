@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.service;
 
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.mapper.ApiMapper;
 import org.apache.shenyu.admin.mapper.TagMapper;
@@ -35,9 +36,11 @@ import org.apache.shenyu.admin.model.vo.RuleVO;
 import org.apache.shenyu.admin.service.impl.ApiServiceImpl;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.AdminConstants;
+import org.apache.shiro.authz.UnauthorizedException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -54,12 +57,15 @@ import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -127,6 +133,38 @@ public final class ApiServiceTest {
     }
 
     @Test
+    public void testUpdateWithoutDocumentKeepsDocumentAndDigest() {
+        ApiDTO apiDTO = buildApiDTO("123");
+        apiDTO.setApiDesc("Updated description");
+        apiDTO.setDocument(null);
+        when(apiMapper.updateByPrimaryKeySelective(any(ApiDO.class))).thenReturn(1);
+
+        assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, apiService.createOrUpdate(apiDTO));
+
+        ArgumentCaptor<ApiDO> captor = ArgumentCaptor.forClass(ApiDO.class);
+        verify(apiMapper).updateByPrimaryKeySelective(captor.capture());
+        ApiDO update = captor.getValue();
+        assertEquals("Updated description", update.getApiDesc());
+        assertNull(update.getDocument());
+        assertNull(update.getDocumentMd5());
+    }
+
+    @Test
+    public void testUpdateWithDocumentUpdatesItsDigest() {
+        ApiDTO apiDTO = buildApiDTO("123");
+        String document = "{\"summary\":\"Replacement\"}";
+        apiDTO.setDocument(document);
+        when(apiMapper.updateByPrimaryKeySelective(any(ApiDO.class))).thenReturn(1);
+
+        assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, apiService.createOrUpdate(apiDTO));
+
+        ArgumentCaptor<ApiDO> captor = ArgumentCaptor.forClass(ApiDO.class);
+        verify(apiMapper).updateByPrimaryKeySelective(captor.capture());
+        assertEquals(document, captor.getValue().getDocument());
+        assertEquals(DigestUtils.md5Hex(document), captor.getValue().getDocumentMd5());
+    }
+
+    @Test
     public void testDelete() {
         List<ApiDO> apis = Collections.singletonList(buildApiDO("123"));
         when(apiMapper.selectByIds(Collections.singletonList("123"))).thenReturn(apis);
@@ -143,6 +181,7 @@ public final class ApiServiceTest {
         MetaDataDO metadata = new MetaDataDO();
         metadata.setId("metadata-1");
         ApiDO apiDO = buildApiDO("123");
+        rule.setName(apiDO.getApiPath());
         when(apiMapper.selectByIds(Collections.singletonList("123"))).thenReturn(Collections.singletonList(apiDO));
         when(apiMapper.deleteByIds(Collections.singletonList("123"))).thenReturn(1);
         when(ruleService.searchByCondition(any())).thenReturn(Collections.singletonList(rule));
@@ -156,6 +195,50 @@ public final class ApiServiceTest {
         verify(ruleService, times(1)).deleteByIdsAndNamespaceId(Collections.singletonList("rule-1"), SYS_DEFAULT_NAMESPACE_ID);
         verify(selectorService, times(1)).deleteByNamespaceId(Collections.singletonList("selector-1"), SYS_DEFAULT_NAMESPACE_ID);
         verify(metaDataService, times(1)).deleteByIdsAndNamespaceId(Collections.singletonList("metadata-1"), SYS_DEFAULT_NAMESPACE_ID);
+        verify(ruleService, never()).deleteForRegistration(anyList(), anyString());
+        verify(selectorService, never()).deleteForRegistration(anyList(), anyString());
+    }
+
+    @Test
+    public void testDeleteIsRejectedWhenRuleCleanupIsDenied() {
+        RuleVO rule = new RuleVO();
+        rule.setId("rule-1");
+        ApiDO apiDO = buildApiDO("123");
+        rule.setName(apiDO.getApiPath());
+        when(apiMapper.selectByIds(Collections.singletonList("123"))).thenReturn(Collections.singletonList(apiDO));
+        when(apiMapper.deleteByIds(Collections.singletonList("123"))).thenReturn(1);
+        when(ruleService.searchByCondition(any())).thenReturn(Collections.singletonList(rule));
+        doThrow(new UnauthorizedException()).when(ruleService)
+                .deleteByIdsAndNamespaceId(Collections.singletonList("rule-1"), SYS_DEFAULT_NAMESPACE_ID);
+
+        assertThrows(UnauthorizedException.class, () -> apiService.delete(Collections.singletonList("123")));
+
+        verify(selectorService, never()).deleteByNamespaceId(anyList(), anyString());
+        verify(metaDataService, never()).deleteByIdsAndNamespaceId(anyList(), anyString());
+    }
+
+    @Test
+    public void testRegistrationDeleteUsesUncheckedRegistrationDeletes() {
+        RuleVO rule = new RuleVO();
+        rule.setId("rule-1");
+        SelectorDO selector = new SelectorDO();
+        selector.setId("selector-1");
+        ApiDO apiDO = buildApiDO("123");
+        rule.setName(apiDO.getApiPath());
+        when(apiMapper.selectByApiPathHttpMethodRpcType(apiDO.getApiPath(), apiDO.getHttpMethod(), apiDO.getRpcType()))
+                .thenReturn(Collections.singletonList(apiDO));
+        when(apiMapper.deleteByIds(Collections.singletonList("123"))).thenReturn(1);
+        when(ruleService.searchByCondition(any())).thenReturn(Collections.singletonList(rule));
+        when(selectorService.findByNameAndPluginNamesAndNamespaceId(anyString(), anyList(), anyString()))
+                .thenReturn(Collections.singletonList(selector));
+        when(ruleService.findBySelectorId("selector-1")).thenReturn(Collections.emptyList());
+
+        assertEquals(1, apiService.deleteByApiPathHttpMethodRpcType(apiDO.getApiPath(), apiDO.getHttpMethod(), apiDO.getRpcType()));
+
+        verify(ruleService).deleteForRegistration(Collections.singletonList("rule-1"), SYS_DEFAULT_NAMESPACE_ID);
+        verify(selectorService).deleteForRegistration(Collections.singletonList("selector-1"), SYS_DEFAULT_NAMESPACE_ID);
+        verify(ruleService, never()).deleteByIdsAndNamespaceId(anyList(), anyString());
+        verify(selectorService, never()).deleteByNamespaceId(anyList(), anyString());
     }
 
     @Test

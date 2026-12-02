@@ -24,7 +24,7 @@ import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyConfigService;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProvider;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiCompatible;
@@ -36,6 +36,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScopeReso
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.AiProtocolConverterFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.ConnectResponsesToChatConverter;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocol;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiProtocolRouteResolver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiStreamCompletionProperties;
@@ -48,7 +49,10 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.ShenyuAiRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransportProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
+import org.apache.shenyu.plugin.api.credential.OutboundCredentialProvider;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -56,6 +60,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.publisher.Flux;
 
 import java.time.Duration;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
@@ -63,6 +68,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Auto-configuration for the migrated execution path, provider profiles and transport properties.
@@ -73,6 +81,17 @@ class AiProxyPluginConfigurationTest {
             .withConfiguration(AutoConfigurations.of(
                     ConfigurationPropertiesAutoConfiguration.class,
                     AiProxyPluginConfiguration.class));
+
+    @Test
+    void createsOnlyOptedInManagedCredentialResources(final @TempDir Path directory) {
+        contextRunner.run(context -> org.assertj.core.api.Assertions.assertThat(context)
+                .doesNotHaveBean(OutboundCredentialProvider.class).doesNotHaveBean(AiSelectorCredentials.class));
+        contextRunner.withPropertyValues("shenyu.plugins.ai.proxy.credential-directory=" + directory).run(context ->
+                org.assertj.core.api.Assertions.assertThat(context).hasSingleBean(OutboundCredentialProvider.class).hasSingleBean(AiSelectorCredentials.class));
+        contextRunner.withBean(OutboundCredentialProvider.class, () -> target -> {
+            throw new IllegalStateException("no test source mounted");
+        }).run(context -> org.assertj.core.api.Assertions.assertThat(context).hasSingleBean(AiSelectorCredentials.class));
+    }
 
     @Test
     void exactResponseCacheIsDisabledByDefaultAndBindsExplicitLimits() {
@@ -130,6 +149,30 @@ class AiProxyPluginConfigurationTest {
     }
 
     @Test
+    void managedAuditCanCoexistWithExistingObserverInAiOnlyDeployment() {
+        contextRunner.withConfiguration(AutoConfigurations.of(
+                org.apache.shenyu.springboot.starter.agent.audit.AgentInvocationAuditConfiguration.class))
+                .withPropertyValues("shenyu.plugins.agent.audit.enabled=true")
+                .withBean(AiCallObserver.class, () -> event -> { })
+                .run(context -> org.assertj.core.api.Assertions.assertThat(context).hasNotFailed()
+                        .hasSingleBean(org.apache.shenyu.common.audit.AgentInvocationAuditObserver.class)
+                        .hasSingleBean(AiProxyPlugin.class));
+    }
+
+    @Test
+    void managedAuditAndResponseCacheCanCoexistWithApplicationAdapters() {
+        contextRunner.withConfiguration(AutoConfigurations.of(
+                org.apache.shenyu.springboot.starter.agent.audit.AgentInvocationAuditConfiguration.class))
+                .withPropertyValues("shenyu.plugins.agent.audit.enabled=true", "shenyu.plugins.ai.proxy.response-cache.enabled=true")
+                .withBean(AiCallObserver.class, () -> event -> { })
+                .withBean(AiResponseCacheScopeResolver.class, () -> (exchange, selector, rule) -> Mono.empty())
+                .run(context -> org.assertj.core.api.Assertions.assertThat(context).hasNotFailed()
+                        .hasSingleBean(org.apache.shenyu.common.audit.AgentInvocationAuditObserver.class)
+                        .hasSingleBean(AiExactResponseCache.class)
+                        .hasSingleBean(AiProxyPlugin.class));
+    }
+
+    @Test
     void bindsExplicitStreamCompletionModeAndRejectsUnknownModes() {
         contextRunner.run(context -> assertEquals(AiStreamCompletionProperties.Mode.COMPATIBILITY,
                 context.getBean(AiStreamCompletionProperties.class).getMode()));
@@ -176,10 +219,15 @@ class AiProxyPluginConfigurationTest {
                 .withBean("tenantProvider", AiProxyProvider.class, () -> provider).run(context -> {
                     org.assertj.core.api.Assertions.assertThat(context).hasNotFailed();
                     assertSame(provider, context.getBean(AiProxyProviderFactory.class).getProvider("TENANT_PROFILE"));
-                    AiCommonConfig config = new AiCommonConfig();
-                    config.setProvider("tenant-profile");
-                    config.setBaseUrl("https://example.org");
-                    config.setApiKey("key");
+                    AiProxyPluginHandler handler = context.getBean(AiProxyPluginHandler.class);
+                    PluginData defaults = new PluginData();
+                    defaults.setConfig("{\"provider\":\"TENANT_PROFILE\",\"baseUrl\":\"https://example.org\",\"apiKey\":\"key\"}");
+                    handler.handlerPlugin(defaults);
+                    AiCommonConfig config = handler.getGlobalConfig();
+                    assertEquals("TENANT_PROFILE", config.getProvider());
+                    defaults.setConfig("{\"provider\":\"not-registered\"}");
+                    handler.handlerPlugin(defaults);
+                    assertEquals(config, handler.getGlobalConfig());
                     AiUpstreamRequest request = context.getBean(AiProxyEngine.class).buildRequest("{\"messages\":[{\"role\":\"user\"}]}", config);
                     assertEquals("https://example.org/v1/chat/completions", request.getUri().toString());
                 });
@@ -290,6 +338,8 @@ class AiProxyPluginConfigurationTest {
         contextRunner.run(context -> {
             final AiProxyRetryProperties properties = context.getBean(AiProxyRetryProperties.class);
             assertEquals(3, properties.getMaxRetries());
+            assertFalse(properties.getCredentialFailureFallback().isEnabled());
+            assertTrue(properties.getCredentialFailureFallback().getDeclarations().isEmpty());
             assertEquals(1, properties.getStreamingMaxRetries());
             assertEquals(Duration.ofSeconds(1), properties.getInitialBackoff());
             assertEquals(Duration.ofSeconds(30), properties.getMaxBackoff());
@@ -303,6 +353,75 @@ class AiProxyPluginConfigurationTest {
             assertEquals(AiProxyRetryProperties.ReplayMode.CONSERVATIVE,
                     properties.getReplay().getAmbiguousTransport());
         });
+    }
+
+    @Test
+    void shouldBindAndValidateCredentialDeclarationsAfterBinding() {
+        contextRunner.withPropertyValues(credentialFailureProperties()).run(context -> {
+            org.assertj.core.api.Assertions.assertThat(context).hasNotFailed();
+            final AiProxyRetryProperties properties = context.getBean(AiProxyRetryProperties.class);
+            assertTrue(properties.getCredentialFailureFallback().isEnabled());
+            assertEquals(1, properties.getCredentialFailureFallback().getDeclarations().size());
+            final AiProxyRetryProperties.CredentialFailureDeclaration declaration = properties.getCredentialFailureFallback().getDeclarations().get(0);
+            assertEquals("https://fixture.example/v1/chat/completions", declaration.getEndpoint());
+            assertEquals("openai-chat", declaration.getProtocol());
+            assertEquals(401, declaration.getStatus());
+            assertEquals("error.code", declaration.getType());
+            assertEquals("credential_revoked", declaration.getValue());
+            org.assertj.core.api.Assertions.assertThat(context).hasSingleBean(AiProxyEngine.class);
+        });
+    }
+
+    @Test
+    void shouldRejectInvalidCredentialDeclarationsAtEngineCreation() {
+        final String prefix = "shenyu.plugins.ai.proxy.retry.credential-failure-fallback.";
+        contextRunner.withPropertyValues(prefix + "enabled=true")
+                .run(context -> org.assertj.core.api.Assertions.assertThat(context).hasFailed());
+        for (String invalid : List.of("endpoint=http://fixture.example/v1/chat/completions", "protocol=unsupported",
+                "status=400", "value=", "type=", "type=error.message")) {
+            contextRunner.withPropertyValues(credentialFailureProperties())
+                    .withPropertyValues(prefix + "declarations[0]." + invalid)
+                    .run(context -> org.assertj.core.api.Assertions.assertThat(context).hasFailed());
+        }
+        contextRunner.withPropertyValues(credentialFailureProperties())
+                .withPropertyValues(prefix + "enabled=false", prefix + "declarations[0].status=500")
+                .run(context -> org.assertj.core.api.Assertions.assertThat(context).hasFailed());
+    }
+
+    @Test
+    void shouldBindMultipleCredentialRulesInSameScope() {
+        final String prefix = "shenyu.plugins.ai.proxy.retry.credential-failure-fallback.declarations[1].";
+        for (String type : List.of("error.code", "error.type")) {
+            contextRunner.withPropertyValues(credentialFailureProperties()).withPropertyValues(
+                    prefix + "endpoint=https://fixture.example/v1/chat/completions", prefix + "protocol=openai-chat",
+                    prefix + "status=401", prefix + "type=" + type, prefix + "value=credential_expired").run(context -> {
+                        org.assertj.core.api.Assertions.assertThat(context).hasNotFailed();
+                        final List<AiProxyRetryProperties.CredentialFailureDeclaration> rules = context.getBean(AiProxyRetryProperties.class)
+                                .getCredentialFailureFallback().getDeclarations();
+                        assertEquals(2, rules.size());
+                        assertEquals(type, rules.get(1).getType());
+                        assertEquals("credential_expired", rules.get(1).getValue());
+                        org.assertj.core.api.Assertions.assertThat(context).hasSingleBean(AiProxyEngine.class);
+                    });
+        }
+    }
+
+    @Test
+    void shouldRejectDuplicateCredentialRulesAfterBinding() {
+        final String prefix = "shenyu.plugins.ai.proxy.retry.credential-failure-fallback.declarations[1].";
+        contextRunner.withPropertyValues(credentialFailureProperties()).withPropertyValues(
+                prefix + "endpoint=https://FIXTURE.example:443/v1/chat/completions", prefix + "protocol=openai-chat",
+                prefix + "status=401", prefix + "type=error.code", prefix + "value=credential_revoked")
+                .run(context -> org.assertj.core.api.Assertions.assertThat(context).hasFailed());
+    }
+
+    private String[] credentialFailureProperties() {
+        final String prefix = "shenyu.plugins.ai.proxy.retry.credential-failure-fallback.";
+        return new String[] {prefix + "enabled=true",
+            prefix + "declarations[0].endpoint=https://fixture.example/v1/chat/completions",
+            prefix + "declarations[0].protocol=openai-chat",
+            prefix + "declarations[0].status=401",
+            prefix + "declarations[0].value=credential_revoked"};
     }
 
     @Test
@@ -379,6 +498,25 @@ class AiProxyPluginConfigurationTest {
                     .withPropertyValues("shenyu.plugins.ai.proxy.transport." + property + "=-1")
                     .run(context -> org.assertj.core.api.Assertions.assertThat(context).hasFailed());
         }
+    }
+
+
+    @Test
+    void validatesDefaultProtocolAgainstTheActualRegistry() {
+        AiProxyProtocol custom = mock(AiProxyProtocol.class);
+        when(custom.name()).thenReturn("tenant-chat");
+        contextRunner.withBean("tenantProtocol", AiProxyProtocol.class, () -> custom).run(context -> {
+            AiProxyPluginHandler handler = context.getBean(AiProxyPluginHandler.class);
+            PluginData defaults = new PluginData();
+            defaults.setConfig("{\"protocol\":\"tenant-chat\",\"model\":\"tenant-model\"}");
+            handler.handlerPlugin(defaults);
+            assertEquals("tenant-chat", handler.getGlobalConfig().getProtocol());
+            assertSame(custom, context.getBean(AiProxyProtocolFactory.class).getProtocol("tenant-chat"));
+            AiCommonConfig original = handler.getGlobalConfig();
+            defaults.setConfig("{\"protocol\":\"TENANT-CHAT\"}");
+            handler.handlerPlugin(defaults);
+            assertEquals(original, handler.getGlobalConfig());
+        });
     }
 
     @Test

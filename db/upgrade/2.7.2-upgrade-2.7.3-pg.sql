@@ -52,6 +52,9 @@ CREATE UNIQUE INDEX uk_instance_info_identity ON instance_info (namespace_id, in
 -- Stop Admin writers and back up mock_request_record before the one-time migration.
 ALTER TABLE public.mock_request_record ALTER COLUMN header TYPE TEXT;
 
+-- Clarify existing instance states; stored numeric values are unchanged.
+COMMENT ON COLUMN "public"."instance_info"."instance_state" IS '0-deleted 1-online 2-offline';
+
 -- Agent Gateway OpenAPI import ownership: Admin-only provenance, never synchronized to gateways.
 CREATE TABLE "public"."agent_gateway_import" (
   "id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
@@ -106,3 +109,23 @@ INSERT INTO "public"."shenyu_dict" ("id", "type", "dict_code", "dict_name", "dic
 VALUES ('1890000000000000002', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_ALLOW', 'ALLOW', 'ALLOW', 'Allow requests when the Redis backend fails', 0, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00');
 INSERT INTO "public"."shenyu_dict" ("id", "type", "dict_code", "dict_name", "dict_value", "desc", "sort", "enabled", "date_created", "date_updated")
 VALUES ('1890000000000000003', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_REJECT', 'REJECT', 'REJECT', 'Reject requests when the Redis backend fails', 1, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00');
+
+-- Namespace-scoped role bindings. user_role keeps the global bindings.
+CREATE TABLE IF NOT EXISTS "public"."namespace_user_role" (
+  "id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "namespace_id" varchar(50) COLLATE "pg_catalog"."default" NOT NULL,
+  "user_id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "role_id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "date_created" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone),
+  "date_updated" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone),
+  CONSTRAINT "namespace_user_role_pkey" PRIMARY KEY ("id")
+);
+COMMENT ON COLUMN "public"."namespace_user_role"."id" IS 'primary key id';
+COMMENT ON COLUMN "public"."namespace_user_role"."namespace_id" IS 'namespace_id';
+COMMENT ON COLUMN "public"."namespace_user_role"."user_id" IS 'user primary key';
+COMMENT ON COLUMN "public"."namespace_user_role"."role_id" IS 'role primary key';
+COMMENT ON COLUMN "public"."namespace_user_role"."date_created" IS 'create time';
+COMMENT ON COLUMN "public"."namespace_user_role"."date_updated" IS 'update time';
+COMMENT ON TABLE "public"."namespace_user_role" IS 'namespace user and role bind table';
+CREATE UNIQUE INDEX IF NOT EXISTS "uk_namespace_user_role_ns_user_role" ON "public"."namespace_user_role" USING btree ("namespace_id", "user_id", "role_id");
+CREATE INDEX IF NOT EXISTS "idx_namespace_user_role_user_ns" ON "public"."namespace_user_role" USING btree ("user_id", "namespace_id");

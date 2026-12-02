@@ -22,6 +22,8 @@ import org.apache.shenyu.common.dto.AppAuthData;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.ProxySelectorData;
+import org.apache.shenyu.common.dto.RuleData;
+import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamKey;
@@ -37,12 +39,17 @@ import org.mockito.MockitoAnnotations;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -129,6 +136,43 @@ public class AbstractNodeDataSyncServiceTest {
     }
 
     @Test
+    public void testUnCacheSelectorDataIgnoresShortKeys() {
+        // a plugin-level selector-subtree removal key carries no selector id segment:
+        // it must not throw AIOOBE — the guarded unCache methods all length-check first
+        assertDoesNotThrow(() -> nodeDataSyncService.unCacheSelectorData("namespace.selector.testPlugin"));
+        verify(pluginDataSubscriber, never()).unSelectorSubscribe(any(SelectorData.class));
+    }
+
+    @Test
+    public void testUnCacheSelectorDataRemovesTheSelector() {
+        nodeDataSyncService.unCacheSelectorData("namespace.selector.testPlugin.selectorId");
+
+        ArgumentCaptor<SelectorData> captor = ArgumentCaptor.forClass(SelectorData.class);
+        verify(pluginDataSubscriber).unSelectorSubscribe(captor.capture());
+        assertEquals("testPlugin", captor.getValue().getPluginName());
+        assertEquals("selectorId", captor.getValue().getId());
+    }
+
+    @Test
+    public void testUnCacheRuleDataIgnoresShortKeys() {
+        // a selector-level rule-subtree removal key carries no rule id segment:
+        // it must not throw AIOOBE — the guarded unCache methods all length-check first
+        assertDoesNotThrow(() -> nodeDataSyncService.unCacheRuleData("namespace.rule.testPlugin.selectorId"));
+        verify(pluginDataSubscriber, never()).unRuleSubscribe(any(RuleData.class));
+    }
+
+    @Test
+    public void testUnCacheRuleDataRemovesTheRule() {
+        nodeDataSyncService.unCacheRuleData("namespace.rule.testPlugin.selectorId.ruleId");
+
+        ArgumentCaptor<RuleData> captor = ArgumentCaptor.forClass(RuleData.class);
+        verify(pluginDataSubscriber).unRuleSubscribe(captor.capture());
+        assertEquals("testPlugin", captor.getValue().getPluginName());
+        assertEquals("selectorId", captor.getValue().getSelectorId());
+        assertEquals("ruleId", captor.getValue().getId());
+    }
+
+    @Test
     public void testUnCachePluginData() {
 
         nodeDataSyncService.unCachePluginData("namespace.plugin.testPlugin");
@@ -155,6 +199,39 @@ public class AbstractNodeDataSyncServiceTest {
         ArgumentCaptor<AppAuthData> captor = ArgumentCaptor.forClass(AppAuthData.class);
         verify(authDataSubscriber).unSubscribe(captor.capture());
         assertEquals("testApp", captor.getValue().getAppKey());
+    }
+
+    @Test
+    public void testUnCacheAuthDataPreservesDottedAppKeyAndPrefixSibling() {
+        Map<String, AppAuthData> cachedAuthData = new HashMap<>();
+        doAnswer(invocation -> {
+            AppAuthData data = invocation.getArgument(0);
+            cachedAuthData.put(data.getAppKey(), data);
+            return null;
+        }).when(authDataSubscriber).onSubscribe(any(AppAuthData.class));
+        doAnswer(invocation -> {
+            AppAuthData data = invocation.getArgument(0);
+            cachedAuthData.remove(data.getAppKey());
+            return null;
+        }).when(authDataSubscriber).unSubscribe(any(AppAuthData.class));
+        nodeDataSyncService.cacheAuthData("{\"appKey\":\"client\"}");
+        nodeDataSyncService.cacheAuthData("{\"appKey\":\"client.prod\"}");
+        assertTrue(cachedAuthData.containsKey("client"));
+        assertTrue(cachedAuthData.containsKey("client.prod"));
+
+        nodeDataSyncService.unCacheAuthData("namespace.auth.client.prod");
+
+        assertFalse(cachedAuthData.containsKey("client.prod"));
+        assertTrue(cachedAuthData.containsKey("client"));
+    }
+
+    @Test
+    public void testUnCacheAuthDataPreservesEmptySegmentsInAppKey() {
+        nodeDataSyncService.unCacheAuthData("namespace.auth..client..prod.");
+
+        ArgumentCaptor<AppAuthData> captor = ArgumentCaptor.forClass(AppAuthData.class);
+        verify(authDataSubscriber).unSubscribe(captor.capture());
+        assertEquals(".client..prod.", captor.getValue().getAppKey());
     }
 
     @Test
@@ -186,7 +263,11 @@ public class AbstractNodeDataSyncServiceTest {
     @Test
     public void testUnCacheDataWithInvalidKey() {
         assertDoesNotThrow(() -> nodeDataSyncService.unCachePluginData("namespace"));
+        assertDoesNotThrow(() -> nodeDataSyncService.unCacheAuthData(null));
         assertDoesNotThrow(() -> nodeDataSyncService.unCacheAuthData("namespace"));
+        assertDoesNotThrow(() -> nodeDataSyncService.unCacheAuthData(".auth.client"));
+        assertDoesNotThrow(() -> nodeDataSyncService.unCacheAuthData("namespace..client"));
+        assertDoesNotThrow(() -> nodeDataSyncService.unCacheAuthData("namespace.auth."));
         assertDoesNotThrow(() -> nodeDataSyncService.unCacheMetaData("namespace"));
         assertDoesNotThrow(() -> nodeDataSyncService.unCacheProxySelectorData("namespace"));
 
