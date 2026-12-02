@@ -20,7 +20,9 @@ package org.apache.shenyu.common.utils;
 import org.apache.commons.lang3.StringUtils;
 
 import java.net.URI;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * uri util.
@@ -28,6 +30,22 @@ import java.util.Objects;
 public class UriUtils {
 
     private static final String PRE_FIX = "/";
+
+    private static final String SCHEME_DELIMITER = "://";
+
+    private static final String HTTP_SCHEME = "http";
+
+    private static final String HTTPS_SCHEME = "https";
+
+    private static final String WS_SCHEME = "ws";
+
+    private static final String WSS_SCHEME = "wss";
+
+    private static final Set<String> SUPPORTED_SCHEMES = Set.of(HTTP_SCHEME, HTTPS_SCHEME, WS_SCHEME, WSS_SCHEME);
+
+    private static final int DEFAULT_HTTP_PORT = 80;
+
+    private static final int DEFAULT_HTTPS_PORT = 443;
 
     /**
      * create URI {@link URI}.
@@ -97,11 +115,21 @@ public class UriUtils {
      * @return {@link String}
      */
     public static String appendScheme(final String url, final String scheme) {
-        String schemeUrl = url;
-        if (!schemeUrl.startsWith("http://") && !schemeUrl.startsWith("https://")) {
-            schemeUrl = scheme + "://" + schemeUrl;
+        if (StringUtils.isBlank(url) || StringUtils.isBlank(scheme)) {
+            return url;
         }
-        return schemeUrl;
+        if (hasSchemePrefix(url, scheme)) {
+            return url;
+        }
+        return scheme + SCHEME_DELIMITER + url;
+    }
+
+    private static boolean hasSchemePrefix(final String url, final String scheme) {
+        if (StringUtils.startsWithIgnoreCase(url, scheme + SCHEME_DELIMITER)) {
+            return true;
+        }
+        return SUPPORTED_SCHEMES.stream()
+                .anyMatch(known -> StringUtils.startsWithIgnoreCase(url, known + SCHEME_DELIMITER));
     }
 
     /**
@@ -112,16 +140,18 @@ public class UriUtils {
      * @return {@link int}
      */
     public static int getActualPort(final String scheme, final Integer port) {
-        Integer actualPort = port;
-        if (Objects.isNull(port) || port < 0) {
-            if (!"http".equals(scheme) && !"ws".equals(scheme)) {
-                if ("https".equals(scheme) || "wss".equals(scheme)) {
-                    actualPort = 443;
-                }
-            } else {
-                actualPort = 80;
+        if (Objects.nonNull(port) && port >= 0) {
+            return port;
+        }
+        if (StringUtils.isNotBlank(scheme)) {
+            String normalizedScheme = scheme.toLowerCase(Locale.ROOT);
+            if (HTTP_SCHEME.equals(normalizedScheme) || WS_SCHEME.equals(normalizedScheme)) {
+                return DEFAULT_HTTP_PORT;
+            }
+            if (HTTPS_SCHEME.equals(normalizedScheme) || WSS_SCHEME.equals(normalizedScheme)) {
+                return DEFAULT_HTTPS_PORT;
             }
         }
-        return actualPort;
+        return Objects.isNull(port) ? -1 : port;
     }
 }
