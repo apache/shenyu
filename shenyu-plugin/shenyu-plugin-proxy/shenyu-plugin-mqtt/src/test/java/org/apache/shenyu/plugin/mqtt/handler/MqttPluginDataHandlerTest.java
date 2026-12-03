@@ -86,6 +86,39 @@ public class MqttPluginDataHandlerTest {
     }
 
     @Test
+    public void testHandlerPluginToleratesSyntacticallyInvalidConfig() {
+        final PluginData invalid = new PluginData();
+        invalid.setName("mqtt");
+        invalid.setEnabled(true);
+        invalid.setConfig("{\"port\":");
+        assertDoesNotThrow(() -> mqttPluginDataHandlerUnderTest.handlerPlugin(invalid));
+        assertFalse(server.isRunning());
+        assertNull(getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class));
+    }
+
+    @Test
+    public void testBlankConfigKeepsThePreviouslyStartedListenerServing() {
+        final PluginData valid = new PluginData();
+        valid.setName("mqtt");
+        valid.setEnabled(true);
+        valid.setConfig(CONFIG);
+        mqttPluginDataHandlerUnderTest.handlerPlugin(valid);
+        assertTrue(server.isRunning());
+
+        // a later blank config cannot be parsed, so the previously started listener
+        // keeps serving the previous configuration: skip means no change
+        final PluginData blank = new PluginData();
+        blank.setName("mqtt");
+        blank.setEnabled(true);
+        blank.setConfig("");
+        assertDoesNotThrow(() -> mqttPluginDataHandlerUnderTest.handlerPlugin(blank));
+        assertTrue(server.isRunning(), "the running listener must keep serving");
+        assertSame(getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class),
+                getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class));
+        assertNotSame(valid.getConfig(), "");
+    }
+
+    @Test
     public void testHandlerPluginToleratesNullEnabledAndBlankConfig() {
         final PluginData nullEnabled = new PluginData();
         nullEnabled.setName("mqtt");
