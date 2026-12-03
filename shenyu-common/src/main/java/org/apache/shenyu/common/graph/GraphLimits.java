@@ -33,8 +33,14 @@ public final class GraphLimits {
      */
     public static final int DEFAULT_MAX_NODES = 128;
 
+    /** Default maximum number of declared edges per graph. */
+    public static final int DEFAULT_MAX_EDGES = 512;
+
+    /** Default maximum number of conditions across all branches. */
+    public static final int DEFAULT_MAX_CONDITIONS_PER_GRAPH = 1024;
+
     /**
-     * default maximum out-degree (CHOICE branches).
+     * default maximum CHOICE out-degree, including the default target.
      */
     public static final int DEFAULT_MAX_OUT_DEGREE = 16;
 
@@ -69,6 +75,10 @@ public final class GraphLimits {
 
     private final int maxNodes;
 
+    private final int maxEdges;
+
+    private final int maxConditionsPerGraph;
+
     private final int maxOutDegree;
 
     private final int maxConditionsPerBranch;
@@ -95,6 +105,8 @@ public final class GraphLimits {
     public GraphLimits(final int maxNodes, final int maxOutDegree, final int maxConditionsPerBranch,
                        final int maxPathLength, final int maxForkRecursionDepth, final int maxRetainedRevisions,
                        final int maxGraphsPerNamespace) {
+        this.maxEdges = DEFAULT_MAX_EDGES;
+        this.maxConditionsPerGraph = DEFAULT_MAX_CONDITIONS_PER_GRAPH;
         this.maxNodes = maxNodes;
         this.maxOutDegree = maxOutDegree;
         this.maxConditionsPerBranch = maxConditionsPerBranch;
@@ -104,6 +116,29 @@ public final class GraphLimits {
         this.maxGraphsPerNamespace = maxGraphsPerNamespace;
     }
 
+    private GraphLimits(final GraphLimits base, final int maxEdges, final int maxConditionsPerGraph) {
+        this.maxNodes = base.maxNodes;
+        this.maxOutDegree = base.maxOutDegree;
+        this.maxConditionsPerBranch = base.maxConditionsPerBranch;
+        this.maxPathLength = base.maxPathLength;
+        this.maxForkRecursionDepth = base.maxForkRecursionDepth;
+        this.maxRetainedRevisions = base.maxRetainedRevisions;
+        this.maxGraphsPerNamespace = base.maxGraphsPerNamespace;
+        this.maxEdges = maxEdges;
+        this.maxConditionsPerGraph = maxConditionsPerGraph;
+    }
+
+    /**
+     * Copy these limits with new graph-wide edge and condition budgets.
+     *
+     * @param maxEdges maximum declared edges per graph
+     * @param maxConditionsPerGraph maximum conditions across all branches
+     * @return the updated limits
+     */
+    public GraphLimits withGraphTotals(final int maxEdges, final int maxConditionsPerGraph) {
+        return new GraphLimits(this, maxEdges, maxConditionsPerGraph);
+    }
+
     /**
      * The shared default limits.
      *
@@ -111,6 +146,24 @@ public final class GraphLimits {
      */
     public static GraphLimits defaults() {
         return DEFAULT;
+    }
+
+    /**
+     * Get the maximum declared edges per graph.
+     *
+     * @return maximum edges
+     */
+    public int getMaxEdges() {
+        return maxEdges;
+    }
+
+    /**
+     * Get the maximum conditions across all branches.
+     *
+     * @return maximum conditions per graph
+     */
+    public int getMaxConditionsPerGraph() {
+        return maxConditionsPerGraph;
     }
 
     /**

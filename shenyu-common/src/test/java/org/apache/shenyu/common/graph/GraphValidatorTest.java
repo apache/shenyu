@@ -42,9 +42,9 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.in;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.Mockito.atMost;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.verify;
 
 /**
  * Test case for {@link GraphValidator}.
@@ -248,13 +248,15 @@ public class GraphValidatorTest {
     @Test
     public void testSharedDeadEndIsCheckedIndependentlyOfIncomingPaths() {
         final GraphNodeData tail = spy(plugin("tail", "response", null));
+        validator.validate(graph("tail", tail));
+        final int callsWithOnePath = mockingDetails(tail).getInvocations().size();
+        clearInvocations(tail);
         final GraphNodeData route = choice("route", "left", branch("right", condition("req_method", "GET")));
         final GraphData graph = graph("route", route, plugin("left", "mock", "tail"), plugin("right", "divide", "tail"), tail, end("orphan"));
         final List<String> violations = validator.validate(graph);
         assertThat(violations, hasItem(containsString("has no path terminating at an END node")));
         assertThat(violations, hasItem(containsString("node 'orphan' is not reachable")));
-        // Reading node shape, references and adjacency is sufficient even when multiple branches lead here.
-        verify(tail, atMost(3)).getNext();
+        assertThat(mockingDetails(tail).getInvocations().size(), is(callsWithOnePath));
     }
 
     @Test
@@ -349,6 +351,35 @@ public class GraphValidatorTest {
                 plugin("n3", "uri", "end"),
                 end("end"));
         assertThat(small.validate(graph), hasItem(containsString("exceeding max out-degree 1")));
+    }
+
+    @Test
+    public void testDefaultTargetConsumesAnOutgoingEdge() {
+        final GraphData graph = graph("c", choice("c", "end", branch("end", condition("req_method", "GET"))), end("end"));
+        final GraphValidator small = new GraphValidator(limits(128, 1, 32, 64), PLUGINS);
+        assertThat(small.validate(graph), hasItem(containsString("2 edges, exceeding max out-degree 1")));
+    }
+
+    @Test
+    public void testInvalidBranchWithinBudgetStillReportsCycle() {
+        final GraphData graph = graph("c", choice("c", "end", branch("c")), end("end"));
+        final List<String> violations = validator.validate(graph);
+        assertThat(violations, hasItem(containsString("must declare at least one condition")));
+        assertThat(violations, hasItem(containsString("contains a cycle: c -> c")));
+    }
+
+    @Test
+    public void testGraphWideBudgetsCountAllDeclaredEdgesAndConditions() {
+        final GraphData graph = graph("start", plugin("start", "global", "first"),
+                choice("first", "end", branch("second", condition("req_method", "GET"), condition("uri", "/x"))),
+                choice("second", "end", branch("end", condition("req_method", "POST"))), end("end"));
+        final GraphLimits defaults = GraphLimits.defaults();
+        assertThat(defaults.getMaxEdges(), is(512));
+        assertThat(defaults.getMaxConditionsPerGraph(), is(1024));
+        assertThat(new GraphValidator(defaults.withGraphTotals(5, 3), PLUGINS).validate(graph), is(empty()));
+        final List<String> violations = new GraphValidator(defaults.withGraphTotals(4, 2), PLUGINS).validate(graph);
+        assertThat(violations, hasItem("graph 'g-test' has 5 edges, exceeding max 4"));
+        assertThat(violations, hasItem("graph 'g-test' has 3 conditions, exceeding max 2"));
     }
 
     @Test

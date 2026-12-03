@@ -102,10 +102,12 @@ public final class GraphValidator {
         if (MapUtils.isEmpty(byId)) {
             return dedupe(violations);
         }
-        validateLimits(graph, byId, violations);
+        final boolean withinLimits = validateLimits(graph, byId, violations);
         validateNodeShape(byId, violations);
-        validateChoiceDeterminism(byId, violations);
-        if (validateReferences(graph, byId, violations) && byId.size() <= limits.getMaxNodes()) {
+        if (withinLimits) {
+            validateChoiceBranches(byId, violations);
+        }
+        if (validateReferences(graph, byId, violations) && withinLimits) {
             validateTopology(graph, byId, violations);
         }
         return dedupe(violations);
@@ -168,38 +170,52 @@ public final class GraphValidator {
         return byId;
     }
 
-    private void validateLimits(final GraphData graph, final Map<String, GraphNodeData> byId, final List<String> violations) {
-        if (byId.size() > limits.getMaxNodes()) {
-            violations.add("graph '" + graph.getGraphId() + "' has " + byId.size() + " nodes, exceeding max " + limits.getMaxNodes());
-        }
+    private boolean validateLimits(final GraphData graph, final Map<String, GraphNodeData> byId, final List<String> violations) {
+        final int initialViolations = violations.size();
+        checkGraphLimit(graph.getGraphId(), "nodes", graph.getNodes().size(), limits.getMaxNodes(), violations);
+        long edges = 0;
+        long conditions = 0;
         for (GraphNodeData node : byId.values()) {
-            if (!GraphTopology.isChoice(node)) {
-                continue;
+            if (GraphTopology.isPlugin(node) && StringUtils.isNotBlank(node.getNext())) {
+                edges++;
+            } else if (GraphTopology.isChoice(node)) {
+                final long branches = Objects.isNull(node.getConditions()) ? 0 : node.getConditions().size();
+                final long outgoing = branches + (StringUtils.isBlank(node.getDefaultTarget()) ? 0 : 1);
+                edges += outgoing;
+                if (outgoing > limits.getMaxOutDegree()) {
+                    violations.add("CHOICE node '%s' has %d edges, exceeding max out-degree %d".formatted(node.getNodeId(), outgoing, limits.getMaxOutDegree()));
+                }
+                conditions += validateBranchConditionCount(node, violations);
             }
-            final int branches = Objects.isNull(node.getConditions()) ? 0 : node.getConditions().size();
-            if (branches > limits.getMaxOutDegree()) {
-                violations.add("CHOICE node '" + node.getNodeId() + "' has " + branches + " branches, exceeding max out-degree " + limits.getMaxOutDegree());
-            }
-            validateBranchConditionCount(node, violations);
+        }
+        checkGraphLimit(graph.getGraphId(), "edges", edges, limits.getMaxEdges(), violations);
+        checkGraphLimit(graph.getGraphId(), "conditions", conditions, limits.getMaxConditionsPerGraph(), violations);
+        return violations.size() == initialViolations;
+    }
+
+    private void checkGraphLimit(final String graphId, final String resource, final long count, final int maximum, final List<String> violations) {
+        if (count > maximum) {
+            violations.add("graph '%s' has %d %s, exceeding max %d".formatted(graphId, count, resource, maximum));
         }
     }
 
-    private void validateBranchConditionCount(final GraphNodeData node, final List<String> violations) {
+    private long validateBranchConditionCount(final GraphNodeData node, final List<String> violations) {
         if (Objects.isNull(node.getConditions())) {
-            return;
+            return 0;
         }
+        long total = 0;
         for (GraphBranchData branch : node.getConditions()) {
             if (Objects.isNull(branch)) {
                 continue;
             }
             final int conditions = Objects.isNull(branch.getConditions()) ? 0 : branch.getConditions().size();
-            if (conditions == 0) {
-                violations.add("branch to '" + branch.getTarget() + "' on CHOICE node '" + node.getNodeId() + "' must declare at least one condition");
-            } else if (conditions > limits.getMaxConditionsPerBranch()) {
+            total += conditions;
+            if (conditions > limits.getMaxConditionsPerBranch()) {
                 violations.add("branch to '" + branch.getTarget() + "' on CHOICE node '" + node.getNodeId() + "' has "
                         + conditions + " conditions, exceeding max " + limits.getMaxConditionsPerBranch());
             }
         }
+        return total;
     }
 
     private void validateNodeShape(final Map<String, GraphNodeData> byId, final List<String> violations) {
@@ -244,14 +260,20 @@ public final class GraphValidator {
         }
     }
 
-    private void validateChoiceDeterminism(final Map<String, GraphNodeData> byId, final List<String> violations) {
+    private void validateChoiceBranches(final Map<String, GraphNodeData> byId, final List<String> violations) {
         for (GraphNodeData node : byId.values()) {
             if (!GraphTopology.isChoice(node) || Objects.isNull(node.getConditions())) {
                 continue;
             }
             final Set<GraphBranchData> seen = new HashSet<>();
             for (GraphBranchData branch : node.getConditions()) {
-                if (Objects.nonNull(branch) && !seen.add(branch)) {
+                if (Objects.isNull(branch)) {
+                    continue;
+                }
+                if (Objects.isNull(branch.getConditions()) || branch.getConditions().isEmpty()) {
+                    violations.add("branch to '" + branch.getTarget() + "' on CHOICE node '" + node.getNodeId() + "' must declare at least one condition");
+                }
+                if (!seen.add(branch)) {
                     violations.add("CHOICE node '" + node.getNodeId() + "' declares a duplicate branch to '"
                             + branch.getTarget() + "' (ambiguous authoring)");
                 }
