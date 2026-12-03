@@ -30,3 +30,17 @@ This option does not change internal Admin events, cluster forwarding, HTTP poll
 registry-backed synchronization, selectors/rules, or the WebSocket envelope and initial-sync
 completion protocol. No extra JSON parse/delete/serialize pass is used to build compact messages.
 Periodic reconciliation still sends full snapshots, which compact-capable gateways must accept.
+
+## Compact Discovery snapshots over HTTP
+
+Set `shenyu.sync.http.compact-discovery-payload: true` on Admin and on each
+gateway whose Discovery consumers support the fields listed above. Both settings
+default to false. On every configuration fetch an opted-in gateway advertises
+`X-Shenyu-Discovery-Payload: compact-v1`. An enabled Admin projects only the
+Discovery group for that request. Gateways that omit the header or advertise an
+unknown version receive full snapshots. Older Admins continue to send full data.
+
+Both representations carry the same source snapshot md5 and modification time.
+Long polling can therefore compare the next request against the same cache,
+including after switching representation or changing Admin. A fresh fetch after
+turning off either option returns the full representation.

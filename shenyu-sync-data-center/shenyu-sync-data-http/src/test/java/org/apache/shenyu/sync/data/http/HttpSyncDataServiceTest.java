@@ -21,6 +21,7 @@ import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.extension.responsetemplating.ResponseTemplateTransformer;
 import com.github.tomakehurst.wiremock.stubbing.StubMapping;
 import org.apache.shenyu.common.config.ShenyuConfig;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.HttpConstants;
 import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.dto.PluginData;
@@ -39,6 +40,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -56,7 +59,11 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.absent;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.moreThanOrExactly;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
@@ -119,8 +126,11 @@ public final class HttpSyncDataServiceTest {
                         .withBody(this.mockConfigsListenResponseJson())
                         .withStatus(200))
         );
+    }
 
+    private void startService(final boolean compact) {
         HttpConfig httpConfig = new HttpConfig();
+        httpConfig.setCompactDiscoveryPayload(compact);
         httpConfig.setUrl(this.getMockServerUrl());
         // set http connection timeout
         httpConfig.setConnectionTimeout(3000);
@@ -158,10 +168,15 @@ public final class HttpSyncDataServiceTest {
         }
         AtomicBoolean running = (AtomicBoolean) ReflectionTestUtils.getField(httpSyncDataService, "RUNNING");
         assertFalse(Objects.requireNonNull(running).get());
+        wireMockServer.stop();
     }
 
-    @Test
-    public void test() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testFetchFromLegacyAdmin(final boolean compact) {
+        startService(compact);
+        wireMockServer.verify(moreThanOrExactly(1), getRequestedFor(urlPathEqualTo("/configs/fetch"))
+                .withHeader(Constants.X_SHENYU_DISCOVERY_PAYLOAD, compact ? equalTo(Constants.COMPACT_DISCOVERY_PAYLOAD_V1) : absent()));
         AtomicBoolean running = (AtomicBoolean) ReflectionTestUtils.getField(httpSyncDataService, "RUNNING");
         assertTrue(Objects.requireNonNull(running).get());
 
@@ -173,6 +188,7 @@ public final class HttpSyncDataServiceTest {
 
     @Test
     public void testDoLongPollingIgnoresResponseWithoutData() {
+        startService(false);
         httpSyncDataService.close();
         assertAll(
                 () -> assertLongPollingResponseIgnored("{\"code\":500,\"message\":\"error\"}"),

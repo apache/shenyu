@@ -33,6 +33,8 @@ public class HttpSyncProperties {
      */
     private boolean enabled = true;
 
+    private boolean compactDiscoveryPayload;
+
     /**
      * Periodically refresh the config data interval from the database, default: 5 minutes.
      */
@@ -63,6 +65,24 @@ public class HttpSyncProperties {
      * The heartbeat interval in milliseconds for liveness refresh during long-polling holds, default: 10000ms.
      */
     private long heartbeatInterval = 10000L;
+
+    /**
+     * Whether to send the compact HTTP Discovery representation.
+     *
+     * @return true when enabled
+     */
+    public boolean isCompactDiscoveryPayload() {
+        return compactDiscoveryPayload;
+    }
+
+    /**
+     * Configure compact HTTP Discovery negotiation.
+     *
+     * @param compactDiscoveryPayload whether to send compact snapshots
+     */
+    public void setCompactDiscoveryPayload(final boolean compactDiscoveryPayload) {
+        this.compactDiscoveryPayload = compactDiscoveryPayload;
+    }
 
     /**
      * Get the fixed coalescing window.
