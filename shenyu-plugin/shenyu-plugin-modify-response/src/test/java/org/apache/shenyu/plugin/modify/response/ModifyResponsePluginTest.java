@@ -35,6 +35,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.reactivestreams.Publisher;
 import org.springframework.core.io.buffer.DataBuffer;
@@ -343,6 +345,28 @@ public final class ModifyResponsePluginTest {
         assertEquals(outputType, response.getHeaders().getContentType());
         StepVerifier.create(response.getBodyAsString()).expectNext("{\"value\":\"café\"}").verifyComplete();
         assertEquals("{\"value\":\"café\"}".getBytes(outputCharset).length, response.getHeaders().getContentLength());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"application/json;charset=foo", "application/json;charset="})
+    public void testWriteWithRepairsMissingOrInvalidUpstreamCharset(final String upstreamContentType) {
+        mockShenyuResult();
+        final ModifyResponseRuleHandle rule = new ModifyResponseRuleHandle();
+        rule.setRemoveBodyKeys(Collections.singleton("$.remove"));
+        rule.setSetHeaders(Collections.singletonMap(HttpHeaders.CONTENT_TYPE, "application/json;charset=UTF-16LE"));
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        if (Objects.nonNull(upstreamContentType)) {
+            response.getHeaders().set(HttpHeaders.CONTENT_TYPE, upstreamContentType);
+        }
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator = new ModifyResponsePlugin.ModifyResponseDecorator(exchange, rule);
+        final DataBuffer body = response.bufferFactory().wrap("{\"value\":\"café\",\"remove\":true}".getBytes(StandardCharsets.UTF_8));
+
+        StepVerifier.create(decorator.writeWith(Mono.just(body))).verifyComplete();
+
+        assertEquals(StandardCharsets.UTF_16LE, response.getHeaders().getContentType().getCharset());
+        assertEquals("{\"value\":\"café\"}".getBytes(StandardCharsets.UTF_16LE).length, response.getHeaders().getContentLength());
+        StepVerifier.create(response.getBodyAsString()).expectNext("{\"value\":\"café\"}").verifyComplete();
     }
 
     @Test

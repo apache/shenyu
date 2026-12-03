@@ -40,6 +40,7 @@ import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.InvalidMediaTypeException;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpResponseDecorator;
 import org.springframework.web.server.ServerWebExchange;
@@ -99,7 +100,7 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
         @NonNull
         public Mono<Void> writeWith(@NonNull final Publisher<? extends DataBuffer> body) {
             final boolean hasBodyChanges = hasBodyModifications();
-            final Charset inputCharset = hasBodyChanges ? getResponseCharset() : StandardCharsets.UTF_8;
+            final Charset inputCharset = hasBodyChanges ? getInputResponseCharset() : StandardCharsets.UTF_8;
             modifyResponseHeadersAndStatus();
             if (!hasBodyChanges) {
                 return super.writeWith(body);
@@ -186,6 +187,15 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
             return Objects.isNull(contentType)
                     || MediaType.APPLICATION_JSON.isCompatibleWith(contentType)
                     || contentType.getSubtype().endsWith("+json");
+        }
+
+        private Charset getInputResponseCharset() {
+            try {
+                return getResponseCharset();
+            } catch (InvalidMediaTypeException ignored) {
+                // A response rule can repair the upstream Content-Type before the body is written.
+                return StandardCharsets.UTF_8;
+            }
         }
 
         private Charset getResponseCharset() {
