@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Canary wire contract validation tests.
@@ -41,6 +42,22 @@ class CanaryConfigValidatorTest {
     void testLegacyHandleDoesNotAcquireCanaryConfiguration() {
         assertNull(CanaryConfigValidator.parseHandle("{\"timeout\":5000}").getCanary());
         assertNull(CanaryConfigValidator.parseHandle("{\"canary\":null}").getCanary());
+    }
+
+    @Test
+    void parsesOptionalSharedRequestTimeout() {
+        assertNull(CanaryConfigValidator.parseHandle("{}").getSharedRequestTimeout());
+        assertNull(CanaryConfigValidator.parseHandle("{\"sharedRequestTimeout\":null}").getSharedRequestTimeout());
+        assertEquals(0L, CanaryConfigValidator.parseHandle("{\"sharedRequestTimeout\":0}").getSharedRequestTimeout());
+        assertEquals(450L, CanaryConfigValidator.parseHandle("{\"sharedRequestTimeout\":450}").getSharedRequestTimeout());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"-1", "1.5", "9223372036854775807", "1e500", "\"450\"", "true", "[]"})
+    void rejectsInvalidSharedRequestTimeout(final String value) {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> CanaryConfigValidator.parseHandle("{\"sharedRequestTimeout\":" + value + "}"));
+        assertTrue(error.getMessage().startsWith("sharedRequestTimeout"));
     }
 
     @ParameterizedTest

@@ -33,12 +33,18 @@ import org.apache.shenyu.common.utils.UpstreamLabelsUtils;
 
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
  * Shared validation of Canary configuration before persistence or gateway caching.
  */
 public final class CanaryConfigValidator {
+
+    private static final long MAX_SHARED_REQUEST_TIMEOUT_MILLIS = TimeUnit.NANOSECONDS.toMillis(Long.MAX_VALUE);
+
+    private static final String SHARED_REQUEST_TIMEOUT_ERROR = "sharedRequestTimeout must be a non-negative integer in milliseconds"
+            + " within the supported monotonic clock range";
 
     private CanaryConfigValidator() {
     }
@@ -59,6 +65,7 @@ public final class CanaryConfigValidator {
                 validate(object(canary, "canary"));
             }
             StickySessionConfigValidator.validateJson(root.get("sticky"));
+            validateSharedRequestTimeout(root.get("sharedRequestTimeout"));
             DivideRuleHandle result = GsonUtils.getInstance().fromJson(root, DivideRuleHandle.class);
             if (Objects.isNull(result)) {
                 // the adapter always instantiates the handle for a JSON object; keep the
@@ -93,6 +100,23 @@ public final class CanaryConfigValidator {
                 parameterValidator.accept(condition.getParamType());
                 operatorValidator.accept(condition.getOperator());
             }
+        }
+    }
+
+    private static void validateSharedRequestTimeout(final JsonElement value) {
+        if (Objects.isNull(value) || value.isJsonNull()) {
+            return;
+        }
+        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+            throw new IllegalArgumentException(SHARED_REQUEST_TIMEOUT_ERROR);
+        }
+        try {
+            long millis = value.getAsBigDecimal().longValueExact();
+            if (millis < 0 || millis > MAX_SHARED_REQUEST_TIMEOUT_MILLIS) {
+                throw new IllegalArgumentException(SHARED_REQUEST_TIMEOUT_ERROR);
+            }
+        } catch (ArithmeticException | NumberFormatException ex) {
+            throw new IllegalArgumentException(SHARED_REQUEST_TIMEOUT_ERROR, ex);
         }
     }
 

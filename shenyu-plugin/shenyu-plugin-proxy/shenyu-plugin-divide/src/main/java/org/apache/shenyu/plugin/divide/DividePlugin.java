@@ -48,6 +48,7 @@ import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.base.utils.LoadbalancerUtils;
+import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.apache.shenyu.plugin.base.utils.UpstreamAttemptOwner;
 import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.apache.shenyu.plugin.divide.canary.CanaryDecision;
@@ -118,23 +119,42 @@ public class DividePlugin extends AbstractShenyuPlugin {
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
         return Mono.defer(() -> {
             DivideRuleHandle handle = buildRuleHandle(rule);
-            if (Objects.isNull(handle.getRequestTimeout())) {
-                exchange.getAttributes().remove(HttpRouteDeadline.REQUEST);
-                exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE);
-                return executeRequest(exchange, chain, selector, rule, handle);
-            }
-            HttpRouteDeadline deadline = new HttpRouteDeadline(handle.getRequestTimeout());
-            exchange.getAttributes().put(HttpRouteDeadline.REQUEST, deadline);
-            HttpRouteResponseHeaders headers = new HttpRouteResponseHeaders();
-            exchange.getAttributes().put(HttpRouteResponseHeaders.ATTRIBUTE, headers);
-            return deadline.limit(Mono.defer(() -> executeRequest(exchange, chain, selector, rule, handle)))
-                    .onErrorMap(java.util.concurrent.TimeoutException.class, HttpRouteDeadline::gatewayTimeout)
-                    .doOnError(ResponseStatusException.class, error -> {
-                        if (HttpStatus.GATEWAY_TIMEOUT.equals(error.getStatusCode())) {
-                            headers.restore(exchange);
-                        }
-                    });
+            return limitRequest(exchange, handle, Mono.defer(() -> executeRequest(exchange, chain, selector, rule, handle)));
         });
+    }
+
+    private Mono<Void> limitRequest(final ServerWebExchange exchange, final DivideRuleHandle handle, final Mono<Void> request) {
+        Mono<Void> timed = limitHttpRoute(exchange, handle.getRequestTimeout(), request);
+        SharedHttpRequestDeadline inherited = exchange.getAttribute(SharedHttpRequestDeadline.ATTRIBUTE);
+        Long sharedMillis = handle.getSharedRequestTimeout();
+        boolean addShared = Objects.isNull(inherited) && Objects.nonNull(sharedMillis) && sharedMillis > 0;
+        if (!addShared && Objects.isNull(inherited) && Objects.isNull(handle.getRequestTimeout())) {
+            exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE);
+            return timed;
+        }
+        HttpRouteResponseHeaders headers = Objects.isNull(inherited) ? new HttpRouteResponseHeaders()
+                : exchange.getRequiredAttribute(HttpRouteResponseHeaders.ATTRIBUTE);
+        exchange.getAttributes().put(HttpRouteResponseHeaders.ATTRIBUTE, headers);
+        if (addShared) {
+            SharedHttpRequestDeadline shared = new SharedHttpRequestDeadline(exchange, sharedMillis);
+            exchange.getAttributes().put(SharedHttpRequestDeadline.ATTRIBUTE, shared);
+            timed = shared.limit(timed).doFinally(signal -> exchange.getAttributes().remove(SharedHttpRequestDeadline.ATTRIBUTE, shared));
+        }
+        return timed.doOnError(ResponseStatusException.class, error -> {
+            if (HttpStatus.GATEWAY_TIMEOUT.equals(error.getStatusCode())) {
+                headers.restore(exchange);
+            }
+        });
+    }
+
+    private Mono<Void> limitHttpRoute(final ServerWebExchange exchange, final Long millis, final Mono<Void> request) {
+        if (Objects.isNull(millis)) {
+            exchange.getAttributes().remove(HttpRouteDeadline.REQUEST);
+            return request;
+        }
+        HttpRouteDeadline deadline = new HttpRouteDeadline(millis);
+        exchange.getAttributes().put(HttpRouteDeadline.REQUEST, deadline);
+        return deadline.limit(request).onErrorMap(java.util.concurrent.TimeoutException.class, HttpRouteDeadline::gatewayTimeout);
     }
 
     private Mono<Void> executeRequest(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector,

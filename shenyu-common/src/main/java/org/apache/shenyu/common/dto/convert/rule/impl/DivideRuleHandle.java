@@ -59,6 +59,8 @@ public class DivideRuleHandle implements RuleHandle {
     /** Overall HTTPRoute timeout in milliseconds; null selects legacy timeout handling. */
     private Long requestTimeout;
 
+    private Long sharedRequestTimeout;
+
     /**
      * headerMaxSize.
      */
@@ -121,6 +123,22 @@ public class DivideRuleHandle implements RuleHandle {
      */
     public void setRequestTimeout(final Long requestTimeout) {
         this.requestTimeout = requestTimeout;
+    }
+
+    /**
+     * Get the request budget measured from gateway admission.
+     * @return milliseconds, or null or zero to disable the shared limit
+     */
+    public Long getSharedRequestTimeout() {
+        return sharedRequestTimeout;
+    }
+
+    /**
+     * Set the admission-to-response budget for this Divide rule.
+     * @param sharedRequestTimeout milliseconds, or null or zero to disable the shared limit
+     */
+    public void setSharedRequestTimeout(final Long sharedRequestTimeout) {
+        this.sharedRequestTimeout = sharedRequestTimeout;
     }
 
     /**
@@ -314,7 +332,8 @@ public class DivideRuleHandle implements RuleHandle {
         DivideRuleHandle that = (DivideRuleHandle) o;
         return retry == that.retry && timeout == that.timeout && headerMaxSize == that.headerMaxSize
                 && requestMaxSize == that.requestMaxSize && Objects.equals(loadBalance, that.loadBalance)
-                && Objects.equals(requestTimeout, that.requestTimeout) && Objects.equals(retryStrategy, that.retryStrategy)
+                && Objects.equals(requestTimeout, that.requestTimeout) && Objects.equals(sharedRequestTimeout, that.sharedRequestTimeout)
+                && Objects.equals(retryStrategy, that.retryStrategy)
                 && Objects.equals(retryBackOffSpec, that.retryBackOffSpec) && Objects.equals(canary, that.canary)
                 && Objects.equals(sticky, that.sticky) && Objects.equals(poolGroup, that.poolGroup)
                 && preserveRawQuery == that.preserveRawQuery;
@@ -323,7 +342,7 @@ public class DivideRuleHandle implements RuleHandle {
     @Override
     public int hashCode() {
         return Objects.hash(loadBalance, retryStrategy, retryBackOffSpec, retry, timeout, requestTimeout,
-                headerMaxSize, requestMaxSize, canary, sticky, poolGroup, preserveRawQuery);
+                sharedRequestTimeout, headerMaxSize, requestMaxSize, canary, sticky, poolGroup, preserveRawQuery);
     }
 
     @Override
@@ -344,6 +363,8 @@ public class DivideRuleHandle implements RuleHandle {
                 + timeout
                 + ", requestTimeout="
                 + requestTimeout
+                + ", sharedRequestTimeout="
+                + sharedRequestTimeout
                 + ", headerMaxSize="
                 + headerMaxSize
                 + ", requestMaxSize="
