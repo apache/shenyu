@@ -33,6 +33,8 @@ import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 import org.apache.shenyu.register.common.dto.URIRegisterDTO;
 import org.apache.shenyu.springboot.starter.client.springmvc.ShenyuSpringMvcClientConfiguration;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -91,10 +93,14 @@ class MixedStarterUriRegistrationTest {
         }
     }
 
-    @Test
-    void testApiRegistrationsUseEachStarterConfiguration() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testApiRegistrationsUseEachStarterConfiguration(final boolean overrideProtocol) throws Exception {
         ApiBean http = endpoint(RpcTypeEnum.HTTP);
-        ApiBean websocket = endpoint(RpcTypeEnum.WEB_SOCKET);
+        ApiBean websocket = endpoint(overrideProtocol ? RpcTypeEnum.HTTP : RpcTypeEnum.WEB_SOCKET);
+        if (overrideProtocol) {
+            websocket.getApiDefinitions().get(0).addProperties("rpcType", RpcTypeEnum.WEB_SOCKET.getName());
+        }
         RpcApiBeansExtractor extractor = mock(RpcApiBeansExtractor.class);
         when(extractor.extract(any())).thenReturn(List.of(http, websocket));
         ShenyuClientRegisterEventPublisher publisher = mock(ShenyuClientRegisterEventPublisher.class);
@@ -106,6 +112,9 @@ class MixedStarterUriRegistrationTest {
                     .withPropertyValues("shenyu.namespace=blue;green", "shenyu.client.websocket.props[addPrefixed]=true")
                     .run(context -> {
                         assertThat(context).hasNotFailed();
+                        if (overrideProtocol) {
+                            websocket.addProperties("rpcType", RpcTypeEnum.WEB_SOCKET.getName());
+                        }
                         websocket.setStatus(ApiBean.Status.REGISTRABLE_BEAN);
                         context.getBean(MateDataApiRegistrarImpl.class).register(websocket);
                         assertAll(() -> verifyMetadata(publisher), () -> verifyDocs(publisher));

@@ -21,13 +21,15 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.client.core.disruptor.ShenyuClientRegisterEventPublisher;
 import org.apache.shenyu.client.core.register.ApiBean;
 import org.apache.shenyu.client.core.register.ClientRegisterConfig;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.utils.PathUtils;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 
 import java.util.List;
 
 /**
- * MateDataApiRegistrarImplImpl.
+ * Publishes metadata using the event's explicit RPC type. An extractor without an override
+ * retains its client name on the wire, including custom names outside the built-in protocols.
  *
  * @see MetaDataRegisterDTO
  */
@@ -58,11 +60,12 @@ public class MateDataApiRegistrarImpl extends BaseApiRegistrarImpl {
     
     @Override
     protected void doRegisterApi(final ApiBean.ApiDefinition api) {
-        ClientRegisterConfig config = configurations.forApi(api.getApiBean().getClientName());
-        config.getNamespace().forEach(namespaceId -> registerApi(api, config, namespaceId));
+        String rpcType = StringUtils.defaultIfBlank(api.getPropertiesValue(Constants.RPC_TYPE), api.getApiBean().getClientName());
+        ClientRegisterConfig config = configurations.forApi(rpcType);
+        config.getNamespace().forEach(namespaceId -> registerApi(api, config, rpcType, namespaceId));
     }
 
-    private void registerApi(final ApiBean.ApiDefinition api, final ClientRegisterConfig config, final String namespaceId) {
+    private void registerApi(final ApiBean.ApiDefinition api, final ClientRegisterConfig config, final String rpcType, final String namespaceId) {
         String path = PathUtils.pathJoin(config.getContextPath(), api.getApiBean().getBeanPath(), api.getMethodPath());
         final MetaDataRegisterDTO metaDataRegisterDTO = MetaDataRegisterDTO.builder()
                 .namespaceId(namespaceId)
@@ -76,7 +79,7 @@ public class MateDataApiRegistrarImpl extends BaseApiRegistrarImpl {
                 .path(path)
                 .pathDesc(buildDesc(api))
                 .parameterTypes(buildParameterTypes(api))
-                .rpcType(api.getApiBean().getClientName())
+                .rpcType(rpcType)
                 .registerMetaData(getRegisterMetaData(api))
                 .enabled(getEnable(api))
                 .ruleName(StringUtils.defaultIfBlank(api.getPropertiesValue("rule"), path))
@@ -87,11 +90,12 @@ public class MateDataApiRegistrarImpl extends BaseApiRegistrarImpl {
     
     @Override
     protected void doRegisterBean(final ApiBean apiBean) {
-        ClientRegisterConfig config = configurations.forApi(apiBean.getClientName());
-        config.getNamespace().forEach(namespaceId -> registerBean(apiBean, config, namespaceId));
+        String rpcType = StringUtils.defaultIfBlank(apiBean.getPropertiesValue(Constants.RPC_TYPE), apiBean.getClientName());
+        ClientRegisterConfig config = configurations.forApi(rpcType);
+        config.getNamespace().forEach(namespaceId -> registerBean(apiBean, config, rpcType, namespaceId));
     }
 
-    private void registerBean(final ApiBean apiBean, final ClientRegisterConfig config, final String namespaceId) {
+    private void registerBean(final ApiBean apiBean, final ClientRegisterConfig config, final String rpcType, final String namespaceId) {
         String path = PathUtils.pathJoin(config.getContextPath(), apiBean.getBeanPath());
         final MetaDataRegisterDTO metaDataRegisterDTO = MetaDataRegisterDTO.builder()
                 .namespaceId(namespaceId)
@@ -105,7 +109,7 @@ public class MateDataApiRegistrarImpl extends BaseApiRegistrarImpl {
                 .path(path)
                 .pathDesc(buildDesc(apiBean))
                 .parameterTypes(buildParameterTypes(apiBean))
-                .rpcType(apiBean.getClientName())
+                .rpcType(rpcType)
                 .enabled(getEnable(apiBean))
                 .registerMetaData(getRegisterMetaData(apiBean))
                 .ruleName(StringUtils.defaultIfBlank(apiBean.getPropertiesValue("rule"), path))

@@ -23,6 +23,7 @@ import org.apache.shenyu.client.core.register.ClientRegisterConfig;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.register.common.dto.ApiDocRegisterDTO;
+import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -186,7 +187,29 @@ public class ApiDocRegistrarImplTest {
             ApiDocRegisterDTO doc = publish(new ApiDocRegistrarImpl(http, List.of(http)), bean);
             assertEquals("/http/service/find", doc.getApiPath());
             assertEquals("{}", doc.getDocument());
+
+            new MateDataApiRegistrarImpl(http, List.of(http)).register(bean);
+            ArgumentCaptor<MetaDataRegisterDTO> metadata = ArgumentCaptor.forClass(MetaDataRegisterDTO.class);
+            verify(publisher).publishEvent(metadata.capture());
+            assertEquals("custom", metadata.getValue().getRpcType());
+            assertEquals("/http/service/find", metadata.getValue().getPath());
         }
+    }
+
+    @Test
+    void testSeparateHttpConfigurationDoesNotEnableStandaloneFallback() throws Exception {
+        ClientRegisterConfig primary = new HttpClientRegisterConfig();
+        List<ClientRegisterConfig> configs = List.of(new HttpClientRegisterConfig());
+        ApiBean grpc = new ApiBean("grpc", "test", new TestGrpcService(), "/service");
+        grpc.addApiDefinition(TestGrpcService.class.getMethod("findById", String.class), "/find");
+        try (MockedStatic<ShenyuClientRegisterEventPublisher> singleton = mockStatic(ShenyuClientRegisterEventPublisher.class)) {
+            singleton.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(publisher);
+            for (ApiRegistrar registrar : List.of(new ApiDocRegistrarImpl(primary, configs), new MateDataApiRegistrarImpl(primary, configs))) {
+                IllegalStateException error = assertThrows(IllegalStateException.class, () -> registrar.register(grpc.copy()));
+                assertEquals("API registration requires one client configuration for RPC type grpc", error.getMessage());
+            }
+        }
+        verifyNoInteractions(publisher);
     }
 
     @ParameterizedTest
