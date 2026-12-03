@@ -50,6 +50,9 @@ spec:
             - name: metrics
               containerPort: 8090
           env:
+            # Override the image's default -Xms2g -Xmx2g so heap leaves headroom for metaspace and Netty direct buffers inside the 2Gi limit.
+            - name: BOOT_JVM
+              value: "-Xms1g -Xmx1g"
             - name: SERVER_SHUTDOWN
               value: "graceful"
             - name: SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE

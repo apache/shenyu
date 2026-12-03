@@ -37,6 +37,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -110,8 +111,40 @@ public final class KubernetesScalerGuardTest {
     }
 
     @Test
+    public void testDynamicScalePropagatesResourceVersionAndUidAndHonorsConflictAndWriteGate() throws Exception {
+        V1Scale existingScale = new V1Scale()
+                .metadata(new V1ObjectMeta().resourceVersion("rv-up-1").uid("uid-deploy-1"))
+                .spec(new V1ScaleSpec().replicas(2));
+        when(appsV1Api.readNamespacedDeploymentScale(DEPLOY_NAME, DEPLOY_NAMESPACE, null)).thenReturn(existingScale);
+        assertTrue(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP)));
+        ArgumentCaptor<V1Scale> upCaptor = ArgumentCaptor.forClass(V1Scale.class);
+        verify(appsV1Api).replaceNamespacedDeploymentScale(eq(DEPLOY_NAME), eq(DEPLOY_NAMESPACE),
+                upCaptor.capture(), isNull(), isNull(), isNull(), isNull());
+        assertEquals(3, upCaptor.getValue().getSpec().getReplicas());
+        assertEquals("rv-up-1", upCaptor.getValue().getMetadata().getResourceVersion());
+        assertEquals("uid-deploy-1", upCaptor.getValue().getMetadata().getUid());
+
+        // Scale-down preserves Deployment resourceVersion/uid and returns false on 409 Conflict
+        V1Deployment healthy = deployment(3, 2L, 2L, 3, 3, 3, null);
+        healthy.getMetadata().resourceVersion("rv-down-9").uid("uid-deploy-1");
+        when(appsV1Api.readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null)).thenReturn(healthy);
+        when(appsV1Api.replaceNamespacedDeploymentScale(eq(DEPLOY_NAME), eq(DEPLOY_NAMESPACE),
+                any(V1Scale.class), isNull(), isNull(), isNull(), isNull()))
+                .thenThrow(new ApiException(409, "Conflict"));
+        assertFalse(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)));
+
+        // Write gate rejecting stale epoch aborts before calling Kubernetes PUT
+        assertFalse(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN), write -> false));
+        // Only the 2 previous calls (scale-up + conflicted scale-down), never a 3rd call
+        verify(appsV1Api, org.mockito.Mockito.times(2)).replaceNamespacedDeploymentScale(
+                eq(DEPLOY_NAME), eq(DEPLOY_NAMESPACE), any(V1Scale.class), isNull(), isNull(), isNull(), isNull());
+        assertNull(upCaptor.getValue().getStatus());
+    }
+
+    @Test
     public void testScaleDownUsesSingleDeploymentReadAndHandlesNullUnavailableReplicas() throws Exception {
         V1Deployment healthy = deployment(3, 2L, 2L, 3, 3, 3, null);
+        healthy.getMetadata().resourceVersion("rv-42").uid("uid-42");
         when(appsV1Api.readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null)).thenReturn(healthy);
 
         assertTrue(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)));
@@ -123,6 +156,8 @@ public final class KubernetesScalerGuardTest {
         assertEquals(2, captor.getValue().getSpec().getReplicas());
         assertEquals(DEPLOY_NAME, captor.getValue().getMetadata().getName());
         assertEquals(DEPLOY_NAMESPACE, captor.getValue().getMetadata().getNamespace());
+        assertEquals("rv-42", captor.getValue().getMetadata().getResourceVersion());
+        assertEquals("uid-42", captor.getValue().getMetadata().getUid());
     }
 
     @Test

@@ -175,6 +175,65 @@ public final class ScaleObserverGuardsTest {
         verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN));
     }
 
+    @Test
+    public void testCooldownUsesPostActuationClockAndRejectsFarFutureSamples() throws Exception {
+        ScaleRuleDO cpu = rule("r1", "cpu_usage", 1, "20", "80");
+        when(scaleRuleCache.getAllRules()).thenReturn(List.of(cpu));
+        when(metricsProvider.getMetricData("cpu_usage")).thenReturn(new MetricData("cpu_usage", 95.0));
+        // Simulate slow Kubernetes API taking 20s during scale-up
+        when(kubernetesScaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP))).thenAnswer(inv -> {
+            now = now.plusSeconds(20);
+            return true;
+        });
+
+        monitor.monitorMetrics();
+        verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP));
+
+        // 50s after post-actuation instant (70s after round start): still inside 60s cooldown
+        now = now.plusSeconds(50);
+        monitor.monitorMetrics();
+        verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP));
+
+        // 61s after post-actuation instant -> allowed
+        now = now.plusSeconds(11);
+        monitor.monitorMetrics();
+        verify(kubernetesScaler, times(2)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP));
+
+        // Far-future timestamp (>60s ahead) is rejected even when staleness window is disabled (0)
+        now = now.plusSeconds(300);
+        scaleProperties.setMaxMetricStalenessMs(0L);
+        when(metricsProvider.getMetricDataByQuery(eq("active_streams"), any()))
+                .thenReturn(new MetricData("active_streams", 0.0));
+        when(metricsProvider.getMetricData("cpu_usage"))
+                .thenReturn(new MetricData("cpu_usage", 5.0, now.plusSeconds(120)));
+        monitor.monitorMetrics();
+        verify(kubernetesScaler, times(0)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN));
+    }
+
+    @Test
+    public void testExternalScaleUpRearmsPostScaleUpGraceAgainstImmediateScaleDown() throws Exception {
+        ScaleRuleDO qps = rule("r1", "request_count", 1, "10", "100");
+        when(scaleRuleCache.getAllRules()).thenReturn(List.of(qps));
+        when(metricsProvider.getMetricData("request_count")).thenReturn(new MetricData("request_count", 1.0));
+        when(metricsProvider.getMetricDataByQuery(eq("active_streams"), any()))
+                .thenReturn(new MetricData("active_streams", 0.0));
+
+        // Move past initial cold-start grace
+        now = now.plusSeconds(130);
+        // Simulate explicit fixed/window policy applying a new replica count
+        monitor.onExternalScaleApplied();
+
+        // Immediately returning to dynamic policy -> protected for full startupGraceMs (120s)
+        now = now.plusSeconds(60);
+        monitor.monitorMetrics();
+        verifyNoInteractions(kubernetesScaler);
+
+        // Once post-scale-up grace elapses -> scale-down allowed
+        now = now.plusSeconds(61);
+        monitor.monitorMetrics();
+        verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN));
+    }
+
     private ScaleRuleDO rule(final String id, final String metric, final int sort, final String min, final String max) {
         return ScaleRuleDO.builder()
                 .id(id)
