@@ -31,6 +31,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiProxyApiKeyCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyConfigValidator;
+import org.apache.shenyu.plugin.api.credential.PreparedOutboundCredential;
 import org.apache.shenyu.plugin.base.cache.CommonHandleCache;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
@@ -56,6 +57,8 @@ public class AiProxyPluginHandler implements PluginDataHandler {
 
     private final AiProxyProtocolFactory protocolFactory;
 
+    private final AiSelectorCredentials credentials;
+
     private volatile AiCommonConfig globalConfig;
 
     /**
@@ -65,6 +68,7 @@ public class AiProxyPluginHandler implements PluginDataHandler {
      * Use the registry constructor to also check names before publishing defaults.
      */
     public AiProxyPluginHandler() {
+        credentials = null;
         providerFactory = null;
         protocolFactory = null;
         LOG.warn("AI proxy defaults validationMode=withoutRegistries; provider and protocol names are checked only when preparing requests");
@@ -77,6 +81,17 @@ public class AiProxyPluginHandler implements PluginDataHandler {
      * @param protocolFactory registered protocols
      */
     public AiProxyPluginHandler(final AiProxyProviderFactory providerFactory, final AiProxyProtocolFactory protocolFactory) {
+        this(providerFactory, protocolFactory, null);
+    }
+
+    /**
+     * Create a handler with optional deployment-owned credential preparation.
+     * @param providerFactory registered providers
+     * @param protocolFactory registered protocols
+     * @param credentials optional scoped credential registry
+     */
+    public AiProxyPluginHandler(final AiProxyProviderFactory providerFactory, final AiProxyProtocolFactory protocolFactory, final AiSelectorCredentials credentials) {
+        this.credentials = credentials;
         this.providerFactory = Objects.requireNonNull(providerFactory, "providerFactory");
         this.protocolFactory = Objects.requireNonNull(protocolFactory, "protocolFactory");
     }
@@ -87,9 +102,15 @@ public class AiProxyPluginHandler implements PluginDataHandler {
             return;
         }
         if (Boolean.FALSE.equals(pluginData.getEnabled())) {
+            if (Objects.nonNull(credentials)) {
+                credentials.suspendNamespace(pluginData.getNamespaceId());
+            }
             globalConfig = null;
             LOG.info("AI proxy defaults action=disabled pluginId={} namespaceId={}", pluginData.getId(), pluginData.getNamespaceId());
             return;
+        }
+        if (Objects.nonNull(credentials)) {
+            credentials.resumeNamespace(pluginData.getNamespaceId());
         }
         if (StringUtils.isBlank(pluginData.getConfig())) {
             globalConfig = null;
@@ -147,9 +168,39 @@ public class AiProxyPluginHandler implements PluginDataHandler {
 
     @Override
     public void removePlugin(final PluginData pluginData) {
+        removeCredentials(pluginData);
         globalConfig = null;
         LOG.info("AI proxy defaults action=removed pluginId={} namespaceId={}",
                 Objects.isNull(pluginData) ? null : pluginData.getId(), Objects.isNull(pluginData) ? null : pluginData.getNamespaceId());
+    }
+
+    private void removeCredentials(final PluginData pluginData) {
+        if (Objects.nonNull(credentials) && Objects.nonNull(pluginData)) {
+            credentials.removeNamespace(pluginData.getNamespaceId());
+        }
+    }
+
+    /**
+     * Look up the handle by namespace and selector when scoped credential management is installed.
+     * @param selector trusted selector
+     * @return scoped handle, or null when no scoped update was received
+     */
+    public AiProxyHandle scopedHandle(final SelectorData selector) {
+        return Objects.isNull(credentials) ? null : credentials.handle(selector);
+    }
+
+    /**
+     * Admit a request to the prepared credential scoped to its selector.
+     * @param selector trusted selector
+     * @param handle exact managed handle observed by the request
+     * @param actual effective request-local configuration
+     * @return lease on the prepared version
+     */
+    public PreparedOutboundCredential.Lease acquireCredential(final SelectorData selector, final AiProxyHandle handle, final AiCommonConfig actual) {
+        if (Objects.isNull(credentials)) {
+            throw new IllegalStateException("AI selector credential is unavailable");
+        }
+        return credentials.acquire(selector, handle, actual.getProvider(), actual.getBaseUrl());
     }
 
     /**
@@ -167,6 +218,9 @@ public class AiProxyPluginHandler implements PluginDataHandler {
         // Do NOT remove AiProxyApiKeyCache here. Admin will push updated AI_PROXY_API_KEY events
         // with refreshed realApiKey after selector changes. Removing here introduces a window of misses.
         if (Objects.isNull(selectorData.getHandle()) || selectorData.getHandle().isEmpty()) {
+            if (Objects.nonNull(credentials)) {
+                credentials.remove(selectorData);
+            }
             // Clear stale cached handle when selector handle is removed/cleared
             selectorCachedHandle
                     .removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));
@@ -174,12 +228,18 @@ public class AiProxyPluginHandler implements PluginDataHandler {
         }
         AiProxyHandle aiProxyHandle = GsonUtils.getInstance().fromJson(selectorData.getHandle(), AiProxyHandle.class);
         aiProxyHandle.normalize();
+        if (Objects.nonNull(credentials)) {
+            credentials.update(selectorData, aiProxyHandle);
+        }
         selectorCachedHandle
                 .cachedHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE), aiProxyHandle);
     }
 
     @Override
     public void removeSelector(final SelectorData selectorData) {
+        if (Objects.nonNull(credentials)) {
+            credentials.remove(selectorData);
+        }
         AiProxyApiKeyCache.getInstance().removeBySelectorId(selectorData.getId());
         selectorCachedHandle
                 .removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));

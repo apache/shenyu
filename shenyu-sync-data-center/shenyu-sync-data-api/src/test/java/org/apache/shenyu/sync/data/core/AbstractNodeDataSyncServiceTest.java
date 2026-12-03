@@ -22,6 +22,8 @@ import org.apache.shenyu.common.dto.AppAuthData;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.ProxySelectorData;
+import org.apache.shenyu.common.dto.RuleData;
+import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamKey;
@@ -42,8 +44,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -112,27 +114,6 @@ public class AbstractNodeDataSyncServiceTest {
     }
 
     @Test
-    public void testCachePluginData() {
-
-        String jsonData = "{\"name\":\"testPlugin\"}";
-
-        nodeDataSyncService.cachePluginData(jsonData);
-
-        ArgumentCaptor<PluginData> captor = ArgumentCaptor.forClass(PluginData.class);
-        verify(pluginDataSubscriber).onSubscribe(captor.capture());
-
-        assertEquals("testPlugin", captor.getValue().getName());
-    }
-
-    @Test
-    public void testUnCacheDiscoveryUpstreamDataIgnoresShortKeys() {
-        // a short/malformed removal key must not throw AIOOBE — sibling unCache methods
-        // all guard their key arrays before indexing
-        assertDoesNotThrow(() -> nodeDataSyncService.unCacheDiscoveryUpstreamData("namespace.discovery"));
-        verify(discoveryUpstreamDataSubscriber, never()).unSubscribe(any(DiscoveryUpstreamKey.class));
-    }
-
-    @Test
     public void testUnCachePluginDataRemovesListenerLikeSiblingCaches() {
         final java.util.List<String> removedKeys = new java.util.ArrayList<>();
         final AbstractNodeDataSyncService service = new AbstractNodeDataSyncServiceImpl(
@@ -148,6 +129,65 @@ public class AbstractNodeDataSyncServiceTest {
 
         assertTrue(removedKeys.contains("namespace.plugin.testPlugin"),
                 "unCachePluginData must remove the per-plugin listener like the sibling unCache methods do");
+    }
+
+    @Test
+    public void testCachePluginData() {
+
+        String jsonData = "{\"name\":\"testPlugin\"}";
+
+        nodeDataSyncService.cachePluginData(jsonData);
+
+        ArgumentCaptor<PluginData> captor = ArgumentCaptor.forClass(PluginData.class);
+        verify(pluginDataSubscriber).onSubscribe(captor.capture());
+
+        assertEquals("testPlugin", captor.getValue().getName());
+    }
+
+
+    @Test
+    public void testUnCacheDiscoveryUpstreamDataIgnoresShortKeys() {
+        // a short/malformed removal key must not throw AIOOBE — sibling unCache methods
+        // all guard their key arrays before indexing
+        assertDoesNotThrow(() -> nodeDataSyncService.unCacheDiscoveryUpstreamData("namespace.discovery"));
+        verify(discoveryUpstreamDataSubscriber, never()).unSubscribe(any(DiscoveryUpstreamKey.class));
+    }
+
+    @Test
+    public void testUnCacheSelectorDataIgnoresShortKeys() {
+        // a plugin-level selector-subtree removal key carries no selector id segment:
+        // it must not throw AIOOBE — the guarded unCache methods all length-check first
+        assertDoesNotThrow(() -> nodeDataSyncService.unCacheSelectorData("namespace.selector.testPlugin"));
+        verify(pluginDataSubscriber, never()).unSelectorSubscribe(any(SelectorData.class));
+    }
+
+    @Test
+    public void testUnCacheSelectorDataRemovesTheSelector() {
+        nodeDataSyncService.unCacheSelectorData("namespace.selector.testPlugin.selectorId");
+
+        ArgumentCaptor<SelectorData> captor = ArgumentCaptor.forClass(SelectorData.class);
+        verify(pluginDataSubscriber).unSelectorSubscribe(captor.capture());
+        assertEquals("testPlugin", captor.getValue().getPluginName());
+        assertEquals("selectorId", captor.getValue().getId());
+    }
+
+    @Test
+    public void testUnCacheRuleDataIgnoresShortKeys() {
+        // a selector-level rule-subtree removal key carries no rule id segment:
+        // it must not throw AIOOBE — the guarded unCache methods all length-check first
+        assertDoesNotThrow(() -> nodeDataSyncService.unCacheRuleData("namespace.rule.testPlugin.selectorId"));
+        verify(pluginDataSubscriber, never()).unRuleSubscribe(any(RuleData.class));
+    }
+
+    @Test
+    public void testUnCacheRuleDataRemovesTheRule() {
+        nodeDataSyncService.unCacheRuleData("namespace.rule.testPlugin.selectorId.ruleId");
+
+        ArgumentCaptor<RuleData> captor = ArgumentCaptor.forClass(RuleData.class);
+        verify(pluginDataSubscriber).unRuleSubscribe(captor.capture());
+        assertEquals("testPlugin", captor.getValue().getPluginName());
+        assertEquals("selectorId", captor.getValue().getSelectorId());
+        assertEquals("ruleId", captor.getValue().getId());
     }
 
     @Test

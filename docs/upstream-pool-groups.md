@@ -26,9 +26,20 @@ connection and acquisition pools. A slow bulk workload cannot consume the
 connection/acquisition capacity reserved for an interactive workload merely
 because both call the same backend host.
 
-This is an opt-in feature. With no `shenyu.httpclient.pool-groups` configured,
-the gateway keeps its existing single shared pool and request behavior is
-unchanged.
+Named groups are opt-in. With no `shenyu.httpclient.pool-groups` configured,
+HTTP requests use the default HTTP pool. With the built-in HTTP and WebSocket
+starters, proxied WebSockets use a separate provider even when they target the
+same origin. No `poolGroup` is needed for that isolation.
+
+The built-in WebSocket provider inherits `shenyu.httpclient.pool` settings,
+including the per-origin limit and pending queue settings, but has its own
+capacity. Its metric name defaults to `shenyu-websocket`, with a numeric suffix
+when that name is already configured for another provider. The clients can
+still share Netty event loops. Account for both pools when sizing the upstream
+and gateway; separation does not add backend capacity. Applications that
+provide their own `HttpClient` retain the existing shared-client behavior unless
+they supply a separate `shenyuWebSocketHttpClient` bean as a non-default
+candidate.
 
 ## Configuration
 
@@ -55,12 +66,12 @@ Rules for the group list:
 
 - At most 16 groups.
 - `name` is required and unique (case-insensitive). It must not be
-  `shenyu-proxy`, the name of the shared default pool.
+  `shenyu-proxy`, the name of the default HTTP pool.
 - `type` must be `FIXED`.
 - `maxConnections` must be strictly positive.
 - `acquireTimeout` must not be negative.
 - `maxPendingAcquires` must be omitted or strictly positive; `-1` and `0` are
-  rejected for groups. The shared default pool keeps its historical behavior.
+  rejected for groups. The default pool keeps its historical settings.
 - TLS, proxy, keep-alive, idle handlers, HTTP/2 negotiation and the shared
   Netty loop resources are inherited from `shenyu.httpclient`, exactly like the
   default client.
@@ -91,8 +102,8 @@ rule update affects future requests only.
 An unknown group name, a registry that has already been closed, or a rule that
 selects a group on a gateway where the group is not configured produces HTTP
 503 for that request. There is no silent fallback to another group or to the
-shared default pool. Requests without `poolGroup` always take the shared
-default client.
+default HTTP pool. HTTP requests without `poolGroup` always take the default
+HTTP client. The WebSocket plugin does not use named Divide pool groups.
 
 Group selection is per gateway process. Different gateways may configure
 different group names; a rule that references a group must only be published to
@@ -139,8 +150,8 @@ The feature is additive. Rolling upgrades should leave `pool-groups` absent on
 the new version until all gateways can serve the rules that reference a group;
 older gateways ignore an unknown `poolGroup` handle field. To roll back, remove
 `poolGroup` from the affected rule handles and restart the gateways without the
-`pool-groups` block. Removing the configuration restores the shared default pool
-and the previous behavior.
+`pool-groups` block. Removing that configuration restores the default HTTP pool
+for all Divide rules; default WebSocket isolation remains in place.
 
 ## Fixed-workload isolation measurement
 
