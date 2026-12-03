@@ -154,6 +154,15 @@ public class GraphValidatorTest {
     }
 
     @Test
+    public void testMissingEntryStillReportsInvalidChoiceReferences() {
+        final GraphData graph = graph("missing", choice("route", "fallback", branch("target", condition("req_method", "GET"))));
+        final List<String> violations = validator.validate(graph);
+        assertThat(violations, hasItem(containsString("entryNodeId 'missing' does not reference a node")));
+        assertThat(violations, hasItem(containsString("branch target 'target' -> unknown node")));
+        assertThat(violations, hasItem(containsString("defaultTarget 'fallback' -> unknown node")));
+    }
+
+    @Test
     public void testChoiceBranchUnknownTargetRejected() {
         final GraphNodeData choice = choice("c", "n1", branch("ghost", condition("req_method", "GET")));
         final GraphData graph = graph("n0",

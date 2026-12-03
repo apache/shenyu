@@ -260,39 +260,33 @@ public final class GraphValidator {
     }
 
     private boolean validateReferences(final GraphData graph, final Map<String, GraphNodeData> byId, final List<String> violations) {
-        boolean ok = StringUtils.isNotBlank(graph.getEntryNodeId());
-        if (ok && !byId.containsKey(graph.getEntryNodeId())) {
+        final int initialViolations = violations.size();
+        if (StringUtils.isNotBlank(graph.getEntryNodeId()) && !byId.containsKey(graph.getEntryNodeId())) {
             violations.add("entryNodeId '" + graph.getEntryNodeId() + "' does not reference a node");
-            ok = false;
         }
         for (GraphNodeData node : byId.values()) {
             if (GraphTopology.isPlugin(node) && StringUtils.isNotBlank(node.getNext()) && !byId.containsKey(node.getNext())) {
                 violations.add("PLUGIN node '" + node.getNodeId() + "' successor 'next' -> unknown node '" + node.getNext() + "'");
-                ok = false;
             }
             if (GraphTopology.isChoice(node)) {
-                ok = validateChoiceReferences(node, byId, violations) && ok;
+                validateChoiceReferences(node, byId, violations);
             }
         }
-        return ok;
+        return byId.containsKey(graph.getEntryNodeId()) && violations.size() == initialViolations;
     }
 
-    private boolean validateChoiceReferences(final GraphNodeData node, final Map<String, GraphNodeData> byId, final List<String> violations) {
-        boolean ok = true;
+    private void validateChoiceReferences(final GraphNodeData node, final Map<String, GraphNodeData> byId, final List<String> violations) {
         if (Objects.nonNull(node.getConditions())) {
             for (GraphBranchData branch : node.getConditions()) {
                 if (Objects.isNull(branch) || StringUtils.isBlank(branch.getTarget()) || !byId.containsKey(branch.getTarget())) {
                     final String target = Objects.isNull(branch) ? null : branch.getTarget();
                     violations.add("CHOICE node '" + node.getNodeId() + "' branch target '" + target + "' -> unknown node");
-                    ok = false;
                 }
             }
         }
         if (StringUtils.isNotBlank(node.getDefaultTarget()) && !byId.containsKey(node.getDefaultTarget())) {
             violations.add("CHOICE node '" + node.getNodeId() + "' defaultTarget '" + node.getDefaultTarget() + "' -> unknown node");
-            ok = false;
         }
-        return ok;
     }
 
     private void validateTopology(final GraphData graph, final Map<String, GraphNodeData> byId, final List<String> violations) {
