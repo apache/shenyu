@@ -101,6 +101,29 @@ public final class AdaptiveConcurrencyRegistryTest {
         }
     }
 
+    @Test
+    void testRebindingRuleToAnotherSelectorDetachesPreviousSelector() {
+        try (AdaptiveConcurrencyRegistry registry = AdaptiveConcurrencyRegistry.create(System::nanoTime, false)) {
+            AdaptiveConcurrencyConfig cfg = config(Mode.ENFORCE, "shared", 2, 20, 5);
+            registry.bindRule("rule-1", "sel-A", cfg);
+            AdaptiveConcurrencyRegistry.RuleBinding initial = registry.findBinding("rule-1");
+            assertNotNull(initial);
+
+            // Rebind rule-1 from sel-A to sel-B, then unbind sel-A: binding and group must remain active.
+            registry.bindRule("rule-1", "sel-B", cfg);
+            registry.unbindSelector("sel-A");
+            AdaptiveConcurrencyRegistry.RuleBinding afterOldSelectorRemoved = registry.findBinding("rule-1");
+            assertNotNull(afterOldSelectorRemoved);
+            assertSame(initial.limiter(), afterOldSelectorRemoved.limiter());
+            assertEquals(1, registry.activeGroupCount());
+
+            // Unbinding sel-B now removes the rebound rule and evicts the group.
+            registry.unbindSelector("sel-B");
+            assertNull(registry.findBinding("rule-1"));
+            assertEquals(0, registry.activeGroupCount());
+        }
+    }
+
     private static AdaptiveConcurrencyConfig config(final Mode mode, final String group,
                                                     final int min, final int max, final int initial) {
         AdaptiveConcurrencyConfig cfg = new AdaptiveConcurrencyConfig();
