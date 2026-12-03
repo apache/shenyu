@@ -88,7 +88,14 @@ public final class PluginCapabilityRegistry {
         }
         Set<String> available = new HashSet<>();
         for (Implementation implementation : observed) {
-            Optional.ofNullable(declarations.get(implementation)).ifPresent(value -> available.addAll(value.provides()));
+            PluginCapabilityDescriptor descriptor = declarations.get(implementation);
+            if (Objects.isNull(descriptor)) {
+                continue;
+            }
+            PluginCapabilityDescriptor.Support support = descriptor.contexts().get(context);
+            if (support == PluginCapabilityDescriptor.Support.DECLARED || support == PluginCapabilityDescriptor.Support.CONDITIONAL) {
+                available.addAll(descriptor.provides());
+            }
         }
         List<Finding> findings = new ArrayList<>();
         for (Implementation implementation : observed) {

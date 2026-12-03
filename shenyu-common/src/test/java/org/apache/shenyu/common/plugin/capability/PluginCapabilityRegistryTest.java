@@ -18,9 +18,12 @@
 package org.apache.shenyu.common.plugin.capability;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -71,6 +74,26 @@ class PluginCapabilityRegistryTest {
         var unknown = registry.preflight(List.of(new PluginCapabilityRegistry.Implementation("legacy", "external.Legacy")), Set.of(), "http");
         assertEquals("UNKNOWN_DESCRIPTOR", unknown.findings().get(0).code());
         assertFalse(registry.preflight(pipeline, Set.of(), "not-audited").findings().isEmpty());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"DECLARED, false", "CONDITIONAL, false", "UNKNOWN, true", "UNSUPPORTED, true", ", true"})
+    void preflightCountsOnlyProvidersThatDeclareSupportForTheRequestedContext(final PluginCapabilityDescriptor.Support providerSupport,
+                                                                               final boolean expectedMissing) {
+        PluginCapabilityRegistry registry = new PluginCapabilityRegistry();
+        final String capability = "http.writer";
+        Map<String, PluginCapabilityDescriptor.Support> providerContexts = Objects.isNull(providerSupport)
+                ? Map.of("grpc", PluginCapabilityDescriptor.Support.DECLARED) : Map.of("http", providerSupport);
+        var provider = new PluginCapabilityDescriptor(1, "1", "provider", "test.Provider", providerContexts,
+                List.of(), Set.of(capability), Set.of(), Set.of(), null, "test");
+        var consumer = new PluginCapabilityDescriptor(1, "1", "consumer", "test.Consumer",
+                Map.of("http", PluginCapabilityDescriptor.Support.DECLARED), List.of(), Set.of(), Set.of(capability), Set.of(), null, "test");
+        registry.register(provider);
+        registry.register(consumer);
+        var report = registry.preflight(List.of(new PluginCapabilityRegistry.Implementation(provider.plugin(), provider.implementation()),
+                new PluginCapabilityRegistry.Implementation(consumer.plugin(), consumer.implementation())), Set.of(), "http");
+        assertEquals(expectedMissing, report.findings().contains(
+                new PluginCapabilityRegistry.Finding(consumer.plugin(), "MISSING_EXECUTION_CAPABILITY", capability)));
     }
 
     @Test
