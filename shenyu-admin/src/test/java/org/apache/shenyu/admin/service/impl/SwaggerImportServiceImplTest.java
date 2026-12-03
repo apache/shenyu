@@ -32,12 +32,17 @@ import org.apache.shenyu.admin.model.bean.DocInfo;
 import org.apache.shenyu.admin.model.bean.UpstreamInstance;
 import org.apache.shenyu.admin.model.dto.SwaggerImportRequest;
 import org.apache.shenyu.admin.service.manager.DocManager;
+import org.apache.shenyu.admin.service.manager.RegisterApiDocService;
+import org.apache.shenyu.admin.service.manager.impl.DocManagerImpl;
 import org.apache.shenyu.admin.service.register.ShenyuClientRegisterMcpServiceImpl;
 import org.apache.shenyu.admin.utils.HttpUtils;
+import org.apache.shenyu.register.common.dto.ApiDocRegisterDTO;
 import org.apache.shenyu.register.common.dto.McpToolsRegisterDTO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -66,6 +71,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -135,6 +141,63 @@ public class SwaggerImportServiceImplTest {
         assertEquals(SWAGGER_JSON, docManager.getDocJson());
         assertEquals("https", docManager.instance.getScheme());
         assertEquals(443, docManager.instance.getPort());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "inventory, /inventory/items, /inventory",
+        "/inventory, /inventory/items, /inventory",
+        "inventory/, /inventory/items, /inventory",
+        "inventory//, /inventory/items, /inventory",
+        "//inventory//, /inventory/items, /inventory",
+        "/team/inventory/, /team/inventory/items, /team/inventory",
+        "/, /items, /"
+    })
+    public void importSwaggerShouldNormalizeProjectPath(final String projectName, final String apiPath, final String contextPath) {
+        final String swaggerJson = "{\"swagger\":\"2.0\",\"info\":{\"title\":\"Inventory\",\"version\":\"1.0\"},"
+                + "\"paths\":{\"/items\":{\"get\":{\"responses\":{\"200\":{\"description\":\"OK\"}}}}}}";
+        final ApiDocRegisterDTO doc = importAndCaptureDocument(projectName, swaggerJson);
+        assertEquals(apiPath, doc.getApiPath());
+        assertEquals(contextPath, doc.getContextPath());
+        assertEquals(Collections.singletonList(contextPath), doc.getTags());
+    }
+
+    @Test
+    public void importOpenApiShouldKeepServerPath() {
+        final String swaggerJson = MCP_SWAGGER_JSON.replace("http://localhost:8080", "http://localhost:8080/v3");
+        final ApiDocRegisterDTO doc = importAndCaptureDocument("inventory/", swaggerJson);
+        assertEquals("/v3/pets", doc.getApiPath());
+        assertEquals("/inventory", doc.getContextPath());
+        assertEquals(Collections.singletonList("/inventory"), doc.getTags());
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" "})
+    public void importSwaggerShouldRejectBlankProjectName(final String projectName) {
+        httpUtils.setResponse(response(responseBody(SWAGGER_JSON, SWAGGER_JSON.length(), JSON_UTF_8)));
+        final SwaggerImportRequest request = request();
+        request.setProjectName(projectName);
+
+        final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> service.importSwagger(request));
+        assertEquals("project name cannot be empty", error.getMessage());
+    }
+
+    private ApiDocRegisterDTO importAndCaptureDocument(final String projectName, final String swaggerJson) {
+        final RegisterApiDocService registrar = mock(RegisterApiDocService.class);
+        final DocManagerImpl manager = new DocManagerImpl();
+        ReflectionTestUtils.setField(manager, "registerApiDocService", registrar);
+        final SwaggerImportServiceImpl importer = new SwaggerImportServiceImpl(manager, httpUtils, properties);
+        ReflectionTestUtils.setField(importer, "maxSwaggerBodySize", DEFAULT_MAX_SWAGGER_BODY_SIZE);
+        httpUtils.setResponse(response(responseBody(swaggerJson, swaggerJson.length(), JSON_UTF_8)));
+
+        final SwaggerImportRequest request = request();
+        request.setProjectName(projectName);
+        importer.importSwagger(request);
+
+        final ArgumentCaptor<ApiDocRegisterDTO> doc = ArgumentCaptor.forClass(ApiDocRegisterDTO.class);
+        verify(registrar).registerApiDocument(doc.capture());
+        return doc.getValue();
     }
 
     @Test
