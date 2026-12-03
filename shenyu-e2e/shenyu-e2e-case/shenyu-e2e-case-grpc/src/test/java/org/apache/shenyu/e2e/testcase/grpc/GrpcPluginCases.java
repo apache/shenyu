@@ -39,6 +39,7 @@ import static org.apache.shenyu.e2e.template.ResourceDataTemplate.newCondition;
 import static org.apache.shenyu.e2e.template.ResourceDataTemplate.newConditions;
 import static org.apache.shenyu.e2e.template.ResourceDataTemplate.newRuleBuilder;
 import static org.apache.shenyu.e2e.template.ResourceDataTemplate.newSelectorBuilder;
+import static org.hamcrest.Matchers.equalTo;
 
 public class GrpcPluginCases implements ShenYuScenarioProvider {
 
@@ -70,7 +71,8 @@ public class GrpcPluginCases implements ShenYuScenarioProvider {
                 )
                 .caseSpec(
                         ShenYuCaseSpec.builder()
-                                .addExists(Method.POST, "/grpc/echo", body)
+                                .add(request -> request.contentType("application/json").body(body).post("/grpc/echo").then()
+                                        .statusCode(200).body("[0].message", equalTo("ReceivedHELLO")))
                                 .addNotExists("/grpc/fin")
                                 .addNotExists("/put")
                                 .addNotExists("/get")
