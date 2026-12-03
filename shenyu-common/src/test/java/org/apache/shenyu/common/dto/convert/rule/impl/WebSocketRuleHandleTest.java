@@ -49,6 +49,11 @@ public class WebSocketRuleHandleTest {
     public void testIdleTimeoutIsDisabledByDefault() {
         assertThat(new WebSocketRuleHandle().getIdleTimeout(), is(0L));
     }
+
+    @Test
+    public void testHandshakeTimeoutIsDisabledByDefault() {
+        assertThat(new WebSocketRuleHandle().getTimeout(), is(0L));
+    }
     
     @Test
     public void testEqualsAndHashCode() {
