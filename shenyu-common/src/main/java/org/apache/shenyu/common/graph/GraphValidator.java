@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.common.graph;
 
+import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.dto.GraphBranchData;
 import org.apache.shenyu.common.dto.GraphData;
@@ -94,7 +95,7 @@ public final class GraphValidator {
         }
         validateHeader(graph, violations);
         final Map<String, GraphNodeData> byId = indexNodes(graph, violations);
-        if (byId.isEmpty()) {
+        if (MapUtils.isEmpty(byId)) {
             return dedupe(violations);
         }
         validateLimits(graph, byId, violations);
