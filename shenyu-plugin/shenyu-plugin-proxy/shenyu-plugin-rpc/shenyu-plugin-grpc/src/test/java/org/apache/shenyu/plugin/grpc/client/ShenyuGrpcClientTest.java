@@ -24,10 +24,17 @@ import com.google.protobuf.DynamicMessage;
 import io.grpc.CallOptions;
 import io.grpc.ClientCall;
 import io.grpc.ManagedChannel;
+import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
+import io.grpc.Server;
+import io.grpc.ServerServiceDefinition;
+import io.grpc.Status;
+import io.grpc.netty.NettyChannelBuilder;
+import io.grpc.netty.NettyServerBuilder;
 import io.grpc.stub.ClientCallStreamObserver;
 import io.grpc.stub.ClientCalls;
 import io.grpc.stub.ClientResponseObserver;
+import io.grpc.stub.ServerCalls;
 import io.grpc.stub.StreamObserver;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.plugin.grpc.proto.ShenyuGrpcCallRequest;
@@ -40,15 +47,18 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.stubbing.Answer;
 
+import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -148,6 +158,48 @@ public final class ShenyuGrpcClientTest {
         assertEquals("gRPC client is retired", failure.getCause().getMessage());
         verify(channel).shutdown();
         verify(channel, never()).newCall(any(), any());
+        assertEquals(0, client.activeCalls());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testCancelledInvocationHoldsLeaseUntilTransportCloses() {
+        ManagedChannel channel = mock(ManagedChannel.class);
+        ClientCall<DynamicMessage, DynamicMessage> transport = mock(ClientCall.class);
+        AtomicReference<ClientCall.Listener<DynamicMessage>> listener = new AtomicReference<>();
+        doReturn(transport).when(channel).newCall(any(), any());
+        doAnswer(invocation -> {
+            listener.set(invocation.getArgument(0));
+            return null;
+        }).when(transport).start(any(), any());
+        ShenyuGrpcClient client = new ShenyuGrpcClient(channel);
+        ShenyuGrpcCallRequest request = newCallParams(MethodDescriptor.MethodType.UNARY, newRequestList());
+        request.setChannel(channel);
+
+        ListenableFuture<Void> invocation = client.invoke(request);
+        assertEquals(1, client.activeCalls());
+        invocation.cancel(true);
+        verify(transport).cancel(any(), any());
+        assertEquals(1, client.activeCalls());
+
+        listener.get().onClose(Status.CANCELLED, new Metadata());
+        listener.get().onClose(Status.CANCELLED, new Metadata());
+        assertEquals(0, client.activeCalls());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testFailedTransportStartReleasesLease() {
+        ManagedChannel channel = mock(ManagedChannel.class);
+        ClientCall<DynamicMessage, DynamicMessage> transport = mock(ClientCall.class);
+        doReturn(transport).when(channel).newCall(any(), any());
+        doThrow(new IllegalStateException("start failed")).when(transport).start(any(), any());
+        ShenyuGrpcClient client = new ShenyuGrpcClient(channel);
+        ShenyuGrpcCallRequest request = newCallParams(MethodDescriptor.MethodType.UNARY, newRequestList());
+        request.setChannel(channel);
+
+        assertThrows(IllegalStateException.class, () -> client.invoke(request));
+        assertEquals(0, client.activeCalls());
     }
 
     @Test
@@ -277,6 +329,52 @@ public final class ShenyuGrpcClientTest {
         final ExecutionException failure = assertThrows(ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS));
         assertEquals("gRPC client is retired", failure.getCause().getMessage());
         assertEquals(List.of(cancellationFailure), List.of(failure.getCause().getSuppressed()));
+    }
+
+    @Test
+    public void testGracefulRetirementDrainsEstablishedUnaryCall() throws Exception {
+        final String serviceName = "test.Retirement";
+        final String methodName = "echo";
+        final DynamicMessage response = JsonMessage.buildJsonMessage("{\"result\":\"drained\"}");
+        final MethodDescriptor<DynamicMessage, DynamicMessage> method = JsonMessage.createJsonMarshallerMethodDescriptor(
+                serviceName, methodName, MethodDescriptor.MethodType.UNARY, JsonMessage.buildJsonMessage(), response);
+        final CompletableFuture<StreamObserver<DynamicMessage>> received = new CompletableFuture<>();
+        final ServerServiceDefinition service = ServerServiceDefinition.builder(method.getServiceName())
+                .addMethod(method, ServerCalls.asyncUnaryCall((request, observer) -> received.complete(observer)))
+                .build();
+        final Server server = NettyServerBuilder.forAddress(new InetSocketAddress("127.0.0.1", 0))
+                .addService(service).build().start();
+        try {
+            // Other tests may have registered ShenYu's resolver as the default.
+            final ManagedChannel channel = NettyChannelBuilder.forAddress(new InetSocketAddress("127.0.0.1", server.getPort()))
+                    .usePlaintext().build();
+            try {
+                final ShenyuGrpcClient client = new ShenyuGrpcClient(channel);
+                final MetaData metaData = MetaData.builder().serviceName(serviceName).methodName(methodName).build();
+                final CallOptions options = CallOptions.DEFAULT.withDeadlineAfter(20, TimeUnit.SECONDS);
+                final CompletableFuture<ShenyuGrpcResponse> result = client.call(metaData, options, null, MethodDescriptor.MethodType.UNARY);
+                final StreamObserver<DynamicMessage> observer = received.get(5, TimeUnit.SECONDS);
+                assertEquals(1, client.activeCalls());
+
+                client.close();
+                assertTrue(channel.isShutdown());
+                assertFalse(result.isDone());
+                final ExecutionException failure = assertThrows(ExecutionException.class,
+                        () -> client.call(metaData, CallOptions.DEFAULT, null, MethodDescriptor.MethodType.UNARY).get(5, TimeUnit.SECONDS));
+                assertEquals("gRPC client is retired", failure.getCause().getCause().getMessage());
+
+                observer.onNext(response);
+                observer.onCompleted();
+                assertEquals(List.of(Map.of("result", "drained")), result.get(5, TimeUnit.SECONDS).getResults());
+                assertEquals(0, client.activeCalls());
+                assertTrue(channel.awaitTermination(5, TimeUnit.SECONDS));
+            } finally {
+                channel.shutdownNow();
+            }
+        } finally {
+            server.shutdownNow();
+            server.awaitTermination(5, TimeUnit.SECONDS);
+        }
     }
 
     @Test

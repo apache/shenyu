@@ -21,6 +21,7 @@ import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
+import java.util.Objects;
 
 /**
  * Startup settings for the Divide upstream circuit breaker.
@@ -74,9 +75,10 @@ public class DivideCircuitBreakerProperties {
      * Set the wait before a recovery probe.
      *
      * @param halfOpenWait duration in the supported millisecond range
+     * @throws IllegalArgumentException if the duration is missing or out of range
      */
     public void setHalfOpenWait(final Duration halfOpenWait) {
-        if (halfOpenWait.compareTo(MIN_WAIT) < 0 || halfOpenWait.compareTo(MAX_WAIT) > 0) {
+        if (Objects.isNull(halfOpenWait) || halfOpenWait.compareTo(MIN_WAIT) < 0 || halfOpenWait.compareTo(MAX_WAIT) > 0) {
             throw new IllegalArgumentException(HALF_OPEN_WAIT_PROPERTY + " must be between 1 ms and Long.MAX_VALUE milliseconds");
         }
         this.halfOpenWait = halfOpenWait;

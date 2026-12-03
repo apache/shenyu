@@ -37,6 +37,7 @@ import org.springframework.context.annotation.Configuration;
 import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -102,6 +103,12 @@ public class DividePluginConfigurationTest {
             assertThat(acquired).isTrue();
             assertThat(breaker.tryAcquireHalfOpenProbe("upstream")).isFalse();
         });
+    }
+
+    @Test
+    void testRejectNullHalfOpenWait() {
+        assertThatIllegalArgumentException().isThrownBy(() -> new DivideCircuitBreakerProperties().setHalfOpenWait(null))
+                .withMessageContaining("shenyu.upstream-circuit-breaker.half-open-wait");
     }
 
     @ParameterizedTest
