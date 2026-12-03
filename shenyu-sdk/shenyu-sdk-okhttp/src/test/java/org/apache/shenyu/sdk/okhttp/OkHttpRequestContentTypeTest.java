@@ -159,6 +159,18 @@ public final class OkHttpRequestContentTypeTest {
         assertArrayEquals(body.getBytes(StandardCharsets.UTF_8), receivedBody.get());
     }
 
+    @Test
+    public void testWhitespaceBodyKeepsDeclaredCharsetAndBytes() throws IOException {
+        String body = " \t\n";
+        Map<String, Collection<String>> headers = headers();
+        headers.put("Content-Type", Collections.singletonList("text/plain;charset=UTF-16LE"));
+
+        client.execute(request(ShenyuRequest.HttpMethod.POST, headers, body));
+
+        assertContentType("text/plain;charset=UTF-16LE");
+        assertArrayEquals(body.getBytes(StandardCharsets.UTF_16LE), receivedBody.get());
+    }
+
     @ParameterizedTest
     @NullAndEmptySource
     public void testEmptyBodyKeepsDeclaredContentType(final String body) throws IOException {

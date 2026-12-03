@@ -88,7 +88,7 @@ public class OkHttpShenyuSdkClient extends AbstractShenyuSdkClient {
                 }
             }
         }
-        RequestBody requestBody = StringUtils.isNotBlank(request.getBody()) 
+        RequestBody requestBody = StringUtils.isNotEmpty(body)
                 ? RequestBody.create(MediaType.parse(contentType), body)
                 : Util.EMPTY_REQUEST;
         switch (request.getHttpMethod()) {
