@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.common.graph;
 
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.GraphBranchData;
 import org.apache.shenyu.common.dto.GraphData;
@@ -108,7 +109,7 @@ public class GraphCompilerTest {
 
     private GraphData graph(final String entry, final GraphNodeData... nodes) {
         final GraphData graph = new GraphData();
-        graph.setSchemaVersion(GraphValidator.SUPPORTED_SCHEMA_VERSION);
+        graph.setSchemaVersion(Constants.PLUGIN_GRAPH_SCHEMA_VERSION);
         graph.setNamespaceId("ns-test");
         graph.setGraphId("g-test");
         graph.setRevision(1L);

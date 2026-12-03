@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.common.graph;
 
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.GraphData;
 import org.apache.shenyu.common.dto.GraphNodeData;
 import org.apache.shenyu.common.dto.PluginData;
@@ -51,7 +52,7 @@ public class LegacyChainImporterTest {
                 plugin("sign", 20, true));
         final GraphData graph = LegacyChainImporter.importLinearChain(plugins, "ns-test", "g-import", 7L);
 
-        assertThat(graph.getSchemaVersion(), is(GraphValidator.SUPPORTED_SCHEMA_VERSION));
+        assertThat(graph.getSchemaVersion(), is(Constants.PLUGIN_GRAPH_SCHEMA_VERSION));
         assertThat(graph.getNamespaceId(), is("ns-test"));
         assertThat(graph.getGraphId(), is("g-import"));
         assertThat(graph.getRevision(), is(7L));

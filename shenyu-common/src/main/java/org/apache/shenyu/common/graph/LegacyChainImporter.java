@@ -18,6 +18,7 @@
 package org.apache.shenyu.common.graph;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.GraphBranchData;
 import org.apache.shenyu.common.dto.GraphData;
 import org.apache.shenyu.common.dto.GraphNodeData;
@@ -85,7 +86,7 @@ public final class LegacyChainImporter {
         }
         nodes.add(endNode());
         final GraphData graph = new GraphData();
-        graph.setSchemaVersion(GraphValidator.SUPPORTED_SCHEMA_VERSION);
+        graph.setSchemaVersion(Constants.PLUGIN_GRAPH_SCHEMA_VERSION);
         graph.setNamespaceId(namespaceId);
         graph.setGraphId(graphId);
         graph.setRevision(revision);

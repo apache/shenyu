@@ -19,6 +19,7 @@ package org.apache.shenyu.common.graph;
 
 import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.GraphBranchData;
 import org.apache.shenyu.common.dto.GraphData;
 import org.apache.shenyu.common.dto.GraphNodeData;
@@ -53,9 +54,12 @@ import java.util.stream.Collectors;
 public final class GraphValidator {
 
     /**
-     * the only schema major version accepted in Phase 1.
+     * The schema major version accepted in Phase 1.
+     *
+     * @deprecated use {@link Constants#PLUGIN_GRAPH_SCHEMA_VERSION}
      */
-    public static final int SUPPORTED_SCHEMA_VERSION = 1;
+    @Deprecated
+    public static final int SUPPORTED_SCHEMA_VERSION = Constants.PLUGIN_GRAPH_SCHEMA_VERSION;
 
     private final GraphLimits limits;
 
@@ -125,8 +129,8 @@ public final class GraphValidator {
     }
 
     private void validateHeader(final GraphData graph, final List<String> violations) {
-        if (graph.getSchemaVersion() != SUPPORTED_SCHEMA_VERSION) {
-            violations.add("unsupported schemaVersion " + graph.getSchemaVersion() + ", expected " + SUPPORTED_SCHEMA_VERSION);
+        if (graph.getSchemaVersion() != Constants.PLUGIN_GRAPH_SCHEMA_VERSION) {
+            violations.add("unsupported schemaVersion " + graph.getSchemaVersion() + ", expected " + Constants.PLUGIN_GRAPH_SCHEMA_VERSION);
         }
         if (StringUtils.isBlank(graph.getGraphId())) {
             violations.add("graphId must not be blank");
