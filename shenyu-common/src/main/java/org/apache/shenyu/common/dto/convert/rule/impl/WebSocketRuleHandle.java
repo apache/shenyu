@@ -17,7 +17,6 @@
 
 package org.apache.shenyu.common.dto.convert.rule.impl;
 
-import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.convert.rule.RuleHandle;
 import org.apache.shenyu.common.enums.LoadBalanceEnum;
 
@@ -40,9 +39,11 @@ public class WebSocketRuleHandle implements RuleHandle {
     private int retry;
 
     /**
-     * timeout is required.
+     * Upstream handshake deadline in milliseconds. Zero disables the deadline, which is
+     * also the default: the deadline is opt-in, so a rule that never configured a
+     * timeout keeps its previous behavior (#8474). A stored positive value enables it.
      */
-    private long timeout = Constants.TIME_OUT;
+    private long timeout;
 
     /**
      * Optional limit on how long an established session may stay idle, in milliseconds.

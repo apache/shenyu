@@ -485,7 +485,11 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
         /**
          * Polls while the session is established and closes both sides once no message moved
          * in either direction for the configured idle limit. Cancellation of the race disposes
-         * the periodic task, so the watch never outlives the session.
+         * the periodic task, so the watch never outlives the session. The cost is one scheduled
+         * task per idle-enabled session (half the idle limit as the period); sessions that did
+         * not opt in never create it, and the task disappears with the session. This was chosen
+         * over a per-message timeout handler because it keeps activity tracking off the event
+         * loop's timer queue and works for both directions with one shared timestamp.
          */
         private Mono<Void> idleWatch(final WebSocketSession session, final WebSocketSession proxySocketSession,
                                      final AtomicLong lastActivity) {
