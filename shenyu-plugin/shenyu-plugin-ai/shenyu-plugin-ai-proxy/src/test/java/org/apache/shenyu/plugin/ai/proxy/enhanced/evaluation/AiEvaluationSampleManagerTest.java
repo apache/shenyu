@@ -41,6 +41,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -130,6 +131,43 @@ class AiEvaluationSampleManagerTest {
         recordTerminal();
         assertEquals(0, exporter.drainOnce());
         assertTrue(exported.isEmpty());
+    }
+
+    @Test
+    void sampleRateChangesTakeEffectWithoutRestart() {
+        route.setEnabled(true);
+        route.setSampleRate("1");
+        recordTerminal();
+        assertEquals(1, exporter.drainOnce());
+
+        route.setSampleRate("0");
+        recordTerminal();
+        assertEquals(0, exporter.drainOnce());
+
+        route.setSampleRate("1");
+        recordTerminal();
+        assertEquals(1, exporter.drainOnce());
+        assertEquals(2, exported.size());
+    }
+
+    @Test
+    void invalidRateKeepsTheRouteUnsampledWithoutThrowingPerEvent() {
+        route.setEnabled(true);
+        route.setSampleRate("1.5");
+        recordTerminal();
+        recordTerminal();
+        assertEquals(0, exporter.drainOnce());
+        assertTrue(exported.isEmpty());
+
+        route.setSampleRate("0.5");
+        for (int i = 0; i < 200; i++) {
+            recordTerminal();
+        }
+        int drained;
+        do {
+            drained = exporter.drainOnce();
+        } while (drained > 0);
+        assertFalse(exported.isEmpty());
     }
 
     @Test

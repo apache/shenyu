@@ -23,8 +23,10 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -85,6 +87,41 @@ class AiEvaluationExporterTest {
         exporter.close();
 
         assertEquals(2, exported.size());
+        assertTrue(exporter.queueIsEmpty());
+    }
+
+    @Test
+    void payloadSerializationRunsOnTheDrainPathAndFailsAsADrop() {
+        AtomicBoolean serialized = new AtomicBoolean();
+        AiEvaluationExporter exporter = new AiEvaluationExporter(8, 4, sink, false);
+        exporter.offer(AiEvaluationExportRecord.Type.SAMPLE, "eval-sample-v1", () -> {
+            serialized.set(true);
+            return "payload";
+        });
+        assertFalse(serialized.get());
+
+        assertEquals(1, exporter.drainOnce());
+        assertTrue(serialized.get());
+        assertEquals("payload", exported.get(0).payloadJson());
+
+        exporter.offer(AiEvaluationExportRecord.Type.SAMPLE, "eval-sample-v1", () -> {
+            throw new IllegalStateException("unserializable");
+        });
+        exporter.offer(record("good"));
+        assertEquals(2, exporter.drainOnce());
+        assertEquals(1, exporter.getDropped());
+        assertEquals(2, exported.size());
+    }
+
+    @Test
+    void offerAfterCloseIsDroppedInsteadOfQueued() {
+        AiEvaluationExporter exporter = new AiEvaluationExporter(8, 4, sink, false);
+        exporter.close();
+
+        exporter.offer(record("late"));
+
+        assertEquals(0, exporter.getAccepted());
+        assertEquals(1, exporter.getDropped());
         assertTrue(exporter.queueIsEmpty());
     }
 

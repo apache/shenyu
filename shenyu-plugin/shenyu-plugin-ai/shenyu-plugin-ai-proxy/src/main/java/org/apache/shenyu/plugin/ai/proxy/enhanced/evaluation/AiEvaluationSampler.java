@@ -30,7 +30,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * family's count sampler, scoped to the evaluation pipeline).
  *
  * <p>A blank or absent rate samples everything; a rate outside {@code [0, 1]} is
- * rejected at construction instead of silently clamped.</p>
+ * rejected at construction instead of silently clamped. The route handler uses
+ * {@link #isValidRate(String)} when a selector handle is cached, warns once per bad
+ * value, and leaves the route unsampled; the manager rebuilds the sampler when the
+ * configured rate changes, so a rate update takes effect without a restart.</p>
  */
 public final class AiEvaluationSampler {
 
@@ -42,6 +45,21 @@ public final class AiEvaluationSampler {
         float probability = parse(rate);
         int percent = Math.round(probability * 100.0f);
         this.sampleDecisions = genRandomBitSet(100, percent);
+    }
+
+    /**
+     * Whether a configured rate can build a sampler.
+     *
+     * @param rate configured sample rate, blank means all
+     * @return true when the rate is blank or within {@code [0, 1]}
+     */
+    public static boolean isValidRate(final String rate) {
+        try {
+            parse(rate);
+            return true;
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     /**
