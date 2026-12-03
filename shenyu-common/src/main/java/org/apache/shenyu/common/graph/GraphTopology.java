@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.common.graph;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.dto.GraphBranchData;
 import org.apache.shenyu.common.dto.GraphNodeData;
 import org.apache.shenyu.common.enums.GraphNodeTypeEnum;
@@ -45,9 +46,11 @@ public final class GraphTopology {
      *
      * @param value the string to test
      * @return true when null or blank
+     * @deprecated use {@link StringUtils#isBlank(CharSequence)}
      */
+    @Deprecated
     public static boolean isBlank(final String value) {
-        return Objects.isNull(value) || value.isBlank();
+        return StringUtils.isBlank(value);
     }
 
     /**
@@ -92,7 +95,7 @@ public final class GraphTopology {
      */
     public static List<String> successorsOf(final GraphNodeData node) {
         if (isPlugin(node)) {
-            return isBlank(node.getNext()) ? Collections.emptyList() : Collections.singletonList(node.getNext());
+            return StringUtils.isBlank(node.getNext()) ? Collections.emptyList() : Collections.singletonList(node.getNext());
         }
         if (isChoice(node)) {
             return choiceSuccessors(node);
@@ -104,12 +107,12 @@ public final class GraphTopology {
         final List<String> targets = new ArrayList<>();
         if (Objects.nonNull(node.getConditions())) {
             for (GraphBranchData branch : node.getConditions()) {
-                if (Objects.nonNull(branch) && !isBlank(branch.getTarget()) && !targets.contains(branch.getTarget())) {
+                if (Objects.nonNull(branch) && StringUtils.isNotBlank(branch.getTarget()) && !targets.contains(branch.getTarget())) {
                     targets.add(branch.getTarget());
                 }
             }
         }
-        if (!isBlank(node.getDefaultTarget()) && !targets.contains(node.getDefaultTarget())) {
+        if (StringUtils.isNotBlank(node.getDefaultTarget()) && !targets.contains(node.getDefaultTarget())) {
             targets.add(node.getDefaultTarget());
         }
         return targets;

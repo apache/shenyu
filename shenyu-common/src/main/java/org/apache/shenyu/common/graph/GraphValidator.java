@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.common.graph;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.dto.GraphBranchData;
 import org.apache.shenyu.common.dto.GraphData;
 import org.apache.shenyu.common.dto.GraphNodeData;
@@ -126,16 +127,16 @@ public final class GraphValidator {
         if (graph.getSchemaVersion() != SUPPORTED_SCHEMA_VERSION) {
             violations.add("unsupported schemaVersion " + graph.getSchemaVersion() + ", expected " + SUPPORTED_SCHEMA_VERSION);
         }
-        if (GraphTopology.isBlank(graph.getGraphId())) {
+        if (StringUtils.isBlank(graph.getGraphId())) {
             violations.add("graphId must not be blank");
         }
-        if (GraphTopology.isBlank(graph.getNamespaceId())) {
+        if (StringUtils.isBlank(graph.getNamespaceId())) {
             violations.add("namespaceId must not be blank");
         }
         if (Objects.isNull(graph.getNodes()) || graph.getNodes().isEmpty()) {
             violations.add("nodes must not be empty");
         }
-        if (GraphTopology.isBlank(graph.getEntryNodeId())) {
+        if (StringUtils.isBlank(graph.getEntryNodeId())) {
             violations.add("entryNodeId must not be blank");
         }
     }
@@ -146,7 +147,7 @@ public final class GraphValidator {
             return byId;
         }
         for (GraphNodeData node : graph.getNodes()) {
-            if (Objects.isNull(node) || GraphTopology.isBlank(node.getNodeId())) {
+            if (Objects.isNull(node) || StringUtils.isBlank(node.getNodeId())) {
                 violations.add("every node must have a non-blank nodeId");
                 continue;
             }
@@ -209,13 +210,13 @@ public final class GraphValidator {
     }
 
     private void validatePluginNode(final GraphNodeData node, final List<String> violations) {
-        if (GraphTopology.isBlank(node.getPluginName())) {
+        if (StringUtils.isBlank(node.getPluginName())) {
             violations.add("PLUGIN node '" + node.getNodeId() + "' must bind a pluginName");
         } else if (!installedPlugins.contains(node.getPluginName())) {
             violations.add((node.isRequired() ? "required " : "") + "PLUGIN node '" + node.getNodeId()
                     + "' binds plugin '" + node.getPluginName() + "' which is not installed (fail closed)");
         }
-        if (GraphTopology.isBlank(node.getNext())) {
+        if (StringUtils.isBlank(node.getNext())) {
             violations.add("PLUGIN node '" + node.getNodeId() + "' must have exactly one successor 'next'");
         }
     }
@@ -224,13 +225,13 @@ public final class GraphValidator {
         if (Objects.isNull(node.getConditions()) || node.getConditions().isEmpty()) {
             violations.add("CHOICE node '" + node.getNodeId() + "' must declare at least one branch");
         }
-        if (GraphTopology.isBlank(node.getDefaultTarget())) {
+        if (StringUtils.isBlank(node.getDefaultTarget())) {
             violations.add("CHOICE node '" + node.getNodeId() + "' must declare a defaultTarget (selection must be total)");
         }
     }
 
     private void validateEndNode(final GraphNodeData node, final List<String> violations) {
-        if (!GraphTopology.isBlank(node.getNext())) {
+        if (StringUtils.isNotBlank(node.getNext())) {
             violations.add("END node '" + node.getNodeId() + "' must not declare a successor 'next'");
         }
         if (Objects.nonNull(node.getConditions()) && !node.getConditions().isEmpty()) {
@@ -254,13 +255,13 @@ public final class GraphValidator {
     }
 
     private boolean validateReferences(final GraphData graph, final Map<String, GraphNodeData> byId, final List<String> violations) {
-        boolean ok = !GraphTopology.isBlank(graph.getEntryNodeId());
+        boolean ok = StringUtils.isNotBlank(graph.getEntryNodeId());
         if (ok && !byId.containsKey(graph.getEntryNodeId())) {
             violations.add("entryNodeId '" + graph.getEntryNodeId() + "' does not reference a node");
             ok = false;
         }
         for (GraphNodeData node : byId.values()) {
-            if (GraphTopology.isPlugin(node) && !GraphTopology.isBlank(node.getNext()) && !byId.containsKey(node.getNext())) {
+            if (GraphTopology.isPlugin(node) && StringUtils.isNotBlank(node.getNext()) && !byId.containsKey(node.getNext())) {
                 violations.add("PLUGIN node '" + node.getNodeId() + "' successor 'next' -> unknown node '" + node.getNext() + "'");
                 ok = false;
             }
@@ -275,14 +276,14 @@ public final class GraphValidator {
         boolean ok = true;
         if (Objects.nonNull(node.getConditions())) {
             for (GraphBranchData branch : node.getConditions()) {
-                if (Objects.isNull(branch) || GraphTopology.isBlank(branch.getTarget()) || !byId.containsKey(branch.getTarget())) {
+                if (Objects.isNull(branch) || StringUtils.isBlank(branch.getTarget()) || !byId.containsKey(branch.getTarget())) {
                     final String target = Objects.isNull(branch) ? null : branch.getTarget();
                     violations.add("CHOICE node '" + node.getNodeId() + "' branch target '" + target + "' -> unknown node");
                     ok = false;
                 }
             }
         }
-        if (!GraphTopology.isBlank(node.getDefaultTarget()) && !byId.containsKey(node.getDefaultTarget())) {
+        if (StringUtils.isNotBlank(node.getDefaultTarget()) && !byId.containsKey(node.getDefaultTarget())) {
             violations.add("CHOICE node '" + node.getNodeId() + "' defaultTarget '" + node.getDefaultTarget() + "' -> unknown node");
             ok = false;
         }
@@ -379,7 +380,7 @@ public final class GraphValidator {
                 continue;
             }
             final GraphNodeData node = byId.get(id);
-            if (GraphTopology.isPlugin(node) && !GraphTopology.isBlank(node.getPluginName())) {
+            if (GraphTopology.isPlugin(node) && StringUtils.isNotBlank(node.getPluginName())) {
                 final int index = pluginIndices.computeIfAbsent(node.getPluginName(), name -> pluginIndices.size());
                 if (path.plugins.get(index)) {
                     violations.add("path to node '" + id + "' executes plugin '" + node.getPluginName() + "' more than once");

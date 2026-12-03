@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.common.graph;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.dto.GraphBranchData;
 import org.apache.shenyu.common.dto.GraphData;
 import org.apache.shenyu.common.dto.GraphNodeData;
@@ -134,7 +135,7 @@ public final class LegacyChainImporter {
         return plugins.stream()
                 .filter(Objects::nonNull)
                 .filter(plugin -> !Boolean.FALSE.equals(plugin.getEnabled()))
-                .filter(plugin -> !GraphTopology.isBlank(plugin.getName()))
+                .filter(plugin -> StringUtils.isNotBlank(plugin.getName()))
                 .sorted(Comparator.comparingInt(plugin -> Objects.isNull(plugin.getSort()) ? Integer.MAX_VALUE : plugin.getSort()))
                 .collect(Collectors.toList());
     }
