@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.common.graph;
 
+import org.apache.shenyu.common.dto.ConditionData;
+import org.apache.shenyu.common.dto.GraphBranchData;
 import org.apache.shenyu.common.dto.GraphData;
 import org.apache.shenyu.common.dto.GraphNodeData;
 
@@ -34,9 +36,8 @@ import java.util.Set;
  * <p>A plan freezes the graph topology: every node is indexed by id and every node's successors are
  * pre-resolved (a {@code PLUGIN} node has its single {@code next}; a {@code CHOICE} node has its
  * ordered branch targets followed by its {@code defaultTarget}; an {@code END} node has none). The
- * GRAPH executor (issue #7996) traverses a plan snapshot without mutating it, so all collections
- * exposed here are unmodifiable. See {@code docs/plugin-graph-orchestration.md} (issue #7994)
- * sections 3 and 10.</p>
+ * plan owns its nodes and returns detached node copies. Its index and successor views are unmodifiable.
+ * See {@code docs/plugin-graph-orchestration.md} (issue #7994) sections 3 and 10.</p>
  *
  * @since 2.7.2
  */
@@ -73,8 +74,48 @@ public final class GraphPlan {
         this.contentHash = graph.getContentHash();
         this.namespaceId = graph.getNamespaceId();
         this.entryNodeId = graph.getEntryNodeId();
-        this.nodesById = Collections.unmodifiableMap(new LinkedHashMap<>(nodesById));
+        final Map<String, GraphNodeData> frozenNodes = new LinkedHashMap<>(nodesById.size());
+        nodesById.forEach((id, node) -> frozenNodes.put(id, copyNode(node)));
+        this.nodesById = Collections.unmodifiableMap(frozenNodes);
         this.successors = freezeSuccessors(successors);
+    }
+
+    private static GraphNodeData copyNode(final GraphNodeData node) {
+        if (Objects.isNull(node)) {
+            return null;
+        }
+        final GraphNodeData copy = new GraphNodeData();
+        copy.setNodeId(node.getNodeId());
+        copy.setType(node.getType());
+        copy.setPluginName(node.getPluginName());
+        copy.setNext(node.getNext());
+        copy.setRequired(node.isRequired());
+        copy.setDefaultTarget(node.getDefaultTarget());
+        if (Objects.nonNull(node.getConditions())) {
+            copy.setConditions(node.getConditions().stream().map(GraphPlan::copyBranch).toList());
+        }
+        return copy;
+    }
+
+    private static GraphBranchData copyBranch(final GraphBranchData branch) {
+        if (Objects.isNull(branch)) {
+            return null;
+        }
+        final List<ConditionData> conditions = branch.getConditions();
+        return new GraphBranchData(Objects.isNull(conditions) ? null : conditions.stream().map(GraphPlan::copyCondition).toList(),
+                branch.getMatchMode(), branch.getTarget());
+    }
+
+    private static ConditionData copyCondition(final ConditionData condition) {
+        if (Objects.isNull(condition)) {
+            return null;
+        }
+        final ConditionData copy = new ConditionData();
+        copy.setParamType(condition.getParamType());
+        copy.setParamName(condition.getParamName());
+        copy.setOperator(condition.getOperator());
+        copy.setParamValue(condition.getParamValue());
+        return copy;
     }
 
     private static Map<String, List<String>> freezeSuccessors(final Map<String, List<String>> raw) {
@@ -131,13 +172,13 @@ public final class GraphPlan {
     }
 
     /**
-     * The node bound to the given id.
+     * Get a detached copy of the node bound to the given id.
      *
      * @param nodeId the node id
      * @return the node, or {@code null} when the id is not part of this plan
      */
     public GraphNodeData getNode(final String nodeId) {
-        return nodesById.get(nodeId);
+        return copyNode(nodesById.get(nodeId));
     }
 
     /**

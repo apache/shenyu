@@ -85,6 +85,39 @@ public class GraphCompilerTest {
     }
 
     @Test
+    public void testPlanSnapshotsCallerOwnedNodesBranchesAndConditions() {
+        final GraphData input = choiceGraph();
+        final GraphPlan plan = compiler.compile(input);
+        final GraphPlan expected = compiler.compile(choiceGraph());
+        final GraphNodeData inputChoice = input.getNodes().get(1);
+        mutateChoice(inputChoice);
+        inputChoice.getConditions().clear();
+        input.getNodes().clear();
+        assertThat(plan, is(expected));
+        assertThat(plan.getSuccessors("c"), contains("n1", "n2"));
+    }
+
+    @Test
+    public void testReturnedNodesCannotMutateThePlan() {
+        final GraphPlan plan = compiler.compile(choiceGraph());
+        final GraphPlan expected = compiler.compile(choiceGraph());
+        final int hash = plan.hashCode();
+        mutateChoice(plan.getNode("c"));
+        plan.getNode("n0").setPluginName("changed");
+        assertThat(plan, is(expected));
+        assertThat(plan.hashCode(), is(hash));
+        assertThat(plan.getNode("c"), is(expected.getNode("c")));
+    }
+
+    private void mutateChoice(final GraphNodeData node) {
+        node.setDefaultTarget("changed");
+        final GraphBranchData branch = node.getConditions().get(0);
+        branch.setMatchMode(1);
+        branch.setTarget("changed");
+        branch.getConditions().get(0).setParamValue("changed");
+    }
+
+    @Test
     public void testEqualGraphsCompileToEqualPlans() {
         assertThat(compiler.compile(linearGraph()), is(compiler.compile(linearGraph())));
     }

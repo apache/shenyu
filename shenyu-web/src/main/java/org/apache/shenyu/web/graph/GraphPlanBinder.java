@@ -100,22 +100,15 @@ public final class GraphPlanBinder {
             throw new IllegalArgumentException("Invalid matchMode at node " + id + ": " + mode);
         }
         MatchStrategy strategy = MatchStrategyFactory.newInstance(mode);
-        List<ConditionData> conditions = new ArrayList<>();
-        for (ConditionData original : branch.getConditions()) {
+        List<ConditionData> conditions = branch.getConditions();
+        for (ConditionData condition : conditions) {
             try {
-                ParameterDataFactory.newInstance(original.getParamType());
-                PredicateJudgeFactory.newInstance(original.getOperator());
+                ParameterDataFactory.newInstance(condition.getParamType());
+                PredicateJudgeFactory.newInstance(condition.getOperator());
             } catch (RuntimeException ex) {
                 throw new IllegalArgumentException("Invalid condition at node " + id, ex);
             }
-            ConditionData copy = new ConditionData();
-            copy.setParamType(original.getParamType());
-            copy.setOperator(original.getOperator());
-            copy.setParamName(original.getParamName());
-            copy.setParamValue(original.getParamValue());
-            conditions.add(copy);
         }
-        List<ConditionData> snapshot = List.copyOf(conditions);
-        return new BoundGraphPlan.Branch(exchange -> strategy.match(snapshot, exchange), branch.getTarget());
+        return new BoundGraphPlan.Branch(exchange -> strategy.match(conditions, exchange), branch.getTarget());
     }
 }
