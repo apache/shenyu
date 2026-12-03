@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.config.properties;
 
+import org.apache.shenyu.common.constant.Constants;
 import jakarta.annotation.PostConstruct;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
@@ -30,7 +31,7 @@ public class DivideRegistrationProperties {
 
     private static final int DEFAULT_RETRY = 3;
 
-    private static final long DEFAULT_TIMEOUT_MILLIS = 3000L;
+    private static final long DEFAULT_TIMEOUT_MILLIS = Constants.TIME_OUT;
 
     private int retry = DEFAULT_RETRY;
 
