@@ -135,6 +135,12 @@ public interface Constants {
     String HTTP_TIME_OUT = "httpTimeOut";
 
     /**
+     * The constant HTTP_POOL_GROUP: optional named upstream connection-pool group
+     * chosen by the divide rule handle; absent means the default shared pool.
+     */
+    String HTTP_POOL_GROUP = "httpPoolGroup";
+
+    /**
      * The constant HTTP_RETRY.
      */
     String HTTP_RETRY = "httpRetry";
@@ -179,6 +185,11 @@ public interface Constants {
      * The constant HTTP_DOMAIN.
      */
     String HTTP_DOMAIN = "httpDomain";
+
+    /**
+     * Whether to preserve the raw query when building the upstream HTTP URI.
+     */
+    String PRESERVE_RAW_QUERY = "preserveRawQuery";
 
     /**
      * The constant RPC_PARAM_TRANSFORM.

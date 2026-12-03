@@ -93,11 +93,19 @@ fi
 mkdir -p "${repository}/fixture/fixture/1.0"
 printf 'fixture' > "${repository}/fixture/fixture/1.0/fixture-1.0.jar"
 printf 'metadata' > "${repository}/fixture/fixture/1.0/_remote.repositories"
+if [[ "$*" == *org.apache.maven.plugins:maven-surefire-plugin:test* ]]; then
+  if [[ " $* " != *" -N "* || " $* " != *" -Dmaven.test.skip=true "* ]]; then
+    echo 'Plugin dependency preparation must not compile or execute scenarios' >&2
+    exit 1
+  fi
+  mkdir -p "${repository}/fixture/surefire-runtime/1.0"
+  printf 'plugin runtime' > "${repository}/fixture/surefire-runtime/1.0/surefire-runtime-1.0.jar"
+fi
 WRAPPER
 chmod +x "${test_dir}/project/mvnw"
 cd "${test_dir}/project"
 
-export E2E_MATRIX='{"include":[{"case":"shenyu-e2e-case-http","example_projects":":shenyu-examples-http"},{"case":"shenyu-e2e-case-cluster","example_projects":":shenyu-examples-http"},{"case":"shenyu-e2e-case-grpc","example_projects":":shenyu-examples-grpc"}]}'
+export E2E_MATRIX='{"include":[{"case":"shenyu-e2e-case-http","example_projects":":shenyu-examples-http"},{"case":"shenyu-e2e-case-cluster","example_projects":""},{"case":"shenyu-e2e-case-grpc","example_projects":":shenyu-examples-grpc"}]}'
 export STORAGE_MATRIX='{"include":[{"case":"shenyu-e2e-case-storage"}]}'
 bash "${script_dir}/prepare-e2e-maven-repository.sh" "${test_dir}/artifact" "${test_dir}/source"
 [[ "$(cat "${test_dir}/artifact/example-projects")" == :shenyu-examples-grpc,:shenyu-examples-http ]]
@@ -140,6 +148,8 @@ DEPENDENCIES
 python3 "${script_dir}/e2e-maven-repository.py" restore "${test_dir}/artifact" "${test_dir}/restored"
 cmp "${test_dir}/artifact/repository/fixture/fixture/1.0/_remote.repositories" \
   "${test_dir}/restored/repository/fixture/fixture/1.0/_remote.repositories"
+cmp "${test_dir}/artifact/repository/fixture/surefire-runtime/1.0/surefire-runtime-1.0.jar" \
+  "${test_dir}/restored/repository/fixture/surefire-runtime/1.0/surefire-runtime-1.0.jar"
 cmp "${test_dir}/project/.mvn/wrapper/maven-wrapper.jar" "${test_dir}/restored/wrapper/maven-wrapper.jar"
 cmp "${MAVEN_USER_HOME}/wrapper/dists/maven-bin/hash/maven-bin.zip" \
   "${test_dir}/restored/maven-user-home/wrapper/dists/maven-bin/hash/maven-bin.zip"

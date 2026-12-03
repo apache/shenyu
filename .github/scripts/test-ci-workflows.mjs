@@ -14,13 +14,15 @@
 // limitations under the License.
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import test from 'node:test';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const bundle = resolve(root, 'actions/paths-filter/dist/index.js');
@@ -87,6 +89,26 @@ test('the stable build gate includes every independent correctness check', () =>
 });
 
 
+test('the plugin contract consumer resolves packaged artifacts in a separate Maven invocation', () => {
+  const jobs = workflows.get('ci.yml').jobs;
+  const job = jobs.plugin_contract;
+  assert.ok(job, 'The external consumer must run in CI');
+  assert.deepEqual(Array.from(job.needs), ['changes']);
+  assert.ok(job.if.includes("needs.changes.outputs.code == 'true'"));
+  const commands = job.steps.filter(step => step.run).map(step => step.run);
+  const producer = commands.findIndex(command => command.includes('-pl shenyu-web -am install'));
+  const consumer = commands.findIndex(command => command.includes('-f shenyu-examples/shenyu-examples-plugin-contract/pom.xml'));
+  assert.ok(producer >= 0 && consumer > producer, 'Install the producer before testing the separate consumer');
+  assert.ok(commands[producer].includes('-DskipTests'));
+  assert.ok(!commands[producer].includes('-Dmaven.test.skip'));
+  assert.ok(commands[consumer].includes('test org.apache.rat:apache-rat-plugin:0.15:check'));
+  assert.ok(commands[consumer].includes('-DfailIfNoTests=true'));
+  assert.ok(!commands[consumer].includes('-am'));
+  assert.ok(!/-D(?:skipTests|maven\.test\.skip|checkstyle\.skip|rat\.skip)(?:[=\s]|$)/.test(commands[consumer]));
+  assert.ok(jobs.requirement.needs.includes('plugin_contract'));
+  assert.ok(jobs.requirement.steps.some(step => step.run?.includes('needs.plugin_contract.result')));
+});
+
 test('a slow starter subtree runs once in its own shard', () => {
   const groups = workflows.get('ci.yml').jobs.test_group.strategy.matrix.include;
   const agent = groups.find(group => group.name === 'starters-agent');
@@ -107,7 +129,7 @@ test('E2E protocol shards retain every sync channel and leave other scenarios in
   const original = { include: [
     { script: 'e2e-grpc-sync-compose', case: 'grpc', example_projects: ':grpc' },
     { script: 'e2e-apache-dubbo-sync-compose', case: 'dubbo', example_projects: ':dubbo' },
-    { script: 'e2e-logging-rocketmq-compose', case: 'logging', example_projects: ':http' },
+    { script: 'e2e-logging-rocketmq-compose', case: 'logging', example_projects: '' },
     { script: 'e2e-cluster-jdbc-compose', case: 'cluster', example_projects: ':http' },
   ] };
   const temporary = mkdtempSync(resolve(root, '.github/scripts/.matrix-test-'));
@@ -133,6 +155,52 @@ test('E2E protocol shards retain every sync channel and leave other scenarios in
   }
 });
 
+const exampleSelections = [
+  ['integrated-test.yml', 'shenyu-integrated-test-websocket', 'websocket', ['docker-compose.yml'], /Missing Compose fixture build context/],
+  ['integrated-test-k8s-ingress.yml', 'shenyu-integrated-test-k8s-ingress-grpc', 'grpc',
+    ['deploy/grpc-fixture.yaml', 'deploy/grpc-ingress.yaml'], /Missing fixture input/],
+];
+for (const [workflow, name, fixtureName, inputs, error] of exampleSelections) {
+  test(workflow + ' distinguishes an empty result from resolver failure', t => {
+    const step = workflows.get(workflow).jobs.build.steps.find(step => step.id === 'examples');
+    assert.ok(step.shell === undefined || step.shell === 'bash');
+    const shell = step.shell === 'bash' ? ['--noprofile', '--norc', '-eo', 'pipefail'] : ['-e'];
+    const temporary = mkdtempSync(resolve(root, '.github/scripts/.example-selection-test-'));
+    t.after(() => rmSync(temporary, { recursive: true, force: true }));
+
+    const fixture = 'shenyu-e2e/shenyu-e2e-case/compose/fixtures/' + fixtureName;
+    for (const file of [
+      '.github/scripts/resolve-example-projects.py',
+      `shenyu-integrated-test/${name}/pom.xml`,
+      ...inputs.map(file => 'shenyu-integrated-test/' + name + '/' + file),
+      `${fixture}/Dockerfile`,
+    ]) {
+      const target = resolve(temporary, file);
+      mkdirSync(dirname(target), { recursive: true });
+      copyFileSync(resolve(root, file), target);
+    }
+    const output = resolve(temporary, 'output');
+    const run = () => {
+      writeFileSync(output, '');
+      const result = spawnSync('bash', [...shell, '-c', step.run], {
+        cwd: temporary, encoding: 'utf8', env: { ...process.env, INTEGRATION_CASE: name, GITHUB_OUTPUT: output },
+      });
+      assert.ifError(result.error);
+      return result;
+    };
+
+    const success = run();
+    assert.equal(success.status, 0, success.stderr);
+    assert.equal(readFileSync(output, 'utf8'), 'projects=\n');
+
+    renameSync(resolve(temporary, fixture), resolve(temporary, `${fixture}-unavailable`));
+    const failure = run();
+    assert.match(failure.stderr, error);
+    assert.equal(failure.status, 1, failure.stderr);
+    assert.equal(readFileSync(output, 'utf8'), '');
+  });
+}
+
 test('manual E2E runs keep all sync channels and invalid selections fail', () => {
   const command = 'source .github/scripts/select-e2e-sync.sh; printf "%s\\n" "${SYNC_ARRAY[@]}"';
   for (const channel of ['', 'websocket', 'http', 'zookeeper']) {
@@ -145,6 +213,93 @@ test('manual E2E runs keep all sync channels and invalid selections fail', () =>
     cwd: root, env: { ...process.env, SHENYU_E2E_SYNC: 'unsupported' }, stdio: 'pipe',
   }));
 });
+
+function runWebSocketCompose(failure = '', channel = 'websocket', failLogs = false) {
+  const temporary = mkdtempSync(resolve(root, '.github/scripts/.websocket-test-'));
+  const trace = resolve(temporary, 'trace');
+  const environment = resolve(temporary, 'environment.sh');
+  try {
+    writeFileSync(trace, '');
+    writeFileSync(environment, `
+record() {
+  printf '%s\\n' "$1" >> "$RUN_TRACE"
+  if [[ "$1" == "$FAIL_STAGE" ]]; then return 23; fi
+}
+docker() {
+  if [[ "$1" == network ]]; then record network; return; fi
+  if [[ "$1" == ps ]]; then record ps; return; fi
+  local stage
+  case "$3" in
+    */compose/sync/shenyu-sync-*.yml) stage=sync ;;
+    */websocket-fixture-compose.yml)
+      stage=fixture
+      case "$4" in
+        up) [[ "$*" == *" --build "* && "$*" == *" --wait "* ]] || return 99 ;;
+        logs) [[ "$5" == websocket-fixture ]] || return 99 ;;
+        down) ;;
+        *) return 99 ;;
+      esac
+      ;;
+    *) return 99 ;;
+  esac
+  record "$stage:$4"
+  if [[ "$4" == logs && "$FAIL_LOGS" == true ]]; then return 24; fi
+}
+bash() {
+  case "$1" in
+    */storage_init_mysql.sh) record storage ;;
+    .github/scripts/maven-with-retry.sh) record maven ;;
+    *) return 99 ;;
+  esac
+}
+sh() {
+  case "$2" in
+    http://localhost:31095/actuator/health) record admin-health ;;
+    http://localhost:31195/actuator/health) record gateway-health ;;
+    *) return 99 ;;
+  esac
+}
+sleep() { :; }
+`);
+    const result = spawnSync('bash', [
+      'shenyu-e2e/shenyu-e2e-case/shenyu-e2e-case-websocket/compose/script/e2e-websocket-sync-compose.sh',
+    ], { cwd: root, encoding: 'utf8', timeout: 5000, env: {
+      ...process.env, BASH_ENV: environment, RUN_TRACE: trace, FAIL_STAGE: failure, SHENYU_E2E_SYNC: channel, FAIL_LOGS: String(failLogs),
+    } });
+    assert.ifError(result.error);
+    return { ...result, calls: readFileSync(trace, 'utf8').trim().split('\n') };
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
+const webSocketStartup = ['storage', 'network', 'sync:up', 'admin-health', 'gateway-health', 'fixture:up'];
+for (const [index, stage] of webSocketStartup.entries()) {
+  test(`WebSocket Compose stops before Maven when ${stage} fails`, () => {
+    const result = runWebSocketCompose(stage);
+    assert.equal(result.status, 23, result.stderr);
+    assert.deepEqual(result.calls, webSocketStartup.slice(0, index + 1));
+  });
+}
+
+for (const channel of ['', 'websocket', 'http', 'zookeeper']) {
+  test(`WebSocket Compose retains successful setup, tests and cleanup for ${channel || 'all channels'}`, () => {
+    const result = runWebSocketCompose('', channel);
+    assert.equal(result.status, 0, result.stderr);
+    const iteration = [...webSocketStartup.slice(2), 'ps', 'maven', 'sync:down', 'fixture:down'];
+    const iterations = channel ? iteration : [iteration, iteration, iteration].flat();
+    assert.deepEqual(result.calls, [...webSocketStartup.slice(0, 2), ...iterations]);
+  });
+}
+
+for (const failLogs of [false, true]) {
+  test(`WebSocket Compose retains Maven failure and all diagnostics when logs ${failLogs ? 'fail' : 'succeed'}`, () => {
+    const result = runWebSocketCompose('maven', '', failLogs);
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(result.calls, [...webSocketStartup, 'ps', 'maven', 'sync:logs', 'sync:logs', 'fixture:logs']);
+    assert.ok(result.stdout.includes('websocket-sync-e2e-test failed'));
+  });
+}
 
 
 test('cluster health polling retains its previous startup grace and returns as soon as ready', () => {
@@ -202,5 +357,99 @@ test('aggregate jobs still report failures but do not keep cancelled PR runs ali
     const condition = workflows.get(workflow).jobs[job].if;
     assert.ok(condition.includes('!cancelled()'), workflow);
     assert.ok(!condition.includes('always()'), workflow);
+  }
+});
+
+test('CI validates the Maven wrapper before every independent Maven job', () => {
+  for (const [name, job] of Object.entries(workflows.get('ci.yml').jobs)) {
+    const steps = job.steps ?? [];
+    const firstMaven = steps.findIndex(step => /\.\/mvnw\b/.test(step.run ?? ''));
+    if (firstMaven < 0) continue;
+    const preflight = steps.findIndex(step => step.run === 'bash .github/scripts/ensure-maven-wrapper.sh');
+    assert.ok(preflight >= 0 && preflight < firstMaven, name);
+  }
+  const sourceBuild = workflows.get('ci.yml').jobs.source_release_check.steps.find(step => step.run?.includes('source_archive=')).run;
+  const extractedRoot = sourceBuild.indexOf('cd "${source_root}/apache-shenyu-${version}-src"');
+  const extractedPreflight = sourceBuild.indexOf('bash "${GITHUB_WORKSPACE}/.github/scripts/ensure-maven-wrapper.sh"');
+  const extractedMaven = sourceBuild.indexOf('./mvnw');
+  assert.ok(extractedRoot >= 0 && extractedPreflight > extractedRoot && extractedMaven > extractedPreflight,
+    'Validate the extracted source distribution wrapper before using it');
+});
+
+test('integration builds validate the Maven wrapper before their first Maven invocation', () => {
+  for (const name of ['integrated-test-k8s-ingress.yml', 'integrated-test.yml']) {
+    const steps = workflows.get(name).jobs.build.steps;
+    const preflight = steps.findIndex(step => step.run === 'bash .github/scripts/ensure-maven-wrapper.sh');
+    const firstMaven = steps.findIndex(step => /\.\/mvnw\b/.test(step.run ?? ''));
+    assert.ok(preflight >= 0 && firstMaven > preflight, name);
+    assert.equal(steps[preflight].shell, 'bash');
+  }
+});
+
+test('Maven wrapper preflight handles cached, downloaded and failed artifacts', { timeout: 45000 }, async t => {
+  const preflight = readFileSync(resolve(root, '.github/scripts/ensure-maven-wrapper.sh'), 'utf8');
+  const temporary = mkdtempSync(resolve(root, '.github/scripts/.wrapper-test-'));
+  t.after(() => rmSync(temporary, { recursive: true, force: true }));
+
+  // Only the archive/launcher-entry contract is under test; no Maven download is needed.
+  const classes = resolve(temporary, 'classes');
+  const launcher = 'org/apache/maven/wrapper/MavenWrapperMain.class';
+  mkdirSync(dirname(resolve(classes, launcher)), { recursive: true });
+  writeFileSync(resolve(classes, launcher), 'launcher entry fixture');
+  const validJar = resolve(temporary, 'valid.jar');
+  const otherJar = resolve(temporary, 'other.jar');
+  execFileSync('jar', ['cf', validJar, '-C', classes, '.']);
+  writeFileSync(resolve(classes, 'Other.class'), 'unrelated entry fixture');
+  execFileSync('jar', ['cf', otherJar, '-C', classes, 'Other.class']);
+  const valid = readFileSync(validJar);
+  const corrupt = Buffer.from('incomplete cached download');
+  const fixtures = [
+    { name: 'valid cache avoids downloading', initial: valid, requests: 0, succeeds: true },
+    { name: 'missing wrapper is downloaded', requests: 1, succeeds: true },
+    { name: 'corrupt cache is replaced', initial: corrupt, requests: 1, succeeds: true },
+    { name: 'two transient 503s are retried', failures: 2, requests: 3, succeeds: true },
+    { name: 'invalid download preserves the old file', initial: corrupt, payload: Buffer.from('not a jar'), requests: 1 },
+    { name: 'archive without launcher is rejected', payload: readFileSync(otherJar), requests: 1 },
+    { name: 'persistent 503s stop after bounded retries', failures: 6, initial: corrupt, requests: 6 },
+    { name: 'missing wrapper URL fails without a request', missingUrl: true, requests: 0 },
+  ];
+  const run = promisify(execFile);
+  for (const [index, fixture] of fixtures.entries()) {
+    await t.test(fixture.name, async subtest => {
+      const working = resolve(temporary, `case-${index}`);
+      const wrapper = resolve(working, '.mvn/wrapper');
+      const target = resolve(wrapper, 'maven-wrapper.jar');
+      mkdirSync(wrapper, { recursive: true });
+      if (fixture.initial) writeFileSync(target, fixture.initial);
+      let requests = 0;
+      const server = createServer((_request, response) => {
+        requests += 1;
+        response.writeHead(requests <= (fixture.failures ?? 0) ? 503 : 200);
+        response.end(requests <= (fixture.failures ?? 0) ? 'unavailable' : fixture.payload ?? valid);
+      });
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      subtest.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+      writeFileSync(resolve(wrapper, 'maven-wrapper.properties'), fixture.missingUrl
+        ? 'distributionUrl=unused\n'
+        : `wrapperUrl=http://127.0.0.1:${server.address().port}/wrapper.jar\n`);
+      const execution = run('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', preflight], {
+        cwd: working,
+        env: { ...process.env, NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1' },
+        timeout: 20000,
+      });
+      if (fixture.succeeds) {
+        await execution;
+        assert.deepEqual(readFileSync(target), valid);
+      } else {
+        await assert.rejects(execution, error => Number.isInteger(error.code) && error.code !== 0);
+        if (fixture.initial) assert.deepEqual(readFileSync(target), fixture.initial);
+        else assert.equal(existsSync(target), false);
+      }
+      assert.equal(requests, fixture.requests);
+      assert.ok(readdirSync(wrapper).every(name => !name.startsWith('maven-wrapper.jar.')), 'Temporary downloads must be removed');
+    });
   }
 });

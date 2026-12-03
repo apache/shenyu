@@ -42,6 +42,7 @@ import reactor.test.StepVerifier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.Mockito.mock;
@@ -126,6 +127,58 @@ public final class RewritePluginTest {
         SelectorData selectorData = mock(SelectorData.class);
         StepVerifier.create(rewritePlugin.doExecute(rewriteExchange, chain, selectorData, data)).expectSubscription().verifyComplete();
         assertEquals("/shenyu/123", rewriteExchange.getAttributes().get(Constants.REWRITE_URI));
+    }
+
+    @Test
+    public void shouldRewriteBoundedNamedCaptureGroup() {
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"^/orders/(?<id>[0-9]{4})$\",\"replace\":\"/items/${id}\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        ServerWebExchange order = MockServerWebExchange.from(MockServerHttpRequest.get("/orders/1234").build());
+        when(chain.execute(order)).thenReturn(Mono.empty());
+
+        StepVerifier.create(rewritePlugin.doExecute(order, chain, new SelectorData(), data)).verifyComplete();
+
+        assertEquals("/items/1234", order.getAttribute(Constants.REWRITE_URI));
+    }
+
+    @Test
+    public void shouldLeaveUpstreamPathUnsetWhenBoundedNamedGroupDoesNotMatch() {
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"^/orders/(?<id>[0-9]{4})$\",\"replace\":\"/items/${id}\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        ServerWebExchange order = MockServerWebExchange.from(MockServerHttpRequest.get("/orders/123").build());
+        when(chain.execute(order)).thenReturn(Mono.empty());
+
+        StepVerifier.create(rewritePlugin.doExecute(order, chain, new SelectorData(), data)).verifyComplete();
+
+        assertNull(order.getAttribute(Constants.REWRITE_URI));
+    }
+
+    @Test
+    public void shouldNotRetryTheDownstreamChainWhenBoundedNamedGroupDoesNotMatch() {
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"^/orders/(?<id>[0-9]{4})$\",\"replace\":\"/items/${id}\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        ServerWebExchange order = MockServerWebExchange.from(MockServerHttpRequest.get("/orders/123").build());
+        when(chain.execute(order)).thenThrow(new IllegalArgumentException("downstream"));
+
+        assertThrows(IllegalArgumentException.class, () -> rewritePlugin.doExecute(order, chain, new SelectorData(), data));
+
+        verify(chain).execute(order);
+    }
+
+    @Test
+    public void shouldKeepLiteralDollarBeforePathVariable() {
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"/orders/{id}\",\"replace\":\"/items/${id}\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        ServerWebExchange order = MockServerWebExchange.from(MockServerHttpRequest.get("/orders/1234").build());
+        when(chain.execute(order)).thenReturn(Mono.empty());
+
+        StepVerifier.create(rewritePlugin.doExecute(order, chain, new SelectorData(), data)).verifyComplete();
+
+        assertEquals("/items/$1234", order.getAttribute(Constants.REWRITE_URI));
     }
 
     @Test

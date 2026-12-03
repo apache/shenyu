@@ -44,6 +44,10 @@ public class AiProxyHandle {
      */
     private String apiKey;
 
+    private String credentialRef;
+
+    private String credentialVersion;
+
     /**
      * model.
      */
@@ -87,6 +91,12 @@ public class AiProxyHandle {
     private Map<String, Map<String, Object>> requestBodyOverrides;
 
     private Boolean requestBodyForceOverride;
+
+    /**
+     * Opt-in structured output policy (issue #8257); absent or schema-less means
+     * fully disabled and responses pass through byte for byte.
+     */
+    private AiStructuredOutputConfig structuredOutput;
 
     // flat fallback fields (to fit dashboard flat handle capability)
     private String fallbackEnabled;
@@ -177,6 +187,38 @@ public class AiProxyHandle {
      */
     public void setApiKey(final String apiKey) {
         this.apiKey = apiKey;
+    }
+
+    /**
+     * Get the optional gateway-mounted credential reference.
+     * @return credential reference
+     */
+    public String getCredentialRef() {
+        return credentialRef;
+    }
+
+    /**
+     * Configure the gateway-mounted credential reference.
+     * @param credentialRef credential reference
+     */
+    public void setCredentialRef(final String credentialRef) {
+        this.credentialRef = credentialRef;
+    }
+
+    /**
+     * Get the optional version selected by the trusted configuration.
+     * @return credential version
+     */
+    public String getCredentialVersion() {
+        return credentialVersion;
+    }
+
+    /**
+     * Set the version of the referenced outbound credential.
+     * @param credentialVersion immutable source version
+     */
+    public void setCredentialVersion(final String credentialVersion) {
+        this.credentialVersion = credentialVersion;
     }
 
     /**
@@ -324,6 +366,24 @@ public class AiProxyHandle {
     }
 
     /**
+     * Get the opt-in structured output policy.
+     *
+     * @return structured output config, or {@code null} when disabled
+     */
+    public AiStructuredOutputConfig getStructuredOutput() {
+        return structuredOutput;
+    }
+
+    /**
+     * Set the opt-in structured output policy.
+     *
+     * @param structuredOutput structured output config
+     */
+    public void setStructuredOutput(final AiStructuredOutputConfig structuredOutput) {
+        this.structuredOutput = structuredOutput;
+    }
+
+    /**
      * Normalize this handle by assembling nested FallbackConfig from flat fields when enabled.
      *
      * @return this handle after normalization
@@ -423,6 +483,8 @@ public class AiProxyHandle {
         return Objects.equals(provider, that.provider)
                 && Objects.equals(baseUrl, that.baseUrl)
                 && Objects.equals(apiKey, that.apiKey)
+                && Objects.equals(credentialRef, that.credentialRef)
+                && Objects.equals(credentialVersion, that.credentialVersion)
                 && Objects.equals(model, that.model)
                 && Objects.equals(temperature, that.temperature)
                 && Objects.equals(maxTokens, that.maxTokens)
@@ -437,7 +499,7 @@ public class AiProxyHandle {
 
     @Override
     public int hashCode() {
-        return Objects.hash(provider, baseUrl, apiKey, model, temperature, maxTokens, stream, fallbackConfig,
+        return Objects.hash(provider, baseUrl, apiKey, credentialRef, credentialVersion, model, temperature, maxTokens, stream, fallbackConfig,
                 requestBodyOverrides, requestBodyForceOverride, dynamicFallbackEnabled, fallbackTargets, proxyEnabled);
     }
 
