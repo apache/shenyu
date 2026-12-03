@@ -127,11 +127,7 @@
            AND namespace_id = #{namespaceId, jdbcType=VARCHAR}
     </select>
 
-    <select id="selectByQuery" parameterType="org.apache.shenyu.admin.model.query.SelectorQuery"
-            resultMap="BaseResultMap">
-        SELECT
-               <include refid="Base_Column_List"/>
-          FROM selector
+    <sql id="SelectorQueryWhere">
         <where>
             namespace_id = #{namespaceId, jdbcType=VARCHAR}
             <if test="pluginId != null">
@@ -145,20 +141,28 @@
             </if>
             <if test="name != null and name != ''">
                 <bind name="nameLike" value="('%' + name + '%')"/>
-                 AND selector_name LIKE #{nameLike, jdbcType=VARCHAR}
+                AND selector_name LIKE #{nameLike, jdbcType=VARCHAR}
             </if>
             <choose>
                 <when test="filterIds != null and filterIds.size() > 0">
-                     AND id IN
+                    AND id IN
                     <foreach item="filterId" collection="filterIds" open="(" separator="," close=")">
                         #{filterId, jdbcType=VARCHAR}
                     </foreach>
                 </when>
                 <when test="filterIds != null">
-                     AND 1 = 0
+                    AND 1 = 0
                 </when>
             </choose>
         </where>
+    </sql>
+
+    <select id="selectByQuery" parameterType="org.apache.shenyu.admin.model.query.SelectorQuery"
+            resultMap="BaseResultMap">
+        SELECT
+               <include refid="Base_Column_List"/>
+          FROM selector
+        <include refid="SelectorQueryWhere"/>
         ORDER BY sort_code
     </select>
 
@@ -204,34 +208,7 @@
             resultType="java.lang.Integer">
         SELECT COUNT(1)
           FROM selector
-        <where>
-            namespace_id = #{namespaceId, jdbcType=VARCHAR}
-            <if test="pluginId != null">
-                AND plugin_id = #{pluginId, jdbcType=VARCHAR}
-            </if>
-            <if test="pluginIds != null and pluginIds.size > 0">
-                AND plugin_id IN
-                <foreach item="pluginId" collection="pluginIds" open="(" separator="," close=")">
-                    #{pluginId, jdbcType=VARCHAR}
-                </foreach>
-            </if>
-            <if test="name != null and name != ''">
-                <bind name="nameLike" value="('%' + name + '%')"/>
-                AND selector_name LIKE #{nameLike, jdbcType=VARCHAR}
-            </if>
-            <choose>
-                <when test="filterIds != null and filterIds.size() > 0">
-                    AND id IN
-                    <foreach item="filterId" collection="filterIds" open="(" separator="," close=")">
-                        #{filterId, jdbcType=VARCHAR}
-                    </foreach>
-                </when>
-                <when test="filterIds != null">
-                    AND 1 = 0
-                </when>
-            </choose>
-        </where>
-
+        <include refid="SelectorQueryWhere"/>
     </select>
 
     <select id="selectAll" resultType="org.apache.shenyu.admin.model.entity.SelectorDO" resultMap="BaseResultMap">
