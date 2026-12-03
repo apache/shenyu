@@ -29,11 +29,13 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.AiProtocolConverter
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.AiProtocolConverterFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.ConnectResponsesToChatConverter;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocol;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiStreamCompletionProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiProtocolRouteResolver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AnthropicMessages;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiResponses;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProvider;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactory;
@@ -49,8 +51,12 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransportProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.WebClientAiProxyTransport;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
+import org.apache.shenyu.plugin.api.credential.OutboundCredentialProvider;
+import org.apache.shenyu.plugin.base.credential.MountedOutboundCredentialProvider;
 import org.apache.shenyu.sync.data.api.AiProxyApiKeyDataSubscriber;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -59,6 +65,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.web.reactive.function.client.WebClient;
 
+import java.nio.file.Path;
 import java.util.List;
 
 /**
@@ -112,11 +119,47 @@ public class AiProxyPluginConfiguration {
      *
      * @param providerFactory registered providers
      * @param protocolFactory registered protocols
+     * @param credentials optional generation owner
      * @return the shenyu plugin handler
      */
-    @Bean
+    @Bean("aiProxyPluginHandler")
+    public AiProxyPluginHandler configuredAiProxyPluginHandler(final AiProxyProviderFactory providerFactory, final AiProxyProtocolFactory protocolFactory,
+                                                    final ObjectProvider<AiSelectorCredentials> credentials) {
+        return new AiProxyPluginHandler(providerFactory, protocolFactory, credentials.getIfAvailable());
+    }
+
+    /**
+     * Create a handler without a deployment credential source for existing direct callers.
+     * @param providerFactory registered providers
+     * @param protocolFactory registered protocols
+     * @return handler using inline credentials
+     */
     public AiProxyPluginHandler aiProxyPluginHandler(final AiProxyProviderFactory providerFactory, final AiProxyProtocolFactory protocolFactory) {
         return new AiProxyPluginHandler(providerFactory, protocolFactory);
+    }
+
+    /**
+     * Read an explicitly configured operator mount on the credential worker.
+     * @param directory deployment-owned mount
+     * @return source for managed outbound AI credentials
+     */
+    @Bean
+    @ConditionalOnProperty("shenyu.plugins.ai.proxy.credential-directory")
+    @ConditionalOnMissingBean(OutboundCredentialProvider.class)
+    public OutboundCredentialProvider aiMountedCredentials(@Value("${shenyu.plugins.ai.proxy.credential-directory}") final String directory) {
+        return new MountedOutboundCredentialProvider(Path.of(directory));
+    }
+
+    /**
+     * Own AI credential preparation and retirement when a deployment supplies a source.
+     * @param provider mounted or application-owned credential source
+     * @return selector-scoped generations
+     */
+    @Bean(destroyMethod = "close")
+    @ConditionalOnBean(OutboundCredentialProvider.class)
+    @ConditionalOnMissingBean
+    public AiSelectorCredentials aiSelectorCredentials(final OutboundCredentialProvider provider) {
+        return new AiSelectorCredentials(provider);
     }
 
     @Bean
@@ -227,6 +270,26 @@ public class AiProxyPluginConfiguration {
     @Bean
     public OpenAiResponses openAiResponses() {
         return new OpenAiResponses();
+    }
+
+    /**
+     * Explicit opt-in native Anthropic protocol, selected by selector protocol configuration.
+     * @return Messages protocol
+     */
+    @Bean
+    @ConditionalOnProperty(value = "shenyu.plugins.ai.proxy.anthropic.enabled", havingValue = "true")
+    public AnthropicMessages anthropicMessages() {
+        return new AnthropicMessages();
+    }
+
+    /**
+     * Reuse the existing provider profile without introducing a second client or credential channel.
+     * @return native Anthropic provider
+     */
+    @Bean
+    @ConditionalOnProperty(value = "shenyu.plugins.ai.proxy.anthropic.enabled", havingValue = "true")
+    public AiProxyProvider anthropicProvider() {
+        return new OpenAiCompatible("anthropic", OpenAiProviderOptions.anthropicMessages());
     }
 
     /**
