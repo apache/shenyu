@@ -79,9 +79,6 @@ public final class LabelNames {
      */
     public static final String RATELIMITER_REQUEST_RESTRICT_TOTAL = "shenyu_ratelimiter_request_restrict_total";
 
-    /** Requests exhausted by the gateway's shared HTTP time budget. */
-    public static final String SHARED_HTTP_BUDGET_EXHAUSTED_TOTAL = "shenyu_shared_http_budget_exhausted_total";
-
     /**
      * The constant SENTINEL_REQUEST_RESTRICT_TOTAL.
      */

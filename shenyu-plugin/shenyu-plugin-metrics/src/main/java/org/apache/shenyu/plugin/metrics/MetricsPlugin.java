@@ -68,12 +68,7 @@ public class MetricsPlugin implements ShenyuPlugin {
                     MetricsReporter.counterIncrement(LabelNames.REQUEST_THROW_TOTAL);
                     responseCommitted(exchange, startDateTime);
                 })
-                .doFinally(signal -> {
-                    if (Boolean.TRUE.equals(exchange.getAttributes().remove(Constants.SHARED_HTTP_BUDGET_EXHAUSTED))) {
-                        MetricsReporter.counterIncrement(LabelNames.SHARED_HTTP_BUDGET_EXHAUSTED_TOTAL);
-                    }
-                    recordCanaryResult(exchange, signal);
-                });
+                .doFinally(signal -> recordCanaryResult(exchange, signal));
     }
 
     private void setMetricsCallbacks(final ServerWebExchange exchange) {

@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.bootstrap.http;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.netty.buffer.Unpooled;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
@@ -43,9 +44,11 @@ import org.apache.shenyu.plugin.uri.URIPlugin;
 import org.apache.shenyu.web.handler.GlobalErrorHandler;
 import org.apache.shenyu.web.handler.ShenyuWebHandler;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.reactivestreams.Publisher;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -82,6 +85,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -93,6 +97,8 @@ class SharedHttpRequestDeadlineTest {
 
     private static final String HOLD_PATH = "/hold-probe-worker";
 
+    private static final String FRONT_CHECK_PATH = "/plugin-check";
+
     private static final String POOL_HOLDER_PATH = "/hold-origin-connection";
 
     private static final long ROUTE_MILLIS = 450L;
@@ -102,11 +108,100 @@ class SharedHttpRequestDeadlineTest {
     private static final Duration UPSTREAM_DELAY = Duration.ofMillis(1100);
 
     @ParameterizedTest
-    @CsvSource({"netty, false", "webclient, false", "netty, true", "webclient, true"})
-    void countsTimeSpentBeforeDivide(final String transport, final boolean shared) throws Exception {
+    @ValueSource(strings = {"netty", "webclient"})
+    void queuePluginCallAndTwoAttemptsConsumeOneBudget(final String transport) throws Exception {
+        try (GatewayFixture fixture = new GatewayFixture(transport, 1500)) {
+            fixture.configure("{\"timeout\":550,\"retry\":1,\"retryBackOffSpec\":\"default\"}");
+            fixture.origin.scenario.set(Scenario.COMBINED);
+            final CompletableFuture<Observation> holder = request(fixture.gateway, HOLD_PATH).toFuture();
+            final CompletableFuture<Observation> timed;
+            try {
+                assertTrue(fixture.queue.workerBusy.await(3, TimeUnit.SECONDS));
+                timed = request(fixture.gateway, PATH).toFuture();
+                assertTrue(fixture.queue.queued.await(3, TimeUnit.SECONDS));
+                assertThrows(TimeoutException.class, () -> timed.get(320, TimeUnit.MILLISECONDS));
+            } finally {
+                fixture.queue.releaseWorker.countDown();
+            }
+            assertEquals(204, holder.get(3, TimeUnit.SECONDS).status());
+            try {
+                assertTrue(fixture.origin.frontCheckArrived.await(3, TimeUnit.SECONDS));
+                assertThrows(TimeoutException.class, () -> timed.get(380, TimeUnit.MILLISECONDS));
+            } finally {
+                fixture.origin.releaseFrontCheck.tryEmitEmpty();
+            }
+            final Observation result = timed.get(3, TimeUnit.SECONDS);
+            assertEquals(504, result.status(), result.toString());
+            assertTrue(result.body().contains("Shared HTTP request deadline exceeded"), result.toString());
+            assertEquals(2, fixture.origin.calls.get());
+            assertEquals(1, fixture.expirations());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"netty", "webclient"})
+    void scopesTheAdmissionDeadlineToTheExactOriginalPath(final String transport) throws Exception {
+        try (GatewayFixture fixture = new GatewayFixture(transport, 500)) {
+            fixture.configure("{\"timeout\":2000}");
+            fixture.origin.scenario.set(Scenario.DELAY_BEFORE_DIVIDE);
+            final Observation other = request(fixture.gateway, PATH + "-other").block(Duration.ofSeconds(4));
+            assertNotNull(other);
+            assertEquals(200, other.status());
+            final Observation selected = request(fixture.gateway, PATH + "?q=1").block(Duration.ofSeconds(4));
+            assertNotNull(selected);
+            assertEquals(504, selected.status());
+            assertEquals(1, fixture.origin.calls.get());
+            assertEquals(1, fixture.expirations());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"netty", "webclient"})
+    void admissionCancelsTheFrontPluginBeforeDivide(final String transport) throws Exception {
+        try (GatewayFixture fixture = new GatewayFixture(transport, 500)) {
+            fixture.configure("{\"timeout\":2000}");
+            fixture.origin.scenario.set(Scenario.STALLED_FRONT);
+            final Observation response = request(fixture.gateway);
+            assertEquals(504, response.status(), response.toString());
+            assertTrue(fixture.queue.frontCancelled.await(1, TimeUnit.SECONDS));
+            assertNull(fixture.admissionAgeAtDivide.get());
+            assertEquals(0, fixture.origin.calls.get());
+            assertEquals(1, fixture.expirations());
+            assertTrue(response.elapsedMs() >= 500 && response.elapsedMs() < 2000, response.toString());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"netty", "webclient"})
+    void admissionExpiresWhileTheOnlyWorkerIsStillOccupied(final String transport) throws Exception {
+        try (GatewayFixture fixture = new GatewayFixture(transport, 500)) {
+            fixture.configure("{\"timeout\":2000}");
+            fixture.origin.scenario.set(Scenario.QUEUED);
+            final CompletableFuture<Observation> holder = request(fixture.gateway, HOLD_PATH).toFuture();
+            try {
+                assertTrue(fixture.queue.workerBusy.await(3, TimeUnit.SECONDS));
+                final Observation waiting = request(fixture.gateway, PATH).block(Duration.ofSeconds(2));
+                assertNotNull(waiting);
+                assertEquals(504, waiting.status(), waiting.toString());
+                assertTrue(waiting.elapsedMs() >= 500, waiting.toString());
+                assertNull(fixture.admissionAgeAtDivide.get());
+            } finally {
+                fixture.queue.releaseWorker.countDown();
+            }
+            assertEquals(204, holder.get(3, TimeUnit.SECONDS).status());
+            fixture.scheduler.schedule(() -> fixture.queue.drained.countDown());
+            assertTrue(fixture.queue.drained.await(3, TimeUnit.SECONDS));
+            assertNull(fixture.admissionAgeAtDivide.get());
+            assertEquals(0, fixture.origin.calls.get());
+            assertEquals(1, fixture.expirations());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"netty", "webclient"})
+    void legacyRouteTimeoutStartsAtDivide(final String transport) throws Exception {
         try (GatewayFixture fixture = new GatewayFixture(transport)) {
-            final String timeoutField = shared ? "sharedRequestTimeout" : "requestTimeout";
-            fixture.configure("{\"" + timeoutField + "\":" + ROUTE_MILLIS + ",\"timeout\":2000,\"retry\":0}");
+            fixture.configure("{\"requestTimeout\":" + ROUTE_MILLIS + ",\"timeout\":2000,\"retry\":0}");
             final Observation fast = request(fixture.gateway);
             assertEquals(200, fast.status(), fast.toString());
             assertEquals("{}", fast.body());
@@ -116,9 +211,9 @@ class SharedHttpRequestDeadlineTest {
             fixture.origin.scenario.set(Scenario.DELAY_BEFORE_DIVIDE);
             final Observation beforeDivide = request(fixture.gateway);
             final long beforeDivideAge = fixture.admissionAgeAtDivide.get().toMillis();
-            assertEquals(shared ? 504 : 200, beforeDivide.status(), beforeDivide.toString());
-            assertEquals(beforeDelay + (shared ? 0 : 1), fixture.origin.calls.get());
-            assertEquals(shared ? 1 : 0, fixture.budgetExpirations.get());
+            assertEquals(200, beforeDivide.status(), beforeDivide.toString());
+            assertEquals(beforeDelay + 1, fixture.origin.calls.get());
+            assertEquals(0, fixture.expirations());
             assertTrue(beforeDivideAge >= ROUTE_MILLIS, beforeDivide.toString());
 
             fixture.origin.scenario.set(Scenario.SLOW_HEADERS);
@@ -134,16 +229,16 @@ class SharedHttpRequestDeadlineTest {
             assertEquals("data: item\n\n", sse.body());
 
             fixture.origin.scenario.set(Scenario.QUEUED);
-            fixture.queue.verify(fixture.gateway, fixture.admissionAgeAtDivide, shared ? 504 : 200);
-            assertEquals(beforeDelay + (shared ? 2 : 4), fixture.origin.calls.get());
+            fixture.queue.verify(fixture.gateway, fixture.admissionAgeAtDivide, 200);
+            assertEquals(beforeDelay + 4, fixture.origin.calls.get());
         }
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"netty", "webclient"})
     void appliesDifferentDeadlinesToFiniteAndStreamingResponses(final String transport) throws Exception {
-        try (GatewayFixture fixture = new GatewayFixture(transport)) {
-            fixture.configure("{\"sharedRequestTimeout\":450,\"timeout\":2000,\"retry\":0}");
+        try (GatewayFixture fixture = new GatewayFixture(transport, 450)) {
+            fixture.configure("{\"timeout\":2000,\"retry\":0}");
             fixture.origin.scenario.set(Scenario.SLOW_STREAM_BODY);
             final Observation sse = request(fixture.gateway);
             assertEquals(200, sse.status(), sse.toString());
@@ -172,8 +267,8 @@ class SharedHttpRequestDeadlineTest {
     @ParameterizedTest
     @ValueSource(strings = {"netty", "webclient"})
     void onlyTheAcceptedUpstreamContentTypeCanReleaseTheSharedLimit(final String transport) throws Exception {
-        try (GatewayFixture fixture = new GatewayFixture(transport)) {
-            fixture.configure("{\"sharedRequestTimeout\":450,\"timeout\":2000,\"retry\":0}");
+        try (GatewayFixture fixture = new GatewayFixture(transport, 450)) {
+            fixture.configure("{\"timeout\":2000,\"retry\":0}");
             fixture.origin.scenario.set(Scenario.GATEWAY_ONLY_SSE_HEADER);
             final Observation response = request(fixture.gateway);
             assertEquals(504, response.status(), response.toString());
@@ -184,8 +279,8 @@ class SharedHttpRequestDeadlineTest {
     @ParameterizedTest
     @ValueSource(strings = {"netty", "webclient"})
     void cancelsPendingAcquisitionAndKeepsThePoolUsable(final String transport) throws Exception {
-        try (GatewayFixture fixture = new GatewayFixture(transport)) {
-            fixture.configure("{\"sharedRequestTimeout\":450,\"timeout\":2000,\"retry\":0}");
+        try (GatewayFixture fixture = new GatewayFixture(transport, 450)) {
+            fixture.configure("{\"timeout\":2000,\"retry\":0}");
             final CompletableFuture<Integer> holder = fixture.upstreamTransport.get().uri(fixture.origin.url(POOL_HOLDER_PATH))
                     .responseSingle((response, body) -> body.thenReturn(response.status().code())).toFuture();
             try {
@@ -205,8 +300,8 @@ class SharedHttpRequestDeadlineTest {
     @ParameterizedTest
     @ValueSource(strings = {"netty", "webclient"})
     void downstreamCancellationReleasesTheOriginalUpstreamCall(final String transport) throws Exception {
-        try (GatewayFixture fixture = new GatewayFixture(transport)) {
-            fixture.configure("{\"sharedRequestTimeout\":5000,\"timeout\":4000,\"retry\":0}");
+        try (GatewayFixture fixture = new GatewayFixture(transport, 5000)) {
+            fixture.configure("{\"timeout\":4000,\"retry\":0}");
             fixture.origin.scenario.set(Scenario.SLOW_HEADERS);
             final CountDownLatch arrived = fixture.origin.observeArrival();
             final CountDownLatch cancelled = fixture.origin.observeCancellation();
@@ -227,21 +322,21 @@ class SharedHttpRequestDeadlineTest {
     @ParameterizedTest
     @ValueSource(strings = {"netty", "webclient"})
     void preservesTheEarlierHttpRouteDeadline(final String transport) throws Exception {
-        try (GatewayFixture fixture = new GatewayFixture(transport)) {
-            fixture.configure("{\"sharedRequestTimeout\":900,\"requestTimeout\":250,\"timeout\":2000,\"retry\":0}");
+        try (GatewayFixture fixture = new GatewayFixture(transport, 900)) {
+            fixture.configure("{\"requestTimeout\":250,\"timeout\":2000,\"retry\":0}");
             fixture.origin.scenario.set(Scenario.SLOW_HEADERS);
             final Observation response = request(fixture.gateway);
             assertEquals(504, response.status(), response.toString());
             assertTrue(response.body().contains("HTTPRoute deadline exceeded"), response.toString());
-            assertEquals(0, fixture.budgetExpirations.get());
+            assertEquals(0, fixture.expirations());
         }
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"netty", "webclient"})
     void keepsTheSameBudgetAcrossRetryBackoff(final String transport) throws Exception {
-        try (GatewayFixture fixture = new GatewayFixture(transport)) {
-            fixture.configure("{\"sharedRequestTimeout\":450,\"timeout\":150,\"retry\":2,\"retryBackOffSpec\":\"fixed\"}");
+        try (GatewayFixture fixture = new GatewayFixture(transport, 450)) {
+            fixture.configure("{\"timeout\":150,\"retry\":2,\"retryBackOffSpec\":\"fixed\"}");
             fixture.origin.scenario.set(Scenario.SLOW_HEADERS);
             final CountDownLatch firstAttemptCancelled = fixture.origin.observeCancellation();
             final Observation blockedRetry = request(fixture.gateway);
@@ -250,7 +345,7 @@ class SharedHttpRequestDeadlineTest {
             assertTrue(firstAttemptCancelled.await(3, TimeUnit.SECONDS));
             assertEquals(1, fixture.origin.calls.get());
 
-            fixture.configure("{\"sharedRequestTimeout\":900,\"timeout\":160,\"retry\":1,\"retryBackOffSpec\":\"default\"}");
+            fixture.configure("{\"timeout\":160,\"retry\":1,\"retryBackOffSpec\":\"default\"}");
             fixture.origin.scenario.set(Scenario.RETRY_ONCE);
             final int beforeRetry = fixture.origin.calls.get();
             assertEquals(200, request(fixture.gateway).status());
@@ -271,8 +366,10 @@ class SharedHttpRequestDeadlineTest {
         };
     }
 
-    private static ShenyuConfig fixedWorkerConfig() {
+    private static ShenyuConfig fixedWorkerConfig(final long budgetMillis) {
         final ShenyuConfig config = new ShenyuConfig();
+        new Binder(new MapConfigurationPropertySource(Map.of("shenyu.http-request-budget.paths[0]", PATH,
+                "shenyu.http-request-budget.timeout-millis", budgetMillis))).bind("shenyu", Bindable.ofInstance(config));
         config.getScheduler().setEnabled(true);
         config.getScheduler().setType("fixed");
         config.getScheduler().setThreads(1);
@@ -285,7 +382,7 @@ class SharedHttpRequestDeadlineTest {
         return (Scheduler) scheduler.get(handler);
     }
 
-    private static ShenyuPlugin front(final AtomicReference<Scenario> scenario, final QueueProbe queue) {
+    private static ShenyuPlugin front(final OriginProbe origin, final QueueProbe queue) {
         return new ShenyuPlugin() {
             @Override
             public Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
@@ -297,7 +394,14 @@ class SharedHttpRequestDeadlineTest {
                 context.setPath(PATH);
                 context.setRealUrl(PATH);
                 exchange.getAttributes().put(Constants.CONTEXT, context);
-                return scenario.get() == Scenario.DELAY_BEFORE_DIVIDE
+                if (origin.scenario.get() == Scenario.STALLED_FRONT) {
+                    return Mono.delay(Duration.ofSeconds(2)).then(Mono.defer(() -> chain.execute(exchange))).doOnCancel(queue.frontCancelled::countDown);
+                }
+                if (origin.scenario.get() == Scenario.COMBINED) {
+                    return HttpClient.create().get().uri(origin.url(FRONT_CHECK_PATH)).responseSingle((response, body) -> body.then())
+                            .then(Mono.defer(() -> chain.execute(exchange)));
+                }
+                return origin.scenario.get() == Scenario.DELAY_BEFORE_DIVIDE
                         ? Mono.delay(PRE_DIVIDE_DELAY).then(Mono.defer(() -> chain.execute(exchange))) : chain.execute(exchange);
             }
 
@@ -336,7 +440,7 @@ class SharedHttpRequestDeadlineTest {
     }
 
     private enum Scenario {
-        FAST, DELAY_BEFORE_DIVIDE, SLOW_HEADERS, SSE, QUEUED, SLOW_STREAM_BODY, SLOW_FINITE_BODY, PARTIAL_FINITE_BODY, RETRY_ONCE, GATEWAY_ONLY_SSE_HEADER
+        FAST, COMBINED, STALLED_FRONT, DELAY_BEFORE_DIVIDE, SLOW_HEADERS, SSE, QUEUED, SLOW_STREAM_BODY, SLOW_FINITE_BODY, PARTIAL_FINITE_BODY, RETRY_ONCE, GATEWAY_ONLY_SSE_HEADER
     }
 
     private static final class GatewayFixture implements AutoCloseable {
@@ -355,7 +459,7 @@ class SharedHttpRequestDeadlineTest {
 
         private final AtomicReference<Duration> admissionAgeAtDivide = new AtomicReference<>();
 
-        private final AtomicInteger budgetExpirations = new AtomicInteger();
+        private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
 
         private final AtomicInteger committedStatus = new AtomicInteger();
 
@@ -368,6 +472,10 @@ class SharedHttpRequestDeadlineTest {
         private final DisposableServer gateway;
 
         private GatewayFixture(final String transport) throws Exception {
+            this(transport, 0);
+        }
+
+        private GatewayFixture(final String transport, final long budgetMillis) throws Exception {
             context.registerBean(ShenyuResult.class, DefaultShenyuResult::new);
             context.registerBean(ShenyuConfig.class, ShenyuConfig::new);
             context.registerBean(AlarmService.class, () -> ignored -> { });
@@ -384,8 +492,9 @@ class SharedHttpRequestDeadlineTest {
             final ShenyuPlugin forward = netty ? new NettyHttpClientPlugin(upstreamTransport)
                     : new WebClientPlugin(WebClient.builder().clientConnector(new ReactorClientHttpConnector(upstreamTransport)).build());
             final MessageWriter writer = netty ? new NettyClientMessageWriter() : new WebClientMessageWriter();
-            final ShenyuWebHandler handler = new ShenyuWebHandler(List.of(front(origin.scenario, queue), matchedDivide(selector, rule, admissionAgeAtDivide),
-                    new URIPlugin(), forward, holdBeforeWriting(origin.scenario), new ResponsePlugin(Map.of("http", writer))), null, fixedWorkerConfig());
+            final ShenyuWebHandler handler = new ShenyuWebHandler(List.of(front(origin, queue), matchedDivide(selector, rule, admissionAgeAtDivide),
+                    new URIPlugin(), forward, holdBeforeWriting(origin.scenario), new ResponsePlugin(Map.of("http", writer))), null, fixedWorkerConfig(budgetMillis));
+            handler.bindTo(meters);
             scheduler = workerScheduler(handler);
             gateway = HttpServer.create().host(LOOPBACK).port(0).handle(new ReactorHttpHandlerAdapter(WebHttpHandlerBuilder.webHandler(exchange -> {
                 if (origin.scenario.get() == Scenario.GATEWAY_ONLY_SSE_HEADER) {
@@ -397,12 +506,12 @@ class SharedHttpRequestDeadlineTest {
                         return Mono.empty();
                     });
                 }
-                return queue.observeAdmission(exchange, handler, origin.scenario).doOnError(error -> {
-                    if (Boolean.TRUE.equals(exchange.getAttribute(Constants.SHARED_HTTP_BUDGET_EXHAUSTED))) {
-                        budgetExpirations.incrementAndGet();
-                    }
-                });
+                return queue.observeAdmission(exchange, handler, origin.scenario);
             }).exceptionHandler(new GlobalErrorHandler()).build())).bindNow();
+        }
+
+        private double expirations() {
+            return meters.get("shenyu.shared.http.budget.exhausted").functionCounter().count();
         }
 
         private void configure(final String handle) {
@@ -419,6 +528,7 @@ class SharedHttpRequestDeadlineTest {
             divideConfig.removeRule(rule);
             UpstreamCacheManager.getInstance().removeByKey(selector.getId());
             context.close();
+            meters.close();
         }
     }
 
@@ -435,6 +545,10 @@ class SharedHttpRequestDeadlineTest {
         private final AtomicReference<CountDownLatch> cancelled = new AtomicReference<>();
 
         private final Sinks.Empty<Void> releasePoolHolder = Sinks.empty();
+
+        private final CountDownLatch frontCheckArrived = new CountDownLatch(1);
+
+        private final Sinks.Empty<Void> releaseFrontCheck = Sinks.empty();
 
         private final CountDownLatch poolHolderArrived = new CountDownLatch(1);
 
@@ -459,6 +573,10 @@ class SharedHttpRequestDeadlineTest {
         }
 
         private Publisher<Void> serve(final HttpServerRequest request, final HttpServerResponse response) {
+            if (FRONT_CHECK_PATH.equals(request.uri())) {
+                frontCheckArrived.countDown();
+                return releaseFrontCheck.asMono().then(Mono.defer(() -> response.send().then()));
+            }
             calls.incrementAndGet();
             observedRequest.set(request.method() + " " + request.uri() + " Accept=" + request.requestHeaders().get("Accept"));
             signal(arrived);
@@ -467,7 +585,7 @@ class SharedHttpRequestDeadlineTest {
                 return releasePoolHolder.asMono().then(Mono.defer(() -> response.sendString(Mono.just("held")).then()));
             }
             return switch (scenario.get()) {
-                case SLOW_HEADERS -> slowHeaders(response);
+                case SLOW_HEADERS, COMBINED -> slowHeaders(response);
                 case SSE -> response.header("Content-Type", "text/event-stream").sendString(Mono.just("data: item\n\n"));
                 case SLOW_STREAM_BODY -> slowBody(response, "text/event-stream", "data: first\n\n", "data: last\n\n");
                 case PARTIAL_FINITE_BODY -> slowBody(response, "application/json", "{\"part\":", "1}");
@@ -513,6 +631,10 @@ class SharedHttpRequestDeadlineTest {
 
         private final CountDownLatch releaseWorker = new CountDownLatch(1);
 
+        private final CountDownLatch frontCancelled = new CountDownLatch(1);
+
+        private final CountDownLatch drained = new CountDownLatch(1);
+
         private final CountDownLatch queued = new CountDownLatch(1);
 
         private Mono<Void> occupyWorker(final ServerWebExchange exchange) {
@@ -530,7 +652,7 @@ class SharedHttpRequestDeadlineTest {
         private Mono<Void> observeAdmission(final ServerWebExchange exchange, final ShenyuWebHandler handler,
                                             final AtomicReference<Scenario> scenario) {
             final Mono<Void> result = handler.handle(exchange);
-            return scenario.get() == Scenario.QUEUED && PATH.equals(exchange.getRequest().getPath().value())
+            return (scenario.get() == Scenario.QUEUED || scenario.get() == Scenario.COMBINED) && PATH.equals(exchange.getRequest().getPath().value())
                     ? result.doOnSubscribe(subscription -> queued.countDown()) : result;
         }
 

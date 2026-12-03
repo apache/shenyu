@@ -118,21 +118,6 @@ public class MetricsPluginTest {
     }
 
     @Test
-    public void testSharedHttpBudgetCounterHasNoRequestLabels() {
-        MetricsRegister metricsRegister = Mockito.mock(MetricsRegister.class);
-        MetricsReporter.register(metricsRegister);
-        try {
-            Mockito.when(chain.execute(ArgumentMatchers.any())).thenReturn(Mono.empty());
-            exchange.getAttributes().put(Constants.SHARED_HTTP_BUDGET_EXHAUSTED, true);
-            StepVerifier.create(metricsPlugin.execute(exchange, chain)).verifyComplete();
-            StepVerifier.create(metricsPlugin.execute(exchange, chain)).verifyComplete();
-            Mockito.verify(metricsRegister).counterIncrement(LabelNames.SHARED_HTTP_BUDGET_EXHAUSTED_TOTAL, null, 1L);
-        } finally {
-            MetricsReporter.clean();
-        }
-    }
-
-    @Test
     public void testMcpCallbackUsesOnlyBoundedOutcomes() {
         MetricsRegister metricsRegister = Mockito.mock(MetricsRegister.class);
         MetricsReporter.register(metricsRegister);
