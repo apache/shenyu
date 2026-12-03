@@ -29,16 +29,18 @@ import org.apache.shenyu.common.enums.PluginEnum;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * Imports the legacy sorted plugin chain into an equivalent linear {@link GraphData}.
+ * Imports a legacy plugin catalog into a linear {@link GraphData}.
  *
  * <p>This gives operators a migration path from the {@code PluginData.sort}-ordered chain to an
  * explicit graph: the produced graph is a single common prefix of {@code PLUGIN} nodes followed by one
- * {@code END} node, reproducing legacy execution order exactly. Plugins whose name matches the
+ * {@code END} node. Supply the runtime plugin orders to reproduce the gateway fallback for missing
+ * sort values. Plugins whose name matches the
  * mandatory global/auth class (see {@code docs/plugin-graph-compatibility-audit.md}, issue #7994) are
  * marked {@code required} so the fail-closed semantics of the legacy chain are preserved.</p>
  *
@@ -68,18 +70,35 @@ public final class LegacyChainImporter {
      * Import an ordered legacy plugin chain into a linear graph definition.
      *
      * <p>Disabled plugins and entries without a name are dropped; the remainder are ordered by
-     * {@link PluginData#getSort()} ascending (nulls last), mirroring the legacy chain ordering.</p>
+     * {@link PluginData#getSort()} ascending. Entries without a sort value are placed last.</p>
      *
      * @param plugins     the legacy plugins (need not be pre-sorted)
      * @param namespaceId the namespace to bind the graph to
      * @param graphId     the stable graph identity
      * @param revision    the revision number to publish
-     * @return a linear {@link GraphData} equivalent to the legacy chain
+     * @return a linear graph of the ordered plugins
      */
     public static GraphData importLinearChain(final List<PluginData> plugins, final String namespaceId,
                                               final String graphId, final long revision) {
+        return importLinearChain(plugins, namespaceId, graphId, revision, Map.of());
+    }
+
+    /**
+     * Import using the installed plugins' runtime orders when their configured sort is absent.
+     * Entries with neither order sort last. Equal effective orders preserve the supplied catalog order.
+     *
+     * @param plugins the legacy catalog in encounter order
+     * @param namespaceId target namespace
+     * @param graphId graph identity
+     * @param revision revision number
+     * @param runtimeOrders plugin name to the installed plugin's getOrder() value
+     * @return a linear graph of the ordered plugins
+     */
+    public static GraphData importLinearChain(final List<PluginData> plugins, final String namespaceId, final String graphId,
+                                              final long revision, final Map<String, Integer> runtimeOrders) {
         Objects.requireNonNull(plugins, "plugins");
-        final List<PluginData> ordered = orderEnabled(plugins);
+        Objects.requireNonNull(runtimeOrders, "runtimeOrders");
+        final List<PluginData> ordered = orderEnabled(plugins, runtimeOrders);
         final List<GraphNodeData> nodes = new ArrayList<>();
         for (int i = 0; i < ordered.size(); i++) {
             nodes.add(pluginNode(ordered.get(i), i, ordered.size()));
@@ -132,12 +151,13 @@ public final class LegacyChainImporter {
         }
     }
 
-    private static List<PluginData> orderEnabled(final List<PluginData> plugins) {
+    private static List<PluginData> orderEnabled(final List<PluginData> plugins, final Map<String, Integer> runtimeOrders) {
         return plugins.stream()
                 .filter(Objects::nonNull)
                 .filter(plugin -> !Boolean.FALSE.equals(plugin.getEnabled()))
                 .filter(plugin -> StringUtils.isNotBlank(plugin.getName()))
-                .sorted(Comparator.comparingInt(plugin -> Objects.isNull(plugin.getSort()) ? Integer.MAX_VALUE : plugin.getSort()))
+                .sorted(Comparator.comparingInt(plugin -> Objects.nonNull(plugin.getSort()) ? plugin.getSort()
+                        : Objects.requireNonNullElse(runtimeOrders.get(plugin.getName()), Integer.MAX_VALUE)))
                 .collect(Collectors.toList());
     }
 

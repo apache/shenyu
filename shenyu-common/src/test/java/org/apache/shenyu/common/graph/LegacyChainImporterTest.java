@@ -27,9 +27,11 @@ import org.junit.jupiter.api.Test;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
@@ -70,6 +72,17 @@ public class LegacyChainImporterTest {
         assertThat(nodes.get(3).getPluginName(), is("response"));
         assertThat(nodes.get(3).getNext(), is(LegacyChainImporter.END_NODE_ID));
         assertThat(nodes.get(4).getType(), is(GraphNodeTypeEnum.END.getName()));
+    }
+
+    @Test
+    public void testRuntimeOrderIsUsedOnlyWhenSortIsMissing() {
+        final PluginData missing = plugin("custom", 0, true);
+        missing.setSort(null);
+        final List<PluginData> plugins = List.of(plugin("sign", 20, true), missing, plugin("divide", 10, true));
+        final GraphData withCatalog = LegacyChainImporter.importLinearChain(plugins, "ns", "graph", 1L, Map.of("custom", 10, "sign", 0));
+        assertThat(withCatalog.getNodes().stream().map(GraphNodeData::getPluginName).toList(), contains("custom", "divide", "sign", null));
+        final GraphData withoutCatalog = LegacyChainImporter.importLinearChain(plugins, "ns", "graph", 1L);
+        assertThat(withoutCatalog.getNodes().stream().map(GraphNodeData::getPluginName).toList(), contains("divide", "sign", "custom", null));
     }
 
     @Test
