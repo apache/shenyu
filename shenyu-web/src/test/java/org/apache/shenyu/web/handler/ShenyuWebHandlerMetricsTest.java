@@ -25,6 +25,9 @@ import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
@@ -182,6 +185,35 @@ public final class ShenyuWebHandlerMetricsTest {
                 new ShenyuConfig());
 
         assertThrows(IllegalStateException.class, () -> handler.handle(exchange).block());
+        assertEquals(0L, GatewayRuntimeMetrics.getInFlightRequests());
+        assertEquals(0L, GatewayRuntimeMetrics.getActiveSseStreams());
+    }
+
+    @Test
+    public void testInvalidResponseContentTypeDoesNotFailCommitOrLeakMetrics() {
+        ShenyuWebHandler handler = new ShenyuWebHandler(
+                List.of(plugin((exchange, chain) -> {
+                    exchange.getResponse().setStatusCode(HttpStatus.OK);
+                    exchange.getResponse().getHeaders().set(HttpHeaders.CONTENT_TYPE, "bad");
+                    return exchange.getResponse().writeWith(Mono.just(exchange.getResponse().bufferFactory()
+                            .wrap("A".getBytes(StandardCharsets.UTF_8))));
+                })),
+                mock(ShenyuLoaderService.class),
+                new ShenyuConfig());
+
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/invalid-ct"));
+        handler.handle(exchange).block();
+
+        assertEquals(HttpStatus.OK, exchange.getResponse().getStatusCode());
+        String body = DataBufferUtils.join(exchange.getResponse().getBody())
+                .map(buf -> {
+                    byte[] bytes = new byte[buf.readableByteCount()];
+                    buf.read(bytes);
+                    DataBufferUtils.release(buf);
+                    return new String(bytes, StandardCharsets.UTF_8);
+                })
+                .block();
+        assertEquals("A", body);
         assertEquals(0L, GatewayRuntimeMetrics.getInFlightRequests());
         assertEquals(0L, GatewayRuntimeMetrics.getActiveSseStreams());
     }

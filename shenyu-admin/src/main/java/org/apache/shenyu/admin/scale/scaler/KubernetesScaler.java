@@ -36,6 +36,8 @@ import org.springframework.stereotype.Component;
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 @Component
 public class KubernetesScaler {
@@ -75,6 +77,19 @@ public class KubernetesScaler {
      * @throws Exception when the current scale cannot be read on scale-up
      */
     public boolean scaleByAction(final ScaleAction action) throws Exception {
+        return scaleByAction(action, null);
+    }
+
+    /**
+     * Execute a scaling action using an optional write gate to fence in-flight writes
+     * against concurrent policy switches or lifecycle shutdown.
+     *
+     * @param action action
+     * @param writeGate optional gate wrapping the final Kubernetes scale write
+     * @return true when the scale request succeeds
+     * @throws Exception when the current scale cannot be read on scale-up
+     */
+    public boolean scaleByAction(final ScaleAction action, final Predicate<BooleanSupplier> writeGate) throws Exception {
         if (Objects.isNull(action) || Objects.isNull(action.getActionType())) {
             LOG.warn("Ignoring null scale action or actionType");
             return false;
@@ -89,10 +104,10 @@ public class KubernetesScaler {
             return false;
         }
         if (actionType == ScaleAction.ActionType.SCALE_DOWN) {
-            return scaleDownWithDeploymentStatusGate();
+            return scaleDownWithDeploymentStatusGate(writeGate);
         }
         if (actionType == ScaleAction.ActionType.SCALE_UP) {
-            return scaleUpBounded();
+            return scaleUpBounded(writeGate);
         }
         LOG.warn("Ignoring unsupported scale action {}", actionType);
         return false;
@@ -113,20 +128,39 @@ public class KubernetesScaler {
                     + " ignoring request to scale to {} replicas", replicaCount);
             return false;
         }
+        return replaceDeploymentScale(replicaCount, null, null);
+    }
+
+    private boolean replaceDeploymentScale(final int replicaCount,
+                                           final V1ObjectMeta expectedMetadata,
+                                           final Predicate<BooleanSupplier> writeGate) {
         int boundedReplicas = clampReplicas(replicaCount);
         if (boundedReplicas != replicaCount) {
             LOG.info("Clamping requested replicas {} to {} within configured bounds [{}, {}]",
                     replicaCount, boundedReplicas, minReplicas(), maxReplicas());
         }
-        try {
-            V1Scale scale = new V1Scale()
-                    .apiVersion("autoscaling/v1")
-                    .kind("Scale")
-                    .metadata(new V1ObjectMeta()
-                            .name(deploymentProperties.getName())
-                            .namespace(deploymentProperties.getNamespace()))
-                    .spec(new V1ScaleSpec().replicas(boundedReplicas));
+        V1Scale scale = buildScalePayload(boundedReplicas, expectedMetadata);
+        BooleanSupplier writeAction = () -> executeReplaceScale(scale);
+        return Objects.nonNull(writeGate) ? writeGate.test(writeAction) : writeAction.getAsBoolean();
+    }
 
+    private V1Scale buildScalePayload(final int replicas, final V1ObjectMeta expectedMetadata) {
+        V1ObjectMeta metadata = new V1ObjectMeta()
+                .name(deploymentProperties.getName())
+                .namespace(deploymentProperties.getNamespace());
+        if (Objects.nonNull(expectedMetadata)) {
+            metadata.resourceVersion(expectedMetadata.getResourceVersion())
+                    .uid(expectedMetadata.getUid());
+        }
+        return new V1Scale()
+                .apiVersion("autoscaling/v1")
+                .kind("Scale")
+                .metadata(metadata)
+                .spec(new V1ScaleSpec().replicas(replicas));
+    }
+
+    private boolean executeReplaceScale(final V1Scale scale) {
+        try {
             appsV1Api.replaceNamespacedDeploymentScale(
                     deploymentProperties.getName(),
                     deploymentProperties.getNamespace(),
@@ -149,7 +183,7 @@ public class KubernetesScaler {
         }
     }
 
-    private boolean scaleUpBounded() throws ApiException {
+    private boolean scaleUpBounded(final Predicate<BooleanSupplier> writeGate) throws ApiException {
         V1Scale scale = appsV1Api.readNamespacedDeploymentScale(
                 deploymentProperties.getName(),
                 deploymentProperties.getNamespace(),
@@ -164,10 +198,11 @@ public class KubernetesScaler {
                     deploymentProperties.getNamespace(), deploymentProperties.getName(), max);
             return false;
         }
-        return scaleByNum(currentReplicas + 1);
+        V1ObjectMeta metadata = Objects.nonNull(scale) ? scale.getMetadata() : null;
+        return replaceDeploymentScale(currentReplicas + 1, metadata, writeGate);
     }
 
-    private boolean scaleDownWithDeploymentStatusGate() {
+    private boolean scaleDownWithDeploymentStatusGate(final Predicate<BooleanSupplier> writeGate) {
         V1Deployment deployment;
         try {
             deployment = appsV1Api.readNamespacedDeployment(
@@ -196,7 +231,7 @@ public class KubernetesScaler {
                     deploymentProperties.getNamespace(), deploymentProperties.getName(), min);
             return false;
         }
-        return scaleByNum(currentReplicas - 1);
+        return replaceDeploymentScale(currentReplicas - 1, deployment.getMetadata(), writeGate);
     }
 
     private boolean isDeploymentStableForScaleDown(final V1Deployment deployment, final int currentReplicas) {

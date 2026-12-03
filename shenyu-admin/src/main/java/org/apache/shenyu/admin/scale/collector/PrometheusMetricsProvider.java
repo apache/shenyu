@@ -49,6 +49,12 @@ public class PrometheusMetricsProvider implements MetricsProvider {
 
     private static final double MILLIS_PER_SECOND = 1000.0;
 
+    private static final long MAX_FUTURE_SKEW_MS = 60_000L;
+
+    private static final String RESULT_TYPE_SCALAR = "scalar";
+
+    private static final String RESULT_TYPE_VECTOR = "vector";
+
     private final PrometheusProperties prometheusProperties;
 
     private final DeploymentProperties deploymentProperties;
@@ -151,12 +157,13 @@ public class PrometheusMetricsProvider implements MetricsProvider {
             LOG.error("Failed to fetch metric: {}", metricName);
             return null;
         }
-        JsonNode dataNode = jsonNode.path("data").path("result");
-        if (!dataNode.isArray() || dataNode.isEmpty()) {
-            LOG.warn("No data found for metric: {}", metricName);
+        JsonNode warningsNode = jsonNode.get("warnings");
+        if (Objects.nonNull(warningsNode) && warningsNode.isArray() && !warningsNode.isEmpty()) {
+            LOG.warn("Prometheus returned warnings for metric {}: {}; treating response as incomplete",
+                    metricName, warningsNode);
             return null;
         }
-        JsonNode valueNode = dataNode.get(0).get("value");
+        JsonNode valueNode = extractSingleValuePair(metricName, jsonNode.path("data"));
         if (Objects.isNull(valueNode) || valueNode.size() < 2) {
             LOG.error("Invalid metric data format for: {}", metricName);
             return null;
@@ -178,6 +185,28 @@ public class PrometheusMetricsProvider implements MetricsProvider {
         }
     }
 
+    private JsonNode extractSingleValuePair(final String metricName, final JsonNode dataObject) {
+        JsonNode resultNode = dataObject.path("result");
+        if (!resultNode.isArray() || resultNode.isEmpty()) {
+            LOG.warn("No data found for metric: {}", metricName);
+            return null;
+        }
+        String resultType = dataObject.path("resultType").asText("");
+        if (RESULT_TYPE_SCALAR.equals(resultType)) {
+            return resultNode;
+        }
+        if (!resultType.isEmpty() && !RESULT_TYPE_VECTOR.equals(resultType)) {
+            LOG.warn("Unsupported Prometheus resultType '{}' for metric: {}", resultType, metricName);
+            return null;
+        }
+        if (resultNode.size() > 1) {
+            LOG.warn("Ambiguous multi-series Prometheus response (size={}) for metric {}; expected a single aggregated series",
+                    resultNode.size(), metricName);
+            return null;
+        }
+        return resultNode.get(0).get("value");
+    }
+
     private Instant parseSampleTime(final JsonNode timestampNode) {
         if (Objects.isNull(timestampNode) || timestampNode.isNull()) {
             return null;
@@ -193,19 +222,24 @@ public class PrometheusMetricsProvider implements MetricsProvider {
 
     private boolean isStaleSample(final String metricName, final Instant sampleTime) {
         long maxStalenessMs = Objects.nonNull(scaleProperties) ? scaleProperties.getMaxMetricStalenessMs() : 0L;
+        if (Objects.nonNull(sampleTime)) {
+            long ageMs = clock.instant().toEpochMilli() - sampleTime.toEpochMilli();
+            if (ageMs < -MAX_FUTURE_SKEW_MS) {
+                LOG.warn("Future Prometheus sample timestamp for metric {}: skew={}ms exceeds max allowed {}ms",
+                        metricName, -ageMs, MAX_FUTURE_SKEW_MS);
+                return true;
+            }
+            if (maxStalenessMs > 0L && ageMs > maxStalenessMs) {
+                LOG.warn("Stale Prometheus sample for metric {}: age={}ms exceeds maxMetricStalenessMs={}ms",
+                        metricName, ageMs, maxStalenessMs);
+                return true;
+            }
+            return false;
+        }
         if (maxStalenessMs <= 0L) {
             return false;
         }
-        if (Objects.isNull(sampleTime)) {
-            LOG.warn("Missing Prometheus sample timestamp for metric: {}", metricName);
-            return true;
-        }
-        long ageMs = clock.instant().toEpochMilli() - sampleTime.toEpochMilli();
-        if (ageMs > maxStalenessMs) {
-            LOG.warn("Stale Prometheus sample for metric {}: age={}ms exceeds maxMetricStalenessMs={}ms",
-                    metricName, ageMs, maxStalenessMs);
-            return true;
-        }
-        return false;
+        LOG.warn("Missing Prometheus sample timestamp for metric: {}", metricName);
+        return true;
     }
 }

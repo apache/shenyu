@@ -34,6 +34,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 @Component
 public class MetricsMonitor implements Subject {
@@ -100,9 +102,30 @@ public class MetricsMonitor implements Subject {
     }
 
     /**
+     * Notify scaling observers that an explicit policy (fixed or time-window) applied a target replica count.
+     */
+    public void onExternalScaleApplied() {
+        for (Observer observer : observers) {
+            if (observer instanceof ScaleObserver scaleObserver) {
+                scaleObserver.recordExternalScaleUp();
+            }
+        }
+    }
+
+    /**
      * Query all enabled rules for the current monitoring tick and evaluate them holistically.
      */
     public void monitorMetrics() {
+        monitorMetrics(null);
+    }
+
+    /**
+     * Query all enabled rules for the current monitoring tick and evaluate them holistically,
+     * fencing the final Kubernetes write with an optional gate.
+     *
+     * @param writeGate optional gate wrapping the final Kubernetes scale write
+     */
+    public void monitorMetrics(final Predicate<BooleanSupplier> writeGate) {
         if (!isAdminOwned()) {
             return;
         }
@@ -120,7 +143,11 @@ public class MetricsMonitor implements Subject {
         }
         for (Observer observer : observers) {
             if (observer instanceof ScaleObserver scaleObserver) {
-                scaleObserver.onEvaluationRound(observations);
+                if (Objects.nonNull(writeGate)) {
+                    scaleObserver.onEvaluationRound(observations, writeGate);
+                } else {
+                    scaleObserver.onEvaluationRound(observations);
+                }
             } else {
                 for (RuleObservation observation : observations) {
                     if (Objects.nonNull(observation.metricData())) {

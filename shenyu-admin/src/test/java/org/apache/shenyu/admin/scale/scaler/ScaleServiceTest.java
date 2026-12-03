@@ -32,6 +32,15 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Date;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -313,6 +322,83 @@ public final class ScaleServiceTest {
         verify(schedulerManager, never()).registerMonitorTask(any(), any(), anyLong());
         verify(schedulerManager, never()).registerOnceTask(any(), any(), any());
         verifyNoInteractions(kubernetesScaler);
+    }
+
+    @Test
+    public void testInFlightDynamicTickIsFencedOutOnPolicySwitchAndStop() throws Exception {
+        final ScaleProperties props = new ScaleProperties();
+        props.setEnabled(true);
+        props.setController(ScaleControllerMode.ADMIN);
+        props.setMonitorInterval(1000L);
+        final MetricsMonitor monitor = mock(MetricsMonitor.class);
+        final ScaleService fencedService = new ScaleService(
+                monitor, schedulerManager, policyCache, props, kubernetesScaler, clock);
+        fencedService.start();
+        clearInvocations(schedulerManager, kubernetesScaler, monitor);
+
+        policyCache.initialize(List.of(policy("3", 1, 1)));
+        ArgumentCaptor<Runnable> dynamicTickCaptor = ArgumentCaptor.forClass(Runnable.class);
+        fencedService.executeScaling();
+        verify(schedulerManager).registerMonitorTask(eq("DynamicScalingTask"), dynamicTickCaptor.capture(), eq(1000L));
+
+        CountDownLatch tickInProgress = new CountDownLatch(1);
+        CountDownLatch allowWriteAttempt = new CountDownLatch(1);
+        AtomicBoolean writeExecuted = new AtomicBoolean(false);
+        AtomicReference<Boolean> gateResult = new AtomicReference<>();
+
+        org.mockito.Mockito.doAnswer(inv -> {
+            Predicate<BooleanSupplier> gate = inv.getArgument(0);
+            tickInProgress.countDown();
+            assertTrue(allowWriteAttempt.await(5, TimeUnit.SECONDS));
+            gateResult.set(gate.test(() -> {
+                writeExecuted.set(true);
+                return true;
+            }));
+            return null;
+        }).when(monitor).monitorMetrics(any());
+
+        Thread tickThread = new Thread(dynamicTickCaptor.getValue());
+        tickThread.start();
+        assertTrue(tickInProgress.await(5, TimeUnit.SECONDS));
+
+        // Switch from dynamic policy 3 to fixed policy 1 while the old dynamic tick is in flight
+        ScalePolicyDO fixed = policy("1", 1, 0);
+        fixed.setNum(5);
+        policyCache.updatePolicy(fixed);
+        fencedService.executeScaling();
+
+        allowWriteAttempt.countDown();
+        tickThread.join(5000L);
+
+        assertFalse(writeExecuted.get());
+        assertFalse(gateResult.get());
+        verify(kubernetesScaler).scaleByNum(5);
+        verify(monitor, times(1)).onExternalScaleApplied();
+
+        // Repeated reconciliation with the same fixed target must not re-extend grace
+        fencedService.executeScaling();
+        verify(monitor, times(1)).onExternalScaleApplied();
+
+        // Clamped no-op updates (21 -> 22 with maxReplicas=20) and switching to policy 2 with identical bounded count must not re-arm grace
+        ScalePolicyDO atCeiling1 = policy("1", 1, 0);
+        atCeiling1.setNum(21);
+        policyCache.updatePolicy(atCeiling1);
+        fencedService.executeScaling();
+        verify(monitor, times(2)).onExternalScaleApplied();
+
+        ScalePolicyDO atCeiling2 = policy("1", 1, 0);
+        atCeiling2.setNum(22);
+        policyCache.updatePolicy(atCeiling2);
+        fencedService.executeScaling();
+        verify(monitor, times(2)).onExternalScaleApplied();
+
+        ScalePolicyDO sameCountWindow = windowPolicy(20, now.minusSeconds(60), now.plusSeconds(60));
+        sameCountWindow.setSort(0);
+        atCeiling2.setSort(1);
+        policyCache.updatePolicy(atCeiling2);
+        policyCache.updatePolicy(sameCountWindow);
+        fencedService.executeScaling();
+        verify(monitor, times(2)).onExternalScaleApplied();
     }
 
     private ScalePolicyDO windowPolicy(final int num, final Instant begin, final Instant end) {
