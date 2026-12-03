@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.service.register;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.admin.config.properties.DivideRegistrationProperties;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.model.entity.MetaDataDO;
 import org.apache.shenyu.admin.model.entity.SelectorDO;
@@ -51,6 +52,8 @@ import java.util.stream.Collectors;
 @Service
 public class ShenyuClientRegisterDivideServiceImpl extends AbstractContextPathRegisterService {
 
+    private DivideRegistrationProperties divideRegistrationProperties;
+
     @Override
     public String rpcType() {
         return RpcTypeEnum.HTTP.getName();
@@ -63,7 +66,10 @@ public class ShenyuClientRegisterDivideServiceImpl extends AbstractContextPathRe
 
     @Override
     protected String ruleHandler() {
-        return new DivideRuleHandle().toJson();
+        DivideRuleHandle ruleHandle = DivideRuleHandle.newInstance();
+        ruleHandle.setRetry(divideRegistrationProperties.getRetry());
+        ruleHandle.setTimeout(divideRegistrationProperties.getTimeout());
+        return ruleHandle.toJson();
     }
 
     @Override

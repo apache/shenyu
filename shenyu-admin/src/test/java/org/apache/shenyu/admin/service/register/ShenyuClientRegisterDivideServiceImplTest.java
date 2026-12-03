@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.service.register;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.admin.config.properties.DivideRegistrationProperties;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
 import org.apache.shenyu.admin.mapper.PluginMapper;
@@ -120,6 +121,9 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
     @Mock
     private RegistrationFencingGuard registrationFencingGuard;
 
+    @Mock
+    private DivideRegistrationProperties divideRegistrationProperties;
+
     @BeforeEach
     public void setUp() {
     }
@@ -137,7 +141,24 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
     
     @Test
     public void testRuleHandler() {
-        assertEquals(new DivideRuleHandle().toJson(), shenyuClientRegisterDivideService.ruleHandler());
+        DivideRegistrationProperties properties = new DivideRegistrationProperties();
+        ReflectionTestUtils.setField(shenyuClientRegisterDivideService, "divideRegistrationProperties", properties);
+        DivideRuleHandle expected = DivideRuleHandle.newInstance();
+        expected.setRetry(properties.getRetry());
+        expected.setTimeout(properties.getTimeout());
+        assertEquals(expected.toJson(), shenyuClientRegisterDivideService.ruleHandler());
+    }
+
+    @Test
+    public void testRuleHandlerWithRegistrationOverrides() {
+        DivideRegistrationProperties properties = new DivideRegistrationProperties();
+        properties.setRetry(5);
+        properties.setTimeout(8000L);
+        ReflectionTestUtils.setField(shenyuClientRegisterDivideService, "divideRegistrationProperties", properties);
+        DivideRuleHandle expected = DivideRuleHandle.newInstance();
+        expected.setRetry(5);
+        expected.setTimeout(8000L);
+        assertEquals(expected.toJson(), shenyuClientRegisterDivideService.ruleHandler());
     }
     
     @Test
