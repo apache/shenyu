@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.ai.common.config;
 
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
 import org.apache.shenyu.common.dto.convert.rule.AiStructuredOutputConfig;
+import org.apache.shenyu.common.dto.convert.rule.AiEvaluationRouteConfig;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -86,6 +87,11 @@ public class AiCommonConfig {
      */
     private AiStructuredOutputConfig structuredOutput;
 
+    /**
+     * Opt-in evaluation sample export of the route (issue #8256); {@code null} means disabled.
+     */
+    private AiEvaluationRouteConfig evaluation;
+
     public AiCommonConfig() {
     }
 
@@ -109,6 +115,7 @@ public class AiCommonConfig {
         this.protocol = other.getProtocol();
         this.requestBodyOverrides = copyRequestBodyOverrides(other.getRequestBodyOverrides());
         this.requestBodyForceOverride = other.getRequestBodyForceOverride();
+        this.evaluation = copyEvaluation(other.getEvaluation());
         this.structuredOutput = copyStructuredOutput(other.getStructuredOutput());
     }
 
@@ -116,6 +123,21 @@ public class AiCommonConfig {
      * Defensive copy of the nested structured-output policy: the DTO is Gson-parsed
      * and mutable, so a config copy must never share the nested instance.
      */
+    /**
+     * Defensive copy of the evaluation route switch: the Gson-parsed DTO is mutable,
+     * so a request-local config copy must never share it with the cached selector handle.
+     */
+    private static AiEvaluationRouteConfig copyEvaluation(final AiEvaluationRouteConfig config) {
+        if (Objects.isNull(config)) {
+            return null;
+        }
+        AiEvaluationRouteConfig copy = new AiEvaluationRouteConfig();
+        copy.setEnabled(config.getEnabled());
+        copy.setSampleRate(config.getSampleRate());
+        copy.setIncludeIdentity(config.getIncludeIdentity());
+        return copy;
+    }
+
     private static AiStructuredOutputConfig copyStructuredOutput(final AiStructuredOutputConfig config) {
         if (Objects.isNull(config)) {
             return null;
@@ -328,6 +350,24 @@ public class AiCommonConfig {
     }
 
     /**
+     * Get the opt-in evaluation sample export policy of the route.
+     *
+     * @return evaluation route config, or {@code null} when disabled
+     */
+    public AiEvaluationRouteConfig getEvaluation() {
+        return evaluation;
+    }
+
+    /**
+     * Set the opt-in evaluation sample export policy of the route.
+     *
+     * @param evaluation evaluation route config
+     */
+    public void setEvaluation(final AiEvaluationRouteConfig evaluation) {
+        this.evaluation = copyEvaluation(evaluation);
+    }
+
+    /**
      * merge with another config.
      *
      * @param overlay overlay config
@@ -348,6 +388,7 @@ public class AiCommonConfig {
         this.setRequestBodyOverrides(Optional.ofNullable(overlay.getRequestBodyOverrides()).orElse(this.getRequestBodyOverrides()));
         this.setRequestBodyForceOverride(Optional.ofNullable(overlay.getRequestBodyForceOverride()).orElse(this.getRequestBodyForceOverride()));
         this.setStructuredOutput(Optional.ofNullable(overlay.getStructuredOutput()).orElse(this.getStructuredOutput()));
+        this.setEvaluation(Optional.ofNullable(overlay.getEvaluation()).orElse(this.getEvaluation()));
         return this;
     }
 
