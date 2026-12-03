@@ -398,4 +398,56 @@ public class SwaggerDocParserTest {
         assertEquals(List.of("page"), parameters.get(1).getRefs().stream().map(DocParameter::getName).toList());
         assertEquals("integer", parameters.get(1).getRefs().get(0).getType());
     }
+
+    @Test
+    void skipsUnresolvableResponseReferenceAndFallsBackToNextSuccessResponse() {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "openapi": "3.1.0",
+                  "info": {"title": "Orders", "version": "1"},
+                  "paths": {"/orders": {"post": {
+                    "responses": {
+                      "201": {"content": {"application/json": {
+                        "schema": {"$ref": "./shared.yaml#/components/schemas/Accepted"}
+                      }}},
+                      "202": {"content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/Created"}
+                      }}}
+                    }
+                  }}},
+                  "components": {"schemas": {"Created": {"type": "object", "properties": {
+                    "createdId": {"type": "integer"}
+                  }}}}
+                }
+                """, JsonObject.class);
+
+        DocItem item = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems().get(0);
+        assertEquals(List.of("createdId"), item.getResponseParameters().stream()
+                .map(DocParameter::getName).toList());
+    }
+
+    @Test
+    void skipsArrayResponseWithoutObjectItems() {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "openapi": "3.0.3",
+                  "info": {"title": "Orders", "version": "1"},
+                  "paths": {"/orders": {"get": {
+                    "responses": {
+                      "200": {"content": {"application/json": {"schema": {"type": "array"}}}},
+                      "202": {"content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/Created"}
+                      }}}
+                    }
+                  }}},
+                  "components": {"schemas": {"Created": {"type": "object", "properties": {
+                    "createdId": {"type": "integer"}
+                  }}}}
+                }
+                """, JsonObject.class);
+
+        DocItem item = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems().get(0);
+        assertEquals(List.of("createdId"), item.getResponseParameters().stream()
+                .map(DocParameter::getName).toList());
+    }
 }

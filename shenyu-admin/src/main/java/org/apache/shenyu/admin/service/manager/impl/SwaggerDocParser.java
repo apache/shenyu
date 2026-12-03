@@ -270,7 +270,7 @@ public class SwaggerDocParser implements DocParser {
     protected List<DocParameter> buildResponseParameterList(final JsonObject docInfo, 
                                                           final JsonObject docRoot, 
                                                           final SwaggerVersion version) {
-        RefInfo refInfo = getResponseRefInfo(docInfo, version);
+        RefInfo refInfo = getResponseRefInfo(docInfo, docRoot, version);
         List<DocParameter> respParameterList = Collections.emptyList();
         
         if (Objects.nonNull(refInfo)) {
@@ -356,10 +356,11 @@ public class SwaggerDocParser implements DocParser {
      * Simple object return, pure array return.
      *
      * @param docInfo docInfo
+     * @param docRoot docRoot
      * @param version version
      * @return RefInfo
      */
-    protected RefInfo getResponseRefInfo(final JsonObject docInfo, final SwaggerVersion version) {
+    protected RefInfo getResponseRefInfo(final JsonObject docInfo, final JsonObject docRoot, final SwaggerVersion version) {
         JsonObject responses = docInfo.getAsJsonObject("responses");
         if (Objects.isNull(responses)) {
             return null;
@@ -367,20 +368,32 @@ public class SwaggerDocParser implements DocParser {
         return responses.entrySet().stream()
                 .filter(entry -> SUCCESS_STATUS_CODE.matcher(entry.getKey()).matches() && entry.getValue().isJsonObject())
                 .sorted(Map.Entry.comparingByKey())
-                .map(entry -> getResponseSchemaRef(entry.getValue().getAsJsonObject(), version))
+                .map(entry -> getResponseSchemaRef(entry.getValue().getAsJsonObject(), docRoot, version))
                 .filter(Objects::nonNull)
                 .findFirst()
                 .orElse(null);
     }
 
-    private RefInfo getResponseSchemaRef(final JsonObject response, final SwaggerVersion version) {
+    private RefInfo getResponseSchemaRef(final JsonObject response, final JsonObject docRoot, final SwaggerVersion version) {
         if (version == SwaggerVersion.V2) {
-            return getRefInfo(response.get("schema"), version);
+            return getRefInfo(response.get("schema"), docRoot, version);
         }
         return Optional.ofNullable(response.getAsJsonObject("content"))
                 .map(content -> content.getAsJsonObject("application/json"))
-                .map(media -> getRefInfo(media.get("schema"), version))
+                .map(media -> getRefInfo(media.get("schema"), docRoot, version))
                 .orElse(null);
+    }
+
+    private RefInfo getRefInfo(final JsonElement schema, final JsonObject docRoot, final SwaggerVersion version) {
+        RefInfo refInfo = getRefInfo(schema, version);
+        if (Objects.isNull(refInfo)) {
+            return null;
+        }
+        JsonObject schemaDefinitions = getSchemaDefinitions(docRoot, version);
+        if (Objects.isNull(schemaDefinitions) || Objects.isNull(schemaDefinitions.getAsJsonObject(refInfo.ref))) {
+            return null;
+        }
+        return refInfo;
     }
 
     private RefInfo getRefInfo(final JsonElement schema, final SwaggerVersion version) {
