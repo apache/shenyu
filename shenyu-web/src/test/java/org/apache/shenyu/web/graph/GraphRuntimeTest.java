@@ -26,6 +26,7 @@ import org.apache.shenyu.common.dto.GraphNodeData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.graph.GraphLimits;
 import org.apache.shenyu.common.graph.GraphValidationException;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
@@ -271,6 +272,17 @@ class GraphRuntimeTest {
         StepVerifier.create(handler(List.of(legacy), graphDispatcher(() -> broken)).handle(exchange()))
                 .expectErrorMessage("failure").verify();
         assertEquals(1, legacyCalls.get());
+    }
+
+    @Test
+    void appliesNodeLimitForEachBind() {
+        final GraphPlanBinder binder = new GraphPlanBinder();
+        final GraphData graph = linear("leaf");
+        final List<ShenyuPlugin> plugins = List.of(counting("leaf", new AtomicInteger()));
+        final GraphLimits strict = new GraphLimits(1, 16, 32, 64, 8, 8, 32);
+        final GraphValidationException error = assertThrows(GraphValidationException.class, () -> binder.bind(graph, plugins, strict));
+        assertTrue(error.getViolations().contains("graph 'graph' has 2 nodes, exceeding max 1"));
+        assertEquals("graph", binder.bind(graph, plugins).getGraphId());
     }
 
     @Test

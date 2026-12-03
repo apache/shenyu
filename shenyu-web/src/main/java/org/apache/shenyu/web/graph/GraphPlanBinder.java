@@ -24,6 +24,7 @@ import org.apache.shenyu.common.dto.GraphData;
 import org.apache.shenyu.common.dto.GraphNodeData;
 import org.apache.shenyu.common.enums.GraphNodeTypeEnum;
 import org.apache.shenyu.common.graph.GraphCompiler;
+import org.apache.shenyu.common.graph.GraphLimits;
 import org.apache.shenyu.common.graph.GraphPlan;
 import org.apache.shenyu.common.graph.GraphValidator;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
@@ -53,13 +54,25 @@ public final class GraphPlanBinder {
      * @return an independent runtime topology snapshot
      */
     public BoundGraphPlan bind(final GraphData graph, final List<ShenyuPlugin> plugins) {
+        return bind(graph, plugins, GraphLimits.defaults());
+    }
+
+    /**
+     * Compile a candidate revision using the deployment limits in effect for this bind.
+     *
+     * @param graph graph definition
+     * @param plugins enabled plugin instances
+     * @param limits validation limits for this revision
+     * @return an independent runtime topology snapshot
+     */
+    public BoundGraphPlan bind(final GraphData graph, final List<ShenyuPlugin> plugins, final GraphLimits limits) {
         Map<String, ShenyuPlugin> catalog = new LinkedHashMap<>();
         for (ShenyuPlugin plugin : plugins) {
             if (Objects.nonNull(catalog.putIfAbsent(plugin.named(), plugin))) {
                 throw new IllegalArgumentException("Duplicate plugin in catalog: " + plugin.named());
             }
         }
-        GraphPlan plan = new GraphCompiler(new GraphValidator(catalog.keySet())).compile(graph);
+        GraphPlan plan = new GraphCompiler(new GraphValidator(limits, catalog.keySet())).compile(graph);
         Map<String, BoundGraphPlan.Node> nodes = new LinkedHashMap<>();
         for (String id : plan.nodeIds()) {
             GraphNodeData node = plan.getNode(id);

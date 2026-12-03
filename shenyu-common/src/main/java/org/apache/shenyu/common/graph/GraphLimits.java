@@ -20,7 +20,8 @@ package org.apache.shenyu.common.graph;
 /**
  * The resource limits applied when validating and compiling a plugin orchestration graph.
  *
- * <p>Defaults are conservative and configurable; they bound compile cost, plan memory,
+ * <p>Each instance is an immutable snapshot of the limits for one validation. The constants
+ * supply fallback values for deployments without overrides. These limits bound compile cost, plan memory,
  * retained-revision memory and internal-dispatch recursion. The values mirror the limit table in
  * {@code docs/plugin-graph-orchestration.md} (issue #7994) section 8.</p>
  *
