@@ -966,6 +966,11 @@ public interface Constants {
     String METRICS_CANARY = "metricsCanary";
 
     /**
+     * The shared HTTP budget elapsed for this request.
+     */
+    String SHARED_HTTP_BUDGET_EXHAUSTED = "sharedHttpBudgetExhausted";
+
+    /**
      * The constant shenyu namespace id.
      */
     String SHENYU_NAMESPACE_ID = "namespaceId";

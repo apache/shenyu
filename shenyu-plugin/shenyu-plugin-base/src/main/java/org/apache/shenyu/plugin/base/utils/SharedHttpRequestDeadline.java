@@ -61,12 +61,12 @@ public final class SharedHttpRequestDeadline {
      */
     public Mono<Void> limit(final Mono<Void> request) {
         return Mono.defer(() -> {
-            long remaining = remainingNanos();
-            if (remaining <= 0) {
+            Duration remaining = remaining();
+            if (remaining.isZero()) {
                 return Mono.error(new Expired());
             }
             Mono<Void> timeout = streamingHeaders.asMono()
-                    .timeout(Duration.ofNanos(remaining), Mono.error(Expired::new)).then(Mono.never());
+                    .timeout(remaining, Mono.error(Expired::new)).then(Mono.never());
             return Mono.firstWithSignal(timeout, request);
         });
     }
@@ -82,6 +82,14 @@ public final class SharedHttpRequestDeadline {
         if (Objects.nonNull(contentType) && contentType.isConcrete() && MediaTypeUtils.isStreamingResponse(contentType)) {
             streamingHeaders.tryEmitEmpty();
         }
+    }
+
+    /**
+     * Time left for an external operation in this request.
+     * @return remaining monotonic duration, or zero after expiry
+     */
+    public Duration remaining() {
+        return Duration.ofNanos(Math.max(0, remainingNanos()));
     }
 
     private long remainingNanos() {

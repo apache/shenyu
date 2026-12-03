@@ -118,6 +118,7 @@ class SharedHttpRequestDeadlineTest {
             final long beforeDivideAge = fixture.admissionAgeAtDivide.get().toMillis();
             assertEquals(shared ? 504 : 200, beforeDivide.status(), beforeDivide.toString());
             assertEquals(beforeDelay + (shared ? 0 : 1), fixture.origin.calls.get());
+            assertEquals(shared ? 1 : 0, fixture.budgetExpirations.get());
             assertTrue(beforeDivideAge >= ROUTE_MILLIS, beforeDivide.toString());
 
             fixture.origin.scenario.set(Scenario.SLOW_HEADERS);
@@ -232,6 +233,7 @@ class SharedHttpRequestDeadlineTest {
             final Observation response = request(fixture.gateway);
             assertEquals(504, response.status(), response.toString());
             assertTrue(response.body().contains("HTTPRoute deadline exceeded"), response.toString());
+            assertEquals(0, fixture.budgetExpirations.get());
         }
     }
 
@@ -353,6 +355,8 @@ class SharedHttpRequestDeadlineTest {
 
         private final AtomicReference<Duration> admissionAgeAtDivide = new AtomicReference<>();
 
+        private final AtomicInteger budgetExpirations = new AtomicInteger();
+
         private final AtomicInteger committedStatus = new AtomicInteger();
 
         private final ConnectionProvider pool;
@@ -393,7 +397,11 @@ class SharedHttpRequestDeadlineTest {
                         return Mono.empty();
                     });
                 }
-                return queue.observeAdmission(exchange, handler, origin.scenario);
+                return queue.observeAdmission(exchange, handler, origin.scenario).doOnError(error -> {
+                    if (Boolean.TRUE.equals(exchange.getAttribute(Constants.SHARED_HTTP_BUDGET_EXHAUSTED))) {
+                        budgetExpirations.incrementAndGet();
+                    }
+                });
             }).exceptionHandler(new GlobalErrorHandler()).build())).bindNow();
         }
 

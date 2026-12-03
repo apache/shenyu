@@ -138,7 +138,9 @@ public class DividePlugin extends AbstractShenyuPlugin {
         if (addShared) {
             SharedHttpRequestDeadline shared = new SharedHttpRequestDeadline(exchange, sharedMillis);
             exchange.getAttributes().put(SharedHttpRequestDeadline.ATTRIBUTE, shared);
-            timed = shared.limit(timed).doFinally(signal -> exchange.getAttributes().remove(SharedHttpRequestDeadline.ATTRIBUTE, shared));
+            timed = shared.limit(timed)
+                    .doOnError(SharedHttpRequestDeadline.Expired.class, error -> exchange.getAttributes().put(Constants.SHARED_HTTP_BUDGET_EXHAUSTED, true))
+                    .doFinally(signal -> exchange.getAttributes().remove(SharedHttpRequestDeadline.ATTRIBUTE, shared));
         }
         return timed.doOnError(ResponseStatusException.class, error -> {
             if (HttpStatus.GATEWAY_TIMEOUT.equals(error.getStatusCode())) {
