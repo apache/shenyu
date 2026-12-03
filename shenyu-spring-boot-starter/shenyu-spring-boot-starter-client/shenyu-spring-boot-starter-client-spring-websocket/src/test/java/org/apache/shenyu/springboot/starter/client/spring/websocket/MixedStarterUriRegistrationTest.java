@@ -23,9 +23,13 @@ import org.apache.shenyu.client.core.register.ApiBean;
 import org.apache.shenyu.client.core.register.ClientRegisterConfig;
 import org.apache.shenyu.client.core.register.ShenyuClientRegisterRepositoryFactory;
 import org.apache.shenyu.client.core.register.extractor.RpcApiBeansExtractor;
+import org.apache.shenyu.client.core.register.registrar.MateDataApiRegistrarImpl;
 import org.apache.shenyu.client.core.register.registrar.UriApiRegistrarImplImpl;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
+import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.register.client.api.ShenyuClientRegisterRepository;
+import org.apache.shenyu.register.common.dto.ApiDocRegisterDTO;
+import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 import org.apache.shenyu.register.common.dto.URIRegisterDTO;
 import org.apache.shenyu.springboot.starter.client.springmvc.ShenyuSpringMvcClientConfiguration;
 import org.junit.jupiter.api.Test;
@@ -35,15 +39,21 @@ import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
-/** URI publication with both the MVC and WebSocket starters in one context. */
+/** API and URI publication with both the MVC and WebSocket starters in one context. */
 class MixedStarterUriRegistrationTest {
 
     @Test
@@ -53,16 +63,7 @@ class MixedStarterUriRegistrationTest {
                 MockedStatic<ShenyuClientRegisterRepositoryFactory> factory = mockStatic(ShenyuClientRegisterRepositoryFactory.class)) {
             singleton.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(publisher);
             factory.when(() -> ShenyuClientRegisterRepositoryFactory.newInstance(any())).thenReturn(mock(ShenyuClientRegisterRepository.class));
-            new ApplicationContextRunner().withUserConfiguration(ClientRegisterConfiguration.class)
-                    .withConfiguration(AutoConfigurations.of(ConfigurationPropertiesAutoConfiguration.class,
-                            ShenyuSpringWebSocketClientConfiguration.class, ShenyuSpringMvcClientConfiguration.class))
-                    .withBean(RpcApiBeansExtractor.class, () -> mock(RpcApiBeansExtractor.class))
-                    .withPropertyValues("shenyu.register.registerType=http", "shenyu.register.serverLists=http://localhost:9095",
-                            "shenyu.client.websocket.props[contextPath]=/websocket", "shenyu.client.websocket.props[appName]=websocket",
-                            "shenyu.client.websocket.props[port]=8001",
-                            "shenyu.client.http.props[appName]=http-fixture", "shenyu.client.http.props[contextPath]=/http",
-                            "shenyu.client.http.props[host]=127.0.0.1", "shenyu.client.http.props[port]=8080", "shenyu.client.http.props[protocol]=https://",
-                            "shenyu.client.websocket.props[host]=127.0.0.2", "shenyu.client.websocket.props[protocol]=wss://")
+            mixedStarters().withBean(RpcApiBeansExtractor.class, () -> mock(RpcApiBeansExtractor.class))
                     .run(context -> {
                         assertThat(context).hasNotFailed();
                         assertEquals(RpcTypeEnum.HTTP, context.getBean(ClientRegisterConfig.class).getRpcTypeEnum());
@@ -88,6 +89,73 @@ class MixedStarterUriRegistrationTest {
                         assertEquals(8001, websocket.getPort());
                     });
         }
+    }
+
+    @Test
+    void testApiRegistrationsUseEachStarterConfiguration() throws Exception {
+        ApiBean http = endpoint(RpcTypeEnum.HTTP);
+        ApiBean websocket = endpoint(RpcTypeEnum.WEB_SOCKET);
+        RpcApiBeansExtractor extractor = mock(RpcApiBeansExtractor.class);
+        when(extractor.extract(any())).thenReturn(List.of(http, websocket));
+        ShenyuClientRegisterEventPublisher publisher = mock(ShenyuClientRegisterEventPublisher.class);
+        try (MockedStatic<ShenyuClientRegisterEventPublisher> singleton = mockStatic(ShenyuClientRegisterEventPublisher.class);
+                MockedStatic<ShenyuClientRegisterRepositoryFactory> factory = mockStatic(ShenyuClientRegisterRepositoryFactory.class)) {
+            singleton.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(publisher);
+            factory.when(() -> ShenyuClientRegisterRepositoryFactory.newInstance(any())).thenReturn(mock(ShenyuClientRegisterRepository.class));
+            mixedStarters().withBean(RpcApiBeansExtractor.class, () -> extractor)
+                    .withPropertyValues("shenyu.namespace=blue;green", "shenyu.client.websocket.props[addPrefixed]=true")
+                    .run(context -> {
+                        assertThat(context).hasNotFailed();
+                        websocket.setStatus(ApiBean.Status.REGISTRABLE_BEAN);
+                        context.getBean(MateDataApiRegistrarImpl.class).register(websocket);
+                        assertAll(() -> verifyMetadata(publisher), () -> verifyDocs(publisher));
+                    });
+        }
+    }
+
+    private static void verifyMetadata(final ShenyuClientRegisterEventPublisher publisher) {
+        ArgumentCaptor<MetaDataRegisterDTO> metadata = ArgumentCaptor.forClass(MetaDataRegisterDTO.class);
+        verify(publisher, times(6)).publishEvent(metadata.capture());
+        for (String namespace : List.of("blue", "green")) {
+            assertThat(metadata.getAllValues()).filteredOn(event -> namespace.equals(event.getNamespaceId()))
+                    .extracting(MetaDataRegisterDTO::getRpcType, MetaDataRegisterDTO::getPath, MetaDataRegisterDTO::getRuleName,
+                            MetaDataRegisterDTO::getAppName, MetaDataRegisterDTO::getHost, MetaDataRegisterDTO::getPort, MetaDataRegisterDTO::getAddPrefixed)
+                    .containsExactly(tuple("http", "/http/service/read", "/http/service/read", "http-fixture", "127.0.0.1", 8080, false),
+                            tuple("websocket", "/websocket/service/read", "/websocket/service/read", "websocket", "127.0.0.2", 8001, true),
+                            tuple("websocket", "/websocket/service", "/websocket/service", "websocket", "127.0.0.2", 8001, true));
+        }
+    }
+
+    private static void verifyDocs(final ShenyuClientRegisterEventPublisher publisher) {
+        ArgumentCaptor<ApiDocRegisterDTO> docs = ArgumentCaptor.forClass(ApiDocRegisterDTO.class);
+        verify(publisher, times(2)).publishEvent(docs.capture());
+        assertThat(docs.getAllValues()).extracting(ApiDocRegisterDTO::getRpcType, ApiDocRegisterDTO::getApiPath)
+                .containsExactly(tuple("http", "/http/service/read"), tuple("websocket", "/websocket/service/read"));
+        ApiDocRegisterDTO wsDoc = docs.getAllValues().get(1);
+        assertEquals("/websocket", wsDoc.getContextPath());
+        assertEquals("/websocket/service/read", GsonUtils.getInstance().toObjectMap(wsDoc.getDocument()).get("operationId"));
+        ApiDocRegisterDTO.ApiExt ext = GsonUtils.getInstance().fromJson(wsDoc.getExt(), ApiDocRegisterDTO.ApiExt.class);
+        assertEquals("127.0.0.2", ext.getHost());
+        assertEquals(8001, ext.getPort());
+        assertTrue(ext.isAddPrefixed());
+    }
+
+    private static ApiBean endpoint(final RpcTypeEnum rpcType) throws NoSuchMethodException {
+        ApiBean bean = new ApiBean(rpcType.getName(), "service", new Object(), "/service");
+        bean.addApiDefinition(Object.class.getMethod("toString"), "/read");
+        return bean;
+    }
+
+    private static ApplicationContextRunner mixedStarters() {
+        return new ApplicationContextRunner().withUserConfiguration(ClientRegisterConfiguration.class)
+                .withConfiguration(AutoConfigurations.of(ConfigurationPropertiesAutoConfiguration.class,
+                        ShenyuSpringWebSocketClientConfiguration.class, ShenyuSpringMvcClientConfiguration.class))
+                .withPropertyValues("shenyu.register.registerType=http", "shenyu.register.serverLists=http://localhost:9095",
+                        "shenyu.client.websocket.props[contextPath]=/websocket", "shenyu.client.websocket.props[appName]=websocket",
+                        "shenyu.client.websocket.props[port]=8001",
+                        "shenyu.client.http.props[appName]=http-fixture", "shenyu.client.http.props[contextPath]=/http",
+                        "shenyu.client.http.props[host]=127.0.0.1", "shenyu.client.http.props[port]=8080", "shenyu.client.http.props[protocol]=https://",
+                        "shenyu.client.websocket.props[host]=127.0.0.2", "shenyu.client.websocket.props[protocol]=wss://");
     }
 
     private static ApiBean registrableBean(final RpcTypeEnum rpcType) {

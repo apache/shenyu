@@ -17,21 +17,34 @@
 
 package org.apache.shenyu.client.core.register.registrar;
 
+import org.apache.shenyu.client.core.disruptor.ShenyuClientRegisterEventPublisher;
 import org.apache.shenyu.client.core.register.ApiBean;
 import org.apache.shenyu.client.core.register.ClientRegisterConfig;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.register.common.dto.ApiDocRegisterDTO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.mockito.MockedStatic;
 
-import java.lang.reflect.Method;
+import java.util.List;
 import java.util.Map;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 public class ApiDocRegistrarImplTest {
+
+    private final ShenyuClientRegisterEventPublisher publisher = mock(ShenyuClientRegisterEventPublisher.class);
 
     private ApiDocRegistrarImpl dubboRegistrar;
 
@@ -41,9 +54,12 @@ public class ApiDocRegistrarImplTest {
 
     @BeforeEach
     public void init() {
-        dubboRegistrar = new ApiDocRegistrarImpl(new DubboClientRegisterConfig());
-        httpRegistrar = new ApiDocRegistrarImpl(new HttpClientRegisterConfig());
-        grpcRegistrar = new ApiDocRegistrarImpl(new GrpcClientRegisterConfig());
+        try (MockedStatic<ShenyuClientRegisterEventPublisher> singleton = mockStatic(ShenyuClientRegisterEventPublisher.class)) {
+            singleton.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(publisher);
+            dubboRegistrar = new ApiDocRegistrarImpl(new DubboClientRegisterConfig());
+            httpRegistrar = new ApiDocRegistrarImpl(new HttpClientRegisterConfig());
+            grpcRegistrar = new ApiDocRegistrarImpl(new GrpcClientRegisterConfig());
+        }
     }
 
     @Test
@@ -55,7 +71,7 @@ public class ApiDocRegistrarImplTest {
 
         apiBean.addApiDefinition(TestDubboService.class.getMethod("findById", String.class), "/findById");
 
-        String document = invokeGetDocument(dubboRegistrar, apiBean.getApiDefinitions().get(0));
+        String document = publish(dubboRegistrar, apiBean).getDocument();
 
         // RPC document should use requestParameters/responseParameters (not parameters/responseType)
         Map<String, Object> docMap = GsonUtils.getInstance().toObjectMap(document);
@@ -74,7 +90,7 @@ public class ApiDocRegistrarImplTest {
 
         apiBean.addApiDefinition(TestHttpService.class.getMethod("findById", String.class), "/findById");
 
-        String document = invokeGetDocument(httpRegistrar, apiBean.getApiDefinitions().get(0));
+        String document = publish(httpRegistrar, apiBean).getDocument();
 
         // HTTP document should also use requestParameters/responseParameters
         Map<String, Object> docMap = GsonUtils.getInstance().toObjectMap(document);
@@ -93,7 +109,7 @@ public class ApiDocRegistrarImplTest {
 
         apiBean.addApiDefinition(TestGrpcService.class.getMethod("findById", String.class), "/findById");
 
-        String document = invokeGetDocument(grpcRegistrar, apiBean.getApiDefinitions().get(0));
+        String document = publish(grpcRegistrar, apiBean).getDocument();
 
         // gRPC document should use requestParameters/responseParameters
         Map<String, Object> docMap = GsonUtils.getInstance().toObjectMap(document);
@@ -116,7 +132,7 @@ public class ApiDocRegistrarImplTest {
         String customDoc = "{\"tags\":[\"custom\"],\"operationId\":\"/custom\"}";
         apiBean.getApiDefinitions().get(0).addProperties("document", customDoc);
 
-        String document = invokeGetDocument(dubboRegistrar, apiBean.getApiDefinitions().get(0));
+        String document = publish(dubboRegistrar, apiBean).getDocument();
 
         // Should return the custom document as-is
         Map<String, Object> docMap = GsonUtils.getInstance().toObjectMap(document);
@@ -136,27 +152,11 @@ public class ApiDocRegistrarImplTest {
         String rpcExt = "{\"group\":\"test-group\",\"version\":\"1.0.0\"}";
         apiDefinition.addProperties("rpcExt", rpcExt);
 
-        String ext = invokeGetExt(dubboRegistrar, apiDefinition);
+        String ext = publish(dubboRegistrar, apiBean).getExt();
 
         Map<String, Object> extMap = GsonUtils.getInstance().toObjectMap(ext);
         assertThat(extMap.get("rpcExt"), is(rpcExt));
     }
-
-    @SuppressWarnings("unchecked")
-    private String invokeGetDocument(final ApiDocRegistrarImpl registrar, final ApiBean.ApiDefinition api) throws Exception {
-        Method getDocumentMethod = ApiDocRegistrarImpl.class.getDeclaredMethod("getDocument", ApiBean.ApiDefinition.class);
-        getDocumentMethod.setAccessible(true);
-        return (String) getDocumentMethod.invoke(registrar, api);
-    }
-
-    @SuppressWarnings("unchecked")
-    private String invokeGetExt(final ApiDocRegistrarImpl registrar, final ApiBean.ApiDefinition api) throws Exception {
-        Method getExtMethod = ApiDocRegistrarImpl.class.getDeclaredMethod("getExt", ApiBean.ApiDefinition.class);
-        getExtMethod.setAccessible(true);
-        return (String) getExtMethod.invoke(registrar, api);
-    }
-
-    // --- Inner types (must be after all methods per checkstyle InnerTypeLast) ---
 
     @Test
     void testProduceAndConsumeReadTheKeysTheSpringMvcExtractorWrites() throws Exception {
@@ -170,13 +170,48 @@ public class ApiDocRegistrarImplTest {
         definition.addProperties("produces", "application/json");
         definition.addProperties("consumes", "application/xml");
 
-        Method getProduce = ApiDocRegistrarImpl.class.getDeclaredMethod("getProduce", ApiBean.ApiDefinition.class);
-        getProduce.setAccessible(true);
-        Method getConsume = ApiDocRegistrarImpl.class.getDeclaredMethod("getConsume", ApiBean.ApiDefinition.class);
-        getConsume.setAccessible(true);
+        ApiDocRegisterDTO doc = publish(httpRegistrar, apiBean);
+        assertEquals("application/json", doc.getProduce());
+        assertEquals("application/xml", doc.getConsume());
+    }
 
-        assertEquals("application/json", getProduce.invoke(httpRegistrar, definition));
-        assertEquals("application/xml", getConsume.invoke(httpRegistrar, definition));
+    @Test
+    void testSingleConfigurationStillServesCustomExtractor() throws Exception {
+        ClientRegisterConfig http = new HttpClientRegisterConfig();
+        ApiBean bean = new ApiBean("custom", "test", new TestHttpService(), "/service");
+        bean.addApiDefinition(TestHttpService.class.getMethod("findById", String.class), "/find");
+        bean.getApiDefinitions().get(0).addProperties("document", "{}");
+        try (MockedStatic<ShenyuClientRegisterEventPublisher> singleton = mockStatic(ShenyuClientRegisterEventPublisher.class)) {
+            singleton.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(publisher);
+            ApiDocRegisterDTO doc = publish(new ApiDocRegistrarImpl(http, List.of(http)), bean);
+            assertEquals("/http/service/find", doc.getApiPath());
+            assertEquals("{}", doc.getDocument());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testMixedProtocolsRequireOneMatchingConfigurationBeforePublishing(final boolean duplicate) throws Exception {
+        ClientRegisterConfig http = new HttpClientRegisterConfig();
+        List<ClientRegisterConfig> configs = duplicate ? List.of(http, new GrpcClientRegisterConfig(), new GrpcClientRegisterConfig())
+                : List.of(http, new DubboClientRegisterConfig());
+        ApiBean grpc = new ApiBean("grpc", "test", new TestGrpcService(), "/service");
+        grpc.addApiDefinition(TestGrpcService.class.getMethod("findById", String.class), "/find");
+        try (MockedStatic<ShenyuClientRegisterEventPublisher> singleton = mockStatic(ShenyuClientRegisterEventPublisher.class)) {
+            singleton.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(publisher);
+            for (ApiRegistrar registrar : List.of(new ApiDocRegistrarImpl(http, configs), new MateDataApiRegistrarImpl(http, configs))) {
+                IllegalStateException error = assertThrows(IllegalStateException.class, () -> registrar.register(grpc.copy()));
+                assertEquals("API registration requires one client configuration for RPC type grpc", error.getMessage());
+            }
+        }
+        verifyNoInteractions(publisher);
+    }
+
+    private ApiDocRegisterDTO publish(final ApiDocRegistrarImpl registrar, final ApiBean bean) {
+        registrar.register(bean);
+        ArgumentCaptor<ApiDocRegisterDTO> doc = ArgumentCaptor.forClass(ApiDocRegisterDTO.class);
+        verify(publisher).publishEvent(doc.capture());
+        return doc.getValue();
     }
 
     public static class TestDubboService {
