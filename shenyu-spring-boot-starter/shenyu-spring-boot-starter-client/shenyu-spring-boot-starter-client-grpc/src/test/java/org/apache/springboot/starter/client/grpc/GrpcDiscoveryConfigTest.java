@@ -79,6 +79,8 @@ class GrpcDiscoveryConfigTest {
                             ShenyuGrpcClientConfiguration.class, ShenyuGrpcDiscoveryConfiguration.class))
                     .withUserConfiguration(additionalConfigurations)
                     .withPropertyValues(
+                            "shenyu.register.registerType=http",
+                            "shenyu.register.serverLists=http://localhost:9095",
                             "spring.application.name=discovery-test",
                             "shenyu.namespace=grpc-discovery-test",
                             "shenyu.discovery.register=true",

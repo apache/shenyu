@@ -64,6 +64,8 @@ class WebSocketDiscoveryConfigTest {
                             ShenyuSpringWebSocketClientConfiguration.class, ShenyuSpringWebSocketDiscoveryConfiguration.class))
                     .withUserConfiguration(additionalConfigurations)
                     .withPropertyValues(
+                            "shenyu.register.registerType=http",
+                            "shenyu.register.serverLists=http://localhost:9095",
                             "shenyu.discovery.serverList=127.0.0.1:8848",
                             "shenyu.client.http.props[appName]=test",
                             "shenyu.client.http.props[contextPath]=/api",
