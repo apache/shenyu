@@ -78,9 +78,24 @@ class ScopedRelayTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_uri_defaults_missing_and_null_event_to_register(self):
+        for fields in ({}, {"eventType": None}):
+            with self.subTest(fields=fields):
+                self.admin.post.reset_mock()
+                status, body, _ = self.post(URI_PATH, {**self.uri, **fields})
+                self.assertEqual((200, b"success"), (status, body))
+                self.admin.post.assert_called_once_with(URI_PATH, dict(self.uri, eventType="REGISTER"), version="1")
+
+    def test_uri_rejects_other_empty_event_values(self):
+        for event in ("", False):
+            with self.subTest(event=event):
+                self.assertEqual(400, self.post(URI_PATH, dict(self.uri, eventType=event))[0])
+        self.admin.post.assert_not_called()
+
     def test_offline_requires_the_event_the_receiver_dispatches(self):
-        status, _, _ = self.post(OFFLINE_PATH, {**self.target, "rpcType": "http", "eventType": "DELETED"})
-        self.assertEqual(400, status)
+        for event in ("DELETED", None):
+            with self.subTest(event=event):
+                self.assertEqual(400, self.post(OFFLINE_PATH, dict(self.target, rpcType="http", eventType=event))[0])
         self.admin.post.assert_not_called()
 
     def test_client_lifecycle_messages(self):

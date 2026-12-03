@@ -116,11 +116,12 @@ class Binding:
         else:
             if body.get("protocol", self.protocol) != self.protocol:
                 raise Rejected(403, "upstream protocol is outside the binding")
+            event = body.get("eventType")
             if operation == OFFLINE_PATH:
-                event = body.get("eventType")
                 allowed = ("OFFLINE",)
             elif operation == URI_PATH:
-                event = body.get("eventType", "REGISTER")
+                if event is None:
+                    event = "REGISTER"
                 allowed = ("REGISTER", "HEARTBEAT")
             else:
                 raise Rejected(404, "unknown registration operation")
