@@ -115,7 +115,7 @@ public class AiCommonConfig {
         this.protocol = other.getProtocol();
         this.requestBodyOverrides = copyRequestBodyOverrides(other.getRequestBodyOverrides());
         this.requestBodyForceOverride = other.getRequestBodyForceOverride();
-        this.evaluation = other.getEvaluation();
+        this.evaluation = copyEvaluation(other.getEvaluation());
         this.structuredOutput = copyStructuredOutput(other.getStructuredOutput());
     }
 
@@ -123,6 +123,21 @@ public class AiCommonConfig {
      * Defensive copy of the nested structured-output policy: the DTO is Gson-parsed
      * and mutable, so a config copy must never share the nested instance.
      */
+    /**
+     * Defensive copy of the evaluation route switch: the Gson-parsed DTO is mutable,
+     * so a request-local config copy must never share it with the cached selector handle.
+     */
+    private static AiEvaluationRouteConfig copyEvaluation(final AiEvaluationRouteConfig config) {
+        if (Objects.isNull(config)) {
+            return null;
+        }
+        AiEvaluationRouteConfig copy = new AiEvaluationRouteConfig();
+        copy.setEnabled(config.getEnabled());
+        copy.setSampleRate(config.getSampleRate());
+        copy.setIncludeIdentity(config.getIncludeIdentity());
+        return copy;
+    }
+
     private static AiStructuredOutputConfig copyStructuredOutput(final AiStructuredOutputConfig config) {
         if (Objects.isNull(config)) {
             return null;
@@ -349,7 +364,7 @@ public class AiCommonConfig {
      * @param evaluation evaluation route config
      */
     public void setEvaluation(final AiEvaluationRouteConfig evaluation) {
-        this.evaluation = evaluation;
+        this.evaluation = copyEvaluation(evaluation);
     }
 
     /**

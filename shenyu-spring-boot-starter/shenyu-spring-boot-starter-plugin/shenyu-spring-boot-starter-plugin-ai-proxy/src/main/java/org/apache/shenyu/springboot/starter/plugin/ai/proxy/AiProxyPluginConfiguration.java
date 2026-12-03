@@ -218,25 +218,28 @@ public class AiProxyPluginConfiguration {
                 .build();
     }
 
-    private AiCallObserver observer(final ObjectProvider<AiCallObserver> provider,
-                                    final ObjectProvider<AiEvaluationSampleManager> evaluationManagers) {
+    AiCallObserver observer(final ObjectProvider<AiCallObserver> provider,
+                            final ObjectProvider<AiEvaluationSampleManager> evaluationManagers) {
         List<AiCallObserver> candidates = provider.stream().toList();
         if (candidates.size() > 1) {
             throw new IllegalStateException("AI terminal observation requires one unambiguous application sink");
         }
         AiCallObserver application = candidates.isEmpty() ? null : candidates.get(0);
         AiEvaluationSampleManager evaluation = evaluationManagers.getIfAvailable();
+        AiCallObserver evaluationSink = Objects.isNull(evaluation) ? null : evaluation::record;
         if (Objects.isNull(application)) {
-            return evaluation;
+            return evaluationSink;
         }
-        if (Objects.isNull(evaluation)) {
+        if (Objects.isNull(evaluationSink)) {
             return application;
         }
         // the application sink stays unambiguous; the gateway's own evaluation
-        // manager is an additional internal observer, not a second application sink
+        // manager is an additional internal observer, not a second application sink.
+        // The manager is not an AiCallObserver bean, so it cannot leak into the
+        // application candidates or into other ObjectProvider<AiCallObserver> consumers.
         return event -> {
             application.record(event);
-            evaluation.record(event);
+            evaluationSink.record(event);
         };
     }
 

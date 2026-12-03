@@ -27,6 +27,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Supplier;
 
 /**
  * The bounded asynchronous exporter of the AI evaluation pipeline (issue #8256).
@@ -42,7 +43,7 @@ import java.util.concurrent.locks.LockSupport;
  */
 public final class AiEvaluationExporter implements AutoCloseable {
 
-    private final LinkedBlockingQueue<AiEvaluationExportRecord> queue;
+    private final LinkedBlockingQueue<PendingExport> queue;
 
     private final int batchSize;
 
@@ -55,6 +56,8 @@ public final class AiEvaluationExporter implements AutoCloseable {
     private final LongAdder dropped = new LongAdder();
 
     private final Thread worker;
+
+    private final Object lifecycle = new Object();
 
     public AiEvaluationExporter(final int queueCapacity, final int batchSize, final AiEvaluationSink sink) {
         this(queueCapacity, batchSize, sink, true);
@@ -77,10 +80,34 @@ public final class AiEvaluationExporter implements AutoCloseable {
      * @param record the versioned export record
      */
     public void offer(final AiEvaluationExportRecord record) {
-        if (queue.offer(record)) {
-            accepted.increment();
-        } else {
-            dropped.increment();
+        enqueue(new PendingExport(record.type(), record.schemaVersion(), record::payloadJson));
+    }
+
+    /**
+     * Queue a record whose payload is serialized on the exporter thread. A failing
+     * serializer drops the record and counts it, never the request that offered it.
+     *
+     * @param type manifest contract type
+     * @param schemaVersion manifest contract version
+     * @param payloadJson lazy payload serializer
+     */
+    public void offer(final AiEvaluationExportRecord.Type type, final String schemaVersion,
+                      final Supplier<String> payloadJson) {
+        enqueue(new PendingExport(type, schemaVersion, payloadJson));
+    }
+
+    private void enqueue(final PendingExport pending) {
+        synchronized (lifecycle) {
+            if (!running.get()) {
+                // closed: a later record would never be drained
+                dropped.increment();
+                return;
+            }
+            if (queue.offer(pending)) {
+                accepted.increment();
+            } else {
+                dropped.increment();
+            }
         }
     }
 
@@ -91,11 +118,23 @@ public final class AiEvaluationExporter implements AutoCloseable {
      * @return the number of exported records
      */
     int drainOnce() {
-        List<AiEvaluationExportRecord> batch = new ArrayList<>(batchSize);
+        List<PendingExport> batch = new ArrayList<>(batchSize);
         queue.drainTo(batch, batchSize);
-        if (!batch.isEmpty()) {
+        if (batch.isEmpty()) {
+            return 0;
+        }
+        List<AiEvaluationExportRecord> records = new ArrayList<>(batch.size());
+        for (PendingExport pending : batch) {
             try {
-                sink.export(batch);
+                records.add(pending.toRecord());
+            } catch (RuntimeException invalidPayload) {
+                // a serializer failure is a drop, visible in the counters
+                dropped.increment();
+            }
+        }
+        if (!records.isEmpty()) {
+            try {
+                sink.export(records);
             } catch (RuntimeException ignored) {
                 // a failing sink drops its batch instead of killing the drain thread
             }
@@ -125,11 +164,31 @@ public final class AiEvaluationExporter implements AutoCloseable {
 
     @Override
     public void close() {
-        running.set(false);
-        worker.interrupt();
-        while (!queue.isEmpty()) {
-            drainOnce();
+        synchronized (lifecycle) {
+            running.set(false);
         }
-        sink.close();
+        worker.interrupt();
+        if (worker.isAlive()) {
+            try {
+                // the worker leaves its loop after the current batch; draining and
+                // closing the sink only afterwards keeps sink calls strictly sequential
+                worker.join();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        synchronized (lifecycle) {
+            while (!queue.isEmpty()) {
+                drainOnce();
+            }
+            sink.close();
+        }
+    }
+
+    private record PendingExport(AiEvaluationExportRecord.Type type, String schemaVersion, Supplier<String> payload) {
+
+        private AiEvaluationExportRecord toRecord() {
+            return new AiEvaluationExportRecord(type, schemaVersion, payload.get());
+        }
     }
 }

@@ -17,12 +17,19 @@
 
 package org.apache.shenyu.springboot.starter.plugin.ai.proxy;
 
+import org.apache.shenyu.common.dto.AgentRequestContext;
+import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
 import org.apache.shenyu.common.metrics.AiCallObserver;
-
+import org.apache.shenyu.common.metrics.AiCallOutcome;
+import org.apache.shenyu.common.metrics.AiTerminalEvent;
+import org.apache.shenyu.common.metrics.AiUsage;
+import org.apache.shenyu.plugin.ai.common.evaluation.AiEvaluationExportRecord;
+import org.apache.shenyu.plugin.ai.common.evaluation.AiEvaluationSink;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.evaluation.AiEvaluationSampleManager;
 import org.apache.shenyu.plugin.ai.common.spring.ai.registry.AiModelFactoryRegistry;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
-import org.apache.shenyu.common.dto.PluginData;
-import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
@@ -61,9 +68,14 @@ import reactor.core.publisher.Flux;
 
 import java.time.Duration;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -146,6 +158,62 @@ class AiProxyPluginConfigurationTest {
                 .run(context -> org.assertj.core.api.Assertions.assertThat(context).hasNotFailed().hasSingleBean(AiProxyPlugin.class));
         contextRunner.withBean("firstSink", AiCallObserver.class, () -> first).withBean("secondSink", AiCallObserver.class, () -> second)
                 .run(context -> org.assertj.core.api.Assertions.assertThat(context).hasFailed());
+    }
+
+    @Test
+    void evaluationEnabledProducesExactlyOneSamplePerTerminalEvent() {
+        final List<AiEvaluationExportRecord> exported = Collections.synchronizedList(new ArrayList<>());
+        contextRunner.withPropertyValues("shenyu.plugins.ai.evaluation.enabled=true")
+                .withBean(AiEvaluationSink.class, () -> exported::addAll)
+                .run(context -> {
+                    org.assertj.core.api.Assertions.assertThat(context).hasNotFailed()
+                            .hasSingleBean(AiEvaluationSampleManager.class);
+                    context.getBean(AiProxyPluginHandler.class).handlerSelector(evaluationSelector("eval-only"));
+                    AiCallObserver composed = context.getBean(AiProxyPluginConfiguration.class).observer(
+                            context.getBeanProvider(AiCallObserver.class),
+                            context.getBeanProvider(AiEvaluationSampleManager.class));
+
+                    composed.record(terminalEvent("eval-only"));
+
+                    await().atMost(5, TimeUnit.SECONDS).during(200, TimeUnit.MILLISECONDS)
+                            .until(() -> exported.size() == 1);
+                    assertTrue(exported.get(0).payloadJson().contains("\"selectorId\":\"eval-only\""));
+                });
+    }
+
+    @Test
+    void evaluationEnabledKeepsAnApplicationObserverWorking() {
+        final AtomicInteger applicationEvents = new AtomicInteger();
+        final List<AiEvaluationExportRecord> exported = Collections.synchronizedList(new ArrayList<>());
+        contextRunner.withPropertyValues("shenyu.plugins.ai.evaluation.enabled=true")
+                .withBean("applicationSink", AiCallObserver.class, () -> event -> applicationEvents.incrementAndGet())
+                .withBean(AiEvaluationSink.class, () -> exported::addAll)
+                .run(context -> {
+                    org.assertj.core.api.Assertions.assertThat(context).hasNotFailed();
+                    context.getBean(AiProxyPluginHandler.class).handlerSelector(evaluationSelector("app-and-eval"));
+                    AiCallObserver composed = context.getBean(AiProxyPluginConfiguration.class).observer(
+                            context.getBeanProvider(AiCallObserver.class),
+                            context.getBeanProvider(AiEvaluationSampleManager.class));
+
+                    composed.record(terminalEvent("app-and-eval"));
+
+                    await().atMost(5, TimeUnit.SECONDS).during(200, TimeUnit.MILLISECONDS)
+                            .until(() -> exported.size() == 1);
+                    assertEquals(1, applicationEvents.get());
+                });
+    }
+
+    private SelectorData evaluationSelector(final String selectorId) {
+        SelectorData selector = new SelectorData();
+        selector.setId(selectorId);
+        selector.setPluginId("ai-proxy");
+        selector.setHandle("{\"evaluation\":{\"enabled\":true,\"sampleRate\":\"1\"}}");
+        return selector;
+    }
+
+    private AiTerminalEvent terminalEvent(final String selectorId) {
+        return new AiTerminalEvent(new AgentRequestContext("req-1", "ai", selectorId, "rule-1"),
+                AiCallOutcome.SUCCESS, 200, 5L, 1, AiUsage.UNKNOWN);
     }
 
     @Test

@@ -22,7 +22,6 @@ import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.dto.convert.rule.AiEvaluationRouteConfig;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
-import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiCallOutcome;
 import org.apache.shenyu.common.metrics.AiTerminalEvent;
 import org.apache.shenyu.common.metrics.AiUsage;
@@ -56,8 +55,17 @@ import java.util.concurrent.ConcurrentHashMap;
  * identity fields. A request id is never an authority — only references the
  * gateway minted can be joined, and forged or expired ones are rejected without
  * creating state.</p>
+ *
+ * <p>The route switch is read from the cached selector handle ({@code DEFAULT_RULE}),
+ * which is the same {@code AiProxyHandle} the plugin resolves; a rule-level overlay
+ * currently cannot carry {@code evaluation}, so both read paths observe the
+ * selector-level switch. If an overlay ever carries it, this read path must move to
+ * the merged request config. The sampler cache is keyed by selector and rebuilt when
+ * the configured rate changes, so an Admin update takes effect without a restart; an
+ * invalid rate keeps the route unsampled until it is fixed, and the handler logs one
+ * warning when the handle is cached.</p>
  */
-public final class AiEvaluationSampleManager implements AiCallObserver {
+public final class AiEvaluationSampleManager {
 
     private static final int MAX_LABEL_VALUE_CHARS = AiEvaluationContract.MAX_LABEL_VALUE_CHARS;
 
@@ -69,7 +77,7 @@ public final class AiEvaluationSampleManager implements AiCallObserver {
 
     private final WindowTinyLFUMap<String, PendingSample> registry;
 
-    private final Map<String, AiEvaluationSampler> samplers = new ConcurrentHashMap<>();
+    private final Map<String, SamplerHolder> samplers = new ConcurrentHashMap<>();
 
     public AiEvaluationSampleManager(final AiProxyPluginHandler handler, final AiEvaluationProperties properties,
                                      final AiEvaluationExporter exporter) {
@@ -80,7 +88,11 @@ public final class AiEvaluationSampleManager implements AiCallObserver {
                 properties.getRegistryCapacity(), false);
     }
 
-    @Override
+    /**
+     * Observe one terminal AI event; sampled routes are exported asynchronously.
+     *
+     * @param event the terminal observation
+     */
     public void record(final AiTerminalEvent event) {
         try {
             AgentRequestContext context = event.context();
@@ -88,7 +100,8 @@ public final class AiEvaluationSampleManager implements AiCallObserver {
             if (Objects.isNull(route) || !Boolean.TRUE.equals(route.getEnabled())) {
                 return;
             }
-            if (!samplerFor(context.getSelectorId(), route).isSampled()) {
+            AiEvaluationSampler sampler = samplerFor(context.getSelectorId(), route.getSampleRate());
+            if (Objects.isNull(sampler) || !sampler.isSampled()) {
                 return;
             }
             boolean identityIncluded = Boolean.TRUE.equals(route.getIncludeIdentity());
@@ -104,8 +117,9 @@ public final class AiEvaluationSampleManager implements AiCallObserver {
                     identityIncluded ? context.getTarget() : null);
             // the recorded tenant authorizes joins but is exported only when allow-listed
             registry.put(sampleId, new PendingSample(context.getTenant()));
-            exporter.offer(new AiEvaluationExportRecord(AiEvaluationExportRecord.Type.SAMPLE,
-                    AiEvaluationContract.SAMPLE_VERSION, JsonUtils.toJson(sample)));
+            // serialization runs on the exporter thread; the request path only queues
+            exporter.offer(AiEvaluationExportRecord.Type.SAMPLE, AiEvaluationContract.SAMPLE_VERSION,
+                    () -> JsonUtils.toJson(sample));
         } catch (RuntimeException ignored) {
             // evaluation must never decide the fate of the request
         }
@@ -153,8 +167,8 @@ public final class AiEvaluationSampleManager implements AiCallObserver {
         AiEvaluationFeedback exported = new AiEvaluationFeedback(feedback.sampleId(), feedback.tenant(),
                 feedback.judgeId(), feedback.evalSetVersion(), feedback.judgeVersion(), feedback.labels(),
                 feedback.submittedAtMillis());
-        exporter.offer(new AiEvaluationExportRecord(AiEvaluationExportRecord.Type.FEEDBACK,
-                AiEvaluationContract.FEEDBACK_VERSION, JsonUtils.toJson(exported)));
+        exporter.offer(AiEvaluationExportRecord.Type.FEEDBACK, AiEvaluationContract.FEEDBACK_VERSION,
+                () -> JsonUtils.toJson(exported));
         return new AiFeedbackJoinResult(status, feedback.sampleId(), feedback.judgeId());
     }
 
@@ -164,8 +178,12 @@ public final class AiEvaluationSampleManager implements AiCallObserver {
         return Objects.isNull(handle) ? null : handle.getEvaluation();
     }
 
-    private AiEvaluationSampler samplerFor(final String selectorId, final AiEvaluationRouteConfig route) {
-        return samplers.computeIfAbsent(selectorId, key -> new AiEvaluationSampler(route.getSampleRate()));
+    private AiEvaluationSampler samplerFor(final String selectorId, final String rate) {
+        // The rate is part of the cached identity: a changed Admin value rebuilds the
+        // gate instead of being hidden behind the first sampler built for the selector.
+        return samplers.compute(selectorId, (key, existing) ->
+                Objects.nonNull(existing) && Objects.equals(existing.rate, rate)
+                        ? existing : new SamplerHolder(rate)).sampler;
     }
 
     private static String outcomeName(final AiCallOutcome outcome) {
@@ -210,6 +228,25 @@ public final class AiEvaluationSampleManager implements AiCallObserver {
         private PendingJoin(final String judgeId, final Map<String, String> labels) {
             this.judgeId = judgeId;
             this.labels = labels;
+        }
+    }
+
+    private static final class SamplerHolder {
+
+        private final String rate;
+
+        private final AiEvaluationSampler sampler;
+
+        private SamplerHolder(final String rate) {
+            this.rate = rate;
+            AiEvaluationSampler candidate;
+            try {
+                candidate = new AiEvaluationSampler(rate);
+            } catch (IllegalArgumentException invalid) {
+                // the handler already warned when this rate was cached; keep the route unsampled
+                candidate = null;
+            }
+            this.sampler = candidate;
         }
     }
 }
