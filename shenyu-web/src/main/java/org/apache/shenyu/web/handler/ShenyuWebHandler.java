@@ -33,6 +33,7 @@ import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationListener;
+import org.springframework.http.InvalidMediaTypeException;
 import org.springframework.http.MediaType;
 import org.springframework.lang.NonNull;
 import org.springframework.web.server.ServerWebExchange;
@@ -158,12 +159,20 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
 
     private void registerSseTracking(final ServerWebExchange exchange, final RequestMetricState state) {
         exchange.getResponse().beforeCommit(() -> {
-            MediaType contentType = exchange.getResponse().getHeaders().getContentType();
+            MediaType contentType = resolveResponseContentType(exchange);
             if (isSseMediaType(contentType)) {
                 state.markSseCommitted();
             }
             return Mono.empty();
         });
+    }
+
+    private MediaType resolveResponseContentType(final ServerWebExchange exchange) {
+        try {
+            return exchange.getResponse().getHeaders().getContentType();
+        } catch (InvalidMediaTypeException ignored) {
+            return null;
+        }
     }
 
     private boolean isSseMediaType(final MediaType contentType) {

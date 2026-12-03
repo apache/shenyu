@@ -153,17 +153,43 @@ class PrometheusMetricsProviderTest {
             assertNull(provider.getMetricDataByQuery(METRIC, "up"));
             statusRef.set(200);
 
-            // Error status, empty result, short value array, missing timestamp, NaN, non-numeric
+            // Error status, warnings, multi-series vector, empty/short/non-finite/future/millis timestamps
             for (String body : new String[]{
                     "{\"status\":\"error\"}",
+                    "{\"status\":\"success\",\"warnings\":[\"partial result\"],\"data\":{\"resultType\":\"vector\",\"result\":[{\"value\":[1700000090,\"0\"]}]}}",
+                    "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"value\":[1700000090,\"0\"]},{\"value\":[1700000090,\"8\"]}]}}",
+                    "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"value\":[1700000090,\"8\"]},{\"value\":[1700000090,\"0\"]}]}}",
                     "{\"status\":\"success\",\"data\":{\"result\":[]}}",
                     "{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[1700000090]}]}}",
                     "{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[null,\"1\"]}]}}",
                     "{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[1700000090,\"NaN\"]}]}}",
-                    "{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[1700000090,\"bad\"]}]}}"}) {
+                    "{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[1700000090,\"bad\"]}]}}",
+                    "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"value\":[1700000220,\"0\"]}]}}",
+                    "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"value\":[1700000090000,\"0\"]}]}}",
+                    "{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[1700000000,\"2\"]}}",
+                    "{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[1700000090,\"Inf\"]}}"}) {
                 responseRef.set(body.getBytes(StandardCharsets.UTF_8));
-                assertNull(provider.getMetricDataByQuery(METRIC, "up"));
+                assertNull(provider.getMetricDataByQuery(METRIC, "up"), "Expected null for payload: " + body);
             }
+
+            // Valid scalar result and modest future clock skew (+10s <= 60s allowance) are accepted
+            responseRef.set("{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[1700000095.5,\"4\"]}}"
+                    .getBytes(StandardCharsets.UTF_8));
+            MetricData scalar = provider.getMetricDataByQuery(METRIC, "scalar(sum(up))");
+            assertNotNull(scalar);
+            assertEquals(4.0D, scalar.value());
+
+            responseRef.set("{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"value\":[1700000110,\"1.5\"]}]}}"
+                    .getBytes(StandardCharsets.UTF_8));
+            MetricData modestSkew = provider.getMetricDataByQuery(METRIC, "up");
+            assertNotNull(modestSkew);
+            assertEquals(1.5D, modestSkew.value());
+
+            // Future-skew rejection stays active even when maxMetricStalenessMs is disabled (0)
+            scale.setMaxMetricStalenessMs(0L);
+            responseRef.set("{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"value\":[1700000090000,\"0\"]}]}}"
+                    .getBytes(StandardCharsets.UTF_8));
+            assertNull(provider.getMetricDataByQuery(METRIC, "up"));
         } finally {
             server.stop(0);
         }

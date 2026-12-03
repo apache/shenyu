@@ -31,22 +31,30 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.web.reactive.socket.CloseStatus;
 import org.springframework.web.reactive.socket.WebSocketHandler;
 import org.springframework.web.reactive.socket.WebSocketSession;
 import org.springframework.web.reactive.socket.client.WebSocketClient;
 import org.springframework.web.reactive.socket.server.WebSocketService;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -104,6 +112,112 @@ public final class WebSocketPluginStreamMetricsTest {
 
         when(wsClient.execute(any(), any(), any())).thenReturn(Mono.error(new IllegalStateException("upstream closed")));
         captured.get().handle(mock(WebSocketSession.class)).onErrorComplete().block();
+        assertEquals(0L, GatewayRuntimeMetrics.getActiveWebSocketStreams());
+    }
+
+    @Test
+    public void testDownstreamDisconnectDuringStalledUpstreamHandshakeCancelsUpstreamAndReleasesCountOnce() {
+        AtomicReference<WebSocketHandler> captured = new AtomicReference<>();
+        WebSocketService wsService = (exchange, handler) -> {
+            captured.set(handler);
+            return Mono.empty();
+        };
+        Sinks.Empty<Void> siblingGate = Sinks.empty();
+        Sinks.Empty<Void> stalledHandshake = Sinks.empty();
+        AtomicBoolean upstreamCancelled = new AtomicBoolean(false);
+        WebSocketClient wsClient = mock(WebSocketClient.class);
+        when(wsClient.execute(any(), any(), any()))
+                .thenReturn(siblingGate.asMono())
+                .thenReturn(stalledHandshake.asMono().doOnCancel(() -> upstreamCancelled.set(true)));
+
+        final WebSocketPlugin plugin = new WebSocketPlugin(wsClient, wsService);
+        RuleData rule = RuleData.builder().id("ws-stalled-rule").selectorId(SELECTOR_ID)
+                .handle("{\"loadBalance\":\"random\"}").build();
+        new WebSocketPluginDataHandler().handlerRule(rule);
+
+        ServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/ws/stalled"));
+        ShenyuContext context = new ShenyuContext();
+        context.setRealUrl("/ws/stalled");
+        exchange.getAttributes().put(Constants.CONTEXT, context);
+
+        plugin.doExecute(exchange, mock(ShenyuPluginChain.class),
+                SelectorData.builder().id(SELECTOR_ID).build(), rule).block();
+
+        // Keep one healthy sibling session open to catch any double-decrement.
+        WebSocketSession siblingSession = mock(WebSocketSession.class);
+        when(siblingSession.closeStatus()).thenReturn(Mono.never());
+        final Disposable siblingSub = captured.get().handle(siblingSession).subscribe();
+        assertEquals(1L, GatewayRuntimeMetrics.getActiveWebSocketStreams());
+
+        // Second session stalls on upstream handshake, then downstream disconnects.
+        Sinks.One<CloseStatus> downstreamClose = Sinks.one();
+        WebSocketSession stalledSession = mock(WebSocketSession.class);
+        when(stalledSession.closeStatus()).thenReturn(downstreamClose.asMono());
+        final Disposable stalledSub = captured.get().handle(stalledSession).subscribe();
+        assertEquals(2L, GatewayRuntimeMetrics.getActiveWebSocketStreams());
+
+        downstreamClose.tryEmitValue(CloseStatus.GOING_AWAY);
+        assertTrue(upstreamCancelled.get());
+        assertEquals(1L, GatewayRuntimeMetrics.getActiveWebSocketStreams());
+
+        stalledSub.dispose();
+        assertEquals(1L, GatewayRuntimeMetrics.getActiveWebSocketStreams());
+        siblingSub.dispose();
+        assertEquals(0L, GatewayRuntimeMetrics.getActiveWebSocketStreams());
+    }
+
+    @Test
+    public void testEstablishedSessionPropagatesCloseAndNullOrSyncThrowReleasesCount() {
+        AtomicReference<WebSocketHandler> captured = new AtomicReference<>();
+        WebSocketService wsService = (exchange, handler) -> {
+            captured.set(handler);
+            return Mono.empty();
+        };
+        WebSocketSession proxySession = mock(WebSocketSession.class);
+        when(proxySession.isOpen()).thenReturn(true);
+        when(proxySession.closeStatus()).thenReturn(Mono.never());
+        when(proxySession.receive()).thenReturn(Flux.empty());
+        when(proxySession.send(any())).thenReturn(Mono.empty());
+        when(proxySession.close(any())).thenReturn(Mono.empty());
+
+        WebSocketClient wsClient = mock(WebSocketClient.class);
+        when(wsClient.execute(any(), any(), any())).thenAnswer(invocation -> {
+            WebSocketHandler upstreamHandler = invocation.getArgument(2);
+            return upstreamHandler.handle(proxySession);
+        });
+
+        final WebSocketPlugin plugin = new WebSocketPlugin(wsClient, wsService);
+        RuleData rule = RuleData.builder().id("ws-established-rule").selectorId(SELECTOR_ID)
+                .handle("{\"loadBalance\":\"random\"}").build();
+        new WebSocketPluginDataHandler().handlerRule(rule);
+
+        ServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/ws/live"));
+        ShenyuContext context = new ShenyuContext();
+        context.setRealUrl("/ws/live");
+        exchange.getAttributes().put(Constants.CONTEXT, context);
+
+        plugin.doExecute(exchange, mock(ShenyuPluginChain.class),
+                SelectorData.builder().id(SELECTOR_ID).build(), rule).block();
+
+        Sinks.One<CloseStatus> downstreamClose = Sinks.one();
+        WebSocketSession clientSession = mock(WebSocketSession.class);
+        when(clientSession.isOpen()).thenReturn(true);
+        when(clientSession.closeStatus()).thenReturn(downstreamClose.asMono());
+        when(clientSession.receive()).thenReturn(Flux.empty());
+        when(clientSession.send(any())).thenReturn(Mono.empty());
+        when(clientSession.close(any())).thenReturn(Mono.empty());
+
+        downstreamClose.tryEmitValue(CloseStatus.NORMAL);
+        captured.get().handle(clientSession).block();
+        verify(proxySession).close(CloseStatus.NORMAL);
+        assertEquals(0L, GatewayRuntimeMetrics.getActiveWebSocketStreams());
+
+        doReturn(null).when(wsClient).execute(any(), any(), any());
+        captured.get().handle(clientSession).block();
+        assertEquals(0L, GatewayRuntimeMetrics.getActiveWebSocketStreams());
+
+        doThrow(new IllegalStateException("sync fail")).when(wsClient).execute(any(), any(), any());
+        assertThrows(IllegalStateException.class, () -> captured.get().handle(clientSession).block());
         assertEquals(0L, GatewayRuntimeMetrics.getActiveWebSocketStreams());
     }
 }

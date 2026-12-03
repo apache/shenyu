@@ -383,6 +383,7 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
             return Mono.defer(() -> {
                 GatewayRuntimeMetrics.incrementWebSocketStreams();
                 AtomicBoolean released = new AtomicBoolean(false);
+                AtomicBoolean upstreamConnected = new AtomicBoolean(false);
                 try {
                     // pass headers along so custom headers can be sent through
                     Mono<Void> proxied = client.execute(url, this.headers, new WebSocketHandler() {
@@ -390,6 +391,7 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
                         @NonNull
                         @Override
                         public Mono<Void> handle(@NonNull final WebSocketSession proxySocketSession) {
+                            upstreamConnected.set(true);
                             Mono<Void> serverClose = proxySocketSession.closeStatus().filter(it -> session.isOpen())
                                 .map(WebSocketPlugin::adaptCloseStatus).flatMap(session::close);
                             Mono<Void> proxyClose = session.closeStatus().filter(it -> proxySocketSession.isOpen())
@@ -414,12 +416,25 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
                         releaseStreamOnce(released);
                         return Mono.empty();
                     }
-                    return proxied.doFinally(signalType -> releaseStreamOnce(released));
+                    return Mono.firstWithSignal(proxied, observePreHandshakeDisconnect(session, upstreamConnected))
+                            .doFinally(signalType -> releaseStreamOnce(released));
                 } catch (Throwable throwable) {
                     releaseStreamOnce(released);
                     throw throwable;
                 }
             });
+        }
+
+        private Mono<Void> observePreHandshakeDisconnect(final WebSocketSession session,
+                                                         final AtomicBoolean upstreamConnected) {
+            Mono<CloseStatus> closeStatus = session.closeStatus();
+            if (Objects.isNull(closeStatus)) {
+                return Mono.never();
+            }
+            return closeStatus
+                    .filter(ignored -> !upstreamConnected.get())
+                    .switchIfEmpty(Mono.defer(() -> upstreamConnected.get() ? Mono.never() : Mono.empty()))
+                    .then();
         }
 
         private void releaseStreamOnce(final AtomicBoolean released) {

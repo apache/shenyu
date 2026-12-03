@@ -36,6 +36,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 @Component
 public class ScaleObserver implements Observer {
@@ -43,6 +45,8 @@ public class ScaleObserver implements Observer {
     private static final Logger LOG = LoggerFactory.getLogger(ScaleObserver.class);
 
     private static final String ACTIVE_STREAMS_METRIC = "active_streams";
+
+    private static final long MAX_FUTURE_SKEW_MS = 60_000L;
 
     private final KubernetesScaler kubernetesScaler;
 
@@ -95,6 +99,14 @@ public class ScaleObserver implements Observer {
         this.startedAt = clock.instant();
     }
 
+    /**
+     * Record that an explicit (fixed or time-window) policy applied a target replica count,
+     * arming post-scale-up grace so returning to dynamic policy does not immediately scale down.
+     */
+    public synchronized void recordExternalScaleUp() {
+        this.lastScaleUpAt = clock.instant();
+    }
+
     @Override
     public void update(final MetricData metricData, final ScaleRuleDO rule) {
         onEvaluationRound(List.of(new RuleObservation(rule, metricData)));
@@ -106,17 +118,29 @@ public class ScaleObserver implements Observer {
      * @param observations all enabled rule observations for the current tick
      */
     public synchronized void onEvaluationRound(final List<RuleObservation> observations) {
+        onEvaluationRound(observations, null);
+    }
+
+    /**
+     * Evaluate all enabled rules for one monitoring tick and actuate at most one scaling step
+     * through an optional write gate.
+     *
+     * @param observations all enabled rule observations for the current tick
+     * @param writeGate optional gate fencing the final Kubernetes write against policy switches
+     */
+    public synchronized void onEvaluationRound(final List<RuleObservation> observations,
+                                               final Predicate<BooleanSupplier> writeGate) {
         if (Objects.isNull(observations) || observations.isEmpty() || !isAdminOwned()) {
             return;
         }
         Instant now = clock.instant();
         RoundSummary summary = summarizeRound(observations, now);
         if (summary.hasScaleUp) {
-            actuateScaleUp(now);
+            actuateScaleUp(now, writeGate);
             return;
         }
         if (summary.hasScaleDown) {
-            actuateScaleDown(summary, now);
+            actuateScaleDown(summary, now, writeGate);
         }
     }
 
@@ -143,18 +167,20 @@ public class ScaleObserver implements Observer {
         return new RoundSummary(hasScaleUp, hasScaleDown, hasMissingMetric, hasOpposingRule);
     }
 
-    private void actuateScaleUp(final Instant now) {
+    private void actuateScaleUp(final Instant now, final Predicate<BooleanSupplier> writeGate) {
         long cooldownMs = Objects.nonNull(scaleProperties) ? scaleProperties.getScaleUpStabilizationMs() : 0L;
         if (isWithinWindow(lastScaleUpAt, now, cooldownMs)) {
             LOG.info("Skipping scale-up during stabilization window ({}ms)", cooldownMs);
             return;
         }
-        if (applyAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP))) {
-            lastScaleUpAt = now;
+        if (applyAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP), writeGate)) {
+            lastScaleUpAt = clock.instant();
         }
     }
 
-    private void actuateScaleDown(final RoundSummary summary, final Instant now) {
+    private void actuateScaleDown(final RoundSummary summary,
+                                  final Instant now,
+                                  final Predicate<BooleanSupplier> writeGate) {
         if (summary.hasMissingMetric) {
             LOG.warn("Skipping scale-down because one or more enabled rules have missing or stale metrics");
             return;
@@ -166,8 +192,8 @@ public class ScaleObserver implements Observer {
         if (isWithinScaleDownCooldown(now) || isVetoedByActiveStreams()) {
             return;
         }
-        if (applyAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN))) {
-            lastScaleDownAt = now;
+        if (applyAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN), writeGate)) {
+            lastScaleDownAt = clock.instant();
         }
     }
 
@@ -209,9 +235,11 @@ public class ScaleObserver implements Observer {
         return false;
     }
 
-    private boolean applyAction(final ScaleAction action) {
+    private boolean applyAction(final ScaleAction action, final Predicate<BooleanSupplier> writeGate) {
         try {
-            boolean applied = kubernetesScaler.scaleByAction(action);
+            boolean applied = Objects.nonNull(writeGate)
+                    ? kubernetesScaler.scaleByAction(action, writeGate)
+                    : kubernetesScaler.scaleByAction(action);
             if (!applied) {
                 LOG.warn("scale action {} was not applied to the deployment", action.getActionType());
             }
@@ -228,11 +256,16 @@ public class ScaleObserver implements Observer {
     }
 
     private boolean isStale(final MetricData data, final Instant now) {
-        if (Objects.isNull(scaleProperties) || scaleProperties.getMaxMetricStalenessMs() <= 0L
-                || Objects.isNull(data.sampleTime())) {
+        if (Objects.isNull(data.sampleTime())) {
             return false;
         }
-        return now.toEpochMilli() - data.sampleTime().toEpochMilli() > scaleProperties.getMaxMetricStalenessMs();
+        long ageMs = now.toEpochMilli() - data.sampleTime().toEpochMilli();
+        if (ageMs < -MAX_FUTURE_SKEW_MS) {
+            return true;
+        }
+        return Objects.nonNull(scaleProperties)
+                && scaleProperties.getMaxMetricStalenessMs() > 0L
+                && ageMs > scaleProperties.getMaxMetricStalenessMs();
     }
 
     private boolean isWithinWindow(final Instant reference, final Instant now, final long windowMs) {
