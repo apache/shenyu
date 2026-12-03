@@ -119,9 +119,7 @@ public final class AdaptiveConcurrencyRegistry implements AutoCloseable {
             RuleBinding binding = new RuleBinding(ruleKey, targetGroup, entry.limiter,
                     config.resolveMode(), config.getRejectStatusCode());
             ruleBindings.put(ruleKey, binding);
-            if (StringUtils.isNotBlank(selectorId)) {
-                selectorRules.computeIfAbsent(selectorId, ignored -> ConcurrentHashMap.newKeySet()).add(ruleKey);
-            }
+            reindexSelectorLocked(ruleKey, selectorId);
         }
     }
 
@@ -205,6 +203,19 @@ public final class AdaptiveConcurrencyRegistry implements AutoCloseable {
         clear();
         if (Objects.nonNull(metricsRegistration)) {
             metricsRegistration.close();
+        }
+    }
+
+    private void reindexSelectorLocked(final String ruleKey, final String selectorId) {
+        selectorRules.entrySet().removeIf(entry -> {
+            if (Objects.equals(entry.getKey(), selectorId)) {
+                return false;
+            }
+            entry.getValue().remove(ruleKey);
+            return entry.getValue().isEmpty();
+        });
+        if (StringUtils.isNotBlank(selectorId)) {
+            selectorRules.computeIfAbsent(selectorId, ignored -> ConcurrentHashMap.newKeySet()).add(ruleKey);
         }
     }
 
