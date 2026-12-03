@@ -46,6 +46,7 @@ import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -208,6 +209,24 @@ public final class AbstractHttpClientPluginTest {
         return exchange;
     }
 
+    @Test
+    public void extractStatusCodeIsOptionalForExternalSubclasses() {
+        AbstractHttpClientPlugin<String> plugin = new AbstractHttpClientPlugin<String>(Constants.BYTES_PER_MB) {
+            @Override
+            protected Mono<String> doRequest(final ServerWebExchange exchange, final String httpMethod,
+                                             final URI uri, final Flux<DataBuffer> body) {
+                return Mono.empty();
+            }
+
+            @Override
+            public int getOrder() {
+                return 0;
+            }
+        };
+        assertNull(plugin.extractStatusCode("response"),
+                "a subclass outside this repository must not have to implement the status hook");
+    }
+
     private static final class TestHttpClientPlugin extends AbstractHttpClientPlugin<String> {
 
         private final Function<ServerWebExchange, Mono<String>> responseFunction;
@@ -218,6 +237,10 @@ public final class AbstractHttpClientPluginTest {
         }
 
         @Override
+        protected Integer extractStatusCode(final String response) {
+            return 200;
+        }
+
         protected Mono<String> doRequest(final ServerWebExchange exchange, final String httpMethod, final URI uri, final Flux<DataBuffer> body) {
             return Mono.defer(() -> responseFunction.apply(exchange));
         }
