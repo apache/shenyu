@@ -253,8 +253,10 @@ public class MetaDataServiceImpl implements MetaDataService {
                         .append(",");
                 continue;
             }
-            create(metaDataDTO);
-            successCount++;
+            if (create(metaDataDTO) > 0) {
+                existMetadataPathSet.add(metaDataPath);
+                successCount++;
+            }
         }
         this.syncData();
         if (StringUtils.isNotEmpty(errorMsgBuilder)) {
