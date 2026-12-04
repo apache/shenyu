@@ -32,9 +32,10 @@ public final class AgentInvocationAuditEvent {
     /**
      * Stable metadata contract version. Bump it only when fields or semantics change.
      *
-     * <p>This draft retains version 2 when adding the optional AI retry count.
-     * The version is shared by AI and MCP terminal records; compatibility and
-     * the versioning strategy are subject to review.</p>
+     * <p>The version stays at 2 for the optional AI retry count: audit records are
+     * backward compatible, and a consumer that does not know the field does not read
+     * it. The version is shared by AI and MCP terminal records, so a bump here would
+     * renumber the MCP records as well.</p>
      */
     public static final int SCHEMA_VERSION = 2;
 

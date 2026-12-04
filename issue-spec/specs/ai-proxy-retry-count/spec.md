@@ -14,13 +14,22 @@ specified.
 
 The draft retains audit schema version 2 while adding an optional field. The
 version is shared by AI and MCP terminal records, so a version bump would also
-affect MCP records. Compatibility and the versioning strategy remain open for
-review.
+affect MCP records. Audit records are backward compatible, and a consumer that
+does not know the field does not read it, so the version is deliberately left
+unchanged.
 
-The IssueSpec artifacts that reference this capability are still to be
-confirmed: no Proposal, Design or Implement issue, and no confirmed SPEC or TASK
-id, is linked to this specification yet. The specification is therefore
-submitted alongside its implementation rather than against a confirmed SPEC.
+This capability is covered by the AI Proxy orchestration and extension contract
+planning artifacts:
+
+- Proposal: https://github.com/apache/shenyu/issues/8465
+- Design: https://github.com/apache/shenyu/issues/8466
+- Implement: https://github.com/apache/shenyu/issues/8467
+- SPEC: `SPEC-8465001`
+- TASK: `TASK-8466001`
+
+The retry count projects the retry facts that those artifacts already place
+inside the AI Proxy attempt lifecycle onto the shared audit contract. It adds
+no new attempt decision and no new retry policy.
 
 ## Requirements
 
