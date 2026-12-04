@@ -130,10 +130,14 @@ public final class GatewayRuntimeMetricsTest {
         HttpClientPoolAutoscalingMetrics pool = new HttpClientPoolAutoscalingMetrics("test-pool-metrics", 32, 64);
         pool.register();
         try {
-            pool.acquireStarted();
-            assertEquals(1L, pool.getPendingAcquires());
-            pool.acquireFinished(HttpClientPoolAutoscalingMetrics.Outcome.REJECTED);
+            pool.registerPoolMetrics("endpoint-1", () -> 2);
+            pool.registerPoolMetrics("endpoint-2", () -> -1);
+            assertEquals(2L, pool.getPendingAcquires());
+            pool.unregisterPoolMetrics("endpoint-1");
             assertEquals(0L, pool.getPendingAcquires());
+            pool.setExternalPendingSupplier(() -> 4L);
+            assertEquals(4L, pool.getPendingAcquires());
+            pool.recordOutcome(HttpClientPoolAutoscalingMetrics.Outcome.REJECTED);
             assertEquals(1L, pool.getOutcomeCount(HttpClientPoolAutoscalingMetrics.Outcome.REJECTED));
             assertTrue(HttpClientPoolAutoscalingMetrics.registered().contains(pool));
         } finally {

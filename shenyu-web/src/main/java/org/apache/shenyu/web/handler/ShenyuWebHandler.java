@@ -412,10 +412,15 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
                 }
             }
             if (releaseInFlight) {
-                handler.after(exchange);
-                GatewayRuntimeMetrics.decrementInFlightRequests();
-            }
-            if (releaseSse) {
+                try {
+                    handler.after(exchange);
+                } finally {
+                    GatewayRuntimeMetrics.decrementInFlightRequests();
+                    if (releaseSse) {
+                        GatewayRuntimeMetrics.decrementSseStreams();
+                    }
+                }
+            } else if (releaseSse) {
                 GatewayRuntimeMetrics.decrementSseStreams();
             }
         }

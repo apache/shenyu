@@ -24,8 +24,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 
 /**
  * Lightweight connection-pool saturation and acquisition outcome metrics registered
@@ -41,9 +42,11 @@ public final class HttpClientPoolAutoscalingMetrics {
 
     private final int maxPendingAcquires;
 
-    private final AtomicLong pendingAcquires = new AtomicLong(0L);
+    private final Map<String, IntSupplier> poolMetricsSuppliers = new ConcurrentHashMap<>();
 
     private final Map<Outcome, LongAdder> outcomes = new EnumMap<>(Outcome.class);
+
+    private volatile LongSupplier externalPendingSupplier;
 
     /**
      * Create pool metrics for one configured HTTP client connection pool.
@@ -71,9 +74,10 @@ public final class HttpClientPoolAutoscalingMetrics {
     }
 
     /**
-     * Remove only this pool instance from the shared registry.
+     * Remove only this pool instance and its per-endpoint suppliers from the shared registry.
      */
     public void unregister() {
+        poolMetricsSuppliers.clear();
         REGISTERED.remove(poolName, this);
     }
 
@@ -87,10 +91,35 @@ public final class HttpClientPoolAutoscalingMetrics {
     }
 
     /**
-     * Record the start of a connection acquisition attempt.
+     * Register a Reactor Netty per-destination pending-acquire gauge supplier for this pool.
+     *
+     * @param poolId per-destination pool key
+     * @param pendingAcquireSupplier supplier returning {@code ConnectionPoolMetrics.pendingAcquireSize()}
      */
-    public void acquireStarted() {
-        pendingAcquires.incrementAndGet();
+    public void registerPoolMetrics(final String poolId, final IntSupplier pendingAcquireSupplier) {
+        if (Objects.nonNull(poolId) && Objects.nonNull(pendingAcquireSupplier)) {
+            poolMetricsSuppliers.put(poolId, pendingAcquireSupplier);
+        }
+    }
+
+    /**
+     * Unregister a Reactor Netty per-destination pending-acquire supplier when its sub-pool is evicted.
+     *
+     * @param poolId per-destination pool key
+     */
+    public void unregisterPoolMetrics(final String poolId) {
+        if (Objects.nonNull(poolId)) {
+            poolMetricsSuppliers.remove(poolId);
+        }
+    }
+
+    /**
+     * Attach an external pending-acquire supplier (e.g., Micrometer gauges when {@code pool.metrics=true}).
+     *
+     * @param supplier pending acquire count supplier
+     */
+    public void setExternalPendingSupplier(final LongSupplier supplier) {
+        this.externalPendingSupplier = supplier;
     }
 
     /**
@@ -98,8 +127,7 @@ public final class HttpClientPoolAutoscalingMetrics {
      *
      * @param outcome terminal acquisition outcome
      */
-    public void acquireFinished(final Outcome outcome) {
-        pendingAcquires.updateAndGet(current -> current > 0L ? current - 1L : 0L);
+    public void recordOutcome(final Outcome outcome) {
         outcomes.get(Objects.requireNonNull(outcome, "outcome must not be null")).increment();
     }
 
@@ -131,12 +159,20 @@ public final class HttpClientPoolAutoscalingMetrics {
     }
 
     /**
-     * Get the current number of pending connection acquisitions.
+     * Get the current number of connection acquisitions queued inside the connection pool.
      *
      * @return pending acquisition count
      */
     public long getPendingAcquires() {
-        return pendingAcquires.get();
+        LongSupplier external = this.externalPendingSupplier;
+        if (Objects.nonNull(external)) {
+            return Math.max(0L, external.getAsLong());
+        }
+        long total = 0L;
+        for (IntSupplier supplier : poolMetricsSuppliers.values()) {
+            total += Math.max(0, supplier.getAsInt());
+        }
+        return total;
     }
 
     /**

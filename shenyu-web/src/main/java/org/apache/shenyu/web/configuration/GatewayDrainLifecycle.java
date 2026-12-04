@@ -20,20 +20,17 @@ package org.apache.shenyu.web.configuration;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.availability.AvailabilityChangeEvent;
-import org.springframework.boot.availability.ReadinessState;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.SmartLifecycle;
 
-import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Coordinates gateway draining with Spring graceful shutdown.
  *
- * <p>Runs at {@link Integer#MAX_VALUE} so shutdown marks the instance draining and flips readiness
- * to {@link ReadinessState#REFUSING_TRAFFIC} before Spring Boot's
- * {@code WebServerGracefulShutdownLifecycle} ({@code Integer.MAX_VALUE - 1024}) begins draining.</p>
+ * <p>Runs at {@link Integer#MAX_VALUE} so shutdown marks the instance draining
+ * ({@code shenyu_gateway_draining = 1}) before Spring Boot's {@code WebServerGracefulShutdownLifecycle}
+ * ({@code Integer.MAX_VALUE - 1024}) begins draining. Spring Boot's web-server context shutdown
+ * already publishes {@code ReadinessState.REFUSING_TRAFFIC} before lifecycle {@code stop()} runs.</p>
  */
 public class GatewayDrainLifecycle implements SmartLifecycle {
 
@@ -41,18 +38,7 @@ public class GatewayDrainLifecycle implements SmartLifecycle {
 
     private static final Logger LOG = LoggerFactory.getLogger(GatewayDrainLifecycle.class);
 
-    private final ApplicationEventPublisher eventPublisher;
-
     private final AtomicBoolean running = new AtomicBoolean(false);
-
-    /**
-     * Instantiates a new gateway drain lifecycle.
-     *
-     * @param eventPublisher application event publisher
-     */
-    public GatewayDrainLifecycle(final ApplicationEventPublisher eventPublisher) {
-        this.eventPublisher = Objects.requireNonNull(eventPublisher, "eventPublisher must not be null");
-    }
 
     @Override
     public void start() {
@@ -65,7 +51,6 @@ public class GatewayDrainLifecycle implements SmartLifecycle {
     public void stop() {
         if (running.compareAndSet(true, false)) {
             GatewayRuntimeMetrics.beginDraining();
-            AvailabilityChangeEvent.publish(eventPublisher, this, ReadinessState.REFUSING_TRAFFIC);
             LOG.info("Gateway entered draining state (inflightRequests={}, activeSseStreams={}, activeWebSocketStreams={})",
                     GatewayRuntimeMetrics.getInFlightRequests(),
                     GatewayRuntimeMetrics.getActiveSseStreams(),

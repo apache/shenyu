@@ -30,7 +30,6 @@ import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.apache.shenyu.admin.scale.scaler.dynamic.ScaleAction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -50,20 +49,10 @@ public class KubernetesScaler {
 
     private final ScaleProperties scaleProperties;
 
-    public KubernetesScaler(final Optional<AppsV1Api> appsV1Api, final DeploymentProperties deploymentProperties) {
-        this(appsV1Api, deploymentProperties, (ScaleProperties) null);
-    }
-
     @Autowired
     public KubernetesScaler(final Optional<AppsV1Api> appsV1Api,
                             final DeploymentProperties deploymentProperties,
-                            final ObjectProvider<ScaleProperties> scalePropertiesProvider) {
-        this(appsV1Api, deploymentProperties, scalePropertiesProvider.getIfAvailable());
-    }
-
-    KubernetesScaler(final Optional<AppsV1Api> appsV1Api,
-                     final DeploymentProperties deploymentProperties,
-                     final ScaleProperties scaleProperties) {
+                            final ScaleProperties scaleProperties) {
         this.appsV1Api = appsV1Api.orElse(null);
         this.deploymentProperties = deploymentProperties;
         this.scaleProperties = scaleProperties;
@@ -128,17 +117,17 @@ public class KubernetesScaler {
                     + " ignoring request to scale to {} replicas", replicaCount);
             return false;
         }
-        return replaceDeploymentScale(replicaCount, null, null);
+        int boundedReplicas = clampExplicitReplicas(replicaCount);
+        if (boundedReplicas != replicaCount) {
+            LOG.info("Clamping requested replicas {} to {} within configured explicit bounds",
+                    replicaCount, boundedReplicas);
+        }
+        return replaceDeploymentScale(boundedReplicas, null, null);
     }
 
-    private boolean replaceDeploymentScale(final int replicaCount,
+    private boolean replaceDeploymentScale(final int boundedReplicas,
                                            final V1ObjectMeta expectedMetadata,
                                            final Predicate<BooleanSupplier> writeGate) {
-        int boundedReplicas = clampReplicas(replicaCount);
-        if (boundedReplicas != replicaCount) {
-            LOG.info("Clamping requested replicas {} to {} within configured bounds [{}, {}]",
-                    replicaCount, boundedReplicas, minReplicas(), maxReplicas());
-        }
         V1Scale scale = buildScalePayload(boundedReplicas, expectedMetadata);
         BooleanSupplier writeAction = () -> executeReplaceScale(scale);
         return Objects.nonNull(writeGate) ? writeGate.test(writeAction) : writeAction.getAsBoolean();
@@ -199,7 +188,7 @@ public class KubernetesScaler {
             return false;
         }
         V1ObjectMeta metadata = Objects.nonNull(scale) ? scale.getMetadata() : null;
-        return replaceDeploymentScale(currentReplicas + 1, metadata, writeGate);
+        return replaceDeploymentScale(clampDynamicReplicas(currentReplicas + 1), metadata, writeGate);
     }
 
     private boolean scaleDownWithDeploymentStatusGate(final Predicate<BooleanSupplier> writeGate) {
@@ -231,7 +220,7 @@ public class KubernetesScaler {
                     deploymentProperties.getNamespace(), deploymentProperties.getName(), min);
             return false;
         }
-        return replaceDeploymentScale(currentReplicas - 1, deployment.getMetadata(), writeGate);
+        return replaceDeploymentScale(clampDynamicReplicas(currentReplicas - 1), deployment.getMetadata(), writeGate);
     }
 
     private boolean isDeploymentStableForScaleDown(final V1Deployment deployment, final int currentReplicas) {
@@ -265,7 +254,8 @@ public class KubernetesScaler {
 
     private boolean isAdminControllerOwned(final String operation) {
         if (Objects.isNull(scaleProperties)) {
-            return true;
+            LOG.info("Kubernetes scaling properties are unavailable; ignoring Admin {}", operation);
+            return false;
         }
         ScaleControllerMode mode = scaleProperties.resolveControllerMode();
         if (mode != ScaleControllerMode.ADMIN) {
@@ -275,7 +265,13 @@ public class KubernetesScaler {
         return true;
     }
 
-    private int clampReplicas(final int replicaCount) {
+    private int clampExplicitReplicas(final int replicaCount) {
+        return Objects.nonNull(scaleProperties)
+                ? scaleProperties.clampExplicitReplicas(replicaCount)
+                : Math.max(ScaleProperties.DEFAULT_MIN_REPLICAS, replicaCount);
+    }
+
+    private int clampDynamicReplicas(final int replicaCount) {
         return Math.min(maxReplicas(), Math.max(minReplicas(), replicaCount));
     }
 

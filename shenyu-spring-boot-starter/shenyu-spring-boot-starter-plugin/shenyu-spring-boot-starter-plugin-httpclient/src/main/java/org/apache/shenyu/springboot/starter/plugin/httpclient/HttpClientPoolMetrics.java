@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.springboot.starter.plugin.httpclient;
 
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.Metrics;
 import io.micrometer.core.instrument.Timer;
 import reactor.core.publisher.Mono;
@@ -31,6 +32,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Existing Reactor Netty gauges remain registered by the underlying provider.
  */
 final class HttpClientPoolMetrics {
+
+    private static final String PENDING_CONNECTIONS_METER = "reactor.netty.connection.provider.pending.connections";
 
     private final String name;
 
@@ -59,6 +62,20 @@ final class HttpClientPoolMetrics {
                     .doOnError(cause -> record(cause instanceof TimeoutException ? timeout : error, start, recorded))
                     .doOnCancel(() -> record(cancelled, start, recorded));
         });
+    }
+
+    long pendingAcquires() {
+        double total = 0.0;
+        for (Gauge gauge : Metrics.globalRegistry
+                .find(PENDING_CONNECTIONS_METER)
+                .tag("name", name)
+                .gauges()) {
+            double val = gauge.value();
+            if (Double.isFinite(val) && val > 0.0) {
+                total += val;
+            }
+        }
+        return Math.round(total);
     }
 
     private Timer timer(final String outcome) {

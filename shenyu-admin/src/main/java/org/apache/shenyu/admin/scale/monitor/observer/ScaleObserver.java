@@ -28,7 +28,6 @@ import org.apache.shenyu.admin.scale.scaler.dynamic.ScaleAction;
 import org.apache.shenyu.admin.scale.scaler.dynamic.ScaleRuleEvaluator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -64,19 +63,12 @@ public class ScaleObserver implements Observer {
 
     private Instant lastScaleDownAt;
 
-    public ScaleObserver(final KubernetesScaler kubernetesScaler, final ScaleRuleEvaluator ruleEvaluator) {
-        this(kubernetesScaler, ruleEvaluator, null, null, Clock.systemUTC());
-    }
-
     @Autowired
     public ScaleObserver(final KubernetesScaler kubernetesScaler,
                          final ScaleRuleEvaluator ruleEvaluator,
-                         final ObjectProvider<PrometheusMetricsProvider> metricsProvider,
-                         final ObjectProvider<ScaleProperties> scaleProperties) {
-        this(kubernetesScaler, ruleEvaluator,
-                metricsProvider.getIfAvailable(),
-                scaleProperties.getIfAvailable(),
-                Clock.systemUTC());
+                         final PrometheusMetricsProvider metricsProvider,
+                         final ScaleProperties scaleProperties) {
+        this(kubernetesScaler, ruleEvaluator, metricsProvider, scaleProperties, Clock.systemUTC());
     }
 
     ScaleObserver(final KubernetesScaler kubernetesScaler,
@@ -151,17 +143,24 @@ public class ScaleObserver implements Observer {
         boolean hasOpposingRule = false;
         for (RuleObservation observation : observations) {
             MetricData data = observation.metricData();
-            if (Objects.isNull(data) || isStale(data, now)) {
+            if (Objects.isNull(data)) {
                 hasMissingMetric = true;
                 continue;
             }
+            boolean stale = isStale(data, now);
+            if (stale) {
+                hasMissingMetric = true;
+            }
             ScaleAction action = ruleEvaluator.evaluate(data, observation.rule());
             if (Objects.nonNull(action) && action.getActionType() == ScaleAction.ActionType.SCALE_UP) {
+                // Urgent scale-up relies on finite threshold evaluation and is never blocked by Admin/Prometheus clock skew.
                 hasScaleUp = true;
-            } else if (Objects.nonNull(action) && action.getActionType() == ScaleAction.ActionType.SCALE_DOWN) {
-                hasScaleDown = true;
-            } else if (StringUtils.isNotBlank(observation.rule().getMinimum())) {
-                hasOpposingRule = true;
+            } else if (!stale) {
+                if (Objects.nonNull(action) && action.getActionType() == ScaleAction.ActionType.SCALE_DOWN) {
+                    hasScaleDown = true;
+                } else if (StringUtils.isNotBlank(observation.rule().getMinimum())) {
+                    hasOpposingRule = true;
+                }
             }
         }
         return new RoundSummary(hasScaleUp, hasScaleDown, hasMissingMetric, hasOpposingRule);
@@ -189,7 +188,7 @@ public class ScaleObserver implements Observer {
             LOG.info("Skipping scale-down because another enabled rule is above its minimum threshold");
             return;
         }
-        if (isWithinScaleDownCooldown(now) || isVetoedByActiveStreams()) {
+        if (isWithinScaleDownCooldown(now) || isVetoedByActiveStreams(now)) {
             return;
         }
         if (applyAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN), writeGate)) {
@@ -214,14 +213,14 @@ public class ScaleObserver implements Observer {
         return false;
     }
 
-    private boolean isVetoedByActiveStreams() {
+    private boolean isVetoedByActiveStreams(final Instant now) {
         if (Objects.isNull(scaleProperties) || !scaleProperties.isBlockScaleDownWithActiveStreams()) {
             return false;
         }
         MetricData activeStreams = Objects.nonNull(metricsProvider)
                 ? metricsProvider.getMetricDataByQuery(ACTIVE_STREAMS_METRIC, scaleProperties.getActiveStreamsQuery())
                 : null;
-        if (Objects.isNull(activeStreams)) {
+        if (Objects.isNull(activeStreams) || isStale(activeStreams, now)) {
             LOG.warn("Skipping scale-down: active_streams metric is missing, stale, or failed to query "
                     + "(check Prometheus reachability/scrape targets and verify gateway shenyu.metrics.enabled=true)");
             return true;
@@ -251,8 +250,8 @@ public class ScaleObserver implements Observer {
     }
 
     private boolean isAdminOwned() {
-        return Objects.isNull(scaleProperties)
-                || scaleProperties.resolveControllerMode() == ScaleControllerMode.ADMIN;
+        return Objects.nonNull(scaleProperties)
+                && scaleProperties.resolveControllerMode() == ScaleControllerMode.ADMIN;
     }
 
     private boolean isStale(final MetricData data, final Instant now) {

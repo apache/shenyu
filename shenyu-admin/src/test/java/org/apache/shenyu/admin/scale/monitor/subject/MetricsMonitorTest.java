@@ -59,8 +59,10 @@ public final class MetricsMonitorTest {
         metricsProvider = mock(PrometheusMetricsProvider.class);
         scaleRuleCache = mock(ScaleRuleCache.class);
         kubernetesScaler = mock(KubernetesScaler.class);
-        final ScaleObserver scaleObserver = new ScaleObserver(kubernetesScaler, new ScaleRuleEvaluator());
-        metricsMonitor = new MetricsMonitor(metricsProvider, scaleRuleCache, List.of(scaleObserver));
+        final ScaleProperties scaleProperties = adminScaleProperties();
+        final ScaleObserver scaleObserver = new ScaleObserver(
+                kubernetesScaler, new ScaleRuleEvaluator(), metricsProvider, scaleProperties);
+        metricsMonitor = new MetricsMonitor(metricsProvider, scaleRuleCache, List.of(scaleObserver), scaleProperties);
     }
 
     @Test
@@ -122,7 +124,8 @@ public final class MetricsMonitorTest {
     @Test
     public void testConstructorObserverReceivesMetricUpdate() {
         final Observer observer = mock(Observer.class);
-        final MetricsMonitor monitor = new MetricsMonitor(metricsProvider, scaleRuleCache, List.of(observer));
+        final MetricsMonitor monitor = new MetricsMonitor(
+                metricsProvider, scaleRuleCache, List.of(observer), adminScaleProperties());
         final ScaleRuleDO rule = rule(1);
         final MetricData metricData = prepareMetric(rule, 60.0);
 
@@ -149,6 +152,30 @@ public final class MetricsMonitorTest {
                 metricsProvider, scaleRuleCache, List.of(mock(Observer.class)), disabledProps);
         disabledMonitor.monitorMetrics();
         verifyNoInteractions(metricsProvider, kubernetesScaler);
+    }
+
+    @Test
+    public void testNullScalePropertiesFailsClosed() {
+        final ScaleObserver nullPropsObserver = new ScaleObserver(
+                kubernetesScaler, new ScaleRuleEvaluator(), metricsProvider, null);
+        final MetricsMonitor nullPropsMonitor = new MetricsMonitor(
+                metricsProvider, scaleRuleCache, List.of(nullPropsObserver), null);
+
+        when(scaleRuleCache.getAllRules()).thenReturn(List.of(rule(1)));
+        nullPropsMonitor.monitorMetrics();
+        nullPropsObserver.update(new MetricData(METRIC_NAME, 81.0), rule(1));
+
+        verifyNoInteractions(metricsProvider, kubernetesScaler);
+    }
+
+    private ScaleProperties adminScaleProperties() {
+        final ScaleProperties scaleProperties = new ScaleProperties();
+        scaleProperties.setEnabled(true);
+        scaleProperties.setController(ScaleControllerMode.ADMIN);
+        scaleProperties.setStartupGraceMs(0L);
+        scaleProperties.setScaleUpStabilizationMs(0L);
+        scaleProperties.setScaleDownStabilizationMs(0L);
+        return scaleProperties;
     }
 
     private MetricData prepareMetric(final ScaleRuleDO rule, final double value) {
