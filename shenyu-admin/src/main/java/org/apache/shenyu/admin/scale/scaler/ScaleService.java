@@ -260,10 +260,9 @@ public class ScaleService {
 
     private int clampReplicas(final int replicaCount) {
         if (Objects.isNull(scaleProperties)) {
-            return replicaCount;
+            return Math.max(ScaleProperties.DEFAULT_MIN_REPLICAS, replicaCount);
         }
-        return Math.min(scaleProperties.effectiveMaxReplicas(),
-                Math.max(scaleProperties.effectiveMinReplicas(), replicaCount));
+        return scaleProperties.clampExplicitReplicas(replicaCount);
     }
 
     /**

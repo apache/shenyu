@@ -218,6 +218,31 @@ public final class ShenyuWebHandlerMetricsTest {
         assertEquals(0L, GatewayRuntimeMetrics.getActiveSseStreams());
     }
 
+    @Test
+    public void testAfterThrowingExceptionStillReleasesInFlightAndSseGauges() {
+        ShenyuWebHandler handler = new ShenyuWebHandler(
+                List.of(plugin((exchange, chain) -> {
+                    exchange.getAttributes().put(org.apache.shenyu.common.constant.Constants.CHAIN_START_TIME, "bad");
+                    exchange.getResponse().getHeaders().setContentType(MediaType.TEXT_EVENT_STREAM);
+                    return exchange.getResponse().writeWith(Mono.just(exchange.getResponse().bufferFactory()
+                            .wrap("data: hi\n\n".getBytes(StandardCharsets.UTF_8))));
+                })),
+                mock(ShenyuLoaderService.class),
+                new ShenyuConfig());
+
+        java.util.concurrent.atomic.AtomicReference<Throwable> dropped = new java.util.concurrent.atomic.AtomicReference<>();
+        reactor.core.publisher.Hooks.onErrorDropped(dropped::set);
+        try {
+            MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/after-err"));
+            handler.handle(exchange).block();
+            assertEquals(ClassCastException.class, dropped.get().getClass());
+            assertEquals(0L, GatewayRuntimeMetrics.getInFlightRequests());
+            assertEquals(0L, GatewayRuntimeMetrics.getActiveSseStreams());
+        } finally {
+            reactor.core.publisher.Hooks.resetOnErrorDropped();
+        }
+    }
+
     private ShenyuPlugin plugin(final PluginAction action) {
         return new ShenyuPlugin() {
             @Override

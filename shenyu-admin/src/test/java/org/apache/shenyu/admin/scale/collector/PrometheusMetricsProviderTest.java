@@ -30,9 +30,7 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.time.Clock;
 import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -76,7 +74,7 @@ class PrometheusMetricsProviderTest {
     }
 
     @Test
-    void shouldRejectStaleSampleAndAcceptFreshSampleWithPlaceholders() throws IOException {
+    void shouldPreserveSampleTimestampAndFormatPlaceholders() throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         AtomicReference<byte[]> responseRef = new AtomicReference<>();
         server.createContext("/", exchange -> {
@@ -95,21 +93,24 @@ class PrometheusMetricsProviderTest {
             deploy.setName("shenyu-bootstrap");
             ScaleProperties scale = new ScaleProperties();
             scale.setMaxMetricStalenessMs(60_000L);
-            Clock fixedClock = Clock.fixed(Instant.ofEpochSecond(1_700_000_100L), ZoneOffset.UTC);
-            PrometheusMetricsProvider provider = new PrometheusMetricsProvider(prom, deploy, scale, fixedClock);
+            PrometheusMetricsProvider provider = new PrometheusMetricsProvider(prom, deploy, scale);
 
-            // Stale sample (100s old > 60s)
-            responseRef.set("{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[1700000000,\"0\"]}]}}"
+            // Lagging sample preserves sampleTime so ScaleObserver can block SCALE_DOWN without blocking SCALE_UP
+            responseRef.set("{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[1700000000,\"95\"]}]}}"
                     .getBytes(StandardCharsets.UTF_8));
-            assertNull(provider.getMetricDataByQuery("active_streams", ScaleProperties.DEFAULT_ACTIVE_STREAMS_QUERY));
+            MetricData skewed = provider.getMetricDataByQuery("cpu_usage", ScaleProperties.DEFAULT_ACTIVE_STREAMS_QUERY);
+            assertNotNull(skewed);
+            assertEquals(95.0D, skewed.value());
+            assertEquals(Instant.ofEpochSecond(1_700_000_000L), skewed.sampleTime());
 
-            // Fresh sample (10s old <= 60s) with 1-placeholder query
+            // Fresh sample with 1-placeholder query
             responseRef.set("{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[1700000090,\"3\"]}]}}"
                     .getBytes(StandardCharsets.UTF_8));
             MetricData fresh = provider.getMetricDataByQuery("active_streams",
                     "sum(shenyu_gateway_streams_active{namespace='%s'})");
             assertNotNull(fresh);
             assertEquals(3.0D, fresh.value());
+            assertEquals(Instant.ofEpochSecond(1_700_000_090L), fresh.sampleTime());
         } finally {
             server.stop(0);
         }
@@ -136,8 +137,7 @@ class PrometheusMetricsProviderTest {
             deploy.setName("shenyu-bootstrap");
             ScaleProperties scale = new ScaleProperties();
             scale.setMaxMetricStalenessMs(60_000L);
-            Clock fixedClock = Clock.fixed(Instant.ofEpochSecond(1_700_000_100L), ZoneOffset.UTC);
-            PrometheusMetricsProvider provider = new PrometheusMetricsProvider(prom, deploy, scale, fixedClock);
+            PrometheusMetricsProvider provider = new PrometheusMetricsProvider(prom, deploy, scale);
 
             // Missing query template, blank query, invalid format string, invalid URL
             assertNull(provider.getMetricData("missing_metric"));
@@ -145,7 +145,7 @@ class PrometheusMetricsProviderTest {
             assertNull(provider.getMetricDataByQuery(METRIC, "metric{%d}"));
             PrometheusProperties badUrl = new PrometheusProperties();
             badUrl.setUrl("not a url");
-            assertNull(new PrometheusMetricsProvider(badUrl, deploy, scale, fixedClock)
+            assertNull(new PrometheusMetricsProvider(badUrl, deploy, scale)
                     .getMetricDataByQuery(METRIC, "up"));
 
             // Non-200 HTTP response
@@ -153,7 +153,7 @@ class PrometheusMetricsProviderTest {
             assertNull(provider.getMetricDataByQuery(METRIC, "up"));
             statusRef.set(200);
 
-            // Error status, warnings, multi-series vector, empty/short/non-finite/future/millis timestamps
+            // Error status, warnings, multi-series vector, empty/short/missing-timestamp/non-finite inputs
             for (String body : new String[]{
                     "{\"status\":\"error\"}",
                     "{\"status\":\"success\",\"warnings\":[\"partial result\"],\"data\":{\"resultType\":\"vector\",\"result\":[{\"value\":[1700000090,\"0\"]}]}}",
@@ -164,32 +164,18 @@ class PrometheusMetricsProviderTest {
                     "{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[null,\"1\"]}]}}",
                     "{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[1700000090,\"NaN\"]}]}}",
                     "{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[1700000090,\"bad\"]}]}}",
-                    "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"value\":[1700000220,\"0\"]}]}}",
-                    "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"value\":[1700000090000,\"0\"]}]}}",
-                    "{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[1700000000,\"2\"]}}",
                     "{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[1700000090,\"Inf\"]}}"}) {
                 responseRef.set(body.getBytes(StandardCharsets.UTF_8));
                 assertNull(provider.getMetricDataByQuery(METRIC, "up"), "Expected null for payload: " + body);
             }
 
-            // Valid scalar result and modest future clock skew (+10s <= 60s allowance) are accepted
+            // Valid scalar result is accepted with its parsed sample timestamp
             responseRef.set("{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[1700000095.5,\"4\"]}}"
                     .getBytes(StandardCharsets.UTF_8));
             MetricData scalar = provider.getMetricDataByQuery(METRIC, "scalar(sum(up))");
             assertNotNull(scalar);
             assertEquals(4.0D, scalar.value());
-
-            responseRef.set("{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"value\":[1700000110,\"1.5\"]}]}}"
-                    .getBytes(StandardCharsets.UTF_8));
-            MetricData modestSkew = provider.getMetricDataByQuery(METRIC, "up");
-            assertNotNull(modestSkew);
-            assertEquals(1.5D, modestSkew.value());
-
-            // Future-skew rejection stays active even when maxMetricStalenessMs is disabled (0)
-            scale.setMaxMetricStalenessMs(0L);
-            responseRef.set("{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"value\":[1700000090000,\"0\"]}]}}"
-                    .getBytes(StandardCharsets.UTF_8));
-            assertNull(provider.getMetricDataByQuery(METRIC, "up"));
+            assertEquals(Instant.ofEpochMilli(1_700_000_095_500L), scalar.sampleTime());
         } finally {
             server.stop(0);
         }
@@ -214,7 +200,7 @@ class PrometheusMetricsProviderTest {
             DeploymentProperties deployment = new DeploymentProperties();
             deployment.setNamespace("test-ns");
             deployment.setName("test-pod");
-            PrometheusMetricsProvider provider = new PrometheusMetricsProvider(properties, deployment);
+            PrometheusMetricsProvider provider = new PrometheusMetricsProvider(properties, deployment, new ScaleProperties());
             assertEquals(new MetricData(METRIC, 2.5D), provider.getMetricData(METRIC));
             return capturedUri.get();
         } finally {

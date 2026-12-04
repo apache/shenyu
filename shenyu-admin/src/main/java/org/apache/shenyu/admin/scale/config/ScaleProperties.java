@@ -51,7 +51,7 @@ public class ScaleProperties {
 
     private int minReplicas = DEFAULT_MIN_REPLICAS;
 
-    private int maxReplicas = DEFAULT_MAX_REPLICAS;
+    private int maxReplicas;
 
     private long scaleUpStabilizationMs = DEFAULT_SCALE_UP_STABILIZATION_MS;
 
@@ -61,7 +61,7 @@ public class ScaleProperties {
 
     private long maxMetricStalenessMs = DEFAULT_MAX_METRIC_STALENESS_MS;
 
-    private boolean blockScaleDownWithActiveStreams = true;
+    private boolean blockScaleDownWithActiveStreams;
 
     private long maxActiveStreamsForScaleDown;
 
@@ -91,12 +91,36 @@ public class ScaleProperties {
     }
 
     /**
-     * Get the effective upper replica bound (at least {@link #effectiveMinReplicas()}).
+     * Whether an explicit upper replica bound is configured (> 0). When false, dynamic scaling uses
+     * {@link #DEFAULT_MAX_REPLICAS} while explicit fixed and time-window policies are uncapped above {@link #effectiveMinReplicas()}.
+     *
+     * @return true when {@code maxReplicas > 0}
+     */
+    public boolean hasExplicitMaxReplicas() {
+        return maxReplicas > 0;
+    }
+
+    /**
+     * Get the effective upper replica bound for dynamic scaling (at least {@link #effectiveMinReplicas()},
+     * defaulting to {@link #DEFAULT_MAX_REPLICAS} when {@code maxReplicas <= 0}).
      *
      * @return effective maximum replicas
      */
     public int effectiveMaxReplicas() {
-        return Math.max(effectiveMinReplicas(), maxReplicas);
+        int configured = maxReplicas > 0 ? maxReplicas : DEFAULT_MAX_REPLICAS;
+        return Math.max(effectiveMinReplicas(), configured);
+    }
+
+    /**
+     * Clamp an explicit fixed or time-window replica target to {@code >= effectiveMinReplicas()},
+     * applying {@link #effectiveMaxReplicas()} only when {@code maxReplicas > 0} is explicitly configured.
+     *
+     * @param replicaCount requested replica count
+     * @return clamped replica count
+     */
+    public int clampExplicitReplicas(final int replicaCount) {
+        int atLeastMin = Math.max(effectiveMinReplicas(), replicaCount);
+        return hasExplicitMaxReplicas() ? Math.min(effectiveMaxReplicas(), atLeastMin) : atLeastMin;
     }
 
     /**

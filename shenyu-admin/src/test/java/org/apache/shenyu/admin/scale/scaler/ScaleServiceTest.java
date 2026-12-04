@@ -330,6 +330,7 @@ public final class ScaleServiceTest {
         props.setEnabled(true);
         props.setController(ScaleControllerMode.ADMIN);
         props.setMonitorInterval(1000L);
+        props.setMaxReplicas(20);
         final MetricsMonitor monitor = mock(MetricsMonitor.class);
         final ScaleService fencedService = new ScaleService(
                 monitor, schedulerManager, policyCache, props, kubernetesScaler, clock);

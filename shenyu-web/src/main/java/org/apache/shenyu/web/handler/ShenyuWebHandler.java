@@ -532,10 +532,15 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
                 }
             }
             if (releaseInFlight) {
-                handler.after(exchange);
-                GatewayRuntimeMetrics.decrementInFlightRequests();
-            }
-            if (releaseSse) {
+                try {
+                    handler.after(exchange);
+                } finally {
+                    GatewayRuntimeMetrics.decrementInFlightRequests();
+                    if (releaseSse) {
+                        GatewayRuntimeMetrics.decrementSseStreams();
+                    }
+                }
+            } else if (releaseSse) {
                 GatewayRuntimeMetrics.decrementSseStreams();
             }
         }

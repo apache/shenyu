@@ -269,12 +269,14 @@ shenyu:
       monitor-interval: 10000
       pool-size: 6
       min-replicas: 1
-      max-replicas: 20
+      # Upper bound for explicit fixed/time-window policies (0 = uncapped above min-replicas); dynamic policy defaults to 20 when 0.
+      max-replicas: 0
       scale-up-stabilization-ms: 60000
       scale-down-stabilization-ms: 300000
       startup-grace-ms: 120000
       max-metric-staleness-ms: 60000
-      block-scale-down-with-active-streams: true
+      # Opt-in guard: set true only after upgrading gateways with metrics enabled (port 8090) and namespace/pod labels scraped.
+      block-scale-down-with-active-streams: false
       max-active-streams-for-scale-down: 0
       # Tighten to pod=~'%s-[a-z0-9]+-[a-z0-9]+' if multiple Deployments in the same namespace share a name prefix (e.g. gateway & gateway-canary).
       active-streams-query: "sum(shenyu_gateway_streams_active{namespace='%s', pod=~'%s.*'})"

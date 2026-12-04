@@ -31,12 +31,10 @@ import org.apache.shenyu.admin.scale.config.PrometheusProperties;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
-import java.time.Clock;
 import java.time.Instant;
 import java.util.IllegalFormatException;
 import java.util.Map;
@@ -49,8 +47,6 @@ public class PrometheusMetricsProvider implements MetricsProvider {
 
     private static final double MILLIS_PER_SECOND = 1000.0;
 
-    private static final long MAX_FUTURE_SKEW_MS = 60_000L;
-
     private static final String RESULT_TYPE_SCALAR = "scalar";
 
     private static final String RESULT_TYPE_VECTOR = "vector";
@@ -61,32 +57,17 @@ public class PrometheusMetricsProvider implements MetricsProvider {
 
     private final ScaleProperties scaleProperties;
 
-    private final Clock clock;
-
     private final OkHttpClient httpClient;
 
     private final ObjectMapper objectMapper;
 
-    public PrometheusMetricsProvider(final PrometheusProperties prometheusProperties,
-                                     final DeploymentProperties deploymentProperties) {
-        this(prometheusProperties, deploymentProperties, null, Clock.systemUTC());
-    }
-
     @Autowired
     public PrometheusMetricsProvider(final PrometheusProperties prometheusProperties,
                                      final DeploymentProperties deploymentProperties,
-                                     final ObjectProvider<ScaleProperties> scalePropertiesProvider) {
-        this(prometheusProperties, deploymentProperties, scalePropertiesProvider.getIfAvailable(), Clock.systemUTC());
-    }
-
-    PrometheusMetricsProvider(final PrometheusProperties prometheusProperties,
-                              final DeploymentProperties deploymentProperties,
-                              final ScaleProperties scaleProperties,
-                              final Clock clock) {
+                                     final ScaleProperties scaleProperties) {
         this.prometheusProperties = prometheusProperties;
         this.deploymentProperties = deploymentProperties;
         this.scaleProperties = scaleProperties;
-        this.clock = Objects.nonNull(clock) ? clock : Clock.systemUTC();
         this.httpClient = new OkHttpClient();
         this.objectMapper = new ObjectMapper();
     }
@@ -170,7 +151,9 @@ public class PrometheusMetricsProvider implements MetricsProvider {
         }
         try {
             Instant sampleTime = parseSampleTime(valueNode.get(0));
-            if (isStaleSample(metricName, sampleTime)) {
+            long maxStalenessMs = Objects.nonNull(scaleProperties) ? scaleProperties.getMaxMetricStalenessMs() : 0L;
+            if (Objects.isNull(sampleTime) && maxStalenessMs > 0L) {
+                LOG.warn("Missing Prometheus sample timestamp for metric: {}", metricName);
                 return null;
             }
             double value = Double.parseDouble(valueNode.get(1).asText());
@@ -218,28 +201,5 @@ public class PrometheusMetricsProvider implements MetricsProvider {
             return null;
         }
         return Instant.ofEpochMilli(Math.round(epochSeconds * MILLIS_PER_SECOND));
-    }
-
-    private boolean isStaleSample(final String metricName, final Instant sampleTime) {
-        long maxStalenessMs = Objects.nonNull(scaleProperties) ? scaleProperties.getMaxMetricStalenessMs() : 0L;
-        if (Objects.nonNull(sampleTime)) {
-            long ageMs = clock.instant().toEpochMilli() - sampleTime.toEpochMilli();
-            if (ageMs < -MAX_FUTURE_SKEW_MS) {
-                LOG.warn("Future Prometheus sample timestamp for metric {}: skew={}ms exceeds max allowed {}ms",
-                        metricName, -ageMs, MAX_FUTURE_SKEW_MS);
-                return true;
-            }
-            if (maxStalenessMs > 0L && ageMs > maxStalenessMs) {
-                LOG.warn("Stale Prometheus sample for metric {}: age={}ms exceeds maxMetricStalenessMs={}ms",
-                        metricName, ageMs, maxStalenessMs);
-                return true;
-            }
-            return false;
-        }
-        if (maxStalenessMs <= 0L) {
-            return false;
-        }
-        LOG.warn("Missing Prometheus sample timestamp for metric: {}", metricName);
-        return true;
     }
 }

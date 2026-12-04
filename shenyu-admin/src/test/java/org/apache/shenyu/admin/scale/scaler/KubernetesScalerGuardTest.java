@@ -85,6 +85,11 @@ public final class KubernetesScalerGuardTest {
         assertFalse(scaler.scaleByNum(3));
         assertFalse(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP)));
         assertFalse(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)));
+
+        KubernetesScaler nullPropsScaler = new KubernetesScaler(Optional.of(appsV1Api), deploymentProperties, null);
+        assertFalse(nullPropsScaler.scaleByNum(3));
+        assertFalse(nullPropsScaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP)));
+        assertFalse(nullPropsScaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)));
         verifyNoInteractions(appsV1Api);
     }
 
@@ -108,6 +113,21 @@ public final class KubernetesScalerGuardTest {
         V1Scale atMax = new V1Scale().spec(new V1ScaleSpec().replicas(5));
         when(appsV1Api.readNamespacedDeploymentScale(DEPLOY_NAME, DEPLOY_NAMESPACE, null)).thenReturn(atMax);
         assertFalse(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP)));
+
+        // When maxReplicas is omitted/0 (default), explicit scaleByNum(50) is NOT capped at 20, while dynamic SCALE_UP still caps at DEFAULT_MAX_REPLICAS (20).
+        ScaleProperties defaultProps = new ScaleProperties();
+        defaultProps.setEnabled(true);
+        defaultProps.setController(ScaleControllerMode.ADMIN);
+        KubernetesScaler defaultScaler = new KubernetesScaler(Optional.of(appsV1Api), deploymentProperties, defaultProps);
+        assertTrue(defaultScaler.scaleByNum(50));
+        ArgumentCaptor<V1Scale> explicitCaptor = ArgumentCaptor.forClass(V1Scale.class);
+        verify(appsV1Api, org.mockito.Mockito.times(2)).replaceNamespacedDeploymentScale(
+                eq(DEPLOY_NAME), eq(DEPLOY_NAMESPACE), explicitCaptor.capture(), isNull(), isNull(), isNull(), isNull());
+        assertEquals(50, explicitCaptor.getValue().getSpec().getReplicas());
+
+        when(appsV1Api.readNamespacedDeploymentScale(DEPLOY_NAME, DEPLOY_NAMESPACE, null))
+                .thenReturn(new V1Scale().spec(new V1ScaleSpec().replicas(20)));
+        assertFalse(defaultScaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP)));
     }
 
     @Test

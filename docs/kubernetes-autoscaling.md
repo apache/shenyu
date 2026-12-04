@@ -38,7 +38,7 @@ The built-in `GatewayAutoscalingMetricsCollector` exports the following strictly
 | `shenyu_gateway_threadpool_max_threads` | Gauge | `pool` (`shared`) | Configured maximum threads in the shared executor |
 | `shenyu_gateway_threadpool_queue_size` | Gauge | `pool` (`shared`) | Queued task backlog in the shared executor |
 | `shenyu_gateway_threadpool_rejected_total` | Counter | `pool` (`shared`) | Cumulative rejected executions in the shared executor |
-| `shenyu_httpclient_pool_pending_acquires` | Gauge | `pool` (default + configured `pool-groups`) | Current pending HTTP client connection acquisitions |
+| `shenyu_httpclient_pool_pending_acquires` | Gauge | `pool` (default + configured `pool-groups`) | Current requests queued inside Reactor Netty's pool waiting for a connection (`ConnectionPoolMetrics.pendingAcquireSize()`, excluding connect/TLS time) |
 | `shenyu_httpclient_pool_max_connections` | Gauge | `pool` | Configured maximum connections per pool |
 | `shenyu_httpclient_pool_max_pending_acquires` | Gauge | `pool` | Configured maximum pending acquires per pool |
 | `shenyu_httpclient_pool_acquire_total` | Counter | `pool`, `outcome` (`success`, `timeout`, `rejected`, `cancelled`, `error`) | Cumulative connection acquisition outcomes (`PoolAcquirePendingLimitException` is reported as `rejected`) |
@@ -51,7 +51,7 @@ When Kubernetes terminates a gateway Pod during scale-down or rollout:
 
 1. `preStop` sleeps (e.g., `10s`) while EndpointSlice / Ingress controllers stop routing new traffic.
 2. Spring triggers `SmartLifecycle` shutdown in descending phase order:
-   - `GatewayDrainLifecycle` (`phase = Integer.MAX_VALUE`) immediately sets `shenyu_gateway_draining = 1` and publishes `ReadinessState.REFUSING_TRAFFIC` so Spring Boot's native `readiness` probe flips to `OUT_OF_SERVICE` while leaving `liveness` unaffected.
+   - Spring Boot's web-server context shutdown publishes `ReadinessState.REFUSING_TRAFFIC` (flipping the native `readiness` probe to `OUT_OF_SERVICE` while leaving `liveness` unaffected), and `GatewayDrainLifecycle` (`phase = Integer.MAX_VALUE`) immediately sets `shenyu_gateway_draining = 1` before web-server draining starts.
    - Spring Boot's `WebServerGracefulShutdownLifecycle` (`Integer.MAX_VALUE - 1024`) drains active HTTP/streaming requests up to `spring.lifecycle.timeout-per-shutdown-phase`.
    - `ShenyuThreadPoolExecutorDestructor` (`Integer.MAX_VALUE - 4096`) shuts down the shared data-plane thread pool only **after** web server draining finishes.
 3. Size `terminationGracePeriodSeconds` strictly greater than `preStop + spring.lifecycle.timeout-per-shutdown-phase` (for example: `10s + 30s + 20s margin = 60s`).
@@ -60,13 +60,13 @@ When Kubernetes terminates a gateway Pod during scale-down or rollout:
 
 When operating in `ADMIN` mode, configure safety bounds in `shenyu-admin/src/main/resources/application.yml` (no database schema changes required):
 
-- `min-replicas` (default `1`) and `max-replicas` (default `20`): hard bounds enforced on all scaling policies.
+- `min-replicas` (default `1`) and `max-replicas` (default `0`, meaning explicit fixed/time-window policies are uncapped above `min-replicas`, while dynamic policy `3` defaults to a `20`-replica ceiling unless a positive `max-replicas` is configured): replica bounds enforced by `KubernetesScaler`.
 - `scale-up-stabilization-ms` (default `60000`), `scale-down-stabilization-ms` (default `300000`), `startup-grace-ms` (default `120000`): cooldown and cold-start protection windows.
-- `max-metric-staleness-ms` (default `60000`): rejects Prometheus responses whose returned timestamp (`value[0]`) lags the local clock beyond this window and fails safe to `HOLD` on scale-down. Note that `/api/v1/query` stamps `value[0]` with the query evaluation time, so detecting missing scrapes relies on Prometheus's native staleness handling and `lookback-delta` returning empty results (which Admin also treats as missing / `HOLD`).
-- `block-scale-down-with-active-streams` (default `true`), `max-active-streams-for-scale-down` (default `0`), and `active-streams-query` (default `sum(shenyu_gateway_streams_active{namespace='%s', pod=~'%s.*'})`):
-  - Prevents QPS-only rules from scaling down Pods holding long-lived SSE or WebSocket streams (`INFO` log when streams exceed threshold; `WARN` log with troubleshooting hint when missing/stale/unreachable).
+- `max-metric-staleness-ms` (default `60000`): flags Prometheus responses whose returned timestamp (`value[0]`) lags the local clock beyond this window (or leads by more than `60s`) as stale in `ScaleObserver`, failing safe to `HOLD` on `SCALE_DOWN` while still allowing urgent `SCALE_UP` on finite values. Multi-series instant vectors and responses with Prometheus `warnings` are rejected as incomplete. Note that `/api/v1/query` stamps `value[0]` with the query evaluation time, so missing scrapes rely on Prometheus staleness / `lookback-delta` returning empty results.
+- `block-scale-down-with-active-streams` (default `false`, opt-in), `max-active-streams-for-scale-down` (default `0`), and `active-streams-query` (default `sum(shenyu_gateway_streams_active{namespace='%s', pod=~'%s.*'})`):
+  - **Upgrade note**: Keep `block-scale-down-with-active-streams=false` until gateways are upgraded with `shenyu.metrics.enabled=true` and `namespace`/`pod` labels are scraped, or if your gateway intentionally holds permanent WebSocket/SSE connections; when enabled (`true`), `active_streams > threshold` (`INFO` log) or missing/stale telemetry (`WARN` log) vetoes dynamic `SCALE_DOWN` (use an average-per-pod PromQL template if per-pod stream caps are desired).
   - **Prefix-overlap tip**: If multiple Deployments in the same namespace share a name prefix (for example `gateway` and `gateway-canary`), tighten the pod selector regex to a full Deployment pod-name pattern such as `pod=~'%s-[a-z0-9]+-[a-z0-9]+'`.
-  - **Partial-scrape caveat**: Because Prometheus drops stale series individually, `sum(...)` over healthy pods can still return `0` if only a subset of Pods fails scraping; monitor target scrape health alongside scale-down guards, and use single-series aggregated PromQL (multi-series vectors or responses with Prometheus `warnings` are rejected as incomplete).
+  - **Partial-scrape caveat**: Because Prometheus drops stale series individually, `sum(...)` over healthy pods can still return `0` if only a subset of Pods fails scraping; monitor target scrape health alongside scale-down guards, and use single-series aggregated PromQL.
 - **DeploymentStatus gate & optimistic concurrency**: Before every dynamic `SCALE_DOWN`, `KubernetesScaler` reads the Deployment once (`readNamespacedDeployment`), skips scale-down if `observedGeneration < generation`, `status.replicas > spec.replicas`, `updatedReplicas < spec.replicas`, `readyReplicas < spec.replicas`, or `unavailableReplicas > 0`, and propagates the read `resourceVersion` and `uid` into `replaceNamespacedDeploymentScale` so concurrent rollouts or external replica changes fail with `409 Conflict` instead of being overwritten. Note that Kubernetes excludes deleting (`Terminating`) Pods from active `status.replicas`, so this gate catches Deployment transition states rather than guaranteeing all terminating Pods have finished draining.
 
 ## 5. Examples and Tested Versions

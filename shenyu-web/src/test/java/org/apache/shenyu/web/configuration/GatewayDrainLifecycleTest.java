@@ -21,25 +21,19 @@ import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.actuate.autoconfigure.availability.AvailabilityProbesAutoConfiguration;
-import org.springframework.boot.actuate.autoconfigure.health.HealthContributorAutoConfiguration;
-import org.springframework.boot.actuate.autoconfigure.health.HealthEndpointAutoConfiguration;
-import org.springframework.boot.actuate.health.HealthEndpoint;
-import org.springframework.boot.actuate.health.Status;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.availability.ApplicationAvailabilityAutoConfiguration;
 import org.springframework.boot.availability.AvailabilityChangeEvent;
 import org.springframework.boot.availability.LivenessState;
 import org.springframework.boot.availability.ReadinessState;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
-import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.ApplicationListener;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -58,10 +52,8 @@ public final class GatewayDrainLifecycleTest {
     }
 
     @Test
-    public void testDrainLifecyclePhaseAndReadinessTransition() {
-        List<Object> events = new ArrayList<>();
-        ApplicationEventPublisher publisher = events::add;
-        GatewayDrainLifecycle lifecycle = new GatewayDrainLifecycle(publisher);
+    public void testDrainLifecyclePhaseAndDrainingTransition() {
+        GatewayDrainLifecycle lifecycle = new GatewayDrainLifecycle();
 
         assertEquals(Integer.MAX_VALUE, lifecycle.getPhase());
         assertTrue(lifecycle.getPhase() > Integer.MAX_VALUE - 1024);
@@ -74,36 +66,33 @@ public final class GatewayDrainLifecycleTest {
         lifecycle.stop();
         assertFalse(lifecycle.isRunning());
         assertTrue(GatewayRuntimeMetrics.isDraining());
-        assertEquals(1, events.size());
-        AvailabilityChangeEvent<?> event = assertInstanceOf(AvailabilityChangeEvent.class, events.get(0));
-        assertEquals(ReadinessState.REFUSING_TRAFFIC, event.getState());
+
+        // Repeated stop() remains idempotent
+        lifecycle.stop();
+        assertFalse(lifecycle.isRunning());
+        assertTrue(GatewayRuntimeMetrics.isDraining());
     }
 
     @Test
-    public void testDrainLifecycleDrivesSpringBootNativeReadinessProbeOnly() {
+    public void testDrainLifecycleDrainsWithoutPublishingDuplicateReadinessEvent() {
+        List<AvailabilityChangeEvent<?>> publishedEvents = new ArrayList<>();
         new ApplicationContextRunner()
-                .withConfiguration(AutoConfigurations.of(
-                        ApplicationAvailabilityAutoConfiguration.class,
-                        HealthContributorAutoConfiguration.class,
-                        HealthEndpointAutoConfiguration.class,
-                        AvailabilityProbesAutoConfiguration.class))
+                .withConfiguration(AutoConfigurations.of(ApplicationAvailabilityAutoConfiguration.class))
                 .withUserConfiguration(GatewayDrainConfiguration.class)
-                .withPropertyValues("management.endpoint.health.probes.enabled=true")
+                .withInitializer(context -> context.addApplicationListener(
+                        (ApplicationListener<AvailabilityChangeEvent<?>>) publishedEvents::add))
                 .run(context -> {
                     AvailabilityChangeEvent.publish(context, this, LivenessState.CORRECT);
                     AvailabilityChangeEvent.publish(context, this, ReadinessState.ACCEPTING_TRAFFIC);
+                    publishedEvents.clear();
 
-                    HealthEndpoint healthEndpoint = context.getBean(HealthEndpoint.class);
                     GatewayDrainLifecycle lifecycle = context.getBean(GatewayDrainLifecycle.class);
                     assertTrue(lifecycle.isRunning());
-                    assertEquals(Status.UP, healthEndpoint.healthForPath("readiness").getStatus());
-                    assertEquals(Status.UP, healthEndpoint.healthForPath("liveness").getStatus());
 
                     lifecycle.stop();
                     assertTrue(GatewayRuntimeMetrics.isDraining());
-                    assertEquals(Status.OUT_OF_SERVICE, healthEndpoint.healthForPath("readiness").getStatus());
-                    assertEquals(Status.UP, healthEndpoint.healthForPath("liveness").getStatus());
-                    assertEquals(Status.OUT_OF_SERVICE, healthEndpoint.health().getStatus());
+                    assertTrue(publishedEvents.isEmpty(),
+                            "Spring Boot WebServerApplicationContext already publishes REFUSING_TRAFFIC on close");
                 });
     }
 }
