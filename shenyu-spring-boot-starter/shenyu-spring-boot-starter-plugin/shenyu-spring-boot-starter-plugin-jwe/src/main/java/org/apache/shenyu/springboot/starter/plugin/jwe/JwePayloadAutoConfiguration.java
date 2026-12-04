@@ -56,8 +56,8 @@ public class JwePayloadAutoConfiguration {
         Map<RuleKey, JweRoute> policies = routes.stream().collect(Collectors.toUnmodifiableMap(route -> new RuleKey(route.namespaceId(), route.ruleId()),
                 route -> keys(route, beans)));
         Binder binder = Binder.get(environment);
-        DataSize codecLimit = binder.bind("spring.http.codecs.max-in-memory-size", DataSize.class)
-                .orElseGet(() -> binder.bind("spring.codec.max-in-memory-size", DataSize.class).orElse(DataSize.ofBytes(-1)));
+        DataSize codecLimit = binder.bind("spring.codec.max-in-memory-size", DataSize.class)
+                .orElseGet(() -> binder.bind("spring.http.codecs.max-in-memory-size", DataSize.class).orElse(DataSize.ofBytes(-1)));
         return new JwePayloadPlugin(policies, bounded(properties.maxCiphertextBytes(), codecLimit), bounded(properties.maxPlaintextBytes(), codecLimit));
     }
 

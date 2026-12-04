@@ -18,11 +18,14 @@
 package org.apache.shenyu.plugin.jwe;
 
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.reactivestreams.Publisher;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.core.io.buffer.DataBufferUtils;
@@ -46,7 +49,7 @@ import java.util.stream.Collectors;
 /** Transform bounded JSON on explicitly matched HTTP routes; never write upstream plaintext on encryption failure. */
 public final class JwePayloadPlugin extends AbstractShenyuPlugin {
 
-    private static final int ORDER = 99;
+    private static final Logger LOG = LoggerFactory.getLogger(JwePayloadPlugin.class);
 
     private static final MediaType JOSE = new MediaType("application", "jose");
 
@@ -77,7 +80,7 @@ public final class JwePayloadPlugin extends AbstractShenyuPlugin {
 
     @Override
     public int getOrder() {
-        return ORDER;
+        return PluginEnum.JWE_PAYLOAD.getCode();
     }
 
     @Override
@@ -100,7 +103,8 @@ public final class JwePayloadPlugin extends AbstractShenyuPlugin {
         }
         return requestBody(exchange, route)
                 .onErrorResume(DataBufferLimitException.class, ex -> reject(response, HttpStatus.PAYLOAD_TOO_LARGE).then(Mono.empty()))
-                .onErrorResume(Exception.class, ex -> reject(response, HttpStatus.BAD_REQUEST).then(Mono.empty()))
+                .onErrorResume(Exception.class, ex -> reject(response, HttpStatus.BAD_REQUEST).then(Mono.fromRunnable(
+                        () -> LOG.warn("Reject JWE request payload: {}: {}", ex.getClass().getName(), ex.getMessage()))))
                 .flatMap(body -> chain.execute(exchange.mutate().request(request(exchange, body))
                         .response(route.encrypts() ? encryptedResponse(response, route) : response).build()));
     }
@@ -166,7 +170,10 @@ public final class JwePayloadPlugin extends AbstractShenyuPlugin {
                     }
                     return compact;
                 }).subscribeOn(Schedulers.boundedElastic()))
-                        .onErrorResume(Exception.class, ex -> reject(delegate, HttpStatus.BAD_GATEWAY).then(Mono.empty()))
+                        .onErrorResume(Exception.class, ex -> {
+                            LOG.warn("Reject JWE response payload: {}: {}", ex.getClass().getName(), ex.getMessage());
+                            return reject(delegate, HttpStatus.BAD_GATEWAY).then(Mono.empty());
+                        })
                         .flatMap(compact -> {
                             representation(getHeaders(), JOSE, compact.length);
                             return delegate.writeWith(Mono.just(bufferFactory().wrap(compact)));
