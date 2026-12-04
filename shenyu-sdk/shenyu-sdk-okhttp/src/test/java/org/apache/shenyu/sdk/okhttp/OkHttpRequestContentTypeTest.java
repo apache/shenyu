@@ -148,6 +148,19 @@ public final class OkHttpRequestContentTypeTest {
     }
 
     @Test
+    public void testContentTypeWithSurroundingWhitespaceKeepsDeclaredCharset() throws IOException {
+        String body = "café";
+        String contentType = "text/plain;charset=ISO-8859-1";
+        Map<String, Collection<String>> headers = headers();
+        headers.put("Content-Type", Collections.singletonList(" \t" + contentType + "\t "));
+
+        client.execute(request(ShenyuRequest.HttpMethod.POST, headers, body));
+
+        assertContentType(contentType);
+        assertArrayEquals(body.getBytes(StandardCharsets.ISO_8859_1), receivedBody.get());
+    }
+
+    @Test
     public void testContentTypeWithoutCharsetUsesUtf8() throws IOException {
         String body = "café中文";
         Map<String, Collection<String>> headers = headers();

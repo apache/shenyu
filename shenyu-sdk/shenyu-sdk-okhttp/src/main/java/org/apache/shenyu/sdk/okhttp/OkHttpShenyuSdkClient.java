@@ -84,7 +84,7 @@ public class OkHttpShenyuSdkClient extends AbstractShenyuSdkClient {
             for (String value : headers.get(name)) {
                 builder.addHeader(name, value);
                 if ("Content-Type".equalsIgnoreCase(name)) {
-                    contentType = value;
+                    contentType = value.trim();
                 }
             }
         }
