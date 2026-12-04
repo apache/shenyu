@@ -104,6 +104,8 @@ public class MqttPluginDataHandlerTest {
         valid.setConfig(CONFIG);
         mqttPluginDataHandlerUnderTest.handlerPlugin(valid);
         assertTrue(server.isRunning());
+        final MqttServerConfiguration servingBefore =
+                getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class);
 
         // a later blank config cannot be parsed, so the previously started listener
         // keeps serving the previous configuration: skip means no change
@@ -113,9 +115,18 @@ public class MqttPluginDataHandlerTest {
         blank.setConfig("");
         assertDoesNotThrow(() -> mqttPluginDataHandlerUnderTest.handlerPlugin(blank));
         assertTrue(server.isRunning(), "the running listener must keep serving");
-        assertSame(getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class),
-                getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class));
-        assertNotSame(valid.getConfig(), "");
+        assertSame(servingBefore,
+                getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class),
+                "the same configuration instance must keep serving across a blank update");
+        // the contract is selective: a valid new config still replaces the configuration
+        final PluginData validAgain = new PluginData();
+        validAgain.setName("mqtt");
+        validAgain.setEnabled(true);
+        validAgain.setConfig("{\"port\":0,\"workerGroupThreadCount\":2}");
+        mqttPluginDataHandlerUnderTest.handlerPlugin(validAgain);
+        assertNotSame(servingBefore,
+                getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class),
+                "a valid update must replace the serving configuration");
     }
 
     @Test
