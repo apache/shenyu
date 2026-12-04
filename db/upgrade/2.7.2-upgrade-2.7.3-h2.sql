@@ -124,3 +124,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uk_namespace_user_role_ns_user_role
     ON namespace_user_role (namespace_id, user_id, role_id);
 CREATE INDEX IF NOT EXISTS idx_namespace_user_role_user_ns
     ON namespace_user_role (user_id, namespace_id);
+
+-- Optional Divide response-body idle interval in milliseconds.
+INSERT IGNORE INTO plugin_handle (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`)
+VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}');
