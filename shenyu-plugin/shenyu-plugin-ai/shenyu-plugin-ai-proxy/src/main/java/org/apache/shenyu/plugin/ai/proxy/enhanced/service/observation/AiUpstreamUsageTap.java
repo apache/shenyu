@@ -44,6 +44,8 @@ public final class AiUpstreamUsageTap {
 
     public static final int MAX_BYTES = 64 * 1024;
 
+    private static final String EVENT_FIELD = "event:";
+
     private static final ObjectMapper MAPPER = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
@@ -60,6 +62,8 @@ public final class AiUpstreamUsageTap {
     private final ByteArrayOutputStream line = new ByteArrayOutputStream();
 
     private final StringBuilder event = new StringBuilder();
+
+    private String eventType = "";
 
     private boolean carriageReturn;
 
@@ -154,7 +158,11 @@ public final class AiUpstreamUsageTap {
         line.reset();
         if (text.isEmpty()) {
             dispatch();
+            eventType = "";
             eventBytes = 0;
+        } else if (text.startsWith(EVENT_FIELD) || "event".equals(text)) {
+            String value = text.startsWith(EVENT_FIELD) ? text.substring(EVENT_FIELD.length()) : "";
+            eventType = value.startsWith(" ") ? value.substring(1) : value;
         } else if ("data".equals(text) || text.startsWith("data:")) {
             String value = "data".equals(text) ? "" : text.substring(5);
             event.append(value.startsWith(" ") ? value.substring(1) : value).append('\n');
@@ -205,7 +213,7 @@ public final class AiUpstreamUsageTap {
         JsonNode envelope = root;
         boolean patch = false;
         if ("openai-responses".equals(protocol) && streaming) {
-            if (!List.of("response.completed", "response.incomplete", "response.failed").contains(root.path("type").asText())) {
+            if (!List.of("response.completed", "response.incomplete", "response.failed").contains(root.path("type").asText(eventType))) {
                 return;
             }
             envelope = root.path("response");
@@ -385,6 +393,7 @@ public final class AiUpstreamUsageTap {
 
     private synchronized void clear() {
         stopped = true;
+        eventType = "";
         line.reset();
         event.setLength(0);
     }
