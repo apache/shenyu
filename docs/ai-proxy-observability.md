@@ -1,0 +1,179 @@
+# AI Proxy observability
+
+This document records what the AI Proxy measures today, what it deliberately does
+not measure, and how each published metric is defined. It follows the five-layer
+contract in [issue #8055](https://github.com/apache/shenyu/issues/8055) and the
+attempt-lifecycle mapping in
+[issue #8125](https://github.com/apache/shenyu/issues/8125).
+
+Two rules shape everything below.
+
+- A value that was not observed stays absent. It is never reported as zero, and
+  it is never reported as a success.
+- A capability the AI Proxy does not have is named as unsupported. It is not
+  approximated by a related measurement.
+
+## Published metrics
+
+| Metric | Type | Labels | Unit | Scope |
+| --- | --- | --- | --- | --- |
+| `shenyu_agent_requests_total` | counter | `traffic`, `outcome`, `reason` | requests | logical request |
+| `shenyu_agent_request_latency_millis` | histogram | `traffic`, `outcome` | milliseconds | logical request |
+| `shenyu_agent_requests_inflight` | gauge | `traffic` | requests | logical request |
+| `shenyu_agent_ai_attempts_total` | counter | `kind`, `outcome` | attempts | upstream attempt |
+| `shenyu_agent_ai_attempt_latency_millis` | histogram | `kind`, `outcome` | milliseconds | upstream attempt |
+| `shenyu_agent_catalog_observations_total` | counter | `state` | observations | catalog lease |
+| `shenyu_authentication_rejections_total` | counter | `source`, `reason` | rejections | authentication |
+
+`traffic` is `llm` for AI traffic and `mcp` for MCP traffic. `outcome` and
+`reason` are lower-cased bounded enum names. No label carries a request id, a
+user id, a tenant id, a target, a model name, a revision or any request or
+response content.
+
+### Definitions
+
+`shenyu_agent_requests_total` counts one terminal logical request, including a
+request rejected before it was dispatched. `outcome` is the logical semantic
+outcome: `success`, `tool_error`, `error`, `timeout`, `cancelled`, `rejected` or
+`rate_limited`. `reason` classifies why the request ended.
+
+`shenyu_agent_ai_attempts_total` counts one upstream attempt that actually ran.
+`kind` is `primary`, `retry`, `fallback` or `repair`. An attempt that was
+refused locally and never reached the upstream is not an attempt and is not
+counted: the refusal happens before the attempt is registered, so it leaves
+neither a counter increment nor an attempt record.
+
+`shenyu_agent_request_latency_millis` measures the logical request, from the
+subscription that started it to its terminal signal. It includes backoff and
+any fallback, so it is not an upstream generation duration.
+
+`shenyu_agent_ai_attempt_latency_millis` measures one upstream attempt, from
+the moment the attempt started to the moment it finished. It excludes queueing
+and backoff, which belong to the logical request.
+
+## Reliability
+
+The reliability layer separates local rejections from upstream failures.
+
+`reason` on `shenyu_agent_requests_total` currently carries:
+
+| Value | Meaning |
+| --- | --- |
+| `none` | The request ended without a classified reason. |
+| `authentication` | The upstream answered `401`. |
+| `authorization` | The upstream answered `403`. |
+| `resource_limit` | The upstream answered `413` or `429`. |
+
+`catalog_unavailable`, `protocol` and `other` belong to the MCP path
+(`AgentMcpTerminalObservation`) and do not appear on AI traffic. The label set is
+closed, so a reader never has to guess whether a value is possible.
+
+`reason` is derived from the upstream status alone. The following
+distinctions are **not** yet made, and a reader must not infer them:
+
+- a locally rejected request and an upstream rejection that returned the same
+  status are not separated by `reason` today;
+- the stage a timeout happened in — connection acquisition, response headers,
+  stream idle, total stream duration — is not carried by any metric;
+- `429` is reported as `resource_limit` together with `413`, so a rate limit
+  and a payload limit are not separated.
+
+`outcome` on the attempt counter separates transport failure from an upstream
+status. A provider failure that is followed by a successful fallback is
+visible as a failed `primary` attempt and a successful `fallback` attempt: the
+logical success does not erase the failed attempt.
+
+### Derived rates
+
+`retry_rate` and `fallback_rate` are derived from the attempt counter:
+
+```
+retry_rate   = sum(shenyu_agent_ai_attempts_total{kind="retry"})   / sum(shenyu_agent_ai_attempts_total)
+fallback_rate = sum(shenyu_agent_ai_attempts_total{kind="fallback"}) / sum(shenyu_agent_ai_attempts_total)
+```
+
+These are **attempt rates**. The share of logical requests that made at least
+one retry or fallback is not published, because no metric carries a
+"this request retried" label. A retry that was scheduled and then cancelled
+during its backoff produced no attempt, so it does not appear in either
+numerator; it is not counted as a separate metric either.
+
+`provider_availability` is the share of attempts that did not fail upstream:
+
+```
+provider_availability = sum(shenyu_agent_ai_attempts_total{outcome="success"})
+                       / sum(shenyu_agent_ai_attempts_total)
+```
+
+The denominator is the declared provider-attempt population. A request that
+was rejected locally never became an attempt and is therefore excluded, as the
+contract requires. This ratio is only meaningful while that exclusion holds,
+which is the behaviour delivered by
+[#8893](https://github.com/apache/shenyu/pull/8893).
+
+### Unsupported capabilities
+
+The AI Proxy has neither a circuit breaker nor admission control. The
+following are therefore **unsupported**, and no metric approximates them:
+
+| Metric | Status | Reason |
+| --- | --- | --- |
+| `circuit_breaker_open_count` | unsupported | The AI Proxy has no circuit breaker. The Sentinel, Resilience4j and Hystrix circuit breaker counters in the metrics plugin belong to those plugins and do not cover AI upstream calls. |
+| Breaker state | unsupported | Same. |
+| Breaker-rejected requests | unsupported | Same. |
+| Enforced overload or quota rejection rate | unsupported | The AI Proxy has no admission control. `shenyu_authentication_rejections_total` counts authentication rejections only. |
+
+## Performance
+
+| Requirement | Status |
+| --- | --- |
+| `e2e_latency`, split into gateway processing and client-perceived | partial: `shenyu_agent_request_latency_millis` measures the logical request; there is no separate client-visible boundary measurement |
+| Upstream attempt duration separated from queue and backoff | supported: `shenyu_agent_ai_attempt_latency_millis` versus `shenyu_agent_request_latency_millis` |
+| Application admission wait separated from connection acquisition | unsupported: the AI Proxy has no admission control |
+| `TTFT` | unsupported: the first content boundary is not measured yet |
+| `TPOT` | unsupported: a chunk or an SSE frame is not a token, and no metric estimates one |
+| `streaming_interrupted_rate` | unsupported: there is no started-stream denominator |
+| `queue_time` | unsupported: the AI Proxy has no admission queue |
+| `retrieval_latency`, `rerank_latency`, `tool_latency` | unsupported: these stages are not part of the AI Proxy request path |
+
+A stream that answered `200` and then failed is reported as a failed attempt
+with an `error` or `timeout` outcome, but the distinction between a client
+cancellation, a downstream stall, an upstream failure, a deadline expiry and a
+protocol-incomplete stream is not carried by a metric.
+
+Fleet percentiles are not averages of per-instance percentiles. The metrics
+plugin exports histograms; aggregating them is the reader's job, and the
+percentiles must be computed from the merged histogram buckets.
+
+## Cost
+
+| Metric | Status |
+| --- | --- |
+| `input_tokens`, `output_tokens` | supported through the usage records, not through the metrics plugin |
+| Provider-reported, estimated, unknown and known-zero quantities | kept distinct by the usage contract |
+| `cost_per_request`, `cost_per_tenant`, `cost_per_app`, `cost_per_feature` | belong to the ledger and pricing work |
+| `cache_hit_rate` | the gateway cache reports its own hits; a provider's cached-token discount is a different measure |
+| `fallback_cost` | unsupported: no metric joins attempt cost to a fallback transition |
+| `tool_call_cost` | unsupported: tool pricing is separately declared or unsupported |
+
+No token quantity or price is ever inferred from a metric label. Cost joins
+each actual attempt exactly once; a parent aggregate is never counted twice.
+
+## Quality
+
+Unsupported. Quality requires business outcomes, labelled evidence and an
+identified evaluator or human feedback, none of which the gateway can produce
+on its own. The success of an RPC is not the success of the task.
+
+## Safety
+
+Unsupported. The safety layer belongs to the content safety work. A missing
+detector produces an unsupported or unknown value, never a reassuring zero.
+
+## Related documents
+
+- [Agent invocation audit](agent-invocation-audit.md) — the audit record that
+  carries the per-attempt facts
+- [AI Proxy credential fallback](ai-proxy-credential-fallback.md)
+- [AI Proxy fallback targets](ai-proxy-fallback-targets.md)
+- [AI stream completion evidence](ai-stream-completion-evidence.md)
