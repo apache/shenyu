@@ -18,13 +18,12 @@
 package org.apache.shenyu.web.configuration;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
  * Registers {@link GatewayDrainLifecycle} so graceful shutdown marks the gateway draining
- * and flips Spring Boot's native readiness probe to {@code REFUSING_TRAFFIC}.
+ * before web server graceful shutdown begins.
  */
 @Configuration(proxyBeanMethods = false)
 public class GatewayDrainConfiguration {
@@ -32,12 +31,11 @@ public class GatewayDrainConfiguration {
     /**
      * Gateway drain lifecycle bean.
      *
-     * @param eventPublisher application event publisher
      * @return gateway drain lifecycle
      */
     @Bean
     @ConditionalOnMissingBean
-    public GatewayDrainLifecycle gatewayDrainLifecycle(final ApplicationEventPublisher eventPublisher) {
-        return new GatewayDrainLifecycle(eventPublisher);
+    public GatewayDrainLifecycle gatewayDrainLifecycle() {
+        return new GatewayDrainLifecycle();
     }
 }

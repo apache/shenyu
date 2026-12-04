@@ -85,7 +85,7 @@ public final class ScaleObserverGuardsTest {
         when(clock.instant()).thenAnswer(inv -> now);
 
         observer = new ScaleObserver(kubernetesScaler, new ScaleRuleEvaluator(), metricsProvider, scaleProperties, clock);
-        monitor = new MetricsMonitor(metricsProvider, scaleRuleCache, List.of(observer));
+        monitor = new MetricsMonitor(metricsProvider, scaleRuleCache, List.of(observer), scaleProperties);
     }
 
     @Test
@@ -199,7 +199,8 @@ public final class ScaleObserverGuardsTest {
         monitor.monitorMetrics();
         verify(kubernetesScaler, times(2)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP));
 
-        // Far-future timestamp (>60s ahead) is rejected even when staleness window is disabled (0)
+        // Far-future timestamp (>60s ahead) is rejected for scale-down even when staleness window is disabled (0),
+        // AND active_streams with far-future/stale timestamp vetoes scale-down.
         now = now.plusSeconds(300);
         scaleProperties.setMaxMetricStalenessMs(0L);
         when(metricsProvider.getMetricDataByQuery(eq("active_streams"), any()))
@@ -208,6 +209,34 @@ public final class ScaleObserverGuardsTest {
                 .thenReturn(new MetricData("cpu_usage", 5.0, now.plusSeconds(120)));
         monitor.monitorMetrics();
         verify(kubernetesScaler, times(0)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN));
+
+        // Clock skew / staleness (>60s behind or ahead) must NOT block urgent SCALE_UP
+        now = now.plusSeconds(120);
+        when(metricsProvider.getMetricData("cpu_usage"))
+                .thenReturn(new MetricData("cpu_usage", 95.0, now.minusSeconds(120)));
+        monitor.monitorMetrics();
+        verify(kubernetesScaler, times(3)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP));
+    }
+
+    @Test
+    public void testActiveStreamGuardIsOptInByDefault() throws Exception {
+        ScaleProperties defaults = new ScaleProperties();
+        defaults.setEnabled(true);
+        defaults.setController(ScaleControllerMode.ADMIN);
+        defaults.setScaleDownStabilizationMs(0L);
+        defaults.setStartupGraceMs(0L);
+        ScaleObserver defaultObserver = new ScaleObserver(
+                kubernetesScaler, new ScaleRuleEvaluator(), metricsProvider, defaults, clock);
+        MetricsMonitor defaultMonitor = new MetricsMonitor(
+                metricsProvider, scaleRuleCache, List.of(defaultObserver), defaults);
+
+        ScaleRuleDO qps = rule("r1", "request_count", 1, "10", "100");
+        when(scaleRuleCache.getAllRules()).thenReturn(List.of(qps));
+        when(metricsProvider.getMetricData("request_count")).thenReturn(new MetricData("request_count", 1.0));
+
+        defaultMonitor.monitorMetrics();
+        verify(metricsProvider, times(0)).getMetricDataByQuery(eq("active_streams"), any());
+        verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN));
     }
 
     @Test

@@ -24,6 +24,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.netty.Connection;
 import reactor.netty.ConnectionObserver;
+import reactor.netty.internal.shaded.reactor.pool.PoolAcquirePendingLimitException;
 import reactor.netty.resources.ConnectionProvider;
 import reactor.netty.transport.TransportConfig;
 
@@ -45,10 +46,6 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
 
     private static final int MAX_CAUSE_DEPTH = 16;
 
-    private static final String PENDING_LIMIT_EXCEPTION = "PoolAcquirePendingLimitException";
-
-    private static final String ACQUIRE_TIMEOUT_EXCEPTION = "PoolAcquireTimeoutException";
-
     private final ConnectionProvider delegate;
 
     private final HttpClientPoolMetrics metrics;
@@ -62,12 +59,21 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
     HttpClientConnectionProvider(final ConnectionProvider delegate,
                                  final boolean metricsEnabled,
                                  final int maxPendingAcquires) {
+        this(delegate, metricsEnabled, Objects.nonNull(delegate.name())
+                ? new HttpClientPoolAutoscalingMetrics(delegate.name(), delegate.maxConnections(), maxPendingAcquires)
+                : null);
+    }
+
+    HttpClientConnectionProvider(final ConnectionProvider delegate,
+                                 final boolean metricsEnabled,
+                                 final HttpClientPoolAutoscalingMetrics autoscalingMetrics) {
         this.delegate = delegate;
         this.metrics = metricsEnabled ? new HttpClientPoolMetrics(delegate.name()) : null;
-        this.autoscalingMetrics = Objects.nonNull(delegate.name())
-                ? new HttpClientPoolAutoscalingMetrics(delegate.name(), delegate.maxConnections(), maxPendingAcquires)
-                : null;
+        this.autoscalingMetrics = autoscalingMetrics;
         if (Objects.nonNull(this.autoscalingMetrics)) {
+            if (Objects.nonNull(this.metrics)) {
+                this.autoscalingMetrics.setExternalPendingSupplier(this.metrics::pendingAcquires);
+            }
             this.autoscalingMetrics.register();
         }
     }
@@ -100,7 +106,6 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
 
     private Mono<? extends Connection> observeAutoscaling(final Mono<? extends Connection> acquisition) {
         return Mono.defer(() -> {
-            autoscalingMetrics.acquireStarted();
             AtomicBoolean recorded = new AtomicBoolean(false);
             return acquisition
                     .doOnNext(connection -> finishOnce(recorded, Outcome.SUCCESS))
@@ -112,7 +117,7 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
 
     private void finishOnce(final AtomicBoolean recorded, final Outcome outcome) {
         if (recorded.compareAndSet(false, true)) {
-            autoscalingMetrics.acquireFinished(outcome);
+            autoscalingMetrics.recordOutcome(outcome);
         }
     }
 
@@ -120,11 +125,10 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
         Throwable current = cause;
         int depth = 0;
         while (Objects.nonNull(current) && depth < MAX_CAUSE_DEPTH) {
-            String simpleName = current.getClass().getSimpleName();
-            if (PENDING_LIMIT_EXCEPTION.equals(simpleName)) {
+            if (current instanceof PoolAcquirePendingLimitException) {
                 return Outcome.REJECTED;
             }
-            if (current instanceof TimeoutException || ACQUIRE_TIMEOUT_EXCEPTION.equals(simpleName)) {
+            if (current instanceof TimeoutException) {
                 return Outcome.TIMEOUT;
             }
             if (current instanceof CancellationException) {

@@ -82,9 +82,8 @@ public final class GatewayAutoscalingMetricsCollectorTest {
 
         httpPool = new HttpClientPoolAutoscalingMetrics(POOL_NAME, 128, 256);
         httpPool.register();
-        httpPool.acquireStarted();
-        httpPool.acquireStarted();
-        httpPool.acquireFinished(Outcome.REJECTED);
+        httpPool.registerPoolMetrics("p1", () -> 1);
+        httpPool.recordOutcome(Outcome.REJECTED);
 
         assertEquals(1.0, registry.getSampleValue(LabelNames.GATEWAY_REQUESTS_INFLIGHT));
         assertEquals(1.0, registry.getSampleValue(LabelNames.GATEWAY_DRAINING));

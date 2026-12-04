@@ -26,7 +26,6 @@ import org.apache.shenyu.admin.scale.monitor.observer.Observer;
 import org.apache.shenyu.admin.scale.monitor.observer.RuleObservation;
 import org.apache.shenyu.admin.scale.monitor.observer.ScaleObserver;
 import org.apache.shenyu.admin.scale.monitor.subject.cache.ScaleRuleCache;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -48,25 +47,11 @@ public class MetricsMonitor implements Subject {
 
     private final ScaleProperties scaleProperties;
 
-    public MetricsMonitor(final PrometheusMetricsProvider metricsProvider,
-                          final ScaleRuleCache scaleRuleCache,
-                          final List<Observer> observers) {
-        this(metricsProvider, scaleRuleCache, observers, (ScaleProperties) null);
-    }
-
     @Autowired
     public MetricsMonitor(final PrometheusMetricsProvider metricsProvider,
                           final ScaleRuleCache scaleRuleCache,
                           final List<Observer> observers,
-                          final ObjectProvider<ScaleProperties> scalePropertiesProvider) {
-        this(metricsProvider, scaleRuleCache, observers,
-                Objects.nonNull(scalePropertiesProvider) ? scalePropertiesProvider.getIfAvailable() : null);
-    }
-
-    MetricsMonitor(final PrometheusMetricsProvider metricsProvider,
-                   final ScaleRuleCache scaleRuleCache,
-                   final List<Observer> observers,
-                   final ScaleProperties scaleProperties) {
+                          final ScaleProperties scaleProperties) {
         this.metricsProvider = metricsProvider;
         this.scaleRuleCache = scaleRuleCache;
         this.observers = new ArrayList<>(observers);
@@ -159,7 +144,7 @@ public class MetricsMonitor implements Subject {
     }
 
     private boolean isAdminOwned() {
-        return Objects.isNull(scaleProperties)
-                || scaleProperties.resolveControllerMode() == ScaleControllerMode.ADMIN;
+        return Objects.nonNull(scaleProperties)
+                && scaleProperties.resolveControllerMode() == ScaleControllerMode.ADMIN;
     }
 }

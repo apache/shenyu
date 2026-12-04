@@ -17,13 +17,20 @@
 
 package org.apache.shenyu.springboot.starter.plugin.httpclient;
 
+import io.micrometer.core.instrument.Metrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics;
 import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics.Outcome;
+import org.apache.shenyu.plugin.httpclient.config.HttpClientProperties;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.autoconfigure.web.ServerProperties;
 import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.netty.Connection;
+import reactor.netty.DisposableServer;
+import reactor.netty.http.client.HttpClient;
+import reactor.netty.http.server.HttpServer;
 import reactor.netty.internal.shaded.reactor.pool.PoolAcquirePendingLimitException;
 import reactor.netty.internal.shaded.reactor.pool.PoolAcquireTimeoutException;
 import reactor.netty.resources.ConnectionProvider;
@@ -31,12 +38,15 @@ import reactor.netty.resources.ConnectionProvider;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -44,13 +54,71 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * Tests {@link HttpClientConnectionProvider} autoscaling metric tracking without Micrometer.
+ * Tests {@link HttpClientConnectionProvider} autoscaling metric tracking with and without Micrometer.
  */
 public final class HttpClientConnectionProviderMetricsTest {
 
     @Test
-    public void testTracksPendingAcquiresOutcomesAndDisposeCleanup() {
-        String poolName = "autoscaling-pool-" + UUID.randomUUID();
+    public void testTracksRealPoolQueueDepthOutcomesAndDisposeCleanup() throws Exception {
+        final String poolName = "autoscaling-pool-" + UUID.randomUUID();
+        HttpClientProperties props = new HttpClientProperties();
+        HttpClientProperties.Pool pool = props.getPool();
+        pool.setName(poolName);
+        pool.setType(HttpClientProperties.Pool.PoolType.FIXED);
+        pool.setMaxConnections(1);
+        pool.setPendingAcquireMaxCount(2);
+        pool.setAcquireTimeout(5000L);
+        pool.setMetrics(false);
+
+        CountDownLatch holdOpen = new CountDownLatch(1);
+        Sinks.Empty<Void> serverRelease = Sinks.empty();
+        DisposableServer server = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((req, res) -> {
+                    holdOpen.countDown();
+                    return res.sendString(serverRelease.asMono().thenReturn("ok"));
+                })
+                .bindNow();
+        HttpClientFactory factory = new HttpClientFactory(props, null, new ServerProperties());
+        ConnectionProvider provider = factory.buildConnectionProvider(pool);
+        try {
+            HttpClientPoolAutoscalingMetrics exported = findPool(poolName);
+            assertNotNull(exported);
+            assertEquals(1, exported.getMaxConnections());
+            assertEquals(2, exported.getMaxPendingAcquires());
+
+            HttpClient client = HttpClient.create(provider);
+            // First request holds the sole connection: active connection is NOT counted as pending
+            final Disposable held = client.get().uri("http://127.0.0.1:" + server.port() + "/hold")
+                    .responseContent().aggregate().asString().subscribe();
+            assertTrue(holdOpen.await(5, TimeUnit.SECONDS));
+            assertEquals(0L, exported.getPendingAcquires());
+            assertEquals(1L, exported.getOutcomeCount(Outcome.SUCCESS));
+
+            // Second request genuinely queues inside Reactor Netty's pool waiting for the sole slot
+            final Disposable queued = client.get().uri("http://127.0.0.1:" + server.port() + "/queued")
+                    .responseContent().aggregate().asString().subscribe();
+            awaitPending(exported, 1L);
+            assertEquals(1L, exported.getPendingAcquires());
+
+            // Release the held response so the queued borrower drains out of the pool
+            serverRelease.tryEmitEmpty();
+            awaitPending(exported, 0L);
+            assertEquals(0L, exported.getPendingAcquires());
+
+            queued.dispose();
+            held.dispose();
+        } finally {
+            serverRelease.tryEmitEmpty();
+            provider.disposeLater().block(Duration.ofSeconds(5));
+            server.disposeNow(Duration.ofSeconds(5));
+        }
+        assertFalse(HttpClientPoolAutoscalingMetrics.registered().stream()
+                .anyMatch(p -> poolName.equals(p.getPoolName())));
+    }
+
+    @Test
+    public void testTracksOutcomesWithoutMicrometer() {
+        final String poolName = "autoscaling-outcomes-" + UUID.randomUUID();
         ConnectionProvider delegate = mock(ConnectionProvider.class);
         when(delegate.name()).thenReturn(poolName);
         when(delegate.maxConnections()).thenReturn(16);
@@ -59,43 +127,83 @@ public final class HttpClientConnectionProviderMetricsTest {
         try {
             HttpClientPoolAutoscalingMetrics exported = findPool(poolName);
             assertNotNull(exported);
-            assertEquals(16, exported.getMaxConnections());
-            assertEquals(32, exported.getMaxPendingAcquires());
-
-            // Success path
-            Connection conn = mock(Connection.class);
-            doReturn(Mono.just(conn)).when(delegate).acquire(any(), any(), any(), any());
-            provider.acquire(null, null, null, null).block(Duration.ofSeconds(5));
             assertEquals(0L, exported.getPendingAcquires());
-            assertEquals(1L, exported.getOutcomeCount(Outcome.SUCCESS));
 
             // Pending limit rejection
             doReturn(Mono.error(new RuntimeException(new PoolAcquirePendingLimitException(32))))
                     .when(delegate).acquire(any(), any(), any(), any());
             provider.acquire(null, null, null, null).onErrorComplete().block(Duration.ofSeconds(5));
-            assertEquals(0L, exported.getPendingAcquires());
             assertEquals(1L, exported.getOutcomeCount(Outcome.REJECTED));
 
             // Acquire timeout
             doReturn(Mono.error(new PoolAcquireTimeoutException(Duration.ofMillis(100))))
                     .when(delegate).acquire(any(), any(), any(), any());
             provider.acquire(null, null, null, null).onErrorComplete().block(Duration.ofSeconds(5));
-            assertEquals(0L, exported.getPendingAcquires());
             assertEquals(1L, exported.getOutcomeCount(Outcome.TIMEOUT));
 
-            // Pending gauge and cancellation
+            // In-flight Mono without pool queueing does NOT falsely inflate pendingAcquires
             Sinks.One<Connection> pending = Sinks.one();
             doReturn(pending.asMono()).when(delegate).acquire(any(), any(), any(), any());
             Disposable sub = provider.acquire(null, null, null, null).subscribe();
-            assertEquals(1L, exported.getPendingAcquires());
-            sub.dispose();
             assertEquals(0L, exported.getPendingAcquires());
+            sub.dispose();
             assertEquals(1L, exported.getOutcomeCount(Outcome.CANCELLED));
         } finally {
             provider.dispose();
         }
-        assertFalse(HttpClientPoolAutoscalingMetrics.registered().stream()
-                .anyMatch(pool -> poolName.equals(pool.getPoolName())));
+    }
+
+    @Test
+    public void testTracksPendingAcquiresWithMicrometerEnabled() throws Exception {
+        // Also verify pool.metrics=true preserves Micrometer pending gauge bridging
+        SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+        Metrics.addRegistry(meterRegistry);
+        String metricPool = "micrometer-pool-" + UUID.randomUUID();
+        HttpClientProperties props = new HttpClientProperties();
+        HttpClientProperties.Pool pool = props.getPool();
+        pool.setName(metricPool);
+        pool.setType(HttpClientProperties.Pool.PoolType.FIXED);
+        pool.setMaxConnections(1);
+        pool.setPendingAcquireMaxCount(2);
+        pool.setAcquireTimeout(5000L);
+        pool.setMetrics(true);
+
+        CountDownLatch holdOpen = new CountDownLatch(1);
+        Sinks.Empty<Void> serverRelease = Sinks.empty();
+        DisposableServer server = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((req, res) -> {
+                    holdOpen.countDown();
+                    return res.sendString(serverRelease.asMono().thenReturn("ok"));
+                })
+                .bindNow();
+        HttpClientFactory factory = new HttpClientFactory(props, null, new ServerProperties());
+        ConnectionProvider meteredProvider = factory.buildConnectionProvider(pool);
+        try {
+            HttpClientPoolAutoscalingMetrics exported = findPool(metricPool);
+            assertNotNull(exported);
+            HttpClient client = HttpClient.create(meteredProvider);
+            final Disposable held = client.get().uri("http://127.0.0.1:" + server.port() + "/hold")
+                    .responseContent().aggregate().asString().subscribe();
+            assertTrue(holdOpen.await(5, TimeUnit.SECONDS));
+
+            final Disposable queued = client.get().uri("http://127.0.0.1:" + server.port() + "/queued")
+                    .responseContent().aggregate().asString().subscribe();
+            awaitPending(exported, 1L);
+            assertTrue(exported.getPendingAcquires() >= 1L);
+            serverRelease.tryEmitEmpty();
+            awaitPending(exported, 0L);
+            queued.dispose();
+            held.dispose();
+        } finally {
+            serverRelease.tryEmitEmpty();
+            meteredProvider.disposeLater().block(Duration.ofSeconds(5));
+            server.disposeNow(Duration.ofSeconds(5));
+            meterRegistry.getMeters().stream()
+                    .filter(m -> metricPool.equals(m.getId().getTag("name")))
+                    .forEach(m -> Metrics.globalRegistry.remove(m.getId()));
+            Metrics.removeRegistry(meterRegistry);
+            meterRegistry.close();
+        }
     }
 
     @Test
@@ -135,6 +243,15 @@ public final class HttpClientConnectionProviderMetricsTest {
                 remaining.unregister();
             }
         }
+    }
+
+    private void awaitPending(final HttpClientPoolAutoscalingMetrics metrics, final long expected)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
+        while (System.nanoTime() < deadline && metrics.getPendingAcquires() != expected) {
+            Thread.sleep(20L);
+        }
+        assertEquals(expected, metrics.getPendingAcquires());
     }
 
     private HttpClientPoolAutoscalingMetrics findPool(final String poolName) {
