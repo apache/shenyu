@@ -96,7 +96,7 @@ public class SwaggerDocParser implements DocParser {
                     continue;
                 }
                 if (docItem.isUploadRequest()) {
-                    docItem.setHttpMethodList(Sets.newHashSet("post"));
+                    docItem.setHttpMethodList(Sets.newHashSet(method));
                 } else {
                     docItem.setHttpMethodList(httpMethodList);
                 }
