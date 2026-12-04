@@ -246,40 +246,21 @@ public class AiProxyPluginHandler implements PluginDataHandler {
         // Do NOT remove AiProxyApiKeyCache here. Admin will push updated AI_PROXY_API_KEY events
         // with refreshed realApiKey after selector changes. Removing here introduces a window of misses.
         SelectorOwner owner = SelectorOwner.of(selectorData);
-        if (Objects.isNull(selectorData.getHandle()) || selectorData.getHandle().isEmpty()) {
-            if (routedSelectors.containsKey(owner)) {
-                rejectRouting(selectorData, owner);
-                return;
-            }
-            if (Objects.nonNull(credentials)) {
-                credentials.remove(selectorData);
-            }
-            // Clear stale cached handle when selector handle is removed/cleared
-            selectorCachedHandle
-                    .removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));
+        String key = CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE);
+        String raw = selectorData.getHandle();
+        if (StringUtils.isEmpty(raw)) {
+            clearSelectorHandle(selectorData, owner, key, routedSelectors.containsKey(owner));
             return;
         }
-        AiProxyHandle aiProxyHandle;
+        final AiProxyHandle aiProxyHandle;
         try {
-            String raw = selectorData.getHandle();
-            JsonElement wire = JsonParser.parseString(raw);
-            boolean routed = wire.isJsonObject() && wire.getAsJsonObject().has("modelRouting");
-            if (routed) {
-                routedSelectors.putIfAbsent(owner, false);
-            }
-            AiModelRoutingPolicy policy = routed ? AiModelRoutingPolicy.fromHandle(raw) : null;
-            validateModelProviders(policy);
-            if (Objects.isNull(policy) && routedSelectors.containsKey(owner)) {
-                return;
-            }
-            aiProxyHandle = GsonUtils.getInstance().fromJson(raw, AiProxyHandle.class);
-            aiProxyHandle.setModelRouting(policy);
-            aiProxyHandle.normalize();
+            aiProxyHandle = parseSelectorHandle(raw, owner);
         } catch (RuntimeException error) {
-            if (!routedSelectors.containsKey(owner) && !selectorData.getHandle().contains("modelRouting")) {
-                throw error;
-            }
-            rejectRouting(selectorData, owner);
+            clearSelectorHandle(selectorData, owner, key, routedSelectors.containsKey(owner) || raw.contains("modelRouting"));
+            LOG.warn("AI proxy selector configuration rejected: selectorId={}", selectorData.getId());
+            return;
+        }
+        if (Objects.isNull(aiProxyHandle.getModelRouting()) && routedSelectors.containsKey(owner)) {
             return;
         }
         if (Objects.nonNull(credentials) && !credentials.update(selectorData, aiProxyHandle)) {
@@ -288,8 +269,52 @@ public class AiProxyPluginHandler implements PluginDataHandler {
         if (Objects.nonNull(aiProxyHandle.getModelRouting())) {
             routedSelectors.put(owner, true);
         }
-        selectorCachedHandle
-                .cachedHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE), aiProxyHandle);
+        selectorCachedHandle.cachedHandle(key, aiProxyHandle);
+    }
+
+    private AiProxyHandle parseSelectorHandle(final String raw, final SelectorOwner owner) {
+        JsonElement wire = JsonParser.parseString(raw);
+        boolean routed = wire.isJsonObject() && wire.getAsJsonObject().has("modelRouting");
+        if (routed) {
+            routedSelectors.putIfAbsent(owner, false);
+        }
+        AiModelRoutingPolicy policy = routed ? AiModelRoutingPolicy.fromHandle(raw) : null;
+        validateModelProviders(policy);
+        AiProxyHandle handle = AiProxyHandle.fromSelectorHandle(raw);
+        handle.setModelRouting(policy);
+        return handle.normalize();
+    }
+
+    private void clearSelectorHandle(final SelectorData selector, final SelectorOwner owner, final String key, final boolean routed) {
+        if (routed) {
+            rejectRouting(selector, owner);
+        } else if (Objects.nonNull(credentials)) {
+            credentials.remove(selector);
+        }
+        selectorCachedHandle.removeHandle(key);
+    }
+
+    /**
+     * Resolve against the exact handle selected for this request even during a sync update.
+     *
+     * @param selector matched selector
+     * @return validated handle, or null for an empty selector
+     */
+    public AiProxyHandle resolveSelectorHandle(final SelectorData selector) {
+        String source = selector.getHandle();
+        AiProxyHandle scoped = scopedHandle(selector);
+        // A routed selector keeps its last admitted policy when a stale or unversioned update is ignored.
+        if (Objects.nonNull(scoped) && Objects.nonNull(scoped.getModelRouting())) {
+            return scoped;
+        }
+        AiProxyHandle cached = Objects.nonNull(scoped) ? scoped : selectorCachedHandle.obtainHandle(CacheKeyUtils.INST.getKey(selector.getId(), Constants.DEFAULT_RULE));
+        if (Objects.nonNull(cached) && cached.matchesSelectorHandle(source)) {
+            if (Objects.isNull(source)) {
+                cached.validateMode();
+            }
+            return cached;
+        }
+        return StringUtils.isEmpty(source) ? null : AiProxyHandle.fromSelectorHandle(source).normalize();
     }
 
     private void validateModelProviders(final AiModelRoutingPolicy policy) {

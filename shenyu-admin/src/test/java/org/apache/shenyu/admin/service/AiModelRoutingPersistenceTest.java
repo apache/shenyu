@@ -85,6 +85,8 @@ class AiModelRoutingPersistenceTest {
         assertThrows(ShenyuAdminException.class, () -> service.update(selector));
         selector.setHandle(first.replace("\"tenants\":{}", "\"tenants\":{\"blue\":{}}"));
         assertThrows(ShenyuAdminException.class, () -> service.update(selector));
+        selector.setHandle(first.replace("12", "13").replace("\"note\"", "\"mode\":\"passthrough\",\"baseUrl\":\"https://vendor.example\",\"note\""));
+        assertThrows(ShenyuAdminException.class, () -> service.update(selector));
         selector.setHandle("{}");
         assertThrows(ShenyuAdminException.class, () -> service.update(selector));
         assertEquals(first, storedHandle());

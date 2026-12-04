@@ -18,6 +18,11 @@ An opted-in selector MUST route each request and any subsequent attempt through 
 - **WHEN** two authenticated tenants request the same alias, or an ordinary proxy key is supplied without tenant identity
 - **THEN** each tenant can dispatch only to its configured target and credential. Unknown bindings fail before a vendor request.
 
+#### Scenario: Vendor passthrough
+
+- **WHEN** a selector specifies both tenant model routing and vendor passthrough
+- **THEN** Admin rejects the update and a gateway receiving this configuration fails before contacting a vendor.
+
 #### Scenario: Model and protocol capability
 
 - **WHEN** a caller requests a tool, streaming, structured JSON or a modality absent from an otherwise eligible target

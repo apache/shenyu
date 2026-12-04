@@ -240,6 +240,21 @@ class AiVirtualModelHttpTest {
     }
 
     @Test
+    void enrolledSelectorRetainsTenantAdmissionOnPassthroughUpdateAndRejectsMixedModes() throws IOException {
+        publish(1, true, Map.of("a", 1));
+        final AiModelRoutingPolicy policy = handler.scopedHandle(selector).getModelRouting();
+        String baseUrl = "http://127.0.0.1:" + first.port();
+        selector.setHandle(JSON.writeValueAsString(Map.of("mode", "passthrough", "baseUrl", baseUrl)));
+        sync.onSelectorSubscribe(selector);
+        assertEquals(403, status(CHAT, null));
+        assertTrue(calls.isEmpty());
+        selector.setHandle(JSON.writeValueAsString(Map.of("modelRouting", policy, "mode", "passthrough", "baseUrl", baseUrl)));
+        sync.onSelectorSubscribe(selector);
+        assertEquals(503, status(CHAT, "alpha"));
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test
     void anEnrolledSelectorCannotFallBackToLegacyWhenCredentialSupportIsMissing() throws IOException {
         publish(1, true, Map.of("a", 1));
         AiProxyPluginHandler withoutCredentials = new AiProxyPluginHandler();
