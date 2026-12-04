@@ -73,7 +73,13 @@ shenyu:
               max-evidence-age-millis: 86400000
 ```
 
-Upgrade all gateways serving the namespace before binding a rule. In a WebSocket-only deployment, an online gateway must advertise the scoped renderer and namespace principal mapping before first publication, canary or promotion. Each Admin replica enforces the handshake for its own connections. Apply the same namespace policy and trust on every Admin replica and finish restarting them before binding routes. A publication checks the WebSocket sessions connected to the Admin process handling it.
+### Roll out the registry in a WebSocket namespace
+
+1. Leave the namespace out of Admin's `shenyu.prompt-registry.namespaces` while upgrading its gateways. During this stage, authenticated older gateways can still receive ordinary configuration updates. Upgrade every gateway that can receive traffic for the namespace, configure its renderer and principal mapping, and verify that it reconnects and completes its initial configuration sync.
+2. Enable the namespace on every Admin replica with the same tenant policy and evaluation trust. Finish restarting the replicas and check that the serving gateways reconnect successfully. An enrolled namespace rejects handshakes from gateways that lack the registry capability, including reconnects.
+3. Publish the first evaluated release, then bind the route to its alias. Publication, canary and promotion check the sessions on the Admin replica handling the operation. Check the serving fleet across all replicas before binding a route.
+
+An older gateway can forward a request without applying its bound prompt. A gateway can keep serving cached routes after Admin rejects its configuration connection. If a namespace already has bound routes, drain any older gateway from business traffic and wait for in-flight requests to finish before upgrading it. Return it to service after the upgraded gateway has synchronized the namespace configuration and a request to the bound route uses the expected release.
 
 A non-WebSocket sync channel cannot report its fleet version through a WebSocket handshake. After verifying that every gateway consuming that namespace runs the renderer and has its authenticated principal mapping, the deployment operator can confirm that namespace in Admin:
 
@@ -85,7 +91,7 @@ shenyu:
 
 This list defaults to empty. Any active non-WebSocket channel requires the confirmation, including in a mixed-channel deployment. A connected incompatible WebSocket gateway still prevents release. Withdraw active rules and releases before downgrading gateways, then remove the confirmation from Admin.
 
-Ordinary WebSocket synchronization keeps the committed release when another gateway lacks the capability. Disabling the plugin pauses bound requests. Re-enabling it can serve the same release again. If a non-WebSocket transport loses operator confirmation, Admin omits the manifests until confirmation is restored. A full configuration refresh then restores the committed release. Explicit withdrawals and deletions still prevent a delayed update from reviving a release.
+Ordinary WebSocket synchronization keeps the committed release when another gateway lacks the capability. The gateway skips disabled plugins. Drain traffic from bound routes before disabling aiPrompt if those routes must always apply a prompt. Re-enabling the plugin restores the same committed release without a new publication. If a non-WebSocket transport loses operator confirmation, Admin omits the manifests until confirmation is restored. A full configuration refresh then restores the committed release. Explicit withdrawals and deletions still prevent a delayed update from reviving a release.
 
 ## Freeze a candidate
 

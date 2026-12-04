@@ -40,11 +40,15 @@ import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
+import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.enums.SelectorTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.ai.prompt.AiPromptPlugin;
 import org.apache.shenyu.plugin.ai.prompt.PromptGatewayRegistry;
 import org.apache.shenyu.plugin.ai.prompt.handler.AiPromptPluginDataHandler;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
+import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
 import org.apache.shenyu.plugin.sync.data.websocket.handler.PluginDataHandler;
 import org.apache.shiro.authz.UnauthorizedException;
@@ -90,6 +94,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -414,14 +419,36 @@ class PromptRegistryLifecycleTest {
         PromptManifest first = freeze(A, "v1", 0);
         action(A, "PUBLISH", "v1", 0, offline(A, first), null, 0);
         Gateway gateway = new Gateway();
-        gateway.refresh(frames.get(0));
         PluginData plugin = projectedPrompt();
-        plugin.setEnabled(false);
-        gateway.apply(GsonUtils.getGson().toJson(List.of(plugin)));
-        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, gateway.status("ann", CHAT));
-        plugin.setEnabled(true);
-        gateway.apply(GsonUtils.getGson().toJson(List.of(plugin)));
-        assertEquals("v1", gateway.version("ann"));
+        SelectorData selector = SelectorData.builder().id("reactivation-selector").pluginName(plugin.getName()).namespaceId(NS)
+                .type(SelectorTypeEnum.FULL_FLOW.getCode()).enabled(true).continued(true).logged(false).sort(0).build();
+        final RuleData rule = RuleData.builder().id("reactivation-rule").selectorId(selector.getId()).pluginName(plugin.getName()).namespaceId(NS)
+                .enabled(true).sort(0).handle("{\"registryAlias\":\"support\"}").build();
+        final BaseDataCache cache = BaseDataCache.getInstance();
+        final PluginData previous = cache.obtainPluginData(plugin.getName());
+        try (MockedStatic<SpringBeanUtils> beans = mockStatic(SpringBeanUtils.class)) {
+            SpringBeanUtils context = mock(SpringBeanUtils.class);
+            beans.when(SpringBeanUtils::getInstance).thenReturn(context);
+            when(context.getBean(ShenyuConfig.class)).thenReturn(new ShenyuConfig());
+            gateway.refresh(frames.get(0));
+            gateway.subscriber.onSelectorSubscribe(selector);
+            gateway.subscriber.onRuleSubscribe(rule);
+            final AiPromptRequestFacts published = gateway.routedFacts("ann");
+            assertNotNull(published);
+            assertEquals(first.digest(), published.revision().digest());
+            plugin.setEnabled(false);
+            gateway.apply(GsonUtils.getGson().toJson(List.of(plugin)));
+            assertNull(gateway.routedFacts("ann"));
+            assertEquals(HttpStatus.SERVICE_UNAVAILABLE, gateway.status("ann", CHAT));
+            plugin.setEnabled(true);
+            gateway.apply(GsonUtils.getGson().toJson(List.of(plugin)));
+            assertEquals(published, gateway.routedFacts("ann"));
+        } finally {
+            gateway.subscriber.unRuleSubscribe(rule);
+            gateway.subscriber.unSelectorSubscribe(selector);
+            cache.removePluginData(plugin);
+            cache.cachePluginData(previous);
+        }
     }
 
     @Test
@@ -745,6 +772,16 @@ class PromptRegistryLifecycleTest {
 
         Mono<Void> run(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
             return doExecute(exchange, chain, null, RuleData.builder().id("rule").namespaceId(NS).handle("{\"registryAlias\":\"support\"}").build());
+        }
+
+        AiPromptRequestFacts routedFacts(final String subject) {
+            AtomicReference<ServerWebExchange> forwarded = new AtomicReference<>();
+            execute(exchange(subject, CHAT), downstream -> {
+                forwarded.set(downstream);
+                return downstream.getResponse().setComplete();
+            }).block();
+            assertNotNull(forwarded.get());
+            return forwarded.get().getAttribute(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE);
         }
 
         String body(final String subject, final String original) {
