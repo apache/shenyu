@@ -20,7 +20,6 @@ package org.apache.shenyu.sdk.spring.proxy;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.sdk.core.client.ShenyuSdkClient;
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
-import org.apache.shenyu.sdk.core.util.Util;
 import org.apache.shenyu.sdk.spring.FallbackFactory;
 import org.apache.shenyu.sdk.spring.NoFallbackAvailableException;
 import org.apache.shenyu.sdk.spring.ShenyuClient;
@@ -38,6 +37,9 @@ import java.lang.annotation.Annotation;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodHandles.Lookup;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -83,8 +85,13 @@ public class ShenyuClientInvocationHandler implements InvocationHandler {
         if (method.getDeclaringClass() == Object.class) {
             return invokeObjectMethod(proxy, method, args);
         }
-        if (Util.isDefault(method)) {
-            return InvocationHandler.invokeDefault(proxy, method, args);
+        if (method.isDefault()) {
+            try {
+                return defaultMethodHandle(method).bindTo(proxy).invokeWithArguments(args);
+            } catch (IllegalAccessException exception) {
+                throw new ShenyuException(String.format("cannot invoke default method %s on %s",
+                        method.getName(), apiClass.getName()), exception);
+            }
         }
         ShenyuClientMethodHandler handler = methodHandlerMap.get(method);
         if (ObjectUtils.isEmpty(handler)) {
@@ -120,6 +127,11 @@ public class ShenyuClientInvocationHandler implements InvocationHandler {
             default:
                 throw new UnsupportedOperationException(method.toString());
         }
+    }
+
+    protected MethodHandle defaultMethodHandle(final Method method) throws IllegalAccessException {
+        Lookup lookup = MethodHandles.privateLookupIn(method.getDeclaringClass(), MethodHandles.lookup());
+        return lookup.unreflectSpecial(method, method.getDeclaringClass());
     }
 
     private void buildMethodHandlerMap(final Class<?> apiClass, final ShenyuClient shenyuClient) {

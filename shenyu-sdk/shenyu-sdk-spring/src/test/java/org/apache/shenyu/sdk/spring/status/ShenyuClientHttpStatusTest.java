@@ -95,6 +95,27 @@ class ShenyuClientHttpStatusTest {
 
     @ParameterizedTest
     @EnumSource(Transport.class)
+    void invokesDefaultMethodsOnPackagePrivateInterfaces(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            final PackagePrivateClient client = context.getBean(PackagePrivateClient.class);
+            assertEquals("local", client.localGreeting());
+            assertEquals(43, client.inheritedIncrement());
+            assertEquals(0, context.getBean(AtomicInteger.class).get());
+        });
+    }
+
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void preservesExceptionsThrownByDefaultMethods(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            final PackagePrivateClient client = context.getBean(PackagePrivateClient.class);
+            final IllegalStateException failure = assertThrows(IllegalStateException.class, client::explode);
+            assertEquals("boom", failure.getMessage());
+        });
+    }
+
+    @ParameterizedTest
+    @EnumSource(Transport.class)
     void preservesDtoTypesInGenericJsonResponses(final Transport transport) throws Exception {
         withProxy(transport, context -> {
             final StatusClient client = context.getBean(StatusClient.class);
@@ -307,6 +328,28 @@ class ShenyuClientHttpStatusTest {
     }
 
     public record Item(String name) {
+    }
+
+    @ShenyuClient(name = "package-private-client", url = "${sdk.status.test.url}")
+    interface PackagePrivateClient extends PrivateFallbackSupport {
+
+        default String localGreeting() {
+            return "local";
+        }
+
+        default String explode() {
+            throw new IllegalStateException("boom");
+        }
+    }
+
+    interface PrivateFallbackSupport {
+
+        @GetMapping("/value")
+        Integer readValue();
+
+        default int inheritedIncrement() {
+            return 43;
+        }
     }
 
     @ShenyuClient(name = "fallback-status-client", url = "${sdk.status.test.url}", fallbackFactory = StatusFallbackFactory.class)
