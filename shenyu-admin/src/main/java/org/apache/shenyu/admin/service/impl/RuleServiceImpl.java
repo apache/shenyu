@@ -408,6 +408,16 @@ public class RuleServiceImpl implements RuleService {
     }
 
     @Override
+    public List<RuleDO> listBySelectorIdAndName(final String selectorId, final String name) {
+        return ruleMapper.listBySelectorIdAndName(selectorId, name);
+    }
+
+    @Override
+    public boolean hasRulesForSelector(final String selectorId) {
+        return ruleMapper.countByQuery(new RuleQuery(selectorId, null, null)) > 0;
+    }
+
+    @Override
     @Transactional(rollbackFor = Exception.class)
     public ConfigImportResult importData(final List<RuleDTO> ruleList) {
         if (CollectionUtils.isEmpty(ruleList)) {
