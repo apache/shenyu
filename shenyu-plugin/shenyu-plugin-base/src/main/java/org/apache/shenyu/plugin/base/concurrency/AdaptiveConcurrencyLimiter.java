@@ -43,6 +43,8 @@ public final class AdaptiveConcurrencyLimiter {
      */
     static final long MIN_RTT_FLOOR_NANOS = 100_000L;
 
+    static final int BASELINE_PROBE_INTERVAL_WINDOWS = 60;
+
     private static final int LOG_SCALE_FLOOR = 10;
 
     private static final double ALPHA_LIMIT_CAP_RATIO = 0.25d;
@@ -53,9 +55,9 @@ public final class AdaptiveConcurrencyLimiter {
 
     private static final double SEVERE_LATENCY_MULTIPLIER = 2.0d;
 
-    private static final int LIGHT_LOAD_RECALIBRATION_WINDOWS = 10;
+    private static final long MAX_WINDOW_EXTENSION_MULTIPLIER = 10L;
 
-    private static final long BASE_RTT_RECALIBRATION_DIVISOR = 4L;
+    private static final long MAX_IDLE_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(60L);
 
     private final String group;
 
@@ -99,8 +101,9 @@ public final class AdaptiveConcurrencyLimiter {
         this.group = Objects.requireNonNull(group, "group");
         this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
         ResolvedConfig resolved = ResolvedConfig.from(config);
-        this.controlState = new AtomicReference<>(new ControlState(resolved, resolved.initialLimit(), 0L, 0));
-        this.activeWindow = new AtomicReference<>(new SampleWindow(nanoClock.getAsLong()));
+        this.controlState = new AtomicReference<>(
+                new ControlState(resolved, resolved.initialLimit(), 0L, ProbeState.INITIAL, -1L));
+        this.activeWindow = new AtomicReference<>(new SampleWindow(nanoClock.getAsLong(), 0L, 0L));
     }
 
     /**
@@ -116,15 +119,20 @@ public final class AdaptiveConcurrencyLimiter {
         if (requestMode == Mode.DISABLED) {
             return null;
         }
-        int limitSnapshot = controlState.get().limit();
+        ControlState state = controlState.get();
+        if (state.isProbing()) {
+            state = expireStaleProbeIfNeeded(state);
+        }
+        int limitSnapshot = state.limit();
+        long probeEpochSnapshot = state.activeProbeEpoch();
         if (requestMode == Mode.OBSERVE) {
             int active = inFlight.incrementAndGet();
-            recordPeakInFlight(active);
+            recordPeakInFlight(active, probeEpochSnapshot);
             admittedTotal.increment();
             if (active > limitSnapshot) {
                 wouldRejectTotal.increment();
             }
-            return new AdaptiveConcurrencyPermit(this, nanoClock.getAsLong());
+            return new AdaptiveConcurrencyPermit(this, nanoClock.getAsLong(), active, probeEpochSnapshot);
         }
         while (true) {
             int current = inFlight.get();
@@ -132,10 +140,11 @@ public final class AdaptiveConcurrencyLimiter {
                 rejectedTotal.increment();
                 return null;
             }
-            if (inFlight.compareAndSet(current, current + 1)) {
-                recordPeakInFlight(current + 1);
+            int nextActive = current + 1;
+            if (inFlight.compareAndSet(current, nextActive)) {
+                recordPeakInFlight(nextActive, probeEpochSnapshot);
                 admittedTotal.increment();
-                return new AdaptiveConcurrencyPermit(this, nanoClock.getAsLong());
+                return new AdaptiveConcurrencyPermit(this, nanoClock.getAsLong(), nextActive, probeEpochSnapshot);
             }
         }
     }
@@ -147,7 +156,11 @@ public final class AdaptiveConcurrencyLimiter {
      */
     public void updateConfig(final AdaptiveConcurrencyConfig updated) {
         ResolvedConfig resolved = ResolvedConfig.from(updated);
-        controlState.updateAndGet(cur -> cur.withConfig(resolved));
+        controlState.updateAndGet(cur -> cur.withConfig(resolved, isCold(cur)));
+    }
+
+    private boolean isCold(final ControlState state) {
+        return state.baseRttNanos() <= 0L && admittedTotal.sum() == 0L;
     }
 
     /**
@@ -214,74 +227,197 @@ public final class AdaptiveConcurrencyLimiter {
     }
 
     void recordSuccess(final long rttNanos) {
+        recordSuccess(rttNanos, inFlight.get(), controlState.get().activeProbeEpoch());
+    }
+
+    void recordSuccess(final long rttNanos, final int admittedInFlight, final long admittedProbeEpoch) {
+        if (!isSampleEligible(admittedProbeEpoch)) {
+            return;
+        }
         long boundedRtt = Math.max(MIN_RTT_FLOOR_NANOS, rttNanos);
+        int observedConcurrency = Math.max(admittedInFlight, inFlight.get());
         while (true) {
             SampleWindow window = activeWindow.get();
-            if (window.tryRecordSuccess(boundedRtt)) {
+            int outcome = window.tryRecordSuccess(boundedRtt, observedConcurrency, admittedProbeEpoch);
+            if (outcome > 0) {
                 maybeRotateWindow(window);
+                return;
+            }
+            if (outcome == 0) {
                 return;
             }
         }
     }
 
     void recordDrop() {
+        recordDrop(inFlight.get(), controlState.get().activeProbeEpoch());
+    }
+
+    void recordDrop(final int admittedInFlight, final long admittedProbeEpoch) {
+        if (!isSampleEligible(admittedProbeEpoch)) {
+            return;
+        }
+        int observedConcurrency = Math.max(admittedInFlight, inFlight.get());
         while (true) {
             SampleWindow window = activeWindow.get();
-            if (window.tryRecordDrop()) {
+            int outcome = window.tryRecordDrop(observedConcurrency, admittedProbeEpoch);
+            if (outcome > 0) {
                 maybeRotateWindow(window);
+                return;
+            }
+            if (outcome == 0) {
                 return;
             }
         }
     }
 
-    private void recordPeakInFlight(final int active) {
+    void evaluateSampleWindowForGeneration(final long windowGeneration, final long successes,
+                                           final long rttSumNanos, final int maxInFlight) {
+        long epoch = controlState.get().activeProbeEpoch();
+        evaluateWindow(new WindowStats(successes, 0L, rttSumNanos, maxInFlight, true), windowGeneration, epoch);
+    }
+
+    private boolean isSampleEligible(final long admittedProbeEpoch) {
+        long activeEpoch = controlState.get().activeProbeEpoch();
+        return activeEpoch == admittedProbeEpoch;
+    }
+
+    private ControlState expireStaleProbeIfNeeded(final ControlState state) {
         SampleWindow window = activeWindow.get();
-        window.tryRecordInFlight(active);
+        long now = nanoClock.getAsLong();
+        if (window.probeEpoch != state.activeProbeEpoch() || now - window.startNanos < maxWindowNanos(state.config())) {
+            return state;
+        }
+        SampleWindow replacement = new SampleWindow(now, window.generation + 1L, 0L);
+        if (activeWindow.compareAndSet(window, replacement)) {
+            evaluateWindow(window.closeAndSnapshot(), window.generation, window.probeEpoch);
+        }
+        return controlState.get();
+    }
+
+    private void recordPeakInFlight(final int active, final long admittedProbeEpoch) {
+        SampleWindow window = activeWindow.get();
+        window.tryRecordInFlight(active, admittedProbeEpoch);
     }
 
     private void maybeRotateWindow(final SampleWindow window) {
         long now = nanoClock.getAsLong();
-        if (now - window.startNanos < controlState.get().config().samplingIntervalNanos()) {
+        ControlState state = controlState.get();
+        ResolvedConfig cfg = state.config();
+        long elapsed = now - window.startNanos;
+        if (elapsed < cfg.samplingIntervalNanos()) {
             return;
         }
-        if (activeWindow.compareAndSet(window, new SampleWindow(now))) {
-            WindowStats closed = window.closeAndSnapshot();
-            evaluateWindow(closed);
+        WindowStats current = window.currentStats();
+        long total = current.successes() + current.drops();
+        if (total < cfg.minSamples() && elapsed < maxWindowNanos(cfg)) {
+            return;
+        }
+        SampleWindow nextWindow = new SampleWindow(now, window.generation + 1L, 0L);
+        if (activeWindow.compareAndSet(window, nextWindow)) {
+            evaluateWindow(window.closeAndSnapshot(), window.generation, window.probeEpoch);
         }
     }
 
-    private void evaluateWindow(final WindowStats stats) {
+    private static long maxWindowNanos(final ResolvedConfig cfg) {
+        return Math.max(cfg.samplingIntervalNanos() * MAX_WINDOW_EXTENSION_MULTIPLIER, MAX_IDLE_WINDOW_NANOS);
+    }
+
+    private void evaluateWindow(final WindowStats stats, final long windowGeneration, final long windowProbeEpoch) {
         ControlState before;
         ControlState after;
         do {
             before = controlState.get();
-            after = computeNextState(before, stats);
+            after = computeNextState(before, stats, windowGeneration, windowProbeEpoch);
             if (after == before) {
                 return;
             }
         } while (!controlState.compareAndSet(before, after));
 
-        if (after.limit() > before.limit()) {
+        if (!before.isProbing() && after.isProbing()) {
+            installFreshProbeWindow(windowGeneration, after.activeProbeEpoch());
+        }
+        if (after.effectiveLimit() > before.effectiveLimit()) {
             increasesTotal.increment();
-        } else if (after.limit() < before.limit()) {
+        } else if (after.effectiveLimit() < before.effectiveLimit()) {
             decreasesTotal.increment();
         }
     }
 
-    private static ControlState computeNextState(final ControlState current, final WindowStats stats) {
+    private void installFreshProbeWindow(final long evaluatedGeneration, final long probeEpoch) {
+        while (true) {
+            SampleWindow cur = activeWindow.get();
+            if (cur.probeEpoch == probeEpoch || controlState.get().activeProbeEpoch() != probeEpoch) {
+                return;
+            }
+            long nextGeneration = Math.max(cur.generation, evaluatedGeneration) + 1L;
+            SampleWindow probeWindow = new SampleWindow(nanoClock.getAsLong(), nextGeneration, probeEpoch);
+            if (activeWindow.compareAndSet(cur, probeWindow)) {
+                return;
+            }
+        }
+    }
+
+    private static ControlState computeNextState(final ControlState current, final WindowStats stats,
+                                                 final long windowGeneration, final long windowProbeEpoch) {
+        if (windowGeneration <= current.lastEvaluatedGeneration()) {
+            return current;
+        }
+        if (current.isProbing() && windowProbeEpoch != current.activeProbeEpoch()) {
+            return current;
+        }
         ResolvedConfig cfg = current.config();
         long total = stats.successes() + stats.drops();
         if (total < cfg.minSamples()) {
-            return current;
+            return current.isProbing()
+                    ? exitProbeWithoutChange(current, windowGeneration)
+                    : current.withGeneration(windowGeneration);
+        }
+        if (current.isProbing()) {
+            return finishProbeWindow(current, stats, total, windowGeneration);
         }
         if (shouldContractForDrops(stats.successes(), stats.drops(), total, cfg)) {
             int contracted = clamp(contractMultiplicative(current.limit(), cfg), cfg.minLimit(), cfg.maxLimit());
-            return new ControlState(cfg, contracted, current.baseRttNanos(), 0);
+            return new ControlState(cfg, contracted, current.baseRttNanos(), current.probe(), windowGeneration);
         }
         if (stats.successes() <= 0L) {
-            return current;
+            return current.withGeneration(windowGeneration);
         }
-        return evaluateVegasLatency(current, stats);
+        return evaluateVegasLatency(current, stats, windowGeneration);
+    }
+
+    private static ControlState exitProbeWithoutChange(final ControlState current, final long windowGeneration) {
+        ResolvedConfig cfg = current.config();
+        int restored = clamp(current.probe().preProbeLimit(), cfg.minLimit(), cfg.maxLimit());
+        return new ControlState(cfg, restored, current.baseRttNanos(), current.probe().exited(), windowGeneration);
+    }
+
+    private static ControlState finishProbeWindow(final ControlState current, final WindowStats stats,
+                                                final long total, final long windowGeneration) {
+        ResolvedConfig cfg = current.config();
+        int restoredBase = clamp(current.probe().preProbeLimit(), cfg.minLimit(), cfg.maxLimit());
+        ProbeState exited = current.probe().exited();
+        if (shouldContractForDrops(stats.successes(), stats.drops(), total, cfg)) {
+            int contracted = clamp(contractMultiplicative(restoredBase, cfg), cfg.minLimit(), cfg.maxLimit());
+            return new ControlState(cfg, contracted, current.baseRttNanos(), exited, windowGeneration);
+        }
+        if (stats.successes() <= 0L) {
+            return new ControlState(cfg, restoredBase, current.baseRttNanos(), exited, windowGeneration);
+        }
+        long windowAvgRttNanos = Math.max(MIN_RTT_FLOOR_NANOS, Math.round((double) stats.rttSumNanos() / stats.successes()));
+        long updatedBase = shouldReanchorBaseline(current.baseRttNanos(), windowAvgRttNanos, stats.maxInFlight(), cfg)
+                ? windowAvgRttNanos
+                : current.baseRttNanos();
+        return new ControlState(cfg, restoredBase, updatedBase, exited, windowGeneration);
+    }
+
+    private static boolean shouldReanchorBaseline(final long existingBase, final long windowAvgRttNanos,
+                                                  final int peakInFlight, final ResolvedConfig cfg) {
+        if (existingBase <= 0L || windowAvgRttNanos < existingBase) {
+            return true;
+        }
+        // Only trust an upward baseline re-anchor when traffic actually drained down to minLimit.
+        return peakInFlight <= cfg.minLimit();
     }
 
     private static boolean shouldContractForDrops(final long successes, final long drops,
@@ -292,34 +428,26 @@ public final class AdaptiveConcurrencyLimiter {
         return successes == 0L || ((double) drops / total) >= cfg.dropRatioThreshold();
     }
 
-    private static ControlState evaluateVegasLatency(final ControlState current, final WindowStats stats) {
+    private static ControlState evaluateVegasLatency(final ControlState current, final WindowStats stats,
+                                                     final long windowGeneration) {
         ResolvedConfig cfg = current.config();
-        long windowMinRtt = Math.max(MIN_RTT_FLOOR_NANOS, stats.minRttNanos());
-        double avgRtt = Math.max(windowMinRtt, (double) stats.rttSumNanos() / stats.successes());
-        BaselineUpdate baseline = updateBaselineRtt(current, windowMinRtt, stats.maxInFlight());
+        double avgRtt = Math.max(MIN_RTT_FLOOR_NANOS, (double) stats.rttSumNanos() / stats.successes());
+        long windowAvgRttNanos = Math.max(MIN_RTT_FLOOR_NANOS, Math.round(avgRtt));
+        long baseRttNanos = (current.baseRttNanos() <= 0L || windowAvgRttNanos < current.baseRttNanos())
+                ? windowAvgRttNanos
+                : current.baseRttNanos();
 
-        double ratio = Math.min(1.0d, (double) baseline.baseRttNanos() / avgRtt);
+        double ratio = Math.min(1.0d, (double) baseRttNanos / avgRtt);
         double queueSize = current.limit() * (1.0d - ratio);
-        int candidateLimit = computeNextLimit(current, queueSize, avgRtt, baseline.baseRttNanos(), stats.maxInFlight());
+        int candidateLimit = computeNextLimit(current, queueSize, avgRtt, baseRttNanos, stats.maxInFlight());
         int clamped = clamp(candidateLimit, cfg.minLimit(), cfg.maxLimit());
-        return new ControlState(cfg, clamped, baseline.baseRttNanos(), baseline.lightLoadWindows());
-    }
-
-    private static BaselineUpdate updateBaselineRtt(final ControlState current, final long windowMinRtt,
-                                                    final int peakInFlight) {
-        long existingBase = current.baseRttNanos();
-        if (existingBase <= 0L || windowMinRtt < existingBase) {
-            return new BaselineUpdate(windowMinRtt, 0);
+        int nextWindows = current.probe().windowsSinceProbe() + 1;
+        if (nextWindows >= BASELINE_PROBE_INTERVAL_WINDOWS) {
+            return new ControlState(cfg, cfg.minLimit(), baseRttNanos,
+                    current.probe().entered(clamped), windowGeneration);
         }
-        if (peakInFlight < current.limit() && peakInFlight <= current.config().minLimit()) {
-            int nextCount = current.consecutiveLightLoadWindows() + 1;
-            if (nextCount >= LIGHT_LOAD_RECALIBRATION_WINDOWS) {
-                long recalibrated = existingBase + (windowMinRtt - existingBase) / BASE_RTT_RECALIBRATION_DIVISOR;
-                return new BaselineUpdate(recalibrated, 0);
-            }
-            return new BaselineUpdate(existingBase, nextCount);
-        }
-        return new BaselineUpdate(existingBase, 0);
+        return new ControlState(cfg, clamped, baseRttNanos,
+                current.probe().withWindows(nextWindows), windowGeneration);
     }
 
     private static int computeNextLimit(final ControlState current, final double queueSize,
@@ -352,18 +480,68 @@ public final class AdaptiveConcurrencyLimiter {
         return Math.max(min, Math.min(max, value));
     }
 
-    private record BaselineUpdate(long baseRttNanos, int lightLoadWindows) {
+    private record ProbeState(int windowsSinceProbe, int preProbeLimit, long epochCounter) {
+
+        private static final ProbeState INITIAL = new ProbeState(0, 0, 0L);
+
+        boolean isProbing() {
+            return preProbeLimit > 0;
+        }
+
+        long activeEpoch() {
+            return isProbing() ? epochCounter : 0L;
+        }
+
+        ProbeState withWindows(final int nextWindows) {
+            return new ProbeState(nextWindows, 0, epochCounter);
+        }
+
+        ProbeState entered(final int savedLimit) {
+            return new ProbeState(0, savedLimit, epochCounter + 1L);
+        }
+
+        ProbeState exited() {
+            return new ProbeState(0, 0, epochCounter);
+        }
+
+        ProbeState clamped(final int minLimit, final int maxLimit) {
+            return isProbing() ? new ProbeState(0, clamp(preProbeLimit, minLimit, maxLimit), epochCounter) : this;
+        }
     }
 
     private record ControlState(
             ResolvedConfig config,
             int limit,
             long baseRttNanos,
-            int consecutiveLightLoadWindows) {
+            ProbeState probe,
+            long lastEvaluatedGeneration) {
 
-        ControlState withConfig(final ResolvedConfig updated) {
+        boolean isProbing() {
+            return probe.isProbing();
+        }
+
+        long activeProbeEpoch() {
+            return probe.activeEpoch();
+        }
+
+        int effectiveLimit() {
+            return isProbing() ? probe.preProbeLimit() : limit;
+        }
+
+        ControlState withGeneration(final long windowGeneration) {
+            return new ControlState(config, limit, baseRttNanos, probe, windowGeneration);
+        }
+
+        ControlState withConfig(final ResolvedConfig updated, final boolean cold) {
+            if (cold) {
+                return new ControlState(updated, updated.initialLimit(), 0L, ProbeState.INITIAL, lastEvaluatedGeneration);
+            }
+            if (isProbing()) {
+                return new ControlState(updated, updated.minLimit(), baseRttNanos,
+                        probe.clamped(updated.minLimit(), updated.maxLimit()), lastEvaluatedGeneration);
+            }
             int clamped = clamp(limit, updated.minLimit(), updated.maxLimit());
-            return new ControlState(updated, clamped, baseRttNanos, consecutiveLightLoadWindows);
+            return new ControlState(updated, clamped, baseRttNanos, probe, lastEvaluatedGeneration);
         }
     }
 
@@ -408,29 +586,29 @@ public final class AdaptiveConcurrencyLimiter {
             long successes,
             long drops,
             long rttSumNanos,
-            long minRttNanos,
             int maxInFlight,
             boolean closed) {
 
-        private static final WindowStats EMPTY = new WindowStats(0L, 0L, 0L, Long.MAX_VALUE, 0, false);
+        private static final WindowStats EMPTY = new WindowStats(0L, 0L, 0L, 0, false);
 
-        WindowStats addSuccess(final long rttNanos) {
+        WindowStats addSuccess(final long rttNanos, final int concurrency) {
             return new WindowStats(successes + 1L, drops, rttSumNanos + rttNanos,
-                    Math.min(minRttNanos, rttNanos), maxInFlight, false);
+                    Math.max(maxInFlight, concurrency), false);
         }
 
-        WindowStats addDrop() {
-            return new WindowStats(successes, drops + 1L, rttSumNanos, minRttNanos, maxInFlight, false);
+        WindowStats addDrop(final int concurrency) {
+            return new WindowStats(successes, drops + 1L, rttSumNanos,
+                    Math.max(maxInFlight, concurrency), false);
         }
 
         WindowStats withPeakInFlight(final int active) {
             return active <= maxInFlight
                     ? this
-                    : new WindowStats(successes, drops, rttSumNanos, minRttNanos, active, false);
+                    : new WindowStats(successes, drops, rttSumNanos, active, false);
         }
 
         WindowStats close() {
-            return new WindowStats(successes, drops, rttSumNanos, minRttNanos, maxInFlight, true);
+            return new WindowStats(successes, drops, rttSumNanos, maxInFlight, true);
         }
     }
 
@@ -438,37 +616,56 @@ public final class AdaptiveConcurrencyLimiter {
 
         private final long startNanos;
 
+        private final long generation;
+
+        private final long probeEpoch;
+
         private final AtomicReference<WindowStats> stats = new AtomicReference<>(WindowStats.EMPTY);
 
-        private SampleWindow(final long startNanos) {
+        private SampleWindow(final long startNanos, final long generation, final long probeEpoch) {
             this.startNanos = startNanos;
+            this.generation = generation;
+            this.probeEpoch = probeEpoch;
         }
 
-        private boolean tryRecordSuccess(final long rttNanos) {
+        private WindowStats currentStats() {
+            return stats.get();
+        }
+
+        private int tryRecordSuccess(final long rttNanos, final int concurrency, final long permitProbeEpoch) {
+            if (permitProbeEpoch != this.probeEpoch) {
+                return 0;
+            }
             while (true) {
                 WindowStats cur = stats.get();
                 if (cur.closed()) {
-                    return false;
+                    return -1;
                 }
-                if (stats.compareAndSet(cur, cur.addSuccess(rttNanos))) {
-                    return true;
+                if (stats.compareAndSet(cur, cur.addSuccess(rttNanos, concurrency))) {
+                    return 1;
                 }
             }
         }
 
-        private boolean tryRecordDrop() {
+        private int tryRecordDrop(final int concurrency, final long permitProbeEpoch) {
+            if (permitProbeEpoch != this.probeEpoch) {
+                return 0;
+            }
             while (true) {
                 WindowStats cur = stats.get();
                 if (cur.closed()) {
-                    return false;
+                    return -1;
                 }
-                if (stats.compareAndSet(cur, cur.addDrop())) {
-                    return true;
+                if (stats.compareAndSet(cur, cur.addDrop(concurrency))) {
+                    return 1;
                 }
             }
         }
 
-        private void tryRecordInFlight(final int active) {
+        private void tryRecordInFlight(final int active, final long permitProbeEpoch) {
+            if (permitProbeEpoch != this.probeEpoch) {
+                return;
+            }
             while (true) {
                 WindowStats cur = stats.get();
                 if (cur.closed() || active <= cur.maxInFlight()) {

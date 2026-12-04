@@ -43,6 +43,12 @@ public final class AdaptiveConcurrencyMetrics implements AutoCloseable {
      */
     public static final String OVERFLOW_GROUP = "__overflow__";
 
+    private static final String IMPLICIT_RULE_GROUP_PREFIX = "rule:";
+
+    private static final Comparator<Snapshot> GROUP_ORDER = Comparator
+            .comparing((Snapshot snapshot) -> snapshot.group().startsWith(IMPLICIT_RULE_GROUP_PREFIX))
+            .thenComparing(Snapshot::group);
+
     private static final Set<AdaptiveConcurrencyMetrics> SOURCES = ConcurrentHashMap.newKeySet();
 
     private final Supplier<List<Snapshot>> source;
@@ -77,7 +83,7 @@ public final class AdaptiveConcurrencyMetrics implements AutoCloseable {
                         return java.util.stream.Stream.empty();
                     }
                 })
-                .sorted(Comparator.comparing(Snapshot::group))
+                .sorted(GROUP_ORDER)
                 .toList();
         return boundCardinality(all, MAX_EXPORTED_GROUPS);
     }
@@ -85,17 +91,18 @@ public final class AdaptiveConcurrencyMetrics implements AutoCloseable {
     /**
      * Bound snapshot cardinality to at most {@code maxGroups} explicit groups plus one overflow bucket.
      *
-     * @param sorted sorted snapshots
+     * @param snapshots snapshots to bound (explicitly named groups are prioritized ahead of implicit {@code rule:} groups)
      * @param maxGroups maximum distinct group names to retain
      * @return bounded list
      */
-    public static List<Snapshot> boundCardinality(final List<Snapshot> sorted, final int maxGroups) {
-        if (sorted.size() <= maxGroups) {
-            return sorted;
+    public static List<Snapshot> boundCardinality(final List<Snapshot> snapshots, final int maxGroups) {
+        List<Snapshot> ordered = snapshots.stream().sorted(GROUP_ORDER).toList();
+        if (ordered.size() <= maxGroups) {
+            return ordered;
         }
         List<Snapshot> bounded = new ArrayList<>(maxGroups + 1);
-        bounded.addAll(sorted.subList(0, maxGroups));
-        bounded.add(aggregateOverflow(sorted.subList(maxGroups, sorted.size())));
+        bounded.addAll(ordered.subList(0, maxGroups));
+        bounded.add(aggregateOverflow(ordered.subList(maxGroups, ordered.size())));
         return List.copyOf(bounded);
     }
 
