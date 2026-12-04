@@ -37,6 +37,20 @@ const { Filter, yaml } = context.module.exports;
 const workflows = new Map(readdirSync(resolve(root, '.github/workflows')).filter(name => name.endsWith('.yml'))
   .map(name => [name, yaml.load(readFileSync(resolve(root, '.github/workflows', name), 'utf8'))]));
 
+test('IssueSpec PR events use read-only steps and leave Check Runs writes to trusted triggers', () => {
+  const { jobs, on, permissions } = workflows.get('issue-spec-policy.yml');
+  assert.deepEqual(Object.keys(permissions), []);
+  assert.ok(on.pull_request.types.includes('synchronize'));
+  assert.match(jobs.advisory.if, /github\.event_name == 'pull_request'/);
+  assert.deepEqual(Object.entries(jobs.advisory.permissions).sort(), [
+    ['contents', 'read'], ['issues', 'read'], ['pull-requests', 'read'],
+  ]);
+  assert.match(jobs.discover.if, /github\.event_name != 'pull_request'/);
+  assert.equal(jobs.policy.needs, 'discover');
+  assert.equal(jobs.policy.permissions.checks, 'write');
+  assert.deepEqual(jobs.advisory.steps, jobs.policy.steps);
+});
+
 for (const [name, workflow] of workflows) {
   for (const [jobName, job] of Object.entries(workflow.jobs)) {
     for (const step of job.steps ?? []) {
