@@ -102,6 +102,12 @@ CREATE INDEX IF NOT EXISTS idx_fencing_domain_session
 ALTER TABLE public.dashboard_user ADD COLUMN token_version int4 NOT NULL DEFAULT 0;
 COMMENT ON COLUMN public.dashboard_user.token_version IS 'token version used to revoke issued JWTs';
 
+-- Add AI Proxy selector fields for vendor-native requests.
+INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj")
+VALUES ('1898454000000000001', '50', 'mode', 'mode', 2, 1, 16, '{"required":"0","defaultValue":"converted","placeholder":"converted / passthrough","rule":""}');
+INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj")
+VALUES ('1898454000000000002', '50', 'stripPrefix', 'stripPrefix', 2, 1, 17, '{"required":"0","placeholder":"/claude","rule":""}');
+
 -- Add the opt-in rate limiter backend-failure policy selector.
 INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj", "date_created", "date_updated")
 VALUES ('1890000000000000001', '4', 'backendFailurePolicy', 'backendFailurePolicy', 3, 2, 5, '{"required":"0","defaultValue":"ALLOW","rule":""}', '2026-10-30 00:00:00', '2026-10-30 00:00:00');
@@ -129,3 +135,7 @@ COMMENT ON COLUMN "public"."namespace_user_role"."date_updated" IS 'update time'
 COMMENT ON TABLE "public"."namespace_user_role" IS 'namespace user and role bind table';
 CREATE UNIQUE INDEX IF NOT EXISTS "uk_namespace_user_role_ns_user_role" ON "public"."namespace_user_role" USING btree ("namespace_id", "user_id", "role_id");
 CREATE INDEX IF NOT EXISTS "idx_namespace_user_role_user_ns" ON "public"."namespace_user_role" USING btree ("user_id", "namespace_id");
+
+-- Optional Divide response-body idle interval in milliseconds.
+INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj", "date_created", "date_updated")
+VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}', '2026-11-24 00:00:00', '2026-11-24 00:00:00');
