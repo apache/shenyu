@@ -23,6 +23,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.util.HtmlUtils;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Objects;
 
 /**
  * UploadController.
@@ -37,8 +41,9 @@ public class UploadController {
      * @param file file
      * @return filename
      */
-    @PostMapping(value = "/file", consumes = {MediaType.MULTIPART_FORM_DATA_VALUE})
+    @PostMapping(value = "/file", consumes = MediaType.MULTIPART_FORM_DATA_VALUE, produces = MediaType.TEXT_PLAIN_VALUE)
     public String post(@RequestPart("file")final MultipartFile file) {
-        return file.getOriginalFilename();
+        final String filename = file.getOriginalFilename();
+        return Objects.isNull(filename) ? null : HtmlUtils.htmlEscape(filename, StandardCharsets.UTF_8.name());
     }
 }
