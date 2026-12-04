@@ -234,6 +234,71 @@ class AiRequestObservationTest {
         assertEquals(1, sink.events.size());
     }
 
+    @Test
+    void countsOnlyRetriesThatActuallyStarted() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        final AiRequestObservation.Attempt primary = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", false);
+        primary.status(429);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        final AiRequestObservation.Attempt first = observation.startAttempt(base, AiAttemptEvent.Kind.RETRY, "openai", "openai-chat", false);
+        first.status(429);
+        first.finish(SignalType.ON_COMPLETE, null);
+        final AiRequestObservation.Attempt second = observation.startAttempt(base, AiAttemptEvent.Kind.RETRY, "openai", "openai-chat", false);
+        second.status(500);
+        second.finish(SignalType.ON_COMPLETE, null);
+        final AiRequestObservation.Attempt fallback = observation.startAttempt(base, AiAttemptEvent.Kind.FALLBACK, "anthropic", "anthropic-messages", false);
+        fallback.status(200);
+        fallback.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(Integer.valueOf(2), sink.events.get(0).retryCount());
+        assertEquals(4, sink.events.get(0).attemptCount());
+        assertEquals(List.of(AiAttemptEvent.Kind.PRIMARY, AiAttemptEvent.Kind.RETRY, AiAttemptEvent.Kind.RETRY, AiAttemptEvent.Kind.FALLBACK),
+                sink.attempts.stream().map(AiAttemptEvent::kind).toList());
+    }
+
+    @Test
+    void aRetrySuppressedBeforeItStartedIsNotCounted() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        final AiRequestObservation.Attempt primary = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", false);
+        primary.status(429);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        // The retry was decided but never started: the backoff was cancelled first.
+        observation.finish(SignalType.CANCEL, null);
+        assertEquals(Integer.valueOf(0), sink.events.get(0).retryCount());
+        assertEquals(1, sink.events.get(0).attemptCount());
+        assertEquals(AiCallOutcome.CANCELLED, sink.events.get(0).outcome());
+    }
+
+    @Test
+    void aRequestThatNeverReachedAnAttemptReportsNoRetryCount() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        // The request was rejected before any upstream attempt, so the retry count was
+        // never observed and must stay absent rather than being reported as zero.
+        observation.failure(AiCallOutcome.REJECTED);
+        observation.finish(SignalType.ON_COMPLETE, 403);
+        assertNull(sink.events.get(0).retryCount());
+        assertEquals(0, sink.events.get(0).attemptCount());
+    }
+
+    @Test
+    void anExecutedRequestWithoutRetriesReportsZero() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        final AiRequestObservation.Attempt primary = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", false);
+        primary.status(200);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        // The request executed and did not retry: zero is a real fact here.
+        assertEquals(Integer.valueOf(0), sink.events.get(0).retryCount());
+    }
+
     private static final class Sink implements AiCallObserver {
 
         private final List<AiTerminalEvent> events = new ArrayList<>();
