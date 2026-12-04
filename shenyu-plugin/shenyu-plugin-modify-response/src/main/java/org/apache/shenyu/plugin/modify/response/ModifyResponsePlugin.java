@@ -106,19 +106,20 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
                 return super.writeWith(body);
             }
             final Charset outputCharset = getResponseCharset();
+            final Set<String> removedHeaders = this.ruleHandle.getRemoveHeaderKeys();
+            final boolean inferContentType = CollectionUtils.isEmpty(removedHeaders)
+                    || removedHeaders.stream().noneMatch(HttpHeaders.CONTENT_TYPE::equalsIgnoreCase);
             final Mono<DataBuffer> dataBufferMono = DataBufferUtils.join(body);
             return dataBufferMono.flatMap(dataBuffer -> {
                 byte[] bytes = new byte[dataBuffer.readableByteCount()];
                 dataBuffer.read(bytes);
                 DataBufferUtils.release(dataBuffer);
-                if (isJsonResponse()) {
-                    return WebFluxResultUtils.result(this.exchange, modifyBody(bytes, inputCharset, outputCharset));
-                }
-                byte[] modifiedBody = tryModifyBody(bytes, inputCharset, outputCharset);
+                byte[] modifiedBody = isJsonResponse()
+                        ? modifyBody(bytes, inputCharset, outputCharset) : tryModifyBody(bytes, inputCharset, outputCharset);
                 if (Objects.isNull(modifiedBody)) {
                     return super.writeWith(Mono.just(this.getDelegate().bufferFactory().wrap(bytes)));
                 }
-                return WebFluxResultUtils.result(this.exchange, modifiedBody);
+                return WebFluxResultUtils.result(this.exchange, modifiedBody, inferContentType);
             });
         }
 

@@ -65,6 +65,7 @@ import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -367,6 +368,26 @@ public final class ModifyResponsePluginTest {
         assertEquals(StandardCharsets.UTF_16LE, response.getHeaders().getContentType().getCharset());
         assertEquals("{\"value\":\"café\"}".getBytes(StandardCharsets.UTF_16LE).length, response.getHeaders().getContentLength());
         StepVerifier.create(response.getBodyAsString()).expectNext("{\"value\":\"café\"}").verifyComplete();
+    }
+
+    @Test
+    public void testWriteWithKeepsRemovedContentTypeAbsent() {
+        mockShenyuResult();
+        final MediaType upstreamType = MediaType.parseMediaType("application/json;charset=ISO-8859-1");
+        final ModifyResponseRuleHandle rule = new ModifyResponseRuleHandle();
+        rule.setRemoveHeaderKeys(Collections.singleton("content-type"));
+        rule.setRemoveBodyKeys(Collections.singleton("$.remove"));
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(upstreamType);
+        exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, ResponseEntity.ok().contentType(upstreamType).build());
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator = new ModifyResponsePlugin.ModifyResponseDecorator(exchange, rule);
+        final DataBuffer body = response.bufferFactory().wrap("{\"value\":\"café\",\"remove\":true}".getBytes(StandardCharsets.ISO_8859_1));
+
+        StepVerifier.create(decorator.writeWith(Mono.just(body))).verifyComplete();
+
+        assertNull(response.getHeaders().getContentType());
+        StepVerifier.create(response.getBodyAsString()).expectNext("{\"value\":\"café\"}").verifyComplete();
+        assertEquals("{\"value\":\"café\"}".getBytes(StandardCharsets.UTF_8).length, response.getHeaders().getContentLength());
     }
 
     @Test
