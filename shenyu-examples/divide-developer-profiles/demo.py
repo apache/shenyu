@@ -63,7 +63,7 @@ def eventually(check, description, timeout=30):
             value = check()
             if value:
                 return value
-        except (URLError, ConnectionError, TimeoutError):
+        except (URLError, ConnectionError, TimeoutError, socket.timeout):
             pass
         if time.monotonic() >= deadline:
             raise RuntimeError("Timed out waiting for " + description)

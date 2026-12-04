@@ -807,6 +807,46 @@ public final class RuleServiceTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"streamIdleTimeout\":null}", "{\"streamIdleTimeout\":1}", "{\"streamIdleTimeout\":300000}",
+        "{\"streamIdleTimeout\":\"10000\"}"})
+    public void testStreamIdleTimeoutRoundTripsThroughAdmin(final String handle) {
+        configureDivideSelector();
+        RuleDTO dto = buildRuleDTO("123");
+        dto.setHandle(handle);
+        given(ruleMapper.selectById("123")).willReturn(buildRuleDO("123"));
+        given(ruleMapper.updateSelective(any())).willReturn(1);
+        assertEquals(1, ruleService.createOrUpdate(dto));
+        ArgumentCaptor<RuleDO> saved = ArgumentCaptor.forClass(RuleDO.class);
+        verify(ruleMapper).updateSelective(saved.capture());
+        assertEquals(handle, saved.getValue().getHandle());
+        verify(ruleEventPublisher).onUpdated(any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1", "300001", "10.5", "9223372036854775808", "18446744073709551617",
+        "\"bad\"", "\"\"", "\" 5\"", "\"1.5\"", "\"1e2\"", "true", "{}", "[]"})
+    public void testInvalidStreamIdleTimeoutRejectedBeforeWrites(final String value) {
+        configureDivideSelector();
+        RuleDTO invalid = buildRuleDTO("");
+        invalid.setHandle("{\"streamIdleTimeout\":" + value + "}");
+        final ShenyuAdminException createError = assertThrows(ShenyuAdminException.class, () -> ruleService.createOrUpdate(invalid));
+        assertThrows(ShenyuAdminException.class, () -> ruleService.registerDefault(invalid));
+        invalid.setId("123");
+        given(ruleMapper.selectById("123")).willReturn(buildRuleDO("123"));
+        final ShenyuAdminException updateError = assertThrows(ShenyuAdminException.class, () -> ruleService.createOrUpdate(invalid));
+        assertEquals(createError.getMessage(), updateError.getMessage());
+        List<RuleDTO> rules = Arrays.asList(buildRuleDTO(""), invalid);
+        assertThrows(ShenyuAdminException.class, () -> ruleService.importData(rules));
+        ConfigsImportContext context = new ConfigsImportContext();
+        context.getSelectorIdMapping().put("source", "456");
+        rules.forEach(rule -> rule.setSelectorId("source"));
+        assertThrows(ShenyuAdminException.class, () -> ruleService.importData(SYS_DEFAULT_NAMESPACE_ID, rules, context));
+        verify(ruleMapper, never()).insertSelective(any());
+        verify(ruleMapper, never()).updateSelective(any());
+        verifyNoInteractions(ruleConditionMapper, ruleEventPublisher);
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"{\"percentage\":101}", "{\"percentage\":20.5}", "{\"matchMode\":2}",
         "{\"enabled\":true,\"percentage\":20}", "{\"stableLabels\":{\"release\":true}}", "{\"fallbackPolicy\":\"TYPO\"}",
         "{\"stickyKey\":{\"paramType\":\"unregistered\"}}",
