@@ -81,7 +81,7 @@ final class PromptRegistryHttpPull extends HttpLongPollingDataChangedListener im
         when(plugins.listAll(namespace)).thenAnswer(call -> rows.get());
         ReflectionTestUtils.setField(this, "namespacePluginService", plugins);
         for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
-            updateCache(group, List.of(), namespace);
+            updateCache(group, List::of, namespace);
         }
         NamespaceService namespaces = mock(NamespaceService.class);
         when(namespaces.findByNamespaceId(namespace)).thenReturn(new NamespaceVO());

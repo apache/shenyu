@@ -163,21 +163,40 @@ public final class AbstractDataChangedListenerTest {
     }
 
     @Test
-    void changedPluginBatchesAlwaysAdvanceTheGatewayCursorEvenWhenTheWallClockDoesNot() {
+    void changedPluginBatchesAdvanceTheGatewayCursorAndOlderReadsCannotReplaceThem() throws Exception {
         String namespace = "fast-releases";
         String key = HttpLongPollingDataChangedListener.buildCacheKey(namespace, ConfigGroupEnum.PLUGIN.name());
         final long previousTime = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(1);
         listener.getCache().put(key, new ConfigDataCache(key, "[]", "initial", previousTime, namespace));
-        int changes = 16;
-        IntStream.range(0, changes).parallel().forEach(index -> listener.updateCache(ConfigGroupEnum.PLUGIN,
-                List.of(PluginData.builder().name("plugin-" + index).namespaceId(namespace).build()), namespace));
-        assertEquals(previousTime + changes, listener.getCache().get(key).getLastModifyTime());
+        CountDownLatch olderRead = new CountDownLatch(1);
+        CountDownLatch releaseRead = new CountDownLatch(1);
+        when(namespacePluginService.listAll(namespace)).thenAnswer(invocation -> {
+            olderRead.countDown();
+            assertTrue(releaseRead.await(5, TimeUnit.SECONDS));
+            return List.of(PluginData.builder().name("stale").namespaceId(namespace).build());
+        });
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            final Future<?> older = pool.submit(() -> listener.updatePluginCache(namespace));
+            assertTrue(olderRead.await(5, TimeUnit.SECONDS));
+            int changes = 16;
+            IntStream.range(0, changes).forEach(index -> listener.updateCache(ConfigGroupEnum.PLUGIN,
+                    () -> List.of(PluginData.builder().name("plugin-" + index).namespaceId(namespace).build()), namespace));
+            ConfigDataCache published = listener.getCache().get(key);
+            assertEquals(previousTime + changes, published.getLastModifyTime());
+            releaseRead.countDown();
+            older.get(5, TimeUnit.SECONDS);
+            assertSame(published, listener.getCache().get(key));
 
-        listener.updateCache(ConfigGroupEnum.PLUGIN, List.of(), namespace);
-        ConfigDataCache empty = listener.getCache().get(key);
-        assertEquals(previousTime + changes + 1, empty.getLastModifyTime());
-        listener.updateCache(ConfigGroupEnum.PLUGIN, List.of(), namespace);
-        assertSame(empty, listener.getCache().get(key));
+            listener.updateCache(ConfigGroupEnum.PLUGIN, List::of, namespace);
+            ConfigDataCache empty = listener.getCache().get(key);
+            assertEquals(previousTime + changes + 1, empty.getLastModifyTime());
+            listener.updateCache(ConfigGroupEnum.PLUGIN, List::of, namespace);
+            assertSame(empty, listener.getCache().get(key));
+        } finally {
+            releaseRead.countDown();
+            pool.shutdownNow();
+        }
     }
 
     @Test
@@ -339,27 +358,27 @@ public final class AbstractDataChangedListenerTest {
     @Test
     public void testFetchConfig() {
         List<AppAuthData> appAuthDatas = Lists.newArrayList(mock(AppAuthData.class));
-        listener.updateCache(ConfigGroupEnum.APP_AUTH, appAuthDatas, SYS_DEFAULT_NAMESPACE_ID);
+        listener.updateCache(ConfigGroupEnum.APP_AUTH, () -> appAuthDatas, SYS_DEFAULT_NAMESPACE_ID);
         ConfigData<?> result1 = listener.fetchConfig(ConfigGroupEnum.APP_AUTH, SYS_DEFAULT_NAMESPACE_ID);
         assertNotNull(result1);
 
         List<PluginData> pluginDatas = Lists.newArrayList(mock(PluginData.class));
-        listener.updateCache(ConfigGroupEnum.PLUGIN, pluginDatas, SYS_DEFAULT_NAMESPACE_ID);
+        listener.updateCache(ConfigGroupEnum.PLUGIN, () -> pluginDatas, SYS_DEFAULT_NAMESPACE_ID);
         ConfigData<?> result2 = listener.fetchConfig(ConfigGroupEnum.PLUGIN, SYS_DEFAULT_NAMESPACE_ID);
         assertNotNull(result2);
 
         List<RuleData> ruleDatas = Lists.newArrayList(mock(RuleData.class));
-        listener.updateCache(ConfigGroupEnum.RULE, ruleDatas, SYS_DEFAULT_NAMESPACE_ID);
+        listener.updateCache(ConfigGroupEnum.RULE, () -> ruleDatas, SYS_DEFAULT_NAMESPACE_ID);
         ConfigData<?> result3 = listener.fetchConfig(ConfigGroupEnum.RULE, SYS_DEFAULT_NAMESPACE_ID);
         assertNotNull(result3);
 
         List<SelectorData> selectorDatas = Lists.newArrayList(mock(SelectorData.class));
-        listener.updateCache(ConfigGroupEnum.SELECTOR, selectorDatas, SYS_DEFAULT_NAMESPACE_ID);
+        listener.updateCache(ConfigGroupEnum.SELECTOR, () -> selectorDatas, SYS_DEFAULT_NAMESPACE_ID);
         ConfigData<?> result4 = listener.fetchConfig(ConfigGroupEnum.SELECTOR, SYS_DEFAULT_NAMESPACE_ID);
         assertNotNull(result4);
 
         List<MetaData> metaDatas = Lists.newArrayList(mock(MetaData.class));
-        listener.updateCache(ConfigGroupEnum.META_DATA, metaDatas, SYS_DEFAULT_NAMESPACE_ID);
+        listener.updateCache(ConfigGroupEnum.META_DATA, () -> metaDatas, SYS_DEFAULT_NAMESPACE_ID);
         ConfigData<?> result5 = listener.fetchConfig(ConfigGroupEnum.META_DATA, SYS_DEFAULT_NAMESPACE_ID);
         assertNotNull(result5);
     }
@@ -530,7 +549,7 @@ public final class AbstractDataChangedListenerTest {
     @Test
     public void testUpdateCache() {
         List<AppAuthData> appAuthDatas = Lists.newArrayList(mock(AppAuthData.class));
-        listener.updateCache(ConfigGroupEnum.APP_AUTH, appAuthDatas, SYS_DEFAULT_NAMESPACE_ID);
+        listener.updateCache(ConfigGroupEnum.APP_AUTH, () -> appAuthDatas, SYS_DEFAULT_NAMESPACE_ID);
         assertTrue(listener.getCache().containsKey(HttpLongPollingDataChangedListener.buildCacheKey(SYS_DEFAULT_NAMESPACE_ID, ConfigGroupEnum.APP_AUTH.name())));
     }
 

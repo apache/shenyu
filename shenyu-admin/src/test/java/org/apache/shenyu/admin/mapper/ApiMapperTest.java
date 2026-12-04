@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
 import jakarta.annotation.Resource;
@@ -40,6 +41,7 @@ import java.sql.Timestamp;
 import java.util.Collections;
 import java.util.List;
 
+import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -61,6 +63,9 @@ public final class ApiMapperTest extends AbstractSpringIntegrationTest {
 
     @Resource
     private TagMapper tagMapper;
+
+    @Resource
+    private JdbcTemplate jdbc;
 
     private final ApiDO apiDO = buildApiDO();
 
@@ -91,6 +96,43 @@ public final class ApiMapperTest extends AbstractSpringIntegrationTest {
         assertEquals("edited historical API", stored.getApiDesc());
         assertEquals("new owner", stored.getApiOwner());
         assertEquals(1, stored.getState());
+    }
+
+    @Test
+    @Transactional
+    public void testRegistrationCleanupDeletesDuplicateRulesOnlyInRegisteredSelector() {
+        String context = "/cleanup-" + apiDO.getId();
+        String path = context + "/orders";
+        apiDO.setContextPath(context);
+        apiDO.setApiPath(path);
+        apiDO.setRpcType("http");
+        apiMapper.updateByPrimaryKeySelective(apiDO);
+        String target = insertSelector(context);
+        String other = insertSelector(context + "-other");
+        insertRule(target, path);
+        insertRule(target, path);
+        String unrelated = insertRule(other, path);
+        String sibling = insertRule(target, path + "/detail");
+
+        assertEquals(1, apiService.deleteByApiPathHttpMethodRpcType(path, apiDO.getHttpMethod(), "http"));
+
+        assertEquals(List.of(sibling), jdbc.queryForList("SELECT id FROM rule WHERE selector_id = ?", String.class, target));
+        assertEquals(List.of(unrelated), jdbc.queryForList("SELECT id FROM rule WHERE selector_id = ?", String.class, other));
+    }
+
+    private String insertSelector(final String name) {
+        String id = UUIDUtils.getInstance().generateShortUuid();
+        assertEquals(1, jdbc.update("INSERT INTO selector (id, plugin_id, selector_name, match_mode, selector_type, sort_code,"
+                + " enabled, logged, continued, match_restful, namespace_id) SELECT ?, id, ?, 1, 1, 1, true, false, true, false, ? FROM plugin WHERE name = 'divide'",
+                id, name, SYS_DEFAULT_NAMESPACE_ID));
+        return id;
+    }
+
+    private String insertRule(final String selectorId, final String name) {
+        String id = UUIDUtils.getInstance().generateShortUuid();
+        jdbc.update("INSERT INTO rule (id, selector_id, rule_name, match_mode, sort_code, enabled, logged, match_restful, namespace_id)"
+                + " VALUES (?, ?, ?, 1, 1, true, false, false, ?)", id, selectorId, name, SYS_DEFAULT_NAMESPACE_ID);
+        return id;
     }
 
     @Test
