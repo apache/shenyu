@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Define the startup configuration and recovery behavior of the Divide upstream circuit breaker.
+Define the long-lived behavior contract for this capability.
 
 Proposal Issues:
 - https://github.com/apache/shenyu/issues/8581
