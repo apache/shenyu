@@ -115,10 +115,12 @@ public final class WebClientAiProxyTransport implements AiProxyTransport {
 
     @Override
     public Mono<AiUpstreamResponse> execute(final AiUpstreamRequest request) {
+        // The size check runs before the publisher is created, so a request refused
+        // locally is reported before any caller can register an upstream attempt.
+        if (exceedsMaxRequestBytes(request)) {
+            throw requestTooLarge();
+        }
         return Mono.deferContextual(context -> {
-            if (exceedsMaxRequestBytes(request)) {
-                return Mono.error(requestTooLarge());
-            }
             final Map<String, String> trace = OTEL_AVAILABLE ? AiOutboundTraceContext.headers(context) : Map.of();
             final WebClient.RequestBodySpec spec = prepare(webClient, request).headers(headers -> {
                 headers.remove("traceparent");

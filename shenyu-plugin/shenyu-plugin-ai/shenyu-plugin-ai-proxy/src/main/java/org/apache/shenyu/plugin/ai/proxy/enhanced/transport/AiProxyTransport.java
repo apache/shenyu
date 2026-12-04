@@ -32,8 +32,13 @@ public interface AiProxyTransport {
     /**
      * Execute an upstream request.
      *
+     * <p>Local prerequisites are validated before the publisher is created, so a request that
+     * cannot be sent is reported to the caller before it registers an upstream attempt. The
+     * returned publisher stays cold: the upstream attempt starts on subscription.</p>
+     *
      * @param request upstream request
      * @return upstream response
+     * @throws AiTransportException when the request size exceeds the transport budget
      */
     Mono<AiUpstreamResponse> execute(AiUpstreamRequest request);
 

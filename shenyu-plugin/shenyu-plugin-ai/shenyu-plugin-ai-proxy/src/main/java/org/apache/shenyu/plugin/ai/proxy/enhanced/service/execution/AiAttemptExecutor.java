@@ -52,10 +52,14 @@ public final class AiAttemptExecutor {
         return Mono.defer(() -> {
             AgentRequestContext target = lifecycle.observation().getContext()
                     .withTarget(prepared.selectedModel(), prepared.operation().name(), null);
+            // The transport refuses an unusable request before it produces a publisher, so
+            // it runs before the attempt is registered: a request that never reached the
+            // upstream must not report an attempt.
+            Mono<AiUpstreamResponse> exchange = transport.execute(prepared.request());
             AiRequestObservation.Attempt observation = lifecycle.observation().startAttempt(
                     target, attemptKind(phase, attemptIndex), new AiAttemptRoute(prepared.providerName(), prepared.clientProtocol(),
                             prepared.targetProtocol(), observedModel(prepared.requestedModel()), observedModel(prepared.selectedModel())), prepared.stream());
-            return transport.execute(prepared.request())
+            return exchange
                     .flatMap(response -> handleResponse(response, prepared, observation, responseHandler))
                     .timeout(lifecycle.requestDeadline().remainingTimeout(),
                             Mono.error(lifecycle.requestDeadline().timeoutException()))

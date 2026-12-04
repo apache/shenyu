@@ -231,10 +231,8 @@ class WebClientAiProxyTransportTest {
         properties.setMaxRequestBytes(1);
         final WebClientAiProxyTransport transport = new WebClientAiProxyTransport(webClient, properties);
 
-        StepVerifier.create(transport.execute(createRequest()))
-                .expectErrorSatisfies(error -> assertEquals(AiTransportException.Kind.REQUEST_TOO_LARGE,
-                        assertInstanceOf(AiTransportException.class, error).getKind()))
-                .verify();
+        final AiTransportException error = assertThrows(AiTransportException.class, () -> transport.execute(createRequest()));
+        assertEquals(AiTransportException.Kind.REQUEST_TOO_LARGE, error.getKind());
         assertEquals(false, exchanged.get());
     }
 
