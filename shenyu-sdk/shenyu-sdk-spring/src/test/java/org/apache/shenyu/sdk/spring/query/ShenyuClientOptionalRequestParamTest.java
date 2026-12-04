@@ -78,7 +78,8 @@ class ShenyuClientOptionalRequestParamTest {
                     () -> assertEquals("/items", client.limit(null)),
                     () -> assertEquals("/items?q=null&sort=name", client.filter("null", "name")),
                     () -> assertEquals("/items?q=&sort=name", client.filter("", "name")),
-                    () -> assertEquals("/items?limit=10", client.limit(10)));
+                    () -> assertEquals("/items?limit=10", client.limit(10)),
+                    () -> assertEquals("/items?req=null", client.required(null)));
         } finally {
             server.stop(0);
         }
@@ -97,5 +98,8 @@ class ShenyuClientOptionalRequestParamTest {
 
         @GetMapping("/items")
         String limit(@RequestParam(value = "limit", defaultValue = "25") Integer limit);
+
+        @GetMapping("/items")
+        String required(@RequestParam("req") String required);
     }
 }
