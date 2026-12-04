@@ -53,6 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -199,16 +200,22 @@ public final class AbstractHttpClientPluginTest {
         assertEquals(2, attempts.get());
     }
 
-    @Test
-    public void delegatedTransportNeverRetriesAfterLosingReactorContext() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void delegatedTransportNeverRetriesAfterLosingReactorContext(final boolean enableIdleTimeout) {
         AtomicInteger attempts = new AtomicInteger();
         TestHttpClientPlugin plugin = new TestHttpClientPlugin(exchange -> {
             attempts.incrementAndGet();
             return Mono.error(new IllegalStateException("Bearer private-signed-token"));
         });
         ServerWebExchange exchange = createExchange(2, null, null);
-        exchange.getAttributes().put(HttpToolDispatchGuard.ATTRIBUTE, mock(HttpToolDispatchGuard.class));
+        if (enableIdleTimeout) {
+            exchange.getAttributes().put(Constants.STREAM_IDLE_TIMEOUT, 5000L);
+        }
+        HttpToolDispatchGuard guard = mock(HttpToolDispatchGuard.class);
+        exchange.getAttributes().put(HttpToolDispatchGuard.ATTRIBUTE, guard);
         StepVerifier.create(plugin.execute(exchange, chain)).expectError(IllegalStateException.class).verify();
+        verify(guard).verify(exchange, exchange.getRequiredAttribute(Constants.HTTP_URI));
         assertEquals(1, attempts.get());
     }
 

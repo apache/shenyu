@@ -69,6 +69,7 @@ import org.springframework.http.HttpStatusCode;
 import reactor.core.publisher.SignalType;
 import org.springframework.http.server.reactive.ServerHttpRequestDecorator;
 import org.springframework.lang.NonNull;
+import org.apache.shenyu.plugin.base.circuitbreaker.ShenyuLocalRejectException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
@@ -144,6 +145,11 @@ public class DividePlugin extends AbstractShenyuPlugin {
         exchange.getAttributes().remove(UpstreamAttemptOwner.ATTRIBUTE);
         exchange.getAttributes().remove(Constants.SHENYU_CANARY_CONTEXT);
         exchange.getAttributes().remove(Constants.HTTP_POOL_GROUP);
+        if (Objects.isNull(ruleHandle.getStreamIdleTimeout())) {
+            exchange.getAttributes().remove(Constants.STREAM_IDLE_TIMEOUT);
+        } else {
+            exchange.getAttributes().put(Constants.STREAM_IDLE_TIMEOUT, ruleHandle.getStreamIdleTimeout());
+        }
         ShenyuContext shenyuContext = exchange.getAttribute(Constants.CONTEXT);
         Objects.requireNonNull(shenyuContext);
         final ServerWebExchange effectiveExchange = limitChunkedRequestBody(exchange, ruleHandle);
@@ -210,7 +216,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
         exchange.getAttributes().put(Constants.SHENYU_CANARY_CONTEXT, new CanaryContext(selectorId, ruleId, decision.getName(), null,
                 actual != decision && !candidates.isEmpty() ? CanaryContext.CANARY_POOL_EMPTY : null, rejectReason, decisionDuration));
         // Retry the resolved partition, including an initial fallback, without repeating the decision.
-        exchange.getAttributes().put(UpstreamRoutingContext.ATTRIBUTE, new UpstreamRoutingContext(selectorId, labels));
+        exchange.getAttributes().put(UpstreamRoutingContext.ATTRIBUTE, DividePluginDataHandler.routingContext(selectorId, labels));
         // Resolve the pool before circuit-breaker probes and load balancing; neither may escape it.
         return candidates;
     }
@@ -275,6 +281,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
         // set the http timeout
         exchange.getAttributes().put(Constants.HTTP_TIME_OUT, ruleHandle.getTimeout());
         exchange.getAttributes().put(Constants.HTTP_RETRY, ruleHandle.getRetry());
+        exchange.getAttributes().put(Constants.PRESERVE_RAW_QUERY, ruleHandle.isPreserveRawQuery());
         // set retry strategy stuff
         exchange.getAttributes().put(Constants.HTTP_RETRY_BACK_OFF_SPEC, StringUtils.defaultIfEmpty(ruleHandle.getRetryBackOffSpec(), HttpRetryBackoffSpecEnum.getDefault()));
         exchange.getAttributes().put(Constants.RETRY_STRATEGY, StringUtils.defaultIfEmpty(ruleHandle.getRetryStrategy(), RetryEnum.CURRENT.getName()));
@@ -603,7 +610,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
                                 if (forwarded > maxSize) {
                                     DataBufferUtils.release(buffer);
                                     LOG.error("request entity is too large");
-                                    throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "request entity is too large");
+                                    throw new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE, "request entity is too large");
                                 }
                             });
                 });

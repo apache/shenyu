@@ -114,6 +114,8 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
 
     private long heartbeatIntervalMs;
 
+    private final Map<String, String> lastNotifiedMd5 = new ConcurrentHashMap<>();
+
     private final HttpSyncProperties httpSyncProperties;
 
     /**
@@ -165,6 +167,7 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
 
     @Override
     protected void refreshCache(final ConfigGroupEnum group, final String namespaceId, final Runnable rebuild) {
+        String cacheKey = buildCacheKey(namespaceId, group.name());
         if (Objects.isNull(cacheRebuildCoordinator)) {
             super.refreshCache(group, namespaceId, rebuild);
             return;
@@ -183,7 +186,7 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
                 LOG.debug("skip long-polling notification for {} {}: listener is shutting down", namespaceId, group, ex);
             }
         };
-        if (!cacheRebuildCoordinator.request(buildCacheKey(namespaceId, group.name()), work)) {
+        if (!cacheRebuildCoordinator.request(cacheKey, work)) {
             // Bounded memory under overload: new keys apply backpressure to their committing caller.
             work.run();
         }
@@ -515,12 +518,23 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
 
         @Override
         public void run() {
+            String cacheKey = buildCacheKey(namespaceId, groupKey.name());
+            ConfigDataCache cache = CACHE.get(cacheKey);
+            if (Objects.nonNull(cache) && StringUtils.equals(cache.getMd5(), lastNotifiedMd5.get(cacheKey))) {
+                return;
+            }
             BlockingQueue<LongPollingClient> namespaceClients = clientsMap.get(namespaceId);
             if (CollectionUtils.isEmpty(namespaceClients)) {
                 return;
             }
             List<LongPollingClient> targetClients = new ArrayList<>(namespaceClients.size());
             namespaceClients.drainTo(targetClients);
+            if (targetClients.isEmpty()) {
+                return;
+            }
+            if (Objects.nonNull(cache)) {
+                lastNotifiedMd5.put(cacheKey, cache.getMd5());
+            }
             if (targetClients.size() > httpSyncProperties.getNotifyBatchSize()) {
                 List<List<LongPollingClient>> partitionClients = Lists.partition(targetClients, httpSyncProperties.getNotifyBatchSize());
                 partitionClients.forEach(item -> scheduler.execute(() -> doRun(item)));
