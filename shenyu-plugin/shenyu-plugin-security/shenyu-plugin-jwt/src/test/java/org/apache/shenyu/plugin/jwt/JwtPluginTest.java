@@ -24,10 +24,12 @@ import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.PluginEnum;
+import org.apache.shenyu.common.utils.Singleton;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
+import org.apache.shenyu.plugin.jwt.config.JwtConfig;
 import org.apache.shenyu.plugin.jwt.handle.JwtPluginDataHandler;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,6 +50,7 @@ import reactor.test.StepVerifier;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
 import java.util.Map;
+import java.util.Objects;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -289,6 +292,56 @@ public final class JwtPluginTest {
         StepVerifier.create(jwtPluginUnderTest.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
         Assertions.assertNull(exchange.getResponse().getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE));
         verify(chain, never()).execute(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"bearer ", "BEARER ", "bEaReR "})
+    public void testCaseInsensitiveBearerAuthorization(final String schemePrefix) {
+        ruleData.setHandle("{\"converter\":[{\"jwtVal\":\"userId\",\"headerVal\":\"id\"}]}");
+        jwtPluginDataHandlerUnderTest.handlerRule(ruleData);
+        when(chain.execute(any())).thenReturn(Mono.empty());
+
+        final String jwtToken = createTestJwtToken();
+        MockServerWebExchange bearerExchange = MockServerWebExchange.from(MockServerHttpRequest
+                .get("localhost")
+                .header(HttpHeaders.AUTHORIZATION, schemePrefix + jwtToken)
+                .build());
+
+        StepVerifier.create(jwtPluginUnderTest.doExecute(bearerExchange, chain, selectorData, ruleData))
+                .expectSubscription()
+                .verifyComplete();
+        verify(chain).execute(argThat(ex -> hasHeader(ex, "id", "1")));
+        Assertions.assertNull(bearerExchange.getResponse().getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE));
+    }
+
+    @Test
+    public void testMissingJwtConfigReturnsSecretKeyError() {
+        JwtConfig previous = Singleton.INST.get(JwtConfig.class);
+        Singleton.INST.remove(JwtConfig.class);
+        try {
+            MockServerWebExchange mockExchange = MockServerWebExchange.from(MockServerHttpRequest.get("/sse").build());
+            StepVerifier.create(jwtPluginUnderTest.doExecute(mockExchange, chain, selectorData, ruleData)).verifyComplete();
+            Assertions.assertNull(mockExchange.getResponse().getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE));
+            verify(chain, never()).execute(any());
+            StepVerifier.create(mockExchange.getResponse().getBodyAsString())
+                    .expectNextMatches(body -> body.contains("SecretKey must be configured"))
+                    .verifyComplete();
+        } finally {
+            if (Objects.nonNull(previous)) {
+                Singleton.INST.single(JwtConfig.class, previous);
+            }
+        }
+    }
+
+    private String createTestJwtToken() {
+        final String secretKey = "shenyu-test-shenyu-test-shenyu-test";
+        Map<String, Object> map = ImmutableMap.<String, Object>builder().put("userId", 1).build();
+        return Jwts.builder()
+                .claims(map)
+                .issuedAt(new Date(1636371125000L))
+                .expiration(new Date(new Date().getTime() + 10000L))
+                .signWith(Keys.hmacShaKeyFor(secretKey.getBytes(StandardCharsets.UTF_8)))
+                .compact();
     }
 
     private void initContext() {

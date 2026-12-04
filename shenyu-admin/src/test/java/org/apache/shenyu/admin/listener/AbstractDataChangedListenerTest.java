@@ -320,27 +320,27 @@ public final class AbstractDataChangedListenerTest {
     @Test
     public void testFetchConfig() {
         List<AppAuthData> appAuthDatas = Lists.newArrayList(mock(AppAuthData.class));
-        listener.updateCache(ConfigGroupEnum.APP_AUTH, appAuthDatas, SYS_DEFAULT_NAMESPACE_ID);
+        listener.updateCache(ConfigGroupEnum.APP_AUTH, () -> appAuthDatas, SYS_DEFAULT_NAMESPACE_ID);
         ConfigData<?> result1 = listener.fetchConfig(ConfigGroupEnum.APP_AUTH, SYS_DEFAULT_NAMESPACE_ID);
         assertNotNull(result1);
 
         List<PluginData> pluginDatas = Lists.newArrayList(mock(PluginData.class));
-        listener.updateCache(ConfigGroupEnum.PLUGIN, pluginDatas, SYS_DEFAULT_NAMESPACE_ID);
+        listener.updateCache(ConfigGroupEnum.PLUGIN, () -> pluginDatas, SYS_DEFAULT_NAMESPACE_ID);
         ConfigData<?> result2 = listener.fetchConfig(ConfigGroupEnum.PLUGIN, SYS_DEFAULT_NAMESPACE_ID);
         assertNotNull(result2);
 
         List<RuleData> ruleDatas = Lists.newArrayList(mock(RuleData.class));
-        listener.updateCache(ConfigGroupEnum.RULE, ruleDatas, SYS_DEFAULT_NAMESPACE_ID);
+        listener.updateCache(ConfigGroupEnum.RULE, () -> ruleDatas, SYS_DEFAULT_NAMESPACE_ID);
         ConfigData<?> result3 = listener.fetchConfig(ConfigGroupEnum.RULE, SYS_DEFAULT_NAMESPACE_ID);
         assertNotNull(result3);
 
         List<SelectorData> selectorDatas = Lists.newArrayList(mock(SelectorData.class));
-        listener.updateCache(ConfigGroupEnum.SELECTOR, selectorDatas, SYS_DEFAULT_NAMESPACE_ID);
+        listener.updateCache(ConfigGroupEnum.SELECTOR, () -> selectorDatas, SYS_DEFAULT_NAMESPACE_ID);
         ConfigData<?> result4 = listener.fetchConfig(ConfigGroupEnum.SELECTOR, SYS_DEFAULT_NAMESPACE_ID);
         assertNotNull(result4);
 
         List<MetaData> metaDatas = Lists.newArrayList(mock(MetaData.class));
-        listener.updateCache(ConfigGroupEnum.META_DATA, metaDatas, SYS_DEFAULT_NAMESPACE_ID);
+        listener.updateCache(ConfigGroupEnum.META_DATA, () -> metaDatas, SYS_DEFAULT_NAMESPACE_ID);
         ConfigData<?> result5 = listener.fetchConfig(ConfigGroupEnum.META_DATA, SYS_DEFAULT_NAMESPACE_ID);
         assertNotNull(result5);
     }
@@ -511,7 +511,7 @@ public final class AbstractDataChangedListenerTest {
     @Test
     public void testUpdateCache() {
         List<AppAuthData> appAuthDatas = Lists.newArrayList(mock(AppAuthData.class));
-        listener.updateCache(ConfigGroupEnum.APP_AUTH, appAuthDatas, SYS_DEFAULT_NAMESPACE_ID);
+        listener.updateCache(ConfigGroupEnum.APP_AUTH, () -> appAuthDatas, SYS_DEFAULT_NAMESPACE_ID);
         assertTrue(listener.getCache().containsKey(HttpLongPollingDataChangedListener.buildCacheKey(SYS_DEFAULT_NAMESPACE_ID, ConfigGroupEnum.APP_AUTH.name())));
     }
 
