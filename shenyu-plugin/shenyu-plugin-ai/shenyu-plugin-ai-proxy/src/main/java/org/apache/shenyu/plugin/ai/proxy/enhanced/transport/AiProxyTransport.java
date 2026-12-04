@@ -32,15 +32,27 @@ public interface AiProxyTransport {
     /**
      * Execute an upstream request.
      *
-     * <p>Local prerequisites are validated before the publisher is created, so a request that
-     * cannot be sent is reported to the caller before it registers an upstream attempt. The
-     * returned publisher stays cold: the upstream attempt starts on subscription.</p>
-     *
      * @param request upstream request
      * @return upstream response
-     * @throws AiTransportException when the request size exceeds the transport budget
      */
     Mono<AiUpstreamResponse> execute(AiUpstreamRequest request);
+
+    /**
+     * Check that this transport can send the request before an attempt is registered.
+     *
+     * <p>The check runs before the attempt is registered, so a request the transport refuses
+     * locally never becomes an attempt. Whether a request can be sent is the transport's own
+     * decision: it alone knows the destination, the method and the limits it applies. The
+     * default implementation accepts every request, so an implementation that can send
+     * anything needs no change.</p>
+     *
+     * @param request upstream request
+     * @throws AiTransportException when the transport refuses the request before sending it
+     * @throws AiProxyException when the request cannot be sent at all
+     */
+    default void precheck(final AiUpstreamRequest request) {
+        // A transport without local limits accepts every request.
+    }
 
     /**
      * Prepare a one-shot upload. Validate local prerequisites before returning a cold publisher

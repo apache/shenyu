@@ -20,9 +20,15 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.service;
 import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
 import org.apache.shenyu.common.audit.AgentInvocationAuditEvent;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.model.PreparedAiRequest;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.model.ShenyuAiRequest;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProviderCapabilities;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProvider;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAi;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiCompatible;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiProviderOptions;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransportProperties;
@@ -48,6 +54,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyTestUtils.protocolRouteResolver;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Regression coverage for the retry count of a request the transport refuses before any
@@ -68,14 +75,12 @@ class AiProxyRetryCountRefusalTest {
         final AiProxyTransportProperties properties = new AiProxyTransportProperties();
         properties.setMaxRequestBytes(1);
 
-        StepVerifier.create(engine(webClient, properties, audits)
-                .execute(BODY, config(), Optional.empty(), response -> response.getBody().then()))
+        StepVerifier.create(exchange(webClient, properties, audits,
+                        List.of(new OpenAi(), new OpenAiCompatible("DeepSeek")), "OpenAI"))
                 .expectError().verify(Duration.ofSeconds(10));
 
         assertEquals(0, upstreamCalls.get(), "the upstream must not be contacted");
-        final AgentInvocationAuditEvent logical = logicalRecord(audits);
-        assertEquals(Optional.empty(), logical.getRetryCount(),
-                "a request refused before any attempt keeps the retry count absent");
+        assertNoAttemptStarted(audits);
     }
 
     @Test
@@ -89,8 +94,8 @@ class AiProxyRetryCountRefusalTest {
         final AiProxyTransportProperties properties = new AiProxyTransportProperties();
         properties.setMaxRequestBytes(65536);
 
-        StepVerifier.create(engine(webClient, properties, audits)
-                .execute(BODY, config(), Optional.empty(), response -> response.getBody().then()))
+        StepVerifier.create(exchange(webClient, properties, audits,
+                        List.of(new OpenAi(), new OpenAiCompatible("DeepSeek")), "OpenAI"))
                 .verifyComplete();
 
         assertEquals(1, upstreamCalls.get(), "the upstream must be contacted");
@@ -99,23 +104,51 @@ class AiProxyRetryCountRefusalTest {
                 "a request that reached the upstream reports a real zero");
     }
 
-    private AiProxyEngine engine(final WebClient webClient, final AiProxyTransportProperties properties,
-                                 final List<AgentInvocationAuditEvent> audits) {
-        return AiProxyEngine.builder(new AiProxyProtocolFactory(List.of(new OpenAiChat())),
-                        new AiProxyProviderFactory(List.of(new OpenAi(), new OpenAiCompatible("DeepSeek"))),
-                        protocolRouteResolver(), new WebClientAiProxyTransport(webClient, properties, null))
-                .retryProperties(new AiProxyRetryProperties(3, 1, Duration.ZERO))
-                .observer(AgentInvocationAuditBridge.ai(null, audits::add))
-                .build();
+    @Test
+    void aRequestWithoutAnHttpMethodNeverBecomesAnAttempt() {
+        final List<AgentInvocationAuditEvent> audits = new CopyOnWriteArrayList<>();
+        final AtomicInteger upstreamCalls = new AtomicInteger();
+        final WebClient webClient = WebClient.builder().exchangeFunction(request -> {
+            upstreamCalls.incrementAndGet();
+            return Mono.just(okResponse());
+        }).build();
+        final AiProxyTransportProperties properties = new AiProxyTransportProperties();
+
+        StepVerifier.create(exchange(webClient, properties, audits,
+                        List.of(new MethodlessProvider(), new OpenAiCompatible("DeepSeek")), "Methodless"))
+                .expectError().verify(Duration.ofSeconds(10));
+
+        assertEquals(0, upstreamCalls.get(), "the upstream must not be contacted");
+        assertNoAttemptStarted(audits);
+    }
+
+    private void assertNoAttemptStarted(final List<AgentInvocationAuditEvent> audits) {
+        // The logical audit record is delivered after the call settles, so wait for it.
+        final AgentInvocationAuditEvent logical = logicalRecord(audits);
+        assertTrue(audits.stream().noneMatch(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.ATTEMPT),
+                "a request that never reached the upstream must not produce an attempt record");
+        assertEquals(Optional.empty(), logical.getRetryCount(),
+                "a request refused before any attempt keeps the retry count absent");
     }
 
     private AgentInvocationAuditEvent logicalRecord(final List<AgentInvocationAuditEvent> audits) {
-        // The logical audit record is delivered after the call settles, so wait for it.
         await().atMost(Duration.ofSeconds(5)).until(() -> audits.stream()
                 .anyMatch(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL));
         return audits.stream()
                 .filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL)
                 .findFirst().orElseThrow();
+    }
+
+    private Mono<Void> exchange(final WebClient webClient, final AiProxyTransportProperties properties,
+                                final List<AgentInvocationAuditEvent> audits, final List<AiProxyProvider> providers,
+                                final String provider) {
+        final AiProxyEngine engine = AiProxyEngine.builder(new AiProxyProtocolFactory(List.of(new OpenAiChat())),
+                        new AiProxyProviderFactory(providers),
+                        protocolRouteResolver(), new WebClientAiProxyTransport(webClient, properties, null))
+                .retryProperties(new AiProxyRetryProperties(3, 1, Duration.ZERO))
+                .observer(AgentInvocationAuditBridge.ai(null, audits::add))
+                .build();
+        return engine.execute(BODY, config(provider), Optional.empty(), response -> response.getBody().then());
     }
 
     private static ClientResponse okResponse() {
@@ -126,13 +159,40 @@ class AiProxyRetryCountRefusalTest {
                 .build();
     }
 
-    private AiCommonConfig config() {
+    private AiCommonConfig config(final String provider) {
         final AiCommonConfig config = new AiCommonConfig();
-        config.setProvider("OpenAI");
+        config.setProvider(provider);
         config.setBaseUrl("https://main.example");
         config.setApiKey("main-key");
         config.setModel("main");
         config.setStream(false);
         return config;
+    }
+
+    /**
+     * A provider that builds an upstream request without an HTTP method, which the transport
+     * cannot send.
+     */
+    private static final class MethodlessProvider implements AiProxyProvider {
+
+        private final AiProviderCapabilities capabilities = OpenAiProviderOptions.openAi().capabilities();
+
+        @Override
+        public String name() {
+            return "Methodless";
+        }
+
+        @Override
+        public AiProviderCapabilities capabilities() {
+            return capabilities;
+        }
+
+        @Override
+        public PreparedAiRequest prepareRequest(final ShenyuAiRequest request, final AiCommonConfig config) {
+            final AiUpstreamRequest upstream = new AiUpstreamRequest();
+            upstream.setUri(java.net.URI.create("https://main.example/v1/chat/completions"));
+            upstream.setBody("{}".getBytes(StandardCharsets.UTF_8));
+            return PreparedAiRequest.identity(upstream);
+        }
     }
 }

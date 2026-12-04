@@ -37,6 +37,7 @@ import reactor.netty.http.client.PrematureCloseException;
 
 import javax.net.ssl.SSLException;
 import java.io.IOException;
+import java.net.URI;
 import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.List;
@@ -114,13 +115,40 @@ public final class WebClientAiProxyTransport implements AiProxyTransport {
     }
 
     @Override
-    public Mono<AiUpstreamResponse> execute(final AiUpstreamRequest request) {
-        // The size check runs before the publisher is created, so a request refused
-        // locally is reported before any caller can register an upstream attempt.
+    public void precheck(final AiUpstreamRequest request) {
+        if (Objects.isNull(request)) {
+            throw new AiProxyException(AiProxyException.Kind.PROVIDER, "AI upstream request must not be null", null);
+        }
+        verifyMethod(request.getMethod());
+        verifyUri(request.getUri());
         if (exceedsMaxRequestBytes(request)) {
             throw requestTooLarge();
         }
+    }
+
+    private static void verifyMethod(final String method) {
+        if (Objects.isNull(method) || method.isBlank()) {
+            throw new AiProxyException(AiProxyException.Kind.PROVIDER, "AI upstream request must declare an HTTP method", null);
+        }
+        try {
+            HttpMethod.valueOf(method);
+        } catch (IllegalArgumentException ignored) {
+            throw new AiProxyException(AiProxyException.Kind.PROVIDER, "AI upstream request declares an unknown HTTP method", null);
+        }
+    }
+
+    private static void verifyUri(final URI uri) {
+        if (Objects.isNull(uri) || !uri.isAbsolute()) {
+            throw new AiProxyException(AiProxyException.Kind.PROVIDER, "AI upstream request must declare an absolute destination", null);
+        }
+    }
+
+    @Override
+    public Mono<AiUpstreamResponse> execute(final AiUpstreamRequest request) {
         return Mono.deferContextual(context -> {
+            if (exceedsMaxRequestBytes(request)) {
+                return Mono.error(requestTooLarge());
+            }
             final Map<String, String> trace = OTEL_AVAILABLE ? AiOutboundTraceContext.headers(context) : Map.of();
             final WebClient.RequestBodySpec spec = prepare(webClient, request).headers(headers -> {
                 headers.remove("traceparent");

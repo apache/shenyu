@@ -50,16 +50,22 @@ public final class AiAttemptExecutor {
                                    final AiAttemptResponseHandler responseHandler) {
         Objects.requireNonNull(responseHandler, "responseHandler must not be null");
         return Mono.defer(() -> {
+            // The request is checked before the attempt is registered. A provider builds the
+            // upstream request through a public extension point, so it can reach the transport
+            // with a request the transport cannot send, and the transport can refuse it on its
+            // own limits. Either refusal happens before anything is sent, so it must not leave
+            // an attempt behind.
+            try {
+                transport.precheck(prepared.request());
+            } catch (RuntimeException refused) {
+                return Mono.error(refused);
+            }
             AgentRequestContext target = lifecycle.observation().getContext()
                     .withTarget(prepared.selectedModel(), prepared.operation().name(), null);
-            // The transport refuses an unusable request before it produces a publisher, so
-            // it runs before the attempt is registered: a request that never reached the
-            // upstream must not report an attempt.
-            Mono<AiUpstreamResponse> exchange = transport.execute(prepared.request());
             AiRequestObservation.Attempt observation = lifecycle.observation().startAttempt(
                     target, attemptKind(phase, attemptIndex), new AiAttemptRoute(prepared.providerName(), prepared.clientProtocol(),
                             prepared.targetProtocol(), observedModel(prepared.requestedModel()), observedModel(prepared.selectedModel())), prepared.stream());
-            return exchange
+            return transport.execute(prepared.request())
                     .flatMap(response -> handleResponse(response, prepared, observation, responseHandler))
                     .timeout(lifecycle.requestDeadline().remainingTimeout(),
                             Mono.error(lifecycle.requestDeadline().timeoutException()))
