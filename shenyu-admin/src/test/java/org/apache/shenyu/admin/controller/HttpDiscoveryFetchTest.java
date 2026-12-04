@@ -49,8 +49,9 @@ class HttpDiscoveryFetchTest {
         HttpSyncProperties properties = new HttpSyncProperties();
         properties.setCompactDiscoveryPayload(enabled);
         String json = """
-                [{"selectorId":"selector","discoveryHandlerId":"handler","upstreamDataList":[
-                {"id":"row","url":"localhost:8080","weight":7,"dateCreated":"2026-01-02 10:20:30"}]}]
+                [{"namespaceId":"test","pluginName":"divide","selectorId":"selector","selectorName":"orders","discoveryHandlerId":"handler","upstreamDataList":[
+                {"id":"row","protocol":"http://","url":"localhost:8080","weight":7,"dateCreated":"2026-01-02 10:20:30",
+                 "props":"{\\"zone\\":\\"east\\"}"}]}]
                 """;
         HttpLongPollingDataChangedListener listener = new HttpLongPollingDataChangedListener(properties) {
             @Override
@@ -75,6 +76,12 @@ class HttpDiscoveryFetchTest {
                     .andExpect(jsonPath("$.data.DISCOVER_UPSTREAM.md5").value("original"))
                     .andExpect(jsonPath("$.data.DISCOVER_UPSTREAM.lastModifyTime").value(41))
                     .andExpect(jsonPath("$.data.RULE.data").isEmpty())
+                    .andExpect(jsonPath(entry + ".namespaceId").value("test"))
+                    .andExpect(jsonPath(entry + ".pluginName").value("divide"))
+                    .andExpect(jsonPath(entry + ".selectorName").value("orders"))
+                    .andExpect(jsonPath(entry + ".upstreamDataList[0].protocol").value("http://"))
+                    .andExpect(jsonPath(entry + ".upstreamDataList[0].url").value("localhost:8080"))
+                    .andExpect(jsonPath(entry + ".upstreamDataList[0].props").value("{\"zone\":\"east\"}"))
                     .andExpect(jsonPath(entry + ".selectorId").value("selector"))
                     .andExpect(jsonPath(entry + ".upstreamDataList[0].weight").value(7));
             if (compact) {

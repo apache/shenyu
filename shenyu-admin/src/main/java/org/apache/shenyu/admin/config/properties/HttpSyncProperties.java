@@ -33,6 +33,9 @@ public class HttpSyncProperties {
      */
     private boolean enabled = true;
 
+    /**
+     * Send compact DISCOVER_UPSTREAM data only to fetch requests advertising compact-v1. Disabled by default.
+     */
     private boolean compactDiscoveryPayload;
 
     /**
