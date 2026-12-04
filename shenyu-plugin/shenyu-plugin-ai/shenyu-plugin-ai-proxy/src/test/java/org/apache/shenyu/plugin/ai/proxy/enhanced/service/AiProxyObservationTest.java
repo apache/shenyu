@@ -191,6 +191,12 @@ class AiProxyObservationTest {
                 attemptAudits.stream().map(event -> event.getTarget().orElseThrow()).toList());
         assertEquals(List.of("RATE_LIMITED", "RATE_LIMITED", "RATE_LIMITED", "RATE_LIMITED", "SUCCESS"),
                 attemptAudits.stream().map(AgentInvocationAuditEvent::getOutcome).toList());
+        assertEquals(List.of(AgentInvocationAuditEvent.Decision.REJECTED, AgentInvocationAuditEvent.Decision.REJECTED,
+                        AgentInvocationAuditEvent.Decision.REJECTED, AgentInvocationAuditEvent.Decision.REJECTED,
+                        AgentInvocationAuditEvent.Decision.ALLOWED),
+                attemptAudits.stream().map(AgentInvocationAuditEvent::getDecision).toList());
+        assertEquals(List.of("HTTP_429", "HTTP_429", "HTTP_429", "HTTP_429", "HTTP_200"),
+                attemptAudits.stream().map(AgentInvocationAuditEvent::getReason).toList());
         assertEquals(1, attemptAudits.stream().map(AgentInvocationAuditEvent::getRequestId).distinct().count());
         assertEquals("fallback-audit-request", attemptAudits.get(0).getRequestId());
 
