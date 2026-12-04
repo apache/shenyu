@@ -34,8 +34,10 @@ public final class AdaptiveConcurrencyRegistryTest {
     @Test
     void testSharedGroupPreservesPerRuleModeAndDeterministicBounds() {
         try (AdaptiveConcurrencyRegistry registry = AdaptiveConcurrencyRegistry.create(System::nanoTime, false)) {
-            AdaptiveConcurrencyConfig observeCfg = config(Mode.OBSERVE, "orders", 2, 10, 2);
+            AdaptiveConcurrencyConfig observeCfg = config(Mode.OBSERVE, "orders", 2, 10, 4);
             AdaptiveConcurrencyConfig enforceCfg = config(Mode.ENFORCE, "orders", 5, 50, 10);
+            observeCfg.setAlpha(4);
+            observeCfg.setBackoffRatio(0.7d);
 
             // Bind in reverse key order: rule-b first, rule-a second; canonical rule-a must win deterministically.
             registry.bindRule("rule-b", "sel-1", enforceCfg);
@@ -49,12 +51,12 @@ public final class AdaptiveConcurrencyRegistryTest {
             assertEquals(1, registry.activeGroupCount());
             assertEquals(Mode.OBSERVE, bindingA.mode());
             assertEquals(Mode.ENFORCE, bindingB.mode());
-            // Deterministic canonical config comes from rule-a (maxLimit = 10, clamped limit = 10 -> 2? initial=10 clamped to [2,10]=10).
-            assertEquals(10, bindingA.limiter().getLimit());
+            // Deterministic canonical config comes from rule-a regardless of registration order (initialLimit=4).
+            assertEquals(4, bindingA.limiter().getLimit());
 
-            // Fill limit=10 using rule-b (ENFORCE): 11th on rule-b rejects, while rule-a (OBSERVE) still admits!
-            AdaptiveConcurrencyPermit[] held = new AdaptiveConcurrencyPermit[10];
-            for (int i = 0; i < 10; i++) {
+            // Fill limit=4 using rule-b (ENFORCE): 5th on rule-b rejects, while rule-a (OBSERVE) still admits!
+            AdaptiveConcurrencyPermit[] held = new AdaptiveConcurrencyPermit[4];
+            for (int i = 0; i < 4; i++) {
                 held[i] = bindingB.tryAcquire();
                 assertNotNull(held[i]);
             }
@@ -66,6 +68,15 @@ public final class AdaptiveConcurrencyRegistryTest {
                 permit.release();
             }
             assertEquals(0, bindingA.limiter().getInFlight());
+        }
+
+        // Forward order (rule-a then rule-b) yields the identical initial limit while cold.
+        try (AdaptiveConcurrencyRegistry forward = AdaptiveConcurrencyRegistry.create(System::nanoTime, false)) {
+            AdaptiveConcurrencyConfig observeCfg = config(Mode.OBSERVE, "orders", 2, 10, 4);
+            AdaptiveConcurrencyConfig enforceCfg = config(Mode.ENFORCE, "orders", 5, 50, 10);
+            forward.bindRule("rule-a", "sel-1", observeCfg);
+            forward.bindRule("rule-b", "sel-1", enforceCfg);
+            assertEquals(4, forward.findBinding("rule-a").limiter().getLimit());
         }
     }
 

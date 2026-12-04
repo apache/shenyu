@@ -58,6 +58,8 @@ public final class AdaptiveConcurrencyRegistry implements AutoCloseable {
 
     private final Map<String, Set<String>> selectorRules = new ConcurrentHashMap<>();
 
+    private final Map<String, String> ruleSelectors = new ConcurrentHashMap<>();
+
     private final Map<String, GroupEntry> groups = new ConcurrentHashMap<>();
 
     private final AdaptiveConcurrencyMetrics metricsRegistration;
@@ -194,6 +196,7 @@ public final class AdaptiveConcurrencyRegistry implements AutoCloseable {
         synchronized (bindLock) {
             ruleBindings.clear();
             selectorRules.clear();
+            ruleSelectors.clear();
             groups.clear();
         }
     }
@@ -207,15 +210,15 @@ public final class AdaptiveConcurrencyRegistry implements AutoCloseable {
     }
 
     private void reindexSelectorLocked(final String ruleKey, final String selectorId) {
-        selectorRules.entrySet().removeIf(entry -> {
-            if (Objects.equals(entry.getKey(), selectorId)) {
-                return false;
-            }
-            entry.getValue().remove(ruleKey);
-            return entry.getValue().isEmpty();
-        });
-        if (StringUtils.isNotBlank(selectorId)) {
-            selectorRules.computeIfAbsent(selectorId, ignored -> ConcurrentHashMap.newKeySet()).add(ruleKey);
+        String targetSelector = StringUtils.isNotBlank(selectorId) ? selectorId : null;
+        String previousSelector = Objects.nonNull(targetSelector)
+                ? ruleSelectors.put(ruleKey, targetSelector)
+                : ruleSelectors.remove(ruleKey);
+        if (Objects.nonNull(previousSelector) && !Objects.equals(previousSelector, targetSelector)) {
+            detachFromSelectorLocked(ruleKey, previousSelector);
+        }
+        if (Objects.nonNull(targetSelector)) {
+            selectorRules.computeIfAbsent(targetSelector, ignored -> ConcurrentHashMap.newKeySet()).add(ruleKey);
         }
     }
 
@@ -225,10 +228,20 @@ public final class AdaptiveConcurrencyRegistry implements AutoCloseable {
             return;
         }
         detachRuleFromGroupLocked(ruleKey, removed.groupKey());
-        selectorRules.values().removeIf(keys -> {
+        String previousSelector = ruleSelectors.remove(ruleKey);
+        if (Objects.nonNull(previousSelector)) {
+            detachFromSelectorLocked(ruleKey, previousSelector);
+        }
+    }
+
+    private void detachFromSelectorLocked(final String ruleKey, final String selectorId) {
+        Set<String> keys = selectorRules.get(selectorId);
+        if (Objects.nonNull(keys)) {
             keys.remove(ruleKey);
-            return keys.isEmpty();
-        });
+            if (keys.isEmpty()) {
+                selectorRules.remove(selectorId);
+            }
+        }
     }
 
     private void detachRuleFromGroupLocked(final String ruleKey, final String groupKey) {
@@ -308,7 +321,11 @@ public final class AdaptiveConcurrencyRegistry implements AutoCloseable {
                     || canonical.resolveInitialLimit() != incoming.resolveInitialLimit();
             boolean windowDiffers = canonical.getSamplingIntervalMillis() != incoming.getSamplingIntervalMillis()
                     || canonical.getMinSamples() != incoming.getMinSamples();
-            return limitsDiffer || windowDiffers;
+            boolean tuningDiffers = canonical.getAlpha() != incoming.getAlpha()
+                    || canonical.getBeta() != incoming.getBeta()
+                    || Double.compare(canonical.getBackoffRatio(), incoming.getBackoffRatio()) != 0
+                    || Double.compare(canonical.getDropRatioThreshold(), incoming.getDropRatioThreshold()) != 0;
+            return limitsDiffer || windowDiffers || tuningDiffers;
         }
     }
 }

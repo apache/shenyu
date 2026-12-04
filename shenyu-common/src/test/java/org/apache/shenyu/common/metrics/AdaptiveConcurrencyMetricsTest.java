@@ -58,4 +58,22 @@ public final class AdaptiveConcurrencyMetricsTest {
         assertEquals(0, AdaptiveConcurrencyMetrics.snapshots().stream()
                 .filter(s -> "test-group".equals(s.group())).count());
     }
+
+    @Test
+    void testExplicitNamedGroupsPrioritizedOverImplicitRuleGroups() {
+        List<AdaptiveConcurrencyMetrics.Snapshot> raw = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            raw.add(new AdaptiveConcurrencyMetrics.Snapshot(
+                    "rule:r-" + i, 10, 1, 2_000_000L, 10L, 0L, 0L, 0L, 0L));
+        }
+        raw.add(new AdaptiveConcurrencyMetrics.Snapshot("svc-z", 12, 2, 3_000_000L, 20L, 1L, 0L, 0L, 0L));
+        raw.add(new AdaptiveConcurrencyMetrics.Snapshot("user-service", 15, 1, 4_000_000L, 30L, 0L, 0L, 0L, 0L));
+
+        List<AdaptiveConcurrencyMetrics.Snapshot> bounded = AdaptiveConcurrencyMetrics.boundCardinality(raw, 3);
+        assertEquals(4, bounded.size());
+        assertEquals("svc-z", bounded.get(0).group());
+        assertEquals("user-service", bounded.get(1).group());
+        assertEquals("rule:r-0", bounded.get(2).group());
+        assertEquals(AdaptiveConcurrencyMetrics.OVERFLOW_GROUP, bounded.get(3).group());
+    }
 }
