@@ -226,13 +226,39 @@ public class AiProxyPluginHandler implements PluginDataHandler {
                     .removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));
             return;
         }
-        AiProxyHandle aiProxyHandle = GsonUtils.getInstance().fromJson(selectorData.getHandle(), AiProxyHandle.class);
-        aiProxyHandle.normalize();
-        if (Objects.nonNull(credentials)) {
-            credentials.update(selectorData, aiProxyHandle);
+        String key = CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE);
+        try {
+            AiProxyHandle handle = AiProxyHandle.fromSelectorHandle(selectorData.getHandle()).normalize();
+            if (Objects.nonNull(credentials)) {
+                credentials.update(selectorData, handle);
+            }
+            selectorCachedHandle.cachedHandle(key, handle);
+        } catch (IllegalArgumentException e) {
+            if (Objects.nonNull(credentials)) {
+                credentials.remove(selectorData);
+            }
+            selectorCachedHandle.removeHandle(key);
+            LOG.warn("AI proxy selector configuration rejected: selectorId={}", selectorData.getId());
         }
-        selectorCachedHandle
-                .cachedHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE), aiProxyHandle);
+    }
+
+    /**
+     * Resolve against the exact handle selected for this request even during a sync update.
+     *
+     * @param selector matched selector
+     * @return validated handle, or null for an empty selector
+     */
+    public AiProxyHandle resolveSelectorHandle(final SelectorData selector) {
+        String source = selector.getHandle();
+        AiProxyHandle scoped = scopedHandle(selector);
+        AiProxyHandle cached = Objects.nonNull(scoped) ? scoped : selectorCachedHandle.obtainHandle(CacheKeyUtils.INST.getKey(selector.getId(), Constants.DEFAULT_RULE));
+        if (Objects.nonNull(cached) && cached.matchesSelectorHandle(source)) {
+            if (Objects.isNull(source)) {
+                cached.validateMode();
+            }
+            return cached;
+        }
+        return StringUtils.isEmpty(source) ? null : AiProxyHandle.fromSelectorHandle(source).normalize();
     }
 
     @Override
