@@ -81,7 +81,7 @@ public class PageResultUtils {
             pageParameter.setPageSize(page.getPageSize());
             pageParameter.setTotalPage(page.getPages());
             pageParameter.setTotalCount((int) page.getTotal());
-            pageParameter.setOffset(page.getPageSize());
+            pageParameter.setOffset((int) page.getStartRow());
             return new CommonPager<>(pageParameter, list);
         } finally {
             PageMethod.clearPage();
