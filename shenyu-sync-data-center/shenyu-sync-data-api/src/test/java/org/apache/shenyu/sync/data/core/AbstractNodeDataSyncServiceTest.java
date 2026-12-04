@@ -115,8 +115,8 @@ public class AbstractNodeDataSyncServiceTest {
     }
 
     @Test
-    public void testUnCachePluginDataRemovesThePerPluginListListeners() {
-        final java.util.List<String> removedKeys = new java.util.ArrayList<>();
+    public void testUnCachePluginDataRemovesExactlyThePluginListeners() {
+        final java.util.SortedSet<String> removedKeys = new java.util.TreeSet<>();
         final AbstractNodeDataSyncService service = new AbstractNodeDataSyncServiceImpl(
                 changeData, pluginDataSubscriber, metaDataSubscribers, authDataSubscribers,
                 proxySelectorDataSubscribers, discoveryUpstreamDataSubscribers, shenyuConfig) {
@@ -125,20 +125,54 @@ public class AbstractNodeDataSyncServiceTest {
                 removedKeys.add(removeKey);
             }
         };
-
         when(changeData.getSelectorDataId()).thenReturn("selector");
 
         service.unCachePluginData("namespace.plugin.testPlugin");
 
-        // watcherPlugin registered one selector list and two watchCommonList listeners for
-        // this plugin; deleting the plugin must drop all three together with the plugin key
-        assertTrue(removedKeys.contains("namespace.selector.testPlugin.list"),
-                "the per-plugin selector list listener must be removed when the plugin is deleted");
-        assertTrue(removedKeys.contains("namespace.proxy.selector.testPlugin.list"),
-                "the per-plugin proxy-selector list listener must be removed when the plugin is deleted");
-        assertTrue(removedKeys.contains("namespace.discovery.testPlugin.list"),
-                "the per-plugin discovery list listener must be removed when the plugin is deleted");
+        // the removal set is exactly the four listeners watcherPlugin registered for this
+        // plugin — no sibling plugin's listeners may be touched
+        final java.util.SortedSet<String> expected = new java.util.TreeSet<>(java.util.Arrays.asList(
+                "namespace.plugin.testPlugin",
+                "namespace.selector.testPlugin.list",
+                "namespace.proxy.selector.testPlugin.list",
+                "namespace.discovery.testPlugin.list"));
+        assertEquals(expected, removedKeys, "exactly the four listeners of the deleted plugin must be removed");
+
+        // isolation: a sibling plugin registered with the same shape keeps its listeners
+        removedKeys.clear();
+        service.unCachePluginData("namespace.plugin.otherPlugin");
+        final java.util.SortedSet<String> expectedSibling = new java.util.TreeSet<>(java.util.Arrays.asList(
+                "namespace.plugin.otherPlugin",
+                "namespace.selector.otherPlugin.list",
+                "namespace.proxy.selector.otherPlugin.list",
+                "namespace.discovery.otherPlugin.list"));
+        assertEquals(expectedSibling, removedKeys, "the sibling plugin must only lose its own listeners");
+        org.junit.jupiter.api.Assertions.assertFalse(removedKeys.contains("namespace.selector.testPlugin.list"),
+                "the first plugin's listeners must not be removed again");
     }
+
+    @Test
+    public void testUnCacheSelectorDataAlsoRemovesTheRuleListListener() {
+        final java.util.SortedSet<String> removedKeys = new java.util.TreeSet<>();
+        final AbstractNodeDataSyncService service = new AbstractNodeDataSyncServiceImpl(
+                changeData, pluginDataSubscriber, metaDataSubscribers, authDataSubscribers,
+                proxySelectorDataSubscribers, discoveryUpstreamDataSubscribers, shenyuConfig) {
+            @Override
+            protected void doRemoveListener(final String removeKey) {
+                removedKeys.add(removeKey);
+            }
+        };
+        when(changeData.getRuleDataId()).thenReturn("rule");
+
+        service.unCacheSelectorData("namespace.selector.testPlugin.selectorId");
+
+        // watcherSelector registered the selector key and the rule list listener; both go together
+        final java.util.SortedSet<String> expected = new java.util.TreeSet<>(java.util.Arrays.asList(
+                "namespace.selector.testPlugin.selectorId",
+                "namespace.rule.testPlugin.selectorId.list"));
+        assertEquals(expected, removedKeys, "the selector removal must take its rule list listener with it");
+    }
+
 
     @Test
     public void testUnCachePluginDataRemovesListenerLikeSiblingCaches() {
