@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.listener.http;
 
+import com.google.gson.JsonParser;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import com.sun.management.ThreadMXBean;
@@ -60,6 +61,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -379,15 +381,17 @@ class HttpCacheRebuildBenchmark {
         }
 
         @Override
-        protected <T> void updateCache(final ConfigGroupEnum group, final List<T> data, final String namespaceId) {
-            super.updateCache(group, data, namespaceId);
+        protected void updateCache(final ConfigGroupEnum group, final Supplier<List<?>> load, final String namespaceId) {
+            super.updateCache(group, load, namespaceId);
             serializations.incrementAndGet();
-            String version = group == ConfigGroupEnum.RULE ? ((RuleData) data.get(0)).getName() : ((SelectorData) data.get(0)).getName();
+            String key = buildCacheKey(namespaceId, group.name());
+            String version = JsonParser.parseString(CACHE.get(key).getJson()).getAsJsonArray()
+                    .get(0).getAsJsonObject().get("name").getAsString();
             long now = System.nanoTime();
             if (java.util.Objects.isNull(publishTimes.putIfAbsent(version, now))) {
                 maxLag.accumulateAndGet(now - committed.getOrDefault(version, now), Math::max);
             }
-            published.put(buildCacheKey(namespaceId, group.name()), version);
+            published.put(key, version);
         }
 
         private void clearCache() {

@@ -72,6 +72,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyTestUtils.protocolRouteResolver;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -138,6 +139,14 @@ class AiProxyHttpCompatibilityTest {
             MockServerWebExchange denied = exchange(false);
             StepVerifier.create(plugin.doExecute(denied, mock(ShenyuPluginChain.class), other, new RuleData())).expectComplete().verify(TIMEOUT);
             assertTrue(denied.getResponse().getStatusCode().isError());
+            assertEquals(2, received.size());
+            selector.setHandle(MAPPER.writeValueAsString(Map.of("mode", "passthrough", "baseUrl", endpoint,
+                    "credentialRef", "account", "credentialVersion", "v2")));
+            sync.onSelectorSubscribe(selector);
+            assertNull(handler.scopedHandle(selector));
+            MockServerWebExchange mixed = exchange(false);
+            StepVerifier.create(plugin.doExecute(mixed, mock(ShenyuPluginChain.class), selector, new RuleData())).expectComplete().verify(TIMEOUT);
+            assertEquals(503, mixed.getResponse().getStatusCode().value());
             assertEquals(2, received.size());
             sync.unSelectorSubscribe(other);
             sync.unSelectorSubscribe(selector);

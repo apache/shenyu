@@ -30,7 +30,9 @@ import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.jwt.config.JwtConfig;
 import org.apache.shenyu.plugin.jwt.rule.JwtRuleHandle;
 
+import java.util.Collections;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -43,7 +45,12 @@ public class JwtPluginDataHandler implements PluginDataHandler {
 
     @Override
     public void handlerPlugin(final PluginData pluginData) {
-        Map<String, String> configMap = GsonUtils.getInstance().toObjectMap(pluginData.getConfig(), String.class);
+        if (Objects.isNull(pluginData)) {
+            return;
+        }
+        Map<String, String> configMap = Optional.ofNullable(
+                GsonUtils.getInstance().toObjectMap(pluginData.getConfig(), String.class))
+                .orElse(Collections.emptyMap());
         String secretKey = Optional.ofNullable(configMap.get(Constants.SECRET_KEY)).orElse("");
         String handleType = Optional.ofNullable(configMap.get("handleType")).orElse("default");
         JwtConfig jwtConfig = new JwtConfig();
