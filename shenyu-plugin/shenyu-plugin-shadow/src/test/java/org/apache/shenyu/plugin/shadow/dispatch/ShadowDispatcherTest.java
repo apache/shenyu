@@ -19,6 +19,11 @@ package org.apache.shenyu.plugin.shadow.dispatch;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
+import com.github.tomakehurst.wiremock.common.FileSource;
+import com.github.tomakehurst.wiremock.extension.Parameters;
+import com.github.tomakehurst.wiremock.extension.ResponseTransformer;
+import com.github.tomakehurst.wiremock.http.Request;
+import com.github.tomakehurst.wiremock.http.Response;
 import org.apache.shenyu.common.dto.convert.rule.ShadowHandle;
 import org.apache.shenyu.plugin.shadow.compare.ShadowComparison;
 import org.apache.shenyu.plugin.shadow.compare.ShadowObservation;
@@ -34,10 +39,12 @@ import org.springframework.http.HttpMethod;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.HashSet;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
@@ -49,6 +56,7 @@ import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -62,16 +70,32 @@ public final class ShadowDispatcherTest {
 
     private static final int SLOW_DELAY_MILLIS = 30_000;
 
+    /**
+     * How long {@code dispatch()} may take while the shadow target holds the response.
+     */
+    private static final Duration DISPATCH_ASSERTION_WINDOW = Duration.ofSeconds(2);
+
+    /**
+     * The shadow request budget, deliberately longer than {@link #DISPATCH_ASSERTION_WINDOW}
+     * so a dispatch that waited for the shadow response would miss the assertion window.
+     */
+    private static final int NON_BLOCKING_TASK_TIMEOUT_MILLIS = 10_000;
+
+    private final CountDownLatch shadowRelease = new CountDownLatch(1);
+
+    private final HoldingResponseTransformer holdingTransformer = new HoldingResponseTransformer(shadowRelease);
+
     private WireMockServer server;
 
     @BeforeEach
     public void setUp() {
-        server = new WireMockServer(options().dynamicPort());
+        server = new WireMockServer(options().dynamicPort().extensions(holdingTransformer));
         server.start();
     }
 
     @AfterEach
     public void tearDown() {
+        shadowRelease.countDown();
         server.stop();
     }
 
@@ -83,7 +107,7 @@ public final class ShadowDispatcherTest {
         try {
             assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
             awaitReport(reporter);
-            assertEquals(ShadowOutcome.MATCH, reporter.get(0).getOutcome());
+            assertEquals(ShadowOutcome.MATCH, reporter.snapshot().get(0).outcome());
             server.verify(getRequestedFor(urlEqualTo(PATH))
                     .withHeader(ShadowTaskFactory.SHADOW_HEADER, equalTo("true")));
         } finally {
@@ -99,7 +123,7 @@ public final class ShadowDispatcherTest {
         try {
             assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
             awaitReport(reporter);
-            assertEquals(ShadowOutcome.MISMATCH, reporter.get(0).getOutcome());
+            assertEquals(ShadowOutcome.MISMATCH, reporter.snapshot().get(0).outcome());
         } finally {
             dispatcher.close();
         }
@@ -115,23 +139,28 @@ public final class ShadowDispatcherTest {
         try {
             assertTrue(dispatcher.dispatch(task(PATH, 200), primary(200, JSON_BODY)));
             awaitReport(reporter);
-            assertEquals(ShadowOutcome.SHADOW_FAILED, reporter.get(0).getOutcome());
+            assertEquals(ShadowOutcome.SHADOW_FAILED, reporter.snapshot().get(0).outcome());
         } finally {
             dispatcher.close();
         }
     }
 
     @Test
-    @Timeout(10)
+    @Timeout(20)
     public void testDispatchDoesNotWaitForSlowShadow() {
-        // The shadow target answers far later than this test may take. Completing
-        // at all proves the caller never waits for the shadow response.
+        // The target holds its response until this test releases it, and the shadow
+        // request budget outlives the assertion window: a dispatch that waited for
+        // the shadow call would still be blocked when the window closes.
         server.stubFor(get(urlEqualTo(PATH)).willReturn(jsonResponse(200, JSON_BODY)
-                .withFixedDelay(SLOW_DELAY_MILLIS)));
+                .withTransformers(HoldingResponseTransformer.NAME)));
         ShadowDispatcher dispatcher = dispatcher(handle(), new RecordingReporter());
         try {
-            assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            assertTimeoutPreemptively(DISPATCH_ASSERTION_WINDOW,
+                    () -> assertTrue(dispatcher.dispatch(task(PATH, NON_BLOCKING_TASK_TIMEOUT_MILLIS),
+                            primary(200, JSON_BODY))));
+            assertTrue(holdingTransformer.awaitHeld());
         } finally {
+            shadowRelease.countDown();
             dispatcher.close();
         }
     }
@@ -166,9 +195,11 @@ public final class ShadowDispatcherTest {
             assertTrue(dispatcher.dispatch(task(pathA, 2000), primary(200, "{\"a\":1}")));
             assertTrue(dispatcher.dispatch(task(pathB, 2000), primary(500, "{\"b\":3}")));
             await().atMost(Duration.ofSeconds(10)).until(() -> reporter.size() == 2);
-            assertEquals(Set.of("200:{\"a\":1}|200:{\"a\":1}", "500:{\"b\":3}|200:{\"b\":2}"), reporter.pairs());
-            assertTrue(reporter.outcomes().contains(ShadowOutcome.MATCH));
-            assertTrue(reporter.outcomes().contains(ShadowOutcome.MISMATCH));
+            List<Recording> snapshot = reporter.snapshot();
+            assertEquals(Set.of("200:{\"a\":1}|200:{\"a\":1}", "500:{\"b\":3}|200:{\"b\":2}"),
+                    snapshot.stream().map(Recording::pair).collect(Collectors.toSet()));
+            assertEquals(Set.of(ShadowOutcome.MATCH, ShadowOutcome.MISMATCH),
+                    snapshot.stream().map(Recording::outcome).collect(Collectors.toSet()));
         } finally {
             dispatcher.close();
         }
@@ -240,8 +271,9 @@ public final class ShadowDispatcherTest {
             assertTrue(dispatcher.dispatch(malformedTask(), primary(200, JSON_BODY)));
             assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
             await().atMost(Duration.ofSeconds(10)).until(() -> reporter.size() == 2);
-            assertTrue(reporter.outcomes().contains(ShadowOutcome.SHADOW_FAILED));
-            assertTrue(reporter.outcomes().contains(ShadowOutcome.MATCH));
+            List<Recording> snapshot = reporter.snapshot();
+            assertTrue(snapshot.stream().anyMatch(recording -> recording.outcome() == ShadowOutcome.SHADOW_FAILED));
+            assertTrue(snapshot.stream().anyMatch(recording -> recording.outcome() == ShadowOutcome.MATCH));
         } finally {
             dispatcher.close();
         }
@@ -249,35 +281,94 @@ public final class ShadowDispatcherTest {
 
     private static final class RecordingReporter implements ShadowReporter {
 
-        private final List<ShadowComparison> comparisons = new CopyOnWriteArrayList<>();
-
-        private final List<String> pairs = new CopyOnWriteArrayList<>();
+        private final List<Recording> recordings = new CopyOnWriteArrayList<>();
 
         @Override
         public void report(final String ruleId, final ShadowComparison comparison,
                            final ShadowObservation primary, final ShadowObservation shadow) {
-            comparisons.add(comparison);
-            pairs.add(key(primary) + "|" + key(shadow));
+            // Outcome and pair land in one list element, so a size check cannot observe
+            // half of a report.
+            recordings.add(new Recording(comparison.getOutcome(), key(primary) + "|" + key(shadow)));
         }
 
         private static String key(final ShadowObservation observation) {
             return observation.getStatus() + ":" + new String(observation.getBody(), StandardCharsets.UTF_8);
         }
 
-        private Set<String> pairs() {
-            return new HashSet<>(pairs);
+        private List<Recording> snapshot() {
+            return new ArrayList<>(recordings);
         }
 
         private int size() {
-            return comparisons.size();
+            return recordings.size();
+        }
+    }
+
+    private static final class Recording {
+
+        private final ShadowOutcome outcome;
+
+        private final String pair;
+
+        private Recording(final ShadowOutcome outcome, final String pair) {
+            this.outcome = outcome;
+            this.pair = pair;
         }
 
-        private ShadowComparison get(final int index) {
-            return comparisons.get(index);
+        private ShadowOutcome outcome() {
+            return outcome;
         }
 
-        private List<ShadowOutcome> outcomes() {
-            return comparisons.stream().map(ShadowComparison::getOutcome).collect(Collectors.toList());
+        private String pair() {
+            return pair;
+        }
+    }
+
+    private static final class HoldingResponseTransformer extends ResponseTransformer {
+
+        private static final String NAME = "hold-response";
+
+        private static final long HOLD_SECONDS = 30L;
+
+        private static final long AWAIT_SECONDS = 10L;
+
+        private final CountDownLatch release;
+
+        private final CountDownLatch held = new CountDownLatch(1);
+
+        private HoldingResponseTransformer(final CountDownLatch release) {
+            this.release = release;
+        }
+
+        @Override
+        public Response transform(final Request request, final Response response,
+                                  final FileSource files, final Parameters parameters) {
+            held.countDown();
+            try {
+                release.await(HOLD_SECONDS, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return response;
+        }
+
+        @Override
+        public String getName() {
+            return NAME;
+        }
+
+        @Override
+        public boolean applyGlobally() {
+            return false;
+        }
+
+        private boolean awaitHeld() {
+            try {
+                return held.await(AWAIT_SECONDS, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
         }
     }
 }
