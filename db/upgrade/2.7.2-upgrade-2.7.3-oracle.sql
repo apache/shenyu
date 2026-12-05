@@ -159,3 +159,26 @@ comment on column NAMESPACE_USER_ROLE.date_updated
 -- Optional Divide response-body idle interval in milliseconds.
 INSERT INTO plugin_handle (ID, PLUGIN_ID, FIELD, LABEL, DATA_TYPE, TYPE, SORT, EXT_OBJ)
 VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}');
+
+-- Explicit publication of namespace-scoped Rewrite configuration.
+CREATE TABLE rewrite_revision_scope (
+    namespace_id VARCHAR2(50 CHAR) NOT NULL,
+    latest_revision NUMBER(19) NOT NULL,
+    PRIMARY KEY (namespace_id)
+);
+
+CREATE TABLE rewrite_revision (
+    namespace_id VARCHAR2(50 CHAR) NOT NULL,
+    revision NUMBER(19) NOT NULL,
+    base_revision NUMBER(19) NOT NULL,
+    digest VARCHAR2(64 CHAR) NOT NULL,
+    payload CLOB NOT NULL,
+    PRIMARY KEY (namespace_id, revision)
+);
+
+CREATE TABLE rewrite_revision_target (
+    namespace_id VARCHAR2(50 CHAR) NOT NULL,
+    target_id VARCHAR2(128 CHAR) NOT NULL,
+    revision NUMBER(19) NOT NULL,
+    PRIMARY KEY (namespace_id, target_id)
+);

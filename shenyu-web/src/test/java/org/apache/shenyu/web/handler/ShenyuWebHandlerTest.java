@@ -26,6 +26,7 @@ import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.plugin.base.cache.PluginHandlerEvent;
+import org.apache.shenyu.plugin.base.revision.NamespaceRevisionRegistry;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,6 +34,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -46,6 +48,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import ch.qos.logback.classic.Level;
@@ -171,6 +179,54 @@ public final class ShenyuWebHandlerTest {
                 .filter(message -> message.startsWith("shenyu chain handle"))
                 .count();
         assertEquals(2, reported, "each subscription must have its own chain timing");
+    }
+
+    @Test
+    public void warnsOnceWhenRequestsArriveBeforeTheFirstRevision() throws Exception {
+        NamespaceRevisionRegistry revisions = new NamespaceRevisionRegistry();
+        shenyuWebHandler.setNamespaceRevisionRegistry(revisions);
+        String namespace = "waiting-for-first-revision";
+        Logger logger = (Logger) LoggerFactory.getLogger(NamespaceRevisionRegistry.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        int callers = 4;
+        ExecutorService pool = Executors.newFixedThreadPool(callers);
+        try {
+            MockServerWebExchange legacy = MockServerWebExchange.from(MockServerHttpRequest.get("/"));
+            StepVerifier.create(shenyuWebHandler.handle(legacy)).verifyComplete();
+            revisions.expectNamespaceRevision(namespace);
+            assertTrue(appender.list.isEmpty());
+
+            CyclicBarrier start = new CyclicBarrier(callers);
+            Callable<Void> request = () -> {
+                start.await(10, TimeUnit.SECONDS);
+                assertRequestUnavailable();
+                return null;
+            };
+            for (Future<Void> result : pool.invokeAll(Collections.nCopies(callers, request), 15, TimeUnit.SECONDS)) {
+                result.get();
+            }
+            revisions.expectNamespaceRevision(namespace);
+            assertRequestUnavailable();
+            assertEquals(1, appender.list.size());
+            ILoggingEvent warning = appender.list.get(0);
+            assertEquals(Level.WARN, warning.getLevel());
+            String message = warning.getFormattedMessage();
+            assertTrue(message.contains(namespace));
+            assertTrue(message.contains("503"));
+            assertTrue(message.contains("first valid configuration revision"));
+        } finally {
+            pool.shutdownNow();
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    private void assertRequestUnavailable() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/"));
+        StepVerifier.create(shenyuWebHandler.handle(exchange)).verifyComplete();
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, exchange.getResponse().getStatusCode());
     }
 
     @Test
