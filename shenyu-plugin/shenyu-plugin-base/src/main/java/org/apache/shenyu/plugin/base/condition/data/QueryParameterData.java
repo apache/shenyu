@@ -18,9 +18,9 @@
 package org.apache.shenyu.plugin.base.condition.data;
 
 import org.apache.shenyu.spi.Join;
+import org.springframework.web.server.ServerWebExchange;
 
 import java.util.Objects;
-import org.springframework.web.server.ServerWebExchange;
 
 /**
  * The type Query parameter data.
