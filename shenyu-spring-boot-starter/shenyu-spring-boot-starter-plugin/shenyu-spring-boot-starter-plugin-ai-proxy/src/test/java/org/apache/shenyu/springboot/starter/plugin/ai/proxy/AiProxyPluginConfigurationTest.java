@@ -35,6 +35,8 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCachePropertie
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScopeResolver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.AiProtocolConverterFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.ConnectResponsesToChatConverter;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingProvider;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocol;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiProtocolRouteResolver;
@@ -112,6 +114,32 @@ class AiProxyPluginConfigurationTest {
                     assertEquals(8192, properties.getMaxEntryBytes());
                     assertEquals(65536, properties.getMaxWeightBytes());
                     assertEquals(2, properties.getMaxConcurrentFills());
+                });
+    }
+
+    @Test
+    void embeddingProviderIsOptedInAndBindsExplicitIdentity() {
+        contextRunner.run(context -> {
+            org.assertj.core.api.Assertions.assertThat(context).hasNotFailed()
+                    .doesNotHaveBean(AiEmbeddingProvider.class);
+            assertFalse(context.getBean(AiEmbeddingProperties.class).isEnabled());
+        });
+        contextRunner.withPropertyValues("shenyu.plugins.ai.proxy.embedding.enabled=true",
+                "shenyu.plugins.ai.proxy.embedding.endpoint=https://embedding.example.com/v1/embeddings",
+                "shenyu.plugins.ai.proxy.embedding.model=test-model",
+                "shenyu.plugins.ai.proxy.embedding.model-version=2026-01",
+                "shenyu.plugins.ai.proxy.embedding.timeout-millis=1500",
+                "shenyu.plugins.ai.proxy.embedding.max-input-chars=100",
+                "shenyu.plugins.ai.proxy.embedding.max-dimensions=8").run(context -> {
+                    org.assertj.core.api.Assertions.assertThat(context).hasNotFailed()
+                            .hasSingleBean(AiEmbeddingProvider.class);
+                    AiEmbeddingProperties properties = context.getBean(AiEmbeddingProperties.class);
+                    assertEquals("https://embedding.example.com/v1/embeddings", properties.getEndpoint());
+                    assertEquals("test-model", properties.getModel());
+                    assertEquals("2026-01", properties.getModelVersion());
+                    assertEquals(1_500L, properties.getTimeoutMillis());
+                    assertEquals(100, properties.getMaxInputChars());
+                    assertEquals(8, properties.getMaxDimensions());
                 });
     }
 

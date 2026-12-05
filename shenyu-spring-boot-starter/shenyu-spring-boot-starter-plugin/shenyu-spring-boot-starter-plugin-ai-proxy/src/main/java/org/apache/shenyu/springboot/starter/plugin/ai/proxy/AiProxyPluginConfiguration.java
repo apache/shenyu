@@ -28,6 +28,9 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScopeReso
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.AiProtocolConverter;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.AiProtocolConverterFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.ConnectResponsesToChatConverter;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingProvider;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.OpenAiCompatibleEmbeddingProvider;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocol;
@@ -67,6 +70,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The type ai proxy plugin configuration.
@@ -441,6 +445,36 @@ public class AiProxyPluginConfiguration {
     @ConditionalOnProperty(name = "shenyu.plugins.ai.proxy.response-cache.enabled", havingValue = "true")
     public AiExactResponseCache aiExactResponseCache(final AiResponseCacheProperties properties) {
         return new AiExactResponseCache(properties);
+    }
+
+    /**
+     * Startup configuration for the opt-in embedding provider.
+     *
+     * @return embedding properties
+     */
+    @Bean
+    @ConfigurationProperties(prefix = "shenyu.plugins.ai.proxy.embedding")
+    public AiEmbeddingProperties aiEmbeddingProperties() {
+        return new AiEmbeddingProperties();
+    }
+
+    /**
+     * Create the OpenAI-compatible embedding provider only when explicitly enabled.
+     *
+     * @param properties embedding properties
+     * @param resources shared AI proxy HTTP client resources, when available
+     * @return embedding provider
+     */
+    @Bean
+    @ConditionalOnProperty(name = "shenyu.plugins.ai.proxy.embedding.enabled", havingValue = "true")
+    public AiEmbeddingProvider aiEmbeddingProvider(final AiEmbeddingProperties properties,
+                                                   final ObjectProvider<AiProxyHttpClientResources> resources) {
+        WebClient.Builder builder = WebClient.builder();
+        AiProxyHttpClientResources shared = resources.getIfAvailable();
+        if (Objects.nonNull(shared)) {
+            builder.clientConnector(new ReactorClientHttpConnector(shared.getHttpClient()));
+        }
+        return new OpenAiCompatibleEmbeddingProvider(builder.build(), properties);
     }
 
     /**
