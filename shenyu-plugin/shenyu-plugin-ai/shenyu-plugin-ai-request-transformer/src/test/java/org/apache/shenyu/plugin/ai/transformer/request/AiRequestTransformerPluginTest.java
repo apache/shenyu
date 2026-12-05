@@ -60,6 +60,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.any;
@@ -235,6 +236,60 @@ class AiRequestTransformerPluginTest {
 
         assertEquals(modelFails ? original : "{\"transformed\":true}", downstreamBody.get());
         assertEquals(1, subscriptions.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testGeneratedHeadersReachDownstream(final boolean includeContentType) {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/original")
+                .contentType(MediaType.APPLICATION_JSON).header("X-Display-Mode", "before").header("X-Obsolete", "old").body("{}"));
+        String aiResponse = "POST /translated HTTP/1.1\r\n" + (includeContentType ? "Content-Type: application/json\r\n" : "")
+                + "x-display-mode: after\r\nX-Tag: one\r\nX-Tag: two\r\n\r\n{\"translated\":true}";
+        RuleData rule = RuleData.builder().selectorId("test-selector-id").id("generated-headers-rule-id").build();
+        ShenyuPluginChain downstream = current -> {
+            assertEquals("/translated", current.getRequest().getURI().getPath());
+            HttpHeaders headers = current.getRequest().getHeaders();
+            assertEquals("after", headers.getFirst("X-Display-Mode"));
+            assertEquals(List.of("one", "two"), headers.get("X-Tag"));
+            assertFalse(headers.containsKey("X-Obsolete"));
+            assertEquals(includeContentType, headers.containsKey(HttpHeaders.CONTENT_TYPE));
+            return ServerRequest.create(current, HandlerStrategies.withDefaults().messageReaders()).bodyToMono(String.class)
+                    .doOnSuccess(body -> assertEquals("{\"translated\":true}", body)).then();
+        };
+
+        invokeWithModel(exchange, Flux.just(aiResponse), downstream, rule, result -> StepVerifier.create(result).verifyComplete());
+    }
+
+    @Test
+    void testAnswerWithoutHeadersKeepsOriginalHeaders() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/original")
+                .contentType(MediaType.APPLICATION_JSON).header("X-Display-Mode", "before").body("{}"));
+        RuleData rule = RuleData.builder().selectorId("test-selector-id").id("empty-headers-rule-id").build();
+        ShenyuPluginChain downstream = current -> {
+            assertEquals("before", current.getRequest().getHeaders().getFirst("X-Display-Mode"));
+            return ServerRequest.create(current, HandlerStrategies.withDefaults().messageReaders()).bodyToMono(String.class)
+                    .doOnSuccess(body -> assertEquals("{\"translated\":true}", body)).then();
+        };
+        String aiResponse = "POST /translated HTTP/1.1\r\n\r\n{\"translated\":true}";
+
+        invokeWithModel(exchange, Flux.just(aiResponse), downstream, rule, result -> StepVerifier.create(result).verifyComplete());
+    }
+
+    @Test
+    void testGeneratedHeadersKeepFramingOfUnchangedBody() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/original")
+                .contentType(MediaType.TEXT_PLAIN).contentLength(5).body("hello"));
+        RuleData rule = RuleData.builder().selectorId("test-selector-id").id("unchanged-body-rule-id").build();
+        String aiResponse = "POST /original HTTP/1.1\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nX-Tag: new\r\n\r\ngenerated";
+        ShenyuPluginChain downstream = current -> {
+            HttpHeaders headers = current.getRequest().getHeaders();
+            assertEquals("new", headers.getFirst("X-Tag"));
+            assertEquals(5, headers.getContentLength());
+            return ServerRequest.create(current, HandlerStrategies.withDefaults().messageReaders()).bodyToMono(String.class)
+                    .doOnSuccess(body -> assertEquals("hello", body)).then();
+        };
+
+        invokeWithModel(exchange, Flux.just(aiResponse), downstream, rule, result -> StepVerifier.create(result).verifyComplete());
     }
 
     @Test
