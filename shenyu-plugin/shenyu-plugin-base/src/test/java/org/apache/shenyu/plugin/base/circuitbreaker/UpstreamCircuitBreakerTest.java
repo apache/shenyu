@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.base.circuitbreaker;
 
 import org.apache.shenyu.loadbalancer.entity.Upstream;
+import org.apache.shenyu.plugin.base.concurrency.AdaptiveConcurrencyRejectedException;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
@@ -524,5 +525,97 @@ public final class UpstreamCircuitBreakerTest {
         breaker.recordFailure(keys.get(0));
         assertTrue(breaker.isBlocking(keys.get(0)));
         assertFalse(breaker.isBlocking(keys.get(1)));
+    }
+
+    @Test
+    public void adaptiveConcurrencyRejectedExceptionDoesNotOpenOrResetBreaker() throws Exception {
+        final Upstream upstream = Upstream.builder().url("http://localhost:8088").build();
+        final String key = UpstreamCircuitBreaker.buildKey("selector-concurrency-reject", upstream);
+        final UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        try {
+            // Seed 4 genuine upstream failures (one shy of DEFAULT_FAILURE_THRESHOLD = 5).
+            for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD - 1; i++) {
+                StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(
+                                Mono.error(new RuntimeException("upstream error")), key))
+                        .expectError(RuntimeException.class)
+                        .verify();
+            }
+            assertTrue(breaker.isRequestAllowed(key));
+
+            // AdaptiveConcurrencyRejectedException neither increments failures nor resets the existing streak.
+            for (int i = 0; i < 6; i++) {
+                StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(
+                                Mono.error(new AdaptiveConcurrencyRejectedException("svc", 503)), key))
+                        .expectError(AdaptiveConcurrencyRejectedException.class)
+                        .verify();
+            }
+            assertTrue(breaker.isRequestAllowed(key), "Local concurrency rejections must not open the breaker");
+
+            // One more genuine failure must immediately trip the breaker (streak was preserved).
+            StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(
+                            Mono.error(new RuntimeException("final upstream error")), key))
+                    .expectError(RuntimeException.class)
+                    .verify();
+            assertFalse(breaker.isRequestAllowed(key), "Failure streak must not be cleared by local rejections");
+
+            // Move breaker past halfOpenWaitMillis so a HalfOpenProbe can be acquired.
+            Field statesField = UpstreamCircuitBreaker.class.getDeclaredField("breakers");
+            statesField.setAccessible(true);
+            Object state = ((Map<?, ?>) statesField.get(breaker)).get(key);
+            Field openedAt = state.getClass().getDeclaredField("openedAtMillis");
+            openedAt.setAccessible(true);
+            openedAt.setLong(state, System.currentTimeMillis() - 60_000L);
+
+            // Half-open probe locally rejected by adaptive concurrency releases the probe slot without re-opening.
+            UpstreamCircuitBreaker.HalfOpenProbe rejectedProbe = breaker.acquireHalfOpenProbe(key);
+            assertNotNull(rejectedProbe);
+            StepVerifier.create(rejectedProbe.recordOutcome(
+                            Mono.error(new AdaptiveConcurrencyRejectedException("svc", 429))))
+                    .expectError(AdaptiveConcurrencyRejectedException.class)
+                    .verify();
+
+            // Because the rejected probe released cleanly, another request can acquire a fresh probe and recover.
+            UpstreamCircuitBreaker.HalfOpenProbe recoveryProbe = breaker.acquireHalfOpenProbe(key);
+            assertNotNull(recoveryProbe, "Rejected half-open probe must release the slot instead of stalling recovery");
+            StepVerifier.create(recoveryProbe.recordOutcome(Mono.empty())).verifyComplete();
+            assertTrue(breaker.isRequestAllowed(key));
+        } finally {
+            breaker.reset(key);
+        }
+    }
+
+    @Test
+    public void recordOutcomeWithShouldRecordFalseSkipsSuccessAndFailure() {
+        final Upstream upstream = Upstream.builder().url("http://localhost:8089").build();
+        final String key = UpstreamCircuitBreaker.buildKey("selector-should-record", upstream);
+        final UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        try {
+            // Seed 4 genuine upstream failures (one shy of DEFAULT_FAILURE_THRESHOLD = 5).
+            for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD - 1; i++) {
+                StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(
+                                Mono.error(new RuntimeException("upstream error")), key, () -> true))
+                        .expectError(RuntimeException.class)
+                        .verify();
+            }
+
+            // Completion with shouldRecord=false must NOT reset the failure streak.
+            StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(Mono.empty(), key, () -> false))
+                    .verifyComplete();
+            // Error with shouldRecord=false must NOT trip the breaker.
+            StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(
+                            Mono.error(new RuntimeException("ignored error")), key, () -> false))
+                    .expectError(RuntimeException.class)
+                    .verify();
+            assertTrue(breaker.isRequestAllowed(key), "Ignored error with shouldRecord=false must not open breaker");
+
+            // One genuine failure with shouldRecord=true completes the streak of 5 and opens the breaker.
+            StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(
+                            Mono.error(new RuntimeException("real failure")), key, () -> true))
+                    .expectError(RuntimeException.class)
+                    .verify();
+            assertFalse(breaker.isRequestAllowed(key), "Completion with shouldRecord=false must not reset streak");
+        } finally {
+            breaker.reset(key);
+        }
     }
 }
