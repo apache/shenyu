@@ -210,7 +210,6 @@ public class HttpSyncDataService implements SyncDataService {
         // update local cache
         boolean updated = this.updateCacheWithJson(json);
         if (updated) {
-            LOG.debug("get latest configs: [{}]", json);
             return;
         }
         // not updated. it is likely that the current config server has not been updated yet. wait a moment.
@@ -228,7 +227,7 @@ public class HttpSyncDataService implements SyncDataService {
     private boolean updateCacheWithJson(final String json) {
         JsonObject jsonObject = GsonUtils.getGson().fromJson(json, JsonObject.class);
         // if the config cache will be updated?
-        return factory.executor(jsonObject.getAsJsonObject("data"));
+        return factory.executor(jsonObject.getAsJsonObject("data"), shenyuConfig.getNamespace());
     }
 
     private void doLongPolling(final String server) {

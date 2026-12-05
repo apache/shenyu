@@ -93,8 +93,18 @@ public final class DataRefreshFactory {
      * @return the boolean
      */
     public boolean executor(final JsonObject data) {
+        return executor(data, null);
+    }
+
+    /**
+     * Apply the received groups in the namespace requested from Admin.
+     * @param data response groups
+     * @param namespaceId requested namespace
+     * @return whether a group changed
+     */
+    public boolean executor(final JsonObject data, final String namespaceId) {
         List<Boolean> result = ENUM_MAP.values().stream()
-                .map(dataRefresh -> dataRefresh.refresh(data))
+                .map(refresh -> refresh instanceof PluginDataRefresh plugins ? plugins.refresh(data, namespaceId) : refresh.refresh(data))
                 .collect(Collectors.toList());
         return result.stream().anyMatch(Boolean.TRUE::equals);
     }

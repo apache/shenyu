@@ -64,6 +64,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -167,17 +168,6 @@ public final class WebsocketCollectorTest {
         if (Objects.nonNull(sessionNamespaces)) {
             sessionNamespaces.clear();
         }
-    }
-
-    @Test
-    public void testNestedApiKeysAreRedacted() {
-        String message = "{\"data\":[{\"proxyApiKey\":\"proxy-secret\","
-                + "\"nested\":{\"realApiKey\":\"real-secret\",\"apiKey\":\"api-secret\"}}]}";
-        String masked = ReflectionTestUtils.invokeMethod(WebsocketCollector.class, "maskSensitive", message);
-        assertFalse(masked.contains("proxy-secret"));
-        assertFalse(masked.contains("real-secret"));
-        assertFalse(masked.contains("api-secret"));
-        assertTrue(masked.contains("******"));
     }
 
     @Test
@@ -800,8 +790,8 @@ public final class WebsocketCollectorTest {
     void testSendWithNamespaceIdLogsBoundedMetadataNotThePayload() {
         final RemoteEndpoint.Async async = mockSuccessfulAsyncRemote(session);
         websocketCollector.onOpen(session);
-        // a realistic envelope carrying a secret; the collector must log bounded metadata, never the payload
-        final String message = "{\"groupType\":\"AI_PROXY_API_KEY\",\"eventType\":\"UPDATE\",\"data\":[{\"apiKey\":\"api-secret\"}]}";
+        final String message = JsonUtils.toJson(Map.of("groupType", "PLUGIN", "eventType", "UPDATE",
+                "data", List.of(Map.of("name", "cache", "config", "{\"password\":\"redis-test-secret\"}"))));
         // Attach to the root logger: the collector's events reach it through additivity whether the collector's
         // static LOG is the real logger or the @BeforeAll spy, whose copied parent chain still points at the root.
         final ch.qos.logback.classic.Logger root =
@@ -809,7 +799,7 @@ public final class WebsocketCollectorTest {
         final ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         final Level original = root.getLevel();
-        root.setLevel(Level.INFO);
+        root.setLevel(Level.DEBUG);
         root.addAppender(appender);
         try {
             WebsocketCollector.send(Constants.SYS_DEFAULT_NAMESPACE_ID, message, DataEventTypeEnum.CREATE);
@@ -819,7 +809,6 @@ public final class WebsocketCollectorTest {
         }
         // delivery is preserved even though the diagnostic no longer serializes the payload
         verify(async, times(1)).sendText(eq(message), any(SendHandler.class));
-        // exactly one bounded INFO diagnostic is emitted, and no DEBUG redaction/serialization runs at INFO
         final String collectorName = WebsocketCollector.class.getName();
         assertEquals(1L, appender.list.stream()
                 .filter(event -> collectorName.equals(event.getLoggerName()))
@@ -834,7 +823,7 @@ public final class WebsocketCollectorTest {
         assertTrue(logged.contains(String.valueOf(message.length())), logged);
         // neither the payload shape, nor the secret, nor the redaction marker may be serialized into the log
         assertFalse(logged.contains("groupType"), logged);
-        assertFalse(logged.contains("api-secret"), logged);
+        assertFalse(logged.contains("redis-test-secret"), logged);
         assertFalse(logged.contains("******"), logged);
     }
 

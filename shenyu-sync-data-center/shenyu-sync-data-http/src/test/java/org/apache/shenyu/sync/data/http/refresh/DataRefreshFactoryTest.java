@@ -28,6 +28,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -36,7 +37,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * Test cases for {@link DataRefreshFactory}.
@@ -70,6 +73,55 @@ public final class DataRefreshFactoryTest {
     public void executorShouldReturnFalseWhenNoGroupDataIsPresent() {
         assertFalse(dataRefreshFactory.executor(new JsonObject()));
         assertNull(dataRefreshFactory.cacheConfigData(ConfigGroupEnum.PLUGIN));
+    }
+
+    @Test
+    void onlyAnExplicitPluginArrayReconcilesItsRequestedNamespace() {
+        JsonObject groups = new JsonObject();
+        assertFalse(dataRefreshFactory.executor(groups, "ns"));
+        groups.add("PLUGIN", GsonUtils.getGson().fromJson("{'md5':'missing','lastModifyTime':1}", JsonObject.class));
+        assertTrue(dataRefreshFactory.executor(groups, "ns"));
+        verify(pluginDataSubscriber).preparePluginRefresh("ns", null);
+        verify(pluginDataSubscriber, never()).preparePluginRefresh("ns", Collections.emptyList());
+        groups.add("PLUGIN", GsonUtils.getGson().fromJson("{'md5':'empty','lastModifyTime':2,'data':[]}", JsonObject.class));
+        assertTrue(dataRefreshFactory.executor(groups, "ns"));
+        assertFalse(dataRefreshFactory.executor(groups, "ns"));
+        verify(pluginDataSubscriber).preparePluginRefresh("ns", Collections.emptyList());
+    }
+
+    @Test
+    void redeliveryOfTheSameHttpSnapshotRetriesOnlyRejectedResources() {
+        PluginData cache = PluginData.builder().name("cache").namespaceId("ns").build();
+        PluginData legacy = PluginData.builder().name("divide").namespaceId("ns").build();
+        JsonObject groups = new JsonObject();
+        groups.add("PLUGIN", GsonUtils.getGson().toJsonTree(new ConfigData<>("same", 1L, List.of(cache, legacy))));
+        when(pluginDataSubscriber.trySubscribePlugin(cache)).thenReturn(false, true);
+        when(pluginDataSubscriber.trySubscribePlugin(legacy)).thenReturn(true);
+        assertTrue(dataRefreshFactory.executor(groups, "ns"));
+        assertEquals("same", dataRefreshFactory.cacheConfigData(ConfigGroupEnum.PLUGIN).getMd5());
+        assertFalse(dataRefreshFactory.executor(new JsonObject(), "ns"));
+        assertTrue(dataRefreshFactory.executor(groups, "ns"));
+        assertFalse(dataRefreshFactory.executor(groups, "ns"));
+        verify(pluginDataSubscriber, times(2)).trySubscribePlugin(cache);
+        verify(pluginDataSubscriber).trySubscribePlugin(legacy);
+        verify(pluginDataSubscriber).preparePluginRefresh("ns", List.of(cache, legacy));
+    }
+
+    @Test
+    void mixedNamespaceResponseNeverClearsRowsOrAcknowledgesTheDigest() {
+        PluginData local = PluginData.builder().name("cache").namespaceId("ns").build();
+        PluginData foreign = PluginData.builder().name("other").namespaceId("foreign").build();
+        JsonObject groups = new JsonObject();
+        groups.add("PLUGIN", GsonUtils.getGson().toJsonTree(new ConfigData<>("wire", 1L, List.of(local, foreign))));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> dataRefreshFactory.executor(groups, "ns"));
+        org.mockito.Mockito.verifyNoInteractions(pluginDataSubscriber);
+        assertNull(dataRefreshFactory.cacheConfigData(ConfigGroupEnum.PLUGIN));
+
+        PluginData legacy = PluginData.builder().name("legacy").build();
+        groups.add("PLUGIN", GsonUtils.getGson().toJsonTree(new ConfigData<>("wire", 1L, List.of(local, legacy))));
+        assertTrue(dataRefreshFactory.executor(groups, "ns"));
+        verify(pluginDataSubscriber).trySubscribePlugin(legacy);
+        verify(pluginDataSubscriber).trySubscribePlugin(local);
     }
 
     @Test
