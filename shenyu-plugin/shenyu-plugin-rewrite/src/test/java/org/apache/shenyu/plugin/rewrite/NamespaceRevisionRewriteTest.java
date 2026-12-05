@@ -93,6 +93,16 @@ class NamespaceRevisionRewriteTest {
     }
 
     @Test
+    void keepsServingTheAssignedRe2jRuleWhenANewRevisionIsUnsupported() {
+        registry.applyNamespaceRevision(publication(1, 0, rows("^/source$", "/price/$$")));
+        assertRoute("/price/$$");
+
+        NamespaceConfigRevision unsupported = publication(2, 1, rows("/src(?=/)", "/new"));
+        assertThrows(IllegalArgumentException.class, () -> registry.applyNamespaceRevision(unsupported));
+        assertRoute("/price/$$");
+    }
+
+    @Test
     void skipsUnassignedIntermediateBasesAndPreservesLastGoodOnBadOrStaleContent() {
         NamespaceConfigRevision first = publication(1, 0, rows("/old"));
         NamespaceConfigRevision assigned = publication(5, 4, rows("/new"));
