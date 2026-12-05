@@ -91,6 +91,8 @@ public final class UpstreamIdentity {
 
     /**
      * Get the hash ring key, preserving the address key for targets without a group or version.
+     * Intentionally address-scoped (excludes {@code instanceId}) so consistent-hash ring placement
+     * remains bound to the network address rather than splitting one address across Pod incarnations.
      *
      * @return the hash ring key
      */
@@ -111,6 +113,8 @@ public final class UpstreamIdentity {
 
     /**
      * Get the least active key, preserving the domain key for targets without a group or version.
+     * Intentionally address-scoped (excludes {@code instanceId}) so least-active tracking stays
+     * bound to the target address.
      *
      * @return the least active key
      */
@@ -134,6 +138,8 @@ public final class UpstreamIdentity {
 
     @Override
     public int hashCode() {
-        return Objects.hash(protocol, url, group, version, instanceId);
+        return Objects.nonNull(instanceId)
+                ? Objects.hash(protocol, url, group, version, instanceId)
+                : Objects.hash(protocol, url, group, version);
     }
 }

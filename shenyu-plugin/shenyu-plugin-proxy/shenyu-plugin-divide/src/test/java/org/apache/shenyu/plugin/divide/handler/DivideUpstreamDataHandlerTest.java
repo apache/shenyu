@@ -26,6 +26,7 @@ import org.apache.shenyu.common.utils.UpstreamCheckUtils;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCheckTask;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -328,6 +329,26 @@ public class DivideUpstreamDataHandlerTest {
         // readiness travels through props into the loadbalancer entity, not through status
         publish(List.of(instance("sibling:8080", "{}"), instance("starting:8080", "{}")));
         assertEquals(2, UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("handler").size());
+    }
+
+    @Test
+    public void testInstanceIdPropagatesFromPropsAndAppearsInToString() {
+        publish(List.of(instance("reused:8080", "{\"instanceId\":\"pod-uid-1\"}")));
+        List<Upstream> upstreams = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("handler");
+        assertEquals(1, upstreams.size());
+        Upstream first = upstreams.get(0);
+        assertEquals("pod-uid-1", first.getInstanceId());
+        assertTrue(first.toString().contains("pod-uid-1"));
+
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        String retiredKey = UpstreamCircuitBreaker.buildKey("handler", first);
+        for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD; i++) {
+            breaker.recordFailure(retiredKey);
+        }
+        assertTrue(breaker.isBlocking(retiredKey));
+
+        publish(List.of(instance("reused:8080", "{\"instanceId\":\"pod-uid-2\"}")));
+        assertFalse(breaker.isBlocking(retiredKey));
     }
 
     private DiscoveryUpstreamData instance(final String url, final String props) {

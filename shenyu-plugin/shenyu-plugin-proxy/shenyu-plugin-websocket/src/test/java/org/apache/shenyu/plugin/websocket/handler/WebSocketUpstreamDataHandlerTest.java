@@ -179,4 +179,22 @@ public class WebSocketUpstreamDataHandlerTest {
     public void pluginNameTest() {
         assertEquals(PluginEnum.WEB_SOCKET.getName(), webSocketUpstreamDataHandler.pluginName());
     }
+
+    @Test
+    public void testInstanceIdPropagatesFromProps() {
+        DiscoveryUpstreamData podUpstream = DiscoveryUpstreamData.builder()
+                .url("ws-reused:8080")
+                .status(0)
+                .weight(10)
+                .props("{\"instanceId\":\"ws-pod-uid-1\"}")
+                .dateCreated(new Timestamp(System.currentTimeMillis()))
+                .build();
+        when(discoverySyncData.getUpstreamDataList()).thenReturn(List.of(podUpstream));
+
+        webSocketUpstreamDataHandler.handlerDiscoveryUpstreamData(discoverySyncData);
+
+        List<Upstream> upstreams = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("handler");
+        assertEquals(1, upstreams.size());
+        assertEquals("ws-pod-uid-1", upstreams.get(0).getInstanceId());
+    }
 }

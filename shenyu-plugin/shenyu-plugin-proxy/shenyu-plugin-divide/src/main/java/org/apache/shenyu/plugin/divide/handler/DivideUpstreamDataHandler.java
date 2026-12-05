@@ -24,6 +24,7 @@ import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
 import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.handler.AbstractDiscoveryUpstreamDataHandler;
 import org.apache.shenyu.plugin.base.utils.UpstreamProps;
 import org.springframework.util.ObjectUtils;
@@ -107,6 +108,7 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
     @Override
     protected void submitUpstreamData(final String selectorId, final List<Upstream> upstreamList) {
         UpstreamCacheManager.getInstance().submit(selectorId, upstreamList);
+        UpstreamCircuitBreaker.getInstance().evictRemoved(selectorId, upstreamList);
     }
 
     @Override
@@ -123,5 +125,6 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
         } else {
             evidence.apply(null, selectorId, List.of(), () -> UpstreamCacheManager.getInstance().removeByKey(selectorId));
         }
+        UpstreamCircuitBreaker.getInstance().evictRemoved(selectorId, Collections.emptyList());
     }
 }

@@ -62,6 +62,18 @@ public final class UpstreamCheckUtilsTest {
                 UpstreamCheckUtils.parseHostPort("https://[2001:db8::1]"));
         assertEquals(new UpstreamCheckUtils.HostPort("::1", 80),
                 UpstreamCheckUtils.parseHostPort("::1"));
+        assertEquals(new UpstreamCheckUtils.HostPort("fd00::1:8080", 80),
+                UpstreamCheckUtils.parseHostPort("fd00::1:8080"));
+        assertEquals(new UpstreamCheckUtils.HostPort("host", 80),
+                UpstreamCheckUtils.parseHostPort("http://host?x=1"));
+        assertEquals(new UpstreamCheckUtils.HostPort("host", 443),
+                UpstreamCheckUtils.parseHostPort("https://host#frag"));
+        assertEquals(new UpstreamCheckUtils.HostPort("127.0.0.1", 8080),
+                UpstreamCheckUtils.parseHostPort("127.0.0.1:8080?redirect=http://other:9090"));
+        assertNull(UpstreamCheckUtils.parseHostPort("[127.0.0.1]:8080"));
+        assertNull(UpstreamCheckUtils.parseHostPort("http://[127.0.0.1]:8080"));
+        assertNull(UpstreamCheckUtils.parseHostPort("[localhost]:8080"));
+        assertNull(UpstreamCheckUtils.parseHostPort("éhttp://127.0.0.1:8080"));
         assertNull(UpstreamCheckUtils.parseHostPort("[2001:db8::1"));
         assertNull(UpstreamCheckUtils.parseHostPort("[2001:db8::1]:notaport"));
         assertNull(UpstreamCheckUtils.parseHostPort("127.0.0.1:70000"));

@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Verifies optional {@code instanceId} scoping on {@link UpstreamIdentity}, {@link Upstream},
@@ -58,6 +59,8 @@ public final class UpstreamInstanceIdentityTest {
         Assertions.assertNull(legacy.getInstanceId());
         Assertions.assertNull(blankInstance.getInstanceId());
         Assertions.assertEquals(legacy.identity(), blankInstance.identity());
+        Assertions.assertEquals(Objects.hash("http://", "10.0.0.1:8080", null, null), legacy.identity().hashCode());
+        Assertions.assertEquals(legacy.identity().hashCode(), blankInstance.identity().hashCode());
         Assertions.assertEquals(SELECTOR_ID + ":http://10.0.0.1:8080", legacy.buildSelectorKey(SELECTOR_ID));
         Assertions.assertEquals(legacy.buildSelectorKey(SELECTOR_ID), blankInstance.buildSelectorKey(SELECTOR_ID));
     }

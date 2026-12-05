@@ -23,6 +23,7 @@ import org.slf4j.LoggerFactory;
 
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.URI;
 import java.util.Locale;
 import java.util.Objects;
 
@@ -53,6 +54,11 @@ public class UpstreamCheckUtils {
     /**
      * Check url boolean.
      *
+     * <p>Malformed or unparsable URLs return {@code false} rather than throwing.
+     * Scheme-without-port inputs default to port {@code 80} ({@code http}) or {@code 443}
+     * ({@code https}/{@code wss}), and unbracketed IPv6 literals are treated as hosts with
+     * the default port (use {@code [ipv6]:port} to specify an explicit port).
+     *
      * @param url the url
      * @return the boolean
      */
@@ -62,6 +68,11 @@ public class UpstreamCheckUtils {
 
     /**
      * Check url boolean.
+     *
+     * <p>Malformed or unparsable URLs return {@code false} rather than throwing.
+     * Scheme-without-port inputs default to port {@code 80} ({@code http}) or {@code 443}
+     * ({@code https}/{@code wss}), and unbracketed IPv6 literals are treated as hosts with
+     * the default port (use {@code [ipv6]:port} to specify an explicit port).
      *
      * @param url     the url
      * @param timeout timeout
@@ -75,6 +86,17 @@ public class UpstreamCheckUtils {
         return isHostConnector(hostPort.host(), hostPort.port(), timeout);
     }
 
+    /**
+     * Parse an upstream authority and port from {@code url}.
+     *
+     * <p>Unbracketed multi-colon authorities are interpreted as IPv6 host literals with the
+     * default port (for example {@code fd00::1:8080} resolves to host {@code fd00::1:8080}
+     * and port {@code 80}); producers supplying an explicit port for IPv6 must wrap the address
+     * in square brackets ({@code [fd00::1]:8080}).
+     *
+     * @param url upstream URL or authority
+     * @return parsed host and port, or {@code null} when malformed
+     */
     static HostPort parseHostPort(final String url) {
         if (StringUtils.isBlank(url)) {
             return null;
@@ -94,9 +116,46 @@ public class UpstreamCheckUtils {
 
     private static String stripSchemeAndPath(final String trimmed) {
         int schemeEnd = trimmed.indexOf(SCHEME_SEPARATOR);
-        String remainder = schemeEnd >= 0 ? trimmed.substring(schemeEnd + SCHEME_SEPARATOR.length()) : trimmed;
-        int pathStart = remainder.indexOf('/');
-        return (pathStart >= 0 ? remainder.substring(0, pathStart) : remainder).trim();
+        int firstDelimiter = findAuthorityEnd(trimmed);
+        boolean beforeDelimiter = firstDelimiter < 0 || schemeEnd < firstDelimiter;
+        boolean hasLeadingScheme = schemeEnd > 0 && beforeDelimiter && isValidScheme(trimmed, schemeEnd);
+        String remainder = hasLeadingScheme ? trimmed.substring(schemeEnd + SCHEME_SEPARATOR.length()) : trimmed;
+        int authorityEnd = findAuthorityEnd(remainder);
+        return (authorityEnd >= 0 ? remainder.substring(0, authorityEnd) : remainder).trim();
+    }
+
+    private static boolean isValidScheme(final String text, final int end) {
+        if (!isAsciiLetter(text.charAt(0))) {
+            return false;
+        }
+        for (int i = 1; i < end; i++) {
+            if (!isSchemeChar(text.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isAsciiLetter(final char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+    }
+
+    private static boolean isAsciiDigit(final char ch) {
+        return ch >= '0' && ch <= '9';
+    }
+
+    private static boolean isSchemeChar(final char ch) {
+        return isAsciiLetter(ch) || isAsciiDigit(ch) || "+-.".indexOf(ch) >= 0;
+    }
+
+    private static int findAuthorityEnd(final String remainder) {
+        for (int i = 0; i < remainder.length(); i++) {
+            char ch = remainder.charAt(i);
+            if (ch == '/' || ch == '?' || ch == '#') {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static HostPort parseBracketedIpv6(final String authority, final int defaultPort) {
@@ -105,7 +164,7 @@ public class UpstreamCheckUtils {
             return null;
         }
         String host = authority.substring(1, closingBracket).trim();
-        if (StringUtils.isBlank(host)) {
+        if (!isValidBracketedIpv6Host(host)) {
             return null;
         }
         String rest = authority.substring(closingBracket + 1).trim();
@@ -117,6 +176,18 @@ public class UpstreamCheckUtils {
         }
         Integer port = parsePort(rest.substring(1).trim());
         return Objects.nonNull(port) ? new HostPort(host, port) : null;
+    }
+
+    private static boolean isValidBracketedIpv6Host(final String host) {
+        if (StringUtils.isBlank(host) || host.indexOf(':') < 0) {
+            return false;
+        }
+        try {
+            URI uri = URI.create("http://[" + host + "]");
+            return Objects.nonNull(uri.getHost());
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
     }
 
     private static HostPort parseHostOrIpv4(final String authority, final int defaultPort) {
