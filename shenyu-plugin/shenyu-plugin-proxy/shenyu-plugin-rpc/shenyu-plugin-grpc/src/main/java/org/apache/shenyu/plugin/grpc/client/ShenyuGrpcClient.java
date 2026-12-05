@@ -75,6 +75,8 @@ public class ShenyuGrpcClient implements Closeable {
 
     private final AtomicInteger activeCalls = new AtomicInteger();
 
+    private final AtomicBoolean shutdownStarted = new AtomicBoolean();
+
     private volatile boolean retired;
     
     public ShenyuGrpcClient(final ManagedChannel channel) {
@@ -247,14 +249,35 @@ public class ShenyuGrpcClient implements Closeable {
     
     @Override
     public void close() {
+        stopAdmission();
+        if (shutdownStarted.compareAndSet(false, true)) {
+            channel.shutdown();
+        }
+    }
+
+    /**
+     * Reject further calls before this client is unpublished by the registry.
+     */
+    public void stopAdmission() {
         synchronized (admissionLock) {
-            if (retired) {
-                return;
-            }
             retired = true;
         }
-        // ManagedChannel drains calls already started before retirement.
-        channel.shutdown();
+    }
+
+    /**
+     * Cancel outstanding calls and shut down this channel.
+     */
+    public void forceShutdown() {
+        channel.shutdownNow();
+    }
+
+    /**
+     * Return whether the channel has released all transport resources.
+     *
+     * @return channel termination state
+     */
+    public boolean isTerminated() {
+        return channel.isTerminated();
     }
 
     /**

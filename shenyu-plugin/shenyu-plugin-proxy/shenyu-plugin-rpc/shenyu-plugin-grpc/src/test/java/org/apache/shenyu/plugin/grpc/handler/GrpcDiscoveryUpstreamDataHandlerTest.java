@@ -24,10 +24,12 @@ import org.apache.shenyu.sync.data.api.DiscoveryUpstreamKey;
 import org.apache.shenyu.plugin.grpc.cache.ApplicationConfigCache;
 import org.apache.shenyu.plugin.grpc.cache.GrpcClientCache;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -36,11 +38,16 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 public final class GrpcDiscoveryUpstreamDataHandlerTest {
 
-    private static final String SELECTOR_ID = "selector-id";
+    private String selectorId;
+
+    @BeforeEach
+    public void setUp() {
+        selectorId = UUID.randomUUID().toString();
+    }
 
     @AfterEach
     public void tearDown() {
-        ApplicationConfigCache.getInstance().invalidate(SELECTOR_ID);
+        ApplicationConfigCache.getInstance().invalidate(selectorId);
     }
 
     @Test
@@ -53,24 +60,37 @@ public final class GrpcDiscoveryUpstreamDataHandlerTest {
                 .props("{\"healthCheckEnabled\":\"false\"}")
                 .build();
         DiscoverySyncData discoverySyncData = new DiscoverySyncData();
-        discoverySyncData.setSelectorId(SELECTOR_ID);
+        discoverySyncData.setSelectorId(selectorId);
         discoverySyncData.setUpstreamDataList(Collections.singletonList(discoveryUpstreamData));
 
         new GrpcDiscoveryUpstreamDataHandler().handlerDiscoveryUpstreamData(discoverySyncData);
 
-        List<GrpcUpstream> upstreamList = ApplicationConfigCache.getInstance().getGrpcUpstreamListCache(SELECTOR_ID);
+        List<GrpcUpstream> upstreamList = ApplicationConfigCache.getInstance().getGrpcUpstreamListCache(selectorId);
         assertEquals(1, upstreamList.size());
         assertEquals("grpc://", upstreamList.get(0).getProtocol());
         assertFalse(upstreamList.get(0).isHealthCheckEnabled());
-        assertNotNull(GrpcClientCache.getGrpcClient(SELECTOR_ID));
+        assertNotNull(GrpcClientCache.getGrpcClient(selectorId));
     }
 
     @Test
     public void testRemoveDiscoveryUpstreamData() {
-        GrpcClientCache.initGrpcClient(SELECTOR_ID);
-        assertNotNull(GrpcClientCache.getGrpcClient(SELECTOR_ID));
-        new GrpcDiscoveryUpstreamDataHandler().removeDiscoveryUpstreamData(new DiscoveryUpstreamKey("grpc", SELECTOR_ID, null));
+        GrpcClientCache.initGrpcClient(selectorId);
+        assertNotNull(GrpcClientCache.getGrpcClient(selectorId));
+        new GrpcDiscoveryUpstreamDataHandler().removeDiscoveryUpstreamData(new DiscoveryUpstreamKey("grpc", selectorId, null));
 
-        assertNull(GrpcClientCache.getGrpcClient(SELECTOR_ID));
+        assertNull(GrpcClientCache.getGrpcClient(selectorId));
+    }
+
+    @Test
+    public void testEmptyDiscoveryDoesNotImmediatelyRecreateClient() {
+        GrpcClientCache.initGrpcClient(selectorId);
+        assertNotNull(GrpcClientCache.getGrpcClient(selectorId));
+        DiscoverySyncData discovery = new DiscoverySyncData();
+        discovery.setSelectorId(selectorId);
+        discovery.setUpstreamDataList(Collections.emptyList());
+
+        new GrpcDiscoveryUpstreamDataHandler().handlerDiscoveryUpstreamData(discovery);
+
+        assertNull(GrpcClientCache.getGrpcClient(selectorId));
     }
 }

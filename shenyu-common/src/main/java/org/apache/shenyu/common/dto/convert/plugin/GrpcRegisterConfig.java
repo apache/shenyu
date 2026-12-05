@@ -48,6 +48,46 @@ public class GrpcRegisterConfig implements Serializable {
      */
     private Long maxAggregatedResultBytes;
 
+    private Long retirementGraceMillis;
+
+    private Integer maxRetiredClientsPerSelector;
+
+    /**
+     * Get the graceful retirement interval in milliseconds.
+     *
+     * @return retirement grace interval
+     */
+    public Long getRetirementGraceMillis() {
+        return retirementGraceMillis;
+    }
+
+    /**
+     * Set the graceful retirement interval in milliseconds.
+     *
+     * @param retirementGraceMillis retirement grace interval
+     */
+    public void setRetirementGraceMillis(final Long retirementGraceMillis) {
+        this.retirementGraceMillis = retirementGraceMillis;
+    }
+
+    /**
+     * Get the number of retiring channels allowed per selector.
+     *
+     * @return retiring channel limit
+     */
+    public Integer getMaxRetiredClientsPerSelector() {
+        return maxRetiredClientsPerSelector;
+    }
+
+    /**
+     * Set the number of retiring channels allowed per selector.
+     *
+     * @param maxRetiredClientsPerSelector retiring channel limit
+     */
+    public void setMaxRetiredClientsPerSelector(final Integer maxRetiredClientsPerSelector) {
+        this.maxRetiredClientsPerSelector = maxRetiredClientsPerSelector;
+    }
+
     /**
      * get threadpool.
      *
@@ -113,12 +153,14 @@ public class GrpcRegisterConfig implements Serializable {
         GrpcRegisterConfig that = (GrpcRegisterConfig) o;
         return Objects.equals(threadpool, that.threadpool)
                 && Objects.equals(maxAggregatedResultCount, that.maxAggregatedResultCount)
-                && Objects.equals(maxAggregatedResultBytes, that.maxAggregatedResultBytes);
+                && Objects.equals(maxAggregatedResultBytes, that.maxAggregatedResultBytes)
+                && Objects.equals(retirementGraceMillis, that.retirementGraceMillis)
+                && Objects.equals(maxRetiredClientsPerSelector, that.maxRetiredClientsPerSelector);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(threadpool, maxAggregatedResultCount, maxAggregatedResultBytes);
+        return Objects.hash(threadpool, maxAggregatedResultCount, maxAggregatedResultBytes, retirementGraceMillis, maxRetiredClientsPerSelector);
     }
 
     @Override
@@ -131,6 +173,10 @@ public class GrpcRegisterConfig implements Serializable {
                 + maxAggregatedResultCount
                 + ", maxAggregatedResultBytes="
                 + maxAggregatedResultBytes
+                + ", retirementGraceMillis="
+                + retirementGraceMillis
+                + ", maxRetiredClientsPerSelector="
+                + maxRetiredClientsPerSelector
                 + '}';
     }
 }
