@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.base.utils;
 
+import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 
 import java.util.Collections;
@@ -24,6 +25,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 
 /**
  * Immutable partition resolved for one request, reapplied to refreshed failover candidates.
@@ -39,9 +41,39 @@ public final class UpstreamRoutingContext {
 
     private final Map<String, String> labels;
 
+    private final Function<Map<String, String>, List<Upstream>> scopedCandidates;
+
     public UpstreamRoutingContext(final String selectorId, final Map<String, String> labels) {
+        this(selectorId, labels, null);
+    }
+
+    public UpstreamRoutingContext(final String selectorId, final Map<String, String> labels, final Function<Map<String, String>, List<Upstream>> scopedCandidates) {
+        this.scopedCandidates = scopedCandidates;
         this.selectorId = selectorId;
         this.labels = Objects.isNull(labels) ? Collections.emptyMap() : Collections.unmodifiableMap(new HashMap<>(labels));
+    }
+
+    /**
+     * Whether each transport attempt must revalidate membership in a developer profile.
+     * @return true for a scoped developer route
+     */
+    public boolean requiresMembershipCheck() {
+        return Objects.nonNull(scopedCandidates);
+    }
+
+    /**
+     * Resolve the original predicate against the latest namespace, policy and discovery state.
+     * @param currentSelectorId selector on the current attempt
+     * @return currently eligible members
+     */
+    public List<Upstream> currentCandidates(final String currentSelectorId) {
+        if (!Objects.equals(selectorId, currentSelectorId)) {
+            return List.of();
+        }
+        if (Objects.nonNull(scopedCandidates)) {
+            return scopedCandidates.apply(labels);
+        }
+        return filter(currentSelectorId, UpstreamCacheManager.getInstance().findAllUpstreamListBySelectorId(currentSelectorId));
     }
 
     /**

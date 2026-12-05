@@ -79,6 +79,14 @@ public interface NamespacePluginRelMapper extends ExistProvider {
     NamespacePluginVO selectByPluginIdAndNamespaceId(String pluginId, String namespaceId);
 
     /**
+     * Lock the namespace plugin to serialize developer-profile and canary configuration writes.
+     * @param pluginId plugin ID
+     * @param namespaceId namespace ID
+     * @return current namespace configuration
+     */
+    String selectConfigForUpdate(@Param("pluginId") String pluginId, @Param("namespaceId") String namespaceId);
+
+    /**
      * select plugin by pluginId.
      *
      * @param pluginId    primary key.

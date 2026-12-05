@@ -207,15 +207,28 @@ public class DiscoveryUpstreamServiceImpl implements DiscoveryUpstreamService {
     }
 
     private void fetchAllAfterCommit(final Collection<String> discoveryHandlerIds) {
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    discoveryHandlerIds.stream().filter(StringUtils::hasLength).distinct().forEach(DiscoveryUpstreamServiceImpl.this::fetchAll);
+        List<String> handlers = discoveryHandlerIds.stream().filter(StringUtils::hasLength).distinct().toList();
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            handlers.forEach(this::fetchAll);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(final int status) {
+                // Spring clears synchronizations before completion. An event emitted from afterCommit
+                // would be deferred by the dispatcher onto the transaction that has just committed.
+                if (status == STATUS_COMMITTED) {
+                    handlers.forEach(DiscoveryUpstreamServiceImpl.this::publishCommittedUpstreams);
                 }
-            });
-        } else {
-            discoveryHandlerIds.stream().filter(StringUtils::hasLength).distinct().forEach(this::fetchAll);
+            }
+        });
+    }
+
+    private void publishCommittedUpstreams(final String handlerId) {
+        try {
+            fetchAll(handlerId);
+        } catch (RuntimeException ex) {
+            LOG.error("Could not publish committed discovery upstreams for handler {}", handlerId, ex);
         }
     }
 
