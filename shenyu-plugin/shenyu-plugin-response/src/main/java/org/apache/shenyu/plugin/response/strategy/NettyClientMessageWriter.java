@@ -25,13 +25,13 @@ import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
 import org.apache.shenyu.plugin.api.result.ShenyuResultWrap;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
+import org.apache.shenyu.plugin.base.utils.MediaTypeUtils;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.core.io.buffer.NettyDataBuffer;
 import org.springframework.core.io.buffer.NettyDataBufferFactory;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpResponse;
-import org.springframework.lang.Nullable;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -46,14 +46,6 @@ import java.util.function.Consumer;
  * The type Netty client message writer.
  */
 public class NettyClientMessageWriter implements MessageWriter {
-
-    /**
-     * stream media type: from APPLICATION_STREAM_JSON upgrade to APPLICATION_STREAM_JSON_VALUE.
-     * Both of the above have expired.
-     * latest version: {@linkplain MediaType#APPLICATION_NDJSON}
-     */
-    private static final List<MediaType> STREAMING_MEDIA_TYPES =
-            List.of(MediaType.TEXT_EVENT_STREAM, MediaType.APPLICATION_NDJSON);
 
     @Override
     public Mono<Void> writeWith(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
@@ -77,7 +69,7 @@ public class NettyClientMessageWriter implements MessageWriter {
             }
             MediaType contentType = response.getHeaders().getContentType();
 
-            Mono<Void> responseMono = isStreamingMediaType(contentType)
+            Mono<Void> responseMono = MediaTypeUtils.isStreamingResponse(contentType)
                     ? response.writeAndFlushWith(body.map(Flux::just))
                     : response.writeWith(body);
             exchange.getAttributes().put(Constants.RESPONSE_MONO, responseMono);
@@ -101,18 +93,5 @@ public class NettyClientMessageWriter implements MessageWriter {
         if (Objects.nonNull(connection)) {
             connection.dispose();
         }
-    }
-
-    private boolean isStreamingMediaType(@Nullable final MediaType contentType) {
-        if (Objects.isNull(contentType)) {
-            return false;
-        }
-        // plain loop over the two constant media types (#8424)
-        for (MediaType mediaType : STREAMING_MEDIA_TYPES) {
-            if (mediaType.isCompatibleWith(contentType)) {
-                return true;
-            }
-        }
-        return false;
     }
 }

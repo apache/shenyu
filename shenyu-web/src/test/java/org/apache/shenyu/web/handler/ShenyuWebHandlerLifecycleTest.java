@@ -20,6 +20,8 @@ package org.apache.shenyu.web.handler;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
+import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -39,11 +41,13 @@ import reactor.test.scheduler.VirtualTimeScheduler;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -66,6 +70,31 @@ class ShenyuWebHandlerLifecycleTest {
     @AfterEach
     void tearDown() {
         scheduler.dispose();
+    }
+
+    @Test
+    void forkedPluginsSeeTheSameDeadlineUntilTheLogicalRequestTerminates() {
+        ShenyuConfig config = new ShenyuConfig();
+        config.getScheduler().setEnabled(false);
+        config.getHttpRequestBudget().setPaths(Set.of("/lifecycle"));
+        config.getHttpRequestBudget().setTimeoutMillis(500);
+        ShenyuWebHandler handler = new ShenyuWebHandler(Collections.singletonList(plugin), mock(ShenyuLoaderService.class), config);
+        AtomicReference<SharedHttpRequestDeadline> first = new AtomicReference<>();
+        when(plugin.execute(any(), any())).thenAnswer(invocation -> {
+            SharedHttpRequestDeadline current = exchange.getRequiredAttribute(SharedHttpRequestDeadline.ATTRIBUTE);
+            if (first.compareAndSet(null, current)) {
+                ShenyuPluginChain chain = invocation.getArgument(1);
+                return chain.fork().execute(exchange);
+            }
+            assertSame(first.get(), current);
+            return Mono.never();
+        });
+
+        StepVerifier.create(handler.handle(exchange))
+                .expectError(SharedHttpRequestDeadline.Expired.class)
+                .verify(Duration.ofSeconds(3));
+        verify(plugin, times(2)).execute(any(), any());
+        assertTrue(first.get().expired());
     }
 
     @ParameterizedTest
