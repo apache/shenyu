@@ -37,6 +37,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentInvocationAuditCollectorTest {
 
+    private static final String TIMESTAMP_LABEL = "timestamp=";
+
     @Test
     void defaultLoggingSinkWritesMetadataOnly() throws Exception {
         ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("org.apache.shenyu.agent.invocation.audit");
@@ -89,6 +91,12 @@ class AgentInvocationAuditCollectorTest {
             assertFalse(messages.get(2).contains("retryCount"), messages.get(2));
             // An attempt record never carries a retry count.
             assertFalse(messages.get(3).contains("retryCount"), messages.get(3));
+            // The count is printed before the timestamp, which every record carries and which
+            // keeps its label, so the fields a record always carries keep their fixed position.
+            assertTrue(messages.get(0).indexOf("retryCount=3") < messages.get(0).indexOf(TIMESTAMP_LABEL), messages.get(0));
+            assertTrue(messages.get(1).indexOf("retryCount=0") < messages.get(1).indexOf(TIMESTAMP_LABEL), messages.get(1));
+            // Every record keeps the timestamp label, whether it carries a count or not.
+            messages.forEach(message -> assertTrue(message.matches(".*" + TIMESTAMP_LABEL + "\\S+$"), message));
         } finally {
             logger.detachAppender(appender);
             appender.stop();
