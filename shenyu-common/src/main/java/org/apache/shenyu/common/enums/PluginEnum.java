@@ -119,6 +119,11 @@ public enum PluginEnum {
      * Rewrite plugin enum.
      */
     REWRITE(90, 0, "rewrite"),
+
+    /**
+     * Jwe payload plugin enum.
+     */
+    JWE_PAYLOAD(99, 0, "jwePayload"),
     
     /**
      * Cryptor request plugin enum.
