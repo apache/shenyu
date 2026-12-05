@@ -1754,7 +1754,7 @@ CREATE TABLE "public"."selector" (
   "match_mode" int4 NOT NULL,
   "selector_type" int4 NOT NULL,
   "sort_code" int4 NOT NULL,
-  "handle" varchar(1024) COLLATE "pg_catalog"."default",
+  "handle" varchar(4000) COLLATE "pg_catalog"."default",
   "enabled" int2 NOT NULL,
   "logged" int2 NOT NULL,
   "continued" int2 NOT NULL,

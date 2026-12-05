@@ -41,7 +41,9 @@ public record OutboundCredentialTarget(Capability capability, String namespace, 
         /** Existing managed MCP bearer-token file. */
         MCP_BEARER,
         /** Selector-scoped OpenAI HTTP credential. */
-        AI_OPENAI
+        AI_OPENAI,
+        /** Virtual-model target using the DeepSeek provider. */
+        AI_DEEPSEEK
     }
 
     public OutboundCredentialTarget {
