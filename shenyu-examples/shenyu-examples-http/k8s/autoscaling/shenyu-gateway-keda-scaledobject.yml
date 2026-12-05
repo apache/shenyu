@@ -1,0 +1,67 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Optional KEDA alternative to prometheus-adapter + standalone HPA.
+# Prerequisites:
+#   - Kubernetes >= 1.26
+#   - KEDA >= 2.12 (keda.sh/v1alpha1; KEDA creates and manages its own HPA internally)
+#   - Prometheus reachable at http://prometheus-operated.monitoring.svc:9090
+#   - shenyu-admin configured with shenyu.k8s.scale.controller=EXTERNAL
+#   - Do NOT deploy shenyu-gateway-hpa.yml alongside this ScaledObject.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: shenyu-bootstrap-keda
+  namespace: shenyu
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: shenyu-bootstrap
+  pollingInterval: 15
+  cooldownPeriod: 300
+  minReplicaCount: 2
+  maxReplicaCount: 10
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 60
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus-operated.monitoring.svc:9090
+        metricName: shenyu_gateway_requests_inflight
+        query: sum(shenyu_gateway_requests_inflight{namespace="shenyu", pod=~"shenyu-bootstrap-[a-z0-9]+-[a-z0-9]+"} and on(namespace, pod) (shenyu_gateway_draining == 0))
+        threshold: "100"
+        ignoreNullValues: "false"
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus-operated.monitoring.svc:9090
+        metricName: shenyu_gateway_streams_active
+        query: sum(shenyu_gateway_streams_active{namespace="shenyu", pod=~"shenyu-bootstrap-[a-z0-9]+-[a-z0-9]+"})
+        threshold: "200"
+        ignoreNullValues: "false"
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus-operated.monitoring.svc:9090
+        metricName: shenyu_httpclient_pool_pending_acquires
+        query: sum(shenyu_httpclient_pool_pending_acquires{namespace="shenyu", pod=~"shenyu-bootstrap-[a-z0-9]+-[a-z0-9]+"} and on(namespace, pod) (shenyu_gateway_draining == 0))
+        threshold: "10"
+        ignoreNullValues: "false"
