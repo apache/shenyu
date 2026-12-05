@@ -139,6 +139,54 @@ public class SwaggerDocParserTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"post, false", "get, false", "post, true"})
+    public void testParsePathWithSharedParameters(final String method, final boolean swagger2) {
+        String documentVersion = swagger2 ? "\"swagger\": \"2.0\", \"basePath\": \"/v1/\""
+                : "\"openapi\": \"3.0.3\", \"servers\": [{\"url\": \"/v1/\"}]";
+        String parameterType = swagger2 ? "\"type\": \"integer\"" : "\"schema\": {\"type\": \"integer\"}";
+        JsonObject docRoot = GsonUtils.getInstance().fromJson("""
+                {
+                  %s,
+                  "info": {"title": "Widgets API", "version": "1.0"},
+                  "paths": {
+                    "/widgets": {
+                      "parameters": [{"name": "limit", "in": "query", %s}],
+                      "%s": {"summary": "Widgets", "responses": {"200": {"description": "OK"}}}
+                    }
+                  }
+                }
+                """.formatted(documentVersion, parameterType, method), JsonObject.class);
+
+        DocInfo docInfo = swaggerDocParser.parseJson(docRoot);
+
+        DocItem item = docInfo.getDocModuleList().get(0).getDocItems().get(0);
+        assertEquals("/v1/widgets", item.getName());
+        assertEquals(List.of(method), item.getHttpMethodList());
+    }
+
+    @Test
+    public void testParsePathKeepsOperationOrder() {
+        JsonObject docRoot = GsonUtils.getInstance().fromJson("""
+                {
+                  "openapi": "3.0.3",
+                  "info": {"title": "Widgets API", "version": "1.0"},
+                  "paths": {
+                    "/widgets": {
+                      "trace": {"summary": "Trace widgets", "responses": {"200": {"description": "OK"}}},
+                      "get": {"summary": "Get widgets", "responses": {"200": {"description": "OK"}}}
+                    }
+                  }
+                }
+                """, JsonObject.class);
+
+        DocInfo docInfo = swaggerDocParser.parseJson(docRoot);
+
+        DocItem item = docInfo.getDocModuleList().get(0).getDocItems().get(0);
+        assertEquals(List.of("get", "trace"), item.getHttpMethodList());
+        assertEquals("Get widgets", item.getSummary());
+    }
+
+    @ParameterizedTest
     @CsvSource({
             "http://localhost:8190, /orders",
             "/, /orders",
@@ -207,7 +255,9 @@ public class SwaggerDocParserTest {
                 {
                   "openapi": "3.0.3",
                   "info": {"title": "Orders", "version": "1"},
-                  "paths": {"/orders/{id}": {"get": {
+                  "paths": {"/orders/{id}": {
+                    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+                    "get": {
                     "parameters": [
                       {"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}},
                       {"name": "limit", "in": "query", "schema": {"type": "integer"}},
@@ -219,6 +269,7 @@ public class SwaggerDocParserTest {
                 }
                 """, JsonObject.class);
         DocItem item = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems().get(0);
+        assertEquals(List.of("get"), item.getHttpMethodList());
         assertEquals(List.of("id", "limit"), item.getRequestParameters().stream().map(DocParameter::getName).toList());
         assertEquals(List.of("integer", "integer"), item.getRequestParameters().stream().map(DocParameter::getType).toList());
         assertTrue(item.getRequestParameters().get(0).isRequired());
