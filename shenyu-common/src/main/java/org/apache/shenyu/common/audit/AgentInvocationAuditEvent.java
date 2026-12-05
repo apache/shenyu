@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.common.audit;
 
+import org.apache.shenyu.common.metrics.AiAttemptTiming;
 import org.apache.shenyu.common.metrics.AiUsage;
 import org.apache.shenyu.common.metrics.AiUsageSummary;
 
@@ -83,6 +84,18 @@ public final class AgentInvocationAuditEvent {
 
     private final AiUsageSummary usageTotals;
 
+    /**
+     * Timing boundaries observed during the attempt this record describes. Absent on a logical
+     * record, because the boundaries belong to one attempt.
+     */
+    private final AiAttemptTiming timing;
+
+    /**
+     * Elapsed milliseconds until the response bytes were handed to the downstream write path.
+     * Absent on an attempt record, because the handover belongs to the logical request.
+     */
+    private final Long downstreamFlushMillis;
+
     private final Instant timestamp;
 
     private AgentInvocationAuditEvent(final Builder builder) {
@@ -116,6 +129,19 @@ public final class AgentInvocationAuditEvent {
         resolvedModel = nullableText(builder.resolvedModel, "resolvedModel");
         usage = builder.usage;
         usageTotals = builder.usageTotals;
+        timing = builder.timing;
+        if (Objects.nonNull(timing) && RecordType.ATTEMPT != recordType) {
+            throw new IllegalArgumentException("timing is only allowed on attempt records");
+        }
+        downstreamFlushMillis = builder.downstreamFlushMillis;
+        if (Objects.nonNull(downstreamFlushMillis)) {
+            if (downstreamFlushMillis < 0) {
+                throw new IllegalArgumentException("downstreamFlushMillis must not be negative");
+            }
+            if (RecordType.LOGICAL != recordType) {
+                throw new IllegalArgumentException("downstreamFlushMillis is only allowed on logical records");
+            }
+        }
     }
 
     public static Builder logical() {
@@ -230,6 +256,26 @@ public final class AgentInvocationAuditEvent {
         return Optional.ofNullable(usageTotals);
     }
 
+    /**
+     * Timing boundaries observed during the attempt this record describes.
+     * Absent when the record is not an attempt record or when no boundary was observed.
+     *
+     * @return the attempt timing boundaries, or empty
+     */
+    public Optional<AiAttemptTiming> getTiming() {
+        return Optional.ofNullable(timing);
+    }
+
+    /**
+     * Elapsed milliseconds until the response bytes were handed to the downstream write path.
+     * Absent when the record is not a logical record or when the handover was not observed.
+     *
+     * @return the downstream handover boundary, or empty
+     */
+    public Optional<Long> getDownstreamFlushMillis() {
+        return Optional.ofNullable(downstreamFlushMillis);
+    }
+
     public Instant getTimestamp() {
         return timestamp;
     }
@@ -309,6 +355,10 @@ public final class AgentInvocationAuditEvent {
         private AiUsage usage;
 
         private AiUsageSummary usageTotals;
+
+        private AiAttemptTiming timing;
+
+        private Long downstreamFlushMillis;
 
         private Builder(final RecordType recordType) {
             this.recordType = recordType;
@@ -431,6 +481,26 @@ public final class AgentInvocationAuditEvent {
 
         public Builder usageTotals(final AiUsageSummary value) {
             usageTotals = value;
+            return this;
+        }
+
+        /**
+         * Record the timing boundaries observed during one attempt.
+         * @param value attempt timing boundaries, or null when not observed
+         * @return this builder
+         */
+        public Builder timing(final AiAttemptTiming value) {
+            timing = value;
+            return this;
+        }
+
+        /**
+         * Record the handover of the response bytes to the downstream write path.
+         * @param value elapsed milliseconds from the start of the logical request, or null when not observed
+         * @return this builder
+         */
+        public Builder downstreamFlushMillis(final Long value) {
+            downstreamFlushMillis = value;
             return this;
         }
 
