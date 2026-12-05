@@ -191,6 +191,36 @@ class PrometheusMetricsProviderTest {
         }
     }
 
+    @Test
+    void shouldEnforceSourceFreshnessOnActiveStreamQueries() {
+        String defaultFormatted = "sum(shenyu_gateway_streams_active{namespace='shenyu', pod=~'gw.*'})";
+        assertEquals(defaultFormatted
+                        + " and (max(time() - timestamp(shenyu_gateway_streams_active{namespace='shenyu', pod=~'gw.*'})) <= 60)"
+                        + " and (max(timestamp(shenyu_gateway_streams_active{namespace='shenyu', pod=~'gw.*'}) - time()) <= 60)",
+                PrometheusMetricsProvider.enforceSourceFreshness("active_streams", defaultFormatted, 60_000L));
+
+        // Brackets inside quoted regex matchers (e.g. [a-z0-9]+) must NOT disable source-freshness injection
+        String regexTightened = "sum(shenyu_gateway_streams_active{namespace='shenyu', pod=~'gw-[a-z0-9]+-[a-z0-9]+'})";
+        assertEquals(regexTightened
+                        + " and (max(time() - timestamp(shenyu_gateway_streams_active{namespace='shenyu', pod=~'gw-[a-z0-9]+-[a-z0-9]+'})) <= 30)"
+                        + " and (max(timestamp(shenyu_gateway_streams_active{namespace='shenyu', pod=~'gw-[a-z0-9]+-[a-z0-9]+'}) - time()) <= 60)",
+                PrometheusMetricsProvider.enforceSourceFreshness("active_streams", regexTightened, 30_000L));
+
+        // Bare selector is guarded per series
+        String bare = "shenyu_gateway_streams_active{namespace='shenyu'}";
+        assertEquals(bare
+                        + " and ((time() - timestamp(shenyu_gateway_streams_active{namespace='shenyu'})) <= 1.5)"
+                        + " and ((timestamp(shenyu_gateway_streams_active{namespace='shenyu'}) - time()) <= 60)",
+                PrometheusMetricsProvider.enforceSourceFreshness("active_streams", bare, 1500L));
+
+        // Queries that already bound source freshness or when staleness check is disabled (<= 0) are untouched
+        String alreadyBounded = "sum(last_over_time(shenyu_gateway_streams_active{namespace='shenyu'}[30s]))";
+        assertEquals(alreadyBounded,
+                PrometheusMetricsProvider.enforceSourceFreshness("active_streams", alreadyBounded, 60_000L));
+        assertEquals(defaultFormatted,
+                PrometheusMetricsProvider.enforceSourceFreshness("active_streams", defaultFormatted, 0L));
+    }
+
     private URI executeQuery(final String basePath, final String query) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         AtomicReference<URI> capturedUri = new AtomicReference<>();

@@ -35,10 +35,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.IllegalFormatException;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Component
 public class PrometheusMetricsProvider implements MetricsProvider {
@@ -47,9 +50,23 @@ public class PrometheusMetricsProvider implements MetricsProvider {
 
     private static final double MILLIS_PER_SECOND = 1000.0;
 
+    private static final long MILLIS_PER_SECOND_LONG = 1000L;
+
+    private static final int SECONDS_SCALE = 3;
+
+    private static final long MAX_FUTURE_SKEW_SECONDS = 60L;
+
     private static final String RESULT_TYPE_SCALAR = "scalar";
 
     private static final String RESULT_TYPE_VECTOR = "vector";
+
+    private static final Pattern TIMESTAMP_CALL_PATTERN = Pattern.compile("\\btimestamp\\s*\\(");
+
+    private static final Pattern AGG_WRAPPER_PATTERN =
+            Pattern.compile("^\\s*(sum|max|min|avg|count)\\s*\\((.*)\\)\\s*$");
+
+    private static final Pattern SINGLE_SELECTOR_PATTERN =
+            Pattern.compile("^\\s*[a-zA-Z_:][a-zA-Z0-9_:]*(?:\\s*\\{[^}]*\\})?\\s*$");
 
     private final PrometheusProperties prometheusProperties;
 
@@ -92,14 +109,105 @@ public class PrometheusMetricsProvider implements MetricsProvider {
      * @return fresh metric sample, or {@code null} on error, empty result, or stale sample
      */
     public MetricData getMetricDataByQuery(final String metricName, final String queryTemplate) {
+        String formattedQuery = formatAndValidateQuery(metricName, queryTemplate);
+        return Objects.isNull(formattedQuery) ? null : executeFormattedQuery(metricName, formattedQuery);
+    }
+
+    /**
+     * Execute an explicit PromQL template while enforcing source scrape freshness against
+     * {@code maxMetricStalenessMs} in PromQL so Prometheus instant-query lookback does not
+     * mask stale underlying series with evaluation-time timestamps.
+     *
+     * @param metricName logical metric name
+     * @param queryTemplate PromQL template
+     * @return fresh metric sample, or {@code null} on error, empty result, or stale source sample
+     */
+    public MetricData getFreshMetricDataByQuery(final String metricName, final String queryTemplate) {
+        String formattedQuery = formatAndValidateQuery(metricName, queryTemplate);
+        if (Objects.isNull(formattedQuery)) {
+            return null;
+        }
+        long maxStalenessMs = Objects.nonNull(scaleProperties) ? scaleProperties.getMaxMetricStalenessMs() : 0L;
+        return executeFormattedQuery(metricName, enforceSourceFreshness(metricName, formattedQuery, maxStalenessMs));
+    }
+
+    static String enforceSourceFreshness(final String metricName,
+                                         final String formattedQuery,
+                                         final long maxMetricStalenessMs) {
+        if (maxMetricStalenessMs <= 0L) {
+            return formattedQuery;
+        }
+        String unquoted = maskQuotedLiterals(formattedQuery);
+        if (unquoted.indexOf('[') >= 0 || TIMESTAMP_CALL_PATTERN.matcher(unquoted).find()) {
+            return formattedQuery;
+        }
+        String stalenessSec = formatSeconds(maxMetricStalenessMs);
+        Matcher aggMatcher = AGG_WRAPPER_PATTERN.matcher(unquoted);
+        if (aggMatcher.matches() && SINGLE_SELECTOR_PATTERN.matcher(aggMatcher.group(2)).matches()) {
+            String selector = formattedQuery.substring(aggMatcher.start(2), aggMatcher.end(2)).trim();
+            return formattedQuery.trim()
+                    + " and (max(time() - timestamp(" + selector + ")) <= " + stalenessSec + ")"
+                    + " and (max(timestamp(" + selector + ") - time()) <= " + MAX_FUTURE_SKEW_SECONDS + ")";
+        }
+        if (SINGLE_SELECTOR_PATTERN.matcher(unquoted).matches()) {
+            String selector = formattedQuery.trim();
+            return selector
+                    + " and ((time() - timestamp(" + selector + ")) <= " + stalenessSec + ")"
+                    + " and ((timestamp(" + selector + ") - time()) <= " + MAX_FUTURE_SKEW_SECONDS + ")";
+        }
+        LOG.warn("Unable to automatically enforce source scrape freshness on custom {} query '{}'; "
+                        + "consider bounding selectors with timestamp(...) or last_over_time(...[{}s])",
+                metricName, formattedQuery, stalenessSec);
+        return formattedQuery;
+    }
+
+    private static String formatSeconds(final long millis) {
+        if (millis % MILLIS_PER_SECOND_LONG == 0L) {
+            return Long.toString(millis / MILLIS_PER_SECOND_LONG);
+        }
+        return BigDecimal.valueOf(millis, SECONDS_SCALE)
+                .stripTrailingZeros()
+                .toPlainString();
+    }
+
+    private static String maskQuotedLiterals(final String query) {
+        StringBuilder masked = new StringBuilder(query.length());
+        char activeQuote = 0;
+        boolean escaped = false;
+        for (int i = 0; i < query.length(); i++) {
+            char ch = query.charAt(i);
+            if (activeQuote == 0) {
+                activeQuote = isQuoteDelimiter(ch) ? ch : 0;
+                masked.append(activeQuote != 0 ? ' ' : ch);
+                continue;
+            }
+            masked.append(' ');
+            boolean nextEscaped = isNextEscaped(escaped, ch, activeQuote);
+            if (!escaped && ch == activeQuote) {
+                activeQuote = 0;
+            }
+            escaped = nextEscaped;
+        }
+        return masked.toString();
+    }
+
+    private static boolean isQuoteDelimiter(final char ch) {
+        return ch == '\'' || ch == '"' || ch == '`';
+    }
+
+    private static boolean isNextEscaped(final boolean escaped, final char ch, final char activeQuote) {
+        return !escaped && ch == '\\' && activeQuote != '`';
+    }
+
+    private String formatAndValidateQuery(final String metricName, final String queryTemplate) {
         if (StringUtils.isBlank(queryTemplate) || StringUtils.isBlank(prometheusProperties.getUrl())) {
             LOG.warn("Prometheus URL or query template is blank for metric: {}", metricName);
             return null;
         }
-        String query = formatQuery(metricName, queryTemplate);
-        if (Objects.isNull(query)) {
-            return null;
-        }
+        return formatQuery(metricName, queryTemplate);
+    }
+
+    private MetricData executeFormattedQuery(final String metricName, final String query) {
         HttpUrl baseUrl = HttpUrl.parse(prometheusProperties.getUrl());
         if (Objects.isNull(baseUrl)) {
             LOG.error("Invalid Prometheus URL: {}", prometheusProperties.getUrl());
