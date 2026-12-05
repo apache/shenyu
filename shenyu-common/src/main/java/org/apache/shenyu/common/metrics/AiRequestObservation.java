@@ -77,6 +77,12 @@ public final class AiRequestObservation {
      */
     private boolean downstreamWriteFailed;
 
+    /**
+     * Elapsed milliseconds from the start of the logical request until the response bytes were
+     * handed to the downstream write path. Null when the response was never handed over.
+     */
+    private Long downstreamFlushMillis;
+
     public AiRequestObservation(final AiCallObserver observer, final AgentRequestContext context) {
         this(observer, context, AgentRuntimeMetrics.NOOP);
     }
@@ -158,6 +164,19 @@ public final class AiRequestObservation {
     }
 
     /**
+     * Record the moment the response bytes were handed to the downstream write path.
+     *
+     * <p>The measurement is the gateway-side handover, not the moment the client received the
+     * bytes, which the gateway cannot observe. The first handover wins, because a later write
+     * into the same response path is not the handover of the response.</p>
+     */
+    public synchronized void downstreamFlushed() {
+        if (!completed && Objects.isNull(downstreamFlushMillis)) {
+            downstreamFlushMillis = elapsed(started);
+        }
+    }
+
+    /**
      * Allocate state exactly when an upstream attempt starts, not when preparing it.
      * @param target trusted context updated with the actual selected target
      * @param kind reason for the attempt
@@ -223,7 +242,7 @@ public final class AiRequestObservation {
             final AiCallOutcome outcome = interrupted(signal, Objects.nonNull(error), httpStatus)
                     ? AiCallOutcome.CANCELLED : terminalOutcome(httpStatus, error);
             terminalEvent = new AiTerminalEvent(context, outcome, httpStatus, elapsed(started), attempts, usage, usageTotals, completion,
-                    retryCount);
+                    retryCount, downstreamFlushMillis);
         }
         recordAttempt(attemptEvent);
         AgentRuntimeMetrics.safely(() -> metrics.finished(AgentRuntimeMetrics.Traffic.LLM,
@@ -354,6 +373,10 @@ public final class AiRequestObservation {
 
         private AiStreamCompletion completion = AiStreamCompletion.NOT_INSPECTED;
 
+        private Long headersMillis;
+
+        private Long firstByteMillis;
+
         private boolean completed;
 
         private AiCallOutcome frozenOutcome;
@@ -408,6 +431,7 @@ public final class AiRequestObservation {
             synchronized (owner) {
                 if (!completed) {
                     status = value;
+                    recordHeadersBoundary();
                 }
             }
         }
@@ -422,6 +446,34 @@ public final class AiRequestObservation {
                 if (!completed) {
                     status = value;
                     streaming = eventStream;
+                    recordHeadersBoundary();
+                }
+            }
+        }
+
+        /**
+         * Record the moment the upstream response headers arrived.
+         *
+         * <p>The headers arrive once, so the first observation wins: a later status change is a
+         * different fact and must not push the boundary forward.</p>
+         */
+        private void recordHeadersBoundary() {
+            if (Objects.isNull(headersMillis)) {
+                headersMillis = elapsed(started);
+            }
+        }
+
+        /**
+         * Record the moment the first upstream body byte arrived.
+         *
+         * <p>The boundary is measured on the raw upstream bytes, before any conversion or
+         * encoding, because protocol conversion happens between the upstream response and the
+         * downstream write. The first byte wins: a later byte is not the first one.</p>
+         */
+        public void firstUpstreamByte() {
+            synchronized (owner) {
+                if (!completed && Objects.isNull(firstByteMillis)) {
+                    firstByteMillis = elapsed(started);
                 }
             }
         }
@@ -525,7 +577,8 @@ public final class AiRequestObservation {
                 outcome = terminalOutcome(status, error);
             }
             frozenOutcome = outcome;
-            return new AiAttemptEvent(context, number, kind, route, streaming, outcome, status, elapsed(started), usage, completion);
+            return new AiAttemptEvent(context, number, kind, route, streaming, outcome, status, elapsed(started), usage, completion,
+                    new AiAttemptTiming(headersMillis, firstByteMillis));
         }
     }
 }

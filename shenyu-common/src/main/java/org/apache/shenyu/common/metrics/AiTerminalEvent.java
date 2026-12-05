@@ -34,10 +34,12 @@ import java.util.Objects;
  * @param usageTotals explicit cross-attempt totals and coverage counts
  * @param completion last attempt's independent completion evidence; SUCCESS alone is not model success
  * @param retryCount retries that actually started, excluding the primary and the fallback attempt; null when not observed
+ * @param downstreamFlushMillis elapsed time until the response bytes were handed to the downstream write path;
+ *                                null when the response was never handed over
  */
 public record AiTerminalEvent(AgentRequestContext context, AiCallOutcome outcome, Integer httpStatus,
                               long elapsedMillis, int attemptCount, AiUsage usage, AiUsageSummary usageTotals, AiStreamCompletion completion,
-                              Integer retryCount) {
+                              Integer retryCount, Long downstreamFlushMillis) {
 
     /**
      * Reject a negative retry count here as well as in the audit record, so one
@@ -61,7 +63,7 @@ public record AiTerminalEvent(AgentRequestContext context, AiCallOutcome outcome
     public AiTerminalEvent(final AgentRequestContext context, final AiCallOutcome outcome, final Integer httpStatus,
                            final long elapsedMillis, final int attemptCount, final AiUsage usage) {
         this(context, outcome, httpStatus, elapsedMillis, attemptCount, usage,
-                new AiUsageSummary(attemptCount, 0, attemptCount, null, null, null, null, 0, 0, 0, 0, 0, false), AiStreamCompletion.NOT_INSPECTED, null);
+                new AiUsageSummary(attemptCount, 0, attemptCount, null, null, null, null, 0, 0, 0, 0, 0, false), AiStreamCompletion.NOT_INSPECTED, null, null);
     }
 
     /**
@@ -77,7 +79,7 @@ public record AiTerminalEvent(AgentRequestContext context, AiCallOutcome outcome
     public AiTerminalEvent(final AgentRequestContext context, final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis,
                            final int attemptCount, final AiUsage usage, final AiStreamCompletion completion) {
         this(context, outcome, httpStatus, elapsedMillis, attemptCount, usage,
-                new AiUsageSummary(attemptCount, 0, attemptCount, null, null, null, null, 0, 0, 0, 0, 0, false), completion, null);
+                new AiUsageSummary(attemptCount, 0, attemptCount, null, null, null, null, 0, 0, 0, 0, 0, false), completion, null, null);
     }
 
     /**
@@ -92,7 +94,7 @@ public record AiTerminalEvent(AgentRequestContext context, AiCallOutcome outcome
      */
     public AiTerminalEvent(final AgentRequestContext context, final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis,
                            final int attemptCount, final AiUsage usage, final AiUsageSummary usageTotals) {
-        this(context, outcome, httpStatus, elapsedMillis, attemptCount, usage, usageTotals, AiStreamCompletion.NOT_INSPECTED, null);
+        this(context, outcome, httpStatus, elapsedMillis, attemptCount, usage, usageTotals, AiStreamCompletion.NOT_INSPECTED, null, null);
     }
 
     /**
@@ -108,6 +110,52 @@ public record AiTerminalEvent(AgentRequestContext context, AiCallOutcome outcome
      */
     public AiTerminalEvent(final AgentRequestContext context, final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis,
                            final int attemptCount, final AiUsage usage, final AiUsageSummary usageTotals, final AiStreamCompletion completion) {
-        this(context, outcome, httpStatus, elapsedMillis, attemptCount, usage, usageTotals, completion, null);
+        this(context, outcome, httpStatus, elapsedMillis, attemptCount, usage, usageTotals, completion, null, null);
+    }
+
+    /**
+     * Preserve the canonical constructor that reported the retry count.
+     *
+     * <p>The canonical constructor of this record grew the downstream flush component, so a client
+     * that was compiled against the previous signature would fail to link against it. This
+     * overload keeps that signature alive and reports no observed flush duration.</p>
+     *
+     * @param context request identity
+     * @param outcome transport/HTTP outcome
+     * @param httpStatus downstream status
+     * @param elapsedMillis duration
+     * @param attemptCount actual attempts
+     * @param usage last explicit usage
+     * @param usageTotals cross-attempt coverage and totals
+     * @param completion observed stream evidence
+     * @param retryCount retries that actually started
+     */
+    public AiTerminalEvent(final AgentRequestContext context, final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis,
+                           final int attemptCount, final AiUsage usage, final AiUsageSummary usageTotals, final AiStreamCompletion completion,
+                           final Integer retryCount) {
+        this(context, outcome, httpStatus, elapsedMillis, attemptCount, usage, usageTotals, completion, retryCount, null);
+    }
+
+    /**
+     * Preserve the canonical constructor that reported the downstream flush duration.
+     *
+     * <p>The canonical constructor of this record grew the retry count component, so a client that
+     * was compiled against the previous signature would fail to link against it. This overload
+     * keeps that signature alive and reports an unobserved retry count.</p>
+     *
+     * @param context request identity
+     * @param outcome transport/HTTP outcome
+     * @param httpStatus downstream status
+     * @param elapsedMillis duration
+     * @param attemptCount actual attempts
+     * @param usage last explicit usage
+     * @param usageTotals cross-attempt coverage and totals
+     * @param completion observed stream evidence
+     * @param downstreamFlushMillis elapsed time until the response bytes were handed over
+     */
+    public AiTerminalEvent(final AgentRequestContext context, final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis,
+                           final int attemptCount, final AiUsage usage, final AiUsageSummary usageTotals, final AiStreamCompletion completion,
+                           final Long downstreamFlushMillis) {
+        this(context, outcome, httpStatus, elapsedMillis, attemptCount, usage, usageTotals, completion, null, downstreamFlushMillis);
     }
 }

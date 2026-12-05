@@ -220,6 +220,9 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
     private Mono<Void> writeResponse(final ServerHttpResponse response, final AiUpstreamResponse upstream, final AiRequestObservation observation) {
         response.setStatusCode(HttpStatusCode.valueOf(upstream.getStatusCode()));
         AiPassthroughRequest.copyEndToEndHeaders(upstream.getHeaders(), response.getHeaders());
+        // the response bytes cross into the downstream write path here: this is the gateway-side
+        // handover, not the moment the client receives them, which the gateway cannot observe
+        observation.downstreamFlushed();
         Flux<DataBuffer> body = upstream.getBody().map(bytes -> response.bufferFactory().wrap(bytes))
                 .doOnDiscard(DataBuffer.class, DataBufferUtils::release)
                 .doOnCancel(observation::downstreamDisconnected);

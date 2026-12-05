@@ -21,6 +21,7 @@ import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AgentMcpTerminalEvent;
 import org.apache.shenyu.common.metrics.AgentMcpTerminalObserver;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
+import org.apache.shenyu.common.metrics.AiAttemptTiming;
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiTerminalEvent;
 
@@ -47,7 +48,8 @@ public final class AgentInvocationAuditBridge {
             public void record(final AiTerminalEvent event) {
                 safely(() -> emit(audit, event.context(), event.outcome().name(), event.httpStatus(), AgentInvocationAuditEvent.logical()
                         .httpStatus(event.httpStatus()).elapsedMillis(event.elapsedMillis())
-                        .usage(event.usage()).usageTotals(event.usageTotals()).retryCount(event.retryCount())));
+                        .usage(event.usage()).usageTotals(event.usageTotals()).retryCount(event.retryCount())
+                        .downstreamFlushMillis(event.downstreamFlushMillis())));
                 if (Objects.nonNull(existing)) {
                     safely(() -> existing.record(event));
                 }
@@ -58,7 +60,8 @@ public final class AgentInvocationAuditBridge {
                 safely(() -> emit(audit, event.context(), event.outcome().name(), event.httpStatus(), AgentInvocationAuditEvent.attempt(event.attemptNumber())
                         .httpStatus(event.httpStatus()).elapsedMillis(event.elapsedMillis())
                         .provider(event.provider()).clientProtocol(event.clientProtocol()).targetProtocol(event.targetProtocol())
-                        .requestedModel(event.requestedModel()).resolvedModel(event.resolvedModel()).usage(event.usage())));
+                        .requestedModel(event.requestedModel()).resolvedModel(event.resolvedModel()).usage(event.usage())
+                        .timing(event.timing())));
                 if (Objects.nonNull(existing)) {
                     safely(() -> existing.recordAttempt(event));
                 }
