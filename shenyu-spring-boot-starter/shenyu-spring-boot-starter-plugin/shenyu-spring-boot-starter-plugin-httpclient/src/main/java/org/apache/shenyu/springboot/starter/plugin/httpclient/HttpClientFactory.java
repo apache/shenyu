@@ -401,11 +401,11 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
                 pool.getMaxConnections(), pendingAcquireMaxCount, pool.getAcquireTimeout());
     }
 
-    private static final class AutoscalingMeterRegistrar implements ConnectionProvider.MeterRegistrar {
+    static final class AutoscalingMeterRegistrar implements ConnectionProvider.MeterRegistrar {
 
         private final HttpClientPoolAutoscalingMetrics autoscalingMetrics;
 
-        private AutoscalingMeterRegistrar(final HttpClientPoolAutoscalingMetrics autoscalingMetrics) {
+        AutoscalingMeterRegistrar(final HttpClientPoolAutoscalingMetrics autoscalingMetrics) {
             this.autoscalingMetrics = autoscalingMetrics;
         }
 
@@ -414,16 +414,16 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
                                     final String id,
                                     final SocketAddress remoteAddress,
                                     final ConnectionPoolMetrics metrics) {
-            autoscalingMetrics.registerPoolMetrics(key(id, remoteAddress), metrics::pendingAcquireSize);
+            autoscalingMetrics.registerPoolMetrics(key(poolName, id, remoteAddress), metrics::pendingAcquireSize);
         }
 
         @Override
         public void deRegisterMetrics(final String poolName, final String id, final SocketAddress remoteAddress) {
-            autoscalingMetrics.unregisterPoolMetrics(key(id, remoteAddress));
+            autoscalingMetrics.unregisterPoolMetrics(key(poolName, id, remoteAddress));
         }
 
-        private String key(final String id, final SocketAddress remoteAddress) {
-            return id + "@" + Objects.toString(remoteAddress, "");
+        private String key(final String poolName, final String id, final SocketAddress remoteAddress) {
+            return Objects.toString(poolName, "") + ":" + id + "@" + Objects.toString(remoteAddress, "");
         }
     }
 }
