@@ -24,7 +24,6 @@ import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.netty.Connection;
 import reactor.netty.ConnectionObserver;
-import reactor.netty.internal.shaded.reactor.pool.PoolAcquirePendingLimitException;
 import reactor.netty.resources.ConnectionProvider;
 import reactor.netty.transport.TransportConfig;
 
@@ -45,6 +44,12 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
     private static final Object CANCELLATION = new Object();
 
     private static final int MAX_CAUSE_DEPTH = 16;
+
+    private static final String SHADED_PENDING_LIMIT_EXCEPTION =
+            "reactor.netty.internal.shaded.reactor.pool.PoolAcquirePendingLimitException";
+
+    private static final String UNSHADED_PENDING_LIMIT_EXCEPTION =
+            "reactor.pool.PoolAcquirePendingLimitException";
 
     private final ConnectionProvider delegate;
 
@@ -125,7 +130,7 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
         Throwable current = cause;
         int depth = 0;
         while (Objects.nonNull(current) && depth < MAX_CAUSE_DEPTH) {
-            if (current instanceof PoolAcquirePendingLimitException) {
+            if (isPoolAcquirePendingLimit(current)) {
                 return Outcome.REJECTED;
             }
             if (current instanceof TimeoutException) {
@@ -142,6 +147,17 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
             depth++;
         }
         return Outcome.ERROR;
+    }
+
+    private static boolean isPoolAcquirePendingLimit(final Throwable throwable) {
+        for (Class<?> type = throwable.getClass(); Objects.nonNull(type); type = type.getSuperclass()) {
+            String className = type.getName();
+            if (SHADED_PENDING_LIMIT_EXCEPTION.equals(className)
+                    || UNSHADED_PENDING_LIMIT_EXCEPTION.equals(className)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

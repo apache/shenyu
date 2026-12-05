@@ -20,7 +20,7 @@ package org.apache.shenyu.admin.scale.collector.provider;
 import java.time.Instant;
 import java.util.Objects;
 
-public record MetricData(String metricName, double value, Instant sampleTime) {
+public record MetricData(String metricName, double value, Instant sampleTime, boolean hasWarnings) {
 
     /**
      * Convenience constructor without an explicit sample timestamp.
@@ -29,7 +29,18 @@ public record MetricData(String metricName, double value, Instant sampleTime) {
      * @param value metric value
      */
     public MetricData(final String metricName, final double value) {
-        this(metricName, value, null);
+        this(metricName, value, null, false);
+    }
+
+    /**
+     * Convenience constructor without Prometheus warning flags.
+     *
+     * @param metricName metric name
+     * @param value metric value
+     * @param sampleTime sample timestamp
+     */
+    public MetricData(final String metricName, final double value, final Instant sampleTime) {
+        this(metricName, value, sampleTime, false);
     }
 
     @Override
@@ -38,6 +49,7 @@ public record MetricData(String metricName, double value, Instant sampleTime) {
                 + "metricName='" + metricName + '\''
                 + ", value=" + value
                 + ", sampleTime=" + sampleTime
+                + ", hasWarnings=" + hasWarnings
                 + '}';
     }
 

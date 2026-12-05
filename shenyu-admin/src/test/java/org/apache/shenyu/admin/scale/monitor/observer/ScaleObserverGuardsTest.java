@@ -263,6 +263,35 @@ public final class ScaleObserverGuardsTest {
         verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN));
     }
 
+    @Test
+    public void testPrometheusWarningsBlockScaleDownIncludingActiveStreamsButAllowScaleUp() throws Exception {
+        ScaleRuleDO cpu = rule("r1", "cpu_usage", 1, "20", "80");
+        when(scaleRuleCache.getAllRules()).thenReturn(List.of(cpu));
+        now = now.plusSeconds(130);
+
+        // 1. Warned rule sample below minimum blocks scale-down
+        when(metricsProvider.getMetricData("cpu_usage"))
+                .thenReturn(new MetricData("cpu_usage", 5.0, now, true));
+        when(metricsProvider.getMetricDataByQuery(eq("active_streams"), any()))
+                .thenReturn(new MetricData("active_streams", 0.0, now, false));
+        monitor.monitorMetrics();
+        verifyNoInteractions(kubernetesScaler);
+
+        // 2. Clean rule sample below minimum + warned active_streams == 0 still vetoes scale-down
+        when(metricsProvider.getMetricData("cpu_usage"))
+                .thenReturn(new MetricData("cpu_usage", 5.0, now, false));
+        when(metricsProvider.getMetricDataByQuery(eq("active_streams"), any()))
+                .thenReturn(new MetricData("active_streams", 0.0, now, true));
+        monitor.monitorMetrics();
+        verifyNoInteractions(kubernetesScaler);
+
+        // 3. Warned sample above maximum still allows urgent scale-up
+        when(metricsProvider.getMetricData("cpu_usage"))
+                .thenReturn(new MetricData("cpu_usage", 95.0, now, true));
+        monitor.monitorMetrics();
+        verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP));
+    }
+
     private ScaleRuleDO rule(final String id, final String metric, final int sort, final String min, final String max) {
         return ScaleRuleDO.builder()
                 .id(id)

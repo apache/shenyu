@@ -138,17 +138,26 @@ public class PrometheusMetricsProvider implements MetricsProvider {
             LOG.error("Failed to fetch metric: {}", metricName);
             return null;
         }
-        JsonNode warningsNode = jsonNode.get("warnings");
-        if (Objects.nonNull(warningsNode) && warningsNode.isArray() && !warningsNode.isEmpty()) {
-            LOG.warn("Prometheus returned warnings for metric {}: {}; treating response as incomplete",
-                    metricName, warningsNode);
-            return null;
-        }
         JsonNode valueNode = extractSingleValuePair(metricName, jsonNode.path("data"));
         if (Objects.isNull(valueNode) || valueNode.size() < 2) {
             LOG.error("Invalid metric data format for: {}", metricName);
             return null;
         }
+        boolean warned = hasWarnings(metricName, jsonNode);
+        return buildMetricData(metricName, valueNode, warned);
+    }
+
+    private static boolean hasWarnings(final String metricName, final JsonNode jsonNode) {
+        JsonNode warningsNode = jsonNode.get("warnings");
+        if (Objects.nonNull(warningsNode) && warningsNode.isArray() && !warningsNode.isEmpty()) {
+            LOG.warn("Prometheus returned warnings for metric {}: {}; treating sample as degraded (blocks scale-down)",
+                    metricName, warningsNode);
+            return true;
+        }
+        return false;
+    }
+
+    private MetricData buildMetricData(final String metricName, final JsonNode valueNode, final boolean warned) {
         try {
             Instant sampleTime = parseSampleTime(valueNode.get(0));
             long maxStalenessMs = Objects.nonNull(scaleProperties) ? scaleProperties.getMaxMetricStalenessMs() : 0L;
@@ -161,7 +170,7 @@ public class PrometheusMetricsProvider implements MetricsProvider {
                 LOG.warn("Non-finite metric value {} for: {}", value, metricName);
                 return null;
             }
-            return new MetricData(metricName, value, sampleTime);
+            return new MetricData(metricName, value, sampleTime, warned);
         } catch (NumberFormatException e) {
             LOG.error("Failed to parse metric value for: {}", metricName);
             return null;

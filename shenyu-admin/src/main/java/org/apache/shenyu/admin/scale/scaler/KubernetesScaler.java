@@ -220,7 +220,7 @@ public class KubernetesScaler {
                     deploymentProperties.getNamespace(), deploymentProperties.getName(), min);
             return false;
         }
-        return replaceDeploymentScale(clampDynamicReplicas(currentReplicas - 1), deployment.getMetadata(), writeGate);
+        return replaceDeploymentScale(Math.max(minReplicas(), currentReplicas - 1), deployment.getMetadata(), writeGate);
     }
 
     private boolean isDeploymentStableForScaleDown(final V1Deployment deployment, final int currentReplicas) {

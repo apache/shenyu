@@ -147,16 +147,16 @@ public class ScaleObserver implements Observer {
                 hasMissingMetric = true;
                 continue;
             }
-            boolean stale = isStale(data, now);
-            if (stale) {
+            boolean degraded = isDegraded(data, now);
+            if (degraded) {
                 hasMissingMetric = true;
             }
             ScaleAction action = ruleEvaluator.evaluate(data, observation.rule());
-            if (Objects.nonNull(action) && action.getActionType() == ScaleAction.ActionType.SCALE_UP) {
-                // Urgent scale-up relies on finite threshold evaluation and is never blocked by Admin/Prometheus clock skew.
+            if (isAction(action, ScaleAction.ActionType.SCALE_UP)) {
+                // Urgent scale-up relies on finite threshold evaluation and is never blocked by Admin/Prometheus clock skew or warnings.
                 hasScaleUp = true;
-            } else if (!stale) {
-                if (Objects.nonNull(action) && action.getActionType() == ScaleAction.ActionType.SCALE_DOWN) {
+            } else if (!degraded) {
+                if (isAction(action, ScaleAction.ActionType.SCALE_DOWN)) {
                     hasScaleDown = true;
                 } else if (StringUtils.isNotBlank(observation.rule().getMinimum())) {
                     hasOpposingRule = true;
@@ -164,6 +164,14 @@ public class ScaleObserver implements Observer {
             }
         }
         return new RoundSummary(hasScaleUp, hasScaleDown, hasMissingMetric, hasOpposingRule);
+    }
+
+    private boolean isDegraded(final MetricData data, final Instant now) {
+        return isStale(data, now) || data.hasWarnings();
+    }
+
+    private static boolean isAction(final ScaleAction action, final ScaleAction.ActionType expected) {
+        return Objects.nonNull(action) && action.getActionType() == expected;
     }
 
     private void actuateScaleUp(final Instant now, final Predicate<BooleanSupplier> writeGate) {
@@ -181,7 +189,7 @@ public class ScaleObserver implements Observer {
                                   final Instant now,
                                   final Predicate<BooleanSupplier> writeGate) {
         if (summary.hasMissingMetric) {
-            LOG.warn("Skipping scale-down because one or more enabled rules have missing or stale metrics");
+            LOG.warn("Skipping scale-down because one or more enabled rules have missing, stale, or warned metrics");
             return;
         }
         if (summary.hasOpposingRule) {
@@ -220,8 +228,8 @@ public class ScaleObserver implements Observer {
         MetricData activeStreams = Objects.nonNull(metricsProvider)
                 ? metricsProvider.getMetricDataByQuery(ACTIVE_STREAMS_METRIC, scaleProperties.getActiveStreamsQuery())
                 : null;
-        if (Objects.isNull(activeStreams) || isStale(activeStreams, now)) {
-            LOG.warn("Skipping scale-down: active_streams metric is missing, stale, or failed to query "
+        if (Objects.isNull(activeStreams) || isStale(activeStreams, now) || activeStreams.hasWarnings()) {
+            LOG.warn("Skipping scale-down: active_streams metric is missing, stale, warned, or failed to query "
                     + "(check Prometheus reachability/scrape targets and verify gateway shenyu.metrics.enabled=true)");
             return true;
         }

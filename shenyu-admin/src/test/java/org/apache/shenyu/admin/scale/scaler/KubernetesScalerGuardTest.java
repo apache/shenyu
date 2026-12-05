@@ -204,6 +204,23 @@ public final class KubernetesScalerGuardTest {
         verify(appsV1Api, never()).replaceNamespacedDeploymentScale(any(), any(), any(), any(), any(), any(), any());
     }
 
+    @Test
+    public void testScaleDownAboveMaxReplicasStepsDownByOneInsteadOfJumpingToMax() throws Exception {
+        // Replicas scaled to 50 by an explicit policy or kubectl scale while dynamic max-replicas=0 (default 20).
+        scaleProperties.setMaxReplicas(0);
+        when(appsV1Api.readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null))
+                .thenReturn(deployment(50, 2L, 2L, 50, 50, 50, 0));
+        when(appsV1Api.replaceNamespacedDeploymentScale(eq(DEPLOY_NAME), eq(DEPLOY_NAMESPACE),
+                any(V1Scale.class), isNull(), isNull(), isNull(), isNull())).thenReturn(new V1Scale());
+
+        assertTrue(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)));
+
+        ArgumentCaptor<V1Scale> captor = ArgumentCaptor.forClass(V1Scale.class);
+        verify(appsV1Api).replaceNamespacedDeploymentScale(eq(DEPLOY_NAME), eq(DEPLOY_NAMESPACE),
+                captor.capture(), isNull(), isNull(), isNull(), isNull());
+        assertEquals(49, captor.getValue().getSpec().getReplicas());
+    }
+
     private void assertScaleDownBlocked(final V1Deployment candidate) throws Exception {
         when(appsV1Api.readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null)).thenReturn(candidate);
         assertFalse(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)));
