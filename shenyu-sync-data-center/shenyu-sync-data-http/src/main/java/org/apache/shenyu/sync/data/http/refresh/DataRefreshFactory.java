@@ -38,7 +38,7 @@ import java.util.stream.Collectors;
  */
 public final class DataRefreshFactory {
 
-    private static final EnumMap<ConfigGroupEnum, DataRefresh> ENUM_MAP = new EnumMap<>(ConfigGroupEnum.class);
+    private final EnumMap<ConfigGroupEnum, DataRefresh> refreshers = new EnumMap<>(ConfigGroupEnum.class);
 
     /**
      * Instantiates a new Data refresh factory.
@@ -55,7 +55,7 @@ public final class DataRefreshFactory {
                               final List<AiProxyApiKeyDataSubscriber> aiProxyApiKeyDataSubscribers
                               ) {
         this(pluginDataSubscriber, metaDataSubscribers, authDataSubscribers, proxySelectorDataSubscribers,
-                discoveryUpstreamDataSubscribers, aiProxyApiKeyDataSubscribers, Constants.SYS_DEFAULT_NAMESPACE_ID);
+                discoveryUpstreamDataSubscribers, aiProxyApiKeyDataSubscribers, null);
     }
 
     /**
@@ -76,14 +76,15 @@ public final class DataRefreshFactory {
                               final List<DiscoveryUpstreamDataSubscriber> discoveryUpstreamDataSubscribers,
                               final List<AiProxyApiKeyDataSubscriber> aiProxyApiKeyDataSubscribers,
                               final String namespaceId) {
-        ENUM_MAP.put(ConfigGroupEnum.PLUGIN, new PluginDataRefresh(pluginDataSubscriber));
-        ENUM_MAP.put(ConfigGroupEnum.SELECTOR, new SelectorDataRefresh(pluginDataSubscriber));
-        ENUM_MAP.put(ConfigGroupEnum.RULE, new RuleDataRefresh(pluginDataSubscriber, namespaceId));
-        ENUM_MAP.put(ConfigGroupEnum.APP_AUTH, new AppAuthDataRefresh(authDataSubscribers));
-        ENUM_MAP.put(ConfigGroupEnum.META_DATA, new MetaDataRefresh(metaDataSubscribers));
-        ENUM_MAP.put(ConfigGroupEnum.PROXY_SELECTOR, new ProxySelectorRefresh(proxySelectorDataSubscribers));
-        ENUM_MAP.put(ConfigGroupEnum.DISCOVER_UPSTREAM, new DiscoveryUpstreamDataRefresh(discoveryUpstreamDataSubscribers));
-        ENUM_MAP.put(ConfigGroupEnum.AI_PROXY_API_KEY, new AiProxyApiKeyDataRefresh(aiProxyApiKeyDataSubscribers));
+        refreshers.put(ConfigGroupEnum.PLUGIN, new PluginDataRefresh(pluginDataSubscriber, namespaceId));
+        refreshers.put(ConfigGroupEnum.SELECTOR, new SelectorDataRefresh(pluginDataSubscriber));
+        refreshers.put(ConfigGroupEnum.RULE, new RuleDataRefresh(pluginDataSubscriber,
+                Objects.isNull(namespaceId) ? Constants.SYS_DEFAULT_NAMESPACE_ID : namespaceId));
+        refreshers.put(ConfigGroupEnum.APP_AUTH, new AppAuthDataRefresh(authDataSubscribers));
+        refreshers.put(ConfigGroupEnum.META_DATA, new MetaDataRefresh(metaDataSubscribers));
+        refreshers.put(ConfigGroupEnum.PROXY_SELECTOR, new ProxySelectorRefresh(proxySelectorDataSubscribers));
+        refreshers.put(ConfigGroupEnum.DISCOVER_UPSTREAM, new DiscoveryUpstreamDataRefresh(discoveryUpstreamDataSubscribers));
+        refreshers.put(ConfigGroupEnum.AI_PROXY_API_KEY, new AiProxyApiKeyDataRefresh(aiProxyApiKeyDataSubscribers));
     }
 
     /**
@@ -93,7 +94,7 @@ public final class DataRefreshFactory {
      * @return the boolean
      */
     public boolean executor(final JsonObject data) {
-        List<Boolean> result = ENUM_MAP.values().stream()
+        List<Boolean> result = refreshers.values().stream()
                 .map(dataRefresh -> dataRefresh.refresh(data))
                 .collect(Collectors.toList());
         return result.stream().anyMatch(Boolean.TRUE::equals);
@@ -106,7 +107,7 @@ public final class DataRefreshFactory {
      * @return the config data
      */
     public ConfigData<?> cacheConfigData(final ConfigGroupEnum group) {
-        DataRefresh dataRefresh = ENUM_MAP.get(group);
+        DataRefresh dataRefresh = refreshers.get(group);
         // In case new ConfigGroupEnum is added but not registered here yet, avoid NPE to keep HTTP sync alive
         return Objects.isNull(dataRefresh) ? null : dataRefresh.cacheConfigData();
     }

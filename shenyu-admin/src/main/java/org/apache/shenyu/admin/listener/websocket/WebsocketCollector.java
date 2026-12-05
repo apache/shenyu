@@ -265,6 +265,19 @@ public class WebsocketCollector {
     }
     
     /**
+     * Verify that every connected gateway in a namespace can enforce a prompt release.
+     *
+     * @param namespace target namespace
+     * @param allowOffline whether a historical rollback may be committed during an outage
+     * @return whether all current sessions advertise the scoped renderer
+     */
+    public static boolean acceptsPromptReleases(final String namespace, final boolean allowOffline) {
+        Set<Session> sessions = NAMESPACE_SESSION_MAP.getOrDefault(namespace, Collections.emptySet());
+        return (allowOffline || !sessions.isEmpty()) && sessions.stream()
+                .allMatch(session -> Boolean.TRUE.equals(session.getUserProperties().get(Constants.X_SHENYU_PROMPT_REGISTRY)));
+    }
+
+    /**
      * Snapshot the namespace ids that currently have at least one registered session.
      *
      * @return the namespace ids with active sessions
@@ -573,6 +586,9 @@ public class WebsocketCollector {
     }
     
     private static String maskSensitive(final String json) {
+        if (Objects.nonNull(json) && json.contains("promptRegistry")) {
+            return "[prompt registry payload omitted]";
+        }
         if (Objects.isNull(json)) {
             return null;
         }

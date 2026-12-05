@@ -28,7 +28,9 @@ public class AiPromptHandle {
      * prepend.
      */
     private String prepend;
-    
+
+    private String registryAlias;
+
     /**
      * preRole.
      */
@@ -44,6 +46,24 @@ public class AiPromptHandle {
      */
     private String postRole;
     
+    /**
+     * Name of the immutable prompt registry release alias.
+     *
+     * @return the bound alias
+     */
+    public String getRegistryAlias() {
+        return registryAlias;
+    }
+
+    /**
+     * Bind this rule to a tenant-scoped release alias.
+     *
+     * @param registryAlias alias selected by this rule
+     */
+    public void setRegistryAlias(final String registryAlias) {
+        this.registryAlias = registryAlias;
+    }
+
     /**
      * get prepend.
      *
@@ -125,13 +145,13 @@ public class AiPromptHandle {
             return false;
         }
         AiPromptHandle that = (AiPromptHandle) o;
-        return Objects.equals(prepend, that.prepend) && Objects.equals(preRole, that.preRole)
+        return Objects.equals(registryAlias, that.registryAlias) && Objects.equals(prepend, that.prepend) && Objects.equals(preRole, that.preRole)
                 && Objects.equals(append, that.append) && Objects.equals(postRole, that.postRole);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(prepend, preRole, append, postRole);
+        return Objects.hash(prepend, preRole, append, postRole, registryAlias);
     }
 
     @Override

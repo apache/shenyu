@@ -17,12 +17,14 @@
 
 package org.apache.shenyu.admin.service.impl;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
 
 import com.google.common.collect.Lists;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.admin.service.prompt.PromptRegistrySync;
 import org.apache.shenyu.admin.exception.ShenyuAdminException;
 import org.apache.shenyu.admin.utils.Assert;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
@@ -73,6 +75,8 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     
     private final PluginHandleMapper pluginHandleMapper;
     
+    private PromptRegistrySync promptRegistrySync;
+
     public NamespacePluginServiceImpl(final NamespacePluginRelMapper namespacePluginRelMapper,
                                       final NamespacePluginEventPublisher namespacePluginEventPublisher,
                                       final PluginMapper pluginMapper,
@@ -84,7 +88,18 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
         this.selectorMapper = selectorMapper;
         this.pluginHandleMapper = pluginHandleMapper;
     }
-    
+
+
+    /**
+     * Connect the optional registry projection to configuration sync.
+     *
+     * @param promptRegistrySync server-owned release projection
+     */
+    @Autowired
+    public void setPromptRegistrySync(final PromptRegistrySync promptRegistrySync) {
+        this.promptRegistrySync = promptRegistrySync;
+    }
+
     @Override
     public NamespacePluginVO findById(final String id) {
         return namespacePluginRelMapper.selectById(id);
@@ -162,14 +177,21 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     
     @Override
     public List<PluginData> listAll(final String namespaceId) {
-        return ListUtil.map(namespacePluginRelMapper.selectAllByNamespaceId(namespaceId), PluginTransfer.INSTANCE::mapToData);
+        return project(ListUtil.map(namespacePluginRelMapper.selectAllByNamespaceId(namespaceId), PluginTransfer.INSTANCE::mapToData));
     }
     
     @Override
     public List<PluginData> listAll() {
-        return ListUtil.map(namespacePluginRelMapper.selectAll(), PluginTransfer.INSTANCE::mapToData);
+        return project(ListUtil.map(namespacePluginRelMapper.selectAll(), PluginTransfer.INSTANCE::mapToData));
     }
     
+    private List<PluginData> project(final List<PluginData> rows) {
+        if (Objects.nonNull(promptRegistrySync)) {
+            rows.forEach(promptRegistrySync::project);
+        }
+        return rows;
+    }
+
     @Override
     public List<NamespacePluginVO> listByNamespaceId(final String namespaceId) {
         return namespacePluginRelMapper.selectAllByNamespaceId(namespaceId);
