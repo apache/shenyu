@@ -20,65 +20,31 @@ package org.apache.shenyu.integratedtest.springcloud;
 import okhttp3.MediaType;
 import okhttp3.MultipartBody;
 import okhttp3.RequestBody;
-import org.apache.shenyu.common.enums.PluginEnum;
-import org.apache.shenyu.integratedtest.common.AbstractPluginDataInit;
 import org.apache.shenyu.integratedtest.common.helper.HttpHelper;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
-import java.io.BufferedWriter;
-import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-public class SpringCloudPluginUploadTest extends AbstractPluginDataInit {
-
-    private static final Logger LOG = LoggerFactory.getLogger(SpringCloudPluginUploadTest.class);
-
-    private static final String FILE_PATH = "1.txt";
-
-    @BeforeAll
-    public static void setup() throws IOException {
-        String pluginResult = initPlugin(PluginEnum.DIVIDE.getName(), "{\"enabled\":true}");
-        assertThat(pluginResult, is("success"));
-
-        Path filePath = Paths.get(FILE_PATH);
-        if (!Files.exists(filePath)) {
-            Files.createFile(filePath);
-        }
-        try {
-            BufferedWriter bufferedWriterOne = Files.newBufferedWriter(filePath);
-            bufferedWriterOne.write("111");
-            bufferedWriterOne.flush();
-            bufferedWriterOne.close();
-        } catch (IOException e) {
-            LOG.error("write file fail", e);
-        }
-    }
+public class SpringCloudPluginUploadTest extends SpringCloudFixtureTest {
 
     @Test
     public void testUploadFile() throws IOException {
-        File file = new File(FILE_PATH);
-        RequestBody fileBody = RequestBody.create(MediaType.parse("multipart/form-data"), file);
-        MultipartBody requestBody = new MultipartBody.Builder()
-                .setType(MultipartBody.FORM)
-                .addFormDataPart("file", FILE_PATH, fileBody)
-                .build();
-        final String response = HttpHelper.INSTANCE.postGateway("/springcloud/upload/file", requestBody, String.class);
-        assertEquals(FILE_PATH, response);
+        assertEquals("1.txt", upload("1.txt"));
     }
 
-    @AfterAll
-    public static void clean() throws IOException {
-        Files.delete(Paths.get(FILE_PATH));
+    @Test
+    public void testUploadEscapesFilename() throws IOException {
+        assertEquals("report&amp;draft.txt", upload("report&draft.txt"));
+    }
+
+    private String upload(final String filename) throws IOException {
+        RequestBody fileBody = RequestBody.create(MediaType.parse("text/plain"), "111");
+        MultipartBody requestBody = new MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("file", filename, fileBody)
+                .build();
+        return HttpHelper.INSTANCE.postGateway("/springcloud/upload/file", requestBody, String.class);
     }
 }

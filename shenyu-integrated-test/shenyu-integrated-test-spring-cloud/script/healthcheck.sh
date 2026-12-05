@@ -16,35 +16,21 @@
 # limitations under the License.
 #
 
-PRGDIR=`dirname "$0"`
-# Waiting for service registration
-sleep 60s
-for service in `grep -v -E "^$|^#" ${PRGDIR}/services.list`
-do
-    for loop in `seq 1 30`
-    do
-        status=`curl -o /dev/null -s -w %{http_code} $service`
-        echo -e "curl $service response $status"
-        if [ $status -eq 200  ]; then
-            break
+wait_for() {
+    local url=$1 expected=$2 response attempt
+    for ((attempt = 1; attempt <= 45; attempt++)); do
+        if response=$(curl --fail --silent --max-time 2 "$url") && [[ "$response" == *"$expected"* ]]; then
+            return 0
         fi
-
         sleep 2
     done
-done
-sleep 30s
+    echo "Timed out waiting for $url ($expected)" >&2
+    return 1
+}
 
-for loop in `seq 1 30`
-do
-  app_count=$(wget -q -O- http://shenyu-examples-eureka:8761/eureka/apps | grep "<application>" | wc -l | xargs)
-  echo "app count ${app_count}"
-  if [ $app_count -gt 1  ]; then
-      break
-  fi
-  sleep 2
-done
+while IFS= read -r service; do
+    [[ -z "$service" || "$service" == \#* ]] && continue
+    wait_for "$service" "" || exit 1
+done < "$(dirname "$0")/services.list"
 
-curl -s -XGET http://shenyu-examples-eureka:8761/eureka/apps > eureka.log
-cat eureka.log
-
-echo -e "\n-------------------"
+wait_for "http://localhost:8761/eureka/apps/SPRINGCLOUD-TEST" '<status>UP</status>'
