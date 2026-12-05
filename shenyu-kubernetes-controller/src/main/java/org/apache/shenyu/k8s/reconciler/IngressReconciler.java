@@ -33,12 +33,20 @@ import io.kubernetes.client.openapi.models.V1Ingress;
 import io.kubernetes.client.openapi.models.V1IngressBuilder;
 import io.kubernetes.client.openapi.models.V1IngressRule;
 import io.kubernetes.client.openapi.models.V1IngressServiceBackend;
+import io.kubernetes.client.openapi.models.V1IngressTLS;
+import io.kubernetes.client.openapi.models.V1ObjectMeta;
 import io.kubernetes.client.openapi.models.V1Secret;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.lang3.tuple.Pair;
+import org.apache.shenyu.common.config.ssl.CertificateActivation;
+import org.apache.shenyu.common.config.ssl.CertificateMaterial;
+import org.apache.shenyu.common.config.ssl.CertificateValidationException;
+import org.apache.shenyu.common.config.ssl.CertificateValidator;
 import org.apache.shenyu.common.config.ssl.ShenyuSniAsyncMapping;
 import org.apache.shenyu.common.config.ssl.SslCrtAndKeyStream;
+import org.apache.shenyu.common.config.ssl.TlsCertificateCatalog;
+import org.apache.shenyu.common.config.ssl.ValidatedCertificate;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
@@ -68,6 +76,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -105,6 +114,8 @@ public class IngressReconciler implements Reconciler {
 
     private final ApiClient apiClient;
 
+    private final TlsCertificateCatalog certificateCatalog;
+
     /**
      * IngressReconciler Constructor.
      *
@@ -121,12 +132,34 @@ public class IngressReconciler implements Reconciler {
                              final ShenyuSniAsyncMapping shenyuSniAsyncMapping,
                              final IngressParser ingressParser,
                              final ApiClient apiClient) {
+        this(ingressInformer, secretInformer, shenyuCacheRepository, shenyuSniAsyncMapping, ingressParser, apiClient, null);
+    }
+
+    /**
+     * IngressReconciler Constructor.
+     *
+     * @param ingressInformer       ingressInformer
+     * @param secretInformer        secretInformer
+     * @param shenyuCacheRepository shenyuCacheRepository
+     * @param shenyuSniAsyncMapping shenyuSniAsyncMapping
+     * @param ingressParser         ingressParser
+     * @param apiClient             apiClient
+     * @param certificateCatalog    optional catalog of active certificates
+     */
+    public IngressReconciler(final SharedIndexInformer<V1Ingress> ingressInformer,
+                             final SharedIndexInformer<V1Secret> secretInformer,
+                             final ShenyuCacheRepository shenyuCacheRepository,
+                             final ShenyuSniAsyncMapping shenyuSniAsyncMapping,
+                             final IngressParser ingressParser,
+                             final ApiClient apiClient,
+                             final TlsCertificateCatalog certificateCatalog) {
         this.ingressLister = new Lister<>(ingressInformer.getIndexer());
         this.secretLister = new Lister<>(secretInformer.getIndexer());
         this.shenyuCacheRepository = shenyuCacheRepository;
         this.shenyuSniAsyncMapping = shenyuSniAsyncMapping;
         this.ingressParser = ingressParser;
         this.apiClient = apiClient;
+        this.certificateCatalog = certificateCatalog;
         initPlugins(shenyuCacheRepository);
     }
 
@@ -144,6 +177,8 @@ public class IngressReconciler implements Reconciler {
         final V1Ingress v1Ingress = this.ingressLister.namespace(request.getNamespace()).get(request.getName());
         final V1Ingress oldIngress = IngressCache.getInstance().get(request.getNamespace(), request.getName());
         if (Objects.isNull(v1Ingress)) {
+            // A deleted Ingress is terminal, so its TLS refresh marker can never be consumed again.
+            IngressSecretCache.getInstance().consumeTlsDirty(request.getNamespace(), request.getName());
             if (Objects.nonNull(oldIngress)) {
                 // Delete ingress binding selectors
                 doDeleteConfigByIngress(request, oldIngress);
@@ -152,10 +187,11 @@ public class IngressReconciler implements Reconciler {
                 Set<String> sslDomainSet = IngressSecretCache.getInstance().getDomainByIngress(request.getNamespace(), request.getName());
                 if (Objects.nonNull(sslDomainSet) && !sslDomainSet.isEmpty()) {
                     for (String sslDomain : sslDomainSet) {
+                        IngressSecretCache.getInstance().removeTlsRevision(request.getNamespace(), request.getName(), sslDomain);
+                        IngressSecretCache.getInstance().releaseDomain(sslDomain, request.getNamespace(), request.getName());
                         Integer preDomainSslNums = IngressSecretCache.getInstance().getAndDecrementDomainNums(sslDomain);
                         if (preDomainSslNums == 1) {
-                            shenyuSniAsyncMapping.removeSslCertificate(sslDomain);
-                            LOG.info("Remove ssl config for domain {}", sslDomain);
+                            removeTlsDomain(sslDomain);
                         }
                     }
                 }
@@ -185,6 +221,8 @@ public class IngressReconciler implements Reconciler {
                     doDeleteConfigByIngress(request, oldIngress);
                 }
                 addNewIngressConfigToShenyu(v1Ingress, configs);
+                // Clear the TLS refresh marker only after the new configuration was applied.
+                IngressSecretCache.getInstance().consumeTlsDirty(request.getNamespace(), request.getName());
             } catch (EndpointsUnavailableException e) {
                 LOG.info("Retry ingress {}: {}", request, e.getMessage());
                 return new Result(true);
@@ -466,7 +504,12 @@ public class IngressReconciler implements Reconciler {
     }
 
     private boolean needUpdate(final V1Ingress oldIngress, final V1Ingress currentIngress) {
-        return !oldIngress.equals(currentIngress);
+        if (!oldIngress.equals(currentIngress)) {
+            return true;
+        }
+        V1ObjectMeta metadata = currentIngress.getMetadata();
+        return Objects.nonNull(metadata)
+                && IngressSecretCache.getInstance().isTlsDirty(metadata.getNamespace(), metadata.getName());
     }
 
     private void addNewIngressConfigToShenyu(final V1Ingress v1Ingress, final List<ShenyuMemoryConfig> shenyuMemoryConfigList) throws IOException {
@@ -570,36 +613,97 @@ public class IngressReconciler implements Reconciler {
     }
 
     private void processTlsConfigurations(final ShenyuMemoryConfig shenyuMemoryConfig, final V1Ingress v1Ingress) throws IOException {
-        List<SslCrtAndKeyStream> tlsConfigList = shenyuMemoryConfig.getTlsConfigList();
+        final String namespace = Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace();
+        final String ingressName = v1Ingress.getMetadata().getName();
+        Set<String> oldDomainSet = Optional.ofNullable(IngressSecretCache.getInstance().removeDomainByIngress(namespace, ingressName))
+                .orElseGet(HashSet::new);
+        Set<String> newDomainSet = new HashSet<>();
+        for (SslCrtAndKeyStream sslCrtAndKeyStream : CollectionUtils.emptyIfNull(shenyuMemoryConfig.getTlsConfigList())) {
+            newDomainSet.add(sslCrtAndKeyStream.getDomain());
+            applyTlsCertificate(namespace, ingressName, sslCrtAndKeyStream);
+        }
 
-        if (CollectionUtils.isNotEmpty(tlsConfigList)) {
-            final String namespace = Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace();
-            final String ingressName = v1Ingress.getMetadata().getName();
-            Set<String> oldDomainSet = Optional.ofNullable(IngressSecretCache.getInstance().removeDomainByIngress(namespace, ingressName)).orElse(new HashSet<>());
-            Set<String> newDomainSet = new HashSet<>();
-
-            for (SslCrtAndKeyStream sslCrtAndKeyStream : tlsConfigList) {
-                final String domain = sslCrtAndKeyStream.getDomain();
-                if (!oldDomainSet.contains(domain)) {
-                    if (IngressSecretCache.getInstance().getAndIncrementDomainNums(domain) == 0) {
-                        shenyuSniAsyncMapping.addSslCertificate(sslCrtAndKeyStream);
-                        LOG.info("Add ssl config for domain {}", domain);
-                    }
-                }
+        // Keep a domain the Ingress still declares even when the parser produced no stream, for
+        // example because the Secret is unreadable or because a sibling configuration carries no
+        // TLS. Only the spec decides which domains the Ingress no longer wants.
+        Set<String> declaredDomainSet = declaredTlsDomains(v1Ingress);
+        for (String domain : oldDomainSet) {
+            if (declaredDomainSet.contains(domain)) {
                 newDomainSet.add(domain);
             }
-
-            oldDomainSet.removeAll(newDomainSet);
-
-            for (String domain : oldDomainSet) {
-                if (IngressSecretCache.getInstance().getAndDecrementDomainNums(domain) == 1) {
-                    shenyuSniAsyncMapping.removeSslCertificate(domain);
-                    LOG.info("Remove ssl config for domain {}", domain);
-                }
-            }
-
-            IngressSecretCache.getInstance().putDomainByIngress(namespace, ingressName, newDomainSet);
         }
+
+        // Derive the reference counts from the stored sets: a domain that is newly stored but was
+        // not counted before is incremented, so it can always be decremented exactly once when the
+        // Ingress later drops it.
+        for (String domain : newDomainSet) {
+            if (!oldDomainSet.contains(domain)) {
+                IngressSecretCache.getInstance().getAndIncrementDomainNums(domain);
+            }
+        }
+        Set<String> removedDomainSet = new HashSet<>(oldDomainSet);
+        removedDomainSet.removeAll(newDomainSet);
+        for (String domain : removedDomainSet) {
+            IngressSecretCache.getInstance().removeTlsRevision(namespace, ingressName, domain);
+            IngressSecretCache.getInstance().releaseDomain(domain, namespace, ingressName);
+            if (IngressSecretCache.getInstance().getAndDecrementDomainNums(domain) == 1) {
+                removeTlsDomain(domain);
+            }
+        }
+
+        IngressSecretCache.getInstance().putDomainByIngress(namespace, ingressName, newDomainSet);
+    }
+
+    private static Set<String> declaredTlsDomains(final V1Ingress ingress) {
+        Set<String> domains = new HashSet<>();
+        if (Objects.isNull(ingress.getSpec()) || CollectionUtils.isEmpty(ingress.getSpec().getTls())) {
+            return domains;
+        }
+        for (V1IngressTLS tls : ingress.getSpec().getTls()) {
+            if (Objects.nonNull(tls.getSecretName()) && CollectionUtils.isNotEmpty(tls.getHosts())) {
+                domains.addAll(tls.getHosts());
+            }
+        }
+        return domains;
+    }
+
+    private void applyTlsCertificate(final String namespace, final String ingressName,
+                                     final SslCrtAndKeyStream sslCrtAndKeyStream) throws IOException {
+        final String domain = sslCrtAndKeyStream.getDomain();
+        byte[] certificateChain = IngressTlsStreams.read(sslCrtAndKeyStream.getKeyCertChainInputStream());
+        byte[] privateKey = IngressTlsStreams.read(sslCrtAndKeyStream.getKeyInputStream());
+        CertificateMaterial material = new CertificateMaterial(domain, certificateChain, privateKey,
+                "kubernetes-ingress:" + namespace + "/" + ingressName, Instant.now());
+        if (material.getRevision().equals(IngressSecretCache.getInstance().getTlsRevision(namespace, ingressName, domain))) {
+            return;
+        }
+        try {
+            ValidatedCertificate validated = CertificateValidator.validate(material, Instant.now());
+            // Claim only after the replacement is valid so a rejected first Ingress cannot block a
+            // later valid one for the same host.
+            if (!IngressSecretCache.getInstance().claimDomain(domain, namespace, ingressName)) {
+                return;
+            }
+            shenyuSniAsyncMapping.addSslProvider(domain, CertificateActivation.toProvider(validated));
+            if (Objects.nonNull(certificateCatalog)) {
+                certificateCatalog.register(CertificateActivation.snapshotFor(domain, validated));
+            }
+            IngressSecretCache.getInstance().putTlsRevision(namespace, ingressName, domain, material.getRevision());
+            LOG.info("Add ssl config for domain {}", domain);
+        } catch (CertificateValidationException e) {
+            LOG.error("Reject ssl config for domain {} from ingress {}/{}: {}", domain, namespace, ingressName, e.getMessage());
+            if (Objects.nonNull(certificateCatalog)) {
+                certificateCatalog.recordFailure(domain, e.getMessage());
+            }
+        }
+    }
+
+    private void removeTlsDomain(final String domain) {
+        shenyuSniAsyncMapping.removeSslCertificate(domain);
+        if (Objects.nonNull(certificateCatalog)) {
+            certificateCatalog.remove(domain);
+        }
+        LOG.info("Remove ssl config for domain {}", domain);
     }
 
     private void updateUpstreamFromEndpoints(final V1Ingress v1Ingress) {

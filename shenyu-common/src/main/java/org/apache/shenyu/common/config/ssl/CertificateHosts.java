@@ -1,0 +1,85 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.shenyu.common.config.ssl;
+
+import javax.naming.InvalidNameException;
+import javax.naming.ldap.LdapName;
+import javax.naming.ldap.Rdn;
+import java.security.cert.CertificateParsingException;
+import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * Derives the host names a certificate can serve from its subject alternative names and CN.
+ *
+ * <p>Only DNS names are returned. A certificate without subject alternative names falls back to its
+ * subject common names, which mirrors how browsers treat legacy certificates.</p>
+ */
+public final class CertificateHosts {
+
+    private static final int DNS_NAME_TYPE = 2;
+
+    private CertificateHosts() {
+    }
+
+    /**
+     * Get the DNS host names of a certificate.
+     *
+     * @param certificate the leaf certificate
+     * @return the host names, empty when the certificate has none
+     */
+    public static Set<String> of(final X509Certificate certificate) {
+        Set<String> hosts = new LinkedHashSet<>();
+        try {
+            Collection<List<?>> alternativeNames = certificate.getSubjectAlternativeNames();
+            if (Objects.nonNull(alternativeNames)) {
+                for (List<?> alternativeName : alternativeNames) {
+                    if (alternativeName.size() >= 2 && Integer.valueOf(DNS_NAME_TYPE).equals(alternativeName.get(0))) {
+                        hosts.add(String.valueOf(alternativeName.get(1)));
+                    }
+                }
+            }
+        } catch (CertificateParsingException e) {
+            hosts.clear();
+        }
+        if (hosts.isEmpty()) {
+            hosts.addAll(subjectCommonNames(certificate));
+        }
+        return Set.copyOf(hosts);
+    }
+
+    private static List<String> subjectCommonNames(final X509Certificate certificate) {
+        try {
+            LdapName name = new LdapName(certificate.getSubjectX500Principal().getName());
+            List<String> commonNames = new ArrayList<>();
+            for (Rdn rdn : name.getRdns()) {
+                if ("CN".equalsIgnoreCase(rdn.getType())) {
+                    commonNames.add(String.valueOf(rdn.getValue()));
+                }
+            }
+            return commonNames;
+        } catch (InvalidNameException e) {
+            return List.of();
+        }
+    }
+}
