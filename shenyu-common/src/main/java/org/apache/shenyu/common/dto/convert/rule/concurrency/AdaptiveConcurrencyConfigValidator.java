@@ -71,6 +71,7 @@ public final class AdaptiveConcurrencyConfigValidator {
         validateIntegerField(config, "initialLimit");
         validateLongField(config, "samplingIntervalMillis");
         validateIntegerField(config, "minSamples");
+        validateIntegerField(config, "probeIntervalWindows");
         validateIntegerField(config, "alpha");
         validateIntegerField(config, "beta");
         validateDoubleField(config, "backoffRatio");
@@ -152,6 +153,11 @@ public final class AdaptiveConcurrencyConfigValidator {
         if (minSamples < 1 || minSamples > AdaptiveConcurrencyConfig.MAX_ALLOWED_MIN_SAMPLES) {
             throw new IllegalArgumentException(PREFIX + "minSamples must be between 1 and "
                     + AdaptiveConcurrencyConfig.MAX_ALLOWED_MIN_SAMPLES);
+        }
+        int probeInterval = config.getProbeIntervalWindows();
+        if (probeInterval < 0 || probeInterval > AdaptiveConcurrencyConfig.MAX_ALLOWED_PROBE_INTERVAL_WINDOWS) {
+            throw new IllegalArgumentException(PREFIX + "probeIntervalWindows must be between 0 and "
+                    + AdaptiveConcurrencyConfig.MAX_ALLOWED_PROBE_INTERVAL_WINDOWS);
         }
     }
 

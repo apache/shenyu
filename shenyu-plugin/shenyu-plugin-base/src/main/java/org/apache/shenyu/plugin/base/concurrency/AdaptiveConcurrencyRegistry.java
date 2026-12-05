@@ -48,9 +48,12 @@ public final class AdaptiveConcurrencyRegistry implements AutoCloseable {
 
     private static final String RULE_GROUP_PREFIX = "rule:";
 
-    private static final AdaptiveConcurrencyRegistry INSTANCE = new AdaptiveConcurrencyRegistry(System::nanoTime, true);
+    private static final AdaptiveConcurrencyRegistry INSTANCE =
+            new AdaptiveConcurrencyRegistry(System::nanoTime, true, AdaptiveConcurrencyLimiter::randomJitterSeed);
 
     private final LongSupplier nanoClock;
+
+    private final LongSupplier jitterSeedSupplier;
 
     private final Object bindLock = new Object();
 
@@ -64,8 +67,11 @@ public final class AdaptiveConcurrencyRegistry implements AutoCloseable {
 
     private final AdaptiveConcurrencyMetrics metricsRegistration;
 
-    private AdaptiveConcurrencyRegistry(final LongSupplier nanoClock, final boolean registerMetrics) {
+    private AdaptiveConcurrencyRegistry(final LongSupplier nanoClock,
+                                        final boolean registerMetrics,
+                                        final LongSupplier jitterSeedSupplier) {
         this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
+        this.jitterSeedSupplier = Objects.requireNonNull(jitterSeedSupplier, "jitterSeedSupplier");
         this.metricsRegistration = registerMetrics ? AdaptiveConcurrencyMetrics.register(this::snapshots) : null;
     }
 
@@ -86,7 +92,7 @@ public final class AdaptiveConcurrencyRegistry implements AutoCloseable {
      * @return new standalone registry
      */
     public static AdaptiveConcurrencyRegistry create(final LongSupplier nanoClock, final boolean registerMetrics) {
-        return new AdaptiveConcurrencyRegistry(nanoClock, registerMetrics);
+        return new AdaptiveConcurrencyRegistry(nanoClock, registerMetrics, () -> 0L);
     }
 
     /**
@@ -111,7 +117,8 @@ public final class AdaptiveConcurrencyRegistry implements AutoCloseable {
                 detachRuleFromGroupLocked(ruleKey, previous.groupKey());
             }
             GroupEntry entry = groups.computeIfAbsent(targetGroup,
-                    key -> new GroupEntry(new AdaptiveConcurrencyLimiter(key, config, nanoClock)));
+                    key -> new GroupEntry(new AdaptiveConcurrencyLimiter(
+                            key, config, nanoClock, jitterSeedSupplier.getAsLong())));
             AdaptiveConcurrencyConfig canonical = entry.putRule(ruleKey, config);
             if (entry.hasConflictingBounds(config)) {
                 LOG.warn("Adaptive concurrency group '{}' has multiple rules with differing parameters; "
@@ -316,16 +323,36 @@ public final class AdaptiveConcurrencyRegistry implements AutoCloseable {
                 return false;
             }
             AdaptiveConcurrencyConfig canonical = ruleConfigs.firstEntry().getValue();
-            boolean limitsDiffer = canonical.getMinLimit() != incoming.getMinLimit()
+            return limitsDiffer(canonical, incoming)
+                    || windowDiffers(canonical, incoming)
+                    || tuningDiffers(canonical, incoming);
+        }
+
+        private static boolean limitsDiffer(final AdaptiveConcurrencyConfig canonical,
+                                            final AdaptiveConcurrencyConfig incoming) {
+            return canonical.getMinLimit() != incoming.getMinLimit()
                     || canonical.getMaxLimit() != incoming.getMaxLimit()
                     || canonical.resolveInitialLimit() != incoming.resolveInitialLimit();
-            boolean windowDiffers = canonical.getSamplingIntervalMillis() != incoming.getSamplingIntervalMillis()
-                    || canonical.getMinSamples() != incoming.getMinSamples();
-            boolean tuningDiffers = canonical.getAlpha() != incoming.getAlpha()
-                    || canonical.getBeta() != incoming.getBeta()
+        }
+
+        private static boolean windowDiffers(final AdaptiveConcurrencyConfig canonical,
+                                             final AdaptiveConcurrencyConfig incoming) {
+            return canonical.getSamplingIntervalMillis() != incoming.getSamplingIntervalMillis()
+                    || canonical.getMinSamples() != incoming.getMinSamples()
+                    || canonical.getProbeIntervalWindows() != incoming.getProbeIntervalWindows();
+        }
+
+        private static boolean tuningDiffers(final AdaptiveConcurrencyConfig canonical,
+                                             final AdaptiveConcurrencyConfig incoming) {
+            return tuningThresholdDiffers(canonical, incoming)
                     || Double.compare(canonical.getBackoffRatio(), incoming.getBackoffRatio()) != 0
                     || Double.compare(canonical.getDropRatioThreshold(), incoming.getDropRatioThreshold()) != 0;
-            return limitsDiffer || windowDiffers || tuningDiffers;
+        }
+
+        private static boolean tuningThresholdDiffers(final AdaptiveConcurrencyConfig canonical,
+                                                      final AdaptiveConcurrencyConfig incoming) {
+            return canonical.getAlpha() != incoming.getAlpha()
+                    || canonical.getBeta() != incoming.getBeta();
         }
     }
 }
