@@ -353,6 +353,12 @@ request forwarded without a cache lookup or fill, including requests rejected by
 these eligibility checks and requests bypassed because fill capacity is exhausted.
 See [configuration, isolation and lifecycle limits](../../../docs/ai-exact-response-cache.md).
 
+Semantic matching is a separate opt-in layer over the same exact entries. A
+semantic hit only selects an exact cache key, so isolation, header filtering and
+replay rules are unchanged. It requires an embedding provider and a bounded local
+index and is disabled by default. See
+[the semantic matching contract](../../../docs/ai-semantic-response-cache.md).
+
 ## Configuration and use
 
 Add the existing AI Proxy starter to the gateway. Its configuration registers

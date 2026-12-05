@@ -1,0 +1,65 @@
+{
+  "threshold": 0.95,
+  "cases": [
+    {
+      "id": "near-neighbor-hit",
+      "indexedTenant": "tenant-a",
+      "queryTenant": "tenant-a",
+      "indexedKnowledgeRevision": "rev-1",
+      "queryKnowledgeRevision": "rev-1",
+      "indexedVector": [0.98, 0.17],
+      "queryVector": [0.99, 0.12],
+      "expected": "HIT"
+    },
+    {
+      "id": "exact-vector-hit",
+      "indexedTenant": "tenant-a",
+      "queryTenant": "tenant-a",
+      "indexedKnowledgeRevision": "rev-1",
+      "queryKnowledgeRevision": "rev-1",
+      "indexedVector": [1.0, 0.0],
+      "queryVector": [1.0, 0.0],
+      "expected": "HIT"
+    },
+    {
+      "id": "changed-fact-miss",
+      "indexedTenant": "tenant-a",
+      "queryTenant": "tenant-a",
+      "indexedKnowledgeRevision": "rev-1",
+      "queryKnowledgeRevision": "rev-1",
+      "indexedVector": [1.0, 0.0],
+      "queryVector": [0.0, 1.0],
+      "expected": "MISS"
+    },
+    {
+      "id": "below-threshold-miss",
+      "indexedTenant": "tenant-a",
+      "queryTenant": "tenant-a",
+      "indexedKnowledgeRevision": "rev-1",
+      "queryKnowledgeRevision": "rev-1",
+      "indexedVector": [1.0, 0.0],
+      "queryVector": [0.6, 0.8],
+      "expected": "MISS"
+    },
+    {
+      "id": "tenant-boundary-miss",
+      "indexedTenant": "tenant-a",
+      "queryTenant": "tenant-b",
+      "indexedKnowledgeRevision": "rev-1",
+      "queryKnowledgeRevision": "rev-1",
+      "indexedVector": [1.0, 0.0],
+      "queryVector": [1.0, 0.0],
+      "expected": "MISS"
+    },
+    {
+      "id": "knowledge-revision-miss",
+      "indexedTenant": "tenant-a",
+      "queryTenant": "tenant-a",
+      "indexedKnowledgeRevision": "rev-1",
+      "queryKnowledgeRevision": "rev-2",
+      "indexedVector": [1.0, 0.0],
+      "queryVector": [1.0, 0.0],
+      "expected": "MISS"
+    }
+  ]
+}
