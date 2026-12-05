@@ -51,6 +51,37 @@ significant; register-apiDoc and register-discoveryConfig retain their historica
   transport/transient failures; report authentication, malformed payload and version
   errors explicitly. Do not spin indefinitely on a permanent rejection.
 
+Submission and delivery are separate stages; the client only observes the first one:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client SDK
+    participant A as Admin registry controller
+    participant P as Register publisher
+    participant S as URI register subscriber
+    participant R as Register service
+    participant DB as Admin storage
+    participant L as Data-changed listener
+    participant G as Gateway replica
+
+    C->>A: POST /shenyu-client/register-uri<br/>X-Access-Token, protocol version 1
+    A->>A: default namespace, access policy, fencing guard
+    A->>P: publish(URIRegisterDTO)
+    P-->>A: queued on the disruptor
+    A-->>C: "success"
+    Note over C,A: submission acknowledged only
+    P->>S: dispatch asynchronously
+    S->>R: registerURI grouped by rpcType and namespace
+    R->>DB: update the selector handle with upstreams
+    R->>L: DataChangedEvent(DISCOVER_UPSTREAM)
+    L-->>G: push configuration (WebSocket by default)
+    G->>G: replace the local cache
+    Note over C,G: accepted, persisted, synced and routable are four distinct states
+```
+
+The same separation applies to every registration path in the table below.
+
 ## HTTP endpoints
 
 | POST path | Request | Capability | Receiver behavior |
@@ -146,6 +177,21 @@ timeout; there is no fixed heartbeat TTL negotiated by HTTP v1. Stop sending bea
 on shutdown, deregister where supported, and verify eventual removal separately.
 New clients must not label a gateway as a business backend or guess a port before
 the server has bound it.
+
+The reported state is driven by the scheduled check, not by the beat response:
+
+```mermaid
+stateDiagram-v2
+    [*] --> ONLINE: first accepted beat
+    ONLINE --> ONLINE: scheduled check inside the timeout
+    ONLINE --> OFFLINE: last beat older than instanceHeartBeatTimeOut
+    OFFLINE --> ONLINE: next check after a new beat
+    OFFLINE --> DELETED: last beat older than deleteTimeout
+    DELETED --> [*]: retention TTL cleanup
+```
+
+Both timeouts are deployment configuration. A beat only records liveness; the
+scheduled check applies ONLINE, OFFLINE and DELETED.
 
 External discovery uses
 [InstanceEntity](../shenyu-registry/shenyu-registry-api/src/main/java/org/apache/shenyu/registry/api/entity/InstanceEntity.java)
