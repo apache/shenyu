@@ -232,5 +232,8 @@ unaffected: the gateway still reports the status the refusal carries.
 The remaining operational fields of https://github.com/apache/shenyu/issues/8125
 are not specified here: the fallback target references, the fallback reason, the
 request budget fields, the final status, and the attempt timing boundaries.
-They depend on decisions that are still open, including the audit schema
-version strategy and the provider-qualified target reference.
+They depend on decisions that are still open, including the provider-qualified
+target reference.
+
+The audit schema version strategy is not among them. This specification settles
+the version for this capability: the version stays unchanged, as described above.
