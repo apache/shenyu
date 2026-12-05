@@ -56,7 +56,6 @@ import org.apache.shenyu.admin.service.ShenyuDictService;
 import org.apache.shenyu.admin.service.configs.ConfigsExportImportEnum;
 import org.apache.shenyu.admin.service.configs.ConfigsExportImportHandler;
 import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
-import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.utils.ZipUtil;
 import org.apache.shenyu.admin.utils.ZipUtil.ZipItem;
 import org.apache.shenyu.common.constant.ExportImportConstants;
@@ -84,8 +83,6 @@ import java.util.stream.Collectors;
 public class ConfigsServiceImpl implements ConfigsService {
 
     private static final Logger LOG = LoggerFactory.getLogger(ConfigsServiceImpl.class);
-
-    private static final String EXPORT_PERMISSION = "system:manager:exportConfig";
 
     private static final Map<String, Integer> IMPORT_ORDER = Arrays.stream(ConfigsExportImportEnum.values())
             .collect(Collectors.toMap(ConfigsExportImportEnum::getConfigName, ConfigsExportImportEnum::getImportOrder));
@@ -172,8 +169,6 @@ public class ConfigsServiceImpl implements ConfigsService {
      */
     private final List<ConfigsExportImportHandler> configsExportImportHandlers;
 
-    private final NamespacePermissionResolver namespacePermissionResolver;
-
     public ConfigsServiceImpl(final AppAuthService appAuthService,
                                          final PluginService pluginService,
                                          final NamespacePluginService namespacePluginService,
@@ -185,8 +180,7 @@ public class ConfigsServiceImpl implements ConfigsService {
                                          final ProxySelectorService proxySelectorService,
                                          final DiscoveryService discoveryService,
                                          final DiscoveryUpstreamService discoveryUpstreamService,
-                                         final List<ConfigsExportImportHandler> configsExportImportHandlers,
-                                         final NamespacePermissionResolver namespacePermissionResolver) {
+                                         final List<ConfigsExportImportHandler> configsExportImportHandlers) {
         this.appAuthService = appAuthService;
         this.pluginService = pluginService;
         this.namespacePluginService = namespacePluginService;
@@ -200,7 +194,6 @@ public class ConfigsServiceImpl implements ConfigsService {
         this.discoveryUpstreamService = discoveryUpstreamService;
         this.configsExportImportHandlers = configsExportImportHandlers.stream()
                 .sorted(Comparator.comparingInt(c -> c.configsEnum().getImportOrder())).toList();
-        this.namespacePermissionResolver = namespacePermissionResolver;
     }
 
     @Override
@@ -229,8 +222,6 @@ public class ConfigsServiceImpl implements ConfigsService {
     
     @Override
     public ShenyuAdminResult configsExport(final String namespace) {
-        // an export without a namespace is not limited to one, which leaves only the grant of a global role to permit it
-        namespacePermissionResolver.requirePermission(namespace, EXPORT_PERMISSION);
         List<ZipUtil.ZipItem> zipItemList = Lists.newArrayList();
 
         for (ConfigsExportImportHandler configsExportImportHandler : configsExportImportHandlers) {
