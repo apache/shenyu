@@ -338,15 +338,16 @@ public final class AdaptiveConcurrencyLimiterTest {
     void testPermanentLatencyShiftRecoversViaPeriodicProbe() {
         AtomicLong clock = new AtomicLong(0L);
         AdaptiveConcurrencyConfig cfg = baseConfig(Mode.ENFORCE, 4, 60, 20);
+        cfg.setProbeIntervalWindows(60);
         AdaptiveConcurrencyLimiter limiter = new AdaptiveConcurrencyLimiter("perm-shift", cfg, clock::get);
 
         // Seed 10ms baseline.
         runWindow(limiter, clock, Mode.ENFORCE, 20, 25, 10L * MILLIS, 0);
         assertEquals(10L * MILLIS, limiter.getBaseRttNanos());
 
-        // Permanently shift upstream latency to 25ms -> contracts to minLimit=4, then probes at BASELINE_PROBE_INTERVAL_WINDOWS.
+        // Permanently shift upstream latency to 25ms -> contracts to minLimit=4, then probes at 60 windows.
         boolean collapsedToMin = false;
-        for (int w = 0; w < AdaptiveConcurrencyLimiter.BASELINE_PROBE_INTERVAL_WINDOWS + 8; w++) {
+        for (int w = 0; w < 68; w++) {
             int active = Math.min(limiter.getLimit(), 4);
             runWindow(limiter, clock, Mode.ENFORCE, limiter.getLimit(), 25, 25L * MILLIS, 0);
             if (limiter.getLimit() == cfg.getMinLimit() && active > 0) {
@@ -412,10 +413,11 @@ public final class AdaptiveConcurrencyLimiterTest {
     void testPreProbeCarryoverRequestsCannotFalselyReanchorBaseline() {
         AtomicLong clock = new AtomicLong(0L);
         AdaptiveConcurrencyConfig cfg = baseConfig(Mode.ENFORCE, 4, 60, 20);
+        cfg.setProbeIntervalWindows(60);
         AdaptiveConcurrencyLimiter limiter = new AdaptiveConcurrencyLimiter("carryover", cfg, clock::get);
 
         // Run 59 windows at 10ms so the next window triggers periodic baseline probing.
-        for (int w = 0; w < AdaptiveConcurrencyLimiter.BASELINE_PROBE_INTERVAL_WINDOWS - 1; w++) {
+        for (int w = 0; w < 59; w++) {
             runWindow(limiter, clock, Mode.ENFORCE, limiter.getLimit(), 25, 10L * MILLIS, 0);
         }
         assertEquals(10L * MILLIS, limiter.getBaseRttNanos());
@@ -452,9 +454,10 @@ public final class AdaptiveConcurrencyLimiterTest {
     void testStaleOlderWindowEvaluationCannotAbortNewlyStartedProbe() {
         AtomicLong clock = new AtomicLong(0L);
         AdaptiveConcurrencyConfig cfg = baseConfig(Mode.ENFORCE, 4, 60, 20);
+        cfg.setProbeIntervalWindows(60);
         AdaptiveConcurrencyLimiter limiter = new AdaptiveConcurrencyLimiter("stale-gen", cfg, clock::get);
 
-        for (int w = 0; w < AdaptiveConcurrencyLimiter.BASELINE_PROBE_INTERVAL_WINDOWS; w++) {
+        for (int w = 0; w < 60; w++) {
             runWindow(limiter, clock, Mode.ENFORCE, limiter.getLimit(), 25, 10L * MILLIS, 0);
         }
         assertEquals(cfg.getMinLimit(), limiter.getLimit(), "Expected limiter to be in probe mode");
@@ -470,9 +473,10 @@ public final class AdaptiveConcurrencyLimiterTest {
     void testExpiredProbeRestoresLimitOnAdmissionWithoutSampledCompletion() {
         AtomicLong clock = new AtomicLong(0L);
         AdaptiveConcurrencyConfig cfg = baseConfig(Mode.ENFORCE, 4, 60, 20);
+        cfg.setProbeIntervalWindows(60);
         AdaptiveConcurrencyLimiter limiter = new AdaptiveConcurrencyLimiter("expired-probe", cfg, clock::get);
 
-        for (int w = 0; w < AdaptiveConcurrencyLimiter.BASELINE_PROBE_INTERVAL_WINDOWS; w++) {
+        for (int w = 0; w < 60; w++) {
             runWindow(limiter, clock, Mode.ENFORCE, limiter.getLimit(), 25, 10L * MILLIS, 0);
         }
         assertEquals(cfg.getMinLimit(), limiter.getLimit());
@@ -500,22 +504,24 @@ public final class AdaptiveConcurrencyLimiterTest {
     void testSlowProbeAPermitDoesNotContaminateProbeB() {
         AtomicLong clock = new AtomicLong(0L);
         AdaptiveConcurrencyConfig cfg = baseConfig(Mode.ENFORCE, 4, 60, 20);
+        cfg.setProbeIntervalWindows(60);
         AdaptiveConcurrencyLimiter limiter = new AdaptiveConcurrencyLimiter("probe-epoch", cfg, clock::get);
 
         // Enter Probe A after 60 windows at 10ms.
-        for (int w = 0; w < AdaptiveConcurrencyLimiter.BASELINE_PROBE_INTERVAL_WINDOWS; w++) {
+        for (int w = 0; w < 60; w++) {
             runWindow(limiter, clock, Mode.ENFORCE, limiter.getLimit(), 25, 10L * MILLIS, 0);
         }
         assertEquals(cfg.getMinLimit(), limiter.getLimit());
 
-        // Acquire a slow permit during Probe A, complete Probe A without it, and advance until Probe B starts.
+        // Acquire a slow permit during Probe A, complete Probe A cleanly via MAX_PROBE_SAMPLES, and advance until Probe B starts.
         final AdaptiveConcurrencyPermit slowProbeAPermit = limiter.tryAcquire(Mode.ENFORCE);
         assertNotNull(slowProbeAPermit);
-        runWindow(limiter, clock, Mode.OBSERVE, cfg.getMinLimit(), 25, 10L * MILLIS, 0);
+        runWaveWithoutForcedRotation(limiter, clock, Mode.OBSERVE, cfg.getMinLimit(),
+                AdaptiveConcurrencyLimiter.MAX_PROBE_SAMPLES, 10L * MILLIS);
         assertEquals(10L * MILLIS, limiter.getBaseRttNanos());
         assertTrue(limiter.getLimit() >= 20);
 
-        for (int w = 0; w < AdaptiveConcurrencyLimiter.BASELINE_PROBE_INTERVAL_WINDOWS; w++) {
+        for (int w = 0; w < 60; w++) {
             runWindow(limiter, clock, Mode.OBSERVE, limiter.getLimit(), 25, 10L * MILLIS, 0);
         }
         assertEquals(cfg.getMinLimit(), limiter.getLimit(), "Expected limiter to enter Probe B");
@@ -530,6 +536,105 @@ public final class AdaptiveConcurrencyLimiterTest {
         assertEquals(10L * MILLIS, limiter.getBaseRttNanos());
         assertTrue(limiter.getLimit() >= 20);
         assertEquals(0, limiter.getInFlight());
+    }
+
+    @Test
+    void testProbeExitsImmediatelyAtProbeSamplesWithoutWaitingSamplingInterval() {
+        AtomicLong clock = new AtomicLong(0L);
+        AdaptiveConcurrencyConfig cfg = baseConfig(Mode.ENFORCE, 4, 60, 20);
+        cfg.setSamplingIntervalMillis(1000L);
+        cfg.setMinSamples(20);
+        cfg.setProbeIntervalWindows(10);
+        AdaptiveConcurrencyLimiter limiter = new AdaptiveConcurrencyLimiter("fast-probe", cfg, clock::get);
+
+        for (int w = 0; w < 10; w++) {
+            runWindow(limiter, clock, Mode.ENFORCE, limiter.getLimit(), 25, 20L * MILLIS, 0);
+        }
+        assertEquals(cfg.getMinLimit(), limiter.getLimit(), "Expected limiter to enter probe mode");
+
+        // Complete exactly MAX_PROBE_SAMPLES (8) at 20ms RTT in 2 waves (= 40ms << 1000ms sampling interval).
+        final long probeStartNanos = clock.get();
+        runWaveWithoutForcedRotation(limiter, clock, Mode.ENFORCE, cfg.getMinLimit(),
+                AdaptiveConcurrencyLimiter.MAX_PROBE_SAMPLES, 20L * MILLIS);
+        long probeElapsedNanos = clock.get() - probeStartNanos;
+        assertTrue(probeElapsedNanos < 200L * MILLIS,
+                "Probe should finish without waiting samplingIntervalMillis, took ns=" + probeElapsedNanos);
+        assertTrue(limiter.getLimit() >= 20, "Probe should restore normal limit immediately: " + limiter.getLimit());
+        assertEquals(0, limiter.getInFlight());
+    }
+
+    @Test
+    void testProbeCanBeDisabledWithZeroInterval() {
+        AtomicLong clock = new AtomicLong(0L);
+        AdaptiveConcurrencyConfig cfg = baseConfig(Mode.ENFORCE, 4, 60, 20);
+        cfg.setProbeIntervalWindows(0);
+        AdaptiveConcurrencyLimiter limiter = new AdaptiveConcurrencyLimiter("no-probe", cfg, clock::get);
+
+        for (int w = 0; w < 120; w++) {
+            runWindow(limiter, clock, Mode.ENFORCE, limiter.getLimit(), 25, 10L * MILLIS, 0);
+            assertTrue(limiter.getLimit() >= 20, "Disabled probing must never drop limit to minLimit at window " + w);
+        }
+        assertEquals(0L, limiter.snapshot().rejected());
+    }
+
+    @Test
+    void testProbeIntervalJitterDesynchronizesIndependentLimiters() {
+        AdaptiveConcurrencyConfig cfg = baseConfig(Mode.ENFORCE, 4, 60, 20);
+        cfg.setProbeIntervalWindows(40);
+        final int windowA = findFirstProbeWindow(cfg, 101L);
+        final int windowB = findFirstProbeWindow(cfg, 999L);
+
+        assertTrue(windowA >= 34 && windowA <= 46, "Jittered interval out of +-15% bounds: " + windowA);
+        assertTrue(windowB >= 34 && windowB <= 46, "Jittered interval out of +-15% bounds: " + windowB);
+        assertTrue(windowA != windowB, "Distinct jitter seeds should desynchronize probe entry");
+    }
+
+    @Test
+    void testObserveModePermanentLatencyShiftRecoversWithoutFalseProbeWouldReject() {
+        AtomicLong clock = new AtomicLong(0L);
+        AdaptiveConcurrencyConfig cfg = baseConfig(Mode.OBSERVE, 4, 60, 20);
+        cfg.setProbeIntervalWindows(60);
+        AdaptiveConcurrencyLimiter limiter = new AdaptiveConcurrencyLimiter("obs-shift", cfg, clock::get);
+
+        // Seed 10ms baseline under concurrency=20.
+        runWindow(limiter, clock, Mode.OBSERVE, 20, 25, 10L * MILLIS, 0);
+        assertEquals(10L * MILLIS, limiter.getBaseRttNanos());
+
+        // Permanent shift 10ms -> 25ms under sustained concurrency=20 in OBSERVE mode -> recovers after probe.
+        for (int w = 0; w < 75; w++) {
+            runWindow(limiter, clock, Mode.OBSERVE, 20, 25, 25L * MILLIS, 0);
+        }
+        assertEquals(25L * MILLIS, limiter.getBaseRttNanos(),
+                "OBSERVE mode pinned at minLimit must re-anchor baseline via periodic probe");
+        assertTrue(limiter.getLimit() >= 20,
+                "OBSERVE mode limit must recover above 20 after baseline shift, got: " + limiter.getLimit());
+
+        // Healthy OBSERVE traffic during a probe window must NOT record false would_reject counts.
+        AtomicLong cleanClock = new AtomicLong(0L);
+        AdaptiveConcurrencyConfig healthyCfg = baseConfig(Mode.OBSERVE, 4, 60, 20);
+        healthyCfg.setProbeIntervalWindows(5);
+        AdaptiveConcurrencyLimiter healthyObserve = new AdaptiveConcurrencyLimiter("obs-clean", healthyCfg, cleanClock::get);
+        for (int w = 0; w < 5; w++) {
+            runWindow(healthyObserve, cleanClock, Mode.OBSERVE, 10, 25, 10L * MILLIS, 0);
+        }
+        assertEquals(healthyCfg.getMinLimit(), healthyObserve.getLimit());
+        long wouldBeforeProbe = healthyObserve.snapshot().wouldReject();
+        runWaveWithoutForcedRotation(healthyObserve, cleanClock, Mode.OBSERVE, 10,
+                AdaptiveConcurrencyLimiter.MAX_PROBE_SAMPLES, 10L * MILLIS);
+        assertEquals(wouldBeforeProbe, healthyObserve.snapshot().wouldReject(),
+                "Temporary minLimit during probe must not inflate OBSERVE would_reject");
+    }
+
+    private static int findFirstProbeWindow(final AdaptiveConcurrencyConfig cfg, final long jitterSeed) {
+        AtomicLong clock = new AtomicLong(0L);
+        AdaptiveConcurrencyLimiter limiter = new AdaptiveConcurrencyLimiter("jitter", cfg, clock::get, jitterSeed);
+        for (int w = 1; w <= 60; w++) {
+            runWindow(limiter, clock, Mode.ENFORCE, limiter.getLimit(), 25, 10L * MILLIS, 0);
+            if (limiter.getLimit() == cfg.getMinLimit()) {
+                return w;
+            }
+        }
+        return -1;
     }
 
     private static AdaptiveConcurrencyConfig baseConfig(final Mode mode, final int min, final int max, final int initial) {

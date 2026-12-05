@@ -35,6 +35,8 @@ public final class AdaptiveConcurrencyPermit {
 
     private final long admittedProbeEpoch;
 
+    private final boolean enforced;
+
     private final AtomicBoolean sampled = new AtomicBoolean(false);
 
     private final AtomicBoolean released = new AtomicBoolean(false);
@@ -42,11 +44,13 @@ public final class AdaptiveConcurrencyPermit {
     AdaptiveConcurrencyPermit(final AdaptiveConcurrencyLimiter limiter,
                               final long acquiredNanos,
                               final int admittedInFlight,
-                              final long admittedProbeEpoch) {
+                              final long admittedProbeEpoch,
+                              final boolean enforced) {
         this.limiter = limiter;
         this.acquiredNanos = acquiredNanos;
         this.admittedInFlight = admittedInFlight;
         this.admittedProbeEpoch = admittedProbeEpoch;
+        this.enforced = enforced;
     }
 
     /**
@@ -55,7 +59,7 @@ public final class AdaptiveConcurrencyPermit {
     public void recordSuccess() {
         if (sampled.compareAndSet(false, true)) {
             long elapsed = Math.max(1L, limiter.nanoTime() - acquiredNanos);
-            limiter.recordSuccess(elapsed, admittedInFlight, admittedProbeEpoch);
+            limiter.recordSuccess(elapsed, admittedInFlight, admittedProbeEpoch, enforced);
         }
     }
 
@@ -64,7 +68,7 @@ public final class AdaptiveConcurrencyPermit {
      */
     public void recordDrop() {
         if (sampled.compareAndSet(false, true)) {
-            limiter.recordDrop(admittedInFlight, admittedProbeEpoch);
+            limiter.recordDrop(admittedInFlight, admittedProbeEpoch, enforced);
         }
     }
 

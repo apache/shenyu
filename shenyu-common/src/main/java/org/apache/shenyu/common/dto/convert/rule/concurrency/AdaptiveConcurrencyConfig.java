@@ -78,6 +78,16 @@ public class AdaptiveConcurrencyConfig {
     public static final int MAX_ALLOWED_MIN_SAMPLES = 10_000;
 
     /**
+     * Default number of evaluation windows between periodic baseline RTT probes (0 disables periodic probing).
+     */
+    public static final int DEFAULT_PROBE_INTERVAL_WINDOWS = 300;
+
+    /**
+     * Upper bound accepted for {@code probeIntervalWindows}.
+     */
+    public static final int MAX_ALLOWED_PROBE_INTERVAL_WINDOWS = 100_000;
+
+    /**
      * Default Vegas lower queue threshold.
      */
     public static final int DEFAULT_ALPHA = 3;
@@ -125,6 +135,8 @@ public class AdaptiveConcurrencyConfig {
     private long samplingIntervalMillis = DEFAULT_SAMPLING_INTERVAL_MILLIS;
 
     private int minSamples = DEFAULT_MIN_SAMPLES;
+
+    private int probeIntervalWindows = DEFAULT_PROBE_INTERVAL_WINDOWS;
 
     private int alpha = DEFAULT_ALPHA;
 
@@ -179,7 +191,10 @@ public class AdaptiveConcurrencyConfig {
     private boolean hasValidWindow() {
         boolean validInterval = samplingIntervalMillis >= MIN_SAMPLING_INTERVAL_MILLIS
                 && samplingIntervalMillis <= MAX_SAMPLING_INTERVAL_MILLIS;
-        return validInterval && minSamples >= 1 && minSamples <= MAX_ALLOWED_MIN_SAMPLES;
+        boolean validSamples = minSamples >= 1 && minSamples <= MAX_ALLOWED_MIN_SAMPLES;
+        boolean validProbe = probeIntervalWindows >= 0
+                && probeIntervalWindows <= MAX_ALLOWED_PROBE_INTERVAL_WINDOWS;
+        return validInterval && validSamples && validProbe;
     }
 
     private boolean hasValidVegasParameters() {
@@ -322,6 +337,24 @@ public class AdaptiveConcurrencyConfig {
     }
 
     /**
+     * Gets periodic baseline probe interval in evaluation windows (0 disables periodic probing).
+     *
+     * @return probe interval in windows
+     */
+    public int getProbeIntervalWindows() {
+        return probeIntervalWindows;
+    }
+
+    /**
+     * Sets periodic baseline probe interval in evaluation windows (0 disables periodic probing).
+     *
+     * @param probeIntervalWindows probe interval in windows
+     */
+    public void setProbeIntervalWindows(final int probeIntervalWindows) {
+        this.probeIntervalWindows = probeIntervalWindows;
+    }
+
+    /**
      * Gets Vegas alpha threshold.
      *
      * @return alpha
@@ -428,7 +461,8 @@ public class AdaptiveConcurrencyConfig {
                 && maxLimit == that.maxLimit
                 && Objects.equals(initialLimit, that.initialLimit);
         boolean sameWindow = samplingIntervalMillis == that.samplingIntervalMillis
-                && minSamples == that.minSamples;
+                && minSamples == that.minSamples
+                && probeIntervalWindows == that.probeIntervalWindows;
         return sameLimits && sameWindow;
     }
 
@@ -446,7 +480,7 @@ public class AdaptiveConcurrencyConfig {
     @Override
     public int hashCode() {
         return Objects.hash(mode, group, minLimit, maxLimit, initialLimit, samplingIntervalMillis,
-                minSamples, alpha, beta, backoffRatio, dropRatioThreshold, rejectStatusCode);
+                minSamples, probeIntervalWindows, alpha, beta, backoffRatio, dropRatioThreshold, rejectStatusCode);
     }
 
     @Override
@@ -459,6 +493,7 @@ public class AdaptiveConcurrencyConfig {
                 + ", initialLimit=" + initialLimit
                 + ", samplingIntervalMillis=" + samplingIntervalMillis
                 + ", minSamples=" + minSamples
+                + ", probeIntervalWindows=" + probeIntervalWindows
                 + ", alpha=" + alpha
                 + ", beta=" + beta
                 + ", backoffRatio=" + backoffRatio

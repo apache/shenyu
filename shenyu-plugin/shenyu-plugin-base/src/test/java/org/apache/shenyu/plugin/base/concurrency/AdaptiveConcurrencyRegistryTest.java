@@ -22,6 +22,7 @@ import org.apache.shenyu.common.dto.convert.rule.concurrency.AdaptiveConcurrency
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -132,6 +133,23 @@ public final class AdaptiveConcurrencyRegistryTest {
             registry.unbindSelector("sel-B");
             assertNull(registry.findBinding("rule-1"));
             assertEquals(0, registry.activeGroupCount());
+        }
+    }
+
+    @Test
+    void testSingletonRegistryEnablesNonZeroPerGroupProbeJitter() {
+        AdaptiveConcurrencyRegistry singleton = AdaptiveConcurrencyRegistry.getInstance();
+        try {
+            singleton.bindRule("jitter-rule-a", "sel-j", config(Mode.ENFORCE, "jitter-group-a", 2, 20, 5));
+            singleton.bindRule("jitter-rule-b", "sel-j", config(Mode.ENFORCE, "jitter-group-b", 2, 20, 5));
+            long seedA = singleton.findBinding("jitter-rule-a").limiter().jitterSeed();
+            long seedB = singleton.findBinding("jitter-rule-b").limiter().jitterSeed();
+            assertNotEquals(0L, seedA);
+            assertNotEquals(0L, seedB);
+            assertNotEquals(seedA, seedB);
+        } finally {
+            singleton.unbindRule("jitter-rule-a");
+            singleton.unbindRule("jitter-rule-b");
         }
     }
 
