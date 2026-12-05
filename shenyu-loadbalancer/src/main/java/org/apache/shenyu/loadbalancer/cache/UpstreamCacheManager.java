@@ -22,6 +22,7 @@ import com.google.common.collect.Maps;
 import org.apache.shenyu.common.concurrent.ShenyuThreadFactory;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.config.ShenyuConfig.UpstreamCheck;
+import org.apache.shenyu.common.dto.convert.rule.impl.ReadinessProbePolicy;
 import org.apache.shenyu.common.utils.MapUtils;
 import org.apache.shenyu.common.utils.Singleton;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
@@ -40,6 +41,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * this is upstream .
@@ -54,6 +56,11 @@ public final class UpstreamCacheManager {
     private static final Map<String, Boolean> LEGACY_GRAY_SELECTORS = Maps.newConcurrentMap();
 
     private final UpstreamLabelCache labelCache = new UpstreamLabelCache();
+
+    private final RegisteredReadiness readiness = new RegisteredReadiness();
+
+    // Routing pools coalesce equal endpoint identities. Keep the latest discovery rows for selectors advertising probes.
+    private final Map<String, List<Upstream>> registeredProbeSources = new HashMap<>();
 
     private UpstreamCheckTask task;
 
@@ -159,6 +166,16 @@ public final class UpstreamCacheManager {
      * @return a read-only snapshot of all healthy upstreams, or null when the selector has no healthy pool
      */
     public List<Upstream> findAllUpstreamListBySelectorId(final String selectorId) {
+        return readiness.filter(selectorId, getHealthySnapshot(selectorId));
+    }
+
+    /**
+     * Observe the read-only healthy pool before selector readiness, labels or gray routing narrow it.
+     *
+     * @param selectorId selector identifier
+     * @return the current healthy snapshot or null if the selector has no published pool
+     */
+    public List<Upstream> getHealthySnapshot(final String selectorId) {
         return task.getHealthySnapshot(selectorId);
     }
 
@@ -172,8 +189,8 @@ public final class UpstreamCacheManager {
      */
     public List<Upstream> findUpstreamListByLabels(final String selectorId, final Map<String, String> labels) {
         List<Upstream> cached = labelCache.get(selectorId, labels);
-        return Objects.nonNull(cached) ? cached
-                : List.copyOf(UpstreamLabelCache.filter(task.getHealthySnapshot(selectorId), labels));
+        return readiness.filter(selectorId, Objects.nonNull(cached) ? cached
+                : List.copyOf(UpstreamLabelCache.filter(task.getHealthySnapshot(selectorId), labels)));
     }
 
     /**
@@ -217,6 +234,8 @@ public final class UpstreamCacheManager {
      */
     public void removeByKey(final String key) {
         task.withBatch(() -> {
+            registeredProbeSources.remove(key);
+            readiness.members(key, Stream.empty());
             UPSTREAM_MAP.remove(key);
             LEGACY_GRAY_SELECTORS.remove(key);
             task.triggerRemoveAll(key);
@@ -233,6 +252,28 @@ public final class UpstreamCacheManager {
         task.withBatch(() -> doSubmit(selectorId, upstreamList));
     }
 
+    /**
+     * Apply the namespace's required readiness policies against the existing discovery cache.
+     * @param namespace namespace of the Divide plugin
+     * @param policies required selector policies
+     */
+    public void configureReadiness(final String namespace, final Map<String, ReadinessProbePolicy> policies) {
+        task.withLock(() -> {
+            readiness.configure(namespace, policies);
+            policies.keySet().forEach(id -> readiness.members(id, registeredProbeSources.getOrDefault(id, List.of()).stream()));
+        });
+    }
+
+    /**
+     * Recheck the originally selected target before a same-target retry dispatch.
+     * @param selectorId selector which made the original selection
+     * @param domain originally selected upstream origin
+     * @return whether business readiness allows another attempt
+     */
+    public boolean allowsReadinessRetry(final String selectorId, final String domain) {
+        return Objects.isNull(selectorId) || readiness.allowsDomain(selectorId, domain);
+    }
+
     private void doSubmit(final String selectorId, final List<Upstream> upstreamList) {
         List<Upstream> actualUpstreamList = Objects.isNull(upstreamList) ? Lists.newArrayList() : upstreamList;
 
@@ -243,6 +284,7 @@ public final class UpstreamCacheManager {
         }
 
         LEGACY_GRAY_SELECTORS.put(selectorId, actualUpstreamList.stream().anyMatch(Upstream::isGray));
+        reconcileProbeSources(selectorId, actualUpstreamList);
         initializeUpstreamHealthStatus(actualUpstreamList);
 
         Predicate<Upstream> admitted = upstream -> !upstream.isDraining() && upstream.isReady();
@@ -263,6 +305,15 @@ public final class UpstreamCacheManager {
 
         List<Upstream> healthyUpstreamList = task.getHealthyUpstreamListBySelectorId(selectorId);
         UPSTREAM_MAP.put(selectorId, Objects.isNull(healthyUpstreamList) ? Lists.newArrayList() : healthyUpstreamList);
+    }
+
+    private void reconcileProbeSources(final String selectorId, final List<Upstream> upstreams) {
+        if (upstreams.stream().anyMatch(upstream -> Objects.nonNull(upstream.getReadinessMembership()))) {
+            registeredProbeSources.put(selectorId, List.copyOf(upstreams));
+        } else {
+            registeredProbeSources.remove(selectorId);
+        }
+        readiness.members(selectorId, upstreams.stream());
     }
 
     private void removeStaleUpstreams(final String selectorId, final List<Upstream> actualUpstreamList,
@@ -300,6 +351,7 @@ public final class UpstreamCacheManager {
         upstreams.forEach(upstream -> {
             Upstream cached = existing.get(upstream.identity());
             if (Objects.nonNull(cached)) {
+                cached.setReadinessMembership(upstream.getReadinessMembership());
                 cached.setMetadata(Collections.unmodifiableMap(new HashMap<>(upstream.getMetadata())));
                 if (!cached.getLabels().equals(upstream.getLabels())) {
                     cached.setLabels(upstream.getLabels());

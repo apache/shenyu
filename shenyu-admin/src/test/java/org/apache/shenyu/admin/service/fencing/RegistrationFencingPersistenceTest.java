@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.service.fencing;
 
 import org.apache.shenyu.admin.config.properties.RegistrationFencingProperties;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessorHolder;
+import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryRelMapper;
@@ -44,11 +45,14 @@ import org.apache.shenyu.admin.service.permission.PluginDataPermissionChecker;
 import org.apache.shenyu.admin.service.publish.SelectorEventPublisher;
 import org.apache.shenyu.admin.service.register.FencedRegisterService;
 import org.apache.shenyu.admin.service.register.ShenyuClientRegisterDivideServiceImpl;
+import org.apache.shenyu.common.dto.DiscoverySyncData;
+import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.register.common.dto.URIRegisterDTO;
 import org.apache.shenyu.register.common.enums.EventType;
 import org.apache.shenyu.register.common.protocol.RegistrationFencingProtocol;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mybatis.spring.SqlSessionFactoryBean;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.context.ApplicationEventPublisher;
@@ -152,6 +156,66 @@ final class RegistrationFencingPersistenceTest {
         } finally {
             database.close();
         }
+    }
+
+    @Test
+    void registrationPublishesOnlyTheCurrentDeclarationAndKeepsIndependentSignals() throws Exception {
+        TestDatabase database = new TestDatabase();
+        try {
+            database.seedTargetSource();
+            database.seedOwnership();
+            database.jdbc.update("UPDATE discovery_upstream SET props=? WHERE id='fencing-upstream'", "{\"warmup\":\"20\"}");
+            RegistrationFencingService admin = database.service(database.readinessWriter());
+            RegistrationFencingProtocol.SessionData session = admin.acquire(acquire(STARTUP_A, "0"), PRINCIPAL).data();
+            URIRegisterDTO payload = uri();
+            payload.setReadinessProbe(Map.of("type", "HTTP", "method", "GET", "path", "/readyz", "expectedStatus", "200"));
+            assertEquals(RegistrationFencingProtocol.OK, admin.mutate(new RegistrationFencingProtocol.MutationRequest(
+                    DOMAIN, session.sessionId(), SELECTOR_ID, session.generation(), "1", REGISTER, payload), PRINCIPAL).code());
+            assertEquals("GET /readyz 200", capability(database));
+            assertMutation(admin, session, "2", HEARTBEAT, EventType.HEARTBEAT);
+            assertMutation(admin, session, "3", UPDATE, EventType.NOT_READY);
+            assertMutation(admin, session, "4", UPDATE, EventType.READY);
+            assertEquals("GET /readyz 200", capability(database));
+            payload.setReadinessProbe(Map.of("type", "unknown"));
+            assertEquals(RegistrationFencingProtocol.INVALID_REQUEST, admin.mutate(new RegistrationFencingProtocol.MutationRequest(
+                    DOMAIN, session.sessionId(), SELECTOR_ID, session.generation(), "5", REGISTER, payload), PRINCIPAL).code());
+            assertEquals("GET /readyz 200", capability(database));
+            payload.setReadinessProbe(Map.of("type", "TCP"));
+            assertEquals(RegistrationFencingProtocol.OK, admin.mutate(new RegistrationFencingProtocol.MutationRequest(
+                    DOMAIN, session.sessionId(), SELECTOR_ID, session.generation(), "5", REGISTER, payload), PRINCIPAL).code());
+            assertEquals("TCP", capability(database));
+            assertMutation(admin, session, "6", REGISTER, EventType.REGISTER);
+            org.junit.jupiter.api.Assertions.assertNull(capability(database));
+            assertReadiness(database, false, false);
+        } finally {
+            database.close();
+        }
+    }
+
+    @Test
+    void unfencedRegisterPublishesPersistedDeclarationThroughDiscoverySync() throws Exception {
+        TestDatabase database = new TestDatabase();
+        try {
+            database.seedTargetSource();
+            URIRegisterDTO payload = uri();
+            payload.setReadinessProbe(Map.of("type", "TCP"));
+            database.readinessWriter().registerURIWithoutFallback("/fenced", List.of(payload), SYS_DEFAULT_NAMESPACE_ID);
+            assertEquals("TCP", capability(database));
+            ArgumentCaptor<DataChangedEvent> change = ArgumentCaptor.forClass(DataChangedEvent.class);
+            verify(database.events).publishEvent(change.capture());
+            assertEquals(ConfigGroupEnum.DISCOVER_UPSTREAM, change.getValue().getGroupKey());
+            DiscoverySyncData synchronizedSelector = (DiscoverySyncData) change.getValue().getSource().get(0);
+            assertEquals(SELECTOR_ID, synchronizedSelector.getSelectorId());
+            assertEquals(SYS_DEFAULT_NAMESPACE_ID, synchronizedSelector.getNamespaceId());
+            assertEquals("TCP", GsonUtils.getInstance().convertToMap(synchronizedSelector.getUpstreamDataList().get(0).getProps()).get("readinessProbe"));
+        } finally {
+            database.close();
+        }
+    }
+
+    private Object capability(final TestDatabase database) {
+        String props = database.jdbc.queryForObject("SELECT props FROM discovery_upstream WHERE id='fencing-upstream'", String.class);
+        return GsonUtils.getInstance().convertToMap(props).get("readinessProbe");
     }
 
     private void assertMutation(final RegistrationFencingService admin, final RegistrationFencingProtocol.SessionData session,
@@ -349,6 +413,8 @@ final class RegistrationFencingPersistenceTest {
 
     private static final class TestDatabase {
 
+        private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
+
         private final DriverManagerDataSource dataSource;
 
         private final JdbcTemplate jdbc;
@@ -463,7 +529,7 @@ final class RegistrationFencingPersistenceTest {
             ReflectionTestUtils.setField(writer, "pluginMapper", plugins);
             ReflectionTestUtils.setField(writer, "namespacePluginRelMapper", namespacePlugins);
             ReflectionTestUtils.setField(writer, "upstreamCheckService", mock(UpstreamCheckService.class));
-            ReflectionTestUtils.setField(writer, "eventPublisher", mock(ApplicationEventPublisher.class));
+            ReflectionTestUtils.setField(writer, "eventPublisher", events);
             ReflectionTestUtils.setField(writer, "transactionManager", new DataSourceTransactionManager(dataSource));
             return writer;
         }

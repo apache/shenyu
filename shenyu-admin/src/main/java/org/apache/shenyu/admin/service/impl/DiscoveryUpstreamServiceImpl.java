@@ -50,6 +50,7 @@ import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
+import org.apache.shenyu.common.dto.convert.rule.impl.ReadinessProbePolicy;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -551,6 +552,21 @@ public class DiscoveryUpstreamServiceImpl implements DiscoveryUpstreamService {
         updateUpstreamProps(selectorId, url, props -> {
             props.remove(DRAINING_PROP_KEY);
             props.remove(NOT_READY_PROP_KEY);
+        });
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void markRegisteredBySelectorIdAndUrl(final String selectorId, final String url, final String descriptor) {
+        registrationFencingGuard.assertSelectorAddressWriteAllowed(selectorId, url);
+        updateUpstreamProps(selectorId, url, props -> {
+            props.remove(DRAINING_PROP_KEY);
+            props.remove(NOT_READY_PROP_KEY);
+            if (Objects.isNull(descriptor)) {
+                props.remove(ReadinessProbePolicy.CAPABILITY);
+            } else {
+                props.put(ReadinessProbePolicy.CAPABILITY, descriptor);
+            }
         });
     }
 
