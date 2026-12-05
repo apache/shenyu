@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests the Prometheus query request at the HTTP boundary.
@@ -153,10 +154,9 @@ class PrometheusMetricsProviderTest {
             assertNull(provider.getMetricDataByQuery(METRIC, "up"));
             statusRef.set(200);
 
-            // Error status, warnings, multi-series vector, empty/short/missing-timestamp/non-finite inputs
+            // Error status, multi-series vector, empty/short/missing-timestamp/non-finite inputs
             for (String body : new String[]{
                     "{\"status\":\"error\"}",
-                    "{\"status\":\"success\",\"warnings\":[\"partial result\"],\"data\":{\"resultType\":\"vector\",\"result\":[{\"value\":[1700000090,\"0\"]}]}}",
                     "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"value\":[1700000090,\"0\"]},{\"value\":[1700000090,\"8\"]}]}}",
                     "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"value\":[1700000090,\"8\"]},{\"value\":[1700000090,\"0\"]}]}}",
                     "{\"status\":\"success\",\"data\":{\"result\":[]}}",
@@ -168,6 +168,16 @@ class PrometheusMetricsProviderTest {
                 responseRef.set(body.getBytes(StandardCharsets.UTF_8));
                 assertNull(provider.getMetricDataByQuery(METRIC, "up"), "Expected null for payload: " + body);
             }
+
+            // Response with Prometheus warnings retains parsed sample flagged with hasWarnings=true
+            responseRef.set(("{\"status\":\"success\",\"warnings\":[\"partial result\"],"
+                    + "\"data\":{\"resultType\":\"vector\",\"result\":[{\"value\":[1700000090,\"92\"]}]}}")
+                    .getBytes(StandardCharsets.UTF_8));
+            MetricData warned = provider.getMetricDataByQuery(METRIC, "up");
+            assertNotNull(warned);
+            assertEquals(92.0D, warned.value());
+            assertEquals(Instant.ofEpochMilli(1_700_000_090_000L), warned.sampleTime());
+            assertTrue(warned.hasWarnings());
 
             // Valid scalar result is accepted with its parsed sample timestamp
             responseRef.set("{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[1700000095.5,\"4\"]}}"

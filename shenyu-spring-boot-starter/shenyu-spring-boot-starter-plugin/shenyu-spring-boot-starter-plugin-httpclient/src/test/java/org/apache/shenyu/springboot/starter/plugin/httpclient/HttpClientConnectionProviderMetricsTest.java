@@ -31,15 +31,17 @@ import reactor.netty.Connection;
 import reactor.netty.DisposableServer;
 import reactor.netty.http.client.HttpClient;
 import reactor.netty.http.server.HttpServer;
-import reactor.netty.internal.shaded.reactor.pool.PoolAcquirePendingLimitException;
-import reactor.netty.internal.shaded.reactor.pool.PoolAcquireTimeoutException;
+import reactor.netty.resources.ConnectionPoolMetrics;
 import reactor.netty.resources.ConnectionProvider;
 
+import java.lang.reflect.Constructor;
+import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -130,13 +132,13 @@ public final class HttpClientConnectionProviderMetricsTest {
             assertEquals(0L, exported.getPendingAcquires());
 
             // Pending limit rejection
-            doReturn(Mono.error(new RuntimeException(new PoolAcquirePendingLimitException(32))))
+            doReturn(Mono.error(new RuntimeException(newPoolPendingLimitException(32))))
                     .when(delegate).acquire(any(), any(), any(), any());
             provider.acquire(null, null, null, null).onErrorComplete().block(Duration.ofSeconds(5));
             assertEquals(1L, exported.getOutcomeCount(Outcome.REJECTED));
 
             // Acquire timeout
-            doReturn(Mono.error(new PoolAcquireTimeoutException(Duration.ofMillis(100))))
+            doReturn(Mono.error(new TimeoutException("acquire timeout")))
                     .when(delegate).acquire(any(), any(), any(), any());
             provider.acquire(null, null, null, null).onErrorComplete().block(Duration.ofSeconds(5));
             assertEquals(1L, exported.getOutcomeCount(Outcome.TIMEOUT));
@@ -242,6 +244,84 @@ public final class HttpClientConnectionProviderMetricsTest {
             if (Objects.nonNull(remaining)) {
                 remaining.unregister();
             }
+        }
+    }
+
+    @Test
+    public void testTracksPendingAcquiresWithPoolMetricsTrueAndNoExternalRegistry() throws Exception {
+        String metricPool = "no-ext-registry-" + UUID.randomUUID();
+        HttpClientProperties props = new HttpClientProperties();
+        HttpClientProperties.Pool pool = props.getPool();
+        pool.setName(metricPool);
+        pool.setType(HttpClientProperties.Pool.PoolType.FIXED);
+        pool.setMaxConnections(1);
+        pool.setPendingAcquireMaxCount(2);
+        pool.setAcquireTimeout(5000L);
+        pool.setMetrics(true);
+
+        CountDownLatch holdOpen = new CountDownLatch(1);
+        Sinks.Empty<Void> serverRelease = Sinks.empty();
+        DisposableServer server = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((req, res) -> {
+                    holdOpen.countDown();
+                    return res.sendString(serverRelease.asMono().thenReturn("ok"));
+                })
+                .bindNow();
+        ConnectionProvider meteredProvider = new HttpClientFactory(props, null, new ServerProperties())
+                .buildConnectionProvider(pool);
+        try {
+            HttpClientPoolAutoscalingMetrics exported = findPool(metricPool);
+            assertNotNull(exported);
+            HttpClient client = HttpClient.create(meteredProvider);
+            final Disposable held = client.get().uri("http://127.0.0.1:" + server.port() + "/hold")
+                    .responseContent().aggregate().asString().subscribe();
+            assertTrue(holdOpen.await(5, TimeUnit.SECONDS));
+
+            final Disposable queued = client.get().uri("http://127.0.0.1:" + server.port() + "/queued")
+                    .responseContent().aggregate().asString().subscribe();
+            awaitPending(exported, 1L);
+            assertTrue(exported.getPendingAcquires() >= 1L);
+            serverRelease.tryEmitEmpty();
+            awaitPending(exported, 0L);
+            queued.dispose();
+            held.dispose();
+        } finally {
+            serverRelease.tryEmitEmpty();
+            meteredProvider.disposeLater().block(Duration.ofSeconds(5));
+            server.disposeNow(Duration.ofSeconds(5));
+            Metrics.globalRegistry.getMeters().stream()
+                    .filter(m -> metricPool.equals(m.getId().getTag("name")))
+                    .forEach(m -> Metrics.globalRegistry.remove(m.getId()));
+        }
+    }
+
+    @Test
+    public void testAutoscalingMeterRegistrarSeparatesHttp1AndHttp2Pools() {
+        String poolName = "h2-key-" + UUID.randomUUID();
+        HttpClientPoolAutoscalingMetrics exported = new HttpClientPoolAutoscalingMetrics(poolName, 16, 32);
+        HttpClientFactory.AutoscalingMeterRegistrar registrar = new HttpClientFactory.AutoscalingMeterRegistrar(exported);
+        ConnectionPoolMetrics http1 = mock(ConnectionPoolMetrics.class);
+        ConnectionPoolMetrics http2 = mock(ConnectionPoolMetrics.class);
+        when(http1.pendingAcquireSize()).thenReturn(2);
+        when(http2.pendingAcquireSize()).thenReturn(3);
+        InetSocketAddress addr = InetSocketAddress.createUnresolved("127.0.0.1", 8080);
+
+        registrar.registerMetrics(poolName, "same-id", addr, http1);
+        registrar.registerMetrics("http2." + poolName, "same-id", addr, http2);
+        assertEquals(5L, exported.getPendingAcquires());
+
+        registrar.deRegisterMetrics("http2." + poolName, "same-id", addr);
+        assertEquals(2L, exported.getPendingAcquires());
+    }
+
+    private Throwable newPoolPendingLimitException(final int maxPending) {
+        try {
+            Class<?> type = Class.forName("reactor.netty.internal.shaded.reactor.pool.PoolAcquirePendingLimitException");
+            Constructor<?> ctor = type.getDeclaredConstructor(int.class);
+            ctor.setAccessible(true);
+            return (Throwable) ctor.newInstance(maxPending);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("Failed to construct PoolAcquirePendingLimitException", e);
         }
     }
 
