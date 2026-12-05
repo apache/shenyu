@@ -40,7 +40,10 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.time.Duration;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -248,5 +251,41 @@ public final class RewritePluginTest {
     @Test
     public void testGetOrder() {
         assertEquals(rewritePlugin.getOrder(), 90);
+    }
+
+    @Test
+    public void shouldFinishWhenRewriteRegexHasNestedQuantifiers() {
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"((a+)+)+b\",\"replace\":\"X\"}");
+        RewriteHandle rewriteHandle = GsonUtils.getGson().fromJson(data.getHandle(), RewriteHandle.class);
+        RewritePluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(data), rewriteHandle);
+        final String path = "/" + "a".repeat(28);
+        final ServerWebExchange nested = MockServerWebExchange.from(MockServerHttpRequest.get(path).build());
+        nested.getAttributes().put(Constants.CONTEXT, new ShenyuContext());
+        when(chain.execute(nested)).thenReturn(Mono.empty());
+        assertTimeoutPreemptively(Duration.ofSeconds(2), () ->
+                StepVerifier.create(rewritePlugin.doExecute(nested, chain, new SelectorData(), data))
+                        .expectSubscription()
+                        .verifyComplete());
+        assertEquals(path, nested.getAttributes().get(Constants.REWRITE_URI));
+        verify(chain).execute(nested);
+    }
+
+    @Test
+    public void shouldRewriteWhenNestedQuantifierRegexMatches() {
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"((a+)+)+b\",\"replace\":\"X\"}");
+        RewriteHandle rewriteHandle = GsonUtils.getGson().fromJson(data.getHandle(), RewriteHandle.class);
+        RewritePluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(data), rewriteHandle);
+        final String path = "/" + "a".repeat(28) + "b";
+        final ServerWebExchange nested = MockServerWebExchange.from(MockServerHttpRequest.get(path).build());
+        nested.getAttributes().put(Constants.CONTEXT, new ShenyuContext());
+        when(chain.execute(nested)).thenReturn(Mono.empty());
+        assertTimeoutPreemptively(Duration.ofSeconds(2), () ->
+                StepVerifier.create(rewritePlugin.doExecute(nested, chain, new SelectorData(), data))
+                        .expectSubscription()
+                        .verifyComplete());
+        assertEquals("/X", nested.getAttributes().get(Constants.REWRITE_URI));
+        verify(chain).execute(nested);
     }
 }
