@@ -38,10 +38,24 @@ outcome: `success`, `tool_error`, `error`, `timeout`, `cancelled`, `rejected` or
 `rate_limited`. `reason` classifies why the request ended.
 
 `shenyu_agent_ai_attempts_total` counts one upstream attempt that actually ran.
-`kind` is `primary`, `retry`, `fallback` or `repair`. An attempt that was
-refused locally and never reached the upstream is not an attempt and is not
-counted: the refusal happens before the attempt is registered, so it leaves
-neither a counter increment nor an attempt record.
+`kind` is `primary`, `retry`, `fallback` or `repair`.
+
+Whether a locally refused request counts as an attempt depends on whether
+[#8893](https://github.com/apache/shenyu/pull/8893) has landed:
+
+- **Before #8893 merges.** The attempt is registered before the transport is
+  called, so a request the transport refuses locally still increments the
+  counter with a `primary` kind and a failed outcome, even though no upstream
+  request was sent. The counter is therefore a count of *attempts started*,
+  not of upstream requests actually made.
+- **After #8893 merges.** The transport checks the request before the attempt is
+  registered, so a locally refused request leaves neither a counter increment
+  nor an attempt record.
+
+The distinction matters for every ratio in this document that uses the attempt
+counter as its denominator, because the two populations differ by the locally
+refused requests. Read the "Derived rates" section below for what each ratio
+means under each state.
 
 `shenyu_agent_request_latency_millis` measures the logical request, from the
 subscription that started it to its terminal signal. It includes backoff and
@@ -105,11 +119,22 @@ provider_availability = sum(shenyu_agent_ai_attempts_total{outcome="success"})
                        / sum(shenyu_agent_ai_attempts_total)
 ```
 
-The denominator is the declared provider-attempt population. A request that
-was rejected locally never became an attempt and is therefore excluded, as the
-contract requires. This ratio is only meaningful while that exclusion holds,
-which is the behaviour delivered by
-[#8893](https://github.com/apache/shenyu/pull/8893).
+The denominator is the declared provider-attempt population. Whether a locally
+rejected request is part of that population depends on whether
+[#8893](https://github.com/apache/shenyu/pull/8893) has landed:
+
+- **After #8893 merges.** A request rejected locally never became an attempt
+  and is excluded, so the denominator is exactly the set of attempts that could
+  have reached a provider. This is the population the ratio is meant to
+  describe.
+- **Before #8893 merges.** A locally rejected request is counted as a failed
+  `primary` attempt, so the denominator also contains attempts that never
+  reached a provider. The ratio is then pessimistic: it understates
+  availability by the share of locally rejected requests, and it is not
+  comparable with a ratio computed after #8893 merges.
+
+Read the ratio with that difference in mind, and re-read it after #8893 lands
+before comparing two periods.
 
 ### Unsupported capabilities
 
