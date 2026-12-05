@@ -182,6 +182,7 @@ public final class MetricsMonitorTest {
         final MetricData metricData = new MetricData(METRIC_NAME, value);
         when(scaleRuleCache.getAllRules()).thenReturn(List.of(rule));
         when(metricsProvider.getMetricData(METRIC_NAME)).thenReturn(metricData);
+        when(metricsProvider.getFreshMetricData(METRIC_NAME)).thenReturn(metricData);
         return metricData;
     }
 

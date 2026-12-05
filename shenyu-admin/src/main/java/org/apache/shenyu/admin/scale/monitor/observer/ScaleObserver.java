@@ -132,7 +132,7 @@ public class ScaleObserver implements Observer {
             return;
         }
         if (summary.hasScaleDown) {
-            actuateScaleDown(summary, now, writeGate);
+            actuateScaleDown(observations, summary, now, writeGate);
         }
     }
 
@@ -185,7 +185,8 @@ public class ScaleObserver implements Observer {
         }
     }
 
-    private void actuateScaleDown(final RoundSummary summary,
+    private void actuateScaleDown(final List<RuleObservation> observations,
+                                  final RoundSummary summary,
                                   final Instant now,
                                   final Predicate<BooleanSupplier> writeGate) {
         if (summary.hasMissingMetric) {
@@ -196,7 +197,9 @@ public class ScaleObserver implements Observer {
             LOG.info("Skipping scale-down because another enabled rule is above its minimum threshold");
             return;
         }
-        if (isWithinScaleDownCooldown(now) || isVetoedByActiveStreams(now)) {
+        if (isWithinScaleDownCooldown(now)
+                || isVetoedByActiveStreams(now)
+                || isVetoedByStaleRuleSources(observations, now)) {
             return;
         }
         if (applyAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN), writeGate)) {
@@ -240,6 +243,39 @@ public class ScaleObserver implements Observer {
             return true;
         }
         return false;
+    }
+
+    private boolean isVetoedByStaleRuleSources(final List<RuleObservation> observations, final Instant now) {
+        if (Objects.isNull(scaleProperties) || scaleProperties.getMaxMetricStalenessMs() <= 0L) {
+            return false;
+        }
+        if (Objects.isNull(metricsProvider)) {
+            LOG.warn("Skipping scale-down: metrics provider is unavailable for source freshness check");
+            return true;
+        }
+        for (RuleObservation observation : observations) {
+            String metricName = observation.rule().getMetricName();
+            MetricData fresh = metricsProvider.getFreshMetricData(metricName);
+            if (Objects.isNull(fresh) || isDegraded(fresh, now)) {
+                LOG.warn("Skipping scale-down: rule metric {} is missing, stale, or warned under source freshness check",
+                        metricName);
+                return true;
+            }
+            ScaleAction refreshedAction = ruleEvaluator.evaluate(fresh, observation.rule());
+            if (!isStillEligibleForScaleDown(refreshedAction, observation.rule())) {
+                LOG.info("Skipping scale-down: refreshed rule metric {} is no longer eligible for scale-down",
+                        metricName);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isStillEligibleForScaleDown(final ScaleAction action, final ScaleRuleDO rule) {
+        if (isAction(action, ScaleAction.ActionType.SCALE_UP)) {
+            return false;
+        }
+        return StringUtils.isBlank(rule.getMinimum()) || isAction(action, ScaleAction.ActionType.SCALE_DOWN);
     }
 
     private boolean applyAction(final ScaleAction action, final Predicate<BooleanSupplier> writeGate) {

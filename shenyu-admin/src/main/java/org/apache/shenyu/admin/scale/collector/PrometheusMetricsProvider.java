@@ -53,13 +53,38 @@ public class PrometheusMetricsProvider implements MetricsProvider {
 
     private static final long MILLIS_PER_SECOND_LONG = 1000L;
 
+    private static final long MILLIS_PER_MINUTE = 60_000L;
+
+    private static final long MILLIS_PER_HOUR = 3_600_000L;
+
+    private static final long MILLIS_PER_DAY = 86_400_000L;
+
+    private static final long MILLIS_PER_WEEK = 604_800_000L;
+
+    private static final long MILLIS_PER_YEAR = 31_536_000_000L;
+
     private static final int SECONDS_SCALE = 3;
+
+    private static final int DURATION_UNIT_GROUP = 3;
+
+    private static final int RHS_SELECTOR_GROUP = 3;
 
     private static final long MAX_FUTURE_SKEW_SECONDS = 60L;
 
     private static final String RESULT_TYPE_SCALAR = "scalar";
 
     private static final String RESULT_TYPE_VECTOR = "vector";
+
+    private static final String AND_JOIN = " and ";
+
+    private static final Map<String, Long> DURATION_UNIT_MILLIS = Map.of(
+            "ms", 1L,
+            "s", MILLIS_PER_SECOND_LONG,
+            "m", MILLIS_PER_MINUTE,
+            "h", MILLIS_PER_HOUR,
+            "d", MILLIS_PER_DAY,
+            "w", MILLIS_PER_WEEK,
+            "y", MILLIS_PER_YEAR);
 
     private static final Pattern TIMESTAMP_CALL_PATTERN = Pattern.compile("\\btimestamp\\s*\\(");
 
@@ -68,6 +93,19 @@ public class PrometheusMetricsProvider implements MetricsProvider {
 
     private static final Pattern SINGLE_SELECTOR_PATTERN =
             Pattern.compile("^\\s*[a-zA-Z_:][a-zA-Z0-9_:]*(?:\\s*\\{[^}]*\\})?\\s*$");
+
+    private static final Pattern RATE_WRAPPER_PATTERN =
+            Pattern.compile("^\\s*(?:rate|irate|increase)\\s*\\(([^\\[\\]()]+)\\[[^\\]]+\\]\\s*\\)\\s*$");
+
+    private static final Pattern LAST_OVER_TIME_PATTERN = Pattern.compile(
+            "^\\s*last_over_time\\s*\\(([^\\[\\]()]+)\\[([0-9]+)(ms|s|m|h|d|w|y)\\]\\s*\\)\\s*$");
+
+    private static final Pattern FILTERED_SELECTOR_PATTERN = Pattern.compile(
+            "^\\s*([a-zA-Z_:][a-zA-Z0-9_:]*(?:\\s*\\{[^}]*\\})?)\\s+and\\s+"
+                    + "(?:((?:on|ignoring)\\s*\\([^()]*\\))\\s+)?"
+                    + "\\(?\\s*([a-zA-Z_:][a-zA-Z0-9_:]*(?:\\s*\\{[^}]*\\})?)"
+                    + "(?:\\s*(?:==|!=|<=|>=|<|>)\\s*[-+]?[0-9]+(?:\\.[0-9]+)?)?\\s*\\)?\\s*$",
+            Pattern.CASE_INSENSITIVE);
 
     private final PrometheusProperties prometheusProperties;
 
@@ -92,13 +130,30 @@ public class PrometheusMetricsProvider implements MetricsProvider {
 
     @Override
     public MetricData getMetricData(final String metricName) {
+        String queryTemplate = resolveQueryTemplate(metricName);
+        return Objects.isNull(queryTemplate) ? null : getMetricDataByQuery(metricName, queryTemplate);
+    }
+
+    /**
+     * Resolve a configured PromQL query template by logical metric name and enforce
+     * source scrape freshness against {@code maxMetricStalenessMs}.
+     *
+     * @param metricName logical metric name
+     * @return fresh metric sample, or {@code null} on missing template, error, empty result, or stale source sample
+     */
+    public MetricData getFreshMetricData(final String metricName) {
+        String queryTemplate = resolveQueryTemplate(metricName);
+        return Objects.isNull(queryTemplate) ? null : getFreshMetricDataByQuery(metricName, queryTemplate);
+    }
+
+    private String resolveQueryTemplate(final String metricName) {
         Map<String, String> queries = prometheusProperties.getQueries();
         String queryTemplate = Objects.nonNull(queries) ? queries.get(metricName) : null;
         if (StringUtils.isBlank(queryTemplate)) {
             LOG.error("No query template found for metric: {}", metricName);
             return null;
         }
-        return getMetricDataByQuery(metricName, queryTemplate);
+        return queryTemplate;
     }
 
     /**
@@ -129,7 +184,8 @@ public class PrometheusMetricsProvider implements MetricsProvider {
             return null;
         }
         long maxStalenessMs = Objects.nonNull(scaleProperties) ? scaleProperties.getMaxMetricStalenessMs() : 0L;
-        return executeFormattedQuery(metricName, enforceSourceFreshness(metricName, formattedQuery, maxStalenessMs));
+        String guardedQuery = enforceSourceFreshness(metricName, formattedQuery, maxStalenessMs);
+        return Objects.isNull(guardedQuery) ? null : executeFormattedQuery(metricName, guardedQuery);
     }
 
     static String enforceSourceFreshness(final String metricName,
@@ -139,23 +195,116 @@ public class PrometheusMetricsProvider implements MetricsProvider {
             return formattedQuery;
         }
         String unquoted = maskQuotedLiterals(formattedQuery);
-        if (unquoted.indexOf('[') >= 0 || TIMESTAMP_CALL_PATTERN.matcher(unquoted).find()) {
+        if (TIMESTAMP_CALL_PATTERN.matcher(unquoted).find()
+                || isBoundedLastOverTime(unquoted, maxMetricStalenessMs)) {
             return formattedQuery;
         }
         String stalenessSec = formatSeconds(maxMetricStalenessMs);
         Matcher aggMatcher = AGG_WRAPPER_PATTERN.matcher(unquoted);
-        if (aggMatcher.matches() && SINGLE_SELECTOR_PATTERN.matcher(aggMatcher.group(2)).matches()) {
-            String selector = formattedQuery.substring(aggMatcher.start(2), aggMatcher.end(2)).trim();
-            return appendGlobalSourceFreshness(formattedQuery.trim(), selector, stalenessSec, " and ");
-        }
-        if (SINGLE_SELECTOR_PATTERN.matcher(unquoted).matches()) {
+        if (aggMatcher.matches() && hasBalancedParentheses(aggMatcher.group(2))) {
+            String guarded = enforceAggregatedFreshness(
+                    formattedQuery, aggMatcher.group(2), aggMatcher.start(2), maxMetricStalenessMs, stalenessSec);
+            if (Objects.nonNull(guarded)) {
+                return guarded;
+            }
+        } else if (SINGLE_SELECTOR_PATTERN.matcher(unquoted).matches()) {
             String selector = formattedQuery.trim();
             return appendGlobalSourceFreshness(selector, selector, stalenessSec, " and on() ");
         }
         LOG.warn("Unable to automatically enforce source scrape freshness on custom {} query '{}'; "
-                        + "consider bounding selectors with timestamp(...) or last_over_time(...[{}s])",
+                        + "refusing to authorize scale-down without explicit timestamp(...) or bounded last_over_time(...[<={}s])",
                 metricName, formattedQuery, stalenessSec);
-        return formattedQuery;
+        return null;
+    }
+
+    private static String enforceAggregatedFreshness(final String formattedQuery,
+                                                      final String innerUnquoted,
+                                                      final int innerOffset,
+                                                      final long maxMetricStalenessMs,
+                                                      final String stalenessSec) {
+        if (SINGLE_SELECTOR_PATTERN.matcher(innerUnquoted).matches()) {
+            String selector = formattedQuery.substring(innerOffset, innerOffset + innerUnquoted.length()).trim();
+            return appendGlobalSourceFreshness(formattedQuery.trim(), selector, stalenessSec, AND_JOIN);
+        }
+        if (isBoundedLastOverTime(innerUnquoted, maxMetricStalenessMs)) {
+            return formattedQuery;
+        }
+        if (innerUnquoted.indexOf('[') < 0) {
+            Matcher filteredMatcher = FILTERED_SELECTOR_PATTERN.matcher(innerUnquoted);
+            if (filteredMatcher.matches()) {
+                String lhsSelector = extractGroup(formattedQuery, innerOffset, filteredMatcher, 1);
+                String matchModifier = Objects.nonNull(filteredMatcher.group(2))
+                        ? extractGroup(formattedQuery, innerOffset, filteredMatcher, 2)
+                        : null;
+                String rhsSelector = extractGroup(formattedQuery, innerOffset, filteredMatcher, RHS_SELECTOR_GROUP);
+                return appendFilteredSourceFreshness(
+                        formattedQuery.trim(), lhsSelector, matchModifier, rhsSelector, stalenessSec);
+            }
+        }
+        Matcher rateMatcher = RATE_WRAPPER_PATTERN.matcher(innerUnquoted);
+        if (rateMatcher.matches() && SINGLE_SELECTOR_PATTERN.matcher(rateMatcher.group(1)).matches()) {
+            String selector = extractGroup(formattedQuery, innerOffset, rateMatcher, 1);
+            return appendGlobalSourceFreshness(formattedQuery.trim(), selector, stalenessSec, AND_JOIN);
+        }
+        return null;
+    }
+
+    private static String extractGroup(final String formattedQuery,
+                                       final int innerOffset,
+                                       final Matcher matcher,
+                                       final int group) {
+        return formattedQuery.substring(innerOffset + matcher.start(group), innerOffset + matcher.end(group)).trim();
+    }
+
+    private static boolean isBoundedLastOverTime(final String unquotedExpr, final long maxMetricStalenessMs) {
+        Matcher matcher = LAST_OVER_TIME_PATTERN.matcher(unquotedExpr);
+        if (!matcher.matches() || !SINGLE_SELECTOR_PATTERN.matcher(matcher.group(1)).matches()) {
+            return false;
+        }
+        long durationMs = parsePromDurationMillis(matcher.group(2), matcher.group(DURATION_UNIT_GROUP));
+        return durationMs > 0L && durationMs <= maxMetricStalenessMs;
+    }
+
+    private static long parsePromDurationMillis(final String value, final String unit) {
+        Long unitMillis = DURATION_UNIT_MILLIS.get(unit);
+        if (Objects.isNull(unitMillis)) {
+            return Long.MAX_VALUE;
+        }
+        try {
+            return Math.multiplyExact(Long.parseLong(value), unitMillis);
+        } catch (NumberFormatException | ArithmeticException e) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    private static String appendFilteredSourceFreshness(final String baseQuery,
+                                                        final String lhsSelector,
+                                                        final String matchModifier,
+                                                        final String rhsSelector,
+                                                        final String stalenessSec) {
+        String withLhs = appendGlobalSourceFreshness(baseQuery, lhsSelector, stalenessSec, AND_JOIN);
+        String rhsScoped = Objects.nonNull(matchModifier)
+                ? String.format(Locale.ROOT, "(timestamp(%s) and %s %s)", rhsSelector, matchModifier, lhsSelector)
+                : String.format(Locale.ROOT, "(timestamp(%s) and %s)", rhsSelector, lhsSelector);
+        return String.format(Locale.ROOT,
+                "%s%s(max(time() - %s) <= %s)%s(max(%s - time()) <= %d)",
+                withLhs, AND_JOIN, rhsScoped, stalenessSec, AND_JOIN, rhsScoped, MAX_FUTURE_SKEW_SECONDS);
+    }
+
+    private static boolean hasBalancedParentheses(final String expression) {
+        int depth = 0;
+        for (int i = 0; i < expression.length(); i++) {
+            char ch = expression.charAt(i);
+            if (ch == '(') {
+                depth++;
+            } else if (ch == ')') {
+                depth--;
+                if (depth < 0) {
+                    return false;
+                }
+            }
+        }
+        return depth == 0;
     }
 
     private static String appendGlobalSourceFreshness(final String baseQuery,
