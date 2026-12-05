@@ -49,7 +49,8 @@ public class RequestHeaderParameterProcessor implements AnnotatedParameterProces
     public boolean processArgument(final ShenyuRequest shenyuRequest, final Annotation annotation, final Object arg) {
         String name = StringUtils.defaultIfBlank(ANNOTATION.cast(annotation).value(), ANNOTATION.cast(annotation).name());
         RequestTemplate requestTemplate = shenyuRequest.getRequestTemplate();
-        checkState(Objects.nonNull(emptyToNull(name)), "RequestHeader.value() was empty on parameter %s", requestTemplate.getMethod().getName());
+        checkState(arg instanceof Map<?, ?> || Objects.nonNull(emptyToNull(name)),
+                "RequestHeader.value() was empty on parameter %s", requestTemplate.getMethod().getName());
         Map<String, Collection<String>> headers = shenyuRequest.getHeaders();
         if (arg instanceof Map) {
             ((Map<?, ?>) arg).forEach((key, value) -> {
