@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -56,6 +57,38 @@ class AgentInvocationAuditCollectorTest {
             assertTrue(messages.get(0).contains("apiKeyId=internal-id"));
             assertTrue(messages.get(0).contains("schema=2"));
             assertTrue(messages.stream().noneMatch(message -> message.contains("Authorization") || message.contains("requestBody")));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    @Test
+    void defaultLoggingSinkReportsTheStartedRetryCount() throws Exception {
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("org.apache.shenyu.agent.invocation.audit");
+        List<String> messages = new CopyOnWriteArrayList<>();
+        ch.qos.logback.core.AppenderBase<ch.qos.logback.classic.spi.ILoggingEvent> appender = new ch.qos.logback.core.AppenderBase<>() {
+            @Override
+            protected void append(final ch.qos.logback.classic.spi.ILoggingEvent event) {
+                messages.add(event.getFormattedMessage());
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        try (AgentInvocationAuditCollector collector = new AgentInvocationAuditCollector(8, AgentInvocationAuditConsumer.LOGGING)) {
+            collector.start();
+            collector.record(AgentInvocationAuditEvent.logical().requestId("retried").outcome("SUCCESS").retryCount(3).build());
+            collector.record(AgentInvocationAuditEvent.logical().requestId("no-retry").outcome("SUCCESS").retryCount(0).build());
+            collector.record(AgentInvocationAuditEvent.logical().requestId("unobserved").outcome("SUCCESS").build());
+            collector.record(AgentInvocationAuditEvent.attempt(1).requestId("attempted").outcome("SUCCESS").build());
+            await().atMost(Duration.ofSeconds(5)).until(() -> messages.size() == 4);
+            // An observed count is printed, including a real zero.
+            assertTrue(messages.get(0).contains("retryCount=3"), messages.get(0));
+            assertTrue(messages.get(1).contains("retryCount=0"), messages.get(1));
+            // An unobserved count is left out entirely rather than reported as zero.
+            assertFalse(messages.get(2).contains("retryCount"), messages.get(2));
+            // An attempt record never carries a retry count.
+            assertFalse(messages.get(3).contains("retryCount"), messages.get(3));
         } finally {
             logger.detachAppender(appender);
             appender.stop();
