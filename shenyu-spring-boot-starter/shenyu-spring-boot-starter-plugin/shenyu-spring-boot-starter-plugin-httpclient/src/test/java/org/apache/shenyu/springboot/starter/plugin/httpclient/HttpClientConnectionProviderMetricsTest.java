@@ -350,6 +350,21 @@ public final class HttpClientConnectionProviderMetricsTest {
             doReturn(Mono.just(mock(Connection.class))).when(delegate).acquire(any(), any(), any(), any());
             provider.observeConnect(provider.acquire(null, null, null, null)).block(Duration.ofSeconds(3));
             assertEquals(2L, exported.getOutcomeCount(Outcome.SUCCESS));
+
+            // Cancellation arriving at observeConnect BEFORE delayed inner acquire completion must record strictly ONCE
+            Sinks.One<Connection> racingAcquire = Sinks.one();
+            doReturn(racingAcquire.asMono()).when(delegate).acquire(any(), any(), any(), any());
+            Disposable sub = provider.observeConnect(provider.acquire(null, null, null, null)).subscribe();
+            sub.dispose();
+            racingAcquire.tryEmitValue(mock(Connection.class));
+            long outcomesAfterRace = exported.getOutcomeCount(Outcome.SUCCESS)
+                    + exported.getOutcomeCount(Outcome.CANCELLED)
+                    + exported.getOutcomeCount(Outcome.TIMEOUT)
+                    + exported.getOutcomeCount(Outcome.REJECTED)
+                    + exported.getOutcomeCount(Outcome.ERROR);
+            assertEquals(6L, outcomesAfterRace);
+            assertEquals(2L, exported.getOutcomeCount(Outcome.CANCELLED));
+            assertEquals(2L, exported.getOutcomeCount(Outcome.SUCCESS));
         } finally {
             provider.dispose();
         }

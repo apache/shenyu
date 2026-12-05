@@ -113,11 +113,11 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
                             .put(CANCELLATION, cancellation.asMono())
                             .put(ACQUIRE_RECORDED, acquireRecorded))
                     .doOnCancel(cancellation::tryEmitEmpty)
-                    .doOnNext(ignored -> finishContextOnce(acquireRecorded, Outcome.SUCCESS))
+                    .doOnNext(ignored -> finishOnce(acquireRecorded, Outcome.SUCCESS))
                     .doOnError(cause -> recordConnectPoolFailure(cause, acquireRecorded))
                     .doFinally(signalType -> {
                         if (signalType == SignalType.CANCEL) {
-                            finishContextOnce(acquireRecorded, Outcome.CANCELLED);
+                            finishOnce(acquireRecorded, Outcome.CANCELLED);
                         }
                     });
         });
@@ -145,28 +145,19 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
     private Mono<? extends Connection> observeAutoscaling(final Mono<? extends Connection> acquisition,
                                                           final AtomicBoolean contextRecorded) {
         return Mono.defer(() -> {
-            AtomicBoolean recorded = new AtomicBoolean(false);
+            AtomicBoolean recorded = Objects.nonNull(contextRecorded)
+                    ? contextRecorded
+                    : new AtomicBoolean(false);
             return acquisition
-                    .doOnNext(connection -> finishOnce(recorded, contextRecorded, Outcome.SUCCESS))
-                    .doOnError(cause -> finishOnce(recorded, contextRecorded, classifyOutcome(cause)))
-                    .doOnCancel(() -> finishOnce(recorded, contextRecorded, Outcome.CANCELLED))
-                    .doFinally(signalType -> finishOnce(recorded, contextRecorded, Outcome.ERROR));
+                    .doOnNext(connection -> finishOnce(recorded, Outcome.SUCCESS))
+                    .doOnError(cause -> finishOnce(recorded, classifyOutcome(cause)))
+                    .doOnCancel(() -> finishOnce(recorded, Outcome.CANCELLED))
+                    .doFinally(signalType -> finishOnce(recorded, Outcome.ERROR));
         });
     }
 
-    private void finishOnce(final AtomicBoolean recorded,
-                            final AtomicBoolean contextRecorded,
-                            final Outcome outcome) {
+    private void finishOnce(final AtomicBoolean recorded, final Outcome outcome) {
         if (recorded.compareAndSet(false, true)) {
-            if (Objects.nonNull(contextRecorded)) {
-                contextRecorded.set(true);
-            }
-            autoscalingMetrics.recordOutcome(outcome);
-        }
-    }
-
-    private void finishContextOnce(final AtomicBoolean contextRecorded, final Outcome outcome) {
-        if (contextRecorded.compareAndSet(false, true)) {
             autoscalingMetrics.recordOutcome(outcome);
         }
     }
@@ -174,9 +165,9 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
     private void recordConnectPoolFailure(final Throwable cause, final AtomicBoolean contextRecorded) {
         Outcome poolFailure = classifyPoolFailure(cause);
         if (Objects.nonNull(poolFailure)) {
-            finishContextOnce(contextRecorded, poolFailure);
+            finishOnce(contextRecorded, poolFailure);
         } else if (cause instanceof CancellationException) {
-            finishContextOnce(contextRecorded, Outcome.CANCELLED);
+            finishOnce(contextRecorded, Outcome.CANCELLED);
         }
     }
 

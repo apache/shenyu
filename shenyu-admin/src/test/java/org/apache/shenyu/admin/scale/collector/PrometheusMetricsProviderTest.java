@@ -219,6 +219,77 @@ class PrometheusMetricsProviderTest {
                 PrometheusMetricsProvider.enforceSourceFreshness("active_streams", alreadyBounded, 60_000L));
         assertEquals(defaultFormatted,
                 PrometheusMetricsProvider.enforceSourceFreshness("active_streams", defaultFormatted, 0L));
+
+        // Built-in compound inflight_requests query enforces freshness on BOTH LHS inflight and scoped RHS draining
+        String inflightCompound = "sum(shenyu_gateway_requests_inflight{namespace='shenyu', pod=~'gw.*'} "
+                + "and on(namespace, pod) (shenyu_gateway_draining == 0))";
+        String rhsScoped = "(timestamp(shenyu_gateway_draining) and on(namespace, pod) "
+                + "shenyu_gateway_requests_inflight{namespace='shenyu', pod=~'gw.*'})";
+        assertEquals(inflightCompound
+                        + " and (max(time() - timestamp(shenyu_gateway_requests_inflight{namespace='shenyu', pod=~'gw.*'})) <= 60)"
+                        + " and (max(timestamp(shenyu_gateway_requests_inflight{namespace='shenyu', pod=~'gw.*'}) - time()) <= 60)"
+                        + " and (max(time() - " + rhsScoped + ") <= 60)"
+                        + " and (max(" + rhsScoped + " - time()) <= 60)",
+                PrometheusMetricsProvider.enforceSourceFreshness("inflight_requests", inflightCompound, 60_000L));
+
+        // Built-in rate()-wrapped rules (request_count, cpu_usage) enforce freshness on the counter selector
+        String rateQuery = "sum(rate(http_requests_total{namespace='shenyu', pod=~'gw.*'}[1m]))";
+        assertEquals(rateQuery
+                        + " and (max(time() - timestamp(http_requests_total{namespace='shenyu', pod=~'gw.*'})) <= 60)"
+                        + " and (max(timestamp(http_requests_total{namespace='shenyu', pod=~'gw.*'}) - time()) <= 60)",
+                PrometheusMetricsProvider.enforceSourceFreshness("request_count", rateQuery, 60_000L));
+
+        // Fail-closed (null) when source freshness cannot be proven (excess range, composite, unless, or chained binary ops)
+        assertNull(PrometheusMetricsProvider.enforceSourceFreshness(
+                "active_streams", "sum(last_over_time(shenyu_gateway_streams_active{namespace='shenyu'}[5m]))", 60_000L));
+        assertNull(PrometheusMetricsProvider.enforceSourceFreshness(
+                "custom_metric", "sum(a{x='1'} and b) + sum(c)", 60_000L));
+        assertNull(PrometheusMetricsProvider.enforceSourceFreshness(
+                "custom_metric", "sum(a{namespace='shenyu'} unless b{namespace='shenyu'})", 60_000L));
+        assertNull(PrometheusMetricsProvider.enforceSourceFreshness(
+                "custom_metric", "sum(a and b or c)", 60_000L));
+    }
+
+    @Test
+    void shouldFetchFreshMetricDataByLogicalName() throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicReference<String> capturedPromql = new AtomicReference<>();
+        byte[] body = "{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[1700000100,\"0\"]}]}}"
+                .getBytes(StandardCharsets.UTF_8);
+        server.createContext("/api/v1/query", exchange -> {
+            String rawQuery = exchange.getRequestURI().getRawQuery();
+            capturedPromql.set(URLDecoder.decode(rawQuery.substring(rawQuery.indexOf("query=") + 6), StandardCharsets.UTF_8));
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream response = exchange.getResponseBody()) {
+                response.write(body);
+            }
+        });
+        server.start();
+        try {
+            PrometheusProperties prom = new PrometheusProperties();
+            prom.setUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            prom.setQueries(Map.of(
+                    "pool_pending", "sum(shenyu_httpclient_pool_pending_acquires{namespace='%s', pod=~'%s.*'})",
+                    "unbounded_last", "sum(last_over_time(metric_a[5m]))",
+                    "custom_sum", "sum(a) + sum(b)"));
+            DeploymentProperties deploy = new DeploymentProperties();
+            deploy.setNamespace("shenyu");
+            deploy.setName("shenyu-bootstrap");
+            ScaleProperties scale = new ScaleProperties();
+            scale.setMaxMetricStalenessMs(60_000L);
+            PrometheusMetricsProvider provider = new PrometheusMetricsProvider(prom, deploy, scale);
+
+            assertNull(provider.getFreshMetricData("missing_metric"));
+            assertNull(provider.getFreshMetricData("unbounded_last"));
+            assertNull(provider.getFreshMetricData("custom_sum"));
+            assertNull(capturedPromql.get());
+            MetricData fresh = provider.getFreshMetricData("pool_pending");
+            assertNotNull(fresh);
+            assertEquals(0.0D, fresh.value());
+            assertTrue(capturedPromql.get().contains("max(time() - timestamp(shenyu_httpclient_pool_pending_acquires{namespace='shenyu', pod=~'shenyu-bootstrap.*'})) <= 60"));
+        } finally {
+            server.stop(0);
+        }
     }
 
     private URI executeQuery(final String basePath, final String query) throws IOException {
