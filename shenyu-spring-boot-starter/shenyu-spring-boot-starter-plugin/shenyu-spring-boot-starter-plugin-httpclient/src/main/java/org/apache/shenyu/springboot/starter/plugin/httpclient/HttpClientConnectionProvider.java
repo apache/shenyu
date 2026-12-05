@@ -21,11 +21,13 @@ import io.netty.resolver.AddressResolverGroup;
 import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics;
 import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics.Outcome;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 import reactor.core.publisher.Sinks;
 import reactor.netty.Connection;
 import reactor.netty.ConnectionObserver;
 import reactor.netty.resources.ConnectionProvider;
 import reactor.netty.transport.TransportConfig;
+import reactor.util.context.Context;
 
 import java.net.SocketAddress;
 import java.util.Map;
@@ -43,6 +45,8 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
 
     private static final Object CANCELLATION = new Object();
 
+    private static final Object ACQUIRE_RECORDED = new Object();
+
     private static final int MAX_CAUSE_DEPTH = 16;
 
     private static final String SHADED_PENDING_LIMIT_EXCEPTION =
@@ -50,6 +54,12 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
 
     private static final String UNSHADED_PENDING_LIMIT_EXCEPTION =
             "reactor.pool.PoolAcquirePendingLimitException";
+
+    private static final String SHADED_ACQUIRE_TIMEOUT_EXCEPTION =
+            "reactor.netty.internal.shaded.reactor.pool.PoolAcquireTimeoutException";
+
+    private static final String UNSHADED_ACQUIRE_TIMEOUT_EXCEPTION =
+            "reactor.pool.PoolAcquireTimeoutException";
 
     private final ConnectionProvider delegate;
 
@@ -91,13 +101,36 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
         });
     }
 
+    Mono<? extends Connection> observeConnect(final Mono<? extends Connection> connector) {
+        if (Objects.isNull(autoscalingMetrics)) {
+            return propagateCancellation(connector);
+        }
+        return Mono.defer(() -> {
+            Sinks.Empty<Void> cancellation = Sinks.empty();
+            AtomicBoolean acquireRecorded = new AtomicBoolean(false);
+            return connector
+                    .contextWrite(context -> Context.of(context)
+                            .put(CANCELLATION, cancellation.asMono())
+                            .put(ACQUIRE_RECORDED, acquireRecorded))
+                    .doOnCancel(cancellation::tryEmitEmpty)
+                    .doOnNext(ignored -> finishContextOnce(acquireRecorded, Outcome.SUCCESS))
+                    .doOnError(cause -> recordConnectPoolFailure(cause, acquireRecorded))
+                    .doFinally(signalType -> {
+                        if (signalType == SignalType.CANCEL) {
+                            finishContextOnce(acquireRecorded, Outcome.CANCELLED);
+                        }
+                    });
+        });
+    }
+
     @Override
     public Mono<? extends Connection> acquire(final TransportConfig config, final ConnectionObserver observer,
                                               final Supplier<? extends SocketAddress> remoteAddress, final AddressResolverGroup<?> resolver) {
         return Mono.deferContextual(context -> {
             Mono<? extends Connection> pending = delegate.acquire(config, observer, remoteAddress, resolver);
             if (Objects.nonNull(autoscalingMetrics)) {
-                pending = observeAutoscaling(pending);
+                AtomicBoolean contextRecorded = context.getOrDefault(ACQUIRE_RECORDED, null);
+                pending = observeAutoscaling(pending, contextRecorded);
             }
             if (Objects.nonNull(metrics)) {
                 pending = metrics.observe(pending);
@@ -109,21 +142,62 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
         });
     }
 
-    private Mono<? extends Connection> observeAutoscaling(final Mono<? extends Connection> acquisition) {
+    private Mono<? extends Connection> observeAutoscaling(final Mono<? extends Connection> acquisition,
+                                                          final AtomicBoolean contextRecorded) {
         return Mono.defer(() -> {
             AtomicBoolean recorded = new AtomicBoolean(false);
             return acquisition
-                    .doOnNext(connection -> finishOnce(recorded, Outcome.SUCCESS))
-                    .doOnError(cause -> finishOnce(recorded, classifyOutcome(cause)))
-                    .doOnCancel(() -> finishOnce(recorded, Outcome.CANCELLED))
-                    .doFinally(signalType -> finishOnce(recorded, Outcome.ERROR));
+                    .doOnNext(connection -> finishOnce(recorded, contextRecorded, Outcome.SUCCESS))
+                    .doOnError(cause -> finishOnce(recorded, contextRecorded, classifyOutcome(cause)))
+                    .doOnCancel(() -> finishOnce(recorded, contextRecorded, Outcome.CANCELLED))
+                    .doFinally(signalType -> finishOnce(recorded, contextRecorded, Outcome.ERROR));
         });
     }
 
-    private void finishOnce(final AtomicBoolean recorded, final Outcome outcome) {
+    private void finishOnce(final AtomicBoolean recorded,
+                            final AtomicBoolean contextRecorded,
+                            final Outcome outcome) {
         if (recorded.compareAndSet(false, true)) {
+            if (Objects.nonNull(contextRecorded)) {
+                contextRecorded.set(true);
+            }
             autoscalingMetrics.recordOutcome(outcome);
         }
+    }
+
+    private void finishContextOnce(final AtomicBoolean contextRecorded, final Outcome outcome) {
+        if (contextRecorded.compareAndSet(false, true)) {
+            autoscalingMetrics.recordOutcome(outcome);
+        }
+    }
+
+    private void recordConnectPoolFailure(final Throwable cause, final AtomicBoolean contextRecorded) {
+        Outcome poolFailure = classifyPoolFailure(cause);
+        if (Objects.nonNull(poolFailure)) {
+            finishContextOnce(contextRecorded, poolFailure);
+        } else if (cause instanceof CancellationException) {
+            finishContextOnce(contextRecorded, Outcome.CANCELLED);
+        }
+    }
+
+    private static Outcome classifyPoolFailure(final Throwable cause) {
+        Throwable current = cause;
+        int depth = 0;
+        while (Objects.nonNull(current) && depth < MAX_CAUSE_DEPTH) {
+            if (isPoolAcquirePendingLimit(current)) {
+                return Outcome.REJECTED;
+            }
+            if (isPoolAcquireTimeout(current)) {
+                return Outcome.TIMEOUT;
+            }
+            Throwable next = current.getCause();
+            if (next == current) {
+                break;
+            }
+            current = next;
+            depth++;
+        }
+        return null;
     }
 
     static Outcome classifyOutcome(final Throwable cause) {
@@ -150,10 +224,19 @@ final class HttpClientConnectionProvider implements ConnectionProvider {
     }
 
     private static boolean isPoolAcquirePendingLimit(final Throwable throwable) {
+        return hasClassNameInHierarchy(throwable, SHADED_PENDING_LIMIT_EXCEPTION, UNSHADED_PENDING_LIMIT_EXCEPTION);
+    }
+
+    private static boolean isPoolAcquireTimeout(final Throwable throwable) {
+        return hasClassNameInHierarchy(throwable, SHADED_ACQUIRE_TIMEOUT_EXCEPTION, UNSHADED_ACQUIRE_TIMEOUT_EXCEPTION);
+    }
+
+    private static boolean hasClassNameInHierarchy(final Throwable throwable,
+                                                   final String shadedName,
+                                                   final String unshadedName) {
         for (Class<?> type = throwable.getClass(); Objects.nonNull(type); type = type.getSuperclass()) {
             String className = type.getName();
-            if (SHADED_PENDING_LIMIT_EXCEPTION.equals(className)
-                    || UNSHADED_PENDING_LIMIT_EXCEPTION.equals(className)) {
+            if (shadedName.equals(className) || unshadedName.equals(className)) {
                 return true;
             }
         }

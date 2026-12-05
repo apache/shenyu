@@ -38,6 +38,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.IllegalFormatException;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Matcher;
@@ -145,20 +146,25 @@ public class PrometheusMetricsProvider implements MetricsProvider {
         Matcher aggMatcher = AGG_WRAPPER_PATTERN.matcher(unquoted);
         if (aggMatcher.matches() && SINGLE_SELECTOR_PATTERN.matcher(aggMatcher.group(2)).matches()) {
             String selector = formattedQuery.substring(aggMatcher.start(2), aggMatcher.end(2)).trim();
-            return formattedQuery.trim()
-                    + " and (max(time() - timestamp(" + selector + ")) <= " + stalenessSec + ")"
-                    + " and (max(timestamp(" + selector + ") - time()) <= " + MAX_FUTURE_SKEW_SECONDS + ")";
+            return appendGlobalSourceFreshness(formattedQuery.trim(), selector, stalenessSec, " and ");
         }
         if (SINGLE_SELECTOR_PATTERN.matcher(unquoted).matches()) {
             String selector = formattedQuery.trim();
-            return selector
-                    + " and ((time() - timestamp(" + selector + ")) <= " + stalenessSec + ")"
-                    + " and ((timestamp(" + selector + ") - time()) <= " + MAX_FUTURE_SKEW_SECONDS + ")";
+            return appendGlobalSourceFreshness(selector, selector, stalenessSec, " and on() ");
         }
         LOG.warn("Unable to automatically enforce source scrape freshness on custom {} query '{}'; "
                         + "consider bounding selectors with timestamp(...) or last_over_time(...[{}s])",
                 metricName, formattedQuery, stalenessSec);
         return formattedQuery;
+    }
+
+    private static String appendGlobalSourceFreshness(final String baseQuery,
+                                                      final String selector,
+                                                      final String stalenessSec,
+                                                      final String joinOp) {
+        return String.format(Locale.ROOT,
+                "%s%s(max(time() - timestamp(%s)) <= %s)%s(max(timestamp(%s) - time()) <= %d)",
+                baseQuery, joinOp, selector, stalenessSec, joinOp, selector, MAX_FUTURE_SKEW_SECONDS);
     }
 
     private static String formatSeconds(final long millis) {
