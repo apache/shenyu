@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.plugin.rewrite;
 
+import com.google.re2j.Matcher;
+import com.google.re2j.Pattern;
+import com.google.re2j.PatternSyntaxException;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.MetaData;
@@ -42,8 +45,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Rewrite Plugin.
@@ -85,10 +86,9 @@ public class RewritePlugin extends AbstractShenyuPlugin {
                     rewriteUri = PathMatchUtils.replaceAll(replacement, regex.substring(placeholderStart), rewriteUri.substring(placeholderStart));
                 } else if (placeholderStart == RewriteHandleUtils.GUARDED_REGEX) {
                     // A named replacement that used to enter placeholder mode must not overwrite the upstream path on a miss.
-                    final Matcher matcher = Pattern.compile(regex).matcher(rewriteUri);
-                    rewriteUri = matcher.find() ? matcher.replaceAll(replacement) : null;
+                    rewriteUri = applyRegexReplace(rewriteUri, regex, replacement, true);
                 } else {
-                    rewriteUri = rewriteUri.replaceAll(regex, replacement);
+                    rewriteUri = applyRegexReplace(rewriteUri, regex, replacement, false);
                 }
             } catch (IllegalArgumentException | IndexOutOfBoundsException ex) {
                 // an unusable rule must not break the request, skip the rewrite and keep the original uri.
@@ -122,6 +122,50 @@ public class RewritePlugin extends AbstractShenyuPlugin {
             attributes.put(Constants.REWRITE_URI, rewriteUri);
         }
         return chain.execute(exchange);
+    }
+
+    /**
+     * Apply a regex rewrite in linear time with RE2J, matching {@link org.apache.shenyu.plugin.base.condition.judge.RegexPredicateJudge}.
+     * Java's {@code java.util.regex} engine is used only to validate the replacement template
+     * and as a fallback when the expression uses syntax RE2J does not support.
+     *
+     * @param rewriteUri the request path
+     * @param regex the rewrite expression
+     * @param replacement the replacement template
+     * @param requireMatch whether a miss must leave the upstream path unset
+     * @return the rewritten path, or {@code null} when a required match is absent
+     */
+    private static String applyRegexReplace(final String rewriteUri, final String regex, final String replacement,
+            final boolean requireMatch) {
+        // Surface Java replacement-template errors without matching the request path.
+        java.util.regex.Pattern.compile("|" + regex).matcher("").replaceAll(replacement);
+        try {
+            final Matcher matcher = Pattern.compile(regex).matcher(rewriteUri);
+            if (requireMatch && !matcher.find()) {
+                return null;
+            }
+            return matcher.reset().replaceAll(replacement);
+        } catch (PatternSyntaxException ignored) {
+            return applyJavaRegexReplace(rewriteUri, regex, replacement, requireMatch);
+        }
+    }
+
+    /**
+     * Fallback for rewrite expressions that use Perl features RE2J rejects.
+     *
+     * @param rewriteUri the request path
+     * @param regex the rewrite expression
+     * @param replacement the replacement template
+     * @param requireMatch whether a miss must leave the upstream path unset
+     * @return the rewritten path, or {@code null} when a required match is absent
+     */
+    private static String applyJavaRegexReplace(final String rewriteUri, final String regex, final String replacement,
+            final boolean requireMatch) {
+        final java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(regex).matcher(rewriteUri);
+        if (requireMatch && !matcher.find()) {
+            return null;
+        }
+        return matcher.replaceAll(replacement);
     }
 
     @Override
