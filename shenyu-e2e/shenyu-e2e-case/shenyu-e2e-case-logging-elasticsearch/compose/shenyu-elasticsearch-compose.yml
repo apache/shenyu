@@ -1,0 +1,47 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+version: '3.9'
+
+services:
+  shenyu-elasticsearch:
+    container_name: shenyu-elasticsearch
+    image: elasticsearch:8.2.3
+    restart: always
+    environment:
+      # Single-node, security disabled: disposable and credential-free for E2E.
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      # The bundled JDK in 8.2.3 can fail in the option parser before Elasticsearch
+      # starts when cgroup v2 has no memory controller (JDK-8287073). JDK_JAVA_OPTIONS
+      # applies to every Java process, unlike ES_JAVA_OPTS which only reaches the
+      # Elasticsearch JVM.
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+      - "JDK_JAVA_OPTIONS=-XX:-UseContainerSupport"
+    ports:
+      - "39200:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    networks:
+      - shenyu
+
+networks:
+  shenyu:
+    name: shenyu
+    driver: bridge
+    external: true

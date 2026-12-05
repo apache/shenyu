@@ -61,6 +61,7 @@ add_e2e_all() {
   add_unique e2e_cases "e2e-grpc-sync-compose"
   add_unique e2e_cases "e2e-websocket-sync-compose"
   add_unique e2e_cases "e2e-logging-rocketmq-compose"
+  add_unique e2e_cases "e2e-logging-elasticsearch-compose"
   add_unique e2e_cases "e2e-cluster-jdbc-compose"
   add_unique e2e_cases "e2e-cluster-zookeeper-compose"
 }
@@ -356,6 +357,13 @@ map_domain_path() {
         add_unique integration_cases "shenyu-integrated-test-websocket"
       fi
       ;;
+    *elasticsearch*)
+      if [[ "${mode}" == "e2e" ]]; then
+        add_unique e2e_cases "e2e-logging-elasticsearch-compose"
+      else
+        add_unique integration_cases "shenyu-integrated-test-http"
+      fi
+      ;;
     *rocketmq*)
       if [[ "${mode}" == "e2e" ]]; then
         add_unique e2e_cases "e2e-logging-rocketmq-compose"
@@ -538,6 +546,10 @@ e2e_matrix="$(printf '%s\n' "${e2e_cases[@]}" | jq -R . | jq -cs '
       },
       "e2e-websocket-sync-compose": {
         case: "shenyu-e2e-case-websocket",
+        example_projects: ""
+      },
+      "e2e-logging-elasticsearch-compose": {
+        case: "shenyu-e2e-case-logging-elasticsearch",
         example_projects: ""
       },
       "e2e-logging-rocketmq-compose": {
