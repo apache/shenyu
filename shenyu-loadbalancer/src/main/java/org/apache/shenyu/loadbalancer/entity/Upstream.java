@@ -718,6 +718,7 @@ public final class Upstream {
                 + ", warmup=" + warmup
                 + ", group='" + group
                 + ", version='" + version
+                + ", instanceId='" + instanceId
                 + '}';
     }
     
