@@ -217,13 +217,27 @@ public final class RewritePluginTest {
     public void shouldNotThrowWhenReplacementContainsBareDollar() {
         RuleData data = new RuleData();
         data.setHandle("{\"regex\":\"test\",\"replace\":\"/v1/$$\"}");
-        RewriteHandle rewriteHandle = GsonUtils.getGson().fromJson(data.getHandle(), RewriteHandle.class);
-        RewritePluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(data), rewriteHandle);
+        // published through the rule handler, so the same validation the gateway applies on sync decides
+        new RewritePluginDataHandler().handlerRule(data);
         when(chain.execute(exchange)).thenReturn(Mono.empty());
         SelectorData selectorData = mock(SelectorData.class);
         StepVerifier.create(rewritePlugin.doExecute(exchange, chain, selectorData, data)).expectSubscription().verifyComplete();
         // re2j keeps a bare dollar literal instead of rejecting the template, so the rewrite still applies.
         assertEquals("/shenyu//v1/$$", exchange.getAttributes().get(Constants.REWRITE_URI));
+        verify(chain).execute(exchange);
+    }
+
+    @Test
+    public void shouldNotPublishRuleThePluginCannotCompile() {
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"foo(?=bar)\",\"replace\":\"/new\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        assertNull(RewritePluginDataHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(data)));
+
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        SelectorData selectorData = mock(SelectorData.class);
+        StepVerifier.create(rewritePlugin.doExecute(exchange, chain, selectorData, data)).expectSubscription().verifyComplete();
+        assertNull(exchange.getAttributes().get(Constants.REWRITE_URI));
         verify(chain).execute(exchange);
     }
 
