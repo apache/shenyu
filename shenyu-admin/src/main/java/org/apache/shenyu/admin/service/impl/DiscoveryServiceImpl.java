@@ -51,6 +51,7 @@ import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.transfer.DiscoveryTransfer;
+import org.apache.shenyu.admin.utils.Assert;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
@@ -184,9 +185,13 @@ public class DiscoveryServiceImpl implements DiscoveryService {
             namespacePermissionResolver.requirePermission(discoveryDTO.getNamespaceId(), EDIT_PERMISSION);
             return this.create(discoveryDTO);
         }
+        final DiscoveryDO existing = discoveryMapper.selectById(discoveryDTO.getId());
         // authorized against the namespace the discovery is stored in, whichever namespace the request names
-        namespacePermissionResolver.requirePermission(persistedNamespaceOf(discoveryMapper.selectById(discoveryDTO.getId())), EDIT_PERMISSION);
-        return this.update(discoveryDTO);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(existing), EDIT_PERMISSION);
+        // the update is applied in the namespace of the request, so it must be the one the discovery is stored in
+        Assert.isTrue(Objects.isNull(existing) || Objects.equals(existing.getNamespaceId(), discoveryDTO.getNamespaceId()),
+                "Discovery does not belong to namespace: " + discoveryDTO.getNamespaceId());
+        return this.update(discoveryDTO, existing);
     }
 
     @Override
@@ -330,7 +335,7 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         return result;
     }
 
-    private DiscoveryVO update(final DiscoveryDTO discoveryDTO) {
+    private DiscoveryVO update(final DiscoveryDTO discoveryDTO, final DiscoveryDO existing) {
         if (Objects.isNull(discoveryDTO) || Objects.isNull(discoveryDTO.getId())) {
             return null;
         }
@@ -344,9 +349,8 @@ public class DiscoveryServiceImpl implements DiscoveryService {
                 .namespaceId(discoveryDTO.getNamespaceId())
                 .dateUpdated(currentTime)
                 .build();
-        // snapshot the pre-update row so the runtime refresh can compare before against
-        // after; updateSelective skips null DTO fields, so null means "leave unchanged"
-        final DiscoveryDO existing = discoveryMapper.selectById(discoveryDTO.getId());
+        // the pre-update row lets the runtime refresh compare before against after;
+        // updateSelective skips null DTO fields, so null means "leave unchanged"
         if (discoveryMapper.updateSelective(discoveryDO) <= 0) {
             return null;
         }

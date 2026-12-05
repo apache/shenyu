@@ -169,10 +169,12 @@ public final class NamespaceScopedResourcePermissionIntegrationTest extends Abst
         assertDiscoveryOperationsDenied(token, NAMESPACE_B);
         assertDiscoveryOperationsDenied(token, NAMESPACE_C);
 
-        assertExportsAllowed(token, SCOPED_USER, NAMESPACE_A);
+        assertSelectorExportAllowed(token, SCOPED_USER, NAMESPACE_A);
         assertExportsDenied(token, NAMESPACE_B);
         assertExportsDenied(token, NAMESPACE_C);
-        // an export that names no namespace, the export of every namespace and the import are left to the global roles
+        // the export of a namespace also exports global plugin templates, handles and dictionaries, so it is left to the global
+        // roles with the export of every namespace and the import
+        assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, export(token, HttpMethod.GET, "/configs/exportByNamespace?namespace=" + NAMESPACE_A, ""));
         assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, export(token, HttpMethod.GET, "/configs/exportByNamespace", ""));
         assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, export(token, HttpMethod.GET, "/configs/export", ""));
         assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, importInto(token, NAMESPACE_A, new byte[] {1}));
@@ -267,13 +269,18 @@ public final class NamespaceScopedResourcePermissionIntegrationTest extends Abst
     @Test
     public void testMetaDataIsAuthorizedInTheNamespaceItIsStoredIn() throws Exception {
         final String token = loginAsEditorInAAndReaderInB();
+        final String metaDataOfA = createMetaData(NAMESPACE_A);
         final String metaDataOfB = createMetaData(NAMESPACE_B);
+        final String pathOfA = jdbcTemplate.queryForObject("SELECT path FROM meta_data WHERE id = ?", String.class, metaDataOfA);
         final String pathOfB = jdbcTemplate.queryForObject("SELECT path FROM meta_data WHERE id = ?", String.class, metaDataOfB);
 
         // naming the namespace of the grant does not reach the metadata of another namespace
         assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, send(token, HttpMethod.POST, "/meta-data/createOrUpdate", metaData(metaDataOfB, NAMESPACE_A, pathOfB)));
         assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, send(token, HttpMethod.GET, "/meta-data/" + metaDataOfB, ""));
         assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, send(token, HttpMethod.DELETE, "/meta-data/batchDeleted", batch(NAMESPACE_B, null, metaDataOfB)));
+        // once authorized, an update naming another namespace is rejected
+        assertRejectedAfterAuthorization(send(token, HttpMethod.POST, "/meta-data/createOrUpdate", metaData(metaDataOfA, NAMESPACE_B, "/" + nextName())));
+        assertEquals(pathOfA, jdbcTemplate.queryForObject("SELECT path FROM meta_data WHERE id = ?", String.class, metaDataOfA));
         assertMetaDataBatchOnlyTouchesTheRequestedNamespace(token);
         assertTrue(isEnabled("meta_data", metaDataOfB));
     }
@@ -287,6 +294,9 @@ public final class NamespaceScopedResourcePermissionIntegrationTest extends Abst
         // naming the namespace of the grant does not reach the auth of another namespace
         assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, send(token, HttpMethod.POST, "/appAuth/updateDetail", appAuthDetail(authOfB, NAMESPACE_A)));
         assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, send(token, HttpMethod.POST, "/appAuth/apply", appAuthApply(appKeyOf(authOfB), NAMESPACE_A, nextName())));
+        // once authorized, an update naming another namespace is rejected, so it is neither written nor published to that namespace
+        assertRejectedAfterAuthorization(send(token, HttpMethod.POST, "/appAuth/updateDetail", appAuthDetail(authOfA, NAMESPACE_B)));
+        assertNotEquals("detail", jdbcTemplate.queryForObject("SELECT app_secret FROM app_auth WHERE id = ?", String.class, authOfA));
         // one auth outside the grant refuses the whole batch, and nothing of it is written
         assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, send(token, HttpMethod.POST, "/appAuth/batchEnabled", batch(NAMESPACE_A, false, authOfA, authOfB)));
         assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, send(token, HttpMethod.POST, "/appAuth/batchOpened", batch(NAMESPACE_A, false, authOfA, authOfB)));
@@ -307,10 +317,11 @@ public final class NamespaceScopedResourcePermissionIntegrationTest extends Abst
         // naming the namespace of the grant does not reach the discovery of another namespace
         assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, send(token, HttpMethod.POST, "/discovery/insertOrUpdate", discovery(discoveryOfB, NAMESPACE_A, nextName())));
         assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, send(token, HttpMethod.DELETE, "/discovery/" + discoveryOfB + "?namespaceId=" + NAMESPACE_A, ""));
-        // once authorized, a delete naming another namespace is rejected as it was before
-        final int mismatched = send(token, HttpMethod.DELETE, "/discovery/" + discoveryOfA + "?namespaceId=" + NAMESPACE_B, "");
-        assertNotEquals(CommonErrorCode.SUCCESSFUL, mismatched);
-        assertNotEquals(CommonErrorCode.TOKEN_NO_PERMISSION, mismatched);
+        // once authorized, a delete naming another namespace is rejected as it was before, and an update now as well
+        assertRejectedAfterAuthorization(send(token, HttpMethod.DELETE, "/discovery/" + discoveryOfA + "?namespaceId=" + NAMESPACE_B, ""));
+        final String nameOfA = jdbcTemplate.queryForObject("SELECT discovery_name FROM discovery WHERE id = ?", String.class, discoveryOfA);
+        assertRejectedAfterAuthorization(send(token, HttpMethod.POST, "/discovery/insertOrUpdate", discovery(discoveryOfA, NAMESPACE_B, nextName())));
+        assertEquals(nameOfA, jdbcTemplate.queryForObject("SELECT discovery_name FROM discovery WHERE id = ?", String.class, discoveryOfA));
         assertTrue(exists("discovery", discoveryOfA));
         assertTrue(exists("discovery", discoveryOfB));
     }
@@ -326,6 +337,11 @@ public final class NamespaceScopedResourcePermissionIntegrationTest extends Abst
         assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, export(token, HttpMethod.POST, "/configs/exportBySelectors", selectorExport(NAMESPACE_A, selectorOfA, selectorOfB)));
         assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, export(token, HttpMethod.POST, "/configs/exportBySelectors", selectorExport(NAMESPACE_A, PREFIX + "missing")));
         assertEquals(CommonErrorCode.SUCCESSFUL, export(token, HttpMethod.POST, "/configs/exportBySelectors", selectorExport(NAMESPACE_A, selectorOfA)));
+    }
+
+    private static void assertRejectedAfterAuthorization(final int code) {
+        assertNotEquals(CommonErrorCode.SUCCESSFUL, code);
+        assertNotEquals(CommonErrorCode.TOKEN_NO_PERMISSION, code);
     }
 
     private String loginAsEditorInAAndReaderInB() throws Exception {
@@ -631,8 +647,12 @@ public final class NamespaceScopedResourcePermissionIntegrationTest extends Abst
     }
 
     private void assertExportsAllowed(final String token, final String userId, final String namespace) throws Exception {
-        final String selectorId = createExportableSelector(namespace, userId);
         assertEquals(CommonErrorCode.SUCCESSFUL, export(token, HttpMethod.GET, "/configs/exportByNamespace?namespace=" + namespace, ""));
+        assertSelectorExportAllowed(token, userId, namespace);
+    }
+
+    private void assertSelectorExportAllowed(final String token, final String userId, final String namespace) throws Exception {
+        final String selectorId = createExportableSelector(namespace, userId);
         assertEquals(CommonErrorCode.SUCCESSFUL, export(token, HttpMethod.POST, "/configs/exportBySelectors", selectorExport(namespace, selectorId)));
         removeExportableSelectors(namespace);
     }

@@ -17,7 +17,6 @@
 
 package org.apache.shenyu.admin.service.impl;
 
-
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import org.apache.commons.collections4.CollectionUtils;
@@ -50,6 +49,7 @@ import org.apache.shenyu.admin.model.vo.AuthPathVO;
 import org.apache.shenyu.admin.service.AppAuthService;
 import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.transfer.AppAuthTransfer;
+import org.apache.shenyu.admin.utils.Assert;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.constant.Constants;
@@ -223,8 +223,12 @@ public class AppAuthServiceImpl implements AppAuthService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public ShenyuAdminResult updateDetail(final AppAuthDTO appAuthDTO) {
+        final AppAuthDO stored = appAuthMapper.selectById(appAuthDTO.getId());
         // authorized against the namespace the auth is stored in, whichever namespace the request names
-        namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthMapper.selectById(appAuthDTO.getId())), EDIT_PERMISSION);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(stored), EDIT_PERMISSION);
+        // the update and its event carry the namespace of the request, so it must be the one the auth is stored in
+        Assert.isTrue(Objects.isNull(stored) || Objects.equals(stored.getNamespaceId(), appAuthDTO.getNamespaceId()),
+                "App auth does not belong to namespace: " + appAuthDTO.getNamespaceId());
         AppAuthDO appAuthDO = AppAuthTransfer.INSTANCE.mapToEntity(appAuthDTO);
         appAuthMapper.updateSelective(appAuthDO);
         List<AuthParamDTO> authParamDTOList = appAuthDTO.getAuthParamList();
@@ -510,8 +514,9 @@ public class AppAuthServiceImpl implements AppAuthService {
             namespacePermissionResolver.requirePermission(Collections.emptySet(), DELETE_PERMISSION);
             return 0;
         }
+        final List<AppAuthDO> appAuthList = appAuthMapper.selectByIds(ids);
         // every auth is authorized in the namespace it is stored in before the lifecycle records are marked below
-        namespacePermissionResolver.requirePermission(persistedNamespacesOf(ids, appAuthMapper.selectByIds(ids)), DELETE_PERMISSION);
+        namespacePermissionResolver.requirePermission(persistedNamespacesOf(ids, appAuthList), DELETE_PERMISSION);
         // Lifecycle linkage: lock all associated idempotency keys first in a stable order (selectKeysByAuthIds
         // is ordered by caller/namespace/request to avoid reverse locking); mark REVOKED in the same transaction
         List<AppAuthRequestDO> lifecycleRecords = appAuthRequestMapper.selectKeysByAuthIds(ids);
@@ -524,7 +529,6 @@ public class AppAuthServiceImpl implements AppAuthService {
                 appAuthRequestMapper.markRevoked(record.getId(), "legacy-delete", "REVOKED");
             }
         }
-        List<AppAuthDO> appAuthList = appAuthMapper.selectByIds(ids);
         if (CollectionUtils.isEmpty(appAuthList)) {
             return 0;
         }

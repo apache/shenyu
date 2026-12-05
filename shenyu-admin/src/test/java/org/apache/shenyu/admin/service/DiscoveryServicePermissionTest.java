@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.service;
 
 import org.apache.shenyu.admin.discovery.DiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessorHolder;
+import org.apache.shenyu.admin.exception.ValidFailException;
 import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryRelMapper;
@@ -181,8 +182,9 @@ public final class DiscoveryServicePermissionTest {
         assertThrows(UnauthorizedException.class, () -> discoveryService.createOrUpdate(dto(DISCOVERY_IN_B, NAMESPACE_A)));
         assertThrows(UnauthorizedException.class, () -> discoveryService.delete(DISCOVERY_IN_B, NAMESPACE_A));
         assertThrows(UnauthorizedException.class, () -> discoveryService.delete(MISSING_DISCOVERY, NAMESPACE_A));
-        // once authorized, a delete naming another namespace is rejected as it was before
+        // once authorized, a delete naming another namespace is rejected as it was before, and an update now as well
         assertThrows(ShenyuException.class, () -> discoveryService.delete(DISCOVERY_IN_A, NAMESPACE_B));
+        assertThrows(ValidFailException.class, () -> discoveryService.createOrUpdate(dto(DISCOVERY_IN_A, NAMESPACE_B)));
         assertNothingWritten();
     }
 

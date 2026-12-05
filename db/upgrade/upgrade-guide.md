@@ -33,7 +33,7 @@ The `2.7.2-upgrade-2.7.3-<dialect>.sql` scripts add the empty
 The existing `user_role` table keeps the global bindings and is not migrated.
 Admin reads the new table when it authorizes the operations on the objects of
 a namespace (selectors and rules, namespace plugins, metadata, application
-authorizations, discovery definitions and the namespace export) and when it
+authorizations, discovery definitions and the selector export) and when it
 builds the permission menu of a namespace, but the table starts empty and
 nothing in 2.7.3 writes it, so existing roles keep their current permissions.
 Fresh installations create the table

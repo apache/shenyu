@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.service;
 
+import org.apache.shenyu.admin.exception.ValidFailException;
 import org.apache.shenyu.admin.mapper.AppAuthMapper;
 import org.apache.shenyu.admin.mapper.AppAuthRequestMapper;
 import org.apache.shenyu.admin.mapper.AuthParamMapper;
@@ -165,8 +166,12 @@ public final class AppAuthServicePermissionTest {
         assertThrows(UnauthorizedException.class, () -> appAuthService.updateDetail(detail(AUTH_IN_B, NAMESPACE_A)));
         assertThrows(UnauthorizedException.class, () -> appAuthService.applyUpdate(apply(AUTH_IN_B, NAMESPACE_A)));
         verify(appAuthMapper, never()).updateSelective(any());
-        // the grant of the persisted namespace is the one that counts for a request naming another namespace
-        assertDoesNotThrow(() -> appAuthService.updateDetail(detail(AUTH_IN_A, NAMESPACE_B)));
+        // permitted by the grant of the persisted namespace, an update naming another namespace is rejected before anything is written,
+        // as it would otherwise publish the auth to the namespace it names
+        assertThrows(ValidFailException.class, () -> appAuthService.updateDetail(detail(AUTH_IN_A, NAMESPACE_B)));
+        verify(appAuthMapper, never()).updateSelective(any());
+        verify(eventPublisher, never()).publishEvent(any());
+        // applyUpdate keeps the auth in the namespace it is stored in
         assertDoesNotThrow(() -> appAuthService.applyUpdate(apply(AUTH_IN_A, NAMESPACE_B)));
     }
 

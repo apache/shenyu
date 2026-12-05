@@ -127,9 +127,13 @@ public class MetaDataServiceImpl implements MetaDataService {
             create(metaDataDTO);
             return ShenyuResultMessage.CREATE_SUCCESS;
         }
+        final MetaDataDO before = metaDataMapper.selectById(metaDataDTO.getId());
         // authorized against the namespace the metadata is stored in, whichever namespace the request names
-        namespacePermissionResolver.requirePermission(persistedNamespaceOf(metaDataMapper.selectById(metaDataDTO.getId())), UPDATE_PERMISSION);
-        return update(metaDataDTO);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(before), UPDATE_PERMISSION);
+        // the update is checked and applied in the namespace of the request, so it must be the one the metadata is stored in
+        Assert.isTrue(Objects.isNull(before) || Objects.equals(before.getNamespaceId(), metaDataDTO.getNamespaceId()),
+                "Metadata does not belong to namespace: " + metaDataDTO.getNamespaceId());
+        return update(metaDataDTO, before);
     }
 
     @Override
@@ -353,14 +357,12 @@ public class MetaDataServiceImpl implements MetaDataService {
         return inserted;
     }
 
-    private String update(final MetaDataDTO metaDataDTO) {
+    private String update(final MetaDataDTO metaDataDTO, final MetaDataDO before) {
         Assert.isNull(metaDataMapper.pathExistedExclude(metaDataDTO.getPath(), metaDataDTO.getNamespaceId(),
                 Collections.singletonList(metaDataDTO.getId())), AdminConstants.DATA_PATH_IS_EXIST);
         MetaDataDO metaDataDO = MetaDataTransfer.INSTANCE.mapToEntity(metaDataDTO);
-        Optional.ofNullable(metaDataMapper.selectById(metaDataDTO.getId()))
-                .ifPresent(e -> metaDataDTO.setEnabled(e.getEnabled()));
+        Optional.ofNullable(before).ifPresent(e -> metaDataDTO.setEnabled(e.getEnabled()));
         metaDataDO.setPathDesc(Optional.ofNullable(metaDataDO.getPathDesc()).orElse(""));
-        final MetaDataDO before = metaDataMapper.selectById(metaDataDO.getId());
         final List<MetaData> changedMetaData = new LinkedList<>();
         if (metaDataMapper.update(metaDataDO) > 0) {
             publisher.onUpdated(metaDataDO, before);

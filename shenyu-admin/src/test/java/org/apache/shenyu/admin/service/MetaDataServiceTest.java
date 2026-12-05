@@ -196,7 +196,7 @@ public final class MetaDataServiceTest {
         dto.setId("id");
         dto.setPath("/a/y");
         dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
-        MetaDataDO before = MetaDataDO.builder().id("id").path("/a/x").enabled(true).build();
+        MetaDataDO before = MetaDataDO.builder().id("id").path("/a/x").enabled(true).namespaceId(SYS_DEFAULT_NAMESPACE_ID).build();
         when(metaDataMapper.pathExistedExclude("/a/y", SYS_DEFAULT_NAMESPACE_ID, Collections.singletonList("id"))).thenReturn(null);
         when(metaDataMapper.selectById("id")).thenReturn(before);
         when(metaDataMapper.update(any())).thenReturn(1);
@@ -225,7 +225,7 @@ public final class MetaDataServiceTest {
         dto.setId("id");
         dto.setPath("path");
         dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
-        MetaDataDO current = MetaDataDO.builder().id("id").enabled(true).build();
+        MetaDataDO current = MetaDataDO.builder().id("id").enabled(true).namespaceId(SYS_DEFAULT_NAMESPACE_ID).build();
         when(metaDataMapper.pathExistedExclude("path", SYS_DEFAULT_NAMESPACE_ID, Collections.singletonList("id"))).thenReturn(null);
         when(metaDataMapper.selectById("id")).thenReturn(current);
         when(metaDataMapper.update(any())).thenReturn(1);
@@ -687,7 +687,7 @@ public final class MetaDataServiceTest {
      * The stub declared in createOrUpdateCase1 and createOrUpdateCase3 will not be repeated.
      */
     private void testCreateOrUpdateForUpdate() {
-        MetaDataDO metaDataDO = MetaDataDO.builder().build();
+        MetaDataDO metaDataDO = MetaDataDO.builder().namespaceId(SYS_DEFAULT_NAMESPACE_ID).build();
         when(metaDataDTO.getId()).thenReturn("id");
         when(metaDataDTO.getPath()).thenReturn("path");
         when(metaDataDTO.getNamespaceId()).thenReturn(SYS_DEFAULT_NAMESPACE_ID);

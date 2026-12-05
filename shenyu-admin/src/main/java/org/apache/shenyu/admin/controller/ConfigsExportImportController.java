@@ -121,6 +121,7 @@ public class ConfigsExportImportController {
      * @return the shenyu result
      */
     @GetMapping("/exportByNamespace")
+    @RequiresPermissions("system:manager:exportConfig")
     public ResponseEntity<byte[]> exportConfigsByNamespace(final String namespace, final HttpServletResponse response) {
         ShenyuAdminResult result = configsService.configsExport(namespace);
         if (!Objects.equals(CommonErrorCode.SUCCESSFUL, result.getCode())) {

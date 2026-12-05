@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.service;
 
+import org.apache.shenyu.admin.exception.ValidFailException;
 import org.apache.shenyu.admin.mapper.MetaDataMapper;
 import org.apache.shenyu.admin.model.dto.MetaDataDTO;
 import org.apache.shenyu.admin.model.entity.MetaDataDO;
@@ -164,8 +165,10 @@ public final class MetaDataServicePermissionTest {
         assertThrows(UnauthorizedException.class, () -> metaDataService.createOrUpdate(dto(META_IN_B, NAMESPACE_A)));
         assertThrows(UnauthorizedException.class, () -> metaDataService.findById(META_IN_B));
         verify(metaDataMapper, never()).update(any());
-        // the grant of the persisted namespace is the one that counts for a request naming another namespace
-        assertDoesNotThrow(() -> metaDataService.createOrUpdate(dto(META_IN_A, NAMESPACE_B)));
+        // permitted by the grant of the persisted namespace, an update naming another namespace is rejected before anything is read there
+        assertThrows(ValidFailException.class, () -> metaDataService.createOrUpdate(dto(META_IN_A, NAMESPACE_B)));
+        verify(metaDataMapper, never()).pathExistedExclude(any(), any(), any());
+        verify(metaDataMapper, never()).update(any());
     }
 
     @Test
