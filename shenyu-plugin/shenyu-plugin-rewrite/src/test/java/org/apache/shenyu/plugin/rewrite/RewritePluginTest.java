@@ -40,9 +40,12 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.time.Duration;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.Mockito.mock;
@@ -54,6 +57,10 @@ import static org.mockito.Mockito.when;
  */
 @ExtendWith(MockitoExtension.class)
 public final class RewritePluginTest {
+
+    private static final int NESTED_QUANTIFIER_PATH_LENGTH = 28;
+
+    private static final Duration NESTED_QUANTIFIER_TIMEOUT = Duration.ofSeconds(5);
 
     private RewritePlugin rewritePlugin;
 
@@ -215,7 +222,8 @@ public final class RewritePluginTest {
         when(chain.execute(exchange)).thenReturn(Mono.empty());
         SelectorData selectorData = mock(SelectorData.class);
         StepVerifier.create(rewritePlugin.doExecute(exchange, chain, selectorData, data)).expectSubscription().verifyComplete();
-        assertNull(exchange.getAttributes().get(Constants.REWRITE_URI));
+        // re2j keeps a bare dollar literal instead of rejecting the template, so the rewrite still applies.
+        assertEquals("/shenyu//v1/$$", exchange.getAttributes().get(Constants.REWRITE_URI));
         verify(chain).execute(exchange);
     }
 
@@ -232,6 +240,24 @@ public final class RewritePluginTest {
         StepVerifier.create(rewritePlugin.doExecute(shortExchange, chain, selectorData, data)).expectSubscription().verifyComplete();
         assertNull(shortExchange.getAttributes().get(Constants.REWRITE_URI));
         verify(chain).execute(shortExchange);
+    }
+
+    @Test
+    public void shouldFinishQuicklyWhenRegexHasNestedQuantifiers() {
+        // #8901: java.util.regex needs seconds on this path, so the timeout keeps a regression from hanging the build.
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"((a+)+)+b\",\"replace\":\"X\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        final String path = "/" + "a".repeat(NESTED_QUANTIFIER_PATH_LENGTH);
+        final ServerWebExchange nestedExchange = MockServerWebExchange.from(MockServerHttpRequest.get(path).build());
+        nestedExchange.getAttributes().put(Constants.CONTEXT, new ShenyuContext());
+        when(chain.execute(nestedExchange)).thenReturn(Mono.empty());
+
+        assertTimeoutPreemptively(NESTED_QUANTIFIER_TIMEOUT, () ->
+                StepVerifier.create(rewritePlugin.doExecute(nestedExchange, chain, new SelectorData(), data)).verifyComplete());
+
+        // the regex cannot match, so the path is kept as it is
+        assertEquals(path, nestedExchange.getAttributes().get(Constants.REWRITE_URI));
     }
 
     @Test

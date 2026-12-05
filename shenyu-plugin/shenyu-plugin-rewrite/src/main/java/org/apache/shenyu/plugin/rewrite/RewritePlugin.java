@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.plugin.rewrite;
 
+import com.google.re2j.Matcher;
+import com.google.re2j.Pattern;
+import com.google.re2j.PatternSyntaxException;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.MetaData;
@@ -42,8 +45,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Rewrite Plugin.
@@ -88,9 +89,10 @@ public class RewritePlugin extends AbstractShenyuPlugin {
                     final Matcher matcher = Pattern.compile(regex).matcher(rewriteUri);
                     rewriteUri = matcher.find() ? matcher.replaceAll(replacement) : null;
                 } else {
-                    rewriteUri = rewriteUri.replaceAll(regex, replacement);
+                    // re2j keeps the match linear in the request path, a backtracking engine can stall the event loop here.
+                    rewriteUri = Pattern.compile(regex).matcher(rewriteUri).replaceAll(replacement);
                 }
-            } catch (IllegalArgumentException | IndexOutOfBoundsException ex) {
+            } catch (IllegalArgumentException | IndexOutOfBoundsException | PatternSyntaxException ex) {
                 // an unusable rule must not break the request, skip the rewrite and keep the original uri.
                 LOG.error("failed to rewrite the uri [{}] with rule [{}], regex: {}, replace: {}",
                         rewriteUri, rule.getId(), rewriteHandle.getRegex(), rewriteHandle.getReplace(), ex);
