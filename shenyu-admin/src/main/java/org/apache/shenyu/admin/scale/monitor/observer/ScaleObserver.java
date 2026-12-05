@@ -226,7 +226,7 @@ public class ScaleObserver implements Observer {
             return false;
         }
         MetricData activeStreams = Objects.nonNull(metricsProvider)
-                ? metricsProvider.getMetricDataByQuery(ACTIVE_STREAMS_METRIC, scaleProperties.getActiveStreamsQuery())
+                ? metricsProvider.getFreshMetricDataByQuery(ACTIVE_STREAMS_METRIC, scaleProperties.getActiveStreamsQuery())
                 : null;
         if (Objects.isNull(activeStreams) || isStale(activeStreams, now) || activeStreams.hasWarnings()) {
             LOG.warn("Skipping scale-down: active_streams metric is missing, stale, warned, or failed to query "
