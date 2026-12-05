@@ -28,8 +28,10 @@ import org.springframework.http.MediaType;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * The type Shenyu result utils.
@@ -68,8 +70,11 @@ public final class WebFluxResultUtils {
         }
         final Object responseData = shenyuResult.result(exchange, resultData);
         Objects.requireNonNull(responseData);
+        // Match the final response charset while leaving already encoded byte arrays untouched.
+        final Charset charset = Optional.ofNullable(exchange.getResponse().getHeaders().getContentType())
+                .map(MediaType::getCharset).orElse(StandardCharsets.UTF_8);
         final byte[] bytes = (responseData instanceof byte[])
-                ? (byte[]) responseData : responseData.toString().getBytes(StandardCharsets.UTF_8);
+                ? (byte[]) responseData : responseData.toString().getBytes(charset);
         return exchange.getResponse().writeWith(Mono.just(exchange.getResponse()
                 .bufferFactory().wrap(bytes))
                 .doOnNext(data -> exchange.getResponse().getHeaders().setContentLength(data.readableByteCount())));
