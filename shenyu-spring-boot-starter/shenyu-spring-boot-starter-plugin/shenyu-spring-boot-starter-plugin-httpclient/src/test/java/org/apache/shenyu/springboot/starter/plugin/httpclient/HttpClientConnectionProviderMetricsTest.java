@@ -42,6 +42,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -312,6 +313,57 @@ public final class HttpClientConnectionProviderMetricsTest {
 
         registrar.deRegisterMetrics("http2." + poolName, "same-id", addr);
         assertEquals(2L, exported.getPendingAcquires());
+    }
+
+    @Test
+    public void testObserveConnectTracksHttp2StreamPoolOutcomesWithoutDoubleCountingHttp1() throws Exception {
+        String poolName = "h2-connect-outcomes-" + UUID.randomUUID();
+        ConnectionProvider delegate = mock(ConnectionProvider.class);
+        when(delegate.name()).thenReturn(poolName);
+        when(delegate.maxConnections()).thenReturn(4);
+        HttpClientConnectionProvider provider = new HttpClientConnectionProvider(delegate, false, 8);
+        try {
+            HttpClientPoolAutoscalingMetrics exported = findPool(poolName);
+            assertNotNull(exported);
+
+            // HTTP/2 stream borrow bypassing delegate.acquire: timeout, rejected, success, unrelated error
+            provider.observeConnect(Mono.error(newPoolAcquireTimeoutException(50L)))
+                    .onErrorComplete().block(Duration.ofSeconds(3));
+            provider.observeConnect(Mono.error(newPoolPendingLimitException(8)))
+                    .onErrorComplete().block(Duration.ofSeconds(3));
+            provider.observeConnect(Mono.just(mock(Connection.class))).block(Duration.ofSeconds(3));
+            provider.observeConnect(Mono.error(new TimeoutException("downstream read timeout")))
+                    .onErrorComplete().block(Duration.ofSeconds(3));
+
+            assertEquals(1L, exported.getOutcomeCount(Outcome.TIMEOUT));
+            assertEquals(1L, exported.getOutcomeCount(Outcome.REJECTED));
+            assertEquals(1L, exported.getOutcomeCount(Outcome.SUCCESS));
+
+            // Cancelling before completion on bypassed connect counts CANCELLED once without double-counting
+            AtomicBoolean cancelled = new AtomicBoolean();
+            provider.observeConnect(Mono.<Connection>never().doOnCancel(() -> cancelled.set(true)))
+                    .subscribe().dispose();
+            assertTrue(cancelled.get());
+            assertEquals(1L, exported.getOutcomeCount(Outcome.CANCELLED));
+
+            // HTTP/1.1 path where acquire() already runs must NOT double-count in observeConnect()
+            doReturn(Mono.just(mock(Connection.class))).when(delegate).acquire(any(), any(), any(), any());
+            provider.observeConnect(provider.acquire(null, null, null, null)).block(Duration.ofSeconds(3));
+            assertEquals(2L, exported.getOutcomeCount(Outcome.SUCCESS));
+        } finally {
+            provider.dispose();
+        }
+    }
+
+    private Throwable newPoolAcquireTimeoutException(final long timeoutMillis) {
+        try {
+            Class<?> type = Class.forName("reactor.netty.internal.shaded.reactor.pool.PoolAcquireTimeoutException");
+            Constructor<?> ctor = type.getDeclaredConstructor(Duration.class);
+            ctor.setAccessible(true);
+            return (Throwable) ctor.newInstance(Duration.ofMillis(timeoutMillis));
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("Failed to construct PoolAcquireTimeoutException", e);
+        }
     }
 
     private Throwable newPoolPendingLimitException(final int maxPending) {

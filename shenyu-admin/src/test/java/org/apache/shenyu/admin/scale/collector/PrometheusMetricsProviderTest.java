@@ -206,11 +206,11 @@ class PrometheusMetricsProviderTest {
                         + " and (max(timestamp(shenyu_gateway_streams_active{namespace='shenyu', pod=~'gw-[a-z0-9]+-[a-z0-9]+'}) - time()) <= 60)",
                 PrometheusMetricsProvider.enforceSourceFreshness("active_streams", regexTightened, 30_000L));
 
-        // Bare selector is guarded per series
+        // Bare selector uses global on() guard so any stale pod vetoes the entire query instead of being filtered out
         String bare = "shenyu_gateway_streams_active{namespace='shenyu'}";
         assertEquals(bare
-                        + " and ((time() - timestamp(shenyu_gateway_streams_active{namespace='shenyu'})) <= 1.5)"
-                        + " and ((timestamp(shenyu_gateway_streams_active{namespace='shenyu'}) - time()) <= 60)",
+                        + " and on() (max(time() - timestamp(shenyu_gateway_streams_active{namespace='shenyu'})) <= 1.5)"
+                        + " and on() (max(timestamp(shenyu_gateway_streams_active{namespace='shenyu'}) - time()) <= 60)",
                 PrometheusMetricsProvider.enforceSourceFreshness("active_streams", bare, 1500L));
 
         // Queries that already bound source freshness or when staleness check is disabled (<= 0) are untouched

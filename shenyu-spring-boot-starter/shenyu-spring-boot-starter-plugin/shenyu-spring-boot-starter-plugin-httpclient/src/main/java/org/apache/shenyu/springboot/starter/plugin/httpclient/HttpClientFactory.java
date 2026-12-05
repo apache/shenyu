@@ -160,7 +160,11 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
         HttpClient httpClient = source
                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, properties.getConnectTimeout());
         if (pool.getType() != Pool.PoolType.DISABLED) {
-            httpClient = httpClient.mapConnect(HttpClientConnectionProvider::propagateCancellation);
+            if (source.configuration().connectionProvider() instanceof HttpClientConnectionProvider managed) {
+                httpClient = httpClient.mapConnect(managed::observeConnect);
+            } else {
+                httpClient = httpClient.mapConnect(HttpClientConnectionProvider::propagateCancellation);
+            }
         }
         Duration responseTimeout = properties.getResponseTimeout();
         if (!responseTimeout.isZero() && !responseTimeout.isNegative()) {
