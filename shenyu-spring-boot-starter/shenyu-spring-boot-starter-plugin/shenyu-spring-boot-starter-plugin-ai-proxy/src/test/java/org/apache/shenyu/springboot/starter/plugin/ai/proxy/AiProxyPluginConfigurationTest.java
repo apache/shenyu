@@ -33,6 +33,10 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyPlugin;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiExactResponseCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScopeResolver;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.AiSemanticCacheProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.AiSemanticFailureMode;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.AiSemanticIndex;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.AiSemanticResponseCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.AiProtocolConverterFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.ConnectResponsesToChatConverter;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingProperties;
@@ -152,6 +156,38 @@ class AiProxyPluginConfigurationTest {
                     org.assertj.core.api.Assertions.assertThat(context).hasNotFailed()
                             .hasSingleBean(AiEmbeddingProvider.class);
                     assertSame(custom, context.getBean(AiEmbeddingProvider.class));
+                });
+    }
+
+    @Test
+    void semanticCacheIsOptedInAndRequiresEmbeddingProvider() {
+        contextRunner.run(context -> {
+            org.assertj.core.api.Assertions.assertThat(context).hasNotFailed()
+                    .doesNotHaveBean(AiSemanticIndex.class)
+                    .doesNotHaveBean(AiSemanticResponseCache.class);
+            assertFalse(context.getBean(AiSemanticCacheProperties.class).isEnabled());
+        });
+        contextRunner.withPropertyValues("shenyu.plugins.ai.proxy.semantic-cache.enabled=true")
+                .run(context -> {
+                    org.assertj.core.api.Assertions.assertThat(context).hasNotFailed()
+                            .hasSingleBean(AiSemanticIndex.class)
+                            .doesNotHaveBean(AiSemanticResponseCache.class);
+                    AiSemanticCacheProperties properties = context.getBean(AiSemanticCacheProperties.class);
+                    assertEquals(0.95D, properties.getSimilarityThreshold(), 0.0001D);
+                    assertEquals(500L, properties.getLookupTimeoutMillis());
+                });
+        contextRunner.withPropertyValues("shenyu.plugins.ai.proxy.semantic-cache.enabled=true",
+                        "shenyu.plugins.ai.proxy.semantic-cache.similarity-threshold=0.97",
+                        "shenyu.plugins.ai.proxy.semantic-cache.knowledge-revision=rev-2",
+                        "shenyu.plugins.ai.proxy.semantic-cache.failure-mode=FAIL_REQUEST",
+                        "shenyu.plugins.ai.proxy.embedding.enabled=true")
+                .run(context -> {
+                    org.assertj.core.api.Assertions.assertThat(context).hasNotFailed()
+                            .hasSingleBean(AiSemanticResponseCache.class);
+                    AiSemanticCacheProperties properties = context.getBean(AiSemanticCacheProperties.class);
+                    assertEquals(0.97D, properties.getSimilarityThreshold(), 0.0001D);
+                    assertEquals("rev-2", properties.getKnowledgeRevision());
+                    assertEquals(AiSemanticFailureMode.FAIL_REQUEST, properties.getFailureMode());
                 });
     }
 

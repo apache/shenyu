@@ -27,6 +27,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Ticker;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.AiSemanticFailureMode;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.AiSemanticRequest;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.AiSemanticResponseCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import reactor.core.publisher.Flux;
@@ -90,17 +93,41 @@ public final class AiExactResponseCache {
 
     private final LongAdder writes = new LongAdder();
 
+    private final LongAdder semanticHits = new LongAdder();
+
+    private final LongAdder semanticLookupFailures = new LongAdder();
+
+    private final LongAdder semanticWrites = new LongAdder();
+
+    private final AiSemanticResponseCache semanticCache;
+
     /**
      * Create a cache using the system monotonic clock.
      *
      * @param properties bounded cache configuration
      */
     public AiExactResponseCache(final AiResponseCacheProperties properties) {
-        this(properties, Ticker.systemTicker());
+        this(properties, Ticker.systemTicker(), null);
+    }
+
+    /**
+     * Create a cache with an optional semantic lookup adapter.
+     *
+     * @param properties bounded cache configuration
+     * @param semanticCache semantic lookup adapter, or null for exact matching only
+     */
+    public AiExactResponseCache(final AiResponseCacheProperties properties, final AiSemanticResponseCache semanticCache) {
+        this(properties, Ticker.systemTicker(), semanticCache);
     }
 
     AiExactResponseCache(final AiResponseCacheProperties properties, final Ticker ticker) {
+        this(properties, ticker, null);
+    }
+
+    AiExactResponseCache(final AiResponseCacheProperties properties, final Ticker ticker,
+                         final AiSemanticResponseCache semanticCache) {
         this.properties = Objects.requireNonNull(properties);
+        this.semanticCache = semanticCache;
         cache = Caffeine.newBuilder().maximumWeight(properties.getMaxWeightBytes())
                 .weigher((final String key, final Entry entry) -> entry.weight())
                 .expireAfterWrite(Duration.ofSeconds(properties.getTtlSeconds())).ticker(ticker).build();
@@ -143,15 +170,15 @@ public final class AiExactResponseCache {
                 return Mono.defer(() -> consumer.apply(entry.replay()));
             }
             misses.increment();
-            if (!acquire()) {
-                return bypass(consumer, upstream);
+            final AiResponseCacheScope verifiedScope = (AiResponseCacheScope) scope;
+            final FillKey fillKey = new FillKey(request, key, verifiedScope, epoch);
+            if (Objects.nonNull(semanticCache)) {
+                return semanticLookup(fillKey)
+                        .flatMap(cached -> Mono.defer(() -> consumer.apply(cached.replay())).thenReturn(Boolean.TRUE))
+                        .switchIfEmpty(Mono.defer(() -> fill(fillKey, consumer, upstream).thenReturn(Boolean.FALSE)))
+                        .then();
             }
-            Fill fill = new Fill(key, epoch);
-            return Mono.defer(() -> upstream.apply(response -> fill.consume(response, consumer)))
-                    .doOnSuccess(ignored -> fill.publish()).doFinally(ignored -> {
-                        fill.clear();
-                        fills.decrementAndGet();
-                    });
+            return fill(fillKey, consumer, upstream);
         });
     }
 
@@ -170,6 +197,57 @@ public final class AiExactResponseCache {
      */
     public Snapshot stats() {
         return new Snapshot(hits.sum(), misses.sum(), bypasses.sum(), writes.sum());
+    }
+
+    /**
+     * Get counters that separate semantic reuse from exact hits and lookup failures.
+     *
+     * @return current non-transactional semantic counter snapshot
+     */
+    public SemanticSnapshot semanticStats() {
+        return new SemanticSnapshot(semanticHits.sum(), semanticLookupFailures.sum(), semanticWrites.sum());
+    }
+
+    private Mono<Entry> semanticLookup(final FillKey fillKey) {
+        return semanticCache.lookup(fillKey.scope(), semanticRequest(fillKey.request()))
+                .flatMap(optionalKey -> Mono.justOrEmpty(optionalKey.map(cache::getIfPresent).orElse(null)))
+                .doOnNext(entry -> semanticHits.increment())
+                .onErrorResume(error -> {
+                    semanticLookupFailures.increment();
+                    return semanticCache.failureMode() == AiSemanticFailureMode.FAIL_REQUEST
+                            ? Mono.error(error) : Mono.empty();
+                });
+    }
+
+    private Mono<Void> fill(final FillKey fillKey,
+                            final Function<AiUpstreamResponse, Mono<Void>> consumer,
+                            final Function<Function<AiUpstreamResponse, Mono<Void>>, Mono<Void>> upstream) {
+        if (!acquire()) {
+            return bypass(consumer, upstream);
+        }
+        Fill fill = new Fill(fillKey.key(), fillKey.epoch());
+        return Mono.defer(() -> upstream.apply(response -> fill.consume(response, consumer)))
+                .doOnSuccess(ignored -> {
+                    if (fill.publish()) {
+                        recordSemantic(fillKey);
+                    }
+                })
+                .doFinally(ignored -> {
+                    fill.clear();
+                    fills.decrementAndGet();
+                });
+    }
+
+    private void recordSemantic(final FillKey fillKey) {
+        if (Objects.nonNull(semanticCache)) {
+            semanticWrites.increment();
+            semanticCache.record(fillKey.scope(), semanticRequest(fillKey.request()), fillKey.key());
+        }
+    }
+
+    private AiSemanticRequest semanticRequest(final CacheRequest request) {
+        return new AiSemanticRequest(request.keySource().originalBody(),
+                request.keySource().preparedRequest(), request.identity().provider());
     }
 
     private Mono<Void> bypass(final Function<AiUpstreamResponse, Mono<Void>> consumer,
@@ -488,7 +566,7 @@ public final class AiExactResponseCache {
             });
         }
 
-        private void publish() {
+        private boolean publish() {
             try {
                 Candidate active = candidate;
                 Entry entry = Objects.isNull(active) ? null : active.entry();
@@ -497,11 +575,13 @@ public final class AiExactResponseCache {
                     if (Objects.nonNull(entry) && epoch == generation.get()) {
                         cache.put(key, entry);
                         writes.increment();
+                        return true;
                     }
                 }
             } catch (Exception ignored) {
                 // A cache failure cannot change successful delivery or retry the upstream.
             }
+            return false;
         }
 
         private void clear() {
@@ -565,5 +645,18 @@ public final class AiExactResponseCache {
         private synchronized void clear() {
             bytes = null;
         }
+    }
+
+    /**
+     * Semantic reuse counters, separate from exact hits and misses.
+     *
+     * @param hits semantic lookups replayed from an exact entry
+     * @param lookupFailures embedding or index failures observed during a lookup
+     * @param writes vectors submitted to the semantic index
+     */
+    public record SemanticSnapshot(long hits, long lookupFailures, long writes) {
+    }
+
+    private record FillKey(CacheRequest request, String key, AiResponseCacheScope scope, long epoch) {
     }
 }

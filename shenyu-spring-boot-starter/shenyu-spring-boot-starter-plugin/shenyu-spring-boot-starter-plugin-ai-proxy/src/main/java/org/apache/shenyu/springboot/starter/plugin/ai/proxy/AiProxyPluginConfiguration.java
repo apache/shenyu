@@ -25,6 +25,10 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyPlugin;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiExactResponseCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScopeResolver;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.AiSemanticCacheProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.AiSemanticIndex;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.AiSemanticResponseCache;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.DefaultAiSemanticResponseCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.AiProtocolConverter;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.AiProtocolConverterFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.ConnectResponsesToChatConverter;
@@ -439,12 +443,14 @@ public class AiProxyPluginConfiguration {
     /**
      * Create a local cache only when explicitly enabled.
      * @param properties startup cache limits
+     * @param semanticCache optional semantic lookup adapter
      * @return bounded cache, cleared when the application context closes
      */
     @Bean(destroyMethod = "invalidateAll")
     @ConditionalOnProperty(name = "shenyu.plugins.ai.proxy.response-cache.enabled", havingValue = "true")
-    public AiExactResponseCache aiExactResponseCache(final AiResponseCacheProperties properties) {
-        return new AiExactResponseCache(properties);
+    public AiExactResponseCache aiExactResponseCache(final AiResponseCacheProperties properties,
+                                                     final ObjectProvider<AiSemanticResponseCache> semanticCache) {
+        return new AiExactResponseCache(properties, semanticCache.getIfAvailable());
     }
 
     /**
@@ -477,6 +483,46 @@ public class AiProxyPluginConfiguration {
             builder.clientConnector(new ReactorClientHttpConnector(shared.getHttpClient()));
         }
         return new OpenAiCompatibleEmbeddingProvider(builder.build(), properties);
+    }
+
+    /**
+     * Startup configuration for the opt-in semantic response cache.
+     *
+     * @return semantic cache properties
+     */
+    @Bean
+    @ConfigurationProperties(prefix = "shenyu.plugins.ai.proxy.semantic-cache")
+    public AiSemanticCacheProperties aiSemanticCacheProperties() {
+        return new AiSemanticCacheProperties();
+    }
+
+    /**
+     * Create the bounded semantic index only when explicitly enabled.
+     *
+     * @param properties semantic cache properties
+     * @return bounded semantic index
+     */
+    @Bean(destroyMethod = "invalidateAll")
+    @ConditionalOnProperty(name = "shenyu.plugins.ai.proxy.semantic-cache.enabled", havingValue = "true")
+    public AiSemanticIndex aiSemanticIndex(final AiSemanticCacheProperties properties) {
+        return new AiSemanticIndex(properties);
+    }
+
+    /**
+     * Create the semantic lookup adapter when both semantic matching and an embedding provider are enabled.
+     *
+     * @param embeddingProvider embedding provider
+     * @param index bounded semantic index
+     * @param properties semantic cache properties
+     * @return semantic response cache
+     */
+    @Bean
+    @ConditionalOnProperty(name = "shenyu.plugins.ai.proxy.semantic-cache.enabled", havingValue = "true")
+    @ConditionalOnBean(AiEmbeddingProvider.class)
+    public AiSemanticResponseCache aiSemanticResponseCache(final AiEmbeddingProvider embeddingProvider,
+                                                           final AiSemanticIndex index,
+                                                           final AiSemanticCacheProperties properties) {
+        return new DefaultAiSemanticResponseCache(embeddingProvider, index, properties);
     }
 
     /**
