@@ -21,12 +21,15 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.client.core.disruptor.ShenyuClientRegisterEventPublisher;
 import org.apache.shenyu.client.core.register.ApiBean;
 import org.apache.shenyu.client.core.register.ClientRegisterConfig;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.utils.PathUtils;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
-import org.jetbrains.annotations.NotNull;
+
+import java.util.List;
 
 /**
- * MateDataApiRegistrarImplImpl.
+ * Publishes metadata using the event's explicit RPC type. An extractor without an override
+ * retains its client name on the wire, including custom names outside the built-in protocols.
  *
  * @see MetaDataRegisterDTO
  */
@@ -34,10 +37,20 @@ public class MateDataApiRegistrarImpl extends BaseApiRegistrarImpl {
     
     private final ShenyuClientRegisterEventPublisher publisher = ShenyuClientRegisterEventPublisher.getInstance();
     
-    private final ClientRegisterConfig clientRegisterConfig;
+    private final ProtocolClientConfigurations configurations;
     
     public MateDataApiRegistrarImpl(final ClientRegisterConfig clientRegisterConfig) {
-        this.clientRegisterConfig = clientRegisterConfig;
+        this(clientRegisterConfig, List.of());
+    }
+
+    /**
+     * Construct a registrar using the settings of each enabled protocol.
+     *
+     * @param clientRegisterConfig primary configuration
+     * @param protocolConfigurations configurations supplied by the starters
+     */
+    public MateDataApiRegistrarImpl(final ClientRegisterConfig clientRegisterConfig, final List<ClientRegisterConfig> protocolConfigurations) {
+        this.configurations = new ProtocolClientConfigurations(clientRegisterConfig, protocolConfigurations);
     }
     
     @Override
@@ -47,26 +60,29 @@ public class MateDataApiRegistrarImpl extends BaseApiRegistrarImpl {
     
     @Override
     protected void doRegisterApi(final ApiBean.ApiDefinition api) {
-        clientRegisterConfig.getNamespace().forEach(namespaceId -> registerApi(api, namespaceId));
+        String rpcType = StringUtils.defaultIfBlank(api.getPropertiesValue(Constants.RPC_TYPE), api.getApiBean().getClientName());
+        ClientRegisterConfig config = configurations.forApi(rpcType);
+        config.getNamespace().forEach(namespaceId -> registerApi(api, config, rpcType, namespaceId));
     }
 
-    private void registerApi(final ApiBean.ApiDefinition api, final String namespaceId) {
+    private void registerApi(final ApiBean.ApiDefinition api, final ClientRegisterConfig config, final String rpcType, final String namespaceId) {
+        String path = PathUtils.pathJoin(config.getContextPath(), api.getApiBean().getBeanPath(), api.getMethodPath());
         final MetaDataRegisterDTO metaDataRegisterDTO = MetaDataRegisterDTO.builder()
                 .namespaceId(namespaceId)
-                .contextPath(clientRegisterConfig.getContextPath())
-                .addPrefixed(clientRegisterConfig.getAddPrefixed())
-                .appName(clientRegisterConfig.getAppName())
+                .contextPath(config.getContextPath())
+                .addPrefixed(config.getAddPrefixed())
+                .appName(config.getAppName())
                 .serviceName(api.getBeanClass().getName())
-                .host(clientRegisterConfig.getHost())
-                .port(clientRegisterConfig.getPort())
+                .host(config.getHost())
+                .port(config.getPort())
                 .methodName(api.getApiMethodName())
-                .path(buildPath(api))
+                .path(path)
                 .pathDesc(buildDesc(api))
                 .parameterTypes(buildParameterTypes(api))
-                .rpcType(api.getApiBean().getClientName())
+                .rpcType(rpcType)
                 .registerMetaData(getRegisterMetaData(api))
                 .enabled(getEnable(api))
-                .ruleName(buildRule(api))
+                .ruleName(StringUtils.defaultIfBlank(api.getPropertiesValue("rule"), path))
                 .build();
         
         register(metaDataRegisterDTO);
@@ -74,26 +90,29 @@ public class MateDataApiRegistrarImpl extends BaseApiRegistrarImpl {
     
     @Override
     protected void doRegisterBean(final ApiBean apiBean) {
-        clientRegisterConfig.getNamespace().forEach(namespaceId -> registerBean(apiBean, namespaceId));
+        String rpcType = StringUtils.defaultIfBlank(apiBean.getPropertiesValue(Constants.RPC_TYPE), apiBean.getClientName());
+        ClientRegisterConfig config = configurations.forApi(rpcType);
+        config.getNamespace().forEach(namespaceId -> registerBean(apiBean, config, rpcType, namespaceId));
     }
 
-    private void registerBean(final ApiBean apiBean, final String namespaceId) {
+    private void registerBean(final ApiBean apiBean, final ClientRegisterConfig config, final String rpcType, final String namespaceId) {
+        String path = PathUtils.pathJoin(config.getContextPath(), apiBean.getBeanPath());
         final MetaDataRegisterDTO metaDataRegisterDTO = MetaDataRegisterDTO.builder()
                 .namespaceId(namespaceId)
-                .contextPath(clientRegisterConfig.getContextPath())
-                .addPrefixed(clientRegisterConfig.getAddPrefixed())
-                .appName(clientRegisterConfig.getAppName())
+                .contextPath(config.getContextPath())
+                .addPrefixed(config.getAddPrefixed())
+                .appName(config.getAppName())
                 .serviceName(apiBean.getBeanClass().getName())
-                .host(clientRegisterConfig.getHost())
-                .port(clientRegisterConfig.getPort())
+                .host(config.getHost())
+                .port(config.getPort())
                 .methodName(apiBean.getBeanClass().getSimpleName())
-                .path(buildPath(apiBean))
+                .path(path)
                 .pathDesc(buildDesc(apiBean))
                 .parameterTypes(buildParameterTypes(apiBean))
-                .rpcType(apiBean.getClientName())
+                .rpcType(rpcType)
                 .enabled(getEnable(apiBean))
                 .registerMetaData(getRegisterMetaData(apiBean))
-                .ruleName(buildRule(apiBean))
+                .ruleName(StringUtils.defaultIfBlank(apiBean.getPropertiesValue("rule"), path))
                 .build();
         
         register(metaDataRegisterDTO);
@@ -113,22 +132,6 @@ public class MateDataApiRegistrarImpl extends BaseApiRegistrarImpl {
             return parameterTypes;
         }
         return null;
-    }
-    
-    private String buildRule(@NotNull final ApiBean api) {
-        final String rule = api.getPropertiesValue("rule");
-        if (StringUtils.isNotBlank(rule)) {
-            return rule;
-        }
-        return StringUtils.defaultIfBlank("", buildPath(api));
-    }
-    
-    private String buildRule(@NotNull final ApiBean.ApiDefinition api) {
-        final String rule = api.getPropertiesValue("rule");
-        if (StringUtils.isNotBlank(rule)) {
-            return rule;
-        }
-        return StringUtils.defaultIfBlank("", buildPath(api));
     }
     
     private boolean getEnable(final ApiBean api) {
@@ -184,14 +187,6 @@ public class MateDataApiRegistrarImpl extends BaseApiRegistrarImpl {
                 + api.getApiBean().getBeanClass().getName()
                 + "#"
                 + api.getApiMethod().getName();
-    }
-    
-    private String buildPath(final ApiBean api) {
-        return PathUtils.pathJoin(clientRegisterConfig.getContextPath(), api.getBeanPath());
-    }
-    
-    private String buildPath(final ApiBean.ApiDefinition api) {
-        return PathUtils.pathJoin(clientRegisterConfig.getContextPath(), api.getApiBean().getBeanPath(), api.getMethodPath());
     }
     
     private void register(final MetaDataRegisterDTO metaDataRegisterDTO) {

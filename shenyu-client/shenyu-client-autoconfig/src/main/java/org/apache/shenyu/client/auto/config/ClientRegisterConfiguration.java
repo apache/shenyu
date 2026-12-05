@@ -61,13 +61,15 @@ public class ClientRegisterConfiguration {
     /**
      * mate date register.
      *
-     * @param clientRegisterConfig clientRegisterConfig
+     * @param clientRegisterConfig primary client configuration
+     * @param protocolConfigurations configurations supplied by the starters
      * @param processor            processor
      * @return register
      */
     @Bean
-    public MateDataApiRegistrarImpl mateDataApiRegistrarImpl(final ClientRegisterConfig clientRegisterConfig, final List<ApiRegisterProcessor> processor) {
-        final MateDataApiRegistrarImpl apiRegistrarImpl = new MateDataApiRegistrarImpl(clientRegisterConfig);
+    public MateDataApiRegistrarImpl mateDataApiRegistrarImpl(final ClientRegisterConfig clientRegisterConfig, final List<ClientRegisterConfig> protocolConfigurations,
+                                                             final List<ApiRegisterProcessor> processor) {
+        final MateDataApiRegistrarImpl apiRegistrarImpl = new MateDataApiRegistrarImpl(clientRegisterConfig, protocolConfigurations);
         processor.forEach(apiRegistrarImpl::addApiProcessor);
         return apiRegistrarImpl;
     }
@@ -92,13 +94,15 @@ public class ClientRegisterConfiguration {
     /**
      * api doc register.
      *
-     * @param clientRegisterConfig clientRegisterConfig
+     * @param clientRegisterConfig primary client configuration
+     * @param protocolConfigurations configurations supplied by the starters
      * @param processor            processor
      * @return register
      */
     @Bean
-    public ApiDocRegistrarImpl apiDocRegistrarImpl(final ClientRegisterConfig clientRegisterConfig, final List<ApiRegisterProcessor> processor) {
-        final ApiDocRegistrarImpl apiRegistrarImpl = new ApiDocRegistrarImpl(clientRegisterConfig);
+    public ApiDocRegistrarImpl apiDocRegistrarImpl(final ClientRegisterConfig clientRegisterConfig, final List<ClientRegisterConfig> protocolConfigurations,
+                                                   final List<ApiRegisterProcessor> processor) {
+        final ApiDocRegistrarImpl apiRegistrarImpl = new ApiDocRegistrarImpl(clientRegisterConfig, protocolConfigurations);
         processor.forEach(apiRegistrarImpl::addApiProcessor);
         return apiRegistrarImpl;
     }
