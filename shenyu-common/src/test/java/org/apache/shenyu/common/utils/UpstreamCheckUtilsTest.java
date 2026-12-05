@@ -26,7 +26,9 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -41,6 +43,29 @@ public final class UpstreamCheckUtilsTest {
     @Test
     public void testBlank() {
         assertFalse(UpstreamCheckUtils.checkUrl(""));
+        assertFalse(UpstreamCheckUtils.checkUrl(null));
+    }
+
+    @Test
+    public void testParseHostPortIpv4AndIpv6() {
+        assertEquals(new UpstreamCheckUtils.HostPort("127.0.0.1", 8080),
+                UpstreamCheckUtils.parseHostPort("127.0.0.1:8080"));
+        assertEquals(new UpstreamCheckUtils.HostPort("127.0.0.1", 8080),
+                UpstreamCheckUtils.parseHostPort("http://127.0.0.1:8080/health"));
+        assertEquals(new UpstreamCheckUtils.HostPort("shenyu.apache.org", 443),
+                UpstreamCheckUtils.parseHostPort("https://shenyu.apache.org"));
+        assertEquals(new UpstreamCheckUtils.HostPort("2001:db8::1", 8080),
+                UpstreamCheckUtils.parseHostPort("[2001:db8::1]:8080"));
+        assertEquals(new UpstreamCheckUtils.HostPort("2001:db8::1", 8080),
+                UpstreamCheckUtils.parseHostPort("http://[2001:db8::1]:8080/api"));
+        assertEquals(new UpstreamCheckUtils.HostPort("2001:db8::1", 443),
+                UpstreamCheckUtils.parseHostPort("https://[2001:db8::1]"));
+        assertEquals(new UpstreamCheckUtils.HostPort("::1", 80),
+                UpstreamCheckUtils.parseHostPort("::1"));
+        assertNull(UpstreamCheckUtils.parseHostPort("[2001:db8::1"));
+        assertNull(UpstreamCheckUtils.parseHostPort("[2001:db8::1]:notaport"));
+        assertNull(UpstreamCheckUtils.parseHostPort("127.0.0.1:70000"));
+        assertFalse(UpstreamCheckUtils.checkUrl("[2001:db8::1]:notaport"));
     }
 
     @Test

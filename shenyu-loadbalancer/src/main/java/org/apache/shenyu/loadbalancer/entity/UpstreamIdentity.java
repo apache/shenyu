@@ -34,6 +34,10 @@ public final class UpstreamIdentity {
 
     private final String version;
 
+    private final String instanceId;
+
+    private final String domain;
+
     private final String hashKey;
 
     private final String leastActiveKey;
@@ -45,12 +49,44 @@ public final class UpstreamIdentity {
         this.url = url;
         this.group = group;
         this.version = version;
+        this.domain = domain;
+        this.instanceId = null;
         boolean hasVariant = Objects.nonNull(group) || Objects.nonNull(version);
         // the marker serialises the full identity once; the hash ring key only needs its own
         // JSON array when a group or version actually widens the bare address (#8441 review)
         this.markerKey = GsonUtils.getInstance().toJson(new String[]{protocol, url, group, version});
         this.hashKey = hasVariant ? markerKey : url;
         this.leastActiveKey = hasVariant ? GsonUtils.getInstance().toJson(new String[]{domain, group, version}) : domain;
+    }
+
+    private UpstreamIdentity(final UpstreamIdentity base, final String instanceId) {
+        this.protocol = base.protocol;
+        this.url = base.url;
+        this.group = base.group;
+        this.version = base.version;
+        this.domain = base.domain;
+        this.instanceId = instanceId;
+        this.hashKey = base.hashKey;
+        this.leastActiveKey = base.leastActiveKey;
+        this.markerKey = Objects.nonNull(instanceId)
+                ? GsonUtils.getInstance().toJson(new String[]{protocol, url, group, version, instanceId})
+                : GsonUtils.getInstance().toJson(new String[]{protocol, url, group, version});
+    }
+
+    UpstreamIdentity withInstanceId(final String targetInstanceId) {
+        if (Objects.equals(this.instanceId, targetInstanceId)) {
+            return this;
+        }
+        return new UpstreamIdentity(this, targetInstanceId);
+    }
+
+    /**
+     * Get the optional backing instance identifier (such as a Kubernetes Pod UID).
+     *
+     * @return instance identifier, or {@code null} when unspecified
+     */
+    public String instanceId() {
+        return instanceId;
     }
 
     /**
@@ -64,7 +100,7 @@ public final class UpstreamIdentity {
 
     /**
      * A marker serialization that preserves the complete logical identity —
-     * protocol, address, group and version — even when the hash ring key
+     * protocol, address, group, version, and optional instanceId — even when the hash ring key
      * collapses to the bare address for targets without a group or version.
      *
      * @return the full identity marker
@@ -92,11 +128,12 @@ public final class UpstreamIdentity {
         }
         UpstreamIdentity that = (UpstreamIdentity) o;
         return Objects.equals(protocol, that.protocol) && Objects.equals(url, that.url)
-                && Objects.equals(group, that.group) && Objects.equals(version, that.version);
+                && Objects.equals(group, that.group) && Objects.equals(version, that.version)
+                && Objects.equals(instanceId, that.instanceId);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(protocol, url, group, version);
+        return Objects.hash(protocol, url, group, version, instanceId);
     }
 }
