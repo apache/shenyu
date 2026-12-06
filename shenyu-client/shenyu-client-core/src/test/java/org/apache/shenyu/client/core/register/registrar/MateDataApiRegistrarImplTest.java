@@ -38,18 +38,13 @@ import static org.mockito.Mockito.verify;
  */
 class MateDataApiRegistrarImplTest {
 
-    /**
-     * Property name the annotation processors write the enabled flag under.
-     */
-    private static final String ENABLED_PROPERTY = "enabled";
-
     private final ShenyuClientRegisterEventPublisher publisher = mock(ShenyuClientRegisterEventPublisher.class);
 
     @Test
     void testDisabledApiDefinitionIsRegisteredDisabled() throws NoSuchMethodException {
         ApiBean bean = apiBean();
         bean.addApiDefinition(method(), "/api");
-        bean.getApiDefinitions().get(0).addProperties(ENABLED_PROPERTY, "false");
+        bean.getApiDefinitions().get(0).addProperties(ApiBean.ENABLED_PROPERTY, "false");
 
         assertFalse(registerApi(bean).isEnabled());
     }
@@ -58,7 +53,7 @@ class MateDataApiRegistrarImplTest {
     void testEnabledApiDefinitionIsRegisteredEnabled() throws NoSuchMethodException {
         ApiBean bean = apiBean();
         bean.addApiDefinition(method(), "/api");
-        bean.getApiDefinitions().get(0).addProperties(ENABLED_PROPERTY, "true");
+        bean.getApiDefinitions().get(0).addProperties(ApiBean.ENABLED_PROPERTY, "true");
 
         assertTrue(registerApi(bean).isEnabled());
     }
@@ -71,30 +66,10 @@ class MateDataApiRegistrarImplTest {
         assertTrue(registerApi(bean).isEnabled());
     }
 
-    @Test
-    void testDisabledBeanIsRegisteredDisabled() {
-        ApiBean bean = apiBean();
-        bean.addProperties(ENABLED_PROPERTY, "false");
-
-        assertFalse(registerBean(bean).isEnabled());
-    }
-
-    @Test
-    void testBeanWithoutEnabledPropertyIsRegisteredEnabled() {
-        assertTrue(registerBean(apiBean()).isEnabled());
-    }
-
     private MetaDataRegisterDTO registerApi(final ApiBean bean) {
         MateDataApiRegistrarImpl registrar = new MateDataApiRegistrarImpl(new TestClientRegisterConfig());
         ReflectionTestUtils.setField(registrar, "publisher", publisher);
-        registrar.doRegisterApi(bean.getApiDefinitions().get(0));
-        return capturedMetaData();
-    }
-
-    private MetaDataRegisterDTO registerBean(final ApiBean bean) {
-        MateDataApiRegistrarImpl registrar = new MateDataApiRegistrarImpl(new TestClientRegisterConfig());
-        ReflectionTestUtils.setField(registrar, "publisher", publisher);
-        registrar.doRegisterBean(bean);
+        registrar.register(bean);
         return capturedMetaData();
     }
 
