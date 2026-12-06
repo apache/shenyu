@@ -27,6 +27,7 @@ import org.apache.shenyu.admin.exception.ShenyuAdminException;
 import org.apache.shenyu.admin.listener.http.HttpLongPollingDataChangedListener;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
 import org.apache.shenyu.admin.model.vo.NamespaceVO;
+import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.service.NamespaceService;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.dto.ConfigData;
@@ -53,11 +54,15 @@ public class ConfigController {
     private final HttpLongPollingDataChangedListener httpLongPollingDataChangedListener;
     
     private final NamespaceService namespaceService;
-    
+
+    private final MachineAccessPolicy machineAccessPolicy;
+
     public ConfigController(final HttpLongPollingDataChangedListener httpLongPollingDataChangedListener,
-                            final NamespaceService namespaceService) {
+                            final NamespaceService namespaceService,
+                            final MachineAccessPolicy machineAccessPolicy) {
         this.httpLongPollingDataChangedListener = httpLongPollingDataChangedListener;
         this.namespaceService = namespaceService;
+        this.machineAccessPolicy = machineAccessPolicy;
     }
     
     /**
@@ -76,6 +81,7 @@ public class ConfigController {
         if (StringUtils.isNotEmpty(namespaceId) && ObjectUtils.isEmpty(existNamespace)) {
             throw new ShenyuAdminException("namespace is not exist");
         }
+        machineAccessPolicy.requireSync(namespaceId);
         Map<String, ConfigData<?>> result = Maps.newHashMap();
         for (String groupKey : groupKeys) {
             ConfigData<?> data = httpLongPollingDataChangedListener.fetchConfig(ConfigGroupEnum.valueOf(groupKey), namespaceId);
@@ -92,6 +98,7 @@ public class ConfigController {
      */
     @PostMapping(value = "/listener")
     public void listener(final HttpServletRequest request, final HttpServletResponse response) {
+        machineAccessPolicy.requireSync(request.getParameter("namespaceId"));
         httpLongPollingDataChangedListener.doLongPolling(request, response);
     }
     

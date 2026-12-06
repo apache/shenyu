@@ -125,12 +125,13 @@ public class ExpressionGeneratorTest {
     public void testRandomDoubleGenerate() {
         double min = 10.5;
         double max = 12.0;
-        String doubleValue = generator.generate(String.format("expression|#double(%f,%f)", min, max), mockRequest);
+        String doubleValue = generator.generate("expression|#double(10.5,12.0)", mockRequest);
         assertThat(Double.valueOf(doubleValue), allOf(greaterThanOrEqualTo(min), lessThanOrEqualTo(max)));
         
-        doubleValue = generator.generate("expression|#double(10.5,12.0,'￥%.2f')", mockRequest);
-        assertThat(Double.valueOf(doubleValue.substring(1)), allOf(greaterThanOrEqualTo(min), lessThanOrEqualTo(max)));
-        assertThat(doubleValue, matchesRegex("^￥\\d+.\\d{2}$"));
+        String rule = "|#double(10.5,10.5,'￥%.2f')";
+        String expected = JsonUtils.toJson(String.format("￥%.2f", min));
+        assertEquals(expected, generator.generate("expression" + rule, mockRequest));
+        assertEquals(expected, new StandardExpressionGenerator().generate("standardSPELExpression" + rule, mockRequest));
     }
     
     @Test
