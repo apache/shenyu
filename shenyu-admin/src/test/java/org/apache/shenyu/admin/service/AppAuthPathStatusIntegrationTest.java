@@ -190,6 +190,7 @@ public final class AppAuthPathStatusIntegrationTest extends AbstractSpringIntegr
             AuthApplyDTO update = new AuthApplyDTO();
             update.setAppKey(auth.getAppKey());
             update.setAppName("orders");
+            update.setNamespaceId(auth.getNamespaceId());
             update.setOpen(true);
             update.setPathList(paths.stream().map(AuthPathDTO::getPath).collect(Collectors.toList()));
             result = appAuthService.applyUpdate(update);

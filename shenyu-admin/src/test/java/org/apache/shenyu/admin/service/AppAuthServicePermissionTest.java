@@ -166,13 +166,13 @@ public final class AppAuthServicePermissionTest {
         assertThrows(UnauthorizedException.class, () -> appAuthService.updateDetail(detail(AUTH_IN_B, NAMESPACE_A)));
         assertThrows(UnauthorizedException.class, () -> appAuthService.applyUpdate(apply(AUTH_IN_B, NAMESPACE_A)));
         verify(appAuthMapper, never()).updateSelective(any());
-        // permitted by the grant of the persisted namespace, an update naming another namespace is rejected before anything is written,
-        // as it would otherwise publish the auth to the namespace it names
+        // permitted by the grant of the persisted namespace, an update naming another namespace is rejected before anything is written
         assertThrows(ValidFailException.class, () -> appAuthService.updateDetail(detail(AUTH_IN_A, NAMESPACE_B)));
+        assertThrows(ValidFailException.class, () -> appAuthService.applyUpdate(apply(AUTH_IN_A, NAMESPACE_B)));
         verify(appAuthMapper, never()).updateSelective(any());
+        verify(authParamMapper, never()).save(any());
+        verify(authPathMapper, never()).batchSave(any());
         verify(eventPublisher, never()).publishEvent(any());
-        // applyUpdate keeps the auth in the namespace it is stored in
-        assertDoesNotThrow(() -> appAuthService.applyUpdate(apply(AUTH_IN_A, NAMESPACE_B)));
     }
 
     @Test

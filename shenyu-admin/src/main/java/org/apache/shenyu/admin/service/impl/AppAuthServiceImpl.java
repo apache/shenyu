@@ -179,6 +179,8 @@ public class AppAuthServiceImpl implements AppAuthService {
         AppAuthDO appAuthDO = appAuthMapper.findByAppKey(authApplyDTO.getAppKey());
         // authorized against the namespace the auth is stored in, whichever namespace the request names
         namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthDO), ADD_PERMISSION);
+        Assert.isTrue(Objects.isNull(appAuthDO) || Objects.equals(appAuthDO.getNamespaceId(), authApplyDTO.getNamespaceId()),
+                "App auth does not belong to namespace: " + authApplyDTO.getNamespaceId());
         if (StringUtils.isAnyBlank(authApplyDTO.getAppKey(), authApplyDTO.getAppName())
                 || hasMissingPathsWhenOpen(authApplyDTO)) {
             return ShenyuAdminResult.error(ShenyuResultMessage.PARAMETER_ERROR);
