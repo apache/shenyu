@@ -37,6 +37,20 @@ const { Filter, yaml } = context.module.exports;
 const workflows = new Map(readdirSync(resolve(root, '.github/workflows')).filter(name => name.endsWith('.yml'))
   .map(name => [name, yaml.load(readFileSync(resolve(root, '.github/workflows', name), 'utf8'))]));
 
+test('IssueSpec PR events use read-only steps and leave Check Runs writes to trusted triggers', () => {
+  const { jobs, on, permissions } = workflows.get('issue-spec-policy.yml');
+  assert.deepEqual(Object.keys(permissions), []);
+  assert.ok(on.pull_request.types.includes('synchronize'));
+  assert.match(jobs.advisory.if, /github\.event_name == 'pull_request'/);
+  assert.deepEqual(Object.entries(jobs.advisory.permissions).sort(), [
+    ['contents', 'read'], ['issues', 'read'], ['pull-requests', 'read'],
+  ]);
+  assert.match(jobs.discover.if, /github\.event_name != 'pull_request'/);
+  assert.equal(jobs.policy.needs, 'discover');
+  assert.equal(jobs.policy.permissions.checks, 'write');
+  assert.deepEqual(jobs.advisory.steps, jobs.policy.steps);
+});
+
 for (const [name, workflow] of workflows) {
   for (const [jobName, job] of Object.entries(workflow.jobs)) {
     for (const step of job.steps ?? []) {
@@ -155,45 +169,51 @@ test('E2E protocol shards retain every sync channel and leave other scenarios in
   }
 });
 
-test('integration example selection distinguishes an empty result from resolver failure', t => {
-  const step = workflows.get('integrated-test.yml').jobs.build.steps.find(step => step.id === 'examples');
-  assert.ok(step.shell === undefined || step.shell === 'bash');
-  const shell = step.shell === 'bash' ? ['--noprofile', '--norc', '-eo', 'pipefail'] : ['-e'];
-  const temporary = mkdtempSync(resolve(root, '.github/scripts/.example-selection-test-'));
-  t.after(() => rmSync(temporary, { recursive: true, force: true }));
+const exampleSelections = [
+  ['integrated-test.yml', 'shenyu-integrated-test-websocket', 'websocket', ['docker-compose.yml'], /Missing Compose fixture build context/],
+  ['integrated-test-k8s-ingress.yml', 'shenyu-integrated-test-k8s-ingress-grpc', 'grpc',
+    ['deploy/grpc-fixture.yaml', 'deploy/grpc-ingress.yaml'], /Missing fixture input/],
+];
+for (const [workflow, name, fixtureName, inputs, error] of exampleSelections) {
+  test(workflow + ' distinguishes an empty result from resolver failure', t => {
+    const step = workflows.get(workflow).jobs.build.steps.find(step => step.id === 'examples');
+    assert.ok(step.shell === undefined || step.shell === 'bash');
+    const shell = step.shell === 'bash' ? ['--noprofile', '--norc', '-eo', 'pipefail'] : ['-e'];
+    const temporary = mkdtempSync(resolve(root, '.github/scripts/.example-selection-test-'));
+    t.after(() => rmSync(temporary, { recursive: true, force: true }));
 
-  const name = 'shenyu-integrated-test-websocket';
-  const fixture = 'shenyu-e2e/shenyu-e2e-case/compose/fixtures/websocket';
-  for (const file of [
-    '.github/scripts/resolve-example-projects.py',
-    `shenyu-integrated-test/${name}/pom.xml`,
-    `shenyu-integrated-test/${name}/docker-compose.yml`,
-    `${fixture}/Dockerfile`,
-  ]) {
-    const target = resolve(temporary, file);
-    mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(resolve(root, file), target);
-  }
-  const output = resolve(temporary, 'output');
-  const run = () => {
-    writeFileSync(output, '');
-    const result = spawnSync('bash', [...shell, '-c', step.run], {
-      cwd: temporary, encoding: 'utf8', env: { ...process.env, INTEGRATION_CASE: name, GITHUB_OUTPUT: output },
-    });
-    assert.ifError(result.error);
-    return result;
-  };
+    const fixture = 'shenyu-e2e/shenyu-e2e-case/compose/fixtures/' + fixtureName;
+    for (const file of [
+      '.github/scripts/resolve-example-projects.py',
+      `shenyu-integrated-test/${name}/pom.xml`,
+      ...inputs.map(file => 'shenyu-integrated-test/' + name + '/' + file),
+      `${fixture}/Dockerfile`,
+    ]) {
+      const target = resolve(temporary, file);
+      mkdirSync(dirname(target), { recursive: true });
+      copyFileSync(resolve(root, file), target);
+    }
+    const output = resolve(temporary, 'output');
+    const run = () => {
+      writeFileSync(output, '');
+      const result = spawnSync('bash', [...shell, '-c', step.run], {
+        cwd: temporary, encoding: 'utf8', env: { ...process.env, INTEGRATION_CASE: name, GITHUB_OUTPUT: output },
+      });
+      assert.ifError(result.error);
+      return result;
+    };
 
-  const success = run();
-  assert.equal(success.status, 0, success.stderr);
-  assert.equal(readFileSync(output, 'utf8'), 'projects=\n');
+    const success = run();
+    assert.equal(success.status, 0, success.stderr);
+    assert.equal(readFileSync(output, 'utf8'), 'projects=\n');
 
-  renameSync(resolve(temporary, fixture), resolve(temporary, `${fixture}-unavailable`));
-  const failure = run();
-  assert.match(failure.stderr, /Missing Compose fixture build context/);
-  assert.equal(failure.status, 1, failure.stderr);
-  assert.equal(readFileSync(output, 'utf8'), '');
-});
+    renameSync(resolve(temporary, fixture), resolve(temporary, `${fixture}-unavailable`));
+    const failure = run();
+    assert.match(failure.stderr, error);
+    assert.equal(failure.status, 1, failure.stderr);
+    assert.equal(readFileSync(output, 'utf8'), '');
+  });
+}
 
 test('manual E2E runs keep all sync channels and invalid selections fail', () => {
   const command = 'source .github/scripts/select-e2e-sync.sh; printf "%s\\n" "${SYNC_ARRAY[@]}"';
