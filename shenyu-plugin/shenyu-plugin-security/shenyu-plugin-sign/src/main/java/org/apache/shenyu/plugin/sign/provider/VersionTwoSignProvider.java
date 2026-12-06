@@ -41,9 +41,10 @@ public class VersionTwoSignProvider implements SignProvider {
     }
 
     private String getRelativeURL(final URI uri) {
-        if (Objects.isNull(uri.getQuery())) {
+        // the caller signs the request target as it was sent, so the query keeps its wire form
+        if (Objects.isNull(uri.getRawQuery())) {
             return uri.getRawPath();
         }
-        return uri.getRawPath() + "?" + uri.getQuery();
+        return uri.getRawPath() + "?" + uri.getRawQuery();
     }
 }
