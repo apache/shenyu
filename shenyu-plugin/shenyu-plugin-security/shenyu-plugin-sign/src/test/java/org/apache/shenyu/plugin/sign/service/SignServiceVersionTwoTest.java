@@ -27,6 +27,7 @@ import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.common.utils.SignUtils;
+import org.apache.shenyu.common.utils.UriUtils;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
@@ -391,7 +392,7 @@ public final class SignServiceVersionTwoTest {
 
     private String buildSign(final String signKey, final String parameters, final URI url, final String body) {
 
-        String data = parameters + getRelativeURL(url) + Optional.ofNullable(body).orElse("");
+        String data = parameters + UriUtils.getPathWithParams(url) + Optional.ofNullable(body).orElse("");
         return SignUtils.sign(SignUtils.SIGN_MD5, signKey, data).toUpperCase();
     }
 
@@ -413,12 +414,5 @@ public final class SignServiceVersionTwoTest {
                 .builder(MockServerHttpRequest.method(HttpMethod.GET, URI.create(url))
                         .header(HttpHeaders.AUTHORIZATION, Objects.isNull(sign) ? parameters : parameters + "." + sign)
                         .header(Constants.VERSION, VERSION_2)).build();
-    }
-
-    private String getRelativeURL(final URI uri) {
-        if (Objects.isNull(uri.getRawQuery())) {
-            return uri.getRawPath();
-        }
-        return uri.getRawPath() + "?" + uri.getRawQuery();
     }
 }

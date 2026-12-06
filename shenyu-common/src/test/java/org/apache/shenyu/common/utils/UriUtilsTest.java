@@ -89,6 +89,10 @@ public final class UriUtilsTest {
         uri = UriUtils.createUri("https://example.com/path?key=a%26b");
         ret = UriUtils.getPathWithParams(uri);
         assertEquals("/path?key=a%26b", ret);
+
+        uri = UriUtils.createUri("https://example.com/path?");
+        ret = UriUtils.getPathWithParams(uri);
+        assertEquals("/path", ret);
     }
 
     @Test
