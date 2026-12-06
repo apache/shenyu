@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.springboot.starter.sync.data.websocket;
 
+import java.util.Objects;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.apache.shenyu.common.ai.prompt.PromptRegistryCapability;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.plugin.sync.data.websocket.WebsocketSyncDataService;
 import org.apache.shenyu.plugin.sync.data.websocket.config.WebsocketConfig;
@@ -50,6 +53,9 @@ public class WebsocketSyncDataConfiguration {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(WebsocketSyncDataConfiguration.class);
 
+    @Autowired(required = false)
+    private PromptRegistryCapability promptRegistryCapability;
+
     /**
      * Websocket sync data service.
      *
@@ -75,8 +81,10 @@ public class WebsocketSyncDataConfiguration {
                     discoveryUpstreamSubscribers,
             final ObjectProvider<List<AiProxyApiKeyDataSubscriber>> aiProxyApiKeySubscribers) {
         LOGGER.info("you use websocket sync shenyu data.......");
+        WebsocketConfig config = websocketConfig.getIfAvailable(WebsocketConfig::new);
+        config.registerPromptCapability(Objects.nonNull(promptRegistryCapability) && promptRegistryCapability.supportsNamespace(shenyuConfig.getNamespace()));
         return new WebsocketSyncDataService(
-                websocketConfig.getIfAvailable(WebsocketConfig::new),
+                config,
                 shenyuConfig,
                 pluginSubscriber.getIfAvailable(),
                 metaSubscribers.getIfAvailable(Collections::emptyList),

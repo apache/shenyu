@@ -18,10 +18,12 @@
 package org.apache.shenyu.plugin.sync.data.websocket.handler;
 
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The type Plugin data handler.
@@ -37,6 +39,28 @@ public class PluginDataHandler extends AbstractDataHandler<PluginData> {
     @Override
     public List<PluginData> convert(final String json) {
         return GsonUtils.getInstance().fromList(json, PluginData.class);
+    }
+
+    void handleScoped(final String json, final String eventType, final String namespace) {
+        List<PluginData> rows = convert(json);
+        if (Objects.isNull(rows)) {
+            throw new IllegalArgumentException("Missing WebSocket plugin rows");
+        }
+        for (PluginData row : rows) {
+            if (Objects.nonNull(row.getPromptRegistry()) && !namespace.equals(row.getNamespaceId())) {
+                throw new IllegalArgumentException("Prompt registry row does not match the connection");
+            }
+        }
+        if (DataEventTypeEnum.REFRESH.name().equals(eventType) || DataEventTypeEnum.MYSELF.name().equals(eventType)) {
+            rows.forEach(row -> {
+                if (Objects.isNull(row.getNamespaceId())) {
+                    row.setNamespaceId(namespace);
+                }
+            });
+            doSnapshot(rows, namespace);
+            return;
+        }
+        dispatch(rows, eventType);
     }
 
     @Override

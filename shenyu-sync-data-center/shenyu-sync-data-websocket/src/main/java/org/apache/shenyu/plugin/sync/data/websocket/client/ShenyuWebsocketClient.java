@@ -34,7 +34,6 @@ import org.apache.shenyu.common.timer.TimerTask;
 import org.apache.shenyu.common.timer.WheelTimerFactory;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.JsonUtils;
-import org.apache.shenyu.common.utils.LogUtils;
 import org.apache.shenyu.common.utils.SystemInfoUtils;
 import org.apache.shenyu.plugin.sync.data.websocket.handler.WebsocketDataHandler;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
@@ -118,6 +117,8 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
 
     private final String namespaceId;
 
+    private final boolean promptRegistryCapable;
+
     private final AtomicBoolean manuallyClosed = new AtomicBoolean(false);
 
     private final AtomicBoolean reconnecting = new AtomicBoolean(false);
@@ -153,6 +154,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
                                  final Integer port
     ) {
         super(serverUri);
+        this.promptRegistryCapable = false;
         this.onMasterLostCallback = null;
         this.namespaceId = namespaceId;
         this.addHeader(Constants.SHENYU_NAMESPACE_ID, namespaceId);
@@ -253,6 +255,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
                                  final AtomicBoolean initialSyncReady,
                                  final Consumer<ShenyuWebsocketClient> onMasterLostCallback) {
         super(serverUri, headers);
+        this.promptRegistryCapable = Objects.nonNull(headers) && Constants.PROMPT_REGISTRY_V1.equals(headers.get(Constants.X_SHENYU_PROMPT_REGISTRY));
         if (Objects.nonNull(initialSyncReady)) {
             this.initialSyncState = new InitialSyncState(initialSyncReady, this::resetSyncFailures);
         }
@@ -528,7 +531,6 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
      * @param payload the configuration message
      */
     private void handleResult(final String wire, final String payload) {
-        LogUtils.debug(LOG, "server [{}] handleResult({})", this.getURI().toString(), payload);
         WebsocketData<?> websocketData;
         try {
             websocketData = GsonUtils.getInstance().fromJson(payload, WebsocketData.class);
@@ -549,7 +551,6 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
      * @param payload the structured configuration message
      */
     private void handleResult(final String wire, final JsonElement payload) {
-        LogUtils.debug(LOG, "server [{}] handleResult(structured payload)", this.getURI().toString());
         WebsocketData<?> websocketData;
         try {
             websocketData = GsonUtils.getGson().fromJson(payload, WebsocketData.class);
@@ -579,14 +580,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
             return;
         }
         try {
-            if (websocketData.isFullSnapshot()) {
-                if (!DataEventTypeEnum.REFRESH.name().equals(eventType) && !DataEventTypeEnum.MYSELF.name().equals(eventType)) {
-                    throw new IllegalArgumentException("Snapshot requires a refresh event");
-                }
-                websocketDataHandler.snapshot(groupEnum, json, websocketData.getNamespaceId(), namespaceId);
-            } else {
-                websocketDataHandler.executor(groupEnum, json, eventType);
-            }
+            applyConfiguration(websocketData, groupEnum, json, eventType);
             // Individual payloads, including legacy MYSELF and standalone snapshots,
             // cannot prove that the complete sync cycle succeeded. Only the framed
             // completion callback may reset the failure budget and cooldown.
@@ -595,6 +589,19 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
             if (org.apache.shenyu.common.utils.InitialSyncApplication.isActive()) {
                 throw ex;
             }
+        }
+    }
+
+    private void applyConfiguration(final WebsocketData<?> websocketData, final ConfigGroupEnum groupEnum, final String json, final String eventType) {
+        if (websocketData.isFullSnapshot()) {
+            if (!DataEventTypeEnum.REFRESH.name().equals(eventType) && !DataEventTypeEnum.MYSELF.name().equals(eventType)) {
+                throw new IllegalArgumentException("Snapshot requires a refresh event");
+            }
+            websocketDataHandler.snapshot(groupEnum, json, websocketData.getNamespaceId(), namespaceId);
+        } else if (promptRegistryCapable && groupEnum == ConfigGroupEnum.PLUGIN) {
+            websocketDataHandler.executor(groupEnum, json, eventType, namespaceId);
+        } else {
+            websocketDataHandler.executor(groupEnum, json, eventType);
         }
     }
 

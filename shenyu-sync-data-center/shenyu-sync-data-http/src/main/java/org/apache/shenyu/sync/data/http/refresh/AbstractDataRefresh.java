@@ -118,7 +118,7 @@ public abstract class AbstractDataRefresh<T> implements DataRefresh {
                 LOG.info("Last update time earlier than the current configuration, the [{}] config cache will not be updated", groupEnum);
                 return oldVal;
             }
-            LOG.info("update {} config: {}", groupEnum, newVal);
+            LOG.info("update {} configuration, md5: {}", groupEnum, newVal.getMd5());
             holder.result = true;
             return newVal;
         });

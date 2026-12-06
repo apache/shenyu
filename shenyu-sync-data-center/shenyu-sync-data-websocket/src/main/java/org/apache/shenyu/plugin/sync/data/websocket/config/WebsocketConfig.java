@@ -27,6 +27,8 @@ public class WebsocketConfig {
      * if have more shenyu admin url,please config like this.
      * 127.0.0.1:8888,127.0.0.1:8889
      */
+    private boolean promptRegistryCapable;
+
     private List<String> urls;
 
     /**
@@ -244,5 +246,23 @@ public class WebsocketConfig {
                 + ", allowInsecureMasterRedirect="
                 + allowInsecureMasterRedirect
                 + '}';
+    }
+
+    /**
+     * Read runtime-negotiated prompt capability.
+     *
+     * @return whether the scoped renderer is available
+     */
+    public boolean isPromptRegistryCapable() {
+        return promptRegistryCapable;
+    }
+
+    /**
+     * Derive the advertised capability from the installed renderer.
+     *
+     * @param capable whether the scoped renderer is available
+     */
+    public void registerPromptCapability(final boolean capable) {
+        this.promptRegistryCapable = capable;
     }
 }

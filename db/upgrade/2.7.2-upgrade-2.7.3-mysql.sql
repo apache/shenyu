@@ -131,3 +131,49 @@ CREATE INDEX idx_namespace_user_role_user_ns ON `namespace_user_role` (user_id, 
 -- Optional Divide response-body idle interval in milliseconds.
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`, `date_created`, `date_updated`)
 VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}', '2026-11-24 00:00:00', '2026-11-24 00:00:00');
+
+-- Versioned AI prompt manifests, evaluation receipts and tenant release snapshots.
+CREATE TABLE IF NOT EXISTS ai_prompt_registry (
+    record_key VARCHAR(64) NOT NULL PRIMARY KEY,
+    record_kind VARCHAR(16) NOT NULL,
+    generation BIGINT NOT NULL,
+    content MEDIUMTEXT NOT NULL
+);
+
+INSERT IGNORE INTO plugin_handle (id, plugin_id, field, label, data_type, type, sort, ext_obj, date_created, date_updated)
+SELECT '1980510000000000021', p.id, 'registryAlias', 'registryAlias', 2, 2, 5, '{"required":"0","rule":""}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+FROM plugin p WHERE p.name = 'aiPrompt'
+    AND NOT EXISTS (SELECT 1 FROM plugin_handle h WHERE h.plugin_id = p.id AND h.field = 'registryAlias' AND h.type = 2);
+
+INSERT IGNORE INTO resource (id, parent_id, title, name, url, component, resource_type, sort, icon, is_leaf, is_route, perms, status, date_created, date_updated)
+SELECT '1980510000000000001', p.id, 'Prompt registry read', '', '', '', 2, 1, '', 1, 0, 'plugin:aiPromptRegistry:read', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+FROM resource p WHERE p.name = 'aiPrompt' AND p.resource_type = 1
+    AND NOT EXISTS (SELECT 1 FROM resource r WHERE r.perms = 'plugin:aiPromptRegistry:read');
+INSERT IGNORE INTO permission (id, object_id, resource_id, date_created, date_updated)
+SELECT '1980510000000000011', '1346358560427216896', r.id, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+FROM resource r WHERE r.perms = 'plugin:aiPromptRegistry:read'
+    AND NOT EXISTS (SELECT 1 FROM permission g WHERE g.object_id = '1346358560427216896' AND g.resource_id = r.id);
+INSERT IGNORE INTO resource (id, parent_id, title, name, url, component, resource_type, sort, icon, is_leaf, is_route, perms, status, date_created, date_updated)
+SELECT '1980510000000000002', p.id, 'Prompt registry edit', '', '', '', 2, 2, '', 1, 0, 'plugin:aiPromptRegistry:edit', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+FROM resource p WHERE p.name = 'aiPrompt' AND p.resource_type = 1
+    AND NOT EXISTS (SELECT 1 FROM resource r WHERE r.perms = 'plugin:aiPromptRegistry:edit');
+INSERT IGNORE INTO permission (id, object_id, resource_id, date_created, date_updated)
+SELECT '1980510000000000012', '1346358560427216896', r.id, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+FROM resource r WHERE r.perms = 'plugin:aiPromptRegistry:edit'
+    AND NOT EXISTS (SELECT 1 FROM permission g WHERE g.object_id = '1346358560427216896' AND g.resource_id = r.id);
+INSERT IGNORE INTO resource (id, parent_id, title, name, url, component, resource_type, sort, icon, is_leaf, is_route, perms, status, date_created, date_updated)
+SELECT '1980510000000000003', p.id, 'Prompt registry evaluate', '', '', '', 2, 3, '', 1, 0, 'plugin:aiPromptRegistry:evaluate', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+FROM resource p WHERE p.name = 'aiPrompt' AND p.resource_type = 1
+    AND NOT EXISTS (SELECT 1 FROM resource r WHERE r.perms = 'plugin:aiPromptRegistry:evaluate');
+INSERT IGNORE INTO permission (id, object_id, resource_id, date_created, date_updated)
+SELECT '1980510000000000013', '1346358560427216896', r.id, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+FROM resource r WHERE r.perms = 'plugin:aiPromptRegistry:evaluate'
+    AND NOT EXISTS (SELECT 1 FROM permission g WHERE g.object_id = '1346358560427216896' AND g.resource_id = r.id);
+INSERT IGNORE INTO resource (id, parent_id, title, name, url, component, resource_type, sort, icon, is_leaf, is_route, perms, status, date_created, date_updated)
+SELECT '1980510000000000004', p.id, 'Prompt registry publish', '', '', '', 2, 4, '', 1, 0, 'plugin:aiPromptRegistry:publish', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+FROM resource p WHERE p.name = 'aiPrompt' AND p.resource_type = 1
+    AND NOT EXISTS (SELECT 1 FROM resource r WHERE r.perms = 'plugin:aiPromptRegistry:publish');
+INSERT IGNORE INTO permission (id, object_id, resource_id, date_created, date_updated)
+SELECT '1980510000000000014', '1346358560427216896', r.id, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+FROM resource r WHERE r.perms = 'plugin:aiPromptRegistry:publish'
+    AND NOT EXISTS (SELECT 1 FROM permission g WHERE g.object_id = '1346358560427216896' AND g.resource_id = r.id);

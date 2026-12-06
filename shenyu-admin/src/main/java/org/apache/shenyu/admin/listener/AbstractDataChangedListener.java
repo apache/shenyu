@@ -70,7 +70,7 @@ import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_
  *
  * @since 2.0.0
  */
-public abstract class AbstractDataChangedListener implements DataChangedListener, InitializingBean {
+public abstract class AbstractDataChangedListener implements GatewayDataChangedListener, InitializingBean {
 
     /**
      * The constant CACHE.
@@ -369,7 +369,12 @@ public abstract class AbstractDataChangedListener implements DataChangedListener
                 LOG.info("config cache[{}] is not changed, skip update.", group);
                 return current;
             }
-            ConfigDataCache updated = new ConfigDataCache(key, json, newMd5, System.currentTimeMillis(), namespaceId);
+            long cursor = System.currentTimeMillis();
+            if (group == ConfigGroupEnum.PLUGIN && Objects.nonNull(current)) {
+                // HTTP gateways require a strictly newer cursor even if two releases commit within one millisecond.
+                cursor = Math.max(cursor, current.getLastModifyTime() + 1);
+            }
+            ConfigDataCache updated = new ConfigDataCache(key, json, newMd5, cursor, namespaceId);
             updated.setRebuildOrder(rebuildOrder);
             LOG.info("update config cache[{}], old: {}, updated: {}", group, current, updated);
             return updated;

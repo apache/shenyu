@@ -33,6 +33,8 @@ data-access scope, policy revision and prompt revision. The plugin binds the
 scope to the actual matched selector and rule, regardless of route IDs returned
 by the resolver. Empty, blank, missing or overlong scope dimensions bypass.
 
+For registry-rendered requests the key also includes the namespace, prompt identifier, immutable version and manifest digest captured at admission. A tenant mismatch with the resolver bypasses the cache. The allowed model is checked against the prepared provider request before cache lookup and on every upstream attempt.
+
 The resolver runs on each eligible request, including hits. Its error fails the
 request through the existing proxy failure boundary; it does not retry as an
 unauthenticated request. An empty result only declines **caching**, not proxy

@@ -80,12 +80,28 @@ public class WebsocketDataHandler {
      * @param eventType the event type
      */
     public void executor(final ConfigGroupEnum type, final String json, final String eventType) {
+        executor(type, json, eventType, null);
+    }
+
+    /**
+     * Apply a plugin delivery using the namespace of the negotiated registry-capable connection.
+     *
+     * @param type configuration group
+     * @param json serialized rows
+     * @param eventType delivery type
+     * @param connectionNamespace trusted connection namespace for a registry-capable plugin group
+     */
+    public void executor(final ConfigGroupEnum type, final String json, final String eventType, final String connectionNamespace) {
         final String fingerprint = fingerprintOf(json, eventType);
         if (Objects.equals(fingerprint, lastAppliedFingerprints.get(type))) {
             LOG.info("ignore duplicated {} event of group {}, this payload has already been applied", eventType, type);
             return;
         }
-        handlers.get(type).handle(json, eventType);
+        if (type == ConfigGroupEnum.PLUGIN && Objects.nonNull(connectionNamespace)) {
+            ((PluginDataHandler) handlers.get(type)).handleScoped(json, eventType, connectionNamespace);
+        } else {
+            handlers.get(type).handle(json, eventType);
+        }
         lastAppliedFingerprints.put(type, fingerprint);
     }
 
