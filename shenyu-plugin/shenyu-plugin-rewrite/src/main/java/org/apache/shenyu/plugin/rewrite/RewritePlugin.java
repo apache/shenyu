@@ -86,11 +86,13 @@ public class RewritePlugin extends AbstractShenyuPlugin {
                     rewriteUri = PathMatchUtils.replaceAll(replacement, regex.substring(placeholderStart), rewriteUri.substring(placeholderStart));
                 } else if (placeholderStart == RewriteHandleUtils.GUARDED_REGEX) {
                     // A named replacement that used to enter placeholder mode must not overwrite the upstream path on a miss.
-                    final Matcher matcher = Pattern.compile(regex).matcher(rewriteUri);
-                    rewriteUri = matcher.find() ? matcher.replaceAll(replacement) : null;
+                    final Pattern pattern = Pattern.compile(regex);
+                    rewriteUri = pattern.matcher(rewriteUri).find()
+                            ? replaceAll(pattern, rewriteUri, replacement)
+                            : null;
                 } else {
                     // re2j keeps the match linear in the request path, a backtracking engine can stall the event loop here.
-                    rewriteUri = Pattern.compile(regex).matcher(rewriteUri).replaceAll(replacement);
+                    rewriteUri = replaceAll(Pattern.compile(regex), rewriteUri, replacement);
                 }
             } catch (IllegalArgumentException | IndexOutOfBoundsException | PatternSyntaxException ex) {
                 // an unusable rule must not break the request, skip the rewrite and keep the original uri.
@@ -124,6 +126,40 @@ public class RewritePlugin extends AbstractShenyuPlugin {
             attributes.put(Constants.REWRITE_URI, rewriteUri);
         }
         return chain.execute(exchange);
+    }
+
+
+    /**
+     * Apply {@code replacement} like {@link Matcher#replaceAll(String)}, but treat an absent optional
+     * named group as empty text instead of the literal {@code "null"} that RE2J inserts for {@code ${name}}.
+     *
+     * @param pattern compiled rewrite regex
+     * @param input request path
+     * @param replacement rewrite template
+     * @return rewritten path
+     */
+    private static String replaceAll(final Pattern pattern, final String input, final String replacement) {
+        final Matcher matcher = pattern.matcher(input);
+        if (pattern.namedGroups().isEmpty() || !replacement.contains("${")) {
+            return matcher.replaceAll(replacement);
+        }
+        final StringBuilder result = new StringBuilder();
+        boolean matched = false;
+        while (matcher.find()) {
+            matched = true;
+            String expanded = replacement;
+            for (final String name : pattern.namedGroups().keySet()) {
+                if (Objects.isNull(matcher.group(name))) {
+                    expanded = expanded.replace("${" + name + "}", "");
+                }
+            }
+            matcher.appendReplacement(result, expanded);
+        }
+        if (!matched) {
+            return input;
+        }
+        matcher.appendTail(result);
+        return result.toString();
     }
 
     @Override
