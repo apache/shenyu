@@ -24,6 +24,7 @@ import org.apache.shenyu.admin.mapper.DiscoveryMapper;
 import org.apache.shenyu.admin.mapper.MetaDataMapper;
 import org.apache.shenyu.admin.mapper.NamespaceMapper;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
+import org.apache.shenyu.admin.mapper.NamespaceUserRoleMapper;
 import org.apache.shenyu.admin.mapper.RuleMapper;
 import org.apache.shenyu.admin.mapper.SelectorMapper;
 import org.apache.shenyu.admin.model.custom.UserInfo;
@@ -104,6 +105,9 @@ public final class NamespaceServiceImplTest {
     private AppAuthMapper appAuthMapper;
 
     @Mock
+    private NamespaceUserRoleMapper namespaceUserRoleMapper;
+
+    @Mock
     private Subject subject;
 
     @InjectMocks
@@ -152,6 +156,7 @@ public final class NamespaceServiceImplTest {
 
         assertEquals("discovery exist under those namespace!", exception.getMessage());
         verify(namespaceMapper, never()).deleteByIds(anyList());
+        verify(namespaceUserRoleMapper, never()).deleteByNamespaceIdList(anyList());
     }
 
     @Test
@@ -181,6 +186,8 @@ public final class NamespaceServiceImplTest {
 
         verify(discoveryMapper).selectAllByNamespaceIds(namespaceIds);
         verify(namespaceMapper).deleteByIds(ids);
+        // the bindings are removed by namespace id, not by the primary keys of the namespaces
+        verify(namespaceUserRoleMapper).deleteByNamespaceIdList(namespaceIds);
         verifyNoInteractions(namespaceUserService);
     }
 
@@ -191,7 +198,7 @@ public final class NamespaceServiceImplTest {
 
         assertThrows(UnauthorizedException.class, () -> namespaceService.delete(List.of("namespace-primary-key")));
 
-        verifyNoInteractions(namespaceMapper, namespaceUserService, discoveryMapper);
+        verifyNoInteractions(namespaceMapper, namespaceUserService, discoveryMapper, namespaceUserRoleMapper);
     }
 
     @Test
@@ -205,6 +212,7 @@ public final class NamespaceServiceImplTest {
         assertThrows(UnauthorizedException.class, () -> namespaceService.delete(ids));
 
         verify(namespaceMapper, never()).deleteByIds(anyList());
+        verify(namespaceUserRoleMapper, never()).deleteByNamespaceIdList(anyList());
     }
 
     @Test

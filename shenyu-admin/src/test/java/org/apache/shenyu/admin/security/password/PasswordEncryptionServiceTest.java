@@ -27,6 +27,7 @@ import org.apache.shenyu.admin.config.properties.SecretProperties;
 import org.apache.shenyu.admin.config.properties.DashboardProperties;
 import org.apache.shenyu.admin.config.properties.JwtProperties;
 import org.apache.shenyu.admin.mapper.DashboardUserMapper;
+import org.apache.shenyu.admin.mapper.NamespaceUserRoleMapper;
 import org.apache.shenyu.admin.mapper.RoleMapper;
 import org.apache.shenyu.admin.mapper.UserRoleMapper;
 import org.apache.shenyu.admin.model.entity.DashboardUserDO;
@@ -189,7 +190,7 @@ class PasswordEncryptionServiceTest {
         JwtProperties jwt = new JwtProperties();
         jwt.setSecretKey("password-envelope-jwt-test-key");
         jwt.setExpiredSeconds(60L);
-        DashboardUserServiceImpl original = new DashboardUserServiceImpl(users, mock(UserRoleMapper.class), mock(RoleMapper.class), null, null,
+        DashboardUserServiceImpl original = new DashboardUserServiceImpl(users, mock(UserRoleMapper.class), mock(NamespaceUserRoleMapper.class), mock(RoleMapper.class), null, null,
                 jwt, mock(UserEventPublisher.class), new DashboardProperties(), legacy, mock(NamespaceUserService.class), hashes);
         assertEquals("test", original.login("test", decoded.get("password").textValue(), null).getUserName());
         verify(hashes).matches(password, "stored-hash");
