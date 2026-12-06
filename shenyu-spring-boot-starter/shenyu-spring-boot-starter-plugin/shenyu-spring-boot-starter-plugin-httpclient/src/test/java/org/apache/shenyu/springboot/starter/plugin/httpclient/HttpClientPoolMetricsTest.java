@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.springboot.starter.plugin.httpclient;
 
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.Metrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
@@ -33,6 +34,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -106,6 +108,26 @@ class HttpClientPoolMetricsTest {
             assertEquals(0, count("timeout"));
         } finally {
             acquired.cancel(true);
+        }
+    }
+
+    @Test
+    void pendingAcquiresSumsHttp1ConnectionsAndHttp2Streams() {
+        AtomicInteger h1Pending = new AtomicInteger(2);
+        AtomicInteger h2Pending = new AtomicInteger(4);
+        Gauge h1Gauge = Gauge.builder("reactor.netty.connection.provider.pending.connections", h1Pending, AtomicInteger::get)
+                .tag("name", poolName)
+                .register(Metrics.globalRegistry);
+        Gauge h2Gauge = Gauge.builder("reactor.netty.connection.provider.pending.streams", h2Pending, AtomicInteger::get)
+                .tag("name", "http2." + poolName)
+                .register(Metrics.globalRegistry);
+        try {
+            assertEquals(6L, metrics.pendingAcquires());
+            Metrics.globalRegistry.remove(h2Gauge.getId());
+            assertEquals(2L, metrics.pendingAcquires());
+        } finally {
+            Metrics.globalRegistry.remove(h1Gauge.getId());
+            Metrics.globalRegistry.remove(h2Gauge.getId());
         }
     }
 

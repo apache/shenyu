@@ -23,24 +23,25 @@ import org.apache.shenyu.common.concurrent.ShenyuThreadPoolExecutor;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.exception.ShenyuException;
-import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
+import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.web.controller.TestObjectProvider;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
-import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.event.ContextClosedEvent;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -126,15 +127,42 @@ public class ShenyuThreadPoolConfigurationTest {
         }
     }
 
+    @AfterEach
+    public void tearDown() {
+        GatewayRuntimeMetrics.reset();
+    }
+
     @Test
     public void testShenyuThreadPoolExecutorDestructor() {
-        ShenyuThreadPoolConfiguration.ShenyuThreadPoolExecutorDestructor shenyuThreadPoolExecutorDestructor =
-                shenyuThreadPoolConfiguration.shenyuThreadPoolExecutorDestructor();
-        SpringBeanUtils.getInstance().setApplicationContext(mock(ConfigurableApplicationContext.class));
-        when(SpringBeanUtils.getInstance().getBean(ShenyuThreadPoolExecutor.class))
-                .thenReturn(mock(ShenyuThreadPoolExecutor.class));
-        shenyuThreadPoolExecutorDestructor.onApplicationEvent(mock(ContextClosedEvent.class));
-        assertNotNull(shenyuThreadPoolExecutorDestructor);
+        final ShenyuThreadPoolExecutor firstExecutor = mock(ShenyuThreadPoolExecutor.class);
+        when(firstExecutor.getActiveCount()).thenReturn(2);
+        final ShenyuThreadPoolExecutor secondExecutor = mock(ShenyuThreadPoolExecutor.class);
+        when(secondExecutor.getActiveCount()).thenReturn(5);
+
+        final ShenyuThreadPoolConfiguration.ShenyuThreadPoolExecutorDestructor firstDestructor =
+                shenyuThreadPoolConfiguration.shenyuThreadPoolExecutorDestructor(firstExecutor);
+        final ShenyuThreadPoolConfiguration.ShenyuThreadPoolExecutorDestructor secondDestructor =
+                shenyuThreadPoolConfiguration.shenyuThreadPoolExecutorDestructor(secondExecutor);
+
+        assertTrue(firstDestructor.getPhase() < Integer.MAX_VALUE - 2048);
+        assertTrue(firstDestructor.getPhase() < GatewayDrainLifecycle.DRAIN_PHASE);
+        firstDestructor.start();
+        assertTrue(firstDestructor.isRunning());
+        assertEquals(1, GatewayRuntimeMetrics.threadPoolSnapshots().size());
+        assertEquals(2L, GatewayRuntimeMetrics.threadPoolSnapshots().iterator().next().activeThreads());
+
+        // Overlapping restart: stopping the old destructor must not evict the new pool registration.
+        secondDestructor.start();
+        firstDestructor.stop();
+        assertFalse(firstDestructor.isRunning());
+        verify(firstExecutor).shutdown();
+        assertEquals(1, GatewayRuntimeMetrics.threadPoolSnapshots().size());
+        assertEquals(5L, GatewayRuntimeMetrics.threadPoolSnapshots().iterator().next().activeThreads());
+
+        secondDestructor.stop();
+        assertFalse(secondDestructor.isRunning());
+        verify(secondExecutor).shutdown();
+        assertTrue(GatewayRuntimeMetrics.threadPoolSnapshots().isEmpty());
     }
 
 }

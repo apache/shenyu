@@ -263,14 +263,33 @@ shenyu:
   k8s:
     scale:
       enabled: false
+      # Mutually exclusive replica writer: DISABLED | EXTERNAL (HPA/KEDA) | ADMIN
+      # Omit to derive from enabled (false -> DISABLED, true -> ADMIN). Set EXTERNAL when HPA/KEDA owns replicas.
+      # controller: EXTERNAL
       monitor-interval: 10000
       pool-size: 6
+      min-replicas: 1
+      # Upper bound for explicit fixed/time-window policies (0 = uncapped above min-replicas); dynamic policy defaults to 20 when 0.
+      max-replicas: 0
+      scale-up-stabilization-ms: 60000
+      scale-down-stabilization-ms: 300000
+      startup-grace-ms: 120000
+      max-metric-staleness-ms: 60000
+      # Opt-in guard: set true only after upgrading gateways with metrics enabled (port 8090) and namespace/pod labels scraped.
+      block-scale-down-with-active-streams: false
+      max-active-streams-for-scale-down: 0
+      # Tighten to pod=~'%s-[a-z0-9]+-[a-z0-9]+' if multiple Deployments in the same namespace share a name prefix (e.g. gateway & gateway-canary).
+      active-streams-query: "sum(shenyu_gateway_streams_active{namespace='%s', pod=~'%s.*'})"
     prometheus:
       url: http://localhost:9090
       queries:
         cpu_usage: "sum(rate(container_cpu_usage_seconds_total{namespace='%s', pod=~'%s.*'}[5m]))"
         memory_usage: "sum(container_memory_usage_bytes{namespace='%s', pod=~'%s.*'})"
         request_count: "sum(rate(http_requests_total{namespace='%s', pod=~'%s.*'}[1m]))"
+        inflight_requests: "sum(shenyu_gateway_requests_inflight{namespace='%s', pod=~'%s.*'} and on(namespace, pod) (shenyu_gateway_draining == 0))"
+        active_streams: "sum(shenyu_gateway_streams_active{namespace='%s', pod=~'%s.*'})"
+        pool_pending: "sum(shenyu_httpclient_pool_pending_acquires{namespace='%s', pod=~'%s.*'})"
+        threadpool_queue: "sum(shenyu_gateway_threadpool_queue_size{namespace='%s', pod=~'%s.*'})"
     deployment:
       name: "shenyu-bootstrap"
       namespace: "shenyu"
