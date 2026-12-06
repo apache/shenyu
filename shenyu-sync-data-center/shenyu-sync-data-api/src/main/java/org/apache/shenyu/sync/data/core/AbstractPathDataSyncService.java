@@ -42,6 +42,7 @@ import org.slf4j.LoggerFactory;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -127,11 +128,16 @@ public abstract class AbstractPathDataSyncService implements SyncDataService {
             unCacheProxySelectorData(proxySelectorData);
             return;
         }
+        if (StringUtils.isBlank(updateData)) {
+            return;
+        }
         ProxySelectorData proxySelectorData = GsonUtils.getInstance().fromJson(updateData, ProxySelectorData.class);
+        if (Objects.isNull(proxySelectorData)) {
+            return;
+        }
         proxySelectorData.setId(proxySelectorId);
         proxySelectorData.setPluginName(pluginName);
-        Optional.ofNullable(updateData)
-                .ifPresent(e -> cacheProxySelectorData(proxySelectorData));
+        cacheProxySelectorData(proxySelectorData);
     }
 
     private void discoveryUpstreamHandlerEvent(final String updatePath, final String updateData, final EventType eventType) {
