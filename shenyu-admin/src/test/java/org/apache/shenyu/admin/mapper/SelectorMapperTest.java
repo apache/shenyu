@@ -93,6 +93,38 @@ public final class SelectorMapperTest extends AbstractSpringIntegrationTest {
     }
 
     @Test
+    public void testSelectByIdSetAndNamespaceId() {
+        SelectorDO defaultSelector = buildSelectorDO();
+        SelectorDO otherNamespaceSelector = buildSelectorDO();
+        otherNamespaceSelector.setNamespaceId("other-namespace");
+        assertEquals(1, selectorMapper.insert(defaultSelector));
+        assertEquals(1, selectorMapper.insert(otherNamespaceSelector));
+
+        Set<String> idSet = Stream.of(defaultSelector.getId(), otherNamespaceSelector.getId()).collect(Collectors.toSet());
+        List<SelectorDO> selectorList = selectorMapper.selectByIdSetAndNamespaceId(idSet, SYS_DEFAULT_NAMESPACE_ID);
+        assertEquals(1, selectorList.size());
+        assertEquals(defaultSelector.getId(), selectorList.get(0).getId());
+
+        assertEquals(2, selectorMapper.deleteByIds(Stream.of(defaultSelector.getId(), otherNamespaceSelector.getId()).collect(Collectors.toList())));
+    }
+
+    @Test
+    public void testDeleteByIdsAndNamespaceId() {
+        SelectorDO defaultSelector = buildSelectorDO();
+        SelectorDO otherNamespaceSelector = buildSelectorDO();
+        otherNamespaceSelector.setNamespaceId("other-namespace");
+        assertEquals(1, selectorMapper.insert(defaultSelector));
+        assertEquals(1, selectorMapper.insert(otherNamespaceSelector));
+
+        List<String> ids = Stream.of(defaultSelector.getId(), otherNamespaceSelector.getId()).collect(Collectors.toList());
+        assertEquals(1, selectorMapper.deleteByIdsAndNamespaceId(ids, SYS_DEFAULT_NAMESPACE_ID));
+        assertNull(selectorMapper.selectById(defaultSelector.getId()));
+        assertNotNull(selectorMapper.selectById(otherNamespaceSelector.getId()));
+
+        assertEquals(1, selectorMapper.delete(otherNamespaceSelector.getId()));
+    }
+
+    @Test
     public void testSelectByQuery() {
         SelectorDO selectorDO = buildSelectorDO();
         int insert = selectorMapper.insert(selectorDO);

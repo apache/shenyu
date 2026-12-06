@@ -368,22 +368,31 @@ public class SelectorServiceImpl implements SelectorService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int deleteByNamespaceId(final List<String> ids, final String namespaceId) {
+        // an empty batch would render an empty IN clause in the scoped statements, so short-circuit it
+        if (ids.isEmpty()) {
+            return 0;
+        }
+        // authorize every requested id: a batch is refused as a whole when one object is not covered
         pluginDataPermissionChecker.checkDeleteSelectors(ids);
-        return deleteSelectors(ids);
+        return deleteSelectors(ids, namespaceId);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int deleteForRegistration(final List<String> ids, final String namespaceId) {
-        return deleteSelectors(ids);
+        if (ids.isEmpty()) {
+            return 0;
+        }
+        return deleteSelectors(ids, namespaceId);
     }
 
-    private int deleteSelectors(final List<String> ids) {
-        final List<SelectorDO> selectors = selectorMapper.selectByIdSet(new TreeSet<>(ids));
+    private int deleteSelectors(final List<String> ids, final String namespaceId) {
+        // scope the delete: only the selectors of the namespace named by the request are touched
+        final List<SelectorDO> selectors = selectorMapper.selectByIdSetAndNamespaceId(new TreeSet<>(ids), namespaceId);
         List<PluginDO> pluginDOS = new ArrayList<>(pluginMapper.selectByIds(ListUtil.map(selectors, SelectorDO::getPluginId)));
         selectors.forEach(selector -> registrationFencingGuard.assertSelectorWriteAllowed(selector.getId()));
         unbindDiscovery(selectors, pluginDOS);
-        return deleteSelector(selectors, pluginDOS);
+        return deleteSelector(selectors, pluginDOS, namespaceId);
     }
 
     /**
@@ -763,7 +772,8 @@ public class SelectorServiceImpl implements SelectorService {
      */
     @EventListener(value = BatchNamespacePluginDeletedEvent.class)
     public void onPluginDeleted(final BatchNamespacePluginDeletedEvent event) {
-        deleteSelector(selectorMapper.findByPluginIdsAndNamespaceId(event.getDeletedPluginIds(), event.getNamespaceId()), event.getPlugins());
+        deleteSelector(selectorMapper.findByPluginIdsAndNamespaceId(event.getDeletedPluginIds(), event.getNamespaceId()),
+                event.getPlugins(), event.getNamespaceId());
     }
 
     private void createCondition(final String selectorId, final List<SelectorConditionDTO> selectorConditions) {
@@ -773,11 +783,11 @@ public class SelectorServiceImpl implements SelectorService {
         }
     }
 
-    private int deleteSelector(final List<SelectorDO> selectors, final List<PluginDO> plugins) {
+    private int deleteSelector(final List<SelectorDO> selectors, final List<PluginDO> plugins, final String namespaceId) {
         if (CollectionUtils.isNotEmpty(selectors)) {
             selectors.forEach(selector -> registrationFencingGuard.assertSelectorWriteAllowed(selector.getId()));
             final List<String> selectorIds = ListUtil.map(selectors, BaseDO::getId);
-            final int count = selectorMapper.deleteByIds(selectorIds);
+            final int count = selectorMapper.deleteByIdsAndNamespaceId(selectorIds, namespaceId);
             // delete all selector conditions
             this.selectorConditionMapper.deleteBySelectorIds(selectorIds);
             if (count > 0) {
