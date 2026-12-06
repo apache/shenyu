@@ -156,7 +156,7 @@ public final class ExceptionHandlersTest {
         when(exception.getBindingResult()).thenReturn(bindingResult);
         List<FieldError> fieldErrors = spy(Collections.emptyList());
         when(bindingResult.getFieldErrors()).thenReturn(fieldErrors);
-        ShenyuAdminResult result = exceptionHandlersUnderTest.handleMethodArgumentNotValidException(exception);
+        ShenyuAdminResult result = exceptionHandlersUnderTest.handleMethodArgumentNotValidException(exception).getBody();
         Assertions.assertEquals(result.getCode().intValue(), CommonErrorCode.ERROR);
         MatcherAssert.assertThat(result.getMessage(), containsString("Request error! invalid argument"));
     }

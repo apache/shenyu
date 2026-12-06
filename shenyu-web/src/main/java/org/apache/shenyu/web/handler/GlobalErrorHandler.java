@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.web.handler;
 
+import org.apache.shenyu.common.exception.StreamIdleTimeoutException;
 import org.apache.shenyu.plugin.api.failure.GatewayFailure;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
@@ -62,7 +63,8 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
             return WebFluxResultUtils.failureResult(exchange, facts, null, 500, "Internal Server Error", throwable);
         }
         LOG.error("handle error: {} formatError:{} throwable:", exchange.getLogPrefix(), formatError(throwable, exchange.getRequest()), throwable);
-        if (Objects.nonNull(exchange.getAttribute(HttpRouteDeadline.REQUEST)) && throwable instanceof ResponseStatusException status
+        if (throwable instanceof ResponseStatusException status
+                && (Objects.nonNull(exchange.getAttribute(HttpRouteDeadline.REQUEST)) || status.getCause() instanceof StreamIdleTimeoutException)
                 && HttpStatus.GATEWAY_TIMEOUT.equals(status.getStatusCode())) {
             if (exchange.getResponse().isCommitted()) {
                 return Mono.error(throwable);
