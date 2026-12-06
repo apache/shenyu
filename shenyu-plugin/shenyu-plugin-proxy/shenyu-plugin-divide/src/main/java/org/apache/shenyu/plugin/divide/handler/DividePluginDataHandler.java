@@ -19,6 +19,10 @@ package org.apache.shenyu.plugin.divide.handler;
 
 import com.google.common.collect.ForwardingMap;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.config.contract.ConfigurationContractRegistry;
+import org.apache.shenyu.common.config.contract.ConfigurationScope;
+import org.apache.shenyu.common.config.contract.ConfigurationValidation;
+import org.apache.shenyu.common.config.contract.ConfigurationValidationException;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.canary.CanaryConfig;
@@ -104,11 +108,19 @@ public class DividePluginDataHandler implements PluginDataHandler {
     @Override
     public void handlerRule(final RuleData ruleData) {
         Optional.ofNullable(ruleData.getHandle()).ifPresent(s -> {
+            ConfigurationValidation validation = ConfigurationContractRegistry.shared().validate("divide", ConfigurationScope.RULE, "1", s);
+            if (validation.status() == ConfigurationValidation.Status.INVALID) {
+                throw new ConfigurationValidationException(validation);
+            }
             DivideRuleHandle divideRuleHandle = CanaryConfigValidator.parseHandle(s);
             String key = CacheKeyUtils.INST.getKey(ruleData);
             CanaryConfig config = divideRuleHandle.getCanary();
             if (Objects.nonNull(config)) {
-                CanaryConfigValidator.validateExtensions(config, ParameterDataFactory::newInstance, PredicateJudgeFactory::newInstance);
+                try {
+                    CanaryConfigValidator.validateExtensions(config, ParameterDataFactory::newInstance, PredicateJudgeFactory::newInstance);
+                } catch (RuntimeException error) {
+                    throw ConfigurationValidationException.bindingUnavailable("divide", ConfigurationScope.RULE, "canary");
+                }
                 String selectorId = ruleData.getSelectorId();
                 UpstreamCacheManager.getInstance().registerLabelSubsets(selectorId, key, List.of(config.getStableLabels(), config.getCanaryLabels()));
                 config.setStableLabels(new SyncedLabels(selectorId, config.getStableLabels()));
