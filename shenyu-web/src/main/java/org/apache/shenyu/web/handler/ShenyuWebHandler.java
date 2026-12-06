@@ -28,6 +28,7 @@ import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.utils.TraceIdUtils;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.plugin.base.cache.PluginHandlerEvent;
+import org.apache.shenyu.plugin.base.revision.NamespaceRevisionRegistry;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -71,6 +72,8 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
     private final boolean scheduled;
 
     private Scheduler scheduler;
+
+    private NamespaceRevisionRegistry revisions = new NamespaceRevisionRegistry();
     
     /**
      * Instantiates a new shenyu web handler.
@@ -92,6 +95,14 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
                 this.scheduler = Schedulers.boundedElastic();
             }
         }
+    }
+
+    /**
+     * Attach the revision store shared with the configuration subscriber.
+     * @param revisions registry owned by this gateway application
+     */
+    public void setNamespaceRevisionRegistry(final NamespaceRevisionRegistry revisions) {
+        this.revisions = Objects.requireNonNull(revisions);
     }
 
     /**
@@ -138,7 +149,7 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
     public Mono<Void> handle(@NonNull final ServerWebExchange exchange) {
         return Mono.defer(() -> {
             before(exchange);
-            Mono<Void> execute = new DefaultShenyuPluginChain(plugins).execute(exchange);
+            Mono<Void> execute = revisions.execute(exchange, () -> new DefaultShenyuPluginChain(plugins).execute(exchange));
             if (scheduled) {
                 execute = execute.subscribeOn(scheduler);
             }

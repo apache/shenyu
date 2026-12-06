@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.shenyu.admin.service.NamespaceRevisionAssignmentService;
 import org.apache.shenyu.admin.config.WebSocketSyncConfiguration;
 import org.apache.shenyu.admin.config.properties.WebsocketSyncProperties;
 import org.apache.shenyu.common.constant.Constants;
@@ -55,6 +56,8 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.mock;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -93,6 +96,27 @@ public final class WebsocketDataChangedListenerTest {
     /**
      * test PluginData.
      */
+    @Test
+    void excludesOnlyEnrolledRewriteRowsFromIncrementalAndFullSnapshots() {
+        NamespaceRevisionAssignmentService assignments = mock(NamespaceRevisionAssignmentService.class);
+        when(assignments.isRevisionManaged("enrolled")).thenReturn(true);
+        websocketDataChangedListener.setRevisionAssignments(assignments);
+        SelectorData draft = SelectorData.builder().id("draft-selector").pluginName("rewrite").namespaceId("enrolled").build();
+        SelectorData live = SelectorData.builder().id("ordinary-selector").pluginName("divide").namespaceId("enrolled").build();
+        RuleData draftRule = new RuleData().setId("draft-rule").setNamespaceId("enrolled").setPluginName("rewrite").setHandle("draft-content");
+        RuleData other = new RuleData().setId("ordinary-rule").setNamespaceId("ordinary").setPluginName("rewrite");
+        try (MockedStatic<WebsocketCollector> collector = mockStatic(WebsocketCollector.class)) {
+            websocketDataChangedListener.onSelectorChanged(List.of(draft, live), DataEventTypeEnum.UPDATE);
+            collector.verify(() -> WebsocketCollector.sendConfiguration(eq("enrolled"), argThat(frame -> frame.getData().equals(List.of(live))), eq(DataEventTypeEnum.UPDATE)));
+            websocketDataChangedListener.onRuleChanged(List.of(draftRule, other), DataEventTypeEnum.UPDATE);
+            collector.verify(() -> WebsocketCollector.sendConfiguration(eq("ordinary"), argThat(frame -> frame.getData().equals(List.of(other))), eq(DataEventTypeEnum.UPDATE)));
+            collector.verify(() -> WebsocketCollector.sendConfiguration(eq("enrolled"), any(), eq(DataEventTypeEnum.UPDATE)), org.mockito.Mockito.times(1));
+            websocketDataChangedListener.onRuleChanged(List.of(draftRule), DataEventTypeEnum.REFRESH, "enrolled");
+            collector.verify(() -> WebsocketCollector.send(eq("enrolled"), argThat(frame -> frame.contains("\"fullSnapshot\":true")
+                    && frame.contains("\"data\":[]") && !frame.contains("draft-content")), eq(DataEventTypeEnum.REFRESH)));
+        }
+    }
+
     @Test
     public void testOnPluginChanged() {
         String message = "{\"groupType\":\"PLUGIN\",\"eventType\":\"UPDATE\",\"data\":[{\"config\":\"{\\\\\\\"model\\\\\\\":\\\\\\\"black\\\\\\\"}\","
