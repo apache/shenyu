@@ -210,11 +210,7 @@ public class AiProxyPluginConfiguration {
     }
 
     private AiCallObserver observer(final ObjectProvider<AiCallObserver> provider) {
-        List<AiCallObserver> candidates = provider.stream().toList();
-        if (candidates.size() > 1) {
-            throw new IllegalStateException("AI terminal observation requires one unambiguous application sink");
-        }
-        return candidates.isEmpty() ? null : candidates.get(0);
+        return AiCallObserver.select(provider.stream().toList());
     }
 
     /**
