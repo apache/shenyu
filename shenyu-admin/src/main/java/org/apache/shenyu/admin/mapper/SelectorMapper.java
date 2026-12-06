@@ -76,6 +76,15 @@ public interface SelectorMapper extends ExistProvider {
     List<SelectorDO> selectByIdSet(@Param("idSet") Set<String> idSet);
 
     /**
+     * Select selectors by a list of ids within a namespace.
+     *
+     * @param idSet a list of ids
+     * @param namespaceId namespace id
+     * @return a list of {@linkplain SelectorDO}
+     */
+    List<SelectorDO> selectByIdSetAndNamespaceId(@Param("idSet") Set<String> idSet, @Param("namespaceId") String namespaceId);
+
+    /**
      * select selector by query.
      *
      * @param selectorQuery {@linkplain SelectorQuery}
@@ -207,6 +216,15 @@ public interface SelectorMapper extends ExistProvider {
      * @return rows int
      */
     int deleteByIds(List<String> ids);
+
+    /**
+     * Delete selectors by ids within a namespace.
+     *
+     * @param ids primary keys
+     * @param namespaceId namespace id
+     * @return rows int
+     */
+    int deleteByIdsAndNamespaceId(@Param("ids") List<String> ids, @Param("namespaceId") String namespaceId);
 
     /**
      * Delete by plugin id int.
