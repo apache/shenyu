@@ -28,8 +28,10 @@ import org.springframework.http.MediaType;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * The type Shenyu result utils.
@@ -47,6 +49,9 @@ public final class WebFluxResultUtils {
     /**
      * Response result.
      * An existing response content type takes precedence over the result's default.
+     * Set the response content type before calling this method and do not change it afterward.
+     * Text responses use the declared charset, falling back to UTF-8 when none is declared.
+     * Other responses, including JSON, use UTF-8. Pre-encoded byte arrays are written unchanged.
      *
      * @param exchange the exchange
      * @param result   the result
@@ -68,8 +73,12 @@ public final class WebFluxResultUtils {
         }
         final Object responseData = shenyuResult.result(exchange, resultData);
         Objects.requireNonNull(responseData);
+        // Only text responses honor a declared charset; networked JSON must remain UTF-8 (RFC 8259).
+        final Charset charset = Optional.ofNullable(exchange.getResponse().getHeaders().getContentType())
+                .filter(mediaType -> MediaType.TEXT_PLAIN.getType().equalsIgnoreCase(mediaType.getType()))
+                .map(MediaType::getCharset).orElse(StandardCharsets.UTF_8);
         final byte[] bytes = (responseData instanceof byte[])
-                ? (byte[]) responseData : responseData.toString().getBytes(StandardCharsets.UTF_8);
+                ? (byte[]) responseData : responseData.toString().getBytes(charset);
         return exchange.getResponse().writeWith(Mono.just(exchange.getResponse()
                 .bufferFactory().wrap(bytes))
                 .doOnNext(data -> exchange.getResponse().getHeaders().setContentLength(data.readableByteCount())));
