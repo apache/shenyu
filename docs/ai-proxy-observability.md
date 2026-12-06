@@ -37,26 +37,25 @@ request rejected before it was dispatched. `outcome` is the logical semantic
 outcome: `success`, `tool_error`, `error`, `timeout`, `cancelled`, `rejected` or
 `rate_limited`. `reason` classifies why the request ended.
 
-`shenyu_agent_ai_attempts_total` counts one upstream attempt that actually ran.
+`shenyu_agent_ai_attempts_total` counts a registered attempt when it ends.
 `kind` is `primary`, `retry`, `fallback` or `repair`.
 
 An attempt is not the same thing as an upstream request that was actually
 sent, and the counter counts attempts rather than upstream requests.
 
 The counter increments when the attempt **ends**, not when it is registered.
-Two boundaries decide whether a request that never reached the upstream is
-counted:
+The boundary depends on the path. In the current buffered forwarding path, an
+attempt is registered before the transport executes, including when the
+transport subsequently refuses a request locally. In the native streaming path,
+the transport checks the declared `Content-Length` before registration; an
+oversized declared length is refused without an attempt. The actual uploaded
+bytes are checked later, so a limit exceeded during upload is recorded as an
+attempt.
 
-- **Refusals that are knowable before the attempt is registered.** The
-  transport checks the method, the destination and the request size before the
-  attempt is registered. A request refused there leaves neither a counter
-  increment nor an attempt record, because it never started an attempt.
-- **Refusals that only the upload can discover.** The streaming path checks the
-  *declared* `Content-Length` before the attempt is registered, but the actual
-  uploaded bytes are only counted while the body is written. An upload whose
-  real size exceeds the limit while its declared length does not is therefore
-  discovered after the attempt was registered, and it is counted as a failed
-  attempt.
+[#8893](https://github.com/apache/shenyu/pull/8893) proposes checking buffered
+requests before registration. If it merges as currently proposed, refusals
+detected by that precheck will not produce an attempt; upload-time refusals in
+the streaming path can still occur after registration.
 
 So the counter is a count of *attempts that were registered and then ended*,
 which is neither a count of upstream requests actually made nor a count of
@@ -87,9 +86,9 @@ and backoff, which belong to the logical request.
 closed, so a reader never has to guess whether a value is possible.
 
 `reason` is derived from the **HTTP status the gateway finally assigned to the
-request**, not from the upstream status. The gateway's own rejections share
-that status space: a request the gateway refused before it reached the
-upstream, and given a `401` by the gateway's own key authentication, is
+request**, not directly from the upstream status. The gateway's own rejections
+share that status space: a request refused by AI Proxy's API key validation
+with a `401` is
 reported as `authentication` exactly like an upstream `401`. The label
 therefore does not say **who** answered with that status.
 
@@ -103,20 +102,21 @@ them:
 - `429` is reported as `resource_limit` together with `413`, so a rate limit
   and a payload limit are not separated.
 
-`outcome` on the attempt counter separates a transport failure from an upstream
-status, but it does not separate every transport error from every upstream
-`5xx`: an attempt that failed before the upstream answered and an attempt that
-received a `5xx` are both reported as a failed attempt, and the counter does
-not carry the status of a failed attempt.
-logical success does not erase the failed attempt.
+`outcome` on the attempt counter does not reliably distinguish transport
+failures from upstream errors: a transport timeout and an upstream `504` can
+both be reported as `timeout`, and the counter does not carry the HTTP status.
+A successful fallback does not erase the failed primary attempt.
 
 ### Derived rates
 
 `retry_rate` and `fallback_rate` are derived from the attempt counter:
 
-```
-retry_rate   = sum(shenyu_agent_ai_attempts_total{kind="retry"})   / sum(shenyu_agent_ai_attempts_total)
-fallback_rate = sum(shenyu_agent_ai_attempts_total{kind="fallback"}) / sum(shenyu_agent_ai_attempts_total)
+```promql
+sum(increase(shenyu_agent_ai_attempts_total{kind="retry"}[5m]))
+  / sum(increase(shenyu_agent_ai_attempts_total[5m]))
+
+sum(increase(shenyu_agent_ai_attempts_total{kind="fallback"}[5m]))
+  / sum(increase(shenyu_agent_ai_attempts_total[5m]))
 ```
 
 These are **attempt rates**. The share of logical requests that made at least
@@ -134,9 +134,9 @@ such as `cancelled`, which is reported when the client went away.
 exist today.** A ratio over the attempt counter is an **attempt success
 share**, not a provider availability:
 
-```
-attempt_success_share = sum(shenyu_agent_ai_attempts_total{outcome="success"})
-                       / sum(shenyu_agent_ai_attempts_total)
+```promql
+sum(increase(shenyu_agent_ai_attempts_total{outcome="success"}[5m]))
+  / sum(increase(shenyu_agent_ai_attempts_total[5m]))
 ```
 
 Its denominator is every attempt that was registered and then ended. It
@@ -145,11 +145,11 @@ reason that is not the provider's fault. Reading it as availability
 overstates the failure rate, and comparing it across periods compares two
 populations rather than two availability levels.
 
-Compute the ratio from the **counter increments of the same time window**, not
-from the cumulative counter values: the counters are monotonic, so a
-difference between two samples of the same counter is the number of attempts
-in that window, while a ratio of two cumulative values is only meaningful for
-counters that started at the same time. **When the window contains no attempt,
+Compute all three ratios from **counter increments over the same time window**,
+not cumulative counter values. Account for counter resets per series before
+aggregation, for example with Prometheus `rate` or `increase`. The five-minute
+window above is an example. A missing numerator series can produce no result;
+distinguish a missing series from an observed zero. **When the window contains no attempt,
 report no data rather than a zero** — the ratio has no denominator, and a zero
 would read as "every attempt failed".
 
@@ -183,8 +183,8 @@ locally enforced limits**, because the AI Proxy enforces none.
 | `queue_time` | unsupported: the AI Proxy has no admission queue |
 | `retrieval_latency`, `rerank_latency`, `tool_latency` | unsupported: these stages are not part of the AI Proxy request path |
 
-A stream that answered `200` and then failed is reported as a failed attempt
-with an `error` or `timeout` outcome, but the distinction between a client
+A stream that answered `200` and then failed or was cancelled can be reported
+with an `error`, `timeout` or `cancelled` outcome, but the distinction between a client
 cancellation, a downstream stall, an upstream failure, a deadline expiry and a
 protocol-incomplete stream is not carried by a metric.
 
