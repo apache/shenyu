@@ -61,6 +61,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -179,6 +180,9 @@ class AiProxyPassthroughTest {
             assertEquals(first + last, exchange.getResponse().getBodyAsString().block());
             assertEquals(1, events.size());
             assertEquals(2, events.get(0).attemptCount());
+            // The second attempt is a retry, so the logical request reports one started retry.
+            assertEquals(Optional.of(1), Optional.ofNullable(events.get(0).retryCount()),
+                    "a replayed rate-limited upload reports one started retry");
         } finally {
             vendor.disposeNow();
         }

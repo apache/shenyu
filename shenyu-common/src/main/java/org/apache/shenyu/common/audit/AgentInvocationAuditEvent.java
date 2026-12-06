@@ -31,6 +31,11 @@ public final class AgentInvocationAuditEvent {
 
     /**
      * Stable metadata contract version. Bump it only when fields or semantics change.
+     *
+     * <p>The version stays at 2 for the optional AI retry count: audit records are
+     * backward compatible, and a consumer that does not know the field does not read
+     * it. The version is shared by AI and MCP terminal records, so a bump here would
+     * renumber the MCP records as well.</p>
      */
     public static final int SCHEMA_VERSION = 2;
 
@@ -83,6 +88,8 @@ public final class AgentInvocationAuditEvent {
 
     private final AiUsageSummary usageTotals;
 
+    private final Integer retryCount;
+
     private final Instant timestamp;
 
     private AgentInvocationAuditEvent(final Builder builder) {
@@ -116,6 +123,17 @@ public final class AgentInvocationAuditEvent {
         resolvedModel = nullableText(builder.resolvedModel, "resolvedModel");
         usage = builder.usage;
         usageTotals = builder.usageTotals;
+        retryCount = builder.retryCount;
+        if (Objects.nonNull(retryCount)) {
+            if (retryCount < 0) {
+                throw new IllegalArgumentException("retryCount must not be negative");
+            }
+            // Only a logical request can carry a retry count: an attempt record describes one
+            // attempt, and a governance observation is not an execution result.
+            if (RecordType.LOGICAL != recordType) {
+                throw new IllegalArgumentException("retryCount is only allowed on logical records");
+            }
+        }
     }
 
     public static Builder logical() {
@@ -230,6 +248,16 @@ public final class AgentInvocationAuditEvent {
         return Optional.ofNullable(usageTotals);
     }
 
+    /**
+     * Retries that actually started, excluding the primary and the fallback attempt.
+     * Absent when the count was not observed.
+     *
+     * @return the started retry count, or empty
+     */
+    public Optional<Integer> getRetryCount() {
+        return Optional.ofNullable(retryCount);
+    }
+
     public Instant getTimestamp() {
         return timestamp;
     }
@@ -309,6 +337,8 @@ public final class AgentInvocationAuditEvent {
         private AiUsage usage;
 
         private AiUsageSummary usageTotals;
+
+        private Integer retryCount;
 
         private Builder(final RecordType recordType) {
             this.recordType = recordType;
@@ -431,6 +461,16 @@ public final class AgentInvocationAuditEvent {
 
         public Builder usageTotals(final AiUsageSummary value) {
             usageTotals = value;
+            return this;
+        }
+
+        /**
+         * Record the retries that actually started for this logical request.
+         * @param value started retry count, or null when not observed
+         * @return this builder
+         */
+        public Builder retryCount(final Integer value) {
+            retryCount = value;
             return this;
         }
 

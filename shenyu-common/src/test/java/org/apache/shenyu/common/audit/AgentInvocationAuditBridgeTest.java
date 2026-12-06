@@ -32,12 +32,14 @@ import reactor.core.scheduler.Schedulers;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentInvocationAuditBridgeTest {
@@ -110,6 +112,91 @@ class AgentInvocationAuditBridgeTest {
         }), context("one"));
         observation.finish(SignalType.ON_COMPLETE, 200);
         assertEquals(1, delivered.get());
+    }
+
+    @Test
+    void onlyLogicalRecordsMayCarryARetryCount() {
+        assertThrows(IllegalArgumentException.class, () -> AgentInvocationAuditEvent.attempt(1)
+                .requestId("attempt").outcome("SUCCESS").retryCount(1).build());
+        assertThrows(IllegalArgumentException.class, () -> AgentInvocationAuditEvent.governance()
+                .requestId("governance").outcome("ALLOW").retryCount(1).build());
+        assertThrows(IllegalArgumentException.class, () -> AgentInvocationAuditEvent.logical()
+                .requestId("negative").outcome("SUCCESS").retryCount(-1).build());
+        assertEquals(Optional.of(0), AgentInvocationAuditEvent.logical().requestId("zero").outcome("SUCCESS")
+                .retryCount(0).build().getRetryCount());
+    }
+
+    @Test
+    void projectsStartedRetryCountOntoTheLogicalAuditRecord() {
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentRequestContext base = context("retry");
+        AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, records::add), base);
+        AiRequestObservation.Attempt primary = observation.startAttempt(base.withTarget("primary", "chat", null),
+                AiAttemptEvent.Kind.PRIMARY, "openai", "chat", false);
+        primary.status(429);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        AiRequestObservation.Attempt retry = observation.startAttempt(base.withTarget("retry", "chat", null),
+                AiAttemptEvent.Kind.RETRY, "openai", "chat", false);
+        retry.status(429);
+        retry.finish(SignalType.ON_COMPLETE, null);
+        AiRequestObservation.Attempt fallback = observation.startAttempt(base.withTarget("fallback", "chat", null),
+                AiAttemptEvent.Kind.FALLBACK, "anthropic", "messages", false);
+        fallback.status(200);
+        fallback.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        AgentInvocationAuditEvent logical = records.stream()
+                .filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL)
+                .findFirst().orElseThrow();
+        assertEquals(Optional.of(1), logical.getRetryCount());
+        // An attempt record describes one attempt, so it never carries the logical retry count.
+        assertTrue(records.stream().filter(event -> event.getAttempt().isPresent())
+                .allMatch(event -> event.getRetryCount().isEmpty()));
+    }
+
+    @Test
+    void aCancelledRetryBackoffReportsNoStartedRetry() {
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentRequestContext base = context("cancelled");
+        AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, records::add), base);
+        AiRequestObservation.Attempt primary = observation.startAttempt(base.withTarget("primary", "chat", null),
+                AiAttemptEvent.Kind.PRIMARY, "openai", "chat", false);
+        primary.status(429);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.CANCEL, null);
+        AgentInvocationAuditEvent logical = records.stream()
+                .filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL)
+                .findFirst().orElseThrow();
+        assertEquals(Optional.of(0), logical.getRetryCount());
+        assertEquals("DOWNSTREAM_CANCELLED", logical.getReason());
+    }
+
+    @Test
+    void aRequestThatNeverReachedAnAttemptReportsNoRetryCount() {
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentRequestContext base = context("rejected");
+        AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, records::add), base);
+        // The request was rejected before any upstream attempt, so no retry count was observed.
+        observation.failure(AiCallOutcome.REJECTED);
+        observation.finish(SignalType.ON_COMPLETE, 403);
+        AgentInvocationAuditEvent logical = records.stream()
+                .filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL)
+                .findFirst().orElseThrow();
+        assertTrue(logical.getRetryCount().isEmpty());
+    }
+
+    @Test
+    void anExecutedRequestWithoutRetriesReportsZero() {
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentRequestContext base = context("executed");
+        AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, records::add), base);
+        AiRequestObservation.Attempt primary = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "chat", false);
+        primary.status(200);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        AgentInvocationAuditEvent logical = records.stream()
+                .filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL)
+                .findFirst().orElseThrow();
+        assertEquals(Optional.of(0), logical.getRetryCount());
     }
 
     private AgentRequestContext context(final String id) {
