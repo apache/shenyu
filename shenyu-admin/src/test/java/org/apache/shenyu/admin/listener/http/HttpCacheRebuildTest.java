@@ -38,6 +38,8 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.ApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -60,6 +62,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -385,6 +388,56 @@ class HttpCacheRebuildTest {
         assertTrue(((MockHttpServletResponse) lateClient.getResponse()).getContentAsString().contains("RULE"));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void defaultModeDoesNotPublishOlderRulesAfterANewerSnapshot(final boolean restoreOriginalSnapshot) throws Exception {
+        final String namespace = "out-of-order";
+        final TestListener synchronous = new TestListener(new HttpSyncProperties());
+        final CountDownLatch olderRead = new CountDownLatch(1);
+        final CountDownLatch releaseOlder = new CountDownLatch(1);
+        final RuleService rules = mock(RuleService.class);
+        when(rules.listAllByNamespaceId(namespace)).thenAnswer(invocation -> {
+            List<RuleData> read = jdbc.query("SELECT id, namespace_id, name FROM test_rule WHERE namespace_id = ? ORDER BY id",
+                    (row, index) -> rule(row.getString("id"), row.getString("namespace_id"), row.getString("name")), namespace);
+            if (read.size() == 1) {
+                olderRead.countDown();
+                awaitLatch(releaseOlder);
+            }
+            return read;
+        });
+        ReflectionTestUtils.setField(synchronous, "ruleService", rules);
+        ReflectionTestUtils.setField(dispatcher, "listeners", List.of(synchronous, otherListener));
+        final ConfigData<?> initial = synchronous.fetchConfig(ConfigGroupEnum.RULE, namespace);
+
+        ExecutorService writer = Executors.newSingleThreadExecutor();
+        try {
+            final Future<?> earlier = writer.submit(() -> commit("1", namespace, "first"));
+            assertTrue(olderRead.await(5, TimeUnit.SECONDS));
+            if (restoreOriginalSnapshot) {
+                transactions.executeWithoutResult(status -> {
+                    jdbc.update("DELETE FROM test_rule WHERE id = ?", "1");
+                    event(rule("1", namespace, "first"), DataEventTypeEnum.DELETE);
+                });
+            } else {
+                commit("2", namespace, "second");
+            }
+            final ConfigData<?> newer = synchronous.fetchConfig(ConfigGroupEnum.RULE, namespace);
+            assertEquals(restoreOriginalSnapshot ? 0 : 2, newer.getData().size());
+            if (restoreOriginalSnapshot) {
+                assertEquals(initial.getMd5(), newer.getMd5());
+                assertEquals(initial.getLastModifyTime(), newer.getLastModifyTime());
+            }
+            releaseOlder.countDown();
+            earlier.get(5, TimeUnit.SECONDS);
+            assertEquals(newer.getMd5(), synchronous.fetchConfig(ConfigGroupEnum.RULE, namespace).getMd5());
+            assertEquals(2, synchronous.callbacks.size());
+        } finally {
+            releaseOlder.countDown();
+            writer.shutdownNow();
+            synchronous.destroy();
+        }
+    }
+
     @Test
     void coldFetchDoesNotDeadlockSynchronousAfterCommitOnSaturatedPool() throws Exception {
         HikariConfig hikariConfig = new HikariConfig();
@@ -493,9 +546,9 @@ class HttpCacheRebuildTest {
         }
 
         @Override
-        protected <T> void updateCache(final ConfigGroupEnum group, final List<T> data, final String namespaceId) {
+        protected void updateCache(final ConfigGroupEnum group, final Supplier<List<?>> load, final String namespaceId) {
             serializations.incrementAndGet();
-            super.updateCache(group, data, namespaceId);
+            super.updateCache(group, load, namespaceId);
         }
 
         @Override

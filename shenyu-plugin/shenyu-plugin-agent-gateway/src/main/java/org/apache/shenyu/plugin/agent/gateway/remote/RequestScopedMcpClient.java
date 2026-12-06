@@ -578,10 +578,6 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
         return session;
     }
 
-    Mono<McpSchema.InitializeResult> initializationForTest() {
-        return initialize();
-    }
-
     void invalidateSessionForTest(final String expired, final long expiredEpoch) {
         invalidateSession(expired, expiredEpoch);
     }

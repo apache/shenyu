@@ -633,8 +633,10 @@ client is replaced. Failed business requests are never replayed by recovery.
 
 An idle session is reclaimed before its next use after five minutes. Its bounded
 DELETE is shared by concurrent operations and retried at most twice across later
-operations. Exhaustion is observable through `exhaustedCleanupCount()`; it does not
-add an unbounded DELETE delay to subsequent calls. Whole-client shutdown separately
+operations. After exhaustion, subsequent calls continue without another DELETE
+attempt. The per-client `exhaustedCleanupCount()` diagnostic is available only to
+direct callers holding a `RequestScopedMcpClient` instance. Catalog-level diagnostics
+expose whole-client cleanup failures. Whole-client shutdown separately
 attempts both the active and abandoned bindings. Concurrent shutdown subscribers share
 an attempt, and a failed shutdown can be retried. HTTP 404 during cleanup is accepted
 because the remote session may already be gone. No request context or Agent identity
