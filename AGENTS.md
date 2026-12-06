@@ -80,6 +80,17 @@ python3 .github/scripts/check-new-code-quality.py --base origin/master --checkst
 - Use the checked-in PR template. Write a concrete title and lead the description with the problem and resulting behavior. Explain material choices, compatibility and remaining limitations; identify unmerged dependencies. Use `Fixes #...` only for issues fully resolved, and `Related to #...` for partial work. Keep one coherent change per PR, including the necessary cross-module changes.
 - Fill the IssueSpec metadata and verification description truthfully. Report commands, executed tests, results and important unrun checks; compilation and `-DskipTests` are not test execution. Keep the title, description and evidence aligned with the final diff. The advisory policy check validates planning metadata, not correctness, review approval or merge readiness.
 
+### Coding agent attribution
+
+When you create a commit as a coding agent, append these two Git trailers to the commit message after a blank line. When you open a PR, include the same fields in the PR description under **Problem and change**.
+
+```text
+Coding-Agent: <coding tool name>
+Model: <model identifier reported by the tool>
+```
+
+Use the identifier visible for the current run. If the tool exposes only a routing alias, record that alias. If it exposes no identifier, write `Model: unknown`.
+
 ## Architecture
 
 ShenYu is split into a **control plane** and a **data plane** that communicate only through data-sync channels — the gateway never reads the database.

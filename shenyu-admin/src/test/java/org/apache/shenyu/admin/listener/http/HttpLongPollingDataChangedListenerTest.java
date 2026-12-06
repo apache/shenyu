@@ -1283,7 +1283,7 @@ public final class HttpLongPollingDataChangedListenerTest {
 
         private ConfigDataCache seedCache(final String namespaceId, final String id) {
             PluginData data = PluginData.builder().id(id).namespaceId(namespaceId).build();
-            updateCache(ConfigGroupEnum.PLUGIN, List.of(data), namespaceId);
+            updateCache(ConfigGroupEnum.PLUGIN, () -> List.of(data), namespaceId);
             return CACHE.get(buildCacheKey(namespaceId, ConfigGroupEnum.PLUGIN.name()));
         }
 
