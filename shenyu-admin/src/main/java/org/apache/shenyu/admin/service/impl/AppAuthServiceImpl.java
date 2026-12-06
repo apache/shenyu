@@ -228,8 +228,11 @@ public class AppAuthServiceImpl implements AppAuthService {
         final AppAuthDO stored = appAuthMapper.selectById(appAuthDTO.getId());
         // authorized against the namespace the auth is stored in, whichever namespace the request names
         namespacePermissionResolver.requirePermission(persistedNamespaceOf(stored), EDIT_PERMISSION);
+        if (Objects.isNull(stored)) {
+            return ShenyuAdminResult.error(AdminConstants.ID_NOT_EXIST);
+        }
         // the update and its event carry the namespace of the request, so it must be the one the auth is stored in
-        Assert.isTrue(Objects.isNull(stored) || Objects.equals(stored.getNamespaceId(), appAuthDTO.getNamespaceId()),
+        Assert.isTrue(Objects.equals(stored.getNamespaceId(), appAuthDTO.getNamespaceId()),
                 "App auth does not belong to namespace: " + appAuthDTO.getNamespaceId());
         AppAuthDO appAuthDO = AppAuthTransfer.INSTANCE.mapToEntity(appAuthDTO);
         appAuthMapper.updateSelective(appAuthDO);

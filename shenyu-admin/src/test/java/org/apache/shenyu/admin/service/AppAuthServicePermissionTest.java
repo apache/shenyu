@@ -58,6 +58,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -210,6 +211,10 @@ public final class AppAuthServicePermissionTest {
         // a batch with an id that does not exist keeps the result it had under the global annotation
         assertDoesNotThrow(() -> appAuthService.delete(ids(AUTH_IN_A, MISSING_AUTH)));
         assertEquals(AdminConstants.ID_NOT_EXIST, appAuthService.enabled(ids(MISSING_AUTH), false));
+        // an update of an auth that does not exist publishes nothing to the gateway
+        clearInvocations(eventPublisher);
+        assertEquals(AdminConstants.ID_NOT_EXIST, appAuthService.updateDetail(detail(MISSING_AUTH, NAMESPACE_A)).getMessage());
+        verify(eventPublisher, never()).publishEvent(any());
         assertEquals(0, appAuthService.delete(Collections.emptyList()));
 
         grants.loginAs(AdminConstants.ADMIN_NAME);
