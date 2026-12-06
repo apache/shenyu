@@ -1,8 +1,9 @@
 # Registration protocol v1
 
 `org.apache.shenyu:shenyu-register-protocol` is owned and released by `apache/shenyu`.
-It contains only JDK-based wire models, endpoint/version/response constants, and the
-`registration/v1/*.json` compatibility fixtures packaged in the ordinary JAR.
+It contains only JDK-based wire models, endpoint/version/response constants, the
+[versioned HTTP OpenAPI contract](src/main/resources/registration/v1/openapi.yaml),
+and its serialized compatibility fixtures packaged in the ordinary JAR.
 The existing `org.apache.shenyu.register.common` DTO, event and path packages are
 preserved. `shenyu-register-common` depends on this artifact, so existing Maven
 consumers continue to receive these classes transitively. Do not combine an old
@@ -85,8 +86,8 @@ No fields are designated deprecated in this initial contract.
   `HEARTBEAT` renews the upstream; `OFFLINE` removes it according to the registration
   service's existing lifecycle. The `/offline` path alone does not change the event.
 - Existing enum spellings are `REGISTER`, `UPDATED`, `DELETED`, `IGNORED`, `OFFLINE`,
-  `HEARTBEAT`. Preserve all spellings; the current URI subscriber dispatches only
-  `REGISTER`, `HEARTBEAT`, and `OFFLINE`. Do not reinterpret the other values as
+  `HEARTBEAT`, `DRAINING`, `NOT_READY`, and `READY`. The last three change admission
+  on supported services. Do not reinterpret `UPDATED`, `DELETED`, or `IGNORED` as
   removal events during extraction. In particular legacy shutdown's `DELETED`
   payload is not evidence of an `OFFLINE` transition.
 
@@ -140,8 +141,9 @@ No fields are designated deprecated in this initial contract.
 
 - Identity: `instanceIp`, `instancePort`, `instanceType`, `namespaceId` are strings.
   **`instancePort` is a string**, unlike the integer URI `port`.
-- `instanceInfo` is an optional JSON-encoded string. Missing values remain null;
-  `/instance/beat` does not apply the registration controller's namespace default.
+- `instanceInfo` is an optional JSON-encoded string. The heartbeat service substitutes the system
+  default namespace for missing or blank namespace IDs. Incomplete identity can
+  return HTTP 200 with `parameter error` instead of `success`.
 - First receipt creates an in-memory ONLINE record; subsequent receipts renew its
   last-beat time. Existing periodic checks mark it OFFLINE after 20 seconds and
   DELETED after 60 seconds without a beat, and synchronize state to the database.
