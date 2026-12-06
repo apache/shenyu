@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.admin.model.page;
 
+import com.github.pagehelper.Page;
+import com.github.pagehelper.page.PageMethod;
+
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -54,5 +57,34 @@ public class PageResultUtils {
      */
     public static <T> CommonPager<T> result(final PageParameter pageParameter, final Supplier<List<T>> listSupplier) {
         return new CommonPager<>(pageParameter, listSupplier.get());
+    }
+    
+    /**
+     * Page the list query and report the page as {@code @Pageable} does.
+     *
+     * <p>For a method that runs other queries before the one it pages, such as a permission lookup:
+     * the page {@code @Pageable} starts before the method is taken by whichever query runs first.
+     *
+     * @param <T> the type parameter
+     * @param pageParameter the page parameter, or none to list without paging
+     * @param listSupplier the list supplier, whose first query is the one paged
+     * @return the common pager
+     */
+    public static <T> CommonPager<T> paged(final PageParameter pageParameter, final Supplier<List<T>> listSupplier) {
+        if (Objects.isNull(pageParameter)) {
+            return new CommonPager<>(null, listSupplier.get());
+        }
+        final Page<?> page = PageMethod.startPage(pageParameter.getCurrentPage(), pageParameter.getPageSize());
+        try {
+            final List<T> list = listSupplier.get();
+            pageParameter.setCurrentPage(page.getPageNum());
+            pageParameter.setPageSize(page.getPageSize());
+            pageParameter.setTotalPage(page.getPages());
+            pageParameter.setTotalCount((int) page.getTotal());
+            pageParameter.setOffset((int) page.getStartRow());
+            return new CommonPager<>(pageParameter, list);
+        } finally {
+            PageMethod.clearPage();
+        }
     }
 }

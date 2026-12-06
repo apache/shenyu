@@ -43,6 +43,13 @@ public interface NamespacePluginService extends PageService<NamespacePluginQuery
      */
     NamespacePluginVO findById(String id);
     
+    /**
+     * find by id for the detail a user asks for, who has to be permitted to edit plugins in the namespace of the relation.
+     *
+     * @param id primary key.
+     * @return {@linkplain NamespacePluginVO}
+     */
+    NamespacePluginVO findDetailById(String id);
     
     /**
      * find by namespaceId and pluginId.

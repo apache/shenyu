@@ -43,6 +43,7 @@ import org.apache.shenyu.admin.model.vo.AppAuthListVO;
 import org.apache.shenyu.admin.model.vo.AppAuthVO;
 import org.apache.shenyu.admin.model.vo.AuthPathVO;
 import org.apache.shenyu.admin.service.impl.AppAuthServiceImpl;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.AppAuthData;
@@ -115,6 +116,9 @@ public final class AppAuthServiceTest {
 
     @Mock
     private AppAuthRequestMapper appAuthRequestMapper;
+
+    @Mock
+    private NamespacePermissionResolver namespacePermissionResolver;
 
     private final AppAuthDO appAuthDO = buildAppAuthDO();
 

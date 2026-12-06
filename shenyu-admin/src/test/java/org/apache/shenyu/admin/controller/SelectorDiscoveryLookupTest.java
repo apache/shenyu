@@ -34,6 +34,7 @@ import org.apache.shenyu.admin.mapper.SelectorMapper;
 import org.apache.shenyu.admin.service.SelectorService;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.service.impl.DiscoveryServiceImpl;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -79,7 +80,8 @@ class SelectorDiscoveryLookupTest {
         DiscoveryServiceImpl service = new DiscoveryServiceImpl(discoveryMapper,
                 mock(ProxySelectorMapper.class), mock(DiscoveryRelMapper.class), mock(DiscoveryHandlerMapper.class),
                 mock(SelectorService.class), mock(SelectorMapper.class), mock(DiscoveryProcessorHolder.class),
-                mock(RegistrationFencingGuard.class), new DataSourceTransactionManager(dataSource));
+                mock(RegistrationFencingGuard.class), new DataSourceTransactionManager(dataSource),
+                mock(NamespacePermissionResolver.class));
         mockMvc = MockMvcBuilders.standaloneSetup(new DiscoveryController(service))
                 .setControllerAdvice(new ExceptionHandlers(null))
                 .build();
