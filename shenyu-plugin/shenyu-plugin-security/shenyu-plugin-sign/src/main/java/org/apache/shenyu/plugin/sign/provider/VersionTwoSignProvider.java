@@ -18,10 +18,9 @@
 package org.apache.shenyu.plugin.sign.provider;
 
 import org.apache.shenyu.common.utils.SignUtils;
+import org.apache.shenyu.common.utils.UriUtils;
 import org.apache.shenyu.plugin.sign.api.SignParameters;
 
-import java.net.URI;
-import java.util.Objects;
 import java.util.Optional;
 
 public class VersionTwoSignProvider implements SignProvider {
@@ -29,8 +28,9 @@ public class VersionTwoSignProvider implements SignProvider {
     @Override
     public String generateSign(final String signKey, final SignParameters signParameters, final String requestBody) {
 
+        // the caller signs the request target as it was sent, so the relative URL keeps its raw form
         String data = signParameters.getParameters()
-                + getRelativeURL(signParameters.getUri())
+                + UriUtils.getPathWithParams(signParameters.getUri())
                 + Optional.ofNullable(requestBody).orElse("");
         return SignUtils.sign(signParameters.getSignAlg(), signKey, data).toUpperCase();
     }
@@ -38,12 +38,5 @@ public class VersionTwoSignProvider implements SignProvider {
     @Override
     public String generateSign(final String signKey, final SignParameters signParameters) {
         return generateSign(signKey, signParameters, null);
-    }
-
-    private String getRelativeURL(final URI uri) {
-        if (Objects.isNull(uri.getQuery())) {
-            return uri.getRawPath();
-        }
-        return uri.getRawPath() + "?" + uri.getQuery();
     }
 }
