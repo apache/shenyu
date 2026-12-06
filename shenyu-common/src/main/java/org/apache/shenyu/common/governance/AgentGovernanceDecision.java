@@ -125,6 +125,9 @@ public final class AgentGovernanceDecision {
         if (candidate == Result.WOULD_DENY && mode != Mode.SHADOW) {
             throw new IllegalArgumentException("WOULD_DENY is valid only in shadow mode");
         }
+        if (reason.isMandatory() && mode != Mode.ENFORCE) {
+            throw new IllegalArgumentException("mandatory rejections require enforce mode");
+        }
         if (candidate == Result.DENY && mode != Mode.ENFORCE) {
             throw new IllegalArgumentException("DENY is valid only in enforce mode");
         }
@@ -161,7 +164,11 @@ public final class AgentGovernanceDecision {
         AUTHENTICATION_REJECTED,
         AUTHORIZATION_REJECTED,
         RESOURCE_LIMIT_REJECTED,
-        POLICY_ERROR
+        POLICY_ERROR;
+
+        boolean isMandatory() {
+            return this == AUTHENTICATION_REJECTED || this == AUTHORIZATION_REJECTED || this == RESOURCE_LIMIT_REJECTED;
+        }
     }
 
     public static final class Builder {

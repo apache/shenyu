@@ -71,11 +71,16 @@ final class AgentGovernanceDecisionRouterTest {
     @EnumSource(value = AgentGovernanceDecision.Reason.class, names = {
             "AUTHENTICATION_REJECTED", "AUTHORIZATION_REJECTED", "RESOURCE_LIMIT_REJECTED"})
     void mandatorySecurityAndResourceReasonsCannotBeShadowed(final AgentGovernanceDecision.Reason reason) {
-        AgentGovernanceDecision decision = router(AgentGovernanceDecision.Mode.SHADOW)
-                .mandatoryDeny("request-1", effectiveTime, reason);
-        assertEquals(AgentGovernanceDecision.Mode.ENFORCE, decision.getMode());
-        assertEquals(AgentGovernanceDecision.Result.DENY, decision.getResult());
-        assertTrue(decision.deniesTraffic());
+        for (AgentGovernanceDecision.Mode mode : AgentGovernanceDecision.Mode.values()) {
+            AgentGovernanceDecision decision = router(mode).deny("request-1", effectiveTime, reason);
+            assertEquals(AgentGovernanceDecision.Mode.ENFORCE, decision.getMode());
+            assertEquals(AgentGovernanceDecision.Result.DENY, decision.getResult());
+            assertEquals(reason, decision.getReason());
+            assertTrue(decision.deniesTraffic());
+        }
+        assertThrows(IllegalArgumentException.class, () -> AgentGovernanceDecision.builder(
+                AgentGovernanceDecision.Consumer.MCP_QUOTA, AgentGovernanceDecision.Mode.SHADOW)
+                .correlationId("request-1").result(AgentGovernanceDecision.Result.WOULD_DENY).reason(reason).build());
     }
 
     @Test

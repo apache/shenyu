@@ -535,13 +535,13 @@ class AgentMcpDispatcherTest {
                 .filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL).toList();
         assertEquals(1, terminal.size(), records.toString());
         assertEquals("GOVERNANCE", records.get(0).getRecordType().name());
-        assertEquals(3, records.get(0).getSchemaVersion());
+        assertEquals(AgentInvocationAuditEvent.GOVERNANCE_SCHEMA_VERSION, records.get(0).getSchemaVersion());
         assertEquals(rejected ? "DENY" : backendFailure ? "ALLOW" : "WOULD_DENY", records.get(0).getOutcome());
         assertTrue(records.get(0).getHttpStatus().isEmpty());
         assertTrue(records.stream().allMatch(event -> "request".equals(event.getRequestId())));
         assertEquals(rejected ? 0 : 1, calls.get());
         assertEquals(rejected ? 0 : 1, records.stream().filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.ATTEMPT).count());
-        assertEquals(1, terminal.get(0).getSchemaVersion());
+        assertEquals(AgentInvocationAuditEvent.SCHEMA_VERSION, terminal.get(0).getSchemaVersion());
         assertEquals("success".equals(scenario) ? "SUCCESS" : "cancel".equals(scenario) ? "CANCELLED"
                 : "deny".equals(scenario) ? "REJECTED" : "SERVER_ERROR", terminal.get(0).getOutcome());
         if (!"cancel".equals(scenario)) {

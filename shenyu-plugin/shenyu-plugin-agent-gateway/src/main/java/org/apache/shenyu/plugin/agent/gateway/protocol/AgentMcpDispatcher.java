@@ -273,8 +273,10 @@ public final class AgentMcpDispatcher {
                 final AgentMcpResultFilter filter = prepareResultFilter(request, context, name, definitions.get(name).get("outputSchema"));
                 ObjectNode params = request.getParams();
                 JsonObject arguments = params.has("arguments") ? JsonParser.parseString(params.get("arguments").toString()).getAsJsonObject() : new JsonObject();
-                return admission.withRemote(remoteServer(name), context.getDeadline(),
-                                withQuota(context, Mono.fromRunnable(context::notifyAttempt).then(Mono.defer(() -> snapshot.invoke(name, arguments, context)))))
+                return Mono.defer(() -> {
+                    return admission.withRemote(remoteServer(name), context.getDeadline(),
+                            withQuota(context, Mono.fromRunnable(context::notifyAttempt).then(Mono.defer(() -> snapshot.invoke(name, arguments, context)))));
+                })
                         .switchIfEmpty(Mono.error(new IllegalStateException("Remote tool completed without a result")))
                         .map(value -> {
                             ObjectNode result = value.deepCopy();
