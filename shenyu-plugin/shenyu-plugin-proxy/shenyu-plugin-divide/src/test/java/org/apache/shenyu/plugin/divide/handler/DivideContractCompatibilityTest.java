@@ -68,10 +68,11 @@ class DivideContractCompatibilityTest {
             } else {
                 assertSame(previous, active);
             }
-            // Characterize the existing conditional removal; schema adoption must not strengthen it silently.
+            // Upstream #8326 made removal unconditional so label subsets are always unregistered;
+            // a null handle now clears the cached handle too.
             rule.setHandle(null);
             handler.removeRule(rule);
-            assertSame(active, DividePluginDataHandler.CACHED_HANDLE.get().obtainHandle(key));
+            assertNull(DividePluginDataHandler.CACHED_HANDLE.get().obtainHandle(key));
             rule.setHandle("{}");
             handler.removeRule(rule);
             handler.removeRule(rule);

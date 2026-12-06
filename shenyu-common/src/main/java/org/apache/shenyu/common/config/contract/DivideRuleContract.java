@@ -38,7 +38,7 @@ public final class DivideRuleContract implements ConfigurationContractProvider {
     private static final ConfigurationContract CONTRACT = new ConfigurationContract("divide", ConfigurationScope.RULE, "1", false,
             ConfigurationContract.UnknownFields.ALLOW, fields(),
             Map.of("missingUpdate", "retain", "blankAdmin", "accepted legacy input", "blankGatewayUpdate", "parse failure; retain",
-                    "invalidUpdate", "reject; retain", "remove", "only non-null input handles remove the cached handle",
+                    "invalidUpdate", "reject; retain", "remove", "any input removes the cached handle and unregisters label subsets",
                     "disable", "matching/lifecycle owned; no universal cache clearing", "defaults", "descriptive only; never persisted"));
 
     @Override
@@ -81,9 +81,11 @@ public final class DivideRuleContract implements ConfigurationContractProvider {
         add(fields, "retry", INTEGER, "3", "attempt retries", false, "Existing retry count; no new root-field range policy");
         add(fields, "timeout", INTEGER, "3000", "milliseconds", false, "Upstream timeout; inherited runtime interpretation is unchanged");
         add(fields, "requestTimeout", INTEGER, null, "milliseconds", false, "Overall HTTPRoute request budget; absent uses legacy timeout handling and zero disables the deadline");
+        add(fields, "streamIdleTimeout", INTEGER, null, "milliseconds", false, "Inactivity budget after final response headers; the parser accepts 1..300000");
         add(fields, "headerMaxSize", INTEGER, "0", "bytes", false, "UTF-8 plus framing allowance; non-positive disables checking; legacy form preset is 10240");
         add(fields, "requestMaxSize", INTEGER, "0", "bytes", false, "Non-positive disables checking; legacy form preset is 102400");
         add(fields, "poolGroup", STRING, null, "", false, "Optional named upstream connection pool; absent or empty uses the shared default pool");
+        add(fields, "preserveRawQuery", BOOLEAN, "false", "", false, "When true the rewritten request keeps the raw percent-encoded query string; false retains normalized query forwarding");
         add(fields, "canary", OBJECT, null, "", false, "Absent/null uses legacy routing; a present object must satisfy the existing partition validator");
         add(fields, "canary.enabled", BOOLEAN, "false", "", false, "False selects Stable; present values must be JSON booleans");
         add(fields, "canary.conditions", ARRAY, null, "", true, "Optional request predicates; explicit null is invalid; an empty list admits all requests");
