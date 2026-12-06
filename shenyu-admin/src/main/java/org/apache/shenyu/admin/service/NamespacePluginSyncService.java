@@ -22,7 +22,7 @@ import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.springframework.stereotype.Service;
 
-import java.util.Objects;
+import static org.apache.shenyu.admin.service.permission.NamespacePermissionResolver.persistedNamespaceOf;
 
 /**
  * Runs the plugin syncs a user asks for, once the user is permitted to modify plugins in the namespace synced.
@@ -69,7 +69,7 @@ public class NamespacePluginSyncService {
     public boolean syncPluginData(final String id) {
         final NamespacePluginVO namespacePluginVO = namespacePluginService.findById(id);
         // a relation that does not exist has no namespace, which leaves only the grant of a global role to permit the request
-        namespacePermissionResolver.requirePermission(Objects.isNull(namespacePluginVO) ? null : namespacePluginVO.getNamespaceId(), MODIFY_PERMISSION);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(namespacePluginVO, NamespacePluginVO::getNamespaceId), MODIFY_PERMISSION);
         return syncDataService.syncPluginData(id);
     }
 }

@@ -62,6 +62,8 @@ import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import static org.apache.shenyu.admin.service.permission.NamespacePermissionResolver.persistedNamespaceOf;
+
 @Service
 public class NamespacePluginServiceImpl implements NamespacePluginService {
     
@@ -106,7 +108,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     @Override
     public NamespacePluginVO findDetailById(final String id) {
         final NamespacePluginVO namespacePluginVO = namespacePluginRelMapper.selectById(id);
-        namespacePermissionResolver.requirePermission(persistedNamespaceOf(namespacePluginVO), EDIT_PERMISSION);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(namespacePluginVO, NamespacePluginVO::getNamespaceId), EDIT_PERMISSION);
         return namespacePluginVO;
     }
     
@@ -138,7 +140,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     public String update(final NamespacePluginDTO namespacePluginDTO) {
         final NamespacePluginVO before = namespacePluginRelMapper.selectById(namespacePluginDTO.getId());
         // authorized against the namespace the relation is stored in, whichever namespace the request names
-        namespacePermissionResolver.requirePermission(persistedNamespaceOf(before), EDIT_PERMISSION);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(before, NamespacePluginVO::getNamespaceId), EDIT_PERMISSION);
         Assert.notNull(before, "Namespace plugin relation does not exist: " + namespacePluginDTO.getId());
         Assert.isTrue(Objects.equals(before.getNamespaceId(), namespacePluginDTO.getNamespaceId()),
                 "Namespace plugin relation does not belong to namespace: " + namespacePluginDTO.getNamespaceId());
@@ -345,13 +347,5 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
         }
         List<String> pluginIds = namespacePluginList.stream().map(NamespacePluginVO::getPluginId).distinct().collect(Collectors.toList());
         return ListUtil.map(pluginMapper.selectByIds(pluginIds), PluginTransfer.INSTANCE::mapToData);
-    }
-    
-    /**
-     * The namespace the relation is stored in, or none for a relation that does not exist,
-     * which leaves only the grant of a global role to permit the request.
-     */
-    private String persistedNamespaceOf(final NamespacePluginVO namespacePluginVO) {
-        return Objects.isNull(namespacePluginVO) ? null : namespacePluginVO.getNamespaceId();
     }
 }

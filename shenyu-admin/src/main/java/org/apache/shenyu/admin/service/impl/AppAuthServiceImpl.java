@@ -77,6 +77,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static org.apache.shenyu.admin.service.permission.NamespacePermissionResolver.persistedNamespaceOf;
+
 /**
  * Implementation of the {@link org.apache.shenyu.admin.service.AppAuthService}.
  */
@@ -178,7 +180,7 @@ public class AppAuthServiceImpl implements AppAuthService {
     public ShenyuAdminResult applyUpdate(final AuthApplyDTO authApplyDTO) {
         AppAuthDO appAuthDO = appAuthMapper.findByAppKey(authApplyDTO.getAppKey());
         // authorized against the namespace the auth is stored in, whichever namespace the request names
-        namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthDO), ADD_PERMISSION);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthDO, AppAuthDO::getNamespaceId), ADD_PERMISSION);
         Assert.isTrue(Objects.isNull(appAuthDO) || Objects.equals(appAuthDO.getNamespaceId(), authApplyDTO.getNamespaceId()),
                 "App auth does not belong to namespace: " + authApplyDTO.getNamespaceId());
         if (StringUtils.isAnyBlank(authApplyDTO.getAppKey(), authApplyDTO.getAppName())
@@ -227,7 +229,7 @@ public class AppAuthServiceImpl implements AppAuthService {
     public ShenyuAdminResult updateDetail(final AppAuthDTO appAuthDTO) {
         final AppAuthDO stored = appAuthMapper.selectById(appAuthDTO.getId());
         // authorized against the namespace the auth is stored in, whichever namespace the request names
-        namespacePermissionResolver.requirePermission(persistedNamespaceOf(stored), EDIT_PERMISSION);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(stored, AppAuthDO::getNamespaceId), EDIT_PERMISSION);
         if (Objects.isNull(stored)) {
             return ShenyuAdminResult.error(AdminConstants.ID_NOT_EXIST);
         }
@@ -269,7 +271,7 @@ public class AppAuthServiceImpl implements AppAuthService {
     @Transactional(rollbackFor = Exception.class)
     public ShenyuAdminResult updateDetailPath(final AuthPathWarpDTO authPathWarpDTO) {
         AppAuthDO appAuthDO = appAuthMapper.selectById(authPathWarpDTO.getId());
-        namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthDO), EDIT_RESOURCE_DETAILS_PERMISSION);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthDO, AppAuthDO::getNamespaceId), EDIT_RESOURCE_DETAILS_PERMISSION);
         if (Objects.isNull(appAuthDO)) {
             return ShenyuAdminResult.error(AdminConstants.ID_NOT_EXIST);
         }
@@ -625,7 +627,7 @@ public class AppAuthServiceImpl implements AppAuthService {
     @Override
     public AppAuthVO findById(final String id) {
         final AppAuthDO appAuthDO = appAuthMapper.selectById(id);
-        namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthDO), EDIT_RESOURCE_DETAILS_PERMISSION);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthDO, AppAuthDO::getNamespaceId), EDIT_RESOURCE_DETAILS_PERMISSION);
         AppAuthVO appAuthVO = AppAuthTransfer.INSTANCE.mapToVO(appAuthDO);
         List<AuthParamDO> authParamDOList = authParamMapper.findByAuthId(id);
         if (CollectionUtils.isNotEmpty(authParamDOList)) {
@@ -643,7 +645,7 @@ public class AppAuthServiceImpl implements AppAuthService {
     @Override
     public List<AuthPathVO> detailPath(final String authId) {
         // the paths belong to the auth, so they are authorized in the namespace the auth is stored in
-        namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthMapper.selectById(authId)), EDIT_RESOURCE_DETAILS_PERMISSION);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthMapper.selectById(authId), AppAuthDO::getNamespaceId), EDIT_RESOURCE_DETAILS_PERMISSION);
         return findPaths(authId);
     }
 
@@ -751,7 +753,7 @@ public class AppAuthServiceImpl implements AppAuthService {
     @Override
     public ShenyuAdminResult updateAppSecretByAppKey(final String appKey, final String appSecret) {
         // the auth is read before the secret is written, to authorize the namespace it is stored in
-        namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthMapper.findByAppKey(appKey)), EDIT_PERMISSION);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthMapper.findByAppKey(appKey), AppAuthDO::getNamespaceId), EDIT_PERMISSION);
         int count = appAuthMapper.updateAppSecretByAppKey(appKey, appSecret);
         if (count > 0) {
             AppAuthDO appAuthDO = appAuthMapper.findByAppKey(appKey);
@@ -768,14 +770,6 @@ public class AppAuthServiceImpl implements AppAuthService {
     @Override
     public AppAuthDO findByAppKey(final String appKey) {
         return appAuthMapper.findByAppKey(appKey);
-    }
-
-    /**
-     * The namespace the auth is stored in, or none for an auth that does not exist,
-     * which leaves only the grant of a global role to permit the request.
-     */
-    private String persistedNamespaceOf(final AppAuthDO appAuthDO) {
-        return Objects.isNull(appAuthDO) ? null : appAuthDO.getNamespaceId();
     }
 
     /**

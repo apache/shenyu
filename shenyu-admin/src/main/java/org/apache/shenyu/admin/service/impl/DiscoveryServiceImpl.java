@@ -77,6 +77,8 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static org.apache.shenyu.admin.service.permission.NamespacePermissionResolver.persistedNamespaceOf;
+
 @Service
 public class DiscoveryServiceImpl implements DiscoveryService {
 
@@ -187,7 +189,7 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         }
         final DiscoveryDO existing = discoveryMapper.selectById(discoveryDTO.getId());
         // authorized against the namespace the discovery is stored in, whichever namespace the request names
-        namespacePermissionResolver.requirePermission(persistedNamespaceOf(existing), EDIT_PERMISSION);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(existing, DiscoveryDO::getNamespaceId), EDIT_PERMISSION);
         // the update is applied in the namespace of the request, so it must be the one the discovery is stored in
         Assert.isTrue(Objects.isNull(existing) || Objects.equals(existing.getNamespaceId(), discoveryDTO.getNamespaceId()),
                 "Discovery does not belong to namespace: " + discoveryDTO.getNamespaceId());
@@ -285,7 +287,7 @@ public class DiscoveryServiceImpl implements DiscoveryService {
     public String delete(final String discoveryId, final String namespaceId) {
         DiscoveryDO discoveryDO = discoveryMapper.selectById(discoveryId);
         // authorized against the namespace the discovery is stored in, whichever namespace the request names
-        namespacePermissionResolver.requirePermission(persistedNamespaceOf(discoveryDO), DELETE_PERMISSION);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(discoveryDO, DiscoveryDO::getNamespaceId), DELETE_PERMISSION);
         List<DiscoveryHandlerDO> discoveryHandlerDOS = discoveryHandlerMapper.selectByDiscoveryId(discoveryId);
         if (CollectionUtils.isNotEmpty(discoveryHandlerDOS)) {
             LOG.warn("shenyu this discovery has discoveryHandler can't be delete");
@@ -299,14 +301,6 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         discoveryProcessor.removeDiscovery(discoveryDO);
         discoveryMapper.delete(discoveryId, namespaceId);
         return ShenyuResultMessage.DELETE_SUCCESS;
-    }
-
-    /**
-     * The namespace the discovery is stored in, or none for a discovery that does not exist,
-     * which leaves only the grant of a global role to permit the request.
-     */
-    private String persistedNamespaceOf(final DiscoveryDO discoveryDO) {
-        return Objects.isNull(discoveryDO) ? null : discoveryDO.getNamespaceId();
     }
 
     private DiscoveryVO create(final DiscoveryDTO discoveryDTO) {

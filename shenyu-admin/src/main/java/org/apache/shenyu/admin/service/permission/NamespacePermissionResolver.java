@@ -31,7 +31,9 @@ import org.springframework.stereotype.Service;
 
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -138,6 +140,20 @@ public class NamespacePermissionResolver {
         if (!permitted) {
             throw new UnauthorizedException("Subject does not have permission [" + permission + "] in namespaces " + distinctNamespaceIds);
         }
+    }
+
+    /**
+     * The namespace a stored object belongs to, for a permission check on it.
+     *
+     * <p>An object that does not exist has none, which leaves only the grant of a global role to permit the request.
+     *
+     * @param <T> the type of the stored object
+     * @param stored the stored object, or none if it does not exist
+     * @param namespaceOf reads the namespace of the stored object
+     * @return the namespace id, or none for an object that does not exist
+     */
+    public static <T> String persistedNamespaceOf(final T stored, final Function<? super T, String> namespaceOf) {
+        return Objects.isNull(stored) ? null : namespaceOf.apply(stored);
     }
 
     private Set<String> getNamespacePermissions(final String userName, final String namespaceId) {

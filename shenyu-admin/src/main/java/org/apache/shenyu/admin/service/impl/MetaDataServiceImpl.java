@@ -59,6 +59,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static org.apache.shenyu.admin.service.permission.NamespacePermissionResolver.persistedNamespaceOf;
+
 /**
  * Implementation of the {@link org.apache.shenyu.admin.service.MetaDataService}.
  */
@@ -129,7 +131,7 @@ public class MetaDataServiceImpl implements MetaDataService {
         }
         final MetaDataDO before = metaDataMapper.selectById(metaDataDTO.getId());
         // authorized against the namespace the metadata is stored in, whichever namespace the request names
-        namespacePermissionResolver.requirePermission(persistedNamespaceOf(before), UPDATE_PERMISSION);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(before, MetaDataDO::getNamespaceId), UPDATE_PERMISSION);
         // the update is checked and applied in the namespace of the request, so it must be the one the metadata is stored in
         Assert.isTrue(Objects.isNull(before) || Objects.equals(before.getNamespaceId(), metaDataDTO.getNamespaceId()),
                 "Metadata does not belong to namespace: " + metaDataDTO.getNamespaceId());
@@ -202,7 +204,7 @@ public class MetaDataServiceImpl implements MetaDataService {
     @Override
     public MetaDataVO findById(final String id) {
         final MetaDataDO metaDataDO = metaDataMapper.selectById(id);
-        namespacePermissionResolver.requirePermission(persistedNamespaceOf(metaDataDO), UPDATE_PERMISSION);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(metaDataDO, MetaDataDO::getNamespaceId), UPDATE_PERMISSION);
         return Optional.ofNullable(MetaDataTransfer.INSTANCE.mapToVO(metaDataDO)).orElseGet(MetaDataVO::new);
     }
 
@@ -397,14 +399,6 @@ public class MetaDataServiceImpl implements MetaDataService {
             eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.META_DATA, DataEventTypeEnum.UPDATE, changedMetaData));
         }
         return ShenyuResultMessage.UPDATE_SUCCESS;
-    }
-
-    /**
-     * The namespace the metadata is stored in, or none for metadata that does not exist,
-     * which leaves only the grant of a global role to permit the request.
-     */
-    private String persistedNamespaceOf(final MetaDataDO metaDataDO) {
-        return Objects.isNull(metaDataDO) ? null : metaDataDO.getNamespaceId();
     }
 
 }

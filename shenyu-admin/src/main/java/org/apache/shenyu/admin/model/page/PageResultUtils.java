@@ -77,14 +77,25 @@ public class PageResultUtils {
         final Page<?> page = PageMethod.startPage(pageParameter.getCurrentPage(), pageParameter.getPageSize());
         try {
             final List<T> list = listSupplier.get();
-            pageParameter.setCurrentPage(page.getPageNum());
-            pageParameter.setPageSize(page.getPageSize());
-            pageParameter.setTotalPage(page.getPages());
-            pageParameter.setTotalCount((int) page.getTotal());
-            pageParameter.setOffset((int) page.getStartRow());
-            return new CommonPager<>(pageParameter, list);
+            return new CommonPager<>(convert(page, pageParameter), list);
         } finally {
             PageMethod.clearPage();
         }
+    }
+    
+    /**
+     * Report the page that was queried in the page parameter.
+     *
+     * @param page the page that was queried
+     * @param pageParameter the page parameter
+     * @return the page parameter
+     */
+    public static PageParameter convert(final Page<?> page, final PageParameter pageParameter) {
+        pageParameter.setCurrentPage(page.getPageNum());
+        pageParameter.setPageSize(page.getPageSize());
+        pageParameter.setTotalPage(page.getPages());
+        pageParameter.setTotalCount((int) page.getTotal());
+        pageParameter.setOffset((int) page.getStartRow());
+        return pageParameter;
     }
 }
