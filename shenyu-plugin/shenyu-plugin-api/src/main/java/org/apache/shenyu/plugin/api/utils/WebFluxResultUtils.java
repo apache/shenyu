@@ -53,12 +53,24 @@ public final class WebFluxResultUtils {
      * @return the result
      */
     public static Mono<Void> result(final ServerWebExchange exchange, final Object result) {
+        return result(exchange, result, true);
+    }
+
+    /**
+     * Write a result with optional inference of a missing Content-Type.
+     *
+     * @param exchange the exchange
+     * @param result the result
+     * @param inferContentType whether to infer a Content-Type when none is set
+     * @return the result
+     */
+    public static Mono<Void> result(final ServerWebExchange exchange, final Object result, final boolean inferContentType) {
         if (Objects.isNull(result)) {
             return Mono.empty();
         }
         final ShenyuResult<?> shenyuResult = ShenyuResultWrap.shenyuResult();
         Object resultData = shenyuResult.format(exchange, result);
-        if (Objects.isNull(exchange.getResponse().getHeaders().getContentType())) {
+        if (inferContentType && Objects.isNull(exchange.getResponse().getHeaders().getContentType())) {
             // basic data use text/plain
             MediaType mediaType = MediaType.TEXT_PLAIN;
             if (!ObjectTypeUtils.isBasicType(result)) {
