@@ -26,9 +26,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.ApplicationContext;
+import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -45,6 +47,7 @@ import java.util.Collections;
 import java.util.Objects;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -81,9 +84,9 @@ class WebFluxResultUtilsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ISO-8859-1", "UTF-16LE"})
-    void testStringUsesDeclaredCharset(final String charset) {
-        MediaType contentType = MediaType.parseMediaType("text/plain;charset=" + charset);
+    @CsvSource({"text/plain, ISO-8859-1", "text/plain, UTF-16LE", "text/html, ISO-8859-1", "text/html, UTF-16LE"})
+    void testStringUsesDeclaredCharset(final String type, final String charset) {
+        MediaType contentType = MediaType.parseMediaType(type + ";charset=" + charset);
         exchange.getResponse().getHeaders().setContentType(contentType);
 
         assertResponse("café", "café", contentType);
@@ -91,21 +94,43 @@ class WebFluxResultUtilsTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"ISO-8859-1", "UTF-16LE"})
-    void testStructuredResultUsesDeclaredCharset(final String charset) {
-        MediaType contentType = MediaType.parseMediaType("application/json;charset=" + charset);
+    void testStructuredTextResultUsesDeclaredCharset(final String charset) {
+        MediaType contentType = MediaType.parseMediaType("text/plain;charset=" + charset);
         exchange.getResponse().getHeaders().setContentType(contentType);
 
         assertResponse(Collections.singletonMap("value", "café"), "{\"value\":\"café\"}", contentType);
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ISO-8859-1", "UTF-16LE"})
-    void testByteArrayPreservesExistingEncoding(final String charset) {
-        MediaType contentType = MediaType.parseMediaType("text/plain;charset=" + charset);
+    @ValueSource(strings = {"application/json;charset=ISO-8859-1", "application/json;charset=UTF-16LE",
+        "application/problem+json;charset=ISO-8859-1", "application/problem+json;charset=UTF-16LE",
+        "application/json", "application/problem+json", "application/xml;charset=ISO-8859-1"})
+    void testNonTextResultUsesUtf8(final String type) {
+        MediaType contentType = MediaType.parseMediaType(type);
+        exchange.getResponse().getHeaders().setContentType(contentType);
+
+        assertResponse(Collections.singletonMap("value", "café"), "{\"value\":\"café\"}".getBytes(StandardCharsets.UTF_8), contentType);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"application/json;charset=ISO-8859-1", "application/json;charset=UTF-16LE",
+        "application/problem+json;charset=ISO-8859-1", "application/problem+json;charset=UTF-16LE"})
+    void testJsonStringUsesUtf8(final String type) {
+        MediaType contentType = MediaType.parseMediaType(type);
+        exchange.getResponse().getHeaders().setContentType(contentType);
+
+        assertResponse("{\"value\":\"café\"}", "{\"value\":\"café\"}".getBytes(StandardCharsets.UTF_8), contentType);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"text/plain, ISO-8859-1", "text/plain, UTF-16LE", "application/json, ISO-8859-1",
+        "application/json, UTF-16LE", "application/problem+json, ISO-8859-1", "application/problem+json, UTF-16LE"})
+    void testByteArrayPreservesExistingEncoding(final String type, final String charset) {
+        MediaType contentType = MediaType.parseMediaType(type + ";charset=" + charset);
         exchange.getResponse().getHeaders().setContentType(contentType);
         byte[] body = "café".getBytes(Charset.forName(charset));
 
-        assertResponse(body, "café", contentType);
+        assertResponse(body, body, contentType);
     }
 
     @ParameterizedTest
@@ -182,12 +207,25 @@ class WebFluxResultUtilsTest {
     }
 
     private void assertResponse(final Object result, final String body, final MediaType contentType) {
+        Charset charset = Objects.isNull(contentType.getCharset()) ? StandardCharsets.UTF_8 : contentType.getCharset();
+        assertResponse(result, body.getBytes(charset), contentType);
+    }
+
+    private void assertResponse(final Object result, final byte[] body, final MediaType contentType) {
         StepVerifier.create(WebFluxResultUtils.result(exchange, result)).verifyComplete();
 
         assertEquals(contentType, exchange.getResponse().getHeaders().getContentType());
-        Charset charset = Objects.isNull(contentType.getCharset()) ? StandardCharsets.UTF_8 : contentType.getCharset();
-        assertEquals(body.getBytes(charset).length, exchange.getResponse().getHeaders().getContentLength());
-        StepVerifier.create(exchange.getResponse().getBodyAsString()).expectNext(body).verifyComplete();
+        assertEquals(body.length, exchange.getResponse().getHeaders().getContentLength());
+        StepVerifier.create(DataBufferUtils.join(exchange.getResponse().getBody()))
+                .assertNext(buffer -> {
+                    try {
+                        byte[] actual = new byte[buffer.readableByteCount()];
+                        buffer.read(actual);
+                        assertArrayEquals(body, actual);
+                    } finally {
+                        DataBufferUtils.release(buffer);
+                    }
+                }).verifyComplete();
     }
 
     private static Stream<Arguments> results() {
