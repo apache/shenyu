@@ -40,22 +40,28 @@ outcome: `success`, `tool_error`, `error`, `timeout`, `cancelled`, `rejected` or
 `shenyu_agent_ai_attempts_total` counts one upstream attempt that actually ran.
 `kind` is `primary`, `retry`, `fallback` or `repair`.
 
-Whether a locally refused request counts as an attempt depends on whether
-[#8893](https://github.com/apache/shenyu/pull/8893) has landed:
+An attempt is not the same thing as an upstream request that was actually
+sent, and the counter counts attempts rather than upstream requests.
 
-- **Before #8893 merges.** The attempt is registered before the transport is
-  called, so a request the transport refuses locally still increments the
-  counter with a `primary` kind and a failed outcome, even though no upstream
-  request was sent. The counter is therefore a count of *attempts started*,
-  not of upstream requests actually made.
-- **After #8893 merges.** The transport checks the request before the attempt is
-  registered, so a locally refused request leaves neither a counter increment
-  nor an attempt record.
+The counter increments when the attempt **ends**, not when it is registered.
+Two boundaries decide whether a request that never reached the upstream is
+counted:
 
-The distinction matters for every ratio in this document that uses the attempt
-counter as its denominator, because the two populations differ by the locally
-refused requests. Read the "Derived rates" section below for what each ratio
-means under each state.
+- **Refusals that are knowable before the attempt is registered.** The
+  transport checks the method, the destination and the request size before the
+  attempt is registered. A request refused there leaves neither a counter
+  increment nor an attempt record, because it never started an attempt.
+- **Refusals that only the upload can discover.** The streaming path checks the
+  *declared* `Content-Length` before the attempt is registered, but the actual
+  uploaded bytes are only counted while the body is written. An upload whose
+  real size exceeds the limit while its declared length does not is therefore
+  discovered after the attempt was registered, and it is counted as a failed
+  attempt.
+
+So the counter is a count of *attempts that were registered and then ended*,
+which is neither a count of upstream requests actually made nor a count of
+requests the gateway refused. Read the "Derived rates" section below for what
+each ratio means over that population.
 
 `shenyu_agent_request_latency_millis` measures the logical request, from the
 subscription that started it to its terminal signal. It includes backoff and
@@ -67,34 +73,41 @@ and backoff, which belong to the logical request.
 
 ## Reliability
 
-The reliability layer separates local rejections from upstream failures.
-
 `reason` on `shenyu_agent_requests_total` currently carries:
 
 | Value | Meaning |
 | --- | --- |
 | `none` | The request ended without a classified reason. |
-| `authentication` | The upstream answered `401`. |
-| `authorization` | The upstream answered `403`. |
-| `resource_limit` | The upstream answered `413` or `429`. |
+| `authentication` | The request ended with HTTP status `401`. |
+| `authorization` | The request ended with HTTP status `403`. |
+| `resource_limit` | The request ended with HTTP status `413` or `429`. |
 
 `catalog_unavailable`, `protocol` and `other` belong to the MCP path
 (`AgentMcpTerminalObservation`) and do not appear on AI traffic. The label set is
 closed, so a reader never has to guess whether a value is possible.
 
-`reason` is derived from the upstream status alone. The following
-distinctions are **not** yet made, and a reader must not infer them:
+`reason` is derived from the **HTTP status the gateway finally assigned to the
+request**, not from the upstream status. The gateway's own rejections share
+that status space: a request the gateway refused before it reached the
+upstream, and given a `401` by the gateway's own key authentication, is
+reported as `authentication` exactly like an upstream `401`. The label
+therefore does not say **who** answered with that status.
 
-- a locally rejected request and an upstream rejection that returned the same
-  status are not separated by `reason` today;
+The following distinctions are **not** yet made, and a reader must not infer
+them:
+
+- a gateway rejection and an upstream rejection that produced the same status
+  are not separated by `reason` today;
 - the stage a timeout happened in — connection acquisition, response headers,
   stream idle, total stream duration — is not carried by any metric;
 - `429` is reported as `resource_limit` together with `413`, so a rate limit
   and a payload limit are not separated.
 
-`outcome` on the attempt counter separates transport failure from an upstream
-status. A provider failure that is followed by a successful fallback is
-visible as a failed `primary` attempt and a successful `fallback` attempt: the
+`outcome` on the attempt counter separates a transport failure from an upstream
+status, but it does not separate every transport error from every upstream
+`5xx`: an attempt that failed before the upstream answered and an attempt that
+received a `5xx` are both reported as a failed attempt, and the counter does
+not carry the status of a failed attempt.
 logical success does not erase the failed attempt.
 
 ### Derived rates
@@ -112,29 +125,33 @@ one retry or fallback is not published, because no metric carries a
 during its backoff produced no attempt, so it does not appear in either
 numerator; it is not counted as a separate metric either.
 
-`provider_availability` is the share of attempts that did not fail upstream:
+The attempt counter carries the labels `kind` and `outcome` only. It has no
+provider label, so the metric cannot be attributed to a single provider, and
+its `outcome` vocabulary contains outcomes that are not provider failures,
+such as `cancelled`, which is reported when the client went away.
+
+**The real provider availability cannot be computed from the metrics that
+exist today.** A ratio over the attempt counter is an **attempt success
+share**, not a provider availability:
 
 ```
-provider_availability = sum(shenyu_agent_ai_attempts_total{outcome="success"})
+attempt_success_share = sum(shenyu_agent_ai_attempts_total{outcome="success"})
                        / sum(shenyu_agent_ai_attempts_total)
 ```
 
-The denominator is the declared provider-attempt population. Whether a locally
-rejected request is part of that population depends on whether
-[#8893](https://github.com/apache/shenyu/pull/8893) has landed:
+Its denominator is every attempt that was registered and then ended. It
+includes attempts that never reached a provider, and attempts that ended for a
+reason that is not the provider's fault. Reading it as availability
+overstates the failure rate, and comparing it across periods compares two
+populations rather than two availability levels.
 
-- **After #8893 merges.** A request rejected locally never became an attempt
-  and is excluded, so the denominator is exactly the set of attempts that could
-  have reached a provider. This is the population the ratio is meant to
-  describe.
-- **Before #8893 merges.** A locally rejected request is counted as a failed
-  `primary` attempt, so the denominator also contains attempts that never
-  reached a provider. The ratio is then pessimistic: it understates
-  availability by the share of locally rejected requests, and it is not
-  comparable with a ratio computed after #8893 merges.
-
-Read the ratio with that difference in mind, and re-read it after #8893 lands
-before comparing two periods.
+Compute the ratio from the **counter increments of the same time window**, not
+from the cumulative counter values: the counters are monotonic, so a
+difference between two samples of the same counter is the number of attempts
+in that window, while a ratio of two cumulative values is only meaningful for
+counters that started at the same time. **When the window contains no attempt,
+report no data rather than a zero** — the ratio has no denominator, and a zero
+would read as "every attempt failed".
 
 ### Unsupported capabilities
 
@@ -147,6 +164,11 @@ following are therefore **unsupported**, and no metric approximates them:
 | Breaker state | unsupported | Same. |
 | Breaker-rejected requests | unsupported | Same. |
 | Enforced overload or quota rejection rate | unsupported | The AI Proxy has no admission control. `shenyu_authentication_rejections_total` counts authentication rejections only. |
+
+A rate limit answered by the upstream is not unsupported: the logical request
+carries the `rate_limited` outcome, and the attempt counter carries a failed
+attempt with that outcome. What is unsupported is a **rejection rate for
+locally enforced limits**, because the AI Proxy enforces none.
 
 ## Performance
 
@@ -186,9 +208,14 @@ each actual attempt exactly once; a parent aggregate is never counted twice.
 
 ## Quality
 
-Unsupported. Quality requires business outcomes, labelled evidence and an
-identified evaluator or human feedback, none of which the gateway can produce
-on its own. The success of an RPC is not the success of the task.
+| Metric | Status |
+| --- | --- |
+| `schema_parse_failure_rate` | unsupported: no metric counts a structured-output parse failure |
+| `long_context_request_ratio` | unsupported: the gateway does not classify requests by context length |
+
+Quality itself requires business outcomes, labelled evidence and an identified
+evaluator or human feedback, none of which the gateway can produce on its own.
+The success of an RPC is not the success of the task.
 
 ## Safety
 
