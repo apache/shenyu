@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.service.manager.impl;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import org.apache.shenyu.admin.model.bean.DocInfo;
 import org.apache.shenyu.admin.model.bean.DocItem;
@@ -172,6 +173,117 @@ public class SwaggerDocParserTest {
         assertOperationPath(docRoot, operationPath, expectedPath);
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "false, false, false, 201, createdId",
+            "true, false, false, 201, createdId",
+            "false, true, false, 201, createdId",
+            "false, true, true, 201, okId",
+            "false, false, false, 400, ''"
+    })
+    public void testImportsSchemaFromSuccessfulResponse(final boolean swagger, final boolean includeOk, final boolean okHasSchema,
+                                                        final String status, final String expectedField) {
+        JsonObject docRoot = new JsonObject();
+        docRoot.addProperty(swagger ? "swagger" : "openapi", swagger ? "2.0" : "3.0.3");
+        JsonObject schemas = new JsonObject();
+        schemas.add("Created", responseModel("createdId"));
+        schemas.add("Ok", responseModel("okId"));
+        if (swagger) {
+            docRoot.add("definitions", schemas);
+        } else {
+            JsonObject components = new JsonObject();
+            components.add("schemas", schemas);
+            docRoot.add("components", components);
+        }
+        JsonObject responses = new JsonObject();
+        responses.add(status, responseWithSchema(swagger, "Created"));
+        if (includeOk) {
+            responses.add("200", okHasSchema ? responseWithSchema(swagger, "Ok") : new JsonObject());
+        }
+        assertResponseFields(docRoot, responses, expectedField.isEmpty() ? List.of() : List.of(expectedField));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"type\":\"array\"}", "{\"type\":\"array\",\"items\":true}", "{\"type\":\"array\",\"items\":{}}",
+            "false", "{\"type\":\"array\",\"items\":{\"$ref\":\"\"}}"})
+    public void testOpenApi31SkipsSchemaWithoutAReference(final String schema) {
+        JsonObject docRoot = GsonUtils.getInstance().fromJson("""
+                {"openapi":"3.1.0","components":{"schemas":{}}}
+                """, JsonObject.class);
+        docRoot.getAsJsonObject("components").getAsJsonObject("schemas").add("Created", responseModel("createdId"));
+        JsonObject responses = new JsonObject();
+        JsonObject response = responseWithSchema(false, "Created");
+        response.getAsJsonObject("content").getAsJsonObject("application/json")
+                .add("schema", GsonUtils.getInstance().fromJson(schema, JsonElement.class));
+        responses.add("201", response);
+        assertResponseFields(docRoot, responses, List.of());
+
+        responses.add("202", responseWithSchema(false, "Created"));
+        assertResponseFields(docRoot, responses, List.of("createdId"));
+    }
+
+    @Test
+    public void testOpenApi31ImportsReferencedArrayItems() {
+        JsonObject docRoot = GsonUtils.getInstance().fromJson("""
+                {"openapi":"3.1.0","components":{"schemas":{}}}
+                """, JsonObject.class);
+        docRoot.getAsJsonObject("components").getAsJsonObject("schemas").add("Created", responseModel("createdId"));
+        JsonObject responses = GsonUtils.getInstance().fromJson("""
+                {"201":{"description":"Created","content":{"application/json":{"schema":{
+                  "type":"array","items":{"$ref":"#/components/schemas/Created"}
+                }}}}}
+                """, JsonObject.class);
+        List<DocParameter> fields = responseFields(docRoot, responses);
+        assertEquals(1, fields.size());
+        assertEquals("items", fields.get(0).getName());
+        assertEquals(List.of("createdId"), fields.get(0).getRefs().stream().map(DocParameter::getName).toList());
+    }
+
+    private void assertResponseFields(final JsonObject docRoot, final JsonObject responses, final List<String> expectedFields) {
+        assertEquals(expectedFields, responseFields(docRoot, responses).stream().map(DocParameter::getName).toList());
+    }
+
+    private List<DocParameter> responseFields(final JsonObject docRoot, final JsonObject responses) {
+        JsonObject operation = new JsonObject();
+        operation.add("responses", responses);
+        JsonObject pathItem = new JsonObject();
+        pathItem.add("post", operation);
+        JsonObject paths = new JsonObject();
+        paths.add("/orders", pathItem);
+        docRoot.add("paths", paths);
+
+        DocInfo result = swaggerDocParser.parseJson(docRoot);
+        return result.getDocModuleList().get(0).getDocItems().get(0).getResponseParameters();
+    }
+
+    private JsonObject responseModel(final String fieldName) {
+        JsonObject field = new JsonObject();
+        field.addProperty("type", "string");
+        JsonObject properties = new JsonObject();
+        properties.add(fieldName, field);
+        JsonObject model = new JsonObject();
+        model.addProperty("type", "object");
+        model.add("properties", properties);
+        return model;
+    }
+
+    private JsonObject responseWithSchema(final boolean swagger, final String name) {
+        JsonObject schema = new JsonObject();
+        schema.addProperty("$ref", (swagger ? "#/definitions/" : "#/components/schemas/") + name);
+        JsonObject response = new JsonObject();
+        response.addProperty("description", "Response");
+        if (swagger) {
+            response.add("schema", schema);
+        } else {
+            JsonObject mediaType = new JsonObject();
+            mediaType.add("schema", schema);
+            JsonObject content = new JsonObject();
+            content.add("application/json", mediaType);
+            response.add("content", content);
+        }
+        return response;
+    }
+
     private void assertOperationPath(final JsonObject docRoot, final String operationPath, final String expectedPath) {
         JsonObject pathItem = new JsonObject();
         pathItem.add("get", new JsonObject());
@@ -304,5 +416,57 @@ public class SwaggerDocParserTest {
         assertEquals("object", parameters.get(1).getType());
         assertEquals(List.of("page"), parameters.get(1).getRefs().stream().map(DocParameter::getName).toList());
         assertEquals("integer", parameters.get(1).getRefs().get(0).getType());
+    }
+
+    @Test
+    void skipsUnresolvableResponseReferenceAndFallsBackToNextSuccessResponse() {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "openapi": "3.1.0",
+                  "info": {"title": "Orders", "version": "1"},
+                  "paths": {"/orders": {"post": {
+                    "responses": {
+                      "201": {"content": {"application/json": {
+                        "schema": {"$ref": "./shared.yaml#/components/schemas/Accepted"}
+                      }}},
+                      "202": {"content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/Created"}
+                      }}}
+                    }
+                  }}},
+                  "components": {"schemas": {"Created": {"type": "object", "properties": {
+                    "createdId": {"type": "integer"}
+                  }}}}
+                }
+                """, JsonObject.class);
+
+        DocItem item = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems().get(0);
+        assertEquals(List.of("createdId"), item.getResponseParameters().stream()
+                .map(DocParameter::getName).toList());
+    }
+
+    @Test
+    void skipsArrayResponseWithoutObjectItems() {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "openapi": "3.0.3",
+                  "info": {"title": "Orders", "version": "1"},
+                  "paths": {"/orders": {"get": {
+                    "responses": {
+                      "200": {"content": {"application/json": {"schema": {"type": "array"}}}},
+                      "202": {"content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/Created"}
+                      }}}
+                    }
+                  }}},
+                  "components": {"schemas": {"Created": {"type": "object", "properties": {
+                    "createdId": {"type": "integer"}
+                  }}}}
+                }
+                """, JsonObject.class);
+
+        DocItem item = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems().get(0);
+        assertEquals(List.of("createdId"), item.getResponseParameters().stream()
+                .map(DocParameter::getName).toList());
     }
 }
