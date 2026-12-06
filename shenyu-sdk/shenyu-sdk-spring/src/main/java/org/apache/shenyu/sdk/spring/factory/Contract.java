@@ -19,7 +19,6 @@ package org.apache.shenyu.sdk.spring.factory;
 
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
 import org.apache.shenyu.sdk.core.util.Types;
-import org.apache.shenyu.sdk.core.util.Util;
 import org.apache.shenyu.sdk.spring.ShenyuClientFactoryBean;
 import org.springframework.context.ResourceLoaderAware;
 
@@ -67,7 +66,7 @@ public interface Contract extends ResourceLoaderAware {
             for (final Method method : targetType.getMethods()) {
                 if (method.getDeclaringClass() == Object.class
                         || (method.getModifiers() & Modifier.STATIC) != 0
-                        || Util.isDefault(method)) {
+                        || method.isDefault()) {
                     continue;
                 }
                 final RequestTemplate parseRequestTemplate = parseRequestTemplate(method, shenyuClientFactoryBean);

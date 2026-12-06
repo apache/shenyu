@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.sdk.spring.status;
 
+import com.sun.net.httpserver.HttpContext;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import org.apache.shenyu.registry.api.config.RegisterConfig;
 import org.apache.shenyu.sdk.core.ShenyuResponse;
@@ -43,6 +45,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -68,6 +71,47 @@ class ShenyuClientHttpStatusTest {
     @EnumSource(Transport.class)
     void decodesUnlistedSuccessfulStatus(final Transport transport) throws Exception {
         withProxy(transport, context -> assertEquals(42, context.getBean(StatusClient.class).readValue()));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void invokesDefaultMethodsLocally(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            final StatusClient client = context.getBean(StatusClient.class);
+            assertEquals("hello SDK", client.greeting("SDK"));
+            assertEquals(0, context.getBean(AtomicInteger.class).get());
+        });
+    }
+
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void defaultMethodCanCallAnEndpointOnce(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            final StatusClient client = context.getBean(StatusClient.class);
+            assertEquals(43, client.incrementedValue());
+            assertEquals(1, context.getBean(AtomicInteger.class).get());
+        });
+    }
+
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void invokesDefaultMethodsOnPackagePrivateInterfaces(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            final PackagePrivateClient client = context.getBean(PackagePrivateClient.class);
+            assertEquals("local", client.localGreeting());
+            assertEquals(43, client.inheritedIncrement());
+            assertEquals(0, context.getBean(AtomicInteger.class).get());
+        });
+    }
+
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void preservesExceptionsThrownByDefaultMethods(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            final PackagePrivateClient client = context.getBean(PackagePrivateClient.class);
+            final IllegalStateException failure = assertThrows(IllegalStateException.class, client::explode);
+            assertEquals("boom", failure.getMessage());
+        });
     }
 
     @ParameterizedTest
@@ -161,7 +205,14 @@ class ShenyuClientHttpStatusTest {
     private static void withProxy(final Transport transport, final String basePath, final Consumer<AnnotationConfigApplicationContext> test) throws Exception {
         final HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         try (ShenyuSdkClient client = transport.create(); AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
-            serve(server, basePath + "/value", UNLISTED_SUCCESS);
+            final AtomicInteger valueRequests = new AtomicInteger();
+            final HttpContext valueContext = serve(server, basePath + "/value", UNLISTED_SUCCESS);
+            final HttpHandler countingHandler = valueContext.getHandler();
+            server.removeContext(valueContext.getPath());
+            server.createContext(valueContext.getPath(), exchange -> {
+                valueRequests.incrementAndGet();
+                countingHandler.handle(exchange);
+            });
             serveBody(server, "/item", 200, "application/json", "{\"name\":\"sample\"}");
             serveBody(server, "/items", 200, "application/json", "[{\"name\":\"sample\"}]");
             serveBody(server, "/item-groups", 200, "application/json", "{\"group\":[{\"name\":\"sample\"}]}");
@@ -182,6 +233,7 @@ class ShenyuClientHttpStatusTest {
                     "sdk-status-test", Collections.singletonMap("sdk.status.test.url", "http://" + address + basePath)));
             context.register(ClientConfiguration.class, SpringMvcContract.class, StatusFallbackFactory.class, ThrowingFallback.class);
             context.getBeanFactory().registerSingleton("shenyuSdkClient", client);
+            context.getBeanFactory().registerSingleton("valueRequests", valueRequests);
             context.refresh();
             test.accept(context);
         } finally {
@@ -189,13 +241,13 @@ class ShenyuClientHttpStatusTest {
         }
     }
 
-    private static void serve(final HttpServer server, final String path, final int status) {
-        serveBody(server, path, status, "application/json", "42");
+    private static HttpContext serve(final HttpServer server, final String path, final int status) {
+        return serveBody(server, path, status, "application/json", "42");
     }
 
-    private static void serveBody(final HttpServer server, final String path, final int status, final String contentType, final String text) {
+    private static HttpContext serveBody(final HttpServer server, final String path, final int status, final String contentType, final String text) {
         final byte[] body = text.getBytes(StandardCharsets.UTF_8);
-        server.createContext(path, exchange -> {
+        return server.createContext(path, exchange -> {
             try {
                 if (!path.equals(exchange.getRequestURI().getRawPath())) {
                     exchange.sendResponseHeaders(404, -1);
@@ -233,6 +285,14 @@ class ShenyuClientHttpStatusTest {
     @ShenyuClient(name = "status-client", url = "${sdk.status.test.url}")
     public interface StatusClient {
 
+        default String greeting(final String name) {
+            return "hello " + name;
+        }
+
+        default int incrementedValue() {
+            return readValue() + 1;
+        }
+
         @GetMapping("/value")
         Integer readValue();
 
@@ -268,6 +328,28 @@ class ShenyuClientHttpStatusTest {
     }
 
     public record Item(String name) {
+    }
+
+    @ShenyuClient(name = "package-private-client", url = "${sdk.status.test.url}")
+    interface PackagePrivateClient extends PrivateFallbackSupport {
+
+        default String localGreeting() {
+            return "local";
+        }
+
+        default String explode() {
+            throw new IllegalStateException("boom");
+        }
+    }
+
+    interface PrivateFallbackSupport {
+
+        @GetMapping("/value")
+        Integer readValue();
+
+        default int inheritedIncrement() {
+            return 43;
+        }
     }
 
     @ShenyuClient(name = "fallback-status-client", url = "${sdk.status.test.url}", fallbackFactory = StatusFallbackFactory.class)
