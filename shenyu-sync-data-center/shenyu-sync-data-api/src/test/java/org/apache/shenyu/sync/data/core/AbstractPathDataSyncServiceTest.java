@@ -152,6 +152,24 @@ public class AbstractPathDataSyncServiceTest {
         assertEquals("tcp", deleted.getValue().getPluginName());
     }
 
+    @Test
+    public void testProxySelectorPutWithNullOrBlankDataIsSkipped() {
+        String namespace = "/namespace";
+        String registerPath = namespace + DefaultPathConstants.PROXY_SELECTOR;
+        String updatePath = registerPath + "/tcp/selector-id";
+
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, null, registerPath, AbstractPathDataSyncService.EventType.PUT));
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, "", registerPath, AbstractPathDataSyncService.EventType.PUT));
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, "   ", registerPath, AbstractPathDataSyncService.EventType.PUT));
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, "null", registerPath, AbstractPathDataSyncService.EventType.PUT));
+
+        verify(proxySelectorDataSubscriber, never()).onSubscribe(any());
+    }
+
     // Mock implementation
     static class AbstractPathDataSyncServiceImpl extends AbstractPathDataSyncService {
 
