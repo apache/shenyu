@@ -28,6 +28,7 @@ import org.apache.shenyu.admin.model.query.RuleQueryCondition;
 import org.apache.shenyu.admin.model.result.ConfigImportResult;
 import org.apache.shenyu.admin.model.vo.RuleVO;
 import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
+import org.apache.shenyu.admin.validation.MatchingConditionEnforcement;
 import org.apache.shenyu.admin.validation.validator.UriConditionValidator;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.enums.ParamTypeEnum;
@@ -54,6 +55,7 @@ public interface RuleService extends PageService<RuleQueryCondition, RuleVO> {
      * @return rows int
      */
     default int createOrUpdate(final RuleDTO ruleDTO) {
+        MatchingConditionEnforcement.checkRuleConditions(ruleDTO.getRuleConditions());
         try {
             final List<RuleConditionDTO> ruleConditions = ruleDTO.getRuleConditions();
             ruleConditions.stream()
@@ -185,6 +187,23 @@ public interface RuleService extends PageService<RuleQueryCondition, RuleVO> {
      * @return {@link RuleDO}
      */
     RuleDO findBySelectorIdAndName(String selectorId, String name);
+
+    /**
+     * Find all rules with this name under a selector, including duplicate registrations.
+     *
+     * @param selectorId selector ID
+     * @param name rule name
+     * @return matching rules
+     */
+    List<RuleDO> listBySelectorIdAndName(String selectorId, String name);
+
+    /**
+     * Check whether a selector still owns persisted rules, including rules without conditions.
+     *
+     * @param selectorId selector ID
+     * @return whether any rule remains
+     */
+    boolean hasRulesForSelector(String selectorId);
 
     /**
      * Import data.

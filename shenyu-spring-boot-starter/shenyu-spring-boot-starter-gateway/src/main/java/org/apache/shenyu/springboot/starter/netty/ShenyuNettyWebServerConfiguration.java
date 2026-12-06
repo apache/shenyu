@@ -22,8 +22,11 @@ import io.netty.channel.WriteBufferWaterMark;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.shenyu.common.config.NettyHttpProperties;
 import org.apache.shenyu.common.exception.ShenyuException;
+import org.apache.shenyu.common.config.ssl.FileCertificateSource;
 import org.apache.shenyu.common.config.ssl.ShenyuSniAsyncMapping;
 import org.apache.shenyu.common.config.ssl.SslCrtAndKeyFile;
+import org.apache.shenyu.common.config.ssl.TlsCertificateCatalog;
+import org.apache.shenyu.common.config.ssl.ValidatedCertificate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -38,8 +41,8 @@ import reactor.netty.resources.LoopResources;
 import reactor.netty.tcp.SslProvider;
 import reactor.netty.tcp.TcpSslContextSpec;
 
-import java.io.File;
-import java.io.IOException;
+import java.io.ByteArrayInputStream;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -52,7 +55,11 @@ import java.util.function.Function;
 public class ShenyuNettyWebServerConfiguration {
 
     private static final Logger LOG = LoggerFactory.getLogger(ShenyuNettyWebServerConfiguration.class);
-    
+
+    private static final String MANUAL_MOD = "manual";
+
+    private static final String K8S_MOD = "k8s";
+
     /**
      * Netty tcp config.
      *
@@ -74,7 +81,55 @@ public class ShenyuNettyWebServerConfiguration {
     public ShenyuSniAsyncMapping shenyuSniAsyncMapping() {
         return new ShenyuSniAsyncMapping();
     }
-    
+
+    /**
+     * Catalog of active gateway certificates for diagnostics and metrics.
+     *
+     * @return the certificate catalog
+     */
+    @Bean
+    @ConditionalOnProperty(value = {"shenyu.netty.http.web-server-factory-enabled", "shenyu.netty.http.sni.enabled"}, havingValue = "true")
+    public TlsCertificateCatalog tlsCertificateCatalog() {
+        return new TlsCertificateCatalog();
+    }
+
+    /**
+     * Shared certificate manager for startup activation and rotation.
+     *
+     * @param shenyuSniAsyncMapping the gateway SNI mapping
+     * @param catalog the active certificate catalog
+     * @return the certificate manager
+     */
+    @Bean
+    @ConditionalOnProperty(value = {"shenyu.netty.http.web-server-factory-enabled", "shenyu.netty.http.sni.enabled"}, havingValue = "true")
+    public TlsCertificateManager tlsCertificateManager(final ShenyuSniAsyncMapping shenyuSniAsyncMapping,
+                                                       final TlsCertificateCatalog catalog) {
+        return new TlsCertificateManager(shenyuSniAsyncMapping, catalog);
+    }
+
+    /**
+     * Bounded reloader for manual certificate files.
+     *
+     * @param properties the properties
+     * @param certificateManager the shared certificate manager
+     * @return the file certificate reloader
+     */
+    @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(value = {"shenyu.netty.http.web-server-factory-enabled", "shenyu.netty.http.sni.enabled"}, havingValue = "true")
+    public FileCertificateReloader fileCertificateReloader(final ObjectProvider<NettyHttpProperties> properties,
+                                                           final TlsCertificateManager certificateManager) {
+        NettyHttpProperties nettyHttpProperties = Optional.ofNullable(properties.getIfAvailable()).orElse(new NettyHttpProperties());
+        NettyHttpProperties.SniProperties sniProperties = nettyHttpProperties.getSni();
+        List<FileCertificateSource> sources = new ArrayList<>();
+        if (MANUAL_MOD.equals(sniProperties.getMod()) && CollectionUtils.isNotEmpty(sniProperties.getCertificates())) {
+            for (SslCrtAndKeyFile certificate : sniProperties.getCertificates()) {
+                sources.add(new FileCertificateSource(certificate.getDomain(), certificate.getKeyCertChainFile(), certificate.getKeyFile()));
+            }
+        }
+        int intervalSeconds = Objects.isNull(sniProperties.getReloadIntervalSeconds()) ? 0 : sniProperties.getReloadIntervalSeconds();
+        return new FileCertificateReloader(intervalSeconds, sources, certificateManager);
+    }
+
     /**
      * Event loop resources owned by the application context, released when it closes.
      *
@@ -94,6 +149,7 @@ public class ShenyuNettyWebServerConfiguration {
      * @param properties the properties
      * @param shenyuSniAsyncMappingProvider shenyuSniAsyncMapping
      * @param tcpSslContextSpecs default tcpSslContextSpecs
+     * @param tlsCertificateManagerProvider the shared certificate manager
      * @param loopResources the event loop resources
      * @return the netty reactive web server factory
      */
@@ -102,6 +158,7 @@ public class ShenyuNettyWebServerConfiguration {
     public NettyReactiveWebServerFactory nettyReactiveWebServerFactory(final ObjectProvider<NettyHttpProperties> properties,
                                                                        final ObjectProvider<ShenyuSniAsyncMapping> shenyuSniAsyncMappingProvider,
                                                                        final ObjectProvider<TcpSslContextSpec> tcpSslContextSpecs,
+                                                                       final ObjectProvider<TlsCertificateManager> tlsCertificateManagerProvider,
                                                                        final LoopResources loopResources) {
         NettyHttpProperties nettyHttpProperties = Optional.ofNullable(properties.getIfAvailable()).orElse(new NettyHttpProperties());
         NettyReactiveWebServerFactory webServerFactory = new ShenyuNettyReactiveWebServerFactory(nettyHttpProperties);
@@ -114,29 +171,33 @@ public class ShenyuNettyWebServerConfiguration {
                 if (Objects.isNull(shenyuSniAsyncMapping)) {
                     throw new ShenyuException("Can not find shenyuSniAsyncMapping bean");
                 }
-                if ("manual".equals(sniProperties.getMod())) {
-                    List<SslCrtAndKeyFile> sslCrtAndKeyFiles = sniProperties.getCertificates();
-                    if (CollectionUtils.isEmpty(sslCrtAndKeyFiles)) {
+                if (MANUAL_MOD.equals(sniProperties.getMod())) {
+                    List<SslCrtAndKeyFile> certificates = sniProperties.getCertificates();
+                    if (CollectionUtils.isEmpty(certificates)) {
                         throw new ShenyuException("At least one certificate is required");
                     }
-
-                    // Use the first certificate as the default certificate (this default certificate will not actually be used)
-                    List<SslCrtAndKeyFile> certificates = sslCrtAndKeyFiles;
-                    for (SslCrtAndKeyFile certificate : certificates) {
+                    TlsCertificateManager certificateManager = tlsCertificateManagerProvider.getIfAvailable();
+                    if (Objects.isNull(certificateManager)) {
+                        throw new ShenyuException("Can not find tlsCertificateManager bean");
+                    }
+                    // The first configured certificate is the server default, so an unusable one fails startup.
+                    ValidatedCertificate defaultCertificate = certificateManager.validateOrFail(certificates.get(0));
+                    certificateManager.activate(defaultCertificate);
+                    for (SslCrtAndKeyFile certificate : certificates.subList(1, certificates.size())) {
                         try {
-                            shenyuSniAsyncMapping.addSslCertificate(certificate);
-                        } catch (IOException e) {
-                            LOG.error("add certificate error", e);
+                            certificateManager.activate(certificateManager.validate(certificate));
+                        } catch (RuntimeException e) {
+                            LOG.error("Ignore an unusable TLS certificate for domain {}: {}", certificate.getDomain(), e.getMessage());
                         }
                     }
 
-                    SslCrtAndKeyFile defaultCert = certificates.get(0);
-                    TcpSslContextSpec defaultSpec = TcpSslContextSpec.forServer(new File(defaultCert.getKeyCertChainFile()),
-                            new File(defaultCert.getKeyFile()));
-                    
+                    TcpSslContextSpec defaultSpec = TcpSslContextSpec.forServer(
+                            new ByteArrayInputStream(defaultCertificate.getCertificateChain()),
+                            new ByteArrayInputStream(defaultCertificate.getPrivateKey()));
+
                     server = server.secure(spec -> spec.sslContext(defaultSpec)
                                 .setSniAsyncMappings(shenyuSniAsyncMapping), false);
-                } else if ("k8s".equals(sniProperties.getMod())) {
+                } else if (K8S_MOD.equals(sniProperties.getMod())) {
                     TcpSslContextSpec defaultSpec = Objects.requireNonNull(tcpSslContextSpecs.getIfAvailable());
                     server = server.secure(spec -> spec.sslContext(defaultSpec)
                             .setSniAsyncMappings(shenyuSniAsyncMapping), false);
