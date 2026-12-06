@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InjectMocks;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -179,6 +180,25 @@ public class SwaggerDocParserTest {
         docRoot.add("paths", paths);
         DocInfo result = swaggerDocParser.parseJson(docRoot);
         assertEquals(expectedPath, result.getDocModuleList().get(0).getDocItems().get(0).getName());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"put", "post"})
+    void testSwagger2UploadPreservesDeclaredMethod(final String method) {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "swagger": "2.0",
+                  "info": {"title": "Uploads", "version": "1"},
+                  "paths": {"/files": {"%s": {
+                    "consumes": ["multipart/form-data"],
+                    "parameters": [{"name": "file", "in": "formData", "type": "file", "required": true}],
+                    "responses": {"200": {"description": "OK"}}
+                  }}}
+                }
+                """.formatted(method), JsonObject.class);
+        DocItem item = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems().get(0);
+        assertTrue(item.isUploadRequest());
+        assertEquals(List.of(method), List.copyOf(item.getHttpMethodList()));
     }
 
     @Test

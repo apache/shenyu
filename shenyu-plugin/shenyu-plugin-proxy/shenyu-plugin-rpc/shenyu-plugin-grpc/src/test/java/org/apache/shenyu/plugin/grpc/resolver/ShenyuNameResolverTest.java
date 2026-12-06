@@ -38,6 +38,7 @@ import java.util.concurrent.Executor;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -107,6 +108,36 @@ public class ShenyuNameResolverTest {
 
         ArgumentCaptor<NameResolver.ResolutionResult> results = verifySuccessfulResults(2);
         assertEquals(new InetSocketAddress("127.0.0.1", 8081), results.getValue().getAddresses().get(0).getAddresses().get(0));
+    }
+
+    @Test
+    public void testUpdatesDuringResolutionPublishLatestAddresses() {
+        updateUpstream("127.0.0.1:8080");
+        doAnswer(invocation -> {
+            updateUpstream("127.0.0.1:8081");
+            updateUpstream("127.0.0.1:8082");
+            return null;
+        }).doNothing().when(listener).onResult(any(NameResolver.ResolutionResult.class));
+
+        resolver.start(listener);
+
+        ArgumentCaptor<NameResolver.ResolutionResult> results = verifySuccessfulResults(2);
+        assertEquals(new InetSocketAddress("127.0.0.1", 8080), results.getAllValues().get(0).getAddresses().get(0).getAddresses().get(0));
+        assertEquals(new InetSocketAddress("127.0.0.1", 8082), results.getValue().getAddresses().get(0).getAddresses().get(0));
+    }
+
+    @Test
+    public void testShutdownDiscardsUpdateDuringResolution() {
+        updateUpstream("127.0.0.1:8080");
+        doAnswer(invocation -> {
+            updateUpstream("127.0.0.1:8081");
+            resolver.shutdown();
+            return null;
+        }).when(listener).onResult(any(NameResolver.ResolutionResult.class));
+
+        resolver.start(listener);
+
+        verifySuccessfulResults(1);
     }
 
     @Test
