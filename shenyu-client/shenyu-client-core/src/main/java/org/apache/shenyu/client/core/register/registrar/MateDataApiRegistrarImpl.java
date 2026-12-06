@@ -132,8 +132,8 @@ public class MateDataApiRegistrarImpl extends BaseApiRegistrarImpl {
     }
     
     private boolean getEnable(final ApiBean api) {
-        // the annotation processors publish the flag under this property name
-        final String enable = api.getPropertiesValue("enabled");
+        // the annotation processors publish the flag under this property name, an absent flag keeps the API enabled
+        final String enable = api.getPropertiesValue(ApiBean.ENABLED_PROPERTY);
         if (StringUtils.isNotBlank(enable)) {
             return Boolean.parseBoolean(enable);
         }
@@ -141,7 +141,8 @@ public class MateDataApiRegistrarImpl extends BaseApiRegistrarImpl {
     }
     
     private boolean getEnable(final ApiBean.ApiDefinition api) {
-        final String enable = api.getPropertiesValue("enabled");
+        // the annotation processors publish the flag under this property name, an absent flag keeps the API enabled
+        final String enable = api.getPropertiesValue(ApiBean.ENABLED_PROPERTY);
         if (StringUtils.isNotBlank(enable)) {
             return Boolean.parseBoolean(enable);
         }
