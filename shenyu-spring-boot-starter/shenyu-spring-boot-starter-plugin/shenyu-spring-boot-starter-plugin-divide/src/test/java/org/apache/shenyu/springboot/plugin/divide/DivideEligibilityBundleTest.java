@@ -20,9 +20,11 @@ package org.apache.shenyu.springboot.plugin.divide;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpServer;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
+import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
@@ -39,11 +41,15 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -114,6 +120,64 @@ class DivideEligibilityBundleTest {
                 handler.removeDiscoveryUpstreamData(DiscoveryUpstreamKey.from(data));
             }
         });
+    }
+
+    @Test
+    void pendingReadinessNarrowsRoutingWithoutChangingHealthyPoolEvidence() throws Exception {
+        CountDownLatch requestReceived = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String path = "/private-health";
+        upstream.createContext(path, exchange -> {
+            try (exchange) {
+                requestReceived.countDown();
+                if (finish.await(10, TimeUnit.SECONDS)) {
+                    exchange.sendResponseHeaders(200, -1);
+                }
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        upstream.start();
+        try {
+            runner.withPropertyValues("shenyu.diagnostics.enabled=true").run(context -> {
+                String endpoint = "127.0.0.1:" + upstream.getAddress().getPort();
+                String selector = "readiness-pool-evidence";
+                DivideUpstreamDataHandler handler = context.getBean(DivideUpstreamDataHandler.class);
+                PluginDataHandler plugin = context.getBean("dividePluginDataHandler", PluginDataHandler.class);
+                DiscoverySyncData discovery = data("{\"healthCheckEnabled\":false,\"readinessProbe\":\"GET " + path + " 200\"}");
+                discovery.setSelectorId(selector);
+                DiscoveryUpstreamData registered = discovery.getUpstreamDataList().get(0);
+                registered.setUrl(endpoint);
+                registered.setId("private-member");
+                registered.setDiscoveryHandlerId("private-registry");
+                String config = "{\"readinessProbes\":[{\"selectorId\":\"" + selector + "\",\"targets\":[\"" + endpoint
+                        + "\"],\"probe\":{\"type\":\"HTTP\",\"method\":\"GET\",\"path\":\"" + path + "\",\"expectedStatus\":\"200\"},\"timeoutMillis\":5000}]}";
+                PluginData policy = PluginData.builder().name("divide").namespaceId(NAMESPACE).enabled(true).config(config).build();
+                try {
+                    plugin.handlerPlugin(policy);
+                    handler.handlerDiscoveryUpstreamData(discovery);
+                    assertTrue(requestReceived.await(5, TimeUnit.SECONDS));
+                    assertTrue(UpstreamCacheManager.getInstance().findAllUpstreamListBySelectorId(selector).isEmpty());
+                    Map<String, String> bundle = entries(context.getBean(DiagnosticBundleService.class));
+                    JsonObject row = JsonParser.parseString(bundle.get(SECTION)).getAsJsonArray().get(0).getAsJsonObject();
+                    assertEquals("IN_POOL", row.get("poolMembership").getAsString());
+                    assertEquals(Set.of("selectorRef", "endpointRef", "discovery", "poolMembership", "breaker"), row.keySet());
+                    assertEquals(Set.of("ready", "draining", "appliedAtEpochMs"), row.getAsJsonObject("discovery").keySet());
+                    String archive = String.join("\n", bundle.values());
+                    for (String raw : List.of(endpoint, selector, path, registered.getId(), registered.getDiscoveryHandlerId())) {
+                        assertFalse(archive.contains(raw));
+                    }
+                } finally {
+                    finish.countDown();
+                    handler.removeDiscoveryUpstreamData(DiscoveryUpstreamKey.from(discovery));
+                    plugin.removePlugin(policy);
+                }
+            });
+        } finally {
+            finish.countDown();
+            upstream.stop(0);
+        }
     }
 
     @Test

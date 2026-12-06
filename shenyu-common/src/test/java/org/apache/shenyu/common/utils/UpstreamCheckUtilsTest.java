@@ -17,15 +17,18 @@
 
 package org.apache.shenyu.common.utils;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -34,38 +37,30 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public final class UpstreamCheckUtilsTest {
     
-    private static final Logger LOG = LoggerFactory.getLogger(UpstreamCheckUtilsTest.class);
-
-    private volatile int port = -1;
-
     @Test
     public void testBlank() {
         assertFalse(UpstreamCheckUtils.checkUrl(""));
     }
 
     @Test
-    @Disabled
-    public void testSocketConnect() {
-        Runnable runnable = () -> {
-            ServerSocket serverSocket;
-            try {
-                serverSocket = new ServerSocket(0);
-                port = serverSocket.getLocalPort();
-                Socket socket = serverSocket.accept();
-                socket.close();
-            } catch (IOException e) {
-                LOG.error(e.getMessage());
-            }
-        };
-        new Thread(runnable).start();
-
-        while (port == -1) {
-            Thread.yield();
+    public void testProbeRejectsPortWithoutListener() throws IOException {
+        try (Socket reservedPort = new Socket()) {
+            // Keep the port reserved without listening so another process cannot claim it.
+            reservedPort.bind(new InetSocketAddress("127.0.0.1", 0));
+            assertFalse(UpstreamCheckUtils.checkUrl("127.0.0.1:" + reservedPort.getLocalPort()));
         }
+    }
 
-        assertTrue(UpstreamCheckUtils.checkUrl("127.0.0.1:" + port));
-        assertFalse(UpstreamCheckUtils.checkUrl("http://127.0.0.1:" + (port == 0 ? port + 1 : port - 1)));
-        assertTrue(UpstreamCheckUtils.checkUrl("http://127.0.0.1:" + port));
-        assertTrue(UpstreamCheckUtils.checkUrl("https://shenyu.apache.org"));
+    @ParameterizedTest
+    @ValueSource(strings = {"", "http://", "https://"})
+    public void testProbeConnectsWithoutSendingApplicationData(final String scheme) throws IOException {
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            listener.setSoTimeout(5000);
+            assertTrue(UpstreamCheckUtils.checkUrl(scheme + "127.0.0.1:" + listener.getLocalPort()));
+            try (Socket connection = assertDoesNotThrow(listener::accept, "The TCP probe did not connect to the loopback listener")) {
+                connection.setSoTimeout(3000);
+                assertEquals(-1, connection.getInputStream().read());
+            }
+        }
     }
 }

@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -325,14 +326,24 @@ class RegisterServerConsumerExecutorTest {
                 .namespaceId("default")
                 .build();
 
+        URIRegisterDTO unsupportedCapability = URIRegisterDTO.builder()
+                .contextPath("/unsupported").rpcType("http").namespaceId("default")
+                .readinessProbe(Map.of("type", "unknown")).build();
+
+        URIRegisterDTO supportedCapability = URIRegisterDTO.builder()
+                .contextPath("/supported").rpcType("http").namespaceId("default")
+                .readinessProbe(Map.of("type", "HTTP", "method", "GET", "path", "/readyz", "expectedStatus", "200")).build();
+
         List<DataTypeParent> data = new ArrayList<>();
         data.add(validURI);
         data.add(invalidURI);
+        data.add(unsupportedCapability);
+        data.add(supportedCapability);
 
         final RegisterServerConsumerExecutor executor = (RegisterServerConsumerExecutor) factory.create();
         executor.setData(data);
         executor.run();
 
-        verify(mockSubscriber, times(1)).executor(any());
+        verify(mockSubscriber).executor(List.of(validURI, supportedCapability));
     }
 }

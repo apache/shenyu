@@ -17,6 +17,10 @@
 
 package org.apache.shenyu.plugin.base.cache;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.google.common.collect.Lists;
 import org.apache.shenyu.common.config.ShenyuConfig.RuleMatchCache;
 import org.apache.shenyu.common.config.ShenyuConfig.SelectorMatchCache;
@@ -37,6 +41,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.ConfigurableApplicationContext;
 
@@ -365,6 +370,35 @@ public final class CommonPluginDataSubscriberTest {
     }
 
     @Test
+    void failedDivideSubscriptionKeepsRejectedProbeDataOutOfLogsAndStartupErrors() {
+        final String sentinel = "probe-secret-sentinel";
+        final PluginData data = PluginData.builder().name("divide").config("{\"readinessProbes\":[{\"credentialRef\":\"" + sentinel + "\"}]}").build();
+        doThrow(new IllegalArgumentException(sentinel)).when(handler).handlerPlugin(data);
+        final Logger logger = (Logger) LoggerFactory.getLogger(CommonPluginDataSubscriber.class);
+        final ListAppender<ILoggingEvent> capture = new ListAppender<>();
+        capture.start();
+        logger.addAppender(capture);
+        try {
+            commonPluginDataSubscriber.onSubscribe(data);
+            assertNull(baseDataCache.obtainPluginData("divide"));
+            assertTrue(capture.list.stream().anyMatch(event -> event.getLevel() == Level.ERROR
+                    && event.getFormattedMessage().contains("UPDATE")));
+            IllegalStateException startup = assertThrows(IllegalStateException.class,
+                    () -> InitialSyncApplication.run(() -> commonPluginDataSubscriber.onSubscribe(data)));
+            assertEquals("Initial Divide plugin configuration application failed", startup.getMessage());
+            assertNull(startup.getCause());
+            for (ILoggingEvent event : capture.list) {
+                assertFalse(event.getFormattedMessage().contains(sentinel));
+                assertFalse(event.getFormattedMessage().contains("credentialRef"));
+                assertNull(event.getThrowableProxy());
+            }
+        } finally {
+            logger.detachAppender(capture);
+            capture.stop();
+        }
+    }
+
+    @Test
     void testInitialSyncTracksDeferredRefreshApplication() {
         PluginData data = PluginData.builder().name("divide").build();
         CompletableFuture<Void> deferred = new CompletableFuture<>();
@@ -396,6 +430,17 @@ public final class CommonPluginDataSubscriberTest {
         
         commonPluginDataSubscriber.unSubscribe(pluginData);
         assertNull(baseDataCache.obtainPluginData(pluginData.getName()));
+    }
+
+    @Test
+    void completeRefreshRetiresOnlyAnOmittedDivideProbeOwner() {
+        PluginData divide = PluginData.builder().name("divide").enabled(true).namespaceId("probe-ns").build();
+        baseDataCache.cachePluginData(divide);
+        commonPluginDataSubscriber.refreshPluginDataAll(List.of(divide));
+        verify(handler, never()).removePlugin(divide);
+        baseDataCache.cachePluginData(divide);
+        commonPluginDataSubscriber.refreshPluginDataAll(List.of());
+        verify(handler).removePlugin(divide);
     }
 
     @Test

@@ -44,6 +44,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ConfigurationContractRegistryTest {
 
     @Test
+    void divideContractAcceptsExistingSettingsAndRejectsInvalidReadinessPolicies() {
+        ConfigurationContractRegistry registry = ConfigurationContractRegistry.shared();
+        assertEquals(ConfigurationValidation.Status.VALID, registry.validate("divide", ConfigurationScope.PLUGIN, "1", "{\"otherSetting\":true}").status());
+        ConfigurationValidation failed = registry.validate("divide", ConfigurationScope.PLUGIN, "1", "{\"readinessProbes\":{}}");
+        assertEquals(ConfigurationValidation.Status.INVALID, failed.status());
+        assertEquals("readinessProbes", failed.violations().get(0).path());
+    }
+
+    @Test
     void absentEnumerationIsOptional() {
         ConfigurationContract.Field shortForm = new ConfigurationContract.Field(STRING, false, false, null, null, false, null, null, null);
         assertEquals(List.of(), shortForm.values());

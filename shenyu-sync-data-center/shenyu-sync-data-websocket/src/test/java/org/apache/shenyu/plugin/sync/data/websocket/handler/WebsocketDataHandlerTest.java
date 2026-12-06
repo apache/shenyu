@@ -122,7 +122,7 @@ public final class WebsocketDataHandlerTest {
     public void testPluginRefreshExecutor() {
         String json = getJson();
         websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.REFRESH.name());
-        Mockito.verify(pluginDataSubscriber).refreshPluginDataAll();
+        Mockito.verify(pluginDataSubscriber).refreshPluginDataAll(Mockito.anyList());
         List<PluginData> pluginDataList = new PluginDataHandler(pluginDataSubscriber).convert(json);
         Mockito.verify(pluginDataSubscriber).onPluginRefresh(pluginDataList);
     }
@@ -131,7 +131,7 @@ public final class WebsocketDataHandlerTest {
     public void testPluginMyselfExecutor() {
         String json = getJson();
         websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.MYSELF.name());
-        Mockito.verify(pluginDataSubscriber).refreshPluginDataAll();
+        Mockito.verify(pluginDataSubscriber).refreshPluginDataAll(Mockito.anyList());
         List<PluginData> pluginDataList = new PluginDataHandler(pluginDataSubscriber).convert(json);
         Mockito.verify(pluginDataSubscriber).onPluginRefresh(pluginDataList);
     }
@@ -157,7 +157,7 @@ public final class WebsocketDataHandlerTest {
         String json = getJson();
         websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.REFRESH.name());
         websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.REFRESH.name());
-        Mockito.verify(pluginDataSubscriber, Mockito.times(1)).refreshPluginDataAll();
+        Mockito.verify(pluginDataSubscriber, Mockito.times(1)).refreshPluginDataAll(Mockito.anyList());
         Mockito.verify(pluginDataSubscriber, Mockito.times(1)).onPluginRefresh(Mockito.anyList());
     }
 
@@ -190,7 +190,7 @@ public final class WebsocketDataHandlerTest {
     public void testChangedPayloadIsAppliedAgain() {
         websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, getJson("plugin_test"), DataEventTypeEnum.REFRESH.name());
         websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, getJson("plugin_test_2"), DataEventTypeEnum.REFRESH.name());
-        Mockito.verify(pluginDataSubscriber, Mockito.times(2)).refreshPluginDataAll();
+        Mockito.verify(pluginDataSubscriber, Mockito.times(2)).refreshPluginDataAll(Mockito.anyList());
     }
 
     @Test
@@ -198,7 +198,7 @@ public final class WebsocketDataHandlerTest {
         String json = getJson();
         websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.REFRESH.name());
         websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.UPDATE.name());
-        Mockito.verify(pluginDataSubscriber).refreshPluginDataAll();
+        Mockito.verify(pluginDataSubscriber).refreshPluginDataAll(Mockito.anyList());
         List<PluginData> pluginDataList = new PluginDataHandler(pluginDataSubscriber).convert(json);
         pluginDataList.forEach(verify(pluginDataSubscriber)::onSubscribe);
     }
@@ -209,7 +209,7 @@ public final class WebsocketDataHandlerTest {
         websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.REFRESH.name());
         websocketDataHandler.snapshot(ConfigGroupEnum.PLUGIN, "[]", "namespace-a", "namespace-a");
         websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.REFRESH.name());
-        Mockito.verify(pluginDataSubscriber, Mockito.times(2)).refreshPluginDataAll();
+        Mockito.verify(pluginDataSubscriber, Mockito.times(2)).refreshPluginDataAll(Mockito.anyList());
         Mockito.verify(pluginDataSubscriber).applyPluginDataSnapshot("namespace-a", Collections.emptyList());
     }
 
@@ -218,7 +218,7 @@ public final class WebsocketDataHandlerTest {
         websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, "[]", DataEventTypeEnum.REFRESH.name());
         websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, "[]", DataEventTypeEnum.REFRESH.name());
         websocketDataHandler.executor(ConfigGroupEnum.SELECTOR, "[]", DataEventTypeEnum.REFRESH.name());
-        Mockito.verify(pluginDataSubscriber, Mockito.times(1)).refreshPluginDataAll();
+        Mockito.verify(pluginDataSubscriber, Mockito.times(1)).refreshPluginDataAll(Mockito.anyList());
         Mockito.verify(pluginDataSubscriber, Mockito.times(1)).refreshSelectorDataScoped(Collections.emptyList());
     }
 

@@ -29,6 +29,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -83,7 +85,7 @@ public final class DataRefreshFactoryTest {
 
         assertTrue(dataRefreshFactory.executor(data));
 
-        verify(pluginDataSubscriber).refreshPluginDataAll();
+        verify(pluginDataSubscriber).refreshPluginDataAll(List.of(pluginData));
         verify(pluginDataSubscriber).onSubscribe(pluginData);
         assertEquals("md5-new", dataRefreshFactory.cacheConfigData(ConfigGroupEnum.PLUGIN).getMd5());
     }
@@ -100,7 +102,7 @@ public final class DataRefreshFactoryTest {
 
         assertTrue(dataRefreshFactory.executor(data));
         assertFalse(dataRefreshFactory.executor(data));
-        verify(pluginDataSubscriber).refreshPluginDataAll();
+        verify(pluginDataSubscriber).refreshPluginDataAll(List.of(pluginData));
         verify(pluginDataSubscriber).onSubscribe(pluginData);
         verify(pluginDataSubscriber, never()).unSubscribe(any());
     }

@@ -60,7 +60,7 @@ public final class PluginDataHandlerTest {
     public void testDoRefresh() {
         List<PluginData> pluginDataList = createFakePluginDataObjects(3);
         pluginDataHandler.doRefresh(pluginDataList);
-        verify(subscriber).refreshPluginDataAll();
+        verify(subscriber).refreshPluginDataAll(pluginDataList);
         verify(subscriber).onPluginRefresh(pluginDataList);
     }
 
@@ -70,7 +70,7 @@ public final class PluginDataHandlerTest {
     void testRefreshEventsClearThenUseBatchCallback(final String eventType) {
         List<PluginData> batch = createFakePluginDataObjects(2);
         pluginDataHandler.handle(new Gson().toJson(batch), eventType);
-        verify(subscriber).refreshPluginDataAll();
+        verify(subscriber).refreshPluginDataAll(batch);
         verify(subscriber).onPluginRefresh(batch);
         verifyNoMoreInteractions(subscriber);
     }
@@ -79,7 +79,7 @@ public final class PluginDataHandlerTest {
     @ValueSource(strings = {"REFRESH", "MYSELF"})
     void testEmptyRefreshClearsSnapshot(final String eventType) {
         pluginDataHandler.handle("[]", eventType);
-        verify(subscriber).refreshPluginDataAll();
+        verify(subscriber).refreshPluginDataAll(java.util.Collections.emptyList());
         verify(subscriber).onPluginRefresh(java.util.Collections.emptyList());
         verifyNoMoreInteractions(subscriber);
     }
@@ -88,7 +88,7 @@ public final class PluginDataHandlerTest {
     public void testEmptySnapshotStillClearsCachedData() {
         pluginDataHandler.handle("[]", DataEventTypeEnum.MYSELF.name());
 
-        verify(subscriber).refreshPluginDataAll();
+        verify(subscriber).refreshPluginDataAll(java.util.Collections.emptyList());
     }
 
     @Test
