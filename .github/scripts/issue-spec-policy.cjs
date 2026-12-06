@@ -201,7 +201,13 @@ function statePath(directory, number) {
     return join(directory, 'issue-spec-policy-' + number + '.json');
 }
 
-async function prepare({github, context, core, directory, number, mode = POLICY_MODE}) {
+async function prepareAdvisory(args) {
+    const eventHead = args.context.payload.pull_request.head.sha;
+    if (!eventHead) throw new Error('Missing head SHA for the PR advisory.');
+    return prepare({...args, eventHead});
+}
+
+async function prepare({github, context, core, directory, number, mode = POLICY_MODE, eventHead}) {
     if (!['observe', 'enforce'].includes(mode)) throw new Error('Unknown policy mode.');
     const path = statePath(directory, number);
     const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number: number});
@@ -209,11 +215,17 @@ async function prepare({github, context, core, directory, number, mode = POLICY_
         core.info('No policy evaluation for a closed PR or another target branch.');
         return;
     }
-    const {data: check} = await github.rest.checks.create({...context.repo, name: CHECK_NAME, head_sha: pr.head.sha,
-        status: 'in_progress', external_id: 'issue-spec-pr-' + number,
-        output: {title: 'Reading IssueSpec policy inputs', summary: 'Mode: ' + mode + '. This check does not approve or merge a PR.'}});
+    if (eventHead && pr.head.sha !== eventHead) {
+        throw new Error('The PR head has changed since this event. See the run for the latest commit.');
+    }
     const metadata = parseMetadata(pr.body, context.repo);
-    const state = {number, checkId: check.id, mode, pr: prIdentity(pr), metadata, findings: [...metadata.findings], incomplete: false};
+    const state = {number, mode, pr: prIdentity(pr), metadata, findings: [...metadata.findings], incomplete: false};
+    if (!eventHead) {
+        const {data: check} = await github.rest.checks.create({...context.repo, name: CHECK_NAME, head_sha: pr.head.sha,
+            status: 'in_progress', external_id: 'issue-spec-pr-' + number,
+            output: {title: 'Reading IssueSpec policy inputs', summary: 'Mode: ' + mode + '. This check does not approve or merge a PR.'}});
+        state.checkId = check.id;
+    }
     try {
         if (pr.changed_files >= 3000) throw new Error('The PR reaches GitHub file-list bounds; classify it manually after splitting the change.');
         const files = await listAll(github.rest.pulls.listFiles, {...context.repo, pull_number: number}, 30);
@@ -325,11 +337,15 @@ async function finish({github, context, core, directory, number, binary, tool = 
         'This is not a test result, independent review, approval or merge-readiness receipt.',
         'See issue-spec/project/workflow.md for scope, examples and manual rerun instructions.',
     ].join('\n');
-    await github.rest.checks.update({...context.repo, check_run_id: state.checkId, status: 'completed',
-        conclusion, output: {title, summary}});
-    await core.summary.addHeading('IssueSpec policy #' + number).addRaw(summary).write();
+    if (state.checkId != null) {
+        await github.rest.checks.update({...context.repo, check_run_id: state.checkId, status: 'completed',
+            conclusion, output: {title, summary}});
+    } else if (!valid) {
+        core.warning(title + '. See the IssueSpec job summary.');
+    }
+    await core.summary.addHeading('IssueSpec policy #' + number + ' — ' + title).addRaw(summary).write();
     return {conclusion, findings: state.findings, incomplete: state.incomplete};
 }
 
 module.exports = {TOOL_REVISION, POLICY_MODE, parseMetadata, issueNumber, lightweightDiff, phaseIdentity,
-    validateArtifacts, discover, prepare, finish, runTool};
+    validateArtifacts, discover, prepare, prepareAdvisory, finish, runTool};

@@ -22,6 +22,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.BaseData;
 import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
@@ -66,6 +67,8 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
     
     private ShenyuConfig.RuleMatchCache ruleMatchConfig;
 
+    private volatile Boolean matchSortFirst;
+
     /**
      * this is Template Method child has implements your own logic.
      *
@@ -87,7 +90,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
      */
     @Override
     public Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
-        initCacheConfig();
+        initMatchConfig();
         final String pluginName = named();
         PluginData pluginData = BaseDataCache.getInstance().obtainPluginData(pluginName);
         // early exit
@@ -224,11 +227,13 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         return RequestUrlUtils.getRewrittenRawPath(exchange);
     }
     
-    private void initCacheConfig() {
-        if (Objects.isNull(selectorMatchConfig) || Objects.isNull(ruleMatchConfig)) {
+    private void initMatchConfig() {
+        if (Objects.isNull(matchSortFirst) || Objects.isNull(selectorMatchConfig) || Objects.isNull(ruleMatchConfig)) {
             ShenyuConfig shenyuConfig = SpringBeanUtils.getInstance().getBean(ShenyuConfig.class);
             selectorMatchConfig = shenyuConfig.getSelectorMatchCache();
             ruleMatchConfig = shenyuConfig.getRuleMatchCache();
+            // Publish the cache settings before other requests read the matching mode.
+            matchSortFirst = shenyuConfig.isMatchSortFirst();
         }
     }
     
@@ -316,6 +321,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
     }
 
     private Pair<Boolean, SelectorData> matchSelector(final ServerWebExchange exchange, final Collection<SelectorData> selectors) {
+        final boolean sortFirst = Boolean.TRUE.equals(matchSortFirst);
         SelectorData best = null;
         int bestSpecificity = -1;
         boolean unique = true;
@@ -330,7 +336,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
                 unique = false;
             }
             int specificity = MatchModeEnum.match(selector.getMatchMode(), MatchModeEnum.AND) ? CollectionUtils.size(selector.getConditionList()) : 0;
-            if (Objects.isNull(best) || specificity > bestSpecificity || specificity == bestSpecificity && selector.getSort() < best.getSort()) {
+            if (Objects.isNull(best) || outranks(sortFirst, selector, specificity, best, bestSpecificity)) {
                 best = selector;
                 bestSpecificity = specificity;
             }
@@ -349,6 +355,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
     }
 
     private Pair<Boolean, RuleData> matchRule(final ServerWebExchange exchange, final Collection<RuleData> rules) {
+        final boolean sortFirst = Boolean.TRUE.equals(matchSortFirst);
         RuleData best = null;
         int bestSpecificity = -1;
         boolean unique = true;
@@ -363,12 +370,20 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
                 unique = false;
             }
             int specificity = MatchModeEnum.match(rule.getMatchMode(), MatchModeEnum.AND) ? CollectionUtils.size(rule.getConditionDataList()) : 0;
-            if (Objects.isNull(best) || specificity > bestSpecificity || specificity == bestSpecificity && rule.getSort() < best.getSort()) {
+            if (Objects.isNull(best) || outranks(sortFirst, rule, specificity, best, bestSpecificity)) {
                 best = rule;
                 bestSpecificity = specificity;
             }
         }
         return Pair.of(unique, best);
+    }
+
+    private static boolean outranks(final boolean sortFirst, final BaseData candidate, final int specificity, final BaseData best, final int bestSpecificity) {
+        if (sortFirst) {
+            int sortOrder = Integer.compare(candidate.getSort(), best.getSort());
+            return sortOrder < 0 || sortOrder == 0 && specificity > bestSpecificity;
+        }
+        return specificity > bestSpecificity || specificity == bestSpecificity && candidate.getSort() < best.getSort();
     }
 
     private Boolean filterRule(final RuleData ruleData, final ServerWebExchange exchange) {

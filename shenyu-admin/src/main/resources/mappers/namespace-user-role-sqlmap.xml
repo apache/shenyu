@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  ~ Licensed to the Apache Software Foundation (ASF) under one or more
+  ~ contributor license agreements.  See the NOTICE file distributed with
+  ~ this work for additional information regarding copyright ownership.
+  ~ The ASF licenses this file to You under the Apache License, Version 2.0
+  ~ (the "License"); you may not use this file except in compliance with
+  ~ the License.  You may obtain a copy of the License at
+  ~
+  ~     http://www.apache.org/licenses/LICENSE-2.0
+  ~
+  ~ Unless required by applicable law or agreed to in writing, software
+  ~ distributed under the License is distributed on an "AS IS" BASIS,
+  ~ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  ~ See the License for the specific language governing permissions and
+  ~ limitations under the License.
+  -->
+
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="org.apache.shenyu.admin.mapper.NamespaceUserRoleMapper">
+    <resultMap id="BaseResultMap" type="org.apache.shenyu.admin.model.entity.NamespaceUserRoleDO">
+        <id column="id" jdbcType="VARCHAR" property="id"/>
+        <result column="date_created" jdbcType="TIMESTAMP" property="dateCreated"/>
+        <result column="date_updated" jdbcType="TIMESTAMP" property="dateUpdated"/>
+        <result column="namespace_id" jdbcType="VARCHAR" property="namespaceId"/>
+        <result column="user_id" jdbcType="VARCHAR" property="userId"/>
+        <result column="role_id" jdbcType="VARCHAR" property="roleId"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        id,
+        date_created,
+        date_updated,
+        namespace_id,
+        user_id,
+        role_id
+    </sql>
+
+    <select id="findByUserIdAndNamespaceId" resultMap="BaseResultMap">
+        SELECT
+               <include refid="Base_Column_List"/>
+          FROM namespace_user_role
+         WHERE user_id = #{userId, jdbcType=VARCHAR}
+           AND namespace_id = #{namespaceId, jdbcType=VARCHAR}
+    </select>
+
+    <insert id="insert" parameterType="org.apache.shenyu.admin.model.entity.NamespaceUserRoleDO">
+        INSERT INTO namespace_user_role
+                    (id,
+                     date_created,
+                     date_updated,
+                     namespace_id,
+                     user_id,
+                     role_id)
+               VALUES
+                    (#{id, jdbcType=VARCHAR},
+                     #{dateCreated, jdbcType=TIMESTAMP},
+                     #{dateUpdated, jdbcType=TIMESTAMP},
+                     #{namespaceId, jdbcType=VARCHAR},
+                     #{userId, jdbcType=VARCHAR},
+                     #{roleId, jdbcType=VARCHAR})
+    </insert>
+
+    <delete id="delete" parameterType="java.lang.String">
+        DELETE
+          FROM namespace_user_role
+         WHERE id = #{id, jdbcType=VARCHAR}
+    </delete>
+
+    <delete id="deleteByNamespaceIdList">
+        DELETE
+          FROM namespace_user_role
+         WHERE namespace_id in
+         <foreach collection="namespaceIdList" index="index" item="namespaceId" open="(" separator="," close=")">
+             #{namespaceId, jdbcType=VARCHAR}
+         </foreach>
+    </delete>
+
+    <delete id="deleteByUserIdList">
+        DELETE
+          FROM namespace_user_role
+         WHERE user_id in
+         <foreach collection="userIdList" index="index" item="userId" open="(" separator="," close=")">
+             #{userId, jdbcType=VARCHAR}
+         </foreach>
+    </delete>
+
+    <delete id="deleteByRoleIdList">
+        DELETE
+          FROM namespace_user_role
+         WHERE role_id in
+         <foreach collection="roleIdList" index="index" item="roleId" open="(" separator="," close=")">
+             #{roleId, jdbcType=VARCHAR}
+         </foreach>
+    </delete>
+</mapper>
