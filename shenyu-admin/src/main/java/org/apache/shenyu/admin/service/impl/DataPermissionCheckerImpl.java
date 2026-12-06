@@ -56,18 +56,33 @@ public class DataPermissionCheckerImpl implements DataPermissionChecker {
         requireReadable(ruleId, namespaceId, AdminConstants.RULE_DATA_TYPE);
     }
 
+    @Override
+    public void requireNamespaceMember(final String namespaceId) {
+        if (!SessionUtil.isAdmin()) {
+            requireMemberUserId(namespaceId);
+        }
+    }
+
     private void requireReadable(final String dataId, final String namespaceId, final Integer dataType) {
         if (SessionUtil.isAdmin()) {
             return;
         }
+        String userId = requireMemberUserId(namespaceId);
+        if (Objects.isNull(dataPermissionMapper.findOneByUniqueKey(dataId, userId, dataType))) {
+            throw new UnauthorizedException("Data permission check failed: the resource is not accessible to the caller");
+        }
+    }
+
+    private String requireMemberUserId(final String namespaceId) {
         final String userId = SessionUtil.visitorId();
         if (StringUtils.isBlank(userId) || ANONYMOUS_USER_ID.equals(userId)) {
             throw new UnauthorizedException("Data permission check failed: the caller is not an authenticated dashboard user");
         }
         final boolean belongsToNamespace = StringUtils.isNotBlank(namespaceId)
                 && namespaceUserService.listNamespaceIdByUserId(userId).contains(namespaceId);
-        if (!belongsToNamespace || Objects.isNull(dataPermissionMapper.findOneByUniqueKey(dataId, userId, dataType))) {
+        if (!belongsToNamespace) {
             throw new UnauthorizedException("Data permission check failed: the resource is not accessible to the caller");
         }
+        return userId;
     }
 }
