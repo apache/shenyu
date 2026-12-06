@@ -17,4 +17,3 @@
 http://localhost:9095/actuator/health
 http://localhost:8761/actuator/health
 http://localhost:8884/springcloud/actuator/health
-http://localhost:9195/actuator/health

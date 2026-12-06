@@ -89,7 +89,6 @@ services:
     environment:
       - shenyu.sync.websocket.urls=ws://shenyu-admin:9095/websocket
       - shenyu.sync.websocket.token=shenyu-sync-token
-      - eureka.client.serviceUrl.defaultZone=http://shenyu-examples-eureka:8761/eureka/
     depends_on:
       shenyu-admin:
         condition: service_healthy

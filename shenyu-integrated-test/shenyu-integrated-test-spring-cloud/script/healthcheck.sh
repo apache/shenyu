@@ -16,10 +16,15 @@
 # limitations under the License.
 #
 
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+eureka_url=${SHENYU_IT_EUREKA_URL:-http://localhost:8761/eureka}
+health_up='^[[:space:]]*\{[[:space:]]*"status"[[:space:]]*:[[:space:]]*"UP"'
+
 wait_for() {
     local url=$1 expected=$2 response attempt
     for ((attempt = 1; attempt <= 45; attempt++)); do
-        if response=$(curl --fail --silent --max-time 2 "$url") && [[ "$response" == *"$expected"* ]]; then
+        if response=$(curl --fail --silent --max-time 2 --write-out '\n%{http_code}' "$url") &&
+                [[ "${response##*$'\n'}" == 200 && "${response%$'\n'*}" =~ $expected ]]; then
             return 0
         fi
         sleep 2
@@ -28,9 +33,20 @@ wait_for() {
     return 1
 }
 
+dump_diagnostics() {
+    echo "Eureka registry at ${eureka_url%/}/apps:" >&2
+    curl --silent --show-error --max-time 5 "${eureka_url%/}/apps" >&2 || true
+    printf '\n' >&2
+    docker compose -f "$script_dir/../docker-compose.yml" logs --no-color --tail=100 >&2 || true
+}
+
 while IFS= read -r service; do
     [[ -z "$service" || "$service" == \#* ]] && continue
-    wait_for "$service" "" || exit 1
-done < "$(dirname "$0")/services.list"
+    wait_for "$service" "$health_up" || { dump_diagnostics; exit 1; }
+done < "$script_dir/services.list"
 
-wait_for "http://localhost:8761/eureka/apps/SPRINGCLOUD-TEST" '<status>UP</status>'
+# The gateway excludes this path from routing and responds with an empty HTTP 200.
+wait_for 'http://localhost:9195/actuator/health' '^$' || { dump_diagnostics; exit 1; }
+
+# The Java setup reads the same application's UP instance to configure the Divide route.
+wait_for "${eureka_url%/}/apps/SPRINGCLOUD-TEST" '<status>UP</status>' || { dump_diagnostics; exit 1; }

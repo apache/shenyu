@@ -20,12 +20,15 @@ package org.apache.shenyu.integratedtest.springcloud;
 import okhttp3.MediaType;
 import okhttp3.MultipartBody;
 import okhttp3.RequestBody;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 import org.apache.shenyu.integratedtest.common.helper.HttpHelper;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 public class SpringCloudPluginUploadTest extends SpringCloudFixtureTest {
 
@@ -45,6 +48,11 @@ public class SpringCloudPluginUploadTest extends SpringCloudFixtureTest {
                 .setType(MultipartBody.FORM)
                 .addFormDataPart("file", filename, fileBody)
                 .build();
-        return HttpHelper.INSTANCE.postGateway("/springcloud/upload/file", requestBody, String.class);
+        try (Response response = HttpHelper.INSTANCE.postGatewayForResponse("/springcloud/upload/file", requestBody)) {
+            assertEquals(200, response.code(), "Upload should return HTTP 200");
+            ResponseBody body = response.body();
+            assertNotNull(body);
+            return body.string();
+        }
     }
 }

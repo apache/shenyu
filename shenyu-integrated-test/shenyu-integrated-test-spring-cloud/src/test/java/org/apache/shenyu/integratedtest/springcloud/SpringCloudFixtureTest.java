@@ -40,7 +40,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
+import java.util.Objects;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 abstract class SpringCloudFixtureTest extends AbstractPluginDataInit {
@@ -48,7 +50,7 @@ abstract class SpringCloudFixtureTest extends AbstractPluginDataInit {
     private static final String DIVIDE = PluginEnum.DIVIDE.getName();
 
     @BeforeAll
-    static void configureFixtureRoute() throws IOException, InterruptedException {
+    static void configureFixtureRoute() throws IOException {
         final DivideUpstream upstream = registeredFixture();
         assertEquals("success", initPlugin(DIVIDE, "{}"));
 
@@ -72,14 +74,28 @@ abstract class SpringCloudFixtureTest extends AbstractPluginDataInit {
         cleanPluginData(DIVIDE);
     }
 
-    private static DivideUpstream registeredFixture() throws IOException, InterruptedException {
-        final HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:8761/eureka/apps/SPRINGCLOUD-TEST"))
+    private static DivideUpstream registeredFixture() {
+        final String eurekaUrl = System.getenv().getOrDefault("SHENYU_IT_EUREKA_URL", "http://localhost:8761/eureka");
+        final URI applicationUri = URI.create(eurekaUrl.replaceFirst("/$", "") + "/apps/SPRINGCLOUD-TEST");
+        final HttpRequest request = HttpRequest.newBuilder(applicationUri)
                 .header("Accept", "application/json")
-                .timeout(Duration.ofSeconds(5))
+                .timeout(Duration.ofSeconds(2))
                 .build();
-        final HttpResponse<String> response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, response.statusCode(), "Eureka must list the fixture before gateway tests run");
+        final HttpClient client = HttpClient.newHttpClient();
+        return await().alias("Eureka UP instance at " + applicationUri)
+                .atMost(Duration.ofSeconds(20)).pollInterval(Duration.ofMillis(500))
+                .ignoreExceptionsInstanceOf(IOException.class)
+                .until(() -> findUpstream(client.send(request, HttpResponse.BodyHandlers.ofString())), Objects::nonNull);
+    }
+
+    private static DivideUpstream findUpstream(final HttpResponse<String> response) {
+        if (response.statusCode() != 200) {
+            return null;
+        }
         final JsonObject application = JsonParser.parseString(response.body()).getAsJsonObject().getAsJsonObject("application");
+        if (Objects.isNull(application) || !application.has("instance")) {
+            return null;
+        }
         for (JsonElement element : application.getAsJsonArray("instance")) {
             final JsonObject instance = element.getAsJsonObject();
             if ("UP".equals(instance.get("status").getAsString())) {
@@ -89,6 +105,6 @@ abstract class SpringCloudFixtureTest extends AbstractPluginDataInit {
                         .upstreamUrl(address + ":" + port).status(true).weight(1).build();
             }
         }
-        throw new IllegalStateException("Eureka has no UP instance for SPRINGCLOUD-TEST");
+        return null;
     }
 }
