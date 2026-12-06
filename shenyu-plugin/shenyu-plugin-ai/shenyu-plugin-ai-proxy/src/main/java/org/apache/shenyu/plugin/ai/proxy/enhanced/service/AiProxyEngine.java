@@ -18,15 +18,19 @@
 package org.apache.shenyu.plugin.ai.proxy.enhanced.service;
 
 
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
+import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiExactResponseCache;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiModelTargetCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiProtocolRouteResolver;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiRoutedCall;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptListener;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiAttemptExecutor;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiCallObservationScope;
@@ -139,6 +143,23 @@ public final class AiProxyEngine {
                     new AiExecutionState.RequestPayload(requestBody), resolvedPrimary, primary, fallbackConfig);
             return executionCoordinator.execute(executionRequest, observedConsumer);
         }));
+    }
+
+    /**
+     * Execute a virtual-model invocation under one captured policy and the existing attempt budget.
+     * @param body incoming model alias and unmodified payload
+     * @param config generation defaults
+     * @param snapshot verified selector generation
+     * @param prompt registry admission facts from the matching namespace, or null
+     * @param consumer downstream write boundary
+     * @return completion of the owned response stream
+     */
+    public Mono<Void> executeRouted(final String body, final AiCommonConfig config, final AiModelTargetCredentials snapshot, final AiPromptRequestFacts prompt,
+                                    final Function<AiUpstreamResponse, Mono<Void>> consumer) {
+        return Mono.deferContextual(view -> Mono.using(snapshot::retain, admitted -> Mono.using(
+                () -> exchangePlanner.route(body, config, admitted, view.getOrDefault(AgentRequestContext.REACTOR_KEY, null), prompt),
+                call -> execute(body, call.primary(), Optional.empty(), consumer).contextWrite(context -> context.put(AiRoutedCall.class, call)),
+                AiRoutedCall::close), AiModelTargetCredentials::release));
     }
 
     /**

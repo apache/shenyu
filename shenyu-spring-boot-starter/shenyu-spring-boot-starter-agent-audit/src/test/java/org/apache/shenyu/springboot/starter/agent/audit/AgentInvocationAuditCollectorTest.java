@@ -17,9 +17,13 @@
 
 package org.apache.shenyu.springboot.starter.agent.audit;
 
+import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
 import org.apache.shenyu.common.audit.AgentInvocationAuditEvent;
+import org.apache.shenyu.common.dto.AgentRequestContext;
+import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.common.metrics.LoggingQueueMetrics;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.SignalType;
 
 import java.time.Duration;
 import java.util.List;
@@ -30,6 +34,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -55,6 +60,14 @@ class AgentInvocationAuditCollectorTest {
             assertTrue(messages.get(0).contains("request=audit-request"));
             assertTrue(messages.get(0).contains("apiKeyId=internal-id"));
             assertTrue(messages.get(0).contains("schema=2"));
+            assertFalse(messages.get(0).contains("logicalModel="));
+            AgentRequestContext routed = new AgentRequestContext("routed", "llm", "selector", "rule")
+                    .withIdentity("tenant", "subject").withTarget("vendor-model", "chat", null).withModelRoute("assistant", "target-b", 3);
+            new AiRequestObservation(AgentInvocationAuditBridge.ai(null, collector), routed).finish(SignalType.ON_COMPLETE, 200);
+            await().atMost(Duration.ofSeconds(5)).until(() -> messages.size() == 2);
+            assertTrue(messages.get(1).contains("target=vendor-model"));
+            assertTrue(messages.get(1).contains("usageTotals="));
+            assertTrue(messages.get(1).contains("logicalModel=assistant modelTarget=target-b modelRoutingRevision=3"));
             assertTrue(messages.stream().noneMatch(message -> message.contains("Authorization") || message.contains("requestBody")));
         } finally {
             logger.detachAppender(appender);

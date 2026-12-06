@@ -50,8 +50,12 @@ class AiProxyFailureMapperTest {
     @EnumSource(AiProxyException.Kind.class)
     void mapsEveryProxyFailureKind(final AiProxyException.Kind kind) {
         AiProxyFailureResponse response = mapper.map(new AiProxyException(kind, "proxy failure", null));
-        HttpStatus expected = kind == AiProxyException.Kind.REQUEST
-                ? HttpStatus.BAD_REQUEST : HttpStatus.BAD_GATEWAY;
+        HttpStatus expected = switch (kind) {
+            case REQUEST -> HttpStatus.BAD_REQUEST;
+            case ACCESS_DENIED -> HttpStatus.FORBIDDEN;
+            case ROUTE_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE;
+            case CONTENT, PROVIDER, PROTOCOL, TRANSPORT -> HttpStatus.BAD_GATEWAY;
+        };
         assertEquals(expected, response.getStatus());
     }
 

@@ -18,6 +18,9 @@
 ALTER TABLE "public"."selector" RENAME COLUMN "loged" TO "logged";
 ALTER TABLE "public"."rule" RENAME COLUMN "loged" TO "logged";
 
+-- Allow bounded, versioned AI model routing policies in selector handles.
+ALTER TABLE "public"."selector" ALTER COLUMN "handle" TYPE VARCHAR(4000);
+
 -- Move Agent Gateway ahead of the AI governance chain for existing installs.
 -- Preserve deliberate custom orders: only the old default sort value changes.
 UPDATE "public"."plugin" SET "sort" = 169 WHERE "name" = 'agentGateway' AND "sort" = 198;

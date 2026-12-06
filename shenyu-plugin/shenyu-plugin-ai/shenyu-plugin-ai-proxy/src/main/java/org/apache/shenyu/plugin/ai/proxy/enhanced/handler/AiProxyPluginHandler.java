@@ -17,11 +17,14 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced.handler;
 
+import com.google.gson.JsonElement;
 import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.dto.convert.rule.AiModelRoutingPolicy;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
@@ -29,6 +32,7 @@ import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiProxyApiKeyCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProviderCapabilities;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyConfigValidator;
 import org.apache.shenyu.plugin.api.credential.PreparedOutboundCredential;
@@ -38,8 +42,10 @@ import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * this is ai proxy plugin handler.
@@ -58,6 +64,8 @@ public class AiProxyPluginHandler implements PluginDataHandler {
     private final AiProxyProtocolFactory protocolFactory;
 
     private final AiSelectorCredentials credentials;
+
+    private final Map<SelectorOwner, Boolean> routedSelectors = new ConcurrentHashMap<>();
 
     private volatile AiCommonConfig globalConfig;
 
@@ -167,7 +175,10 @@ public class AiProxyPluginHandler implements PluginDataHandler {
     }
 
     @Override
-    public void removePlugin(final PluginData pluginData) {
+    public synchronized void removePlugin(final PluginData pluginData) {
+        if (Objects.nonNull(pluginData)) {
+            routedSelectors.keySet().removeIf(owner -> Objects.equals(owner.namespace(), pluginData.getNamespaceId()));
+        }
         removeCredentials(pluginData);
         globalConfig = null;
         LOG.info("AI proxy defaults action=removed pluginId={} namespaceId={}",
@@ -186,7 +197,24 @@ public class AiProxyPluginHandler implements PluginDataHandler {
      * @return scoped handle, or null when no scoped update was received
      */
     public AiProxyHandle scopedHandle(final SelectorData selector) {
+        Boolean ready = routedSelectors.get(SelectorOwner.of(selector));
+        if (Boolean.FALSE.equals(ready) || Boolean.TRUE.equals(ready) && Objects.isNull(credentials)) {
+            throw AiModelTargetCredentials.unavailable();
+        }
         return Objects.isNull(credentials) ? null : credentials.handle(selector);
+    }
+
+    /**
+     * Capture the verified virtual-model policy and target bindings for an admitted selector.
+     * @param selector selected configuration owner
+     * @param handle observed scoped handle
+     * @return one immutable policy revision with target-bound credential admission
+     */
+    public AiModelTargetCredentials routing(final SelectorData selector, final AiProxyHandle handle) {
+        if (Objects.isNull(credentials)) {
+            throw AiModelTargetCredentials.unavailable();
+        }
+        return credentials.routing(selector, handle);
     }
 
     /**
@@ -214,32 +242,56 @@ public class AiProxyPluginHandler implements PluginDataHandler {
     }
 
     @Override
-    public void handlerSelector(final SelectorData selectorData) {
+    public synchronized void handlerSelector(final SelectorData selectorData) {
         // Do NOT remove AiProxyApiKeyCache here. Admin will push updated AI_PROXY_API_KEY events
         // with refreshed realApiKey after selector changes. Removing here introduces a window of misses.
-        if (Objects.isNull(selectorData.getHandle()) || selectorData.getHandle().isEmpty()) {
-            if (Objects.nonNull(credentials)) {
-                credentials.remove(selectorData);
-            }
-            // Clear stale cached handle when selector handle is removed/cleared
-            selectorCachedHandle
-                    .removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));
+        SelectorOwner owner = SelectorOwner.of(selectorData);
+        String key = CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE);
+        String raw = selectorData.getHandle();
+        if (StringUtils.isEmpty(raw)) {
+            clearSelectorHandle(selectorData, owner, key, routedSelectors.containsKey(owner));
             return;
         }
-        String key = CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE);
+        final AiProxyHandle aiProxyHandle;
         try {
-            AiProxyHandle handle = AiProxyHandle.fromSelectorHandle(selectorData.getHandle()).normalize();
-            if (Objects.nonNull(credentials)) {
-                credentials.update(selectorData, handle);
-            }
-            selectorCachedHandle.cachedHandle(key, handle);
-        } catch (IllegalArgumentException e) {
-            if (Objects.nonNull(credentials)) {
-                credentials.remove(selectorData);
-            }
-            selectorCachedHandle.removeHandle(key);
+            aiProxyHandle = parseSelectorHandle(raw, owner);
+        } catch (RuntimeException error) {
+            clearSelectorHandle(selectorData, owner, key, routedSelectors.containsKey(owner) || raw.contains("modelRouting"));
             LOG.warn("AI proxy selector configuration rejected: selectorId={}", selectorData.getId());
+            return;
         }
+        if (Objects.isNull(aiProxyHandle.getModelRouting()) && routedSelectors.containsKey(owner)) {
+            return;
+        }
+        if (Objects.nonNull(credentials) && !credentials.update(selectorData, aiProxyHandle)) {
+            return;
+        }
+        if (Objects.nonNull(aiProxyHandle.getModelRouting())) {
+            routedSelectors.put(owner, true);
+        }
+        selectorCachedHandle.cachedHandle(key, aiProxyHandle);
+    }
+
+    private AiProxyHandle parseSelectorHandle(final String raw, final SelectorOwner owner) {
+        JsonElement wire = JsonParser.parseString(raw);
+        boolean routed = wire.isJsonObject() && wire.getAsJsonObject().has("modelRouting");
+        if (routed) {
+            routedSelectors.putIfAbsent(owner, false);
+        }
+        AiModelRoutingPolicy policy = routed ? AiModelRoutingPolicy.fromHandle(raw) : null;
+        validateModelProviders(policy);
+        AiProxyHandle handle = AiProxyHandle.fromSelectorHandle(raw);
+        handle.setModelRouting(policy);
+        return handle.normalize();
+    }
+
+    private void clearSelectorHandle(final SelectorData selector, final SelectorOwner owner, final String key, final boolean routed) {
+        if (routed) {
+            rejectRouting(selector, owner);
+        } else if (Objects.nonNull(credentials)) {
+            credentials.remove(selector);
+        }
+        selectorCachedHandle.removeHandle(key);
     }
 
     /**
@@ -251,6 +303,10 @@ public class AiProxyPluginHandler implements PluginDataHandler {
     public AiProxyHandle resolveSelectorHandle(final SelectorData selector) {
         String source = selector.getHandle();
         AiProxyHandle scoped = scopedHandle(selector);
+        // A routed selector keeps its last admitted policy when a stale or unversioned update is ignored.
+        if (Objects.nonNull(scoped) && Objects.nonNull(scoped.getModelRouting())) {
+            return scoped;
+        }
         AiProxyHandle cached = Objects.nonNull(scoped) ? scoped : selectorCachedHandle.obtainHandle(CacheKeyUtils.INST.getKey(selector.getId(), Constants.DEFAULT_RULE));
         if (Objects.nonNull(cached) && cached.matchesSelectorHandle(source)) {
             if (Objects.isNull(source)) {
@@ -261,8 +317,34 @@ public class AiProxyPluginHandler implements PluginDataHandler {
         return StringUtils.isEmpty(source) ? null : AiProxyHandle.fromSelectorHandle(source).normalize();
     }
 
+    private void validateModelProviders(final AiModelRoutingPolicy policy) {
+        if (Objects.isNull(policy) || Objects.isNull(providerFactory)) {
+            return;
+        }
+        policy.targets().values().forEach(target -> {
+            AiProviderCapabilities adapter = providerFactory.getProvider(target.provider()).capabilities();
+            if (!adapter.protocols().containsAll(target.protocols())) {
+                throw AiModelTargetCredentials.unavailable();
+            }
+            target.protocols().forEach(protocolFactory::getProtocol);
+            for (AiProviderCapabilities.Feature feature : AiProviderCapabilities.Feature.values()) {
+                if (target.capabilities().contains(feature.name()) && !adapter.features().contains(feature)) {
+                    throw AiModelTargetCredentials.unavailable();
+                }
+            }
+        });
+    }
+
+    private void rejectRouting(final SelectorData selector, final SelectorOwner owner) {
+        routedSelectors.put(owner, false);
+        if (Objects.nonNull(credentials)) {
+            credentials.invalidateRouting(selector);
+        }
+    }
+
     @Override
-    public void removeSelector(final SelectorData selectorData) {
+    public synchronized void removeSelector(final SelectorData selectorData) {
+        routedSelectors.remove(SelectorOwner.of(selectorData));
         if (Objects.nonNull(credentials)) {
             credentials.remove(selectorData);
         }
@@ -283,5 +365,11 @@ public class AiProxyPluginHandler implements PluginDataHandler {
      */
     public CommonHandleCache<String, AiProxyHandle> getSelectorCachedHandle() {
         return selectorCachedHandle;
+    }
+
+    private record SelectorOwner(String namespace, String selector) {
+        private static SelectorOwner of(final SelectorData selector) {
+            return new SelectorOwner(selector.getNamespaceId(), selector.getId());
+        }
     }
 }

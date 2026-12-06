@@ -609,3 +609,104 @@ Remove or disable the selector to stop new admissions immediately; previously
 admitted operations retain their credential through termination. Switching
 credential references retires the previous reference even when the new source
 is unavailable. Changes reach each gateway through its normal data-sync channel.
+
+## Tenant virtual models
+
+Two tenants can call the same `model` alias and use separate upstream models and
+credentials. Enable the Agent Gateway LLM security integration with an authoritative
+tenant resolver and place it before AI Proxy. Only an authenticated tenant and subject
+can use an enrolled selector. A caller-supplied tenant header or a plain proxy API key
+does not establish that identity. Existing proxy-key admission still applies if enabled.
+
+Tenant model routing uses converted mode. Admin rejects a selector that combines
+`modelRouting` with `mode: passthrough`, which forwards directly to a vendor.
+
+Upgrade all serving gateways and the Admin database before enrolling a selector.
+Send the normal Admin selector update (`PUT /selector/{id}`), including its existing
+selector fields. The `handle` field is a JSON-encoded string. The following is its
+decoded value. The nested policy can be edited through the Admin API.
+
+```json
+{
+  "modelRouting": {
+    "revision": 1,
+    "targets": {
+      "east": {
+        "provider": "openai", "baseUrl": "https://east.example/v1", "model": "chat-east",
+        "credentialRef": "east", "credentialVersion": "v1", "enabled": true,
+        "cooldownMillis": 5000, "protocols": ["openai-chat"],
+        "capabilities": ["TEXT_INPUT", "TEXT_OUTPUT", "STREAMING", "TOOL_CALLING", "JSON_SCHEMA"]
+      },
+      "west": {
+        "provider": "deepseek", "baseUrl": "https://west.example", "model": "chat-west",
+        "credentialRef": "west", "credentialVersion": "v1", "enabled": true,
+        "cooldownMillis": 5000, "protocols": ["openai-chat"],
+        "capabilities": ["TEXT_INPUT", "TEXT_OUTPUT", "STREAMING"]
+      }
+    },
+    "tenants": {
+      "team-a": {"chat": {"east": 3, "west": 1}},
+      "team-b": {"chat": {"west": 1}}
+    }
+  }
+}
+```
+
+Under `shenyu.plugins.ai.proxy.credential-directory`, provide one mounted credential
+per target. For example, `east/v1.json` has the following shape. Set `name` to the
+actual selector **ID**. Each file is verified against its owner, namespace, provider,
+endpoint, reference and version before the revision can serve traffic. The existing
+secret provider supplies the key locally on each gateway.
+
+```json
+{
+  "name": "your-selector-id", "namespaceId": "your-namespace-id",
+  "provider": "openai", "endpoint": "https://east.example/v1",
+  "credentialRef": "east", "credentialVersion": "v1",
+  "apiKey": "<provided by the deployment>"
+}
+```
+
+For a Chat request such as
+`{"model":"chat","messages":[{"role":"user","content":"Hello"}]}`,
+`team-a` uses a 3:1 primary selection sequence while both targets are eligible.
+`team-b` can call only `west`. Streaming, tools, structured output and modalities
+must be supported by the target's registered provider and by its model declaration.
+If the example request includes tools, only `team-a` has a compatible target.
+When an upstream prompt plugin attaches a selected release, its trusted namespace and
+tenant must match the request. Both the initial target and any fallback must use a
+model listed by that release for its model family. Clients cannot set these facts
+through a request header or JSON field.
+
+| Provider | Native entry protocols | Model declarations |
+| --- | --- | --- |
+| OpenAI | `openai-chat`, `openai-responses` | Streaming, tools and custom tools, JSON mode/schema, stream usage, text/image/audio input and text/audio output, as supported by the actual model |
+| DeepSeek | `openai-chat` | Streaming, function tools, JSON mode, stream usage, text input and text output, as supported by the actual model |
+
+Use `STREAMING`, `TOOL_CALLING`, `CUSTOM_TOOLS`, `JSON_MODE`, `JSON_SCHEMA`,
+`STREAM_USAGE`, `TEXT_INPUT`, `IMAGE_INPUT`, `AUDIO_INPUT`, `TEXT_OUTPUT` and
+`AUDIO_OUTPUT` for the corresponding declarations. `JSON_SCHEMA` is an operator
+assertion for the configured model. The router recognizes scalar, object and array
+types, nested properties/items, required fields, enums, boolean additional-properties
+settings, titles and descriptions. It rejects unrecognized schema keywords, including
+references, before dispatch. The provider performs the actual constrained generation.
+Enrolled targets use native protocol bindings and require an exact model. Raw outbound
+body patches and caller-supplied fallback configuration are incompatible with this mode.
+
+A 429 starts a cooldown for that tenant and target across its aliases on this gateway.
+The cooldown is the longer of the configured interval and the positive upstream
+`Retry-After`, capped at five minutes. Updating weights preserves this health state
+for unchanged bindings, including throttles reported by requests already in flight.
+A restarted gateway starts with fresh health state. The existing deadline, attempt budget and replay safety apply to retries and
+fallback. An interrupted response stream terminates on its original upstream.
+The exact response cache is bypassed for routed calls. Attempt observations include
+the actual provider/model and separate route facts for alias, target ID and policy
+revision. They can be consumed without using tenant or model IDs as metric labels.
+
+Change target membership, weight or credentials by publishing a higher revision.
+An identical revision can be delivered again. Removing or disabling a target
+prevents new attempts under a stale grant. To withdraw all grants, publish a higher
+revision with empty targets and tenants. To roll back, publish the desired contents
+at a higher revision with credentials currently authorized on every serving gateway.
+The complete opted-in handle is limited to 4,000 UTF-8 bytes. Unenrolled selectors
+continue to use their existing static provider configuration.

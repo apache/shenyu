@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.common.audit;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiCallObserver;
@@ -63,6 +64,7 @@ class AgentInvocationAuditBridgeTest {
         assertEquals(List.of(1, 2), records.stream().filter(event -> event.getAttempt().isPresent()).map(event -> event.getAttempt().orElseThrow()).toList());
         assertEquals(1, records.stream().filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL).count());
         assertTrue(records.stream().allMatch(event -> event.getApiKeyId().orElseThrow().equals("key-id-one")));
+        assertTrue(records.stream().allMatch(event -> event.getModelRoute().isEmpty()));
         assertNull(initial.getTarget());
         assertEquals("primary", records.get(0).getTarget().orElseThrow());
         assertEquals("fallback", records.get(1).getTarget().orElseThrow());
@@ -76,6 +78,25 @@ class AgentInvocationAuditBridgeTest {
         assertEquals("upstream-model", records.get(0).getResolvedModel().orElseThrow());
         assertEquals(3L, records.get(0).getUsage().orElseThrow().promptTokens());
         assertEquals(1, records.get(2).getUsageTotals().orElseThrow().reportedAttemptCount());
+    }
+
+    @Test
+    void routedAttemptsKeepOptionalMetadataOutsideTheSerializedSchema() {
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentRequestContext context = context("routed").withTarget("actual-model", "chat", null).withModelRoute("assistant", "target-b", 3);
+        AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, records::add), context);
+        AiRequestObservation.Attempt attempt = observation.startAttempt(context, AiAttemptEvent.Kind.PRIMARY, "openai", "chat", false);
+        attempt.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(2, records.size());
+        for (AgentInvocationAuditEvent event : records) {
+            assertEquals(context.getModelRoute(), event.getModelRoute().orElseThrow());
+            assertEquals(AgentInvocationAuditEvent.SCHEMA_VERSION, event.getSchemaVersion());
+            assertEquals("actual-model", event.getTarget().orElseThrow());
+        }
+        ObjectMapper mapper = new ObjectMapper();
+        assertTrue(mapper.getSerializationConfig().introspect(mapper.constructType(AgentInvocationAuditEvent.class))
+                .findProperties().stream().noneMatch(property -> "modelRoute".equals(property.getName())));
     }
 
     @Test
