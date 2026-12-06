@@ -40,14 +40,14 @@ public class ApacheDubboMetaDataHandler extends AbstractDubboMetaDataHandler {
 
     @Override
     protected void updateReference(final MetaData metaData) {
+        // Retire every reference for the old metadata before rebuilding the default reference.
+        invalidateReference(metaData);
         ApacheDubboConfigCache.getInstance().build(metaData, "");
-        // remove old upstream reference
-        ApacheDubboConfigCache.getInstance().invalidateWithMetadataId(metaData.getId());
     }
 
     @Override
     protected void invalidateReference(final MetaData metaData) {
-        ApacheDubboConfigCache.getInstance().invalidate(metaData.getPath());
+        ApacheDubboConfigCache.getInstance().invalidateWithMetadataPath(metaData.getPath());
         // remove old upstream reference
         ApacheDubboConfigCache.getInstance().invalidateWithMetadataId(metaData.getId());
     }

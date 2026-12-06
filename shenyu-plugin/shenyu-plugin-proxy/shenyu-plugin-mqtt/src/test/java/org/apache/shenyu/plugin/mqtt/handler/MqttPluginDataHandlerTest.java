@@ -24,6 +24,7 @@ import io.netty.channel.EventLoopGroup;
 import io.netty.util.ResourceLeakDetector;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.protocol.mqtt.MqttBootstrapServer;
+import org.apache.shenyu.protocol.mqtt.MqttServerConfiguration;
 import org.apache.shenyu.protocol.mqtt.MqttContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -82,6 +83,68 @@ public class MqttPluginDataHandlerTest {
         server.shutdown();
         new MqttContext().setBossGroupThreadCount(0);
         ResourceLeakDetector.setLevel(ResourceLeakDetector.Level.DISABLED);
+    }
+
+    @Test
+    public void testHandlerPluginToleratesSyntacticallyInvalidConfig() {
+        final PluginData invalid = new PluginData();
+        invalid.setName("mqtt");
+        invalid.setEnabled(true);
+        invalid.setConfig("{\"port\":");
+        assertDoesNotThrow(() -> mqttPluginDataHandlerUnderTest.handlerPlugin(invalid));
+        assertFalse(server.isRunning());
+        assertNull(getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class));
+    }
+
+    @Test
+    public void testBlankConfigKeepsThePreviouslyStartedListenerServing() {
+        final PluginData valid = new PluginData();
+        valid.setName("mqtt");
+        valid.setEnabled(true);
+        valid.setConfig(CONFIG);
+        mqttPluginDataHandlerUnderTest.handlerPlugin(valid);
+        assertTrue(server.isRunning());
+        final MqttServerConfiguration servingBefore =
+                getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class);
+
+        // a later blank config cannot be parsed, so the previously started listener
+        // keeps serving the previous configuration: skip means no change
+        final PluginData blank = new PluginData();
+        blank.setName("mqtt");
+        blank.setEnabled(true);
+        blank.setConfig("");
+        assertDoesNotThrow(() -> mqttPluginDataHandlerUnderTest.handlerPlugin(blank));
+        assertTrue(server.isRunning(), "the running listener must keep serving");
+        assertSame(servingBefore,
+                getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class),
+                "the same configuration instance must keep serving across a blank update");
+        // the contract is selective: a valid new config still replaces the configuration
+        final PluginData validAgain = new PluginData();
+        validAgain.setName("mqtt");
+        validAgain.setEnabled(true);
+        validAgain.setConfig("{\"port\":0,\"workerGroupThreadCount\":2}");
+        mqttPluginDataHandlerUnderTest.handlerPlugin(validAgain);
+        assertNotSame(servingBefore,
+                getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class),
+                "a valid update must replace the serving configuration");
+    }
+
+    @Test
+    public void testHandlerPluginToleratesNullEnabledAndBlankConfig() {
+        final PluginData nullEnabled = new PluginData();
+        nullEnabled.setName("mqtt");
+        // enabled left null: must not be treated as enabled, must not throw
+        assertDoesNotThrow(() -> mqttPluginDataHandlerUnderTest.handlerPlugin(nullEnabled));
+        assertNull(getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class));
+
+        final PluginData blankConfig = new PluginData();
+        blankConfig.setName("mqtt");
+        blankConfig.setEnabled(true);
+        blankConfig.setConfig("");
+        // a blank config parses to null: must be skipped, must not throw and must not start the server
+        assertDoesNotThrow(() -> mqttPluginDataHandlerUnderTest.handlerPlugin(blankConfig));
+        assertFalse(server.isRunning());
+        assertNull(getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class));
     }
 
     @Test
