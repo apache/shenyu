@@ -205,8 +205,22 @@ class AiProxyPluginTest {
         handler.removeSelector(selector);
         assertTrue(handler.getRuleOverrides(SELECTOR_ID, rule.getId()).specified().isEmpty());
         handler.handlerRule(rule);
-        handler.removePlugin(new org.apache.shenyu.common.dto.PluginData());
+        handler.removePlugin(new PluginData());
         assertTrue(handler.getRuleOverrides(SELECTOR_ID, rule.getId()).specified().isEmpty());
+    }
+
+    @Test
+    void nativeClientCredentialsDoNotEnablePassthroughOnAnExistingSelector() {
+        exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/vendor/v1/messages?key=client-query-key")
+                .header("Authorization", "Bearer client-key").header("x-api-key", "client-header-key").body(REQUEST_BODY));
+        StepVerifier.create(execute(plugin(request -> Mono.just(response(200, "{}"))))).verifyComplete();
+
+        assertEquals(HttpStatus.OK, exchange.getResponse().getStatusCode());
+        assertEquals(1, requests.size());
+        AiUpstreamRequest upstream = requests.get(0);
+        assertEquals("https://main.example/v1/chat/completions", upstream.getUri().toString());
+        assertEquals(List.of("Bearer primary-key"), upstream.getHeaders().get("Authorization"));
+        assertFalse(upstream.getHeaders().keySet().stream().anyMatch(Constants.X_API_KEY::equalsIgnoreCase));
     }
 
     @ParameterizedTest
