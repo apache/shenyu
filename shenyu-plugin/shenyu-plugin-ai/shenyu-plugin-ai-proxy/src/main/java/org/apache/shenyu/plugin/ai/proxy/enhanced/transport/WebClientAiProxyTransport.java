@@ -136,9 +136,17 @@ public final class WebClientAiProxyTransport implements AiProxyTransport {
 
     @Override
     public void precheck(final AiUpstreamRequest request) {
-        verifySendable(request);
+        verifyRequestPresent(request);
+        // Preserve the 413 when the method or destination is also invalid.
         if (exceedsMaxRequestBytes(request)) {
             throw requestTooLarge();
+        }
+        verifySendable(request);
+    }
+
+    private static void verifyRequestPresent(final AiUpstreamRequest request) {
+        if (Objects.isNull(request)) {
+            throw new AiProxyException(AiProxyException.Kind.LOCAL_REQUEST_REJECTION, "AI upstream request must not be null", null);
         }
     }
 
@@ -159,9 +167,6 @@ public final class WebClientAiProxyTransport implements AiProxyTransport {
      * @param request the request to send
      */
     private static void verifySendable(final AiUpstreamRequest request) {
-        if (Objects.isNull(request)) {
-            throw new AiProxyException(AiProxyException.Kind.LOCAL_REQUEST_REJECTION, "AI upstream request must not be null", null);
-        }
         verifyMethod(request.getMethod());
         verifyUri(request.getUri());
     }
@@ -237,13 +242,8 @@ public final class WebClientAiProxyTransport implements AiProxyTransport {
     @Override
     public Mono<AiUpstreamResponse> execute(final AiUpstreamRequest request) {
         return Mono.deferContextual(context -> {
-            // The check stays inside the publisher so that a caller that handles the error on
-            // the returned publisher still receives it. A caller that rejects the request
-            // earlier uses the precheck, which runs before the attempt is registered.
-            verifySendable(request);
-            if (exceedsMaxRequestBytes(request)) {
-                return Mono.error(requestTooLarge());
-            }
+            // Keep the same rejection order, with errors delivered through the publisher.
+            precheck(request);
             final Map<String, String> trace = OTEL_AVAILABLE ? AiOutboundTraceContext.headers(context) : Map.of();
             final WebClient.RequestBodySpec spec = prepare(webClient, request).headers(headers -> {
                 headers.remove("traceparent");
@@ -262,9 +262,11 @@ public final class WebClientAiProxyTransport implements AiProxyTransport {
         if (Objects.isNull(streamingClient)) {
             return AiProxyTransport.super.prepareStreaming(request, body);
         }
-        // Check the method, destination and declared length before the attempt is registered.
+        verifyRequestPresent(request);
+        // Check the declared length before the attempt is registered, and before the method
+        // and the destination, so that a request that is both too large and unsendable keeps
+        // the size status the gateway reported for it.
         // Failures detected after subscription are reported on the upload publisher.
-        verifySendable(request);
         final long limit = maxRequestBytes > 0 ? Math.min(AiProxyBodies.MAX_BODY_BYTES, maxRequestBytes) : AiProxyBodies.MAX_BODY_BYTES;
         final HttpHeaders headers = new HttpHeaders();
         request.getHeaders().forEach(headers::put);
@@ -272,6 +274,7 @@ public final class WebClientAiProxyTransport implements AiProxyTransport {
         if (length > limit) {
             throw requestTooLarge();
         }
+        verifySendable(request);
         final AtomicBoolean sent = new AtomicBoolean();
         return Mono.defer(() -> {
             if (!sent.compareAndSet(false, true)) {

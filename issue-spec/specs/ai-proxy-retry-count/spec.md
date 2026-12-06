@@ -131,11 +131,15 @@ port outside the port range, keeps the bad gateway status the gateway
 reported for such a destination. A method that is present but cannot form a
 request line also keeps the previously reported bad gateway status.
 
+If the buffered body or declared streaming upload size is already known to
+exceed its limit, the gateway MUST report payload too large (`413`) even if
+the request also has an invalid method or destination.
+
 The precheck covers the forwarding path. The streaming path prepares the
 upload first and registers its attempt afterwards, so the streaming path
-checks the method, destination and declared size while preparing the request, before the
-attempt is registered. A failure that only the upload can discover, such as a
-body that exceeds the upload budget, stays on the publisher the streaming
+checks the declared size, the method and the destination while preparing the
+request, before the attempt is registered. A failure that only the upload can
+discover, such as a body that exceeds the upload budget, stays on the publisher the streaming
 prepare returns and keeps its attempt. The two paths therefore have different
 guarantees and MUST NOT be described as one.
 
@@ -202,6 +206,13 @@ unaffected: the gateway still reports the status the refusal carries.
   the refusal became knowable
 - **AND** a request the gateway could not build keeps the internal error status
 - **AND** a destination the gateway could not reach keeps the bad gateway status
+
+#### Scenario: A request that is too large and unsendable keeps the size status
+
+- **WHEN** the buffered body or declared streaming upload size exceeds its limit
+  and the request also has an invalid method or destination
+- **THEN** the gateway reports payload too large (`413`)
+- **AND** no attempt record is produced
 
 #### Scenario: A local refusal is not retried
 

@@ -21,6 +21,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -34,6 +35,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -52,6 +54,10 @@ class WebClientAiProxyTransportPrecheckTest {
     private static final String NON_HTTP_DESTINATION = "ftp://main.example/v1";
 
     private static final String POST = "POST";
+
+    private static final int REQUEST_LIMIT = 16;
+
+    private static final int OVERSIZED_LENGTH = REQUEST_LIMIT + 1;
 
     @Test
     void aRequestWithoutAMethodIsRefusedLocally() {
@@ -221,6 +227,66 @@ class WebClientAiProxyTransportPrecheckTest {
         assertEquals(AiProxyException.Kind.LOCAL_REQUEST_REJECTION, refusal.getKind(),
                 "a request the gateway could not build is refused locally");
         upload.assertWasNotSubscribed();
+    }
+
+    @Test
+    void anOversizedRequestKeepsTheSizeStatusEvenWhenItCannotBeSent() {
+        final AiUpstreamRequest request = request(null, URI.create(DESTINATION), Map.of());
+        request.setBody(new byte[OVERSIZED_LENGTH]);
+        final WebClientAiProxyTransport transport = transportWithRequestLimit();
+
+        final AiTransportException refusal = assertThrows(AiTransportException.class, () -> transport.precheck(request));
+
+        assertEquals(AiTransportException.Kind.REQUEST_TOO_LARGE, refusal.getKind(),
+                "the size is checked before the method, so the size status is kept");
+        StepVerifier.create(transport.execute(request))
+                .expectErrorSatisfies(error -> assertEquals(AiTransportException.Kind.REQUEST_TOO_LARGE,
+                        assertInstanceOf(AiTransportException.class, error).getKind()))
+                .verify();
+    }
+
+    @Test
+    void theStreamingPathKeepsTheSizeStatusEvenWhenTheRequestCannotBeSent() {
+        final AiUpstreamRequest request = request(null, URI.create(DESTINATION),
+                Map.of(HttpHeaders.CONTENT_LENGTH, List.of(String.valueOf(OVERSIZED_LENGTH))));
+        final WebClientAiProxyTransport transport = streamingTransportWithRequestLimit();
+        final TestPublisher<DataBuffer> upload = TestPublisher.create();
+
+        final AiTransportException refusal = assertThrows(AiTransportException.class,
+                () -> transport.prepareStreaming(request, upload.flux()));
+
+        assertEquals(AiTransportException.Kind.REQUEST_TOO_LARGE, refusal.getKind(),
+                "the size is checked before the method, so the size status is kept");
+        upload.assertWasNotSubscribed();
+    }
+
+    @Test
+    void aMissingRequestIsRefusedBeforeCheckingItsSize() {
+        final WebClientAiProxyTransport transport = streamingTransportWithRequestLimit();
+        final TestPublisher<DataBuffer> upload = TestPublisher.create();
+        assertEquals(AiProxyException.Kind.LOCAL_REQUEST_REJECTION,
+                assertThrows(AiProxyException.class, () -> transport.precheck(null)).getKind());
+        StepVerifier.create(transport.execute(null))
+                .expectErrorSatisfies(error -> assertEquals(AiProxyException.Kind.LOCAL_REQUEST_REJECTION,
+                        assertInstanceOf(AiProxyException.class, error).getKind()))
+                .verify();
+        assertEquals(AiProxyException.Kind.LOCAL_REQUEST_REJECTION,
+                assertThrows(AiProxyException.class, () -> transport.prepareStreaming(null, upload.flux())).getKind());
+        upload.assertWasNotSubscribed();
+    }
+
+    private WebClientAiProxyTransport transportWithRequestLimit() {
+        final AiProxyTransportProperties properties = new AiProxyTransportProperties();
+        properties.setMaxRequestBytes(REQUEST_LIMIT);
+        return new WebClientAiProxyTransport(WebClient.builder().build(), properties, null);
+    }
+
+    private WebClientAiProxyTransport streamingTransportWithRequestLimit() {
+        final AiProxyTransportProperties properties = new AiProxyTransportProperties();
+        properties.setMaxRequestBytes(REQUEST_LIMIT);
+        final WebClient streaming = WebClient.builder().exchangeFunction(request ->
+                Mono.just(ClientResponse.create(HttpStatus.OK).build())).build();
+        return new WebClientAiProxyTransport(WebClient.builder().build(), properties, streaming);
     }
 
     private WebClientAiProxyTransport streamingTransport() {
