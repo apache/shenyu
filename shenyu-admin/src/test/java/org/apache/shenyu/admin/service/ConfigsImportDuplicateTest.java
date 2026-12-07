@@ -64,6 +64,7 @@ import org.apache.shenyu.admin.service.impl.ProxySelectorServiceImpl;
 import org.apache.shenyu.admin.service.impl.RuleServiceImpl;
 import org.apache.shenyu.admin.service.impl.SelectorServiceImpl;
 import org.apache.shenyu.admin.service.impl.ShenyuDictServiceImpl;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.service.permission.PluginDataPermissionChecker;
 import org.apache.shenyu.admin.service.publish.DictEventPublisher;
 import org.apache.shenyu.admin.service.publish.MetaDataEventPublisher;
@@ -209,7 +210,8 @@ public final class ConfigsImportDuplicateTest {
     public void testAuthDeduplicatesAppKeysAndChildRows(final boolean existing) {
         final AuthPathMapper pathMapper = mock(AuthPathMapper.class);
         final AppAuthServiceImpl service = new AppAuthServiceImpl(appAuthMapper,
-                mock(ApplicationEventPublisher.class), mock(AuthParamMapper.class), pathMapper, mock(AppAuthRequestMapper.class));
+                mock(ApplicationEventPublisher.class), mock(AuthParamMapper.class), pathMapper, mock(AppAuthRequestMapper.class),
+                mock(NamespacePermissionResolver.class));
         when(appAuthMapper.selectAllByNamespaceId(NAMESPACE)).thenReturn(existing
                 ? Collections.singletonList(AppAuthDO.builder().appKey("same").build()) : Collections.emptyList());
         when(appAuthMapper.insertSelective(any())).thenReturn(1);

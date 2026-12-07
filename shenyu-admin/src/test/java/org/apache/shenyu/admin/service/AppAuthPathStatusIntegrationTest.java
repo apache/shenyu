@@ -23,6 +23,7 @@ import org.apache.shenyu.admin.listener.DataChangedListener;
 import org.apache.shenyu.admin.mapper.AppAuthMapper;
 import org.apache.shenyu.admin.mapper.AuthParamMapper;
 import org.apache.shenyu.admin.mapper.AuthPathMapper;
+import org.apache.shenyu.admin.model.custom.UserInfo;
 import org.apache.shenyu.admin.model.dto.AppAuthDTO;
 import org.apache.shenyu.admin.model.dto.AuthApplyDTO;
 import org.apache.shenyu.admin.model.dto.AuthPathDTO;
@@ -31,6 +32,8 @@ import org.apache.shenyu.admin.model.entity.AppAuthDO;
 import org.apache.shenyu.admin.model.entity.AuthParamDO;
 import org.apache.shenyu.admin.model.entity.AuthPathDO;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
+import org.apache.shenyu.admin.utils.SessionUtil;
+import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.AppAuthData;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.exception.CommonErrorCode;
@@ -86,10 +89,13 @@ public final class AppAuthPathStatusIntegrationTest extends AbstractSpringIntegr
     @BeforeEach
     public void clearListener() {
         clearInvocations(listener);
+        // replacing a stored appParam is authorized in the service, and this test calls it without a login
+        SessionUtil.setLocalVisitor(UserInfo.builder().userId("1").userName(AdminConstants.ADMIN_NAME).build());
     }
 
     @AfterEach
     public void cleanup() {
+        SessionUtil.clean();
         for (String authId : authIds) {
             authPathMapper.deleteByAuthId(authId);
             authParamMapper.deleteByAuthId(authId);

@@ -43,6 +43,7 @@ import org.apache.shenyu.admin.model.vo.AppAuthListVO;
 import org.apache.shenyu.admin.model.vo.AppAuthVO;
 import org.apache.shenyu.admin.model.vo.AuthPathVO;
 import org.apache.shenyu.admin.service.impl.AppAuthServiceImpl;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.AppAuthData;
@@ -51,6 +52,7 @@ import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.exception.CommonErrorCode;
 import org.apache.shenyu.common.utils.SignUtils;
 import org.apache.shenyu.common.utils.UUIDUtils;
+import org.apache.shiro.authz.UnauthorizedException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -78,6 +80,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -85,6 +88,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -115,6 +119,9 @@ public final class AppAuthServiceTest {
 
     @Mock
     private AppAuthRequestMapper appAuthRequestMapper;
+
+    @Mock
+    private NamespacePermissionResolver namespacePermissionResolver;
 
     private final AppAuthDO appAuthDO = buildAppAuthDO();
 
@@ -193,6 +200,7 @@ public final class AppAuthServiceTest {
         verify(eventPublisher).publishEvent(eventCaptor.capture());
         assertEquals(ConfigGroupEnum.APP_AUTH, eventCaptor.getValue().getGroupKey());
         assertEquals(DataEventTypeEnum.UPDATE, ReflectionTestUtils.invokeMethod(eventCaptor.getValue(), "getEventType"));
+        verify(namespacePermissionResolver).requirePermission(appAuthDO.getNamespaceId(), "system:authen:edit");
     }
 
     @Test
@@ -210,6 +218,27 @@ public final class AppAuthServiceTest {
         assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, result.getMessage());
         verify(authParamMapper, never()).update(any());
         verify(authParamMapper, never()).save(any());
+        verifyNoInteractions(namespacePermissionResolver);
+    }
+
+    @Test
+    public void testApplyUpdateRejectsAppParamReplacementWithoutEditPermission() {
+        final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
+        authApplyDTO.setOpen(null);
+        authApplyDTO.setPathList(null);
+        authApplyDTO.setAppParam("{\"env\":\"updated\"}");
+        final AuthParamDO existingParam = AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), "{\"env\":\"old\"}");
+        given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
+        given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName())).willReturn(existingParam);
+        doThrow(new UnauthorizedException("no edit permission"))
+                .when(namespacePermissionResolver).requirePermission(appAuthDO.getNamespaceId(), "system:authen:edit");
+
+        assertThrows(UnauthorizedException.class, () -> appAuthService.applyUpdate(authApplyDTO));
+
+        verify(appAuthMapper, never()).updateSelective(any());
+        verify(authParamMapper, never()).update(any());
+        verify(authParamMapper, never()).save(any());
+        verifyNoInteractions(eventPublisher);
     }
 
     @Test
