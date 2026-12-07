@@ -132,6 +132,7 @@ public class RewritePlugin extends AbstractShenyuPlugin {
     /**
      * Apply {@code replacement} like {@link Matcher#replaceAll(String)}, but treat an absent optional
      * named group as empty text instead of the literal {@code "null"} that RE2J inserts for {@code ${name}}.
+     * A backslash-escaped {@code ${name}} stays literal.
      *
      * @param pattern compiled rewrite regex
      * @param input request path
@@ -150,7 +151,7 @@ public class RewritePlugin extends AbstractShenyuPlugin {
             String expanded = replacement;
             for (final String name : pattern.namedGroups().keySet()) {
                 if (Objects.isNull(matcher.group(name))) {
-                    expanded = expanded.replace("${" + name + "}", "");
+                    expanded = blankUnescapedNamedReference(expanded, name);
                 }
             }
             matcher.appendReplacement(result, expanded);
@@ -160,6 +161,52 @@ public class RewritePlugin extends AbstractShenyuPlugin {
         }
         matcher.appendTail(result);
         return result.toString();
+    }
+
+    /**
+     * Drop unescaped {@code ${name}} references for a group that did not participate.
+     * {@code String#replace} would also delete the token inside a backslash-escaped reference, and
+     * {@link Matcher#appendReplacement} would then treat the leftover backslash as an escape.
+     * An odd number of preceding backslashes escapes the dollar sign, matching appendReplacement.
+     *
+     * @param template rewrite template
+     * @param name named group that did not participate
+     * @return template with that unescaped reference removed
+     */
+    private static String blankUnescapedNamedReference(final String template, final String name) {
+        final String token = "${" + name + "}";
+        final StringBuilder expanded = new StringBuilder(template.length());
+        int start = 0;
+        int found = template.indexOf(token, start);
+        while (found >= 0) {
+            final int tokenEnd = found + token.length();
+            if (isEscapedDollar(template, found)) {
+                expanded.append(template, start, tokenEnd);
+            } else {
+                expanded.append(template, start, found);
+            }
+            start = tokenEnd;
+            found = template.indexOf(token, start);
+        }
+        expanded.append(template, start, template.length());
+        return expanded.toString();
+    }
+
+    /**
+     * Tell whether the dollar sign at {@code dollar} is escaped by a preceding backslash.
+     *
+     * @param template rewrite template
+     * @param dollar index of the dollar sign that opens a named reference
+     * @return true when an odd run of backslashes immediately precedes that dollar sign
+     */
+    private static boolean isEscapedDollar(final String template, final int dollar) {
+        int slashCount = 0;
+        int cursor = dollar - 1;
+        while (cursor >= 0 && template.charAt(cursor) == '\\') {
+            slashCount++;
+            cursor--;
+        }
+        return slashCount % 2 == 1;
     }
 
     @Override

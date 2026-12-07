@@ -163,6 +163,20 @@ public final class RewritePluginTest {
     }
 
     @Test
+    public void shouldPreserveEscapedNamedGroupLiteralWhenOptionalGroupIsAbsent() {
+        RuleData data = new RuleData();
+        // The parsed replacement is /out/$1/\${page}/tail. The backslash keeps ${page} literal.
+        data.setHandle("{\"regex\":\"^/orders/(?<id>[0-9]+)(?:/(?<page>[0-9]+))?$\",\"replace\":\"/out/$1/\\\\${page}/tail\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        ServerWebExchange order = MockServerWebExchange.from(MockServerHttpRequest.get("/orders/7").build());
+        when(chain.execute(order)).thenReturn(Mono.empty());
+
+        StepVerifier.create(rewritePlugin.doExecute(order, chain, new SelectorData(), data)).verifyComplete();
+
+        assertEquals("/out/7/${page}/tail", order.getAttribute(Constants.REWRITE_URI));
+    }
+
+    @Test
     public void shouldRewriteBoundedNamedCaptureGroup() {
         RuleData data = new RuleData();
         data.setHandle("{\"regex\":\"^/orders/(?<id>[0-9]{4})$\",\"replace\":\"/items/${id}\"}");
