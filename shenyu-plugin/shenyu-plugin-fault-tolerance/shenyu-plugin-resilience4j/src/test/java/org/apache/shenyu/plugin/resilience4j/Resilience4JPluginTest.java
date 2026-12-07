@@ -31,6 +31,7 @@ import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.resilience4j.executor.CombinedExecutor;
 import org.apache.shenyu.plugin.resilience4j.executor.RateLimiterExecutor;
+import org.apache.shenyu.plugin.resilience4j.factory.Resilience4JRegistryFactory;
 import org.apache.shenyu.plugin.resilience4j.handler.Resilience4JHandler;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.MethodOrderer;
@@ -94,7 +95,6 @@ public final class Resilience4JPluginTest {
         data.setId("SHENYU");
         Resilience4JHandle resilience4JHandle = GsonUtils.getGson().fromJson(HANDLER, Resilience4JHandle.class);
         Resilience4JHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(data), resilience4JHandle);
-        when(data.getHandle()).thenReturn(HANDLER);
         when(chain.execute(exchange)).thenReturn(Mono.empty());
         SelectorData selectorData = mock(SelectorData.class);
         StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, data)).expectSubscription().verifyComplete();
@@ -111,7 +111,6 @@ public final class Resilience4JPluginTest {
         CombinedExecutor combinedExecutor = mock(CombinedExecutor.class);
         resilience4JPlugin = new Resilience4JPlugin(combinedExecutor, new RateLimiterExecutor());
         Mono mono = Mono.error(RequestNotPermitted.createRequestNotPermitted(rateLimiter)).onErrorResume(Mono::error);
-        when(data.getHandle()).thenReturn(HANDLER);
         when(chain.execute(exchange)).thenReturn(mono);
         SelectorData selectorData = mock(SelectorData.class);
         StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, data)).expectSubscription().expectError().verify();
@@ -133,7 +132,6 @@ public final class Resilience4JPluginTest {
             }
             return Mono.error(throwable);
         });
-        when(data.getHandle()).thenReturn(HANDLER);
         when(chain.execute(exchange)).thenReturn(mono);
         when(data.getSelectorId()).thenReturn("circuitBreaker");
         when(data.getId()).thenReturn("ruleData");
@@ -144,5 +142,24 @@ public final class Resilience4JPluginTest {
                 .expectError()
                 .verify();
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exchange.getResponse().getStatusCode());
+    }
+
+    @Test
+    public void nonContinuedSelectorDefaultRuleTest() {
+        SelectorData selectorData = SelectorData.builder().id("nonContinuedSelector").continued(false).build();
+        Resilience4JHandler handler = new Resilience4JHandler();
+        handler.handlerSelector(selectorData);
+        // AbstractShenyuPlugin passes a synthetic default rule without a handle for a non-continued selector
+        RuleData defaultRule = new RuleData();
+        defaultRule.setSelectorId(selectorData.getId());
+        defaultRule.setId(Constants.DEFAULT_RULE);
+        resilience4JPlugin = new Resilience4JPlugin(new CombinedExecutor(), new RateLimiterExecutor());
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        try {
+            StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, defaultRule)).expectSubscription().verifyComplete();
+        } finally {
+            handler.removeSelector(selectorData);
+            Resilience4JRegistryFactory.remove(CacheKeyUtils.INST.getKey(defaultRule));
+        }
     }
 }

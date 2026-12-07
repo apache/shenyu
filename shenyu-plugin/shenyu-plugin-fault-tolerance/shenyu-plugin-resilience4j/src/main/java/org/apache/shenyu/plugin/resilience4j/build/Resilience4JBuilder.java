@@ -21,10 +21,7 @@ import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import io.github.resilience4j.core.IntervalFunction;
 import io.github.resilience4j.ratelimiter.RateLimiterConfig;
 import io.github.resilience4j.timelimiter.TimeLimiterConfig;
-import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.convert.rule.Resilience4JHandle;
-import org.apache.shenyu.common.utils.GsonUtils;
-import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.resilience4j.conf.Resilience4JConf;
 
 import java.time.Duration;
@@ -40,11 +37,11 @@ public final class Resilience4JBuilder {
     /**
      * build.
      *
-     * @param ruleData the ruleData
+     * @param id the rule cache key, used as the registry id
+     * @param handle the cached rule handle, which may be the default handle of a non-continued selector
      * @return Resilience4JConf
      */
-    public static Resilience4JConf build(final RuleData ruleData) {
-        Resilience4JHandle handle = GsonUtils.getGson().fromJson(ruleData.getHandle(), Resilience4JHandle.class);
+    public static Resilience4JConf build(final String id, final Resilience4JHandle handle) {
         handle.checkData(handle);
         CircuitBreakerConfig circuitBreakerConfig = null;
         if (handle.getCircuitEnable() == 1) {
@@ -65,6 +62,6 @@ public final class Resilience4JBuilder {
                 .limitForPeriod(handle.getLimitForPeriod())
                 .timeoutDuration(Duration.ofMillis(handle.getTimeoutDurationRate()))
                 .limitRefreshPeriod(Duration.ofMillis(handle.getLimitRefreshPeriod())).build();
-        return new Resilience4JConf(CacheKeyUtils.INST.getKey(ruleData), handle.getFallbackUri(), rateLimiterConfig, timeLimiterConfig, circuitBreakerConfig);
+        return new Resilience4JConf(id, handle.getFallbackUri(), rateLimiterConfig, timeLimiterConfig, circuitBreakerConfig);
     }
 }

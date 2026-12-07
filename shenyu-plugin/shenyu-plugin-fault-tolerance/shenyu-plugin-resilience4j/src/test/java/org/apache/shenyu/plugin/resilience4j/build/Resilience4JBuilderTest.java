@@ -17,7 +17,8 @@
 
 package org.apache.shenyu.plugin.resilience4j.build;
 
-import org.apache.shenyu.common.dto.RuleData;
+import org.apache.shenyu.common.dto.convert.rule.Resilience4JHandle;
+import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.resilience4j.conf.Resilience4JConf;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -27,11 +28,21 @@ import org.junit.jupiter.api.Test;
  */
 public final class Resilience4JBuilderTest {
 
+    private static final String ID = "selector_rule";
+
     @Test
     public void testBuild() {
-        RuleData ruleData = new RuleData();
-        ruleData.setHandle("{\"circuitEnable\":\"1\"}");
-        Resilience4JConf resilience4JConf = Resilience4JBuilder.build(ruleData);
+        Resilience4JHandle handle = GsonUtils.getGson().fromJson("{\"circuitEnable\":\"1\"}", Resilience4JHandle.class);
+        Resilience4JConf resilience4JConf = Resilience4JBuilder.build(ID, handle);
+        Assertions.assertEquals(ID, resilience4JConf.getId());
         Assertions.assertNotNull(resilience4JConf.getCircuitBreakerConfig());
+    }
+
+    @Test
+    public void testBuildFromDefaultHandle() {
+        Resilience4JConf resilience4JConf = Resilience4JBuilder.build(ID, Resilience4JHandle.newDefaultInstance());
+        Assertions.assertEquals(ID, resilience4JConf.getId());
+        Assertions.assertNull(resilience4JConf.getCircuitBreakerConfig());
+        Assertions.assertNotNull(resilience4JConf.getRateLimiterConfig());
     }
 }

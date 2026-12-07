@@ -63,25 +63,26 @@ public class Resilience4JPlugin extends AbstractShenyuPlugin {
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
         final ShenyuContext shenyuContext = exchange.getAttribute(Constants.CONTEXT);
         Objects.requireNonNull(shenyuContext);
-        Resilience4JHandle resilience4JHandle = Resilience4JHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(rule));
+        String key = CacheKeyUtils.INST.getKey(rule);
+        Resilience4JHandle resilience4JHandle = Resilience4JHandler.CACHED_HANDLE.get().obtainHandle(key);
         if (Objects.isNull(resilience4JHandle)) {
             return chain.execute(exchange);
         }
-        resilience4JHandle.checkData(resilience4JHandle);
+        // build from the cached handle: the default rule of a non-continued selector carries no handle JSON
+        Resilience4JConf conf = Resilience4JBuilder.build(key, resilience4JHandle);
         if (resilience4JHandle.getCircuitEnable() == 1) {
-            return combined(exchange, chain, rule);
+            return combined(exchange, chain, conf);
         }
-        return rateLimiter(exchange, chain, rule);
+        return rateLimiter(exchange, chain, conf);
     }
 
-    private Mono<Void> rateLimiter(final ServerWebExchange exchange, final ShenyuPluginChain chain, final RuleData rule) {
+    private Mono<Void> rateLimiter(final ServerWebExchange exchange, final ShenyuPluginChain chain, final Resilience4JConf conf) {
         return ratelimiterExecutor.run(
-                chain.execute(exchange), fallback(ratelimiterExecutor, exchange, null), Resilience4JBuilder.build(rule))
+                chain.execute(exchange), fallback(ratelimiterExecutor, exchange, null), conf)
                 .onErrorResume(throwable -> ratelimiterExecutor.withoutFallback(exchange, throwable));
     }
 
-    private Mono<Void> combined(final ServerWebExchange exchange, final ShenyuPluginChain chain, final RuleData rule) {
-        Resilience4JConf conf = Resilience4JBuilder.build(rule);
+    private Mono<Void> combined(final ServerWebExchange exchange, final ShenyuPluginChain chain, final Resilience4JConf conf) {
         return combinedExecutor.run(
                 chain.execute(exchange).doOnSuccess(v -> {
                     HttpStatusCode status = exchange.getResponse().getStatusCode();
