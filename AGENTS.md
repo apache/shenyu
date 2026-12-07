@@ -82,7 +82,12 @@ python3 .github/scripts/check-new-code-quality.py --base origin/master --checkst
 
 ### Coding agent attribution
 
-When you create a commit as a coding agent, append these two Git trailers to the commit message after a blank line. When you open a PR, include the same fields in the PR description under **Problem and change**.
+Every contributor should include two declarations under **Problem and change** in the PR description:
+
+- `Submitted-By: human` or `Submitted-By: coding-agent` identifies who performed the action that opened the PR. An agent that runs `gh pr create` using a contributor's account declares `coding-agent`.
+- `AI-Assisted: yes` or `AI-Assisted: no` records whether a coding agent helped prepare or submit the change. A contributor who uses an agent to write a patch and then opens the PR personally declares `human` and `yes`. An agent opening the PR always declares `yes`.
+
+For `AI-Assisted: yes`, include the following fields in the PR description for each contributing agent. When you create a commit as a coding agent, also append your two Git trailers to the commit message after a blank line.
 
 ```text
 Coding-Agent: <coding tool name>
@@ -90,6 +95,16 @@ Model: <model identifier reported by the tool>
 ```
 
 Use the identifier visible for the current run. If the tool exposes only a routing alias, record that alias. If it exposes no identifier, write `Model: unknown`.
+
+### Agent memory at submission
+
+For an AI-assisted PR, include an **Agent memory** section in the PR description. Use the client's record of persistent memory entries actually loaded by the contributing run up to submission (or handoff to the contributor). This disclosure concerns retrieved memory, separate from the PR rationale and IssueSpec.
+
+- For entries you are authorized to publish, include the original text as loaded and its source and revision or content hash when available. Put long records in a collapsible section.
+- For a private entry, write `withheld`. Omit private text, identifying paths, conversation history and credentials.
+- Write `none` when the client records that no entries were loaded. Write `unavailable` when the client cannot observe or export the record. Keep these states distinct and never reconstruct an entry from recollection.
+
+These fields are contributor declarations. If attribution is missing, ask the contributor to clarify it. The GitHub account and the style of the patch alone cannot establish who submitted it.
 
 ## Architecture
 
