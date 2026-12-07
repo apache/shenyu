@@ -252,11 +252,48 @@ public final class EurekaInstanceRegisterRepositoryTest {
 
     @Test
     public void testDifferentInstanceIdsOnlyPublishAddAndDelete() throws ReflectiveOperationException {
-        ChangedEventListener listener = notifyChange(Collections.singletonList(newInstance("instance-1")), Collections.singletonList(newInstance("instance-2")));
+        ChangedEventListener listener = notifyChange(
+                Collections.singletonList(newInstance("instance-1", "10.0.0.1", 8080)),
+                Collections.singletonList(newInstance("instance-2", "10.0.0.2", 8080)));
         ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
         verify(listener).onEvent(eq("SHENYU-INSTANCES"), anyString(), eq(ChangedEventListener.Event.ADDED));
         verify(listener).onEvent(eq("SHENYU-INSTANCES"), payload.capture(), eq(ChangedEventListener.Event.DELETED));
         assertEquals(1.0, GsonUtils.getInstance().fromJson(payload.getValue(), Map.class).get("status"));
+        verifyNoMoreInteractions(listener);
+    }
+
+    @Test
+    public void testSameAddressRestartSkipsDeleteAndEmitsUpdated() throws ReflectiveOperationException {
+        InstanceInfo replacement = newInstance("id-b", "10.0.0.1", 8080);
+        replacement.getMetadata().put("protocol", "https://");
+        replacement.getMetadata().put("weight", "20");
+        ChangedEventListener listener = notifyChange(
+                Collections.singletonList(newInstance("id-a", "10.0.0.1", 8080)),
+                Collections.singletonList(replacement));
+        ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+        verify(listener).onEvent(eq("SHENYU-INSTANCES"), payload.capture(), eq(ChangedEventListener.Event.UPDATED));
+        Map<?, ?> updated = GsonUtils.getInstance().fromJson(payload.getValue(), Map.class);
+        assertEquals("10.0.0.1:8080", updated.get("url"));
+        assertEquals("https://", updated.get("protocol"));
+        assertEquals("20", updated.get("weight"));
+        verifyNoMoreInteractions(listener);
+    }
+
+    @Test
+    public void testAddressReuseDuringRelocationSkipsDeleteAndEmitsUpdated() throws ReflectiveOperationException {
+        InstanceInfo takeover = newInstance("id-b", "10.0.0.1", 8080);
+        takeover.getMetadata().put("protocol", "https://");
+        ChangedEventListener listener = notifyChange(
+                Collections.singletonList(newInstance("id-a", "10.0.0.1", 8080)),
+                List.of(newInstance("id-a", "10.0.0.2", 8080), takeover));
+        ArgumentCaptor<String> addedPayload = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> updatedPayload = ArgumentCaptor.forClass(String.class);
+        verify(listener).onEvent(eq("SHENYU-INSTANCES"), addedPayload.capture(), eq(ChangedEventListener.Event.ADDED));
+        verify(listener).onEvent(eq("SHENYU-INSTANCES"), updatedPayload.capture(), eq(ChangedEventListener.Event.UPDATED));
+        assertEquals("10.0.0.2:8080", GsonUtils.getInstance().fromJson(addedPayload.getValue(), Map.class).get("url"));
+        Map<?, ?> updated = GsonUtils.getInstance().fromJson(updatedPayload.getValue(), Map.class);
+        assertEquals("10.0.0.1:8080", updated.get("url"));
+        assertEquals("https://", updated.get("protocol"));
         verifyNoMoreInteractions(listener);
     }
 

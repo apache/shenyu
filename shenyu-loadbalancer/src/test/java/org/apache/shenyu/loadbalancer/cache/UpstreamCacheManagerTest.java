@@ -19,6 +19,7 @@ package org.apache.shenyu.loadbalancer.cache;
 
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
+import org.apache.shenyu.loadbalancer.entity.UpstreamIdentity;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Test;
@@ -776,6 +777,53 @@ public class UpstreamCacheManagerTest {
         Assertions.assertEquals(50, http.getWeight());
         Assertions.assertEquals("https://", https.getProtocol());
         Assertions.assertEquals(20, https.getWeight());
+        manager.removeByKey(selectorId);
+    }
+
+    @Test
+    @Order(18)
+    public void testDiscoveryPublishesSnapshotOnce() {
+        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final String selectorId = "DISCOVERY_SINGLE_PUBLICATION_TEST";
+        final Upstream removed = Upstream.builder().protocol("http://").url("removed:8080").healthCheckEnabled(false).build();
+        final Upstream kept = Upstream.builder().protocol("http://").url("kept:8080").healthCheckEnabled(false).build();
+        manager.submitDiscovery(selectorId, List.of(removed, kept));
+
+        final List<Integer> observedSizes = new ArrayList<>();
+        final Upstream keptUpdate = Upstream.builder().protocol("http://").url("kept:8080").healthCheckEnabled(false).build();
+        // The metadata copy runs after stale upstreams are removed and before new ones are added.
+        keptUpdate.setMetadata(new HashMap<>() {
+            @Override
+            public int size() {
+                observedSizes.add(manager.findUpstreamListBySelectorId(selectorId).size());
+                return super.size();
+            }
+        });
+        final Upstream added = Upstream.builder().protocol("http://").url("added:8080").healthCheckEnabled(false).build();
+        manager.submitDiscovery(selectorId, List.of(keptUpdate, added));
+
+        Assertions.assertFalse(observedSizes.isEmpty());
+        observedSizes.forEach(size -> Assertions.assertEquals(2, size));
+        Assertions.assertEquals(2, manager.findUpstreamListBySelectorId(selectorId).size());
+        manager.removeByKey(selectorId);
+    }
+
+    @Test
+    @Order(19)
+    public void testDiscoverySameProtocolKeepsCachedIdentity() {
+        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final String selectorId = "DISCOVERY_SAME_PROTOCOL_IDENTITY_TEST";
+        final Upstream existing = Upstream.builder().protocol("http://").url("same-proto:8080")
+                .weight(10).healthCheckEnabled(false).build();
+        manager.submitDiscovery(selectorId, List.of(existing));
+        final UpstreamIdentity initialIdentity = existing.identity();
+
+        final Upstream updated = Upstream.builder().protocol("http://").url("same-proto:8080")
+                .weight(25).healthCheckEnabled(false).build();
+        manager.submitDiscovery(selectorId, List.of(updated));
+
+        Assertions.assertSame(initialIdentity, existing.identity());
+        Assertions.assertEquals(25, existing.getWeight());
         manager.removeByKey(selectorId);
     }
 

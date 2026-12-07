@@ -45,7 +45,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -191,24 +193,41 @@ public class EurekaInstanceRegisterRepository implements ShenyuInstanceRegisterR
     }
 
     private void compareInstances(final Set<InstanceInfo> previousInstances, final Set<InstanceInfo> currentInstances, final ChangedEventListener listener) {
-        Map<String, InstanceInfo> previousById = previousInstances.stream()
-                .collect(Collectors.toMap(InstanceInfo::getInstanceId, instance -> instance));
+        Map<String, InstanceInfo> previousById = new HashMap<>();
+        previousInstances.forEach(instance -> previousById.putIfAbsent(instance.getId(), instance));
+        Set<String> previousAddresses = previousInstances.stream().map(this::addressOf).collect(Collectors.toSet());
+        Set<String> currentAddresses = currentInstances.stream().map(this::addressOf).collect(Collectors.toSet());
+        List<InstanceInfo> removed = new ArrayList<>();
         for (InstanceInfo current : currentInstances) {
-            InstanceInfo previous = previousById.remove(current.getInstanceId());
+            InstanceInfo previous = previousById.remove(current.getId());
             if (Objects.isNull(previous)) {
-                listener.onEvent(current.getAppName(), buildUpstreamJsonFromInstance(current), ChangedEventListener.Event.ADDED);
-            } else if (!Objects.equals(previous.getIPAddr(), current.getIPAddr()) || previous.getPort() != current.getPort()) {
-                listener.onEvent(current.getAppName(), buildUpstreamJsonFromInstance(current), ChangedEventListener.Event.ADDED);
-                previous.setStatus(InstanceInfo.InstanceStatus.DOWN);
-                listener.onEvent(previous.getAppName(), buildUpstreamJsonFromInstance(previous), ChangedEventListener.Event.DELETED);
+                listener.onEvent(current.getAppName(), buildUpstreamJsonFromInstance(current), upsertEvent(previousAddresses, current));
+            } else if (!addressOf(previous).equals(addressOf(current))) {
+                listener.onEvent(current.getAppName(), buildUpstreamJsonFromInstance(current), upsertEvent(previousAddresses, current));
+                removed.add(previous);
             } else if (!buildUpstreamJsonFromInstance(current).equals(buildUpstreamJsonFromInstance(previous))) {
                 listener.onEvent(current.getAppName(), buildUpstreamJsonFromInstance(current), ChangedEventListener.Event.UPDATED);
             }
         }
-        for (InstanceInfo previous : previousById.values()) {
+        removed.addAll(previousById.values());
+        for (InstanceInfo previous : removed) {
+            if (currentAddresses.contains(addressOf(previous))) {
+                // The address is still served by a current instance; deleting by url would drop it.
+                continue;
+            }
             previous.setStatus(InstanceInfo.InstanceStatus.DOWN);
             listener.onEvent(previous.getAppName(), buildUpstreamJsonFromInstance(previous), ChangedEventListener.Event.DELETED);
         }
+    }
+
+    private ChangedEventListener.Event upsertEvent(final Set<String> previousAddresses, final InstanceInfo current) {
+        return previousAddresses.contains(addressOf(current))
+                ? ChangedEventListener.Event.UPDATED
+                : ChangedEventListener.Event.ADDED;
+    }
+
+    private String addressOf(final InstanceInfo instance) {
+        return instance.getIPAddr() + ":" + instance.getPort();
     }
 
     private String buildUpstreamJsonFromInstance(final InstanceInfo instanceInfo) {
