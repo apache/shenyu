@@ -71,6 +71,10 @@ Example rule handle:
   operator names them. Every shadow request carries `X-Shenyu-Shadow: true`.
 - A slow, failing or unavailable shadow target cannot delay, replace or alter
   the primary response.
+- The shadow client advertises gzip and decodes compressed shadow responses
+  before comparison. The decoded copy is bounded by `maxResponseBodyBytes`; once
+  the copy is truncated the remaining response is cancelled instead of being
+  drained.
 - The primary response body is observed while it is written, without buffering,
   delaying or releasing primary buffers.
 - A full queue drops the sample; a shadow attempt honours `timeoutMillis`;
@@ -85,6 +89,8 @@ exchange terminated:
 - Every header in `compareHeaders` must have the same values on both sides.
 - JSON bodies are compared structurally, ignoring `ignoreJsonPaths`; other
   bodies are compared byte for byte.
+- Compressed shadow responses are decoded before these rules apply. The bound
+  applies to the decoded bytes, and reading stops once it is crossed.
 - Latency is measured separately for both sides and never used as a match
   criterion.
 
@@ -147,9 +153,11 @@ The module tests cover:
 - a real shadow target (WireMock): mirroring with the shadow marker header,
   `MATCH`/`MISMATCH` reporting, a timeout reported as `SHADOW_FAILED`, non-blocking
   dispatch and queue overflow;
+- compressed shadow responses: gzip is advertised and decoded before comparison,
+  and a decoded body past `maxResponseBodyBytes` is reported as `TRUNCATED` with
+  the copy stopped at the bound and the remaining response cancelled;
 - rejection after close, and isolation of a malformed task that cannot be turned
   into a request.
 
-Not covered here: live-cluster measurement of the primary path (#7650), response
-decompression limits (the platform HTTP client applies its own bounds) and an
+Not covered here: live-cluster measurement of the primary path (#7650) and an
 official integration/e2e suite run. Those remain follow-ups.
