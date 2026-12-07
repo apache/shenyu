@@ -22,12 +22,15 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.PluginHandlerEventEnum;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.utils.TraceIdUtils;
+import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.plugin.base.cache.PluginHandlerEvent;
+import org.apache.shenyu.plugin.base.utils.ResponseCachePolicy;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -81,7 +84,7 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
      */
     public ShenyuWebHandler(final List<ShenyuPlugin> plugins, final ShenyuLoaderService shenyuLoaderService, final ShenyuConfig shenyuConfig) {
         this.sourcePlugins = new ArrayList<>(plugins);
-        this.plugins = new ArrayList<>(plugins);
+        this.plugins = orderResponseCache(new ArrayList<>(plugins));
         this.shenyuLoaderService = shenyuLoaderService;
         ShenyuConfig.Scheduler config = shenyuConfig.getScheduler();
         this.scheduled = config.getEnabled();
@@ -138,6 +141,10 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
     public Mono<Void> handle(@NonNull final ServerWebExchange exchange) {
         return Mono.defer(() -> {
             before(exchange);
+            if (ResponseCachePolicy.requiresOrigin(exchange.getRequest())) {
+                // Preserve the original request's restrictions across downstream header and method rewrites.
+                exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
+            }
             Mono<Void> execute = new DefaultShenyuPluginChain(plugins).execute(exchange);
             if (scheduled) {
                 execute = execute.subscribeOn(scheduler);
@@ -266,6 +273,36 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
             return Optional.ofNullable(pluginData).map(PluginData::getSort).orElse(plugin.getOrder());
         }));
         list.sort(Comparator.comparingLong(plugin -> pluginSortMap.get(plugin.named())));
+        return orderResponseCache(list);
+    }
+
+    private List<ShenyuPlugin> orderResponseCache(final List<ShenyuPlugin> list) {
+        int cacheIndex = -1;
+        for (int i = 0; i < list.size(); i++) {
+            if (PluginEnum.CACHE.getName().equals(list.get(i).named())) {
+                cacheIndex = i;
+                break;
+            }
+        }
+        if (cacheIndex < 0) {
+            return list;
+        }
+        int lastSecurityIndex = cacheIndex;
+        for (int i = cacheIndex + 1; i < list.size(); i++) {
+            if (ResponseCachePolicy.isSecurityPlugin(list.get(i).named())) {
+                lastSecurityIndex = i;
+            }
+        }
+        for (int i = cacheIndex + 1; i < lastSecurityIndex; i++) {
+            if (ResponseCachePolicy.isResponsePlugin(list.get(i).named())) {
+                return list;
+            }
+        }
+        if (lastSecurityIndex > cacheIndex) {
+            // A cache hit must not short-circuit security, including with persisted legacy sort values.
+            ShenyuPlugin cache = list.remove(cacheIndex);
+            list.add(lastSecurityIndex, cache);
+        }
         return list;
     }
 
@@ -335,6 +372,15 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
                     boolean skip = plugin.skip(exchange);
                     if (skip) {
                         return this.execute(exchange);
+                    }
+                    if (ResponseCachePolicy.isAuthenticationPlugin(plugin.named())
+                            && (!(plugin instanceof AbstractShenyuPlugin) || ResponseCachePolicy.isCustomAuthenticationPlugin(plugin.named()))) {
+                        exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
+                    }
+                    if (PluginEnum.CACHE.getName().equals(plugin.named()) && plugins.subList(index, plugins.size()).stream()
+                            .anyMatch(candidate -> ResponseCachePolicy.isSecurityPlugin(candidate.named()))) {
+                        // Metadata may change after this request captured its plugin order.
+                        exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
                     }
                     try {
                         plugin.before(exchange);
