@@ -20,6 +20,7 @@ package org.apache.shenyu.plugin.resilience4j;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.ratelimiter.RateLimiter;
+import io.github.resilience4j.ratelimiter.RateLimiterConfig;
 import io.github.resilience4j.ratelimiter.RequestNotPermitted;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
@@ -28,6 +29,9 @@ import org.apache.shenyu.common.dto.convert.rule.Resilience4JHandle;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
+import org.apache.shenyu.plugin.api.result.ShenyuResult;
+import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.resilience4j.executor.CombinedExecutor;
 import org.apache.shenyu.plugin.resilience4j.executor.RateLimiterExecutor;
@@ -40,6 +44,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
@@ -47,7 +52,10 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.time.Duration;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -160,6 +168,43 @@ public final class Resilience4JPluginTest {
         } finally {
             handler.removeSelector(selectorData);
             Resilience4JRegistryFactory.remove(CacheKeyUtils.INST.getKey(defaultRule));
+        }
+    }
+
+    @Test
+    public void nonContinuedSelectorDefaultRuleRejectsOverLimitTest() {
+        ConfigurableApplicationContext context = mock(ConfigurableApplicationContext.class);
+        when(context.getBean(ShenyuResult.class)).thenReturn(new DefaultShenyuResult());
+        SpringBeanUtils.getInstance().setApplicationContext(context);
+        SelectorData selectorData = SelectorData.builder().id("nonContinuedLimitedSelector").continued(false).build();
+        Resilience4JHandler handler = new Resilience4JHandler();
+        handler.handlerSelector(selectorData);
+        RuleData defaultRule = new RuleData();
+        defaultRule.setSelectorId(selectorData.getId());
+        defaultRule.setId(Constants.DEFAULT_RULE);
+        String key = CacheKeyUtils.INST.getKey(defaultRule);
+        resilience4JPlugin = new Resilience4JPlugin(new CombinedExecutor(), new RateLimiterExecutor());
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        try {
+            StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, defaultRule)).expectSubscription().verifyComplete();
+            // the first request registered the limiter, so the registry returns it whatever config is passed here
+            RateLimiter limiter = Resilience4JRegistryFactory.rateLimiter(key, RateLimiterConfig.ofDefaults());
+            RateLimiterConfig config = limiter.getRateLimiterConfig();
+            assertEquals(Constants.LIMIT_FOR_PERIOD, config.getLimitForPeriod());
+            assertEquals(Duration.ofMillis(Constants.LIMIT_REFRESH_PERIOD), config.getLimitRefreshPeriod());
+            assertEquals(Duration.ofMillis(Constants.TIMEOUT_DURATION_RATE), config.getTimeoutDuration());
+            // reserve every permit the limiter can still grant within its timeout, so the next request cannot wait for one
+            long reserved = 0;
+            while (limiter.reservePermission() >= 0) {
+                reserved++;
+            }
+            assertTrue(reserved >= Constants.LIMIT_FOR_PERIOD - 1);
+            StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, defaultRule)).expectSubscription().verifyComplete();
+            assertEquals(HttpStatus.TOO_MANY_REQUESTS, exchange.getResponse().getStatusCode());
+        } finally {
+            handler.removeSelector(selectorData);
+            Resilience4JRegistryFactory.remove(key);
+            SpringBeanUtils.getInstance().setApplicationContext(null);
         }
     }
 }
