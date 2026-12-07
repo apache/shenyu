@@ -22,19 +22,33 @@ import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.JwtParserBuilder;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
+import io.jsonwebtoken.security.WeakKeyException;
 import org.apache.shenyu.plugin.jwt.exception.ThrowingFunction;
 import org.apache.shenyu.spi.Join;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import javax.crypto.SecretKey;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Objects;
 
 @Join
 public class DefaultJwtPayloadParseStrategy implements JwtPayloadParseStrategy {
 
+    private static final Logger LOG = LoggerFactory.getLogger(DefaultJwtPayloadParseStrategy.class);
+
     @Override
     public Map<String, Object> parse(final String secretKey, final String authorization) {
         JwtParserBuilder jwtParserBuilder = Jwts.parser();
-        jwtParserBuilder.verifyWith(Keys.hmacShaKeyFor(secretKey.getBytes()));
+        SecretKey key;
+        try {
+            key = Keys.hmacShaKeyFor(secretKey.getBytes(StandardCharsets.UTF_8));
+        } catch (WeakKeyException e) {
+            LOG.warn("JWT plugin secretKey is shorter than the 256-bit (32-byte) HMAC-SHA requirement; treating request as authentication failure: {}", e.getMessage());
+            return null;
+        }
+        jwtParserBuilder.verifyWith(key);
         JwtParser jwtParser = jwtParserBuilder.build();
         if (jwtParser.isSigned(authorization)) {
             Jwt jwt = ThrowingFunction.wrap(() -> jwtParser.parse(authorization));
