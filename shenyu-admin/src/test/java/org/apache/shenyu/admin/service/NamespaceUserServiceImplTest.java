@@ -29,6 +29,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -37,6 +39,8 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -89,5 +93,38 @@ public final class NamespaceUserServiceImplTest {
         verify(mapper, times(1)).deleteByNamespaceIdList(namespaceIds);
         verify(machineMembershipCache, times(1)).evict("u1");
         verify(machineMembershipCache, times(1)).evict("u2");
+    }
+
+    @Test
+    public void testDeleteByNamespaceIdsEvictsOnlyAfterCommit() {
+        when(mapper.selectListByNamespaceId("ns-1")).thenReturn(Collections.singletonList(
+                NamespaceUserRelDO.builder().namespaceId("ns-1").userId("u1").build()));
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.deleteByNamespaceIds(Collections.singletonList("ns-1"));
+            verify(mapper).deleteByNamespaceIdList(Collections.singletonList("ns-1"));
+            verify(machineMembershipCache, never()).evict(anyString());
+
+            TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+            verify(machineMembershipCache, times(1)).evict("u1");
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
+    public void testDeleteByNamespaceIdsDoesNotEvictOnRollback() {
+        when(mapper.selectListByNamespaceId("ns-1")).thenReturn(Collections.singletonList(
+                NamespaceUserRelDO.builder().namespaceId("ns-1").userId("u1").build()));
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.deleteByNamespaceIds(Collections.singletonList("ns-1"));
+
+            TransactionSynchronizationManager.getSynchronizations()
+                    .forEach(sync -> sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+            verify(machineMembershipCache, never()).evict(anyString());
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 }

@@ -30,6 +30,8 @@ import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.utils.UUIDUtils;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -94,7 +96,21 @@ public class NamespaceUserServiceImpl implements NamespaceUserService {
             }
         }
         namespaceUserRelMapper.deleteByNamespaceIdList(namespaceIds);
-        affectedUserIds.forEach(machineMembershipCache::evict);
+        evictAfterCommit(affectedUserIds);
+    }
+
+    private void evictAfterCommit(final Set<String> userIds) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            userIds.forEach(machineMembershipCache::evict);
+            return;
+        }
+        // evicting before the commit would let a concurrent load cache the still committed memberships again
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                userIds.forEach(machineMembershipCache::evict);
+            }
+        });
     }
 
     @EventListener(value = NamespaceCreatedEvent.class)
