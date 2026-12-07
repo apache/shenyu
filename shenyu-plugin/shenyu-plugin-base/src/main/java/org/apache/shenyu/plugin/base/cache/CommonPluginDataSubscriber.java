@@ -563,6 +563,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
             if (InitialSyncApplication.isActive()) {
                 throw new IllegalStateException("Initial configuration application failed", e);
             }
+            InitialSyncApplication.reportFailure(e);
             LOG.error("Subscription failed for {} update {}", classData.getClass().getSimpleName(), dataType, e);
             return !(e instanceof LifecycleException failure) || !Set.of(Reason.CAPACITY, Reason.BUSY, Reason.PREPARATION_FAILED).contains(failure.reason());
         }

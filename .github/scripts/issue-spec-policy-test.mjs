@@ -90,6 +90,7 @@ function fixture(t, options = {}) {
     }};
     f.core = {
         info: () => {},
+        warning: message => { f.calls.push({name: 'warning', message}); },
         setOutput: (key, value) => { f.outputs[key] = value; },
         summary: {
             addHeading() { return this; },
@@ -97,7 +98,7 @@ function fixture(t, options = {}) {
             async write() {},
         },
     };
-    f.context = {repo, eventName: 'pull_request_target', payload: {pull_request: {number: 42}}};
+    f.context = {repo, eventName: 'workflow_dispatch', payload: {inputs: {pull_request: '42'}}};
     f.tool = async (binary, args) => {
         f.calls.push({name: 'tool', binary, args});
         if (f.toolError) throw new Error('CLI unavailable');
@@ -181,6 +182,27 @@ test('documentation and fork PRs receive a successful head-bound check without C
     assert.equal(f.calls.find(call => call.name === 'create-check').args.head_sha, f.pr.head.sha);
     assert.equal(f.calls.filter(call => call.name === 'tool').length, 0);
     assert.match(f.summaries[0], /not a test result/);
+});
+
+test('read-only PR advisories report full plans and findings without Check Runs writes', async t => {
+    for (const [body, conclusion] of [[full, 'success'], ['', 'neutral']]) {
+        const f = fixture(t, {body});
+        f.context = {repo, eventName: 'pull_request', payload: {pull_request: {number: 42, head: {sha: f.pr.head.sha}}}};
+        delete f.github.rest.checks;
+        await policy.prepareAdvisory({...f, number: 42});
+        assert.equal((await f.finish()).conclusion, conclusion);
+        assert.ok(f.summaries[0].includes(f.pr.head.sha));
+        assert.equal(f.calls.some(call => call.name === 'warning'), conclusion === 'neutral');
+        assert.match(f.summaries[0], body ? /metadata passed/ : /Set IssueSpec-Mode/);
+    }
+});
+
+test('a read-only run for an obsolete head cannot report a newer revision', async t => {
+    const f = fixture(t);
+    f.context = {repo, eventName: 'pull_request', payload: {pull_request: {head: {sha: 'c'.repeat(40)}}}};
+    delete f.github.rest.checks;
+    await assert.rejects(() => policy.prepareAdvisory({...f, number: 42}), /head has changed/);
+    assert.equal(f.outputs.prepared, undefined);
 });
 
 test('missing metadata is advisory and does not masquerade as a passed policy', async t => {
@@ -350,11 +372,10 @@ test('check publication failure is surfaced instead of claiming success', async 
     await assert.rejects(() => f.run(), /API unavailable/);
 });
 
-test('discovery handles PR and manual triggers with numeric input only', async t => {
+test('discovery handles manual triggers with numeric input only', async t => {
     const f = fixture(t);
     const discover = () => policy.discover(f);
     assert.deepEqual(await discover(), [42]);
-    f.context.eventName = 'workflow_dispatch';
     f.context.payload = {inputs: {pull_request: '43'}};
     assert.deepEqual(await discover(), [43]);
     f.context.payload.inputs.pull_request = '43; touch /tmp/x';
@@ -399,7 +420,8 @@ test('classification comment creation, editing and deletion rerun only the affec
 
 test('repository rollout retains required checks and tests the checker in unprivileged CI', () => {
     const workflow = readFileSync(new URL('.github/workflows/issue-spec-policy.yml', root), 'utf8');
-    assert.match(workflow, /pull_request_target:/);
+    assert.match(workflow, /^  pull_request:$/m);
+    assert.doesNotMatch(workflow, /pull_request_target:/);
     assert.match(workflow, /types: \[created, edited, deleted\]/);
     assert.match(workflow, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
     assert.doesNotMatch(workflow, /pull_request\.head|pull_request\.base|secrets\./);

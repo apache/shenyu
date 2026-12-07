@@ -31,6 +31,8 @@ import org.apache.shenyu.plugin.logging.desensitize.api.matcher.KeyWordMatch;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.http.HttpHeaders;
@@ -122,6 +124,20 @@ public class LoggingServerHttpResponseTest {
         Assertions.assertNull(requestInfo.getRequestBody());
         requestInfo.setRequestBody("late-private-prompt");
         Assertions.assertNull(requestInfo.getRequestBody());
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {Integer.MAX_VALUE, (long) Integer.MAX_VALUE + 1, Long.MAX_VALUE})
+    public void testLargeContentLengthStillProducesAnAccessLog(final long contentLength) {
+        MockServerWebExchange headExchange = MockServerWebExchange.from(MockServerHttpRequest.head("/download"));
+        headExchange.getAttributes().put(Constants.CONTEXT, exchange.getRequiredAttribute(Constants.CONTEXT));
+        LoggingServerHttpResponse<ShenyuRequestLog> response = new LoggingServerHttpResponse<>(headExchange.getResponse(), requestInfo,
+                logCollector, false, Collections.emptySet(), "dataMaskByCharReplace");
+        response.setExchange(headExchange);
+        response.getHeaders().setContentLength(contentLength);
+        response.writeWith(Mono.empty()).block();
+        Mockito.verify(logCollector).collect(requestInfo);
+        Assertions.assertEquals(Integer.MAX_VALUE, requestInfo.getResponseContentLength());
     }
 
     @Test

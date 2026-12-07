@@ -230,9 +230,9 @@ public class LoggingServerHttpResponse<L extends ShenyuRequestLog> extends Serve
      * @param writer        bodyWriter
      */
     private void logResponse(final ShenyuContext shenyuContext, final BodyWriter writer) {
-        if (StringUtils.isNotBlank(getHeaders().getFirst(HttpHeaders.CONTENT_LENGTH))) {
-            String size = StringUtils.defaultIfEmpty(getHeaders().getFirst(HttpHeaders.CONTENT_LENGTH), "0");
-            logInfo.setResponseContentLength(Integer.parseInt(size));
+        String contentLength = getHeaders().getFirst(HttpHeaders.CONTENT_LENGTH);
+        if (StringUtils.isNotBlank(contentLength)) {
+            logInfo.setResponseContentLength((int) Math.min(Long.parseLong(contentLength), Integer.MAX_VALUE));
         } else if (Objects.nonNull(writer)) {
             logInfo.setResponseContentLength(writer.size());
         }
