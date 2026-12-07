@@ -96,13 +96,13 @@ Model: <model identifier reported by the tool>
 
 Use the identifier visible for the current run. If the tool exposes only a routing alias, record that alias. If it exposes no identifier, write `Model: unknown`.
 
-### Agent memory at submission
+### Agent context at submission
 
-For an AI-assisted PR, include an **Agent memory** section in the PR description. Use the client's record of persistent memory entries actually loaded by the contributing run up to submission (or handoff to the contributor). This disclosure concerns retrieved memory, separate from the PR rationale and IssueSpec.
+For an AI-assisted PR, include an **Agent context** section in the PR description. Give reviewers a concise account of the task and the material inputs the agent actually used by the time it opened the PR or handed the change to the contributor:
 
-- For entries you are authorized to publish, include the original text as loaded and its source and revision or content hash when available. Put long records in a collapsible section.
-- For a private entry, write `withheld`. Omit private text, identifying paths, conversation history and credentials.
-- Write `none` when the client records that no entries were loaded. Write `unavailable` when the client cannot observe or export the record. Keep these states distinct and never reconstruct an entry from recollection.
+- State the request and constraints that shaped the change. Link the issue, review comment or public task description when available.
+- Identify the relevant repository instructions, code, tests and other evidence the agent consulted. Use paths, commit SHAs or links; mention a validation result if it affected the change. Refer to details already in the PR rather than repeating them.
+- Disclose what is known even when the client cannot export its full context. Mark material private inputs as `withheld` and material inputs the contributor cannot identify as `unavailable`. Omit credentials, private conversations and internal prompts. A persistent memory entry belongs here only if it informed the change.
 
 These fields are contributor declarations. If attribution is missing, ask the contributor to clarify it. The GitHub account and the style of the patch alone cannot establish who submitted it.
 
