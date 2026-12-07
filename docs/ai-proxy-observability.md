@@ -8,8 +8,8 @@ attempt-lifecycle mapping in
 
 Two rules shape everything below.
 
-- A value that was not observed stays absent. It is never reported as zero, and
-  it is never reported as a success.
+- Treat a missing measurement as unavailable. Do not read it as zero or as a
+  success.
 - A capability the AI Proxy does not have is named as unsupported. It is not
   approximated by a related measurement.
 
@@ -66,9 +66,13 @@ each ratio means over that population.
 subscription that started it to its terminal signal. It includes backoff and
 any fallback, so it is not an upstream generation duration.
 
-`shenyu_agent_ai_attempt_latency_millis` measures one upstream attempt, from
-the moment the attempt started to the moment it finished. It excludes queueing
-and backoff, which belong to the logical request.
+`shenyu_agent_ai_attempt_latency_millis` measures one attempt from registration
+to completion. Registration happens before the transport starts the upstream
+exchange, so the timer includes any connection pool acquisition wait. Retry
+backoff happens between attempts and contributes only to the logical duration. A fallback
+attempt has its own timer. There is no separate metric for pool acquisition
+wait, so the attempt histogram cannot isolate that wait from the rest of the
+attempt.
 
 ## Reliability
 
@@ -107,6 +111,12 @@ failures from upstream errors: a transport timeout and an upstream `504` can
 both be reported as `timeout`, and the counter does not carry the HTTP status.
 A successful fallback does not erase the failed primary attempt.
 
+For example, an attempt that ends with an upstream `429` records
+`outcome="rate_limited"`. If a retry or fallback succeeds and the response
+completes normally, the logical request can record `outcome="success"`. The failed
+attempt remains visible in the attempt counter. A successful HTTP status by
+itself does not make a failed or cancelled response a logical success.
+
 ### Derived rates
 
 `retry_rate` and `fallback_rate` are derived from the attempt counter:
@@ -140,10 +150,9 @@ sum(increase(shenyu_agent_ai_attempts_total{outcome="success"}[5m]))
 ```
 
 Its denominator is every attempt that was registered and then ended. It
-includes attempts that never reached a provider, and attempts that ended for a
-reason that is not the provider's fault. Reading it as availability
-overstates the failure rate, and comparing it across periods compares two
-populations rather than two availability levels.
+includes attempts that never reached a provider and attempts that ended for a
+reason that is not the provider's fault. Changes in the ratio can therefore
+reflect a change in the attempt population rather than in provider availability.
 
 Compute all three ratios from **counter increments over the same time window**,
 not cumulative counter values. Account for counter resets per series before
@@ -155,28 +164,39 @@ would read as "every attempt failed".
 
 ### Unsupported capabilities
 
-The AI Proxy has neither a circuit breaker nor admission control. The
-following are therefore **unsupported**, and no metric approximates them:
+The AI Proxy has neither a circuit breaker nor its own admission quotas. The
+following metrics are therefore **unsupported**:
 
 | Metric | Status | Reason |
 | --- | --- | --- |
 | `circuit_breaker_open_count` | unsupported | The AI Proxy has no circuit breaker. The Sentinel, Resilience4j and Hystrix circuit breaker counters in the metrics plugin belong to those plugins and do not cover AI upstream calls. |
 | Breaker state | unsupported | Same. |
 | Breaker-rejected requests | unsupported | Same. |
-| Enforced overload or quota rejection rate | unsupported | The AI Proxy has no admission control. `shenyu_authentication_rejections_total` counts authentication rejections only. |
+| Enforced overload or quota rejection rate | unsupported | The AI Proxy does not enforce its own request rate, concurrency quota or overload threshold. `shenyu_authentication_rejections_total` counts authentication rejections only. |
 
-A rate limit answered by the upstream is not unsupported: the logical request
-carries the `rate_limited` outcome, and the attempt counter carries a failed
-attempt with that outcome. What is unsupported is a **rejection rate for
-locally enforced limits**, because the AI Proxy enforces none.
+## Locally enforced limits
+
+Payload limits bound the size of an individual exchange. They do not limit how
+many requests are admitted.
+
+| Limit | Scope | Effect |
+| --- | --- | --- |
+| Maximum request body size | Request sent upstream | The transport checks a buffered body against the configured limit when enabled. For native uploads, it checks the declared length before sending and counts bytes as it writes them, so it can stop an upload that exceeds the limit after sending has started. |
+| Maximum response body size | Response received from upstream | When a positive response limit is configured, the transport checks the declared length and counts the bytes it reads. An oversized response fails the exchange. |
+
+If the size error reaches the gateway before it has committed the downstream
+response, it maps a request size error to `413` and a response size error to
+`502`. After commitment, the error can interrupt the stream but cannot change
+the HTTP status already sent. A final `413` shares the logical
+`reason="resource_limit"` label with a final `429`.
 
 ## Performance
 
 | Requirement | Status |
 | --- | --- |
 | `e2e_latency`, split into gateway processing and client-perceived | partial: `shenyu_agent_request_latency_millis` measures the logical request; there is no separate client-visible boundary measurement |
-| Upstream attempt duration separated from queue and backoff | supported: `shenyu_agent_ai_attempt_latency_millis` versus `shenyu_agent_request_latency_millis` |
-| Application admission wait separated from connection acquisition | unsupported: the AI Proxy has no admission control |
+| Upstream attempt duration separated from queue and backoff | partial: the attempt histogram excludes retry backoff but includes any connection pool acquisition wait |
+| Application admission wait separated from connection acquisition | unsupported: the AI Proxy has no admission queue and does not measure connection pool acquisition separately |
 | `TTFT` | unsupported: the first content boundary is not measured yet |
 | `TPOT` | unsupported: a chunk or an SSE frame is not a token, and no metric estimates one |
 | `streaming_interrupted_rate` | unsupported: there is no started-stream denominator |
