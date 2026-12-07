@@ -475,6 +475,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
             if (InitialSyncApplication.isActive()) {
                 throw new IllegalStateException("Initial configuration application failed", e);
             }
+            InitialSyncApplication.reportFailure(e);
             LOG.error("subscribe data handler error for {} event on {}", dataType, classData.getClass().getSimpleName(), e);
         }
     }
