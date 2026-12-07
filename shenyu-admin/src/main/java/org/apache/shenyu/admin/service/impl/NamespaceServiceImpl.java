@@ -192,8 +192,9 @@ public class NamespaceServiceImpl implements NamespaceService {
             throw new ShenyuAdminException("discovery exist under those namespace!");
         }
         namespaceMapper.deleteByIds(ids);
-        // a binding left behind would grant its role in a namespace created later under the same namespace id
+        // role bindings and memberships left behind would persist into a namespace recreated later under the same namespace id
         namespaceUserRoleMapper.deleteByNamespaceIdList(namespaceIdList);
+        namespaceUserService.deleteByNamespaceIds(namespaceIdList);
         return ShenyuResultMessage.DELETE_SUCCESS;
     }
 

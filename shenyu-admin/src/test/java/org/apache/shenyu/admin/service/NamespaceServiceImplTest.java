@@ -157,6 +157,7 @@ public final class NamespaceServiceImplTest {
         assertEquals("discovery exist under those namespace!", exception.getMessage());
         verify(namespaceMapper, never()).deleteByIds(anyList());
         verify(namespaceUserRoleMapper, never()).deleteByNamespaceIdList(anyList());
+        verify(namespaceUserService, never()).deleteByNamespaceIds(anyList());
     }
 
     @Test
@@ -188,7 +189,7 @@ public final class NamespaceServiceImplTest {
         verify(namespaceMapper).deleteByIds(ids);
         // the bindings are removed by namespace id, not by the primary keys of the namespaces
         verify(namespaceUserRoleMapper).deleteByNamespaceIdList(namespaceIds);
-        verifyNoInteractions(namespaceUserService);
+        verify(namespaceUserService).deleteByNamespaceIds(namespaceIds);
     }
 
     @Test
@@ -213,6 +214,7 @@ public final class NamespaceServiceImplTest {
 
         verify(namespaceMapper, never()).deleteByIds(anyList());
         verify(namespaceUserRoleMapper, never()).deleteByNamespaceIdList(anyList());
+        verify(namespaceUserService, never()).deleteByNamespaceIds(anyList());
     }
 
     @Test

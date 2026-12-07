@@ -32,10 +32,12 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -71,5 +73,21 @@ public final class NamespaceUserServiceImplTest {
         when(mapper.selectByNamespaceIdAndUserId("n2", "u2")).thenReturn(null);
         service.onNamespaceCreated(new NamespaceCreatedEvent(namespace, "u2"));
         verify(mapper).selectByNamespaceIdAndUserId("n2", "u2");
+    }
+
+    @Test
+    public void testDeleteByNamespaceIdsDeletesAndEvictsAffectedUsersOnce() {
+        List<String> namespaceIds = Arrays.asList("ns-1", "ns-2");
+        when(mapper.selectListByNamespaceId("ns-1")).thenReturn(Arrays.asList(
+                NamespaceUserRelDO.builder().namespaceId("ns-1").userId("u1").build(),
+                NamespaceUserRelDO.builder().namespaceId("ns-1").userId("u2").build()));
+        when(mapper.selectListByNamespaceId("ns-2")).thenReturn(Collections.singletonList(
+                NamespaceUserRelDO.builder().namespaceId("ns-2").userId("u1").build()));
+
+        service.deleteByNamespaceIds(namespaceIds);
+
+        verify(mapper, times(1)).deleteByNamespaceIdList(namespaceIds);
+        verify(machineMembershipCache, times(1)).evict("u1");
+        verify(machineMembershipCache, times(1)).evict("u2");
     }
 }

@@ -55,6 +55,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 import java.io.InputStream;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -62,6 +63,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -133,6 +135,26 @@ public final class NamespaceMutationPersistenceTest {
         assertNotNull(created);
         assertNotNull(relMapper.selectByNamespaceIdAndUserId("fresh-ns", "user-1"));
         assertNotNull(namespaceService.createOrUpdate(updateDTO("fresh-ns")));
+    }
+
+    @Test
+    public void testDeleteRemovesMembershipsSoRecreatedNamespaceStartsClean() {
+        final NamespaceUserRelMapper relMapper = session.getMapper(NamespaceUserRelMapper.class);
+        final NamespaceServiceImpl namespaceService = newService(session.getMapper(NamespaceMapper.class), relMapper);
+
+        final NamespaceVO created = namespaceService.createOrUpdate(createDTO("reborn-ns"));
+        assertNotNull(created);
+        jdbc.update("INSERT INTO namespace_user_rel (id, namespace_id, user_id) VALUES (?, ?, ?)",
+                "former-member-rel", "reborn-ns", "user-2");
+
+        namespaceService.delete(List.of(created.getId()));
+
+        assertTrue(relMapper.selectListByNamespaceId("reborn-ns").isEmpty());
+        final NamespaceVO recreated = namespaceService.createOrUpdate(createDTO("reborn-ns"));
+        assertNotNull(recreated);
+        final var memberships = relMapper.selectListByNamespaceId("reborn-ns");
+        assertEquals(1, memberships.size());
+        assertEquals("user-1", memberships.get(0).getUserId());
     }
 
     private NamespaceServiceImpl newService(final NamespaceMapper namespaceMapper,
