@@ -23,6 +23,7 @@ import org.apache.shenyu.admin.scale.collector.PrometheusMetricsProvider;
 import org.apache.shenyu.admin.scale.collector.provider.MetricData;
 import org.apache.shenyu.admin.scale.config.ScaleControllerMode;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
+import org.apache.shenyu.admin.scale.config.SourceFreshnessMode;
 import org.apache.shenyu.admin.scale.scaler.KubernetesScaler;
 import org.apache.shenyu.admin.scale.scaler.dynamic.ScaleAction;
 import org.apache.shenyu.admin.scale.scaler.dynamic.ScaleRuleEvaluator;
@@ -228,8 +229,12 @@ public class ScaleObserver implements Observer {
         if (Objects.isNull(scaleProperties) || !scaleProperties.isBlockScaleDownWithActiveStreams()) {
             return false;
         }
+        SourceFreshnessMode activeStreamsMode = scaleProperties.getSourceFreshnessMode() == SourceFreshnessMode.OFF
+                ? SourceFreshnessMode.OFF
+                : SourceFreshnessMode.STRICT;
         MetricData activeStreams = Objects.nonNull(metricsProvider)
-                ? metricsProvider.getFreshMetricDataByQuery(ACTIVE_STREAMS_METRIC, scaleProperties.getActiveStreamsQuery())
+                ? metricsProvider.getFreshMetricDataByQuery(
+                        ACTIVE_STREAMS_METRIC, scaleProperties.getActiveStreamsQuery(), activeStreamsMode)
                 : null;
         if (Objects.isNull(activeStreams) || isStale(activeStreams, now) || activeStreams.hasWarnings()) {
             LOG.warn("Skipping scale-down: active_streams metric is missing, stale, warned, or failed to query "
@@ -246,7 +251,9 @@ public class ScaleObserver implements Observer {
     }
 
     private boolean isVetoedByStaleRuleSources(final List<RuleObservation> observations, final Instant now) {
-        if (Objects.isNull(scaleProperties) || scaleProperties.getMaxMetricStalenessMs() <= 0L) {
+        if (Objects.isNull(scaleProperties)
+                || scaleProperties.getMaxMetricStalenessMs() <= 0L
+                || scaleProperties.getSourceFreshnessMode() == SourceFreshnessMode.OFF) {
             return false;
         }
         if (Objects.isNull(metricsProvider)) {

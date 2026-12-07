@@ -172,9 +172,9 @@ public class ScaleService {
                     throw new IllegalStateException("Unknown scaling policy: " + activePolicy.getId());
             }
         } else {
+            stopDynamicTask();
             appliedTarget = null;
             lastAppliedBoundedReplicas = null;
-            stopDynamicTask();
         }
     }
 
@@ -322,6 +322,10 @@ public class ScaleService {
     public void stopDynamicTask() {
         dynamicEpoch.incrementAndGet();
         schedulerManager.cancelMonitorTask(DYNAMIC_TASK_NAME);
+        synchronized (actuationLock) {
+            // Drain any in-flight fenced dynamic write that already passed the epoch check, then advance epoch again.
+            dynamicEpoch.incrementAndGet();
+        }
     }
 
     private boolean isAdminOwned() {

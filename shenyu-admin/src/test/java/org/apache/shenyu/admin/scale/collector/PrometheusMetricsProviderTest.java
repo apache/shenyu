@@ -22,6 +22,7 @@ import org.apache.shenyu.admin.config.properties.DeploymentProperties;
 import org.apache.shenyu.admin.scale.collector.provider.MetricData;
 import org.apache.shenyu.admin.scale.config.PrometheusProperties;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
+import org.apache.shenyu.admin.scale.config.SourceFreshnessMode;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -35,6 +36,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -251,6 +253,54 @@ class PrometheusMetricsProviderTest {
     }
 
     @Test
+    void shouldValidateExplicitTimestampGuardsStrictly() {
+        String validExplicitGuard = "sum(shenyu_gateway_streams_active{namespace='shenyu'}) "
+                + "and on() (max(time() - timestamp(shenyu_gateway_streams_active{namespace='shenyu'})) <= 60)";
+        assertEquals(validExplicitGuard, PrometheusMetricsProvider.enforceSourceFreshness(
+                "active_streams", validExplicitGuard, 60_000L));
+        assertNull(PrometheusMetricsProvider.enforceSourceFreshness(
+                "active_streams",
+                "sum(shenyu_gateway_streams_active{namespace='shenyu'}) "
+                        + "and on() (max(time() - timestamp(shenyu_gateway_streams_active{namespace='shenyu'})) <= 300)",
+                60_000L));
+        assertNull(PrometheusMetricsProvider.enforceSourceFreshness(
+                "active_streams",
+                "sum(shenyu_gateway_streams_active{namespace='shenyu'}) "
+                        + "or (max(time() - timestamp(shenyu_gateway_streams_active{namespace='shenyu'})) <= 60)",
+                60_000L));
+        assertNull(PrometheusMetricsProvider.enforceSourceFreshness(
+                "active_streams",
+                "sum(shenyu_gateway_streams_active{namespace='shenyu'}) "
+                        + "and (max(time() - timestamp(shenyu_gateway_streams_active{namespace='shenyu'})) <= 60) or vector(0)",
+                60_000L));
+        assertNull(PrometheusMetricsProvider.enforceSourceFreshness(
+                "active_streams", "sum(x) + 0 * max(timestamp(x))", 60_000L));
+        assertNull(PrometheusMetricsProvider.enforceSourceFreshness(
+                "active_streams",
+                "sum(shenyu_gateway_streams_active{namespace='shenyu'}) "
+                        + "and on() (max(time() - timestamp(sum(shenyu_gateway_streams_active{namespace='shenyu'}))) <= 60)",
+                60_000L));
+        assertNull(PrometheusMetricsProvider.enforceSourceFreshness(
+                "active_streams",
+                "sum(shenyu_gateway_streams_active{namespace='shenyu'}) "
+                        + "and on() (max(time() - timestamp(shenyu_gateway_streams_active{namespace='shenyu'} + 0)) <= 60)",
+                60_000L));
+        String labelOnlyGuard = "sum(shenyu_gateway_streams_active{namespace='shenyu'}) "
+                + "and on() (max(time() - timestamp({__name__=\"shenyu_gateway_streams_active\",namespace=\"shenyu\"})) <= 60)";
+        assertEquals(labelOnlyGuard, PrometheusMetricsProvider.enforceSourceFreshness(
+                "active_streams", labelOnlyGuard, 60_000L));
+        assertNull(PrometheusMetricsProvider.enforceSourceFreshness(
+                "active_streams",
+                "sum(shenyu_gateway_streams_active{namespace='shenyu'}) and on() (max(time() - timestamp({})) <= 60)",
+                60_000L));
+        assertNull(PrometheusMetricsProvider.enforceSourceFreshness(
+                "active_streams",
+                "sum(shenyu_gateway_streams_active{namespace='shenyu'}) "
+                        + "and on() (max(time() - timestamp({__name__=\"shenyu_gateway_streams_active\"} + 0)) <= 60)",
+                60_000L));
+    }
+
+    @Test
     void shouldFetchFreshMetricDataByLogicalName() throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         AtomicReference<String> capturedPromql = new AtomicReference<>();
@@ -277,6 +327,7 @@ class PrometheusMetricsProviderTest {
             deploy.setName("shenyu-bootstrap");
             ScaleProperties scale = new ScaleProperties();
             scale.setMaxMetricStalenessMs(60_000L);
+            scale.setSourceFreshnessMode(SourceFreshnessMode.STRICT);
             PrometheusMetricsProvider provider = new PrometheusMetricsProvider(prom, deploy, scale);
 
             assertNull(provider.getFreshMetricData("missing_metric"));
@@ -287,6 +338,60 @@ class PrometheusMetricsProviderTest {
             assertNotNull(fresh);
             assertEquals(0.0D, fresh.value());
             assertTrue(capturedPromql.get().contains("max(time() - timestamp(shenyu_httpclient_pool_pending_acquires{namespace='shenyu', pod=~'shenyu-bootstrap.*'})) <= 60"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void shouldRespectBestEffortAndOffModesAndPositionalFormatTemplates() throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicReference<String> capturedPromql = new AtomicReference<>();
+        byte[] body = "{\"status\":\"success\",\"data\":{\"result\":[{\"value\":[1700000100,\"0\"]}]}}"
+                .getBytes(StandardCharsets.UTF_8);
+        server.createContext("/api/v1/query", exchange -> {
+            String rawQuery = exchange.getRequestURI().getRawQuery();
+            capturedPromql.set(URLDecoder.decode(rawQuery.substring(rawQuery.indexOf("query=") + 6), StandardCharsets.UTF_8));
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream response = exchange.getResponseBody()) {
+                response.write(body);
+            }
+        });
+        server.start();
+        try {
+            PrometheusProperties prom = new PrometheusProperties();
+            prom.setUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            String boundedRatio = "(sum(rate(http_server_errors_total{namespace='%1$s', pod=~'%2$s.*'}[1m])) "
+                    + "/ sum(rate(http_server_requests_total{namespace='%1$s', pod=~'%2$s.*'}[1m]))) "
+                    + "and on() (max(time() - timestamp(http_server_requests_total{namespace='%1$s', pod=~'%2$s.*'})) <= 60)";
+            String excessiveRatio = boundedRatio.replace("<= 60", "<= 300");
+            prom.setQueries(Map.of(
+                    "pool_pending", "sum(shenyu_httpclient_pool_pending_acquires{namespace='%s', pod=~'%s.*'})",
+                    "custom_sum", "sum(a) + sum(b)",
+                    "error_ratio", boundedRatio,
+                    "stale_ratio", excessiveRatio));
+            DeploymentProperties deploy = new DeploymentProperties();
+            deploy.setNamespace("shenyu");
+            deploy.setName("shenyu-bootstrap");
+
+            // BEST_EFFORT (default): unproven custom_sum falls back to original query
+            ScaleProperties scale = new ScaleProperties();
+            scale.setMaxMetricStalenessMs(60_000L);
+            PrometheusMetricsProvider bestEffortProvider = new PrometheusMetricsProvider(prom, deploy, scale);
+            MetricData fallback = bestEffortProvider.getFreshMetricData("custom_sum");
+            assertNotNull(fallback);
+            assertEquals("sum(a) + sum(b)", capturedPromql.get());
+
+            // Positional placeholders (%1$s / %2$s) format cleanly and pass STRICT mode when <= 60s, fail when <= 300s
+            scale.setSourceFreshnessMode(SourceFreshnessMode.STRICT);
+            assertNotNull(bestEffortProvider.getFreshMetricData("error_ratio"));
+            assertTrue(capturedPromql.get().contains("namespace='shenyu', pod=~'shenyu-bootstrap.*'"));
+            assertNull(bestEffortProvider.getFreshMetricData("stale_ratio"));
+
+            // OFF: supported query is executed verbatim without timestamp(...) rewriting
+            scale.setSourceFreshnessMode(SourceFreshnessMode.OFF);
+            assertNotNull(bestEffortProvider.getFreshMetricData("pool_pending"));
+            assertFalse(capturedPromql.get().contains("timestamp("));
         } finally {
             server.stop(0);
         }
