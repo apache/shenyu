@@ -18,6 +18,8 @@
 package org.apache.shenyu.protocol.tcp.connection;
 
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.loadbalancer.entity.LoadBalanceData;
@@ -30,6 +32,7 @@ import org.slf4j.LoggerFactory;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
@@ -40,6 +43,11 @@ import java.util.stream.Collectors;
 public class DefaultConnectionConfigProvider implements ClientConnectionConfigProvider {
 
     private static final Logger LOG = LoggerFactory.getLogger(DefaultConnectionConfigProvider.class);
+
+    // Matches the default warmup used by discovery upstreams (UpstreamProps and admin UI).
+    private static final int DEFAULT_WARMUP_MILLIS = 10;
+
+    private static final String WARMUP_TIME_KEY = "warmupTime";
 
     private final String loadBalanceAlgorithm;
 
@@ -57,7 +65,7 @@ public class DefaultConnectionConfigProvider implements ClientConnectionConfigPr
                 .status(open(dp.getStatus()))
                 .weight(dp.getWeight())
                 .protocol(dp.getProtocol())
-                .warmup(JsonUtils.jsonToMap(dp.getProps(), Integer.class).get("warmupTime"))
+                .warmup(parseWarmup(dp.getProps()))
                 .timestamp(dp.getDateCreated().getTime())
                 .build()).collect(Collectors.toList());
         if (CollectionUtils.isEmpty(upstreamList)) {
@@ -85,6 +93,17 @@ public class DefaultConnectionConfigProvider implements ClientConnectionConfigPr
      */
     private boolean open(final int status) {
         return Objects.equals(status, 0);
+    }
+
+    private static int parseWarmup(final String props) {
+        if (StringUtils.isBlank(props)) {
+            return DEFAULT_WARMUP_MILLIS;
+        }
+        Map<String, Object> propsMap = JsonUtils.jsonToMap(props);
+        if (Objects.isNull(propsMap)) {
+            return DEFAULT_WARMUP_MILLIS;
+        }
+        return NumberUtils.toInt(Objects.toString(propsMap.get(WARMUP_TIME_KEY), null), DEFAULT_WARMUP_MILLIS);
     }
 
 }
