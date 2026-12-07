@@ -116,7 +116,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apache/shenyu-plugin-store
-          ref: be07c121085f219f46578515156e7a0bb20befdf
+          ref: 5ef66e9dcf3973b9a4eb3fb044f1f326698974cf
           path: target/external-eureka-store
       - name: Prepare the external Eureka runtime for Spring Cloud
         if: matrix.case == 'shenyu-integrated-test-spring-cloud'

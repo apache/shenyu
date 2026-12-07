@@ -136,7 +136,7 @@ external candidate into Admin's `ext-lib` directory. The default Admin and
 bootstrap images remain independent of the external provider.
 
 The workflows build receiver commit
-`be07c121085f219f46578515156e7a0bb20befdf` against the current core checkout's
+`5ef66e9dcf3973b9a4eb3fb044f1f326698974cf` against the current core checkout's
 installed artifacts and version. The helper runs the receiver's unit/SPI tests,
 Checkstyle and RAT, then assembles its shaded provider and remaining runtime
 dependencies. It reuses dependencies already supplied by Admin by Maven
