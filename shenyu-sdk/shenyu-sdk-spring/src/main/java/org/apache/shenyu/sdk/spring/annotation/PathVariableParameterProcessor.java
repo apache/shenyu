@@ -24,8 +24,10 @@ import org.apache.shenyu.sdk.core.common.RequestTemplate;
 import static org.apache.shenyu.sdk.core.util.Util.checkState;
 import org.apache.shenyu.sdk.spring.factory.AnnotatedParameterProcessor;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.util.UriUtils;
 
 import java.lang.annotation.Annotation;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.regex.Matcher;
 
@@ -52,7 +54,8 @@ public class PathVariableParameterProcessor implements AnnotatedParameterProcess
             String varName = "{" + name + "}";
             String varNameRegex = "\\{" + name + "\\}";
             if (shenyuRequest.getUrl().contains(varName)) {
-                shenyuRequest.setUrl(RegExUtils.replaceAll(shenyuRequest.getUrl(), varNameRegex, Matcher.quoteReplacement(String.valueOf(arg))));
+                shenyuRequest.setUrl(RegExUtils.replaceAll(shenyuRequest.getUrl(), varNameRegex,
+                        Matcher.quoteReplacement(encodePathVariable(String.valueOf(arg)))));
             }
             return true;
         }
@@ -64,11 +67,17 @@ public class PathVariableParameterProcessor implements AnnotatedParameterProcess
                 String varName = "{" + key + "}";
                 String varNameRegex = "\\{" + key + "\\}";
                 if (url.contains(varName)) {
-                    url = RegExUtils.replaceAll(url, varNameRegex, Matcher.quoteReplacement((String) value));
+                    url = RegExUtils.replaceAll(url, varNameRegex,
+                            Matcher.quoteReplacement(encodePathVariable((String) value)));
                 }
             }
         }
         shenyuRequest.setUrl(url);
         return true;
+    }
+
+    private static String encodePathVariable(final String raw) {
+        // Preserve '/' to match OpenFeign's default decodeSlash=true and keep multi-segment path variables working.
+        return UriUtils.encodePath(raw, StandardCharsets.UTF_8);
     }
 }

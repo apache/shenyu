@@ -24,6 +24,7 @@ import java.util.stream.Stream;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
 import org.apache.shenyu.sdk.spring.factory.AnnotatedParameterProcessor;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.BeforeEach;
@@ -121,7 +122,65 @@ public class PathVariableParameterProcessorTest {
         final RequestTemplate backslashTemplate = RequestTemplate.from(template);
         this.request = ShenyuRequest.create(ShenyuRequest.HttpMethod.POST, backslashTemplate.getUrl() + backslashTemplate.getPath(), Maps.newHashMap(), "", "test", backslashTemplate);
         processor.processArgument(request, path, "a\\b");
-        assertTrue(request.getUrl().contains("/a\\b"), "backslash value must not be swallowed");
+        assertTrue(request.getUrl().contains("/a%5Cb"), "backslash value must be percent-encoded");
+    }
+
+    @Test
+    public void processArgumentStringEncodesReservedCharactersTest() {
+        final RequestTemplate template = new RequestTemplate();
+        template.setUrl("/url/a/b");
+        template.setPath("/id/{id}");
+        this.request = ShenyuRequest.create(ShenyuRequest.HttpMethod.POST, template.getUrl() + template.getPath(), Maps.newHashMap(), "", "test", template);
+        final PathVariable path = spy(PathVariable.class);
+        when(path.value()).thenReturn("id");
+
+        processor.processArgument(request, path, "a b?c#d%e");
+
+        assertEquals("/url/a/b/id/a%20b%3Fc%23d%25e", request.getUrl());
+    }
+
+    @Test
+    public void processArgumentStringEncodesNonAsciiCharactersTest() {
+        final RequestTemplate template = new RequestTemplate();
+        template.setUrl("/url/a/b");
+        template.setPath("/id/{id}");
+        this.request = ShenyuRequest.create(ShenyuRequest.HttpMethod.POST, template.getUrl() + template.getPath(), Maps.newHashMap(), "", "test", template);
+        final PathVariable path = spy(PathVariable.class);
+        when(path.value()).thenReturn("id");
+
+        processor.processArgument(request, path, "中");
+
+        assertEquals("/url/a/b/id/%E4%B8%AD", request.getUrl());
+    }
+
+    @Test
+    public void processArgumentStringPreservesSlashTest() {
+        final RequestTemplate template = new RequestTemplate();
+        template.setUrl("/url/a/b");
+        template.setPath("/id/{id}");
+        this.request = ShenyuRequest.create(ShenyuRequest.HttpMethod.POST, template.getUrl() + template.getPath(), Maps.newHashMap(), "", "test", template);
+        final PathVariable path = spy(PathVariable.class);
+        when(path.value()).thenReturn("id");
+
+        processor.processArgument(request, path, "x/y");
+
+        assertEquals("/url/a/b/id/x/y", request.getUrl());
+    }
+
+    @Test
+    public void processArgumentMapEncodesReservedCharactersTest() {
+        final RequestTemplate template = new RequestTemplate();
+        template.setUrl("/url/a/b");
+        template.setPath("/id/{id}");
+        this.request = ShenyuRequest.create(ShenyuRequest.HttpMethod.POST, template.getUrl() + template.getPath(), Maps.newHashMap(), "", "test", template);
+        Map<String, String> pathParam = Maps.newHashMap();
+        pathParam.put("id", "a b?c#d");
+        final PathVariable path = spy(PathVariable.class);
+        when(path.value()).thenReturn("");
+
+        processor.processArgument(request, path, pathParam);
+
+        assertEquals("/url/a/b/id/a%20b%3Fc%23d", request.getUrl());
     }
 
     @ParameterizedTest
