@@ -237,6 +237,20 @@ public final class SentinelPluginTest {
         }
     }
 
+    /**
+     * The HttpStatus constructor stays available for code compiled against it.
+     *
+     * @throws ReflectiveOperationException if the constructor is missing
+     */
+    @Test
+    public void testSentinelFallbackExceptionKeepsHttpStatusConstructor() throws ReflectiveOperationException {
+        SentinelPlugin.SentinelFallbackException exception = SentinelPlugin.SentinelFallbackException.class
+                .getConstructor(HttpStatus.class).newInstance(HttpStatus.BAD_GATEWAY);
+        assertEquals(HttpStatus.BAD_GATEWAY, exception.getStatusCode());
+        assertEquals(HttpStatusCode.valueOf(520),
+                new SentinelPlugin.SentinelFallbackException(HttpStatusCode.valueOf(520)).getStatusCode());
+    }
+
     @Test
     public void testNamed() {
         final String result = sentinelPlugin.named();

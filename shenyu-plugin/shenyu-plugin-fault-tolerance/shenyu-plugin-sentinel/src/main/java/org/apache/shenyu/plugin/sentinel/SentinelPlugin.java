@@ -86,6 +86,20 @@ public class SentinelPlugin extends AbstractShenyuPlugin {
 
     public static class SentinelFallbackException extends HttpStatusCodeException {
 
+        /**
+         * Kept so that code compiled against the previous signature still links.
+         *
+         * @param statusCode the status code
+         */
+        public SentinelFallbackException(final HttpStatus statusCode) {
+            this((HttpStatusCode) statusCode);
+        }
+
+        /**
+         * Accepts any status code, including those without an {@link HttpStatus} constant.
+         *
+         * @param statusCode the status code
+         */
         public SentinelFallbackException(final HttpStatusCode statusCode) {
             super(statusCode);
         }
