@@ -29,7 +29,10 @@ import org.apache.shenyu.plugin.base.utils.BeanHolder;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.jwt.config.JwtConfig;
 import org.apache.shenyu.plugin.jwt.rule.JwtRuleHandle;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
@@ -42,6 +45,13 @@ import java.util.function.Supplier;
 public class JwtPluginDataHandler implements PluginDataHandler {
 
     public static final Supplier<CommonHandleCache<String, JwtRuleHandle>> CACHED_HANDLE = new BeanHolder<>(CommonHandleCache::new);
+
+    private static final Logger LOG = LoggerFactory.getLogger(JwtPluginDataHandler.class);
+
+    /**
+     * The minimum HMAC-SHA key length, 256 bits (RFC 7518 section 3.2), that DefaultJwtPayloadParseStrategy accepts.
+     */
+    private static final int MIN_HMAC_SHA_KEY_BYTES = 32;
 
     @Override
     public void handlerPlugin(final PluginData pluginData) {
@@ -58,6 +68,16 @@ public class JwtPluginDataHandler implements PluginDataHandler {
         jwtConfig.setHandleType(handleType);
         jwtConfig.setResourceMetadataUrl(configMap.get("resourceMetadataUrl"));
         Singleton.INST.single(JwtConfig.class, jwtConfig);
+        warnIfSecretKeyTooShort(secretKey);
+    }
+
+    private void warnIfSecretKeyTooShort(final String secretKey) {
+        int keyBytes = secretKey.getBytes(StandardCharsets.UTF_8).length;
+        // an empty key is answered by JwtPlugin itself; the key is never logged
+        if (keyBytes > 0 && keyBytes < MIN_HMAC_SHA_KEY_BYTES) {
+            LOG.warn("JWT plugin secretKey has {} bytes in UTF-8, fewer than the {} bytes (256 bits) HMAC-SHA requires; "
+                    + "the default strategy answers every token with 401 until a longer key is configured", keyBytes, MIN_HMAC_SHA_KEY_BYTES);
+        }
     }
 
     @Override

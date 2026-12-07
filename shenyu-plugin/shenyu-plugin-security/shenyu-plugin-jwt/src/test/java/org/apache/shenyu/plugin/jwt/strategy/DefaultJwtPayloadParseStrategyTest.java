@@ -17,10 +17,15 @@
 
 package org.apache.shenyu.plugin.jwt.strategy;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
@@ -37,6 +42,17 @@ public final class DefaultJwtPayloadParseStrategyTest {
     private static final String SHORT_SECRET = "key";
 
     private static final String UTF8_SECRET = "神禹-jwt-测试密钥-神禹-jwt-测试密钥";
+
+    /** Exactly 32 bytes, the 256-bit minimum for HMAC-SHA. */
+    private static final String MIN_LENGTH_SECRET = "0123456789abcdef0123456789abcdef";
+
+    private static final String BELOW_MIN_LENGTH_SECRET = MIN_LENGTH_SECRET.substring(1);
+
+    private static final String DISTINCTIVE_WEAK_SECRET = "S3cr3t-XYZ";
+
+    private static final String JWT_PLUGIN_PACKAGE = "org.apache.shenyu.plugin.jwt";
+
+    private static final int REQUESTS = 3;
 
     private static final String CLAIM_USER_ID = "userId";
 
@@ -67,6 +83,41 @@ public final class DefaultJwtPayloadParseStrategyTest {
         final Map<String, Object> payload = strategy.parse(UTF8_SECRET, token);
         Assertions.assertNotNull(payload);
         Assertions.assertEquals(USER_ID, payload.get(CLAIM_USER_ID));
+    }
+
+    @Test
+    public void testParseWithKeyOneByteBelowMinimumReturnsNull() {
+        final String token = signToken(MIN_LENGTH_SECRET);
+        final Map<String, Object> payload = Assertions.assertDoesNotThrow(() -> strategy.parse(BELOW_MIN_LENGTH_SECRET, token));
+        Assertions.assertNull(payload);
+    }
+
+    @Test
+    public void testParseWithKeyAtMinimumReturnsPayload() {
+        final String token = signToken(MIN_LENGTH_SECRET);
+        final Map<String, Object> payload = strategy.parse(MIN_LENGTH_SECRET, token);
+        Assertions.assertNotNull(payload);
+        Assertions.assertEquals(USER_ID, payload.get(CLAIM_USER_ID));
+    }
+
+    @Test
+    public void testParseWithWeakKeyLogsNothingPerRequest() {
+        final String token = signToken(LONG_SECRET);
+        final Logger logger = (Logger) LoggerFactory.getLogger(JWT_PLUGIN_PACKAGE);
+        final Level previousLevel = logger.getLevel();
+        final ListAppender<ILoggingEvent> events = new ListAppender<>();
+        events.start();
+        logger.addAppender(events);
+        logger.setLevel(Level.TRACE);
+        try {
+            for (int request = 0; request < REQUESTS; request++) {
+                Assertions.assertNull(Assertions.assertDoesNotThrow(() -> strategy.parse(DISTINCTIVE_WEAK_SECRET, token)));
+            }
+            Assertions.assertEquals(Collections.emptyList(), events.list);
+        } finally {
+            logger.detachAppender(events);
+            logger.setLevel(previousLevel);
+        }
     }
 
     private String signToken(final String secretKey) {

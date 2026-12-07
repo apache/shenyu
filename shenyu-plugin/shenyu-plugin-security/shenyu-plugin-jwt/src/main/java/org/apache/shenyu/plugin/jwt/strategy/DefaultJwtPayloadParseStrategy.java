@@ -25,8 +25,6 @@ import io.jsonwebtoken.security.Keys;
 import io.jsonwebtoken.security.WeakKeyException;
 import org.apache.shenyu.plugin.jwt.exception.ThrowingFunction;
 import org.apache.shenyu.spi.Join;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
@@ -36,8 +34,6 @@ import java.util.Objects;
 @Join
 public class DefaultJwtPayloadParseStrategy implements JwtPayloadParseStrategy {
 
-    private static final Logger LOG = LoggerFactory.getLogger(DefaultJwtPayloadParseStrategy.class);
-
     @Override
     public Map<String, Object> parse(final String secretKey, final String authorization) {
         JwtParserBuilder jwtParserBuilder = Jwts.parser();
@@ -45,7 +41,8 @@ public class DefaultJwtPayloadParseStrategy implements JwtPayloadParseStrategy {
         try {
             key = Keys.hmacShaKeyFor(secretKey.getBytes(StandardCharsets.UTF_8));
         } catch (WeakKeyException e) {
-            LOG.warn("JWT plugin secretKey is shorter than the 256-bit (32-byte) HMAC-SHA requirement; treating request as authentication failure: {}", e.getMessage());
+            // a key under 256 bits never verifies a token, so the request fails authentication; JwtPluginDataHandler
+            // warns once when such a key is configured, because a warning here would be written for every request
             return null;
         }
         jwtParserBuilder.verifyWith(key);

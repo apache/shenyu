@@ -17,6 +17,10 @@
 
 package org.apache.shenyu.plugin.jwt.handle;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.enums.PluginEnum;
@@ -28,18 +32,25 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Test case for {@link JwtPluginDataHandler}.
  */
 public final class JwtPluginDataHandlerTest {
+
+    private static final String DISTINCTIVE_WEAK_SECRET = "S3cr3t-XYZ";
 
     private JwtPluginDataHandler jwtPluginDataHandlerUnderTest;
 
@@ -119,5 +130,39 @@ public final class JwtPluginDataHandlerTest {
     public void testPluginNamed() {
         final String result = jwtPluginDataHandlerUnderTest.pluginNamed();
         assertEquals(PluginEnum.JWT.getName(), result);
+    }
+
+    @Test
+    public void testShortSecretKeyIsWarnedOnceWithoutTheKey() {
+        List<ILoggingEvent> events = captureLogs(() -> jwtPluginDataHandlerUnderTest.handlerPlugin(
+                new PluginData("pluginId", "pluginName", "{\"secretKey\":\"" + DISTINCTIVE_WEAK_SECRET + "\"}", "0", false, null)));
+        assertEquals(1, events.size());
+        assertEquals(Level.WARN, events.get(0).getLevel());
+        assertTrue(events.get(0).getFormattedMessage().contains(DISTINCTIVE_WEAK_SECRET.length() + " bytes"));
+        assertFalse(events.get(0).getFormattedMessage().contains(DISTINCTIVE_WEAK_SECRET));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"secretKey\":\"0123456789abcdef0123456789abcdef\"}", "{\"secretKey\":\"\"}", ""})
+    public void testMinimumLengthOrMissingSecretKeyIsNotWarned(final String config) {
+        List<ILoggingEvent> events = captureLogs(() -> jwtPluginDataHandlerUnderTest.handlerPlugin(
+                new PluginData("pluginId", "pluginName", config, "0", false, null)));
+        assertEquals(Collections.emptyList(), events);
+    }
+
+    private List<ILoggingEvent> captureLogs(final Runnable action) {
+        Logger logger = (Logger) LoggerFactory.getLogger(JwtPluginDataHandler.class);
+        Level previousLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.TRACE);
+        try {
+            action.run();
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(previousLevel);
+        }
+        return appender.list;
     }
 }
