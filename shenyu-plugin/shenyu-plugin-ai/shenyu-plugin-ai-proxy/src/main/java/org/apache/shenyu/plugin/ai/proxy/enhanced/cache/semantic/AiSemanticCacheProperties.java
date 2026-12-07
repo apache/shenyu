@@ -30,6 +30,8 @@ public final class AiSemanticCacheProperties {
 
     private static final int MAX_DIMENSIONS = 16_384;
 
+    private static final long MAX_WEIGHT_BYTES = 1024L * 1024 * 1024;
+
     private boolean enabled;
 
     private double similarityThreshold = 0.95D;
@@ -41,6 +43,8 @@ public final class AiSemanticCacheProperties {
     private int maxScopes = 1_024;
 
     private int maxVectorDimensions = 3_072;
+
+    private long maxWeightBytes = 64L * 1024 * 1024;
 
     /**
      * Whether semantic matching is enabled.
@@ -163,5 +167,26 @@ public final class AiSemanticCacheProperties {
             throw new IllegalArgumentException("Semantic vector dimensions must be between 1 and 16384");
         }
         this.maxVectorDimensions = maxVectorDimensions;
+    }
+
+    /**
+     * Get the aggregate retention budget across all partitions.
+     *
+     * @return bytes
+     */
+    public long getMaxWeightBytes() {
+        return maxWeightBytes;
+    }
+
+    /**
+     * Set the aggregate retention budget across all partitions.
+     *
+     * @param maxWeightBytes positive bytes, at most 1 GiB
+     */
+    public void setMaxWeightBytes(final long maxWeightBytes) {
+        if (maxWeightBytes <= 0 || maxWeightBytes > MAX_WEIGHT_BYTES) {
+            throw new IllegalArgumentException("Semantic cache weight must be between 1 byte and 1 GiB");
+        }
+        this.maxWeightBytes = maxWeightBytes;
     }
 }

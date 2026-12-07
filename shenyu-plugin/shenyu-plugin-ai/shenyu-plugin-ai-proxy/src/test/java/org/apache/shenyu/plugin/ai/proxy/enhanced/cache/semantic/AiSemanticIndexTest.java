@@ -17,10 +17,20 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic;
 
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScope;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -77,10 +87,24 @@ class AiSemanticIndexTest {
         float[] vector = {1F, 0F};
         index.record(scope, vector, "key-a");
 
-        clock.addAndGet(9L * NANOS_PER_SECOND);
+        clock.set(10L * NANOS_PER_SECOND);
         assertEquals(Optional.of("key-a"), index.lookup(scope, vector));
-        clock.addAndGet(2L * NANOS_PER_SECOND);
+        clock.addAndGet(1L);
         assertTrue(index.lookup(scope, vector).isEmpty());
+    }
+
+    @Test
+    void shouldRetainEntriesExactlyAtTheLimit() {
+        AiSemanticCacheProperties properties = new AiSemanticCacheProperties();
+        properties.setMaxEntriesPerScope(2);
+        AiSemanticIndex index = index(properties);
+        AiSemanticScope scope = scope("tenant-a");
+
+        index.record(scope, new float[]{1F, 0F}, "key-a");
+        index.record(scope, new float[]{0.9F, 0.1F}, "key-b");
+
+        assertEquals(Optional.of("key-a"), index.lookup(scope, new float[]{1F, 0F}));
+        assertEquals(Optional.of("key-b"), index.lookup(scope, new float[]{0.9F, 0.1F}));
     }
 
     @Test
@@ -94,6 +118,37 @@ class AiSemanticIndexTest {
 
         assertTrue(index.lookup(scope, new float[]{1F, 0F}).isEmpty());
         assertEquals(Optional.of("key-b"), index.lookup(scope, new float[]{0F, 1F}));
+    }
+
+    @Test
+    void shouldBoundPartitionCount() {
+        AiSemanticCacheProperties properties = new AiSemanticCacheProperties();
+        properties.setMaxScopes(2);
+        properties.setMaxWeightBytes(1_000L);
+        AiSemanticIndex index = index(properties);
+
+        index.record(scope("tenant-a"), new float[]{1F}, "key-a");
+        index.record(scope("tenant-b"), new float[]{1F}, "key-b");
+        index.record(scope("tenant-c"), new float[]{1F}, "key-c");
+        index.cleanUp();
+
+        assertTrue(index.partitionCount() <= 2);
+        assertTrue(index.retainedWeight() <= 1_000L);
+    }
+
+    @Test
+    void shouldBoundRetainedWeight() {
+        AiSemanticCacheProperties properties = new AiSemanticCacheProperties();
+        properties.setMaxWeightBytes(1_000L);
+        AiSemanticIndex index = index(properties);
+        AiSemanticScope scope = scope("tenant-a");
+
+        for (int round = 0; round < 20; round++) {
+            index.record(scope, new float[]{1F, (float) round}, "key-" + round);
+        }
+        index.cleanUp();
+
+        assertTrue(index.retainedWeight() <= 1_000L);
     }
 
     @Test
@@ -131,28 +186,86 @@ class AiSemanticIndexTest {
         assertEquals(0, index.partitionCount());
     }
 
+    @Test
+    void shouldRejectRecordRacingInvalidation() {
+        AtomicReference<AiSemanticIndex> reference = new AtomicReference<>();
+        LongSupplier invalidatingClock = new LongSupplier() {
+            private boolean first = true;
+
+            @Override
+            public long getAsLong() {
+                if (first) {
+                    first = false;
+                    reference.get().invalidateAll();
+                }
+                return 0L;
+            }
+        };
+        AiSemanticCacheProperties properties = enabled(new AiSemanticCacheProperties());
+        AiSemanticIndex index = new AiSemanticIndex(properties, invalidatingClock);
+        reference.set(index);
+        AiSemanticScope scope = scope("tenant-a");
+
+        assertFalse(index.record(scope, new float[]{1F}, "key-a"));
+        assertTrue(index.lookup(scope, new float[]{1F}).isEmpty());
+    }
+
+    @Test
+    void shouldSupportConcurrentRecordAndLookup() throws Exception {
+        AiSemanticIndex index = index(new AiSemanticCacheProperties());
+        AiSemanticScope scope = scope("tenant-a");
+        ExecutorService executor = Executors.newFixedThreadPool(4);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<?>> futures = new ArrayList<>();
+        try {
+            for (int worker = 0; worker < 4; worker++) {
+                final int offset = worker;
+                futures.add(executor.submit(() -> {
+                    start.await();
+                    for (int round = 0; round < 100; round++) {
+                        float[] vector = {1F, (float) ((offset + round) % 10)};
+                        index.record(scope, vector, "key-" + offset + "-" + round);
+                        index.lookup(scope, vector);
+                    }
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (Future<?> future : futures) {
+                future.get(10, TimeUnit.SECONDS);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+        assertTrue(index.lookup(scope, new float[]{1F, 9F}).isPresent());
+    }
+
     private static AiSemanticIndex index(final AiSemanticCacheProperties properties) {
+        return new AiSemanticIndex(enabled(properties));
+    }
+
+    private static AiSemanticCacheProperties enabled(final AiSemanticCacheProperties properties) {
         properties.setEnabled(true);
-        return new AiSemanticIndex(properties);
+        return properties;
     }
 
     private static AiSemanticScope scope(final String tenant) {
         return new AiSemanticScope(
-                new AiSemanticIsolation(tenant, "user", "access", "policy-1", "prompt-1"),
+                new AiResponseCacheScope(tenant, "subject", "access", "policy-1", "prompt-1", "selector", "rule"),
                 new AiSemanticRoute("selector", "rule", "OpenAI", "gpt-4o"),
                 new AiSemanticVectorSpace("text-embedding-3-small", "2024-01", "rev-1"));
     }
 
     private static AiSemanticScope scopeWithModel(final String tenant, final String model) {
         return new AiSemanticScope(
-                new AiSemanticIsolation(tenant, "user", "access", "policy-1", "prompt-1"),
+                new AiResponseCacheScope(tenant, "subject", "access", "policy-1", "prompt-1", "selector", "rule"),
                 new AiSemanticRoute("selector", "rule", "OpenAI", model),
                 new AiSemanticVectorSpace("text-embedding-3-small", "2024-01", "rev-1"));
     }
 
     private static AiSemanticScope scopeWithKnowledgeRevision(final String tenant, final String revision) {
         return new AiSemanticScope(
-                new AiSemanticIsolation(tenant, "user", "access", "policy-1", "prompt-1"),
+                new AiResponseCacheScope(tenant, "subject", "access", "policy-1", "prompt-1", "selector", "rule"),
                 new AiSemanticRoute("selector", "rule", "OpenAI", "gpt-4o"),
                 new AiSemanticVectorSpace("text-embedding-3-small", "2024-01", revision));
     }

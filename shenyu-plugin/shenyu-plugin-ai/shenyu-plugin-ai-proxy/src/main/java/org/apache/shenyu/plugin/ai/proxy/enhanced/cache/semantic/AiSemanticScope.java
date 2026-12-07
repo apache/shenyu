@@ -17,19 +17,24 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic;
 
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScope;
+
 import java.util.Objects;
 
 /**
  * Complete partition identity for a semantic response index.
  *
- * <p>The isolation, route and vector-space values together decide which indexed
- * vectors may be compared. A lookup never crosses partitions.</p>
+ * <p>The verified exact-cache scope, route and vector-space values together
+ * decide which indexed vectors may be compared. A lookup never crosses
+ * partitions, and the redacted exact-cache scope keeps identity values out of
+ * the generated {@code toString}.</p>
  *
- * @param isolation authorized identity and data-access partition
+ * @param isolation verified exact-cache scope
  * @param route matched selector, rule, provider and effective model
  * @param vectorSpace embedding model, version and knowledge revision
  */
-public record AiSemanticScope(AiSemanticIsolation isolation, AiSemanticRoute route, AiSemanticVectorSpace vectorSpace) {
+public record AiSemanticScope(AiResponseCacheScope isolation, AiSemanticRoute route,
+                              AiSemanticVectorSpace vectorSpace) {
 
     public AiSemanticScope {
         Objects.requireNonNull(isolation, "isolation must not be null");

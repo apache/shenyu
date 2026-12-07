@@ -24,18 +24,23 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
 /**
  * Local, bounded semantic index of exact-response-cache keys.
  *
  * <p>Entries are partitioned by {@link AiSemanticScope} and never compared
- * across partitions. Only vectors, exact cache keys and insertion timestamps
- * are retained; prompts, responses and credentials are never stored here.</p>
+ * across partitions. The partition map is bounded by count and by retained
+ * bytes, each partition is bounded by entry count, and entries expire by TTL.
+ * Only vectors, exact cache keys and insertion timestamps are retained;
+ * prompts, responses and credentials are never stored here.</p>
  */
 public final class AiSemanticIndex {
 
@@ -43,11 +48,25 @@ public final class AiSemanticIndex {
 
     private static final long NANOS_PER_SECOND = 1_000_000_000L;
 
+    private static final int ENTRY_OVERHEAD = 128;
+
     private final AiSemanticCacheProperties properties;
 
     private final LongSupplier nanoClock;
 
     private final Cache<String, ScopeBucket> partitions;
+
+    private final long ttlNanos;
+
+    private final double similarityThreshold;
+
+    private final int maxVectorDimensions;
+
+    private final int maxEntriesPerScope;
+
+    private final long partitionShare;
+
+    private final AtomicLong generation = new AtomicLong();
 
     /**
      * Create an index using the system monotonic clock.
@@ -61,8 +80,15 @@ public final class AiSemanticIndex {
     AiSemanticIndex(final AiSemanticCacheProperties properties, final LongSupplier nanoClock) {
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
         this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock must not be null");
+        this.ttlNanos = properties.getTtlSeconds() * NANOS_PER_SECOND;
+        this.similarityThreshold = properties.getSimilarityThreshold();
+        this.maxVectorDimensions = properties.getMaxVectorDimensions();
+        this.maxEntriesPerScope = properties.getMaxEntriesPerScope();
+        this.partitionShare = Math.max(1L, properties.getMaxWeightBytes() / properties.getMaxScopes());
         this.partitions = Caffeine.newBuilder()
-                .maximumSize(properties.getMaxScopes())
+                .maximumWeight(properties.getMaxWeightBytes())
+                .weigher((final String key, final ScopeBucket bucket) -> (int) Math.min(
+                        bucket.weight() + partitionShare, Integer.MAX_VALUE))
                 .build();
     }
 
@@ -87,22 +113,33 @@ public final class AiSemanticIndex {
      * @param scope complete partition identity
      * @param vector embedded question
      * @param exactKey digest key of the published exact entry
-     * @return whether the vector was accepted
+     * @return whether the vector was accepted and remains in the index
      */
     public boolean record(final AiSemanticScope scope, final float[] vector, final String exactKey) {
         if (!properties.isEnabled() || Objects.isNull(scope) || !validVector(vector)
                 || Objects.isNull(exactKey) || exactKey.isBlank()) {
             return false;
         }
-        ScopeBucket bucket = partitions.get(partitionKey(scope), key -> new ScopeBucket());
+        final long epoch = generation.get();
+        final String key = partitionKey(scope);
+        ScopeBucket bucket = partitions.get(key, ignored -> new ScopeBucket(epoch));
+        if (bucket.generation != epoch) {
+            return false;
+        }
         bucket.add(vector, exactKey, nanoClock.getAsLong());
-        return true;
+        partitions.put(key, bucket);
+        if (generation.get() != epoch) {
+            partitions.asMap().remove(key, bucket);
+            return false;
+        }
+        return partitions.getIfPresent(key) == bucket;
     }
 
     /**
      * Drop every partition and indexed vector.
      */
     public void invalidateAll() {
+        generation.incrementAndGet();
         partitions.invalidateAll();
     }
 
@@ -110,8 +147,16 @@ public final class AiSemanticIndex {
         return (int) partitions.estimatedSize();
     }
 
+    void cleanUp() {
+        partitions.cleanUp();
+    }
+
+    long retainedWeight() {
+        return partitions.asMap().values().stream().mapToLong(ScopeBucket::weight).sum();
+    }
+
     private boolean validVector(final float[] vector) {
-        if (Objects.isNull(vector) || vector.length == 0 || vector.length > properties.getMaxVectorDimensions()) {
+        if (Objects.isNull(vector) || vector.length == 0 || vector.length > maxVectorDimensions) {
             return false;
         }
         for (float value : vector) {
@@ -169,24 +214,24 @@ public final class AiSemanticIndex {
      */
     private final class ScopeBucket {
 
+        private final long generation;
+
         private final ArrayDeque<Entry> entries = new ArrayDeque<>();
 
-        synchronized Optional<String> best(final float[] query, final long now) {
-            long ttlNanos = properties.getTtlSeconds() * NANOS_PER_SECOND;
+        private ScopeBucket(final long generation) {
+            this.generation = generation;
+        }
+
+        Optional<String> best(final float[] query, final long now) {
+            List<Entry> candidates = snapshot(now);
             String bestKey = null;
             double bestSimilarity = -1D;
-            Iterator<Entry> iterator = entries.iterator();
-            while (iterator.hasNext()) {
-                Entry entry = iterator.next();
-                if (now - entry.createdAtNanos() > ttlNanos) {
-                    iterator.remove();
-                    continue;
-                }
+            for (Entry entry : candidates) {
                 if (entry.vector().length != query.length) {
                     continue;
                 }
                 double similarity = cosine(query, entry.vector());
-                if (similarity >= properties.getSimilarityThreshold() && similarity > bestSimilarity) {
+                if (similarity >= similarityThreshold && similarity > bestSimilarity) {
                     bestSimilarity = similarity;
                     bestKey = entry.exactKey();
                 }
@@ -195,10 +240,32 @@ public final class AiSemanticIndex {
         }
 
         synchronized void add(final float[] vector, final String exactKey, final long now) {
-            while (entries.size() >= properties.getMaxEntriesPerScope()) {
+            while (entries.size() >= maxEntriesPerScope) {
                 entries.removeFirst();
             }
             entries.addLast(new Entry(vector.clone(), exactKey, now));
+        }
+
+        synchronized long weight() {
+            long weight = 0L;
+            for (Entry entry : entries) {
+                weight += entry.weight();
+            }
+            return weight;
+        }
+
+        private synchronized List<Entry> snapshot(final long now) {
+            List<Entry> candidates = new ArrayList<>(entries.size());
+            Iterator<Entry> iterator = entries.iterator();
+            while (iterator.hasNext()) {
+                Entry entry = iterator.next();
+                if (now - entry.createdAtNanos() > ttlNanos) {
+                    iterator.remove();
+                } else {
+                    candidates.add(entry);
+                }
+            }
+            return candidates;
         }
     }
 
@@ -206,5 +273,9 @@ public final class AiSemanticIndex {
      * One indexed vector and its published exact cache key.
      */
     private record Entry(float[] vector, String exactKey, long createdAtNanos) {
+
+        private long weight() {
+            return (long) ENTRY_OVERHEAD + (long) Float.BYTES * vector.length + (long) Character.BYTES * exactKey.length();
+        }
     }
 }
