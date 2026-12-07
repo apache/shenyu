@@ -325,9 +325,8 @@ public final class UpstreamCheckTask implements Runnable {
         try {
             pass = UpstreamCheckUtils.checkUrl(upstream.getUrl(), checkTimeout);
         } catch (RuntimeException e) {
-            // An unparsable upstream URL throws from the probe instead of returning false. Treat it
-            // as a failed probe so this endpoint can still leave the healthy pool; otherwise it would
-            // keep being selected while never producing a result.
+            // Defensive guard: UpstreamCheckUtils.checkUrl returns false for malformed URLs instead of throwing,
+            // so treat any unexpected probe failure as failed so unhealthy endpoints can still be evicted.
             LOG.error("[Health Check] Selector [{}] upstream {} could not be probed.",
                     selectorId, upstream.getUrl(), e);
             pass = false;
