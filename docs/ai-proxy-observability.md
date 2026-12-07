@@ -44,18 +44,18 @@ An attempt is not the same thing as an upstream request that was actually
 sent, and the counter counts attempts rather than upstream requests.
 
 The counter increments when the attempt **ends**, not when it is registered.
-The boundary depends on the path. In the current buffered forwarding path, an
-attempt is registered before the transport executes, including when the
-transport subsequently refuses a request locally. In the native streaming path,
-the transport checks the declared `Content-Length` before registration; an
-oversized declared length is refused without an attempt. The actual uploaded
-bytes are checked later, so a limit exceeded during upload is recorded as an
-attempt.
+The boundary depends on the path. In the buffered forwarding path, the
+transport checks the request before the attempt is registered, so a request the
+transport cannot send is refused without an attempt. In the native streaming
+path, the transport prepares the request before registration; a declared
+`Content-Length` that exceeds the limit is refused without an attempt. The
+actual uploaded bytes are checked later, so a limit exceeded during upload is
+recorded as an attempt.
 
-[#8893](https://github.com/apache/shenyu/pull/8893) proposes checking buffered
-requests before registration. If it merges as currently proposed, refusals
-detected by that precheck will not produce an attempt; upload-time refusals in
-the streaming path can still occur after registration.
+[#9049](https://github.com/apache/shenyu/pull/9049) moves the buffered
+precheck ahead of the registration, so a refusal detected by that precheck
+produces no attempt. Upload-time refusals in the streaming path can still
+occur after registration.
 
 So the counter is a count of *attempts that were registered and then ended*,
 which is neither a count of upstream requests actually made nor a count of
@@ -153,6 +153,10 @@ Its denominator is every attempt that was registered and then ended. It
 includes attempts that never reached a provider and attempts that ended for a
 reason that is not the provider's fault. Changes in the ratio can therefore
 reflect a change in the attempt population rather than in provider availability.
+
+A request the gateway refused locally is **not** in that denominator. The
+transport refuses a request it cannot send before the attempt is registered, so
+such a request never becomes an attempt.
 
 Compute all three ratios from **counter increments over the same time window**,
 not cumulative counter values. Account for counter resets per series before
