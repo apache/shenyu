@@ -459,13 +459,15 @@ public class AiProxyPluginConfiguration {
     }
 
     /**
-     * Create the OpenAI-compatible embedding provider only when explicitly enabled.
+     * Create the OpenAI-compatible embedding provider only when explicitly enabled
+     * and no contributor-provided provider exists.
      *
      * @param properties embedding properties
      * @param resources shared AI proxy HTTP client resources, when available
      * @return embedding provider
      */
     @Bean
+    @ConditionalOnMissingBean(AiEmbeddingProvider.class)
     @ConditionalOnProperty(name = "shenyu.plugins.ai.proxy.embedding.enabled", havingValue = "true")
     public AiEmbeddingProvider aiEmbeddingProvider(final AiEmbeddingProperties properties,
                                                    final ObjectProvider<AiProxyHttpClientResources> resources) {

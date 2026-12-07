@@ -144,6 +144,18 @@ class AiProxyPluginConfigurationTest {
     }
 
     @Test
+    void customEmbeddingProviderIsKept() {
+        AiEmbeddingProvider custom = mock(AiEmbeddingProvider.class);
+        contextRunner.withPropertyValues("shenyu.plugins.ai.proxy.embedding.enabled=true")
+                .withBean(AiEmbeddingProvider.class, () -> custom)
+                .run(context -> {
+                    org.assertj.core.api.Assertions.assertThat(context).hasNotFailed()
+                            .hasSingleBean(AiEmbeddingProvider.class);
+                    assertSame(custom, context.getBean(AiEmbeddingProvider.class));
+                });
+    }
+
+    @Test
     void invalidCacheLimitsFailStartup() {
         for (String setting : List.of("ttl-seconds=0", "ttl-seconds=86401", "max-request-bytes=-1", "max-entry-bytes=0",
                 "max-weight-bytes=-1", "max-concurrent-fills=0")) {

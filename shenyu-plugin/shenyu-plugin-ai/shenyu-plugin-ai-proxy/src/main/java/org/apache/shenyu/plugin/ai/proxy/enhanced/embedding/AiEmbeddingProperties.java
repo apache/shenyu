@@ -55,6 +55,8 @@ public final class AiEmbeddingProperties {
 
     private int maxDimensions = 3_072;
 
+    private int expectedDimensions;
+
     /**
      * Whether embedding calls are enabled.
      *
@@ -223,5 +225,26 @@ public final class AiEmbeddingProperties {
             throw new IllegalArgumentException("Embedding dimension limit must be between 1 and 16384");
         }
         this.maxDimensions = maxDimensions;
+    }
+
+    /**
+     * Get the expected vector dimension.
+     *
+     * @return expected dimensions, zero to accept any dimension up to the limit
+     */
+    public int getExpectedDimensions() {
+        return expectedDimensions;
+    }
+
+    /**
+     * Set the expected vector dimension.
+     *
+     * @param expectedDimensions zero to accept any dimension up to the limit, otherwise 1 to 16384
+     */
+    public void setExpectedDimensions(final int expectedDimensions) {
+        if (expectedDimensions < 0 || expectedDimensions > MAX_DIMENSIONS) {
+            throw new IllegalArgumentException("Embedding expected dimensions must be between 0 and 16384");
+        }
+        this.expectedDimensions = expectedDimensions;
     }
 }

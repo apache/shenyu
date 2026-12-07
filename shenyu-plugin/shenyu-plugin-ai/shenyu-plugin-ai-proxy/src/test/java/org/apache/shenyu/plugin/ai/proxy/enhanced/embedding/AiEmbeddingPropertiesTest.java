@@ -67,4 +67,14 @@ class AiEmbeddingPropertiesTest {
         assertThrows(IllegalArgumentException.class, () -> properties.setModel(" "));
         assertThrows(IllegalArgumentException.class, () -> properties.setModelVersion(""));
     }
+
+    @Test
+    void shouldRejectInvalidExpectedDimensions() {
+        AiEmbeddingProperties properties = new AiEmbeddingProperties();
+        assertEquals(0, properties.getExpectedDimensions());
+        properties.setExpectedDimensions(3);
+        assertEquals(3, properties.getExpectedDimensions());
+        assertThrows(IllegalArgumentException.class, () -> properties.setExpectedDimensions(-1));
+        assertThrows(IllegalArgumentException.class, () -> properties.setExpectedDimensions(16_385));
+    }
 }

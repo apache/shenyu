@@ -18,28 +18,87 @@
 package org.apache.shenyu.plugin.ai.proxy.enhanced.embedding;
 
 /**
- * Failure while requesting or validating an embedding.
+ * Classified failure while requesting or validating an embedding.
  *
- * <p>Messages must not contain submitted text, credentials or raw responses.</p>
+ * <p>Messages must not contain submitted text, credentials or raw responses.
+ * The kind and HTTP status let a caller distinguish a timeout, an upstream
+ * status and a malformed response before deciding on a fallback.</p>
  */
-public class AiEmbeddingException extends RuntimeException {
+public final class AiEmbeddingException extends RuntimeException {
+
+    private static final long serialVersionUID = 1L;
+
+    private static final int NO_STATUS = 0;
+
+    private final Kind kind;
+
+    private final int statusCode;
 
     /**
-     * Create an embedding failure.
+     * Create an embedding failure without an HTTP status.
      *
+     * @param kind failure kind
      * @param message non-sensitive description
      */
-    public AiEmbeddingException(final String message) {
-        super(message);
+    public AiEmbeddingException(final Kind kind, final String message) {
+        this(kind, NO_STATUS, message, null);
     }
 
     /**
-     * Create an embedding failure with its cause.
+     * Create an embedding failure without an HTTP status and with its cause.
      *
+     * @param kind failure kind
      * @param message non-sensitive description
      * @param cause original failure
      */
-    public AiEmbeddingException(final String message, final Throwable cause) {
+    public AiEmbeddingException(final Kind kind, final String message, final Throwable cause) {
+        this(kind, NO_STATUS, message, cause);
+    }
+
+    /**
+     * Create a status failure.
+     *
+     * @param kind failure kind
+     * @param statusCode upstream HTTP status
+     * @param message non-sensitive description
+     */
+    public AiEmbeddingException(final Kind kind, final int statusCode, final String message) {
+        this(kind, statusCode, message, null);
+    }
+
+    private AiEmbeddingException(final Kind kind, final int statusCode, final String message, final Throwable cause) {
         super(message, cause);
+        this.kind = kind;
+        this.statusCode = statusCode;
+    }
+
+    /**
+     * Get the failure kind.
+     *
+     * @return failure kind
+     */
+    public Kind getKind() {
+        return kind;
+    }
+
+    /**
+     * Get the upstream HTTP status, or zero when the failure has no status.
+     *
+     * @return HTTP status code
+     */
+    public int getStatusCode() {
+        return statusCode;
+    }
+
+    /**
+     * Embedding failure classification.
+     */
+    public enum Kind {
+        DISABLED,
+        INVALID_INPUT,
+        STATUS,
+        TIMEOUT,
+        TRANSPORT,
+        INVALID_RESPONSE
     }
 }

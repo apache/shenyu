@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
@@ -43,14 +44,16 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  */
 class OpenAiCompatibleEmbeddingProviderTest {
 
+    private static final String MODEL = "text-embedding-3-small";
+
     @Test
     void shouldSendSingleInputAndReturnVector() {
         AtomicReference<ClientRequest> captured = new AtomicReference<>();
         WebClient client = client(request -> {
             captured.set(request);
-            return Mono.just(json(HttpStatus.OK, "{\"data\":[{\"embedding\":[0.1,0.2,0.3]}]}"));
+            return Mono.just(json(HttpStatus.OK, vector(0.1F, 0.2F, 0.3F)));
         });
-        AiEmbeddingProperties properties = new AiEmbeddingProperties();
+        AiEmbeddingProperties properties = enabled();
         properties.setApiKey("secret");
         OpenAiCompatibleEmbeddingProvider provider = new OpenAiCompatibleEmbeddingProvider(client, properties);
 
@@ -58,7 +61,7 @@ class OpenAiCompatibleEmbeddingProviderTest {
 
         assertArrayEquals(new float[]{0.1f, 0.2f, 0.3f}, result.vector(), 0.0001f);
         assertEquals(3, result.dimensions());
-        assertEquals("text-embedding-3-small", result.model());
+        assertEquals(MODEL, result.model());
         assertEquals("2024-01", result.version());
         assertEquals("Bearer secret", captured.get().headers().getFirst(HttpHeaders.AUTHORIZATION));
         assertEquals("{\"model\":\"text-embedding-3-small\",\"input\":\"hello\"}", body(captured.get()));
@@ -69,10 +72,10 @@ class OpenAiCompatibleEmbeddingProviderTest {
         AtomicReference<ClientRequest> captured = new AtomicReference<>();
         WebClient client = client(request -> {
             captured.set(request);
-            return Mono.just(json(HttpStatus.OK, "{\"data\":[{\"embedding\":[1.0]}]}"));
+            return Mono.just(json(HttpStatus.OK, vector(1.0F)));
         });
         OpenAiCompatibleEmbeddingProvider provider =
-                new OpenAiCompatibleEmbeddingProvider(client, new AiEmbeddingProperties());
+                new OpenAiCompatibleEmbeddingProvider(client, enabled());
 
         provider.embed(new AiEmbeddingRequest("hello")).block();
 
@@ -80,19 +83,27 @@ class OpenAiCompatibleEmbeddingProviderTest {
     }
 
     @Test
-    void shouldFailOnNonSuccessfulStatus() {
+    void shouldPreserveStatusForNonJsonErrorBody() {
         OpenAiCompatibleEmbeddingProvider provider = new OpenAiCompatibleEmbeddingProvider(
-                client(request -> Mono.just(json(HttpStatus.UNAUTHORIZED, "{}"))), new AiEmbeddingProperties());
+                client(request -> Mono.just(ClientResponse.create(HttpStatus.UNAUTHORIZED)
+                        .header(HttpHeaders.CONTENT_TYPE, MediaType.TEXT_HTML_VALUE)
+                        .body("<html>upstream proxy error</html>")
+                        .build())), enabled());
 
         StepVerifier.create(provider.embed(new AiEmbeddingRequest("hello")))
-                .expectError(AiEmbeddingException.class)
+                .expectErrorSatisfies(error -> {
+                    AiEmbeddingException failure = (AiEmbeddingException) error;
+                    assertEquals(AiEmbeddingException.Kind.STATUS, failure.getKind());
+                    assertEquals(HttpStatus.UNAUTHORIZED.value(), failure.getStatusCode());
+                })
                 .verify();
     }
 
     @Test
     void shouldFailOnMissingVector() {
         OpenAiCompatibleEmbeddingProvider provider = new OpenAiCompatibleEmbeddingProvider(
-                client(request -> Mono.just(json(HttpStatus.OK, "{\"data\":[]}"))), new AiEmbeddingProperties());
+                client(request -> Mono.just(json(HttpStatus.OK, "{\"model\":\"" + MODEL + "\",\"data\":[]}"))),
+                enabled());
 
         StepVerifier.create(provider.embed(new AiEmbeddingRequest("hello")))
                 .expectError(AiEmbeddingException.class)
@@ -102,8 +113,8 @@ class OpenAiCompatibleEmbeddingProviderTest {
     @Test
     void shouldFailOnNonNumericVector() {
         OpenAiCompatibleEmbeddingProvider provider = new OpenAiCompatibleEmbeddingProvider(
-                client(request -> Mono.just(json(HttpStatus.OK, "{\"data\":[{\"embedding\":[\"x\"]}]}"))),
-                new AiEmbeddingProperties());
+                client(request -> Mono.just(json(HttpStatus.OK,
+                        "{\"model\":\"" + MODEL + "\",\"data\":[{\"embedding\":[\"x\"]}]}"))), enabled());
 
         StepVerifier.create(provider.embed(new AiEmbeddingRequest("hello")))
                 .expectError(AiEmbeddingException.class)
@@ -111,8 +122,33 @@ class OpenAiCompatibleEmbeddingProviderTest {
     }
 
     @Test
+    void shouldRejectMismatchedResponseModel() {
+        OpenAiCompatibleEmbeddingProvider provider = new OpenAiCompatibleEmbeddingProvider(
+                client(request -> Mono.just(json(HttpStatus.OK,
+                        "{\"model\":\"another-model\",\"data\":[{\"embedding\":[1.0]}]}"))), enabled());
+
+        StepVerifier.create(provider.embed(new AiEmbeddingRequest("hello")))
+                .expectErrorSatisfies(error -> assertEquals(AiEmbeddingException.Kind.INVALID_RESPONSE,
+                        ((AiEmbeddingException) error).getKind()))
+                .verify();
+    }
+
+    @Test
+    void shouldRejectUnexpectedDimensions() {
+        AiEmbeddingProperties properties = enabled();
+        properties.setExpectedDimensions(2);
+        OpenAiCompatibleEmbeddingProvider provider = new OpenAiCompatibleEmbeddingProvider(
+                client(request -> Mono.just(json(HttpStatus.OK, vector(1.0F, 2.0F, 3.0F)))), properties);
+
+        StepVerifier.create(provider.embed(new AiEmbeddingRequest("hello")))
+                .expectErrorSatisfies(error -> assertEquals(AiEmbeddingException.Kind.INVALID_RESPONSE,
+                        ((AiEmbeddingException) error).getKind()))
+                .verify();
+    }
+
+    @Test
     void shouldRejectOversizedInputWithoutCallingEndpoint() {
-        AiEmbeddingProperties properties = new AiEmbeddingProperties();
+        AiEmbeddingProperties properties = enabled();
         properties.setMaxInputChars(2);
         OpenAiCompatibleEmbeddingProvider provider = new OpenAiCompatibleEmbeddingProvider(
                 client(request -> {
@@ -120,8 +156,51 @@ class OpenAiCompatibleEmbeddingProviderTest {
                 }), properties);
 
         StepVerifier.create(provider.embed(new AiEmbeddingRequest("hello")))
-                .expectError(AiEmbeddingException.class)
+                .expectErrorSatisfies(error -> assertEquals(AiEmbeddingException.Kind.INVALID_INPUT,
+                        ((AiEmbeddingException) error).getKind()))
                 .verify();
+    }
+
+    @Test
+    void shouldRemainInertWhenDisabled() {
+        AiEmbeddingProperties properties = new AiEmbeddingProperties();
+        OpenAiCompatibleEmbeddingProvider provider = new OpenAiCompatibleEmbeddingProvider(
+                client(request -> {
+                    throw new AssertionError("endpoint must not be called");
+                }), properties);
+
+        StepVerifier.create(provider.embed(new AiEmbeddingRequest("hello")))
+                .expectErrorSatisfies(error -> assertEquals(AiEmbeddingException.Kind.DISABLED,
+                        ((AiEmbeddingException) error).getKind()))
+                .verify();
+    }
+
+    @Test
+    void shouldCompareVectorContentInEquality() {
+        AiEmbeddingResult first = new AiEmbeddingResult(new float[]{1F, 2F}, MODEL, "2024-01", 2);
+        AiEmbeddingResult second = new AiEmbeddingResult(new float[]{1F, 2F}, MODEL, "2024-01", 2);
+        AiEmbeddingResult other = new AiEmbeddingResult(new float[]{2F, 1F}, MODEL, "2024-01", 2);
+
+        assertEquals(first, second);
+        assertEquals(first.hashCode(), second.hashCode());
+        assertNotEquals(first, other);
+    }
+
+    private static AiEmbeddingProperties enabled() {
+        AiEmbeddingProperties properties = new AiEmbeddingProperties();
+        properties.setEnabled(true);
+        return properties;
+    }
+
+    private static String vector(final float... values) {
+        StringBuilder builder = new StringBuilder("{\"model\":\"").append(MODEL).append("\",\"data\":[{\"embedding\":[");
+        for (int index = 0; index < values.length; index++) {
+            if (index > 0) {
+                builder.append(',');
+            }
+            builder.append(values[index]);
+        }
+        return builder.append("]}]}").toString();
     }
 
     private static WebClient client(final ExchangeFunction exchange) {

@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced.embedding;
 
+import java.util.Arrays;
 import java.util.Objects;
 
 /**
@@ -53,5 +54,24 @@ public record AiEmbeddingResult(float[] vector, String model, String version, in
     @Override
     public float[] vector() {
         return vector.clone();
+    }
+
+    @Override
+    public boolean equals(final Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof AiEmbeddingResult result)) {
+            return false;
+        }
+        return dimensions == result.dimensions
+                && Arrays.equals(vector, result.vector)
+                && model.equals(result.model)
+                && version.equals(result.version);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(model, version, dimensions, Arrays.hashCode(vector));
     }
 }
