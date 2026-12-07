@@ -22,6 +22,8 @@ import org.apache.ibatis.type.JdbcType;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.springframework.util.StringUtils;
 
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
 import java.sql.CallableStatement;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -32,6 +34,17 @@ import java.sql.SQLException;
  */
 public abstract class AbstractObjectTypeHandler<T> extends BaseTypeHandler<T> {
     
+    private final Type type;
+
+    protected AbstractObjectTypeHandler() {
+        Type genericSuperclass = getClass().getGenericSuperclass();
+        if (genericSuperclass instanceof ParameterizedType) {
+            this.type = ((ParameterizedType) genericSuperclass).getActualTypeArguments()[0];
+        } else {
+            this.type = getRawType();
+        }
+    }
+
     @Override
     public void setNonNullParameter(final PreparedStatement ps, final int i, final Object parameter,
                                     final JdbcType jdbcType) throws SQLException {
@@ -42,19 +55,19 @@ public abstract class AbstractObjectTypeHandler<T> extends BaseTypeHandler<T> {
     public T getNullableResult(final ResultSet rs, final String columnName)
             throws SQLException {
         String data = rs.getString(columnName);
-        return StringUtils.hasText(data) ? GsonUtils.getGson().fromJson(data, (Class<T>) getRawType()) : null;
+        return StringUtils.hasText(data) ? GsonUtils.getGson().fromJson(data, type) : null;
     }
     
     @Override
     public T getNullableResult(final ResultSet rs, final int columnIndex) throws SQLException {
         String data = rs.getString(columnIndex);
-        return StringUtils.hasText(data) ? GsonUtils.getGson().fromJson(data, (Class<T>) getRawType()) : null;
+        return StringUtils.hasText(data) ? GsonUtils.getGson().fromJson(data, type) : null;
     }
     
     @Override
     public T getNullableResult(final CallableStatement cs, final int columnIndex)
             throws SQLException {
         String data = cs.getString(columnIndex);
-        return StringUtils.hasText(data) ? GsonUtils.getGson().fromJson(data, (Class<T>) getRawType()) : null;
+        return StringUtils.hasText(data) ? GsonUtils.getGson().fromJson(data, type) : null;
     }
 }
