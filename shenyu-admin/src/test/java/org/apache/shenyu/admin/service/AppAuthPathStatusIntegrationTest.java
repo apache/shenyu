@@ -28,6 +28,7 @@ import org.apache.shenyu.admin.model.dto.AuthApplyDTO;
 import org.apache.shenyu.admin.model.dto.AuthPathDTO;
 import org.apache.shenyu.admin.model.dto.AuthPathWarpDTO;
 import org.apache.shenyu.admin.model.entity.AppAuthDO;
+import org.apache.shenyu.admin.model.entity.AuthParamDO;
 import org.apache.shenyu.admin.model.entity.AuthPathDO;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
 import org.apache.shenyu.common.dto.AppAuthData;
@@ -35,6 +36,7 @@ import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.exception.CommonErrorCode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -50,6 +52,7 @@ import java.util.stream.Collectors;
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.verify;
@@ -154,6 +157,29 @@ public final class AppAuthPathStatusIntegrationTest extends AbstractSpringIntegr
         assertEquals(Map.of("/retained-disabled", false, "/new-grant", true), data.getPathDataList().stream()
                 .collect(Collectors.toMap(path -> path.getPath(), path -> path.getEnabled())));
         assertEquals(Map.of("/retained-disabled", false, "/new-grant", true), persistedStates(auth));
+    }
+
+    @Test
+    public void testApplyUpdatePersistsAndDeliversNewAppParam() {
+        final AppAuthDO auth = createAuth();
+        assertEquals(1, authParamMapper.save(AuthParamDO.create(auth.getId(), "orders", "{\"env\":\"old\"}")));
+
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            AuthApplyDTO update = new AuthApplyDTO();
+            update.setAppKey(auth.getAppKey());
+            update.setAppName("orders");
+            update.setAppParam("{\"env\":\"new\"}");
+            ShenyuAdminResult result = appAuthService.applyUpdate(update);
+            assertEquals(CommonErrorCode.SUCCESSFUL, result.getCode().intValue());
+            verifyNoInteractions(listener);
+        });
+
+        assertEquals("{\"env\":\"new\"}", authParamMapper.findByAuthIdAndAppName(auth.getId(), "orders").getAppParam());
+        ArgumentCaptor<List<AppAuthData>> events = ArgumentCaptor.forClass(List.class);
+        verify(listener).onAppAuthChanged(events.capture(), eq(DataEventTypeEnum.UPDATE), isNull());
+        AppAuthData data = events.getValue().get(0);
+        assertEquals(Map.of("orders", "{\"env\":\"new\"}"), data.getParamDataList().stream()
+                .collect(Collectors.toMap(param -> param.getAppName(), param -> param.getAppParam())));
     }
 
     private Map<String, Boolean> persistedStates(final AppAuthDO auth) {

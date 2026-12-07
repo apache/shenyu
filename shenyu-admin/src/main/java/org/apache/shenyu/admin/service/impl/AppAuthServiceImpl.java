@@ -172,8 +172,10 @@ public class AppAuthServiceImpl implements AppAuthService {
 
         AuthParamDO authParamDO = authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName());
         if (Objects.isNull(authParamDO)) {
-            // save authParam
             authParamMapper.save(AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), authApplyDTO.getAppParam()));
+        } else if (Objects.nonNull(authApplyDTO.getAppParam())) {
+            authParamDO.setAppParam(authApplyDTO.getAppParam());
+            authParamMapper.update(authParamDO);
         }
 
         if (Boolean.TRUE.equals(authApplyDTO.getOpen())) {
@@ -189,8 +191,7 @@ public class AppAuthServiceImpl implements AppAuthService {
             authPathMapper.batchSave(collect);
         }
 
-        // publish create Event of APP_AUTH
-        eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.APP_AUTH, DataEventTypeEnum.CREATE,
+        eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.APP_AUTH, DataEventTypeEnum.UPDATE,
                 Collections.singletonList(buildByEntity(appAuthDO))));
 
         return ShenyuAdminResult.success(ShenyuResultMessage.UPDATE_SUCCESS);

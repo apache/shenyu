@@ -173,6 +173,46 @@ public final class AppAuthServiceTest {
     }
 
     @Test
+    public void testApplyUpdateUpdatesExistingAppParam() {
+        final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
+        authApplyDTO.setOpen(null);
+        authApplyDTO.setPathList(null);
+        authApplyDTO.setAppParam("{\"env\":\"updated\"}");
+        final AuthParamDO existingParam = AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), "{\"env\":\"old\"}");
+        final String existingParamId = existingParam.getId();
+        given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
+        given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName())).willReturn(existingParam);
+
+        ShenyuAdminResult result = appAuthService.applyUpdate(authApplyDTO);
+
+        assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, result.getMessage());
+        verify(authParamMapper).update(argThat(param -> existingParamId.equals(param.getId())
+                && "{\"env\":\"updated\"}".equals(param.getAppParam())));
+        verify(authParamMapper, never()).save(any());
+        ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        assertEquals(ConfigGroupEnum.APP_AUTH, eventCaptor.getValue().getGroupKey());
+        assertEquals(DataEventTypeEnum.UPDATE, ReflectionTestUtils.invokeMethod(eventCaptor.getValue(), "getEventType"));
+    }
+
+    @Test
+    public void testApplyUpdateKeepsExistingAppParamWhenOmitted() {
+        final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
+        authApplyDTO.setOpen(null);
+        authApplyDTO.setPathList(null);
+        authApplyDTO.setAppParam(null);
+        final AuthParamDO existingParam = AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), "{\"env\":\"old\"}");
+        given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
+        given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName())).willReturn(existingParam);
+
+        ShenyuAdminResult result = appAuthService.applyUpdate(authApplyDTO);
+
+        assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, result.getMessage());
+        verify(authParamMapper, never()).update(any());
+        verify(authParamMapper, never()).save(any());
+    }
+
+    @Test
     public void testUpdateDetail() {
         AppAuthDTO appAuthDTO = buildAppAuthDTO(UUIDUtils.getInstance().generateShortUuid());
         List<AuthParamDTO> authParamDTOList = Collections.singletonList(buildAuthParamDTO());
