@@ -29,6 +29,7 @@ import org.apache.shenyu.admin.scale.collector.provider.MetricData;
 import org.apache.shenyu.admin.scale.collector.provider.MetricsProvider;
 import org.apache.shenyu.admin.scale.config.PrometheusProperties;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
+import org.apache.shenyu.admin.scale.config.SourceFreshnessMode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -37,10 +38,14 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.IllegalFormatException;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -69,6 +74,10 @@ public class PrometheusMetricsProvider implements MetricsProvider {
 
     private static final int RHS_SELECTOR_GROUP = 3;
 
+    private static final int TIMESTAMP_OP_GROUP = 2;
+
+    private static final int TIMESTAMP_BOUND_GROUP = 3;
+
     private static final long MAX_FUTURE_SKEW_SECONDS = 60L;
 
     private static final String RESULT_TYPE_SCALAR = "scalar";
@@ -76,6 +85,12 @@ public class PrometheusMetricsProvider implements MetricsProvider {
     private static final String RESULT_TYPE_VECTOR = "vector";
 
     private static final String AND_JOIN = " and ";
+
+    private static final String OP_AND = "and";
+
+    private static final String OP_OR = "or";
+
+    private static final String OP_UNLESS = "unless";
 
     private static final Map<String, Long> DURATION_UNIT_MILLIS = Map.of(
             "ms", 1L,
@@ -86,13 +101,28 @@ public class PrometheusMetricsProvider implements MetricsProvider {
             "w", MILLIS_PER_WEEK,
             "y", MILLIS_PER_YEAR);
 
-    private static final Pattern TIMESTAMP_CALL_PATTERN = Pattern.compile("\\btimestamp\\s*\\(");
+    private static final Pattern BOUNDED_TIMESTAMP_GUARD_PATTERN = Pattern.compile(
+            "^max\\s*\\(\\s*time\\s*\\(\\s*\\)\\s*-\\s*timestamp\\s*\\((.+)\\)\\s*\\)"
+                    + "\\s*(<=|<)\\s*([0-9]+(?:\\.[0-9]+)?)$",
+            Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+
+    private static final Pattern GLOBAL_ON_PREFIX_PATTERN = Pattern.compile(
+            "^on\\s*\\(\\s*\\)\\s*(.*)$",
+            Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+
+    private static final Pattern MODIFIER_PREFIX_PATTERN = Pattern.compile(
+            "^(?:on|ignoring)\\s*\\(",
+            Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern TIMESTAMP_CALL_PATTERN = Pattern.compile(
+            "\\btimestamp\\s*\\(",
+            Pattern.CASE_INSENSITIVE);
 
     private static final Pattern AGG_WRAPPER_PATTERN =
             Pattern.compile("^\\s*(sum|max|min|avg|count)\\s*\\((.*)\\)\\s*$");
 
-    private static final Pattern SINGLE_SELECTOR_PATTERN =
-            Pattern.compile("^\\s*[a-zA-Z_:][a-zA-Z0-9_:]*(?:\\s*\\{[^}]*\\})?\\s*$");
+    private static final Pattern SINGLE_SELECTOR_PATTERN = Pattern.compile(
+            "^\\s*(?:[a-zA-Z_:][a-zA-Z0-9_:]*(?:\\s*\\{[^}]*\\})?|\\{\\s*[^}\\s][^}]*\\})\\s*$");
 
     private static final Pattern RATE_WRAPPER_PATTERN =
             Pattern.compile("^\\s*(?:rate|irate|increase)\\s*\\(([^\\[\\]()]+)\\[[^\\]]+\\]\\s*\\)\\s*$");
@@ -116,6 +146,8 @@ public class PrometheusMetricsProvider implements MetricsProvider {
     private final OkHttpClient httpClient;
 
     private final ObjectMapper objectMapper;
+
+    private final Set<String> unprovableQueriesWarned = ConcurrentHashMap.newKeySet();
 
     @Autowired
     public PrometheusMetricsProvider(final PrometheusProperties prometheusProperties,
@@ -171,21 +203,76 @@ public class PrometheusMetricsProvider implements MetricsProvider {
 
     /**
      * Execute an explicit PromQL template while enforcing source scrape freshness against
-     * {@code maxMetricStalenessMs} in PromQL so Prometheus instant-query lookback does not
-     * mask stale underlying series with evaluation-time timestamps.
+     * {@code maxMetricStalenessMs} in PromQL according to {@link ScaleProperties#getSourceFreshnessMode()}.
      *
      * @param metricName logical metric name
      * @param queryTemplate PromQL template
-     * @return fresh metric sample, or {@code null} on error, empty result, or stale source sample
+     * @return fresh metric sample, or {@code null} on error, empty result, or when mode is {@code STRICT} and freshness cannot be enforced/satisfied
      */
     public MetricData getFreshMetricDataByQuery(final String metricName, final String queryTemplate) {
+        return getFreshMetricDataByQuery(metricName, queryTemplate, resolveSourceFreshnessMode());
+    }
+
+    /**
+     * Execute an explicit PromQL template while enforcing source scrape freshness against
+     * {@code maxMetricStalenessMs} in PromQL under the supplied {@link SourceFreshnessMode}.
+     *
+     * @param metricName logical metric name
+     * @param queryTemplate PromQL template
+     * @param mode freshness enforcement mode for this query
+     * @return fresh metric sample, or {@code null} on error, empty result, or when mode is {@code STRICT} and freshness cannot be enforced/satisfied
+     */
+    public MetricData getFreshMetricDataByQuery(final String metricName,
+                                                final String queryTemplate,
+                                                final SourceFreshnessMode mode) {
         String formattedQuery = formatAndValidateQuery(metricName, queryTemplate);
         if (Objects.isNull(formattedQuery)) {
             return null;
         }
         long maxStalenessMs = Objects.nonNull(scaleProperties) ? scaleProperties.getMaxMetricStalenessMs() : 0L;
+        SourceFreshnessMode effectiveMode = Objects.nonNull(mode) ? mode : resolveSourceFreshnessMode();
+        if (maxStalenessMs <= 0L || effectiveMode == SourceFreshnessMode.OFF) {
+            return executeFormattedQuery(metricName, formattedQuery);
+        }
         String guardedQuery = enforceSourceFreshness(metricName, formattedQuery, maxStalenessMs);
-        return Objects.isNull(guardedQuery) ? null : executeFormattedQuery(metricName, guardedQuery);
+        if (Objects.nonNull(guardedQuery)) {
+            return executeFormattedQuery(metricName, guardedQuery);
+        }
+        warnUnprovableOnce(metricName, formattedQuery, effectiveMode, maxStalenessMs);
+        return effectiveMode == SourceFreshnessMode.STRICT ? null : executeFormattedQuery(metricName, formattedQuery);
+    }
+
+    private SourceFreshnessMode resolveSourceFreshnessMode() {
+        return Objects.nonNull(scaleProperties) ? scaleProperties.getSourceFreshnessMode() : SourceFreshnessMode.OFF;
+    }
+
+    private void warnUnprovableOnce(final String metricName,
+                                    final String formattedQuery,
+                                    final SourceFreshnessMode mode,
+                                    final long maxStalenessMs) {
+        if (!unprovableQueriesWarned.add(mode.name() + '\n' + metricName + '\n' + formattedQuery)) {
+            return;
+        }
+        if (mode == SourceFreshnessMode.STRICT) {
+            LOG.warn("Cannot verify or enforce source scrape freshness <= {}ms on {} query '{}'. "
+                            + "Strict freshness enforcement vetoes scale-down until the query carries an "
+                            + "un-bypassed 'and [on()] (max(time() - timestamp(<selector>)) <= N)' guard within "
+                            + "max-metric-staleness-ms or a bounded last_over_time(...).",
+                    maxStalenessMs, metricName, formattedQuery);
+            return;
+        }
+        if (TIMESTAMP_CALL_PATTERN.matcher(maskQuotedLiterals(formattedQuery)).find()) {
+            LOG.warn("Custom explicit timestamp(...) guard on {} query '{}' could not be verified within "
+                            + "{}ms (e.g., looser bound, non-selector argument, or bypassable union); running "
+                            + "the query as written with its own guard plus the response timestamp check.",
+                    metricName, formattedQuery, maxStalenessMs);
+            return;
+        }
+        LOG.warn("Cannot enforce source scrape freshness on {} query '{}'. Falling back to the response timestamp "
+                        + "check, which does not detect stale series inside the Prometheus lookback window. Add an "
+                        + "'and on() (max(time() - timestamp(<selector>)) <= N)' guard or switch "
+                        + "source-freshness-mode to close this gap.",
+                metricName, formattedQuery);
     }
 
     static String enforceSourceFreshness(final String metricName,
@@ -195,7 +282,7 @@ public class PrometheusMetricsProvider implements MetricsProvider {
             return formattedQuery;
         }
         String unquoted = maskQuotedLiterals(formattedQuery);
-        if (TIMESTAMP_CALL_PATTERN.matcher(unquoted).find()
+        if (hasBoundedTimestampGuard(unquoted, maxMetricStalenessMs)
                 || isBoundedLastOverTime(unquoted, maxMetricStalenessMs)) {
             return formattedQuery;
         }
@@ -211,9 +298,8 @@ public class PrometheusMetricsProvider implements MetricsProvider {
             String selector = formattedQuery.trim();
             return appendGlobalSourceFreshness(selector, selector, stalenessSec, " and on() ");
         }
-        LOG.warn("Unable to automatically enforce source scrape freshness on custom {} query '{}'; "
-                        + "refusing to authorize scale-down without explicit timestamp(...) or bounded last_over_time(...[<={}s])",
-                metricName, formattedQuery, stalenessSec);
+        LOG.debug("Unable to automatically enforce or verify source scrape freshness <= {}s on custom {} query '{}'",
+                stalenessSec, metricName, formattedQuery);
         return null;
     }
 
@@ -254,6 +340,119 @@ public class PrometheusMetricsProvider implements MetricsProvider {
                                        final Matcher matcher,
                                        final int group) {
         return formattedQuery.substring(innerOffset + matcher.start(group), innerOffset + matcher.end(group)).trim();
+    }
+
+    private static boolean hasBoundedTimestampGuard(final String unquotedExpr, final long maxMetricStalenessMs) {
+        List<String> andClauses = splitTopLevelAnd(stripOuterParens(unquotedExpr));
+        if (Objects.isNull(andClauses) || andClauses.size() < 2) {
+            return false;
+        }
+        for (int i = 1; i < andClauses.size(); i++) {
+            if (isBoundedTimestampRhsClause(andClauses.get(i), maxMetricStalenessMs)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isBoundedTimestampRhsClause(final String rawClause, final long maxMetricStalenessMs) {
+        String clause = rawClause.trim();
+        Matcher onMatcher = GLOBAL_ON_PREFIX_PATTERN.matcher(clause);
+        if (onMatcher.matches()) {
+            clause = onMatcher.group(1).trim();
+        } else if (MODIFIER_PREFIX_PATTERN.matcher(clause).find()) {
+            return false;
+        }
+        String inner = stripOuterParens(clause);
+        if (matchesSingleTimestampBound(inner, maxMetricStalenessMs)) {
+            return true;
+        }
+        return hasBoundedTimestampGuard(inner, maxMetricStalenessMs);
+    }
+
+    private static boolean matchesSingleTimestampBound(final String expr, final long maxMetricStalenessMs) {
+        Matcher matcher = BOUNDED_TIMESTAMP_GUARD_PATTERN.matcher(expr);
+        if (!matcher.matches() || !SINGLE_SELECTOR_PATTERN.matcher(matcher.group(1)).matches()) {
+            return false;
+        }
+        try {
+            BigDecimal thresholdMs = new BigDecimal(matcher.group(TIMESTAMP_BOUND_GROUP))
+                    .multiply(BigDecimal.valueOf(MILLIS_PER_SECOND_LONG));
+            boolean strictLt = "<".equals(matcher.group(TIMESTAMP_OP_GROUP));
+            int lowerCmp = thresholdMs.compareTo(BigDecimal.ZERO);
+            if (strictLt ? lowerCmp <= 0 : lowerCmp < 0) {
+                return false;
+            }
+            return thresholdMs.compareTo(BigDecimal.valueOf(maxMetricStalenessMs)) <= 0;
+        } catch (NumberFormatException ex) {
+            return false;
+        }
+    }
+
+    private static List<String> splitTopLevelAnd(final String expr) {
+        List<String> parts = new ArrayList<>();
+        int depth = 0;
+        int segmentStart = 0;
+        int i = 0;
+        while (i < expr.length()) {
+            depth = updateBracketDepth(depth, expr.charAt(i));
+            if (depth < 0) {
+                return null;
+            }
+            if (depth == 0) {
+                if (matchesKeywordAt(expr, i, OP_OR) || matchesKeywordAt(expr, i, OP_UNLESS)) {
+                    return null;
+                }
+                if (matchesKeywordAt(expr, i, OP_AND)) {
+                    parts.add(expr.substring(segmentStart, i));
+                    i += OP_AND.length();
+                    segmentStart = i;
+                    continue;
+                }
+            }
+            i++;
+        }
+        if (depth != 0) {
+            return null;
+        }
+        parts.add(expr.substring(segmentStart));
+        return parts;
+    }
+
+    private static int updateBracketDepth(final int depth, final char ch) {
+        if (ch == '(' || ch == '[' || ch == '{') {
+            return depth + 1;
+        }
+        if (ch == ')' || ch == ']' || ch == '}') {
+            return depth - 1;
+        }
+        return depth;
+    }
+
+    private static boolean matchesKeywordAt(final String expr, final int index, final String keyword) {
+        int end = index + keyword.length();
+        if (end > expr.length() || !expr.regionMatches(true, index, keyword, 0, keyword.length())) {
+            return false;
+        }
+        boolean leftOk = index == 0 || !isPromIdentifierChar(expr.charAt(index - 1));
+        boolean rightOk = end == expr.length() || !isPromIdentifierChar(expr.charAt(end));
+        return leftOk && rightOk;
+    }
+
+    private static boolean isPromIdentifierChar(final char ch) {
+        return Character.isLetterOrDigit(ch) || ch == '_' || ch == ':';
+    }
+
+    private static String stripOuterParens(final String expression) {
+        String current = expression.trim();
+        while (current.length() >= 2 && current.charAt(0) == '(' && current.charAt(current.length() - 1) == ')') {
+            String candidate = current.substring(1, current.length() - 1);
+            if (!hasBalancedParentheses(candidate)) {
+                break;
+            }
+            current = candidate.trim();
+        }
+        return current;
     }
 
     private static boolean isBoundedLastOverTime(final String unquotedExpr, final long maxMetricStalenessMs) {

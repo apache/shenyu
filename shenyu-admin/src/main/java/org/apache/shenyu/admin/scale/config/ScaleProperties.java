@@ -61,6 +61,8 @@ public class ScaleProperties {
 
     private long maxMetricStalenessMs = DEFAULT_MAX_METRIC_STALENESS_MS;
 
+    private SourceFreshnessMode sourceFreshnessMode = SourceFreshnessMode.BEST_EFFORT;
+
     private boolean blockScaleDownWithActiveStreams;
 
     private long maxActiveStreamsForScaleDown;
@@ -310,6 +312,24 @@ public class ScaleProperties {
      */
     public void setMaxMetricStalenessMs(final long maxMetricStalenessMs) {
         this.maxMetricStalenessMs = maxMetricStalenessMs;
+    }
+
+    /**
+     * getSourceFreshnessMode.
+     *
+     * @return source freshness mode, never null
+     */
+    public SourceFreshnessMode getSourceFreshnessMode() {
+        return Objects.nonNull(sourceFreshnessMode) ? sourceFreshnessMode : SourceFreshnessMode.BEST_EFFORT;
+    }
+
+    /**
+     * setSourceFreshnessMode.
+     *
+     * @param sourceFreshnessMode source freshness mode
+     */
+    public void setSourceFreshnessMode(final SourceFreshnessMode sourceFreshnessMode) {
+        this.sourceFreshnessMode = sourceFreshnessMode;
     }
 
     /**

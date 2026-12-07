@@ -275,6 +275,8 @@ shenyu:
       scale-down-stabilization-ms: 300000
       startup-grace-ms: 120000
       max-metric-staleness-ms: 60000
+      # Controls Prometheus source scrape freshness checks for rule queries: best-effort | strict | off (opt-in active_streams always stays strict unless off)
+      source-freshness-mode: best-effort
       # Opt-in guard: set true only after upgrading gateways with metrics enabled (port 8090) and namespace/pod labels scraped.
       block-scale-down-with-active-streams: false
       max-active-streams-for-scale-down: 0

@@ -39,6 +39,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -400,6 +401,66 @@ public final class ScaleServiceTest {
         policyCache.updatePolicy(sameCountWindow);
         fencedService.executeScaling();
         verify(monitor, times(2)).onExternalScaleApplied();
+    }
+
+    @Test
+    public void testDisablingLastDynamicPolicyWaitsForInFlightKubernetesWrite() throws Exception {
+        final ScaleProperties props = new ScaleProperties();
+        props.setEnabled(true);
+        props.setController(ScaleControllerMode.ADMIN);
+        props.setMonitorInterval(1000L);
+        final MetricsMonitor monitor = mock(MetricsMonitor.class);
+        final ScaleService barrierService = new ScaleService(
+                monitor, schedulerManager, policyCache, props, kubernetesScaler, clock);
+        barrierService.start();
+        clearInvocations(schedulerManager, kubernetesScaler, monitor);
+
+        final ScalePolicyDO dynamicPolicy = policy("3", 1, 1);
+        policyCache.initialize(List.of(dynamicPolicy));
+        final ArgumentCaptor<Runnable> dynamicTickCaptor = ArgumentCaptor.forClass(Runnable.class);
+        barrierService.executeScaling();
+        verify(schedulerManager).registerMonitorTask(eq("DynamicScalingTask"), dynamicTickCaptor.capture(), eq(1000L));
+
+        final CountDownLatch writeStarted = new CountDownLatch(1);
+        final CountDownLatch allowWriteComplete = new CountDownLatch(1);
+        final CountDownLatch disableFinished = new CountDownLatch(1);
+        final List<String> sequence = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+
+        org.mockito.Mockito.doAnswer(inv -> {
+            final Predicate<BooleanSupplier> gate = inv.getArgument(0);
+            assertTrue(gate.test(() -> {
+                writeStarted.countDown();
+                try {
+                    assertTrue(allowWriteComplete.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+                sequence.add("write-completed");
+                return true;
+            }));
+            return null;
+        }).when(monitor).monitorMetrics(any());
+
+        final Thread tickThread = new Thread(dynamicTickCaptor.getValue());
+        tickThread.start();
+        assertTrue(writeStarted.await(5, TimeUnit.SECONDS));
+
+        final Thread disableThread = new Thread(() -> {
+            dynamicPolicy.setStatus(0);
+            policyCache.updatePolicy(dynamicPolicy);
+            barrierService.executeScaling();
+            sequence.add("disable-returned");
+            disableFinished.countDown();
+        });
+        disableThread.start();
+
+        assertFalse(disableFinished.await(150, TimeUnit.MILLISECONDS));
+        allowWriteComplete.countDown();
+
+        tickThread.join(5000L);
+        disableThread.join(5000L);
+        assertTrue(disableFinished.await(1, TimeUnit.SECONDS));
+        assertEquals(List.of("write-completed", "disable-returned"), sequence);
     }
 
     private ScalePolicyDO windowPolicy(final int num, final Instant begin, final Instant end) {

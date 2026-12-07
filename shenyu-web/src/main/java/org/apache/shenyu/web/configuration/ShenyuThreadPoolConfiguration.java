@@ -27,14 +27,20 @@ import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
+import org.springframework.beans.BeansException;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.ApplicationContextAware;
+import org.springframework.context.ApplicationListener;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.event.ContextClosedEvent;
 
 import java.lang.instrument.Instrumentation;
 import java.util.Objects;
@@ -130,13 +136,18 @@ public class ShenyuThreadPoolConfiguration {
      * {@code WebServerGracefulShutdownLifecycle} ({@code Integer.MAX_VALUE - 1024}) so in-flight
      * requests finish draining before worker threads stop.
      */
-    public static class ShenyuThreadPoolExecutorDestructor implements SmartLifecycle {
+    public static class ShenyuThreadPoolExecutorDestructor implements SmartLifecycle,
+            ApplicationContextAware, ApplicationListener<ContextClosedEvent>, DisposableBean {
 
         private final ShenyuThreadPoolExecutor executor;
 
         private final AtomicBoolean running = new AtomicBoolean(false);
 
+        private final AtomicBoolean closing = new AtomicBoolean(false);
+
         private final AtomicReference<GatewayRuntimeMetrics.ThreadPoolRegistration> registration = new AtomicReference<>();
+
+        private volatile ApplicationContext applicationContext;
 
         /**
          * Instantiates a new destructor lifecycle.
@@ -148,7 +159,23 @@ public class ShenyuThreadPoolConfiguration {
         }
 
         @Override
+        public void setApplicationContext(final ApplicationContext applicationContext) throws BeansException {
+            this.applicationContext = applicationContext;
+        }
+
+        @Override
+        public void onApplicationEvent(final ContextClosedEvent event) {
+            // Defer executor shutdown until our SmartLifecycle phase after graceful draining completes.
+            if (Objects.isNull(applicationContext) || event.getApplicationContext() == applicationContext) {
+                closing.set(true);
+            }
+        }
+
+        @Override
         public void start() {
+            if (closing.get() || executor.isShutdown()) {
+                return;
+            }
             if (running.compareAndSet(false, true)) {
                 registration.set(GatewayRuntimeMetrics.registerThreadPool(
                         GatewayRuntimeMetrics.SHARED_POOL_NAME,
@@ -163,8 +190,18 @@ public class ShenyuThreadPoolConfiguration {
         public void stop() {
             if (running.compareAndSet(true, false)) {
                 GatewayRuntimeMetrics.unregisterThreadPool(registration.getAndSet(null));
-                executor.shutdown();
+                if (closing.get()) {
+                    executor.shutdown();
+                }
             }
+        }
+
+        @Override
+        public void destroy() {
+            closing.set(true);
+            running.set(false);
+            GatewayRuntimeMetrics.unregisterThreadPool(registration.getAndSet(null));
+            executor.shutdown();
         }
 
         @Override
