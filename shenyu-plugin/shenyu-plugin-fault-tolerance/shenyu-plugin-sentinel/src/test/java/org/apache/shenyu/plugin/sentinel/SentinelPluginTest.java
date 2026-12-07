@@ -33,12 +33,15 @@ import org.apache.shenyu.plugin.sentinel.handler.SentinelRuleHandle;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
@@ -46,8 +49,13 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.net.InetSocketAddress;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -179,6 +187,54 @@ public final class SentinelPluginTest {
 
         // remove rule
         sentinelRuleHandle.removeRule(data);
+    }
+
+    /**
+     * Test non-standard and standard upstream error status codes preserve the upstream response.
+     *
+     * @param statusCode upstream HTTP status code
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {499, 520, 502})
+    public void testSentinelPluginNonStandardStatus(final int statusCode) {
+        RuleData data = new RuleData();
+        data.setSelectorId("sentinel");
+        data.setName("testSentinelPluginNonStandardStatus");
+        SentinelHandle sentinelHandle = new SentinelHandle();
+        sentinelHandle.setFlowRuleEnable(1);
+        sentinelHandle.setFlowRuleCount(10);
+        sentinelHandle.setFlowRuleGrade(0);
+        sentinelHandle.setFlowRuleControlBehavior(0);
+        sentinelHandle.setDegradeRuleCount(2d);
+        sentinelHandle.setDegradeRuleGrade(2);
+        sentinelHandle.setDegradeRuleTimeWindow(5);
+        sentinelHandle.setDegradeRuleMinRequestAmount(5);
+        sentinelHandle.setDegradeRuleStatIntervals(10);
+        sentinelHandle.setDegradeRuleSlowRatioThreshold(0.5d);
+        data.setHandle(GsonUtils.getGson().toJson(sentinelHandle));
+        sentinelRuleHandle.handlerRule(data);
+
+        AtomicBoolean responseWritten = new AtomicBoolean(false);
+        HttpStatusCode expectedStatus = HttpStatusCode.valueOf(statusCode);
+        when(chain.execute(exchange)).thenReturn(Mono.defer(() -> {
+            exchange.getResponse().setStatusCode(expectedStatus);
+            exchange.getAttributes().put(Constants.RESPONSE_MONO, Mono.fromRunnable(() -> responseWritten.set(true)));
+            Consumer<HttpStatusCode> consumer = exchange.getAttribute(Constants.WATCHER_HTTP_STATUS);
+            if (Objects.nonNull(consumer)) {
+                consumer.accept(exchange.getResponse().getStatusCode());
+            }
+            return Mono.empty();
+        }));
+
+        try {
+            StepVerifier.create(sentinelPlugin.doExecute(exchange, chain, selectorData, data))
+                    .expectSubscription().verifyComplete();
+            assertEquals(expectedStatus, exchange.getResponse().getStatusCode());
+            assertTrue(responseWritten.get());
+            assertNull(exchange.getResponse().getHeaders().getLocation());
+        } finally {
+            sentinelRuleHandle.removeRule(data);
+        }
     }
 
     @Test
