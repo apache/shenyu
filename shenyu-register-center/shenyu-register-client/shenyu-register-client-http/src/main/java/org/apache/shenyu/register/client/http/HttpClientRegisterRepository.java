@@ -40,6 +40,7 @@ import org.apache.shenyu.register.common.dto.McpToolsRegisterDTO;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 import org.apache.shenyu.register.common.dto.URIRegisterDTO;
 import org.apache.shenyu.register.common.enums.EventType;
+import org.apache.shenyu.register.common.exception.HttpResponseException;
 import org.apache.shenyu.register.common.protocol.RegistrationFencingProtocol;
 import org.apache.shenyu.register.common.protocol.RegistrationFencingAddress;
 import org.apache.shenyu.register.common.protocol.RegistrationProtocol;
@@ -50,6 +51,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.net.HttpURLConnection;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -648,14 +650,19 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
         RuntimeException failure = null;
         for (String server : serverList) {
             String concat = server.concat(path);
+            String accessToken = null;
             try {
-                String accessToken = this.accessToken.get(server);
+                accessToken = this.accessToken.get(server);
                 if (StringUtils.isBlank(accessToken)) {
                     throw new NullPointerException("accessToken is null");
                 }
                 RegisterUtils.doRegister(GsonUtils.getInstance().toJson(t), concat, type, accessToken);
                 // considering the situation of multiple clusters, we should continue to execute here
             } catch (Exception e) {
+                if (e instanceof HttpResponseException
+                        && ((HttpResponseException) e).getStatusCode() == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                    invalidateRejectedToken(server, accessToken);
+                }
                 LOGGER.error("Register admin url :{} is fail, will retry. cause:{}", server, e.getMessage());
                 if (Objects.isNull(failure)) {
                     failure = new RuntimeException(e);
@@ -674,13 +681,18 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
         RuntimeException failure = null;
         for (String server : serverList) {
             String concat = server.concat(path);
+            String accessToken = null;
             try {
-                String accessToken = this.accessToken.get(server);
+                accessToken = this.accessToken.get(server);
                 if (StringUtils.isBlank(accessToken)) {
                     throw new NullPointerException("accessToken is null");
                 }
                 RegisterUtils.doHeartBeat(GsonUtils.getInstance().toJson(t), concat, Constants.HEARTBEAT, accessToken);
             } catch (Exception e) {
+                if (e instanceof HttpResponseException
+                        && ((HttpResponseException) e).getStatusCode() == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                    invalidateRejectedToken(server, accessToken);
+                }
                 LOGGER.error("HeartBeat admin url :{} is fail, will retry.", server, e);
                 if (Objects.isNull(failure)) {
                     failure = new RuntimeException(e);
@@ -698,20 +710,31 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
         int failureCount = 0;
         for (String server : serverList) {
             String concat = server.concat(Constants.OFFLINE_PATH);
+            String accessToken = null;
             try {
-                String accessToken = this.accessToken.get(server);
+                accessToken = this.accessToken.get(server);
                 if (StringUtils.isBlank(accessToken)) {
                     throw new NullPointerException("accessToken is null");
                 }
                 RegisterUtils.doUnregister(GsonUtils.getInstance().toJson(t), concat, accessToken);
                 // considering the situation of multiple clusters, we should continue to execute here
             } catch (Exception e) {
+                if (e instanceof HttpResponseException
+                        && ((HttpResponseException) e).getStatusCode() == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                    invalidateRejectedToken(server, accessToken);
+                }
                 failureCount++;
                 LOGGER.error("Unregister admin url :{} is fail.", server, e);
                 if (failureCount == serverList.size()) {
                     throw new RuntimeException(e);
                 }
             }
+        }
+    }
+
+    private void invalidateRejectedToken(final String server, final String rejectedToken) {
+        if (StringUtils.isNotBlank(rejectedToken)) {
+            this.accessToken.asMap().remove(server, rejectedToken);
         }
     }
 

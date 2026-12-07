@@ -112,7 +112,7 @@ public final class HttpClientRegisterRepositoryFencingTest {
         final Timer timer = mock(Timer.class);
         final OkHttpTools http = mock(OkHttpTools.class);
         setupLogin(http);
-        when(http.post(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class))).thenReturn(Constants.SUCCESS);
+        when(http.postWithStatusCheck(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class))).thenReturn(Constants.SUCCESS);
         when(http.post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
                 .thenReturn(acquireJson());
         when(http.post(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class))).thenReturn(okJson());
@@ -142,7 +142,7 @@ public final class HttpClientRegisterRepositoryFencingTest {
             assertMutation(values.get(4), RegistrationFencingProtocol.OFFLINE, "5");
             verify(http, times(1)).post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH),
                     anyString(), any(Headers.class));
-            verify(http, never()).post(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class));
+            verify(http, never()).postWithStatusCheck(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class));
         }
     }
 
@@ -151,7 +151,7 @@ public final class HttpClientRegisterRepositoryFencingTest {
         final Timer timer = mock(Timer.class);
         final OkHttpTools http = mock(OkHttpTools.class);
         setupLogin(http);
-        when(http.post(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class))).thenReturn(Constants.SUCCESS);
+        when(http.postWithStatusCheck(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class))).thenReturn(Constants.SUCCESS);
         when(http.post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
                 .thenReturn(acquireJson());
         when(http.post(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class)))
@@ -182,7 +182,7 @@ public final class HttpClientRegisterRepositoryFencingTest {
             assertReadinessMutation(values.get(3), EventType.READY, "3");
             verify(http, times(1)).post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH),
                     anyString(), any(Headers.class));
-            verify(http, never()).post(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class));
+            verify(http, never()).postWithStatusCheck(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class));
         }
     }
 
@@ -191,7 +191,7 @@ public final class HttpClientRegisterRepositoryFencingTest {
         final Timer timer = mock(Timer.class);
         final OkHttpTools http = mock(OkHttpTools.class);
         setupLogin(http);
-        when(http.post(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class))).thenReturn(Constants.SUCCESS);
+        when(http.postWithStatusCheck(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class))).thenReturn(Constants.SUCCESS);
         String stale = GsonUtils.getInstance().toJson(Map.of("code", RegistrationFencingProtocol.STALE_SESSION,
                 "message", RegistrationFencingProtocol.STALE_SESSION));
         when(http.post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
@@ -224,7 +224,7 @@ public final class HttpClientRegisterRepositoryFencingTest {
             Map<String, Object> retry = GsonUtils.getInstance().convertToMap(acquisitions.getAllValues().get(1));
             assertEquals(initial.get("startupId"), retry.get("startupId"));
             assertEquals("1", retry.get("expectedGeneration"));
-            verify(http, never()).post(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class));
+            verify(http, never()).postWithStatusCheck(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class));
         }
     }
 
@@ -470,7 +470,7 @@ public final class HttpClientRegisterRepositoryFencingTest {
 
             repository.persistInterface(MetaDataRegisterDTO.builder().path("/demo").build());
 
-            verify(http, never()).post(eq(SERVER_A + Constants.META_PATH), anyString(), any(Headers.class));
+            verify(http, never()).postWithStatusCheck(eq(SERVER_A + Constants.META_PATH), anyString(), any(Headers.class));
         }
     }
 
