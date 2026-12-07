@@ -128,11 +128,15 @@ public abstract class AbstractPathDataSyncService implements SyncDataService {
             unCacheProxySelectorData(proxySelectorData);
             return;
         }
+        // Short-circuit missing/blank payloads before JSON parsing; the post-parse check
+        // covers payloads like "null" that Gson deserializes to null.
         if (StringUtils.isBlank(updateData)) {
+            LOG.warn("Ignore empty proxy selector payload for path: {}", updatePath);
             return;
         }
         ProxySelectorData proxySelectorData = GsonUtils.getInstance().fromJson(updateData, ProxySelectorData.class);
         if (Objects.isNull(proxySelectorData)) {
+            LOG.warn("Ignore null proxy selector data for path: {}", updatePath);
             return;
         }
         proxySelectorData.setId(proxySelectorId);
