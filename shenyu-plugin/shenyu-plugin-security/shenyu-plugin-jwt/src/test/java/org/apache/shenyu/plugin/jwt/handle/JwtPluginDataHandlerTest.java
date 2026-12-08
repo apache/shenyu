@@ -52,6 +52,12 @@ public final class JwtPluginDataHandlerTest {
 
     private static final String DISTINCTIVE_WEAK_SECRET = "S3cr3t-XYZ";
 
+    /** Exactly 32 bytes, the 256-bit minimum for HMAC-SHA. */
+    private static final String MIN_LENGTH_SECRET = "0123456789abcdef0123456789abcdef";
+
+    /** One CJK character, 3 bytes in UTF-8; built from its code point because Checkstyle rejects Unicode escapes. */
+    private static final String CJK_CHARACTER = new String(Character.toChars(0x4E2D));
+
     private JwtPluginDataHandler jwtPluginDataHandlerUnderTest;
 
     @BeforeEach
@@ -133,21 +139,68 @@ public final class JwtPluginDataHandlerTest {
     }
 
     @Test
-    public void testShortSecretKeyIsWarnedOnceWithoutTheKey() {
-        List<ILoggingEvent> events = captureLogs(() -> jwtPluginDataHandlerUnderTest.handlerPlugin(
-                new PluginData("pluginId", "pluginName", "{\"secretKey\":\"" + DISTINCTIVE_WEAK_SECRET + "\"}", "0", false, null)));
+    public void testShortSecretKeyOfEnabledPluginIsWarnedWithoutTheKey() {
+        List<ILoggingEvent> events = captureHandlerPluginLogs(secretKeyConfig(DISTINCTIVE_WEAK_SECRET), true);
         assertEquals(1, events.size());
         assertEquals(Level.WARN, events.get(0).getLevel());
         assertTrue(events.get(0).getFormattedMessage().contains(DISTINCTIVE_WEAK_SECRET.length() + " bytes"));
         assertFalse(events.get(0).getFormattedMessage().contains(DISTINCTIVE_WEAK_SECRET));
     }
 
+    @Test
+    public void testShortSecretKeyOfDisabledPluginIsLoadedWithoutWarning() {
+        List<ILoggingEvent> events = captureHandlerPluginLogs(secretKeyConfig(DISTINCTIVE_WEAK_SECRET), false);
+        assertEquals(Collections.emptyList(), events);
+        assertEquals(DISTINCTIVE_WEAK_SECRET, Singleton.INST.get(JwtConfig.class).getSecretKey());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"custom", "unregistered"})
+    public void testShortSecretKeyWithNonDefaultHandleTypeIsNotWarned(final String handleType) {
+        List<ILoggingEvent> events = captureHandlerPluginLogs(
+                "{\"secretKey\":\"" + DISTINCTIVE_WEAK_SECRET + "\",\"handleType\":\"" + handleType + "\"}", true);
+        assertEquals(Collections.emptyList(), events);
+        assertEquals(handleType, Singleton.INST.get(JwtConfig.class).getHandleType());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"default", "", "  "})
+    public void testShortSecretKeyWithDefaultOrBlankHandleTypeIsWarned(final String handleType) {
+        List<ILoggingEvent> events = captureHandlerPluginLogs(
+                "{\"secretKey\":\"" + DISTINCTIVE_WEAK_SECRET + "\",\"handleType\":\"" + handleType + "\"}", true);
+        assertEquals(1, events.size());
+    }
+
+    @Test
+    public void testSecretKeyLengthIsCountedInUtf8BytesNotCharacters() {
+        List<ILoggingEvent> events = captureHandlerPluginLogs(secretKeyConfig(CJK_CHARACTER.repeat(10)), true);
+        assertEquals(1, events.size());
+        assertTrue(events.get(0).getFormattedMessage().contains("30 bytes"));
+        assertFalse(events.get(0).getFormattedMessage().contains(CJK_CHARACTER));
+        assertEquals(Collections.emptyList(), captureHandlerPluginLogs(secretKeyConfig(CJK_CHARACTER.repeat(11)), true));
+    }
+
+    @Test
+    public void testSecretKeyOneByteBelowMinimumIsWarnedAndMinimumIsNot() {
+        List<ILoggingEvent> events = captureHandlerPluginLogs(secretKeyConfig(MIN_LENGTH_SECRET.substring(1)), true);
+        assertEquals(1, events.size());
+        assertTrue(events.get(0).getFormattedMessage().contains("31 bytes"));
+        assertFalse(events.get(0).getFormattedMessage().contains(MIN_LENGTH_SECRET.substring(1)));
+        assertEquals(Collections.emptyList(), captureHandlerPluginLogs(secretKeyConfig(MIN_LENGTH_SECRET), true));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"{\"secretKey\":\"0123456789abcdef0123456789abcdef\"}", "{\"secretKey\":\"\"}", ""})
     public void testMinimumLengthOrMissingSecretKeyIsNotWarned(final String config) {
-        List<ILoggingEvent> events = captureLogs(() -> jwtPluginDataHandlerUnderTest.handlerPlugin(
-                new PluginData("pluginId", "pluginName", config, "0", false, null)));
-        assertEquals(Collections.emptyList(), events);
+        assertEquals(Collections.emptyList(), captureHandlerPluginLogs(config, true));
+    }
+
+    private static String secretKeyConfig(final String secretKey) {
+        return "{\"secretKey\":\"" + secretKey + "\"}";
+    }
+
+    private List<ILoggingEvent> captureHandlerPluginLogs(final String config, final boolean enabled) {
+        return captureLogs(() -> jwtPluginDataHandlerUnderTest.handlerPlugin(new PluginData("pluginId", "pluginName", config, "0", enabled, null)));
     }
 
     private List<ILoggingEvent> captureLogs(final Runnable action) {

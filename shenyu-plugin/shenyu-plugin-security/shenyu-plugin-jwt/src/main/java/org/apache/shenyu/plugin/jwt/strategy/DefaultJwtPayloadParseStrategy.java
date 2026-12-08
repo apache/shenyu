@@ -42,7 +42,7 @@ public class DefaultJwtPayloadParseStrategy implements JwtPayloadParseStrategy {
             key = Keys.hmacShaKeyFor(secretKey.getBytes(StandardCharsets.UTF_8));
         } catch (WeakKeyException e) {
             // a key under 256 bits never verifies a token, so the request fails authentication; JwtPluginDataHandler
-            // warns once when such a key is configured, because a warning here would be written for every request
+            // warns each time it loads such a key for the enabled plugin, because a warning here would be written for every request
             return null;
         }
         jwtParserBuilder.verifyWith(key);

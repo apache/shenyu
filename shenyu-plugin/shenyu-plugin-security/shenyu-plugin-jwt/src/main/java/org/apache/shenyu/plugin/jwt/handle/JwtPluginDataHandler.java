@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.jwt.handle;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
@@ -53,6 +54,8 @@ public class JwtPluginDataHandler implements PluginDataHandler {
      */
     private static final int MIN_HMAC_SHA_KEY_BYTES = 32;
 
+    private static final String DEFAULT_HANDLE_TYPE = "default";
+
     @Override
     public void handlerPlugin(final PluginData pluginData) {
         if (Objects.isNull(pluginData)) {
@@ -62,22 +65,30 @@ public class JwtPluginDataHandler implements PluginDataHandler {
                 GsonUtils.getInstance().toObjectMap(pluginData.getConfig(), String.class))
                 .orElse(Collections.emptyMap());
         String secretKey = Optional.ofNullable(configMap.get(Constants.SECRET_KEY)).orElse("");
-        String handleType = Optional.ofNullable(configMap.get("handleType")).orElse("default");
+        String handleType = Optional.ofNullable(configMap.get("handleType")).orElse(DEFAULT_HANDLE_TYPE);
         JwtConfig jwtConfig = new JwtConfig();
         jwtConfig.setSecretKey(secretKey);
         jwtConfig.setHandleType(handleType);
         jwtConfig.setResourceMetadataUrl(configMap.get("resourceMetadataUrl"));
         Singleton.INST.single(JwtConfig.class, jwtConfig);
-        warnIfSecretKeyTooShort(secretKey);
+        // a disabled plugin handles no request, so its key is not reported
+        if (Boolean.TRUE.equals(pluginData.getEnabled())) {
+            warnIfSecretKeyTooShort(secretKey, handleType);
+        }
     }
 
-    private void warnIfSecretKeyTooShort(final String secretKey) {
+    private void warnIfSecretKeyTooShort(final String secretKey, final String handleType) {
         int keyBytes = secretKey.getBytes(StandardCharsets.UTF_8).length;
         // an empty key is answered by JwtPlugin itself; the key is never logged
-        if (keyBytes > 0 && keyBytes < MIN_HMAC_SHA_KEY_BYTES) {
+        if (keyBytes > 0 && keyBytes < MIN_HMAC_SHA_KEY_BYTES && usesDefaultParseStrategy(handleType)) {
             LOG.warn("JWT plugin secretKey has {} bytes in UTF-8, fewer than the {} bytes (256 bits) HMAC-SHA requires; "
                     + "the default strategy answers every token with 401 until a longer key is configured", keyBytes, MIN_HMAC_SHA_KEY_BYTES);
         }
+    }
+
+    private boolean usesDefaultParseStrategy(final String handleType) {
+        // the key length limit belongs to the default strategy, which JwtPayloadParseStrategyFactory also uses for a blank handleType
+        return StringUtils.isBlank(handleType) || DEFAULT_HANDLE_TYPE.equals(handleType);
     }
 
     @Override
