@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.scale.scaler;
 
 import io.kubernetes.client.openapi.ApiException;
 import io.kubernetes.client.openapi.apis.AppsV1Api;
+import io.kubernetes.client.openapi.apis.CoreV1Api;
 import io.kubernetes.client.openapi.models.V1Deployment;
 import io.kubernetes.client.openapi.models.V1DeploymentStatus;
 import io.kubernetes.client.openapi.models.V1ObjectMeta;
@@ -35,6 +36,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
@@ -45,17 +47,44 @@ public class KubernetesScaler {
 
     private final AppsV1Api appsV1Api;
 
+    private final DeploymentPodDiscovery podDiscovery;
+
     private final DeploymentProperties deploymentProperties;
 
     private final ScaleProperties scaleProperties;
 
-    @Autowired
+    private final boolean deriveDiscoveryFallback;
+
     public KubernetesScaler(final Optional<AppsV1Api> appsV1Api,
                             final DeploymentProperties deploymentProperties,
                             final ScaleProperties scaleProperties) {
-        this.appsV1Api = appsV1Api.orElse(null);
+        this(appsV1Api.orElse(null), null, true, deploymentProperties, scaleProperties);
+    }
+
+    @Autowired
+    public KubernetesScaler(final Optional<AppsV1Api> appsV1Api,
+                            final Optional<DeploymentPodDiscovery> podDiscovery,
+                            final DeploymentProperties deploymentProperties,
+                            final ScaleProperties scaleProperties) {
+        this(appsV1Api.orElse(null), podDiscovery.orElse(null), false, deploymentProperties, scaleProperties);
+    }
+
+    private KubernetesScaler(final AppsV1Api appsV1Api,
+                             final DeploymentPodDiscovery podDiscovery,
+                             final boolean deriveDiscoveryFallback,
+                             final DeploymentProperties deploymentProperties,
+                             final ScaleProperties scaleProperties) {
+        this.appsV1Api = appsV1Api;
+        this.podDiscovery = podDiscovery;
+        this.deriveDiscoveryFallback = deriveDiscoveryFallback;
         this.deploymentProperties = deploymentProperties;
         this.scaleProperties = scaleProperties;
+    }
+
+    private static CoreV1Api deriveCoreV1Api(final AppsV1Api api) {
+        return Objects.nonNull(api) && Objects.nonNull(api.getApiClient())
+                ? new CoreV1Api(api.getApiClient())
+                : null;
     }
 
     /**
@@ -66,7 +95,7 @@ public class KubernetesScaler {
      * @throws Exception when the current scale cannot be read on scale-up
      */
     public boolean scaleByAction(final ScaleAction action) throws Exception {
-        return scaleByAction(action, null);
+        return scaleByAction(action, null, null);
     }
 
     /**
@@ -79,6 +108,22 @@ public class KubernetesScaler {
      * @throws Exception when the current scale cannot be read on scale-up
      */
     public boolean scaleByAction(final ScaleAction action, final Predicate<BooleanSupplier> writeGate) throws Exception {
+        return scaleByAction(action, writeGate, null);
+    }
+
+    /**
+     * Execute a scaling action using an optional write gate and an optional pre-write
+     * Deployment-owned Pod guard evaluated outside {@code writeGate} before scale-down.
+     *
+     * @param action action
+     * @param writeGate optional gate wrapping the final Kubernetes scale write
+     * @param scaleDownPodGuard optional guard verified against active Deployment Pod names before scale-down
+     * @return true when the scale request succeeds
+     * @throws Exception when the current scale cannot be read on scale-up
+     */
+    public boolean scaleByAction(final ScaleAction action,
+                                 final Predicate<BooleanSupplier> writeGate,
+                                 final Predicate<Set<String>> scaleDownPodGuard) throws Exception {
         if (Objects.isNull(action) || Objects.isNull(action.getActionType())) {
             LOG.warn("Ignoring null scale action or actionType");
             return false;
@@ -93,7 +138,7 @@ public class KubernetesScaler {
             return false;
         }
         if (actionType == ScaleAction.ActionType.SCALE_DOWN) {
-            return scaleDownWithDeploymentStatusGate(writeGate);
+            return scaleDownWithDeploymentStatusGate(writeGate, scaleDownPodGuard);
         }
         if (actionType == ScaleAction.ActionType.SCALE_UP) {
             return scaleUpBounded(writeGate);
@@ -191,7 +236,8 @@ public class KubernetesScaler {
         return replaceDeploymentScale(clampDynamicReplicas(currentReplicas + 1), metadata, writeGate);
     }
 
-    private boolean scaleDownWithDeploymentStatusGate(final Predicate<BooleanSupplier> writeGate) {
+    private boolean scaleDownWithDeploymentStatusGate(final Predicate<BooleanSupplier> writeGate,
+                                                      final Predicate<Set<String>> scaleDownPodGuard) {
         V1Deployment deployment;
         try {
             deployment = appsV1Api.readNamespacedDeployment(
@@ -220,7 +266,33 @@ public class KubernetesScaler {
                     deploymentProperties.getNamespace(), deploymentProperties.getName(), min);
             return false;
         }
-        return replaceDeploymentScale(Math.max(minReplicas(), currentReplicas - 1), deployment.getMetadata(), writeGate);
+        if (Objects.nonNull(scaleDownPodGuard)) {
+            DeploymentPodDiscovery discovery = resolvePodDiscovery();
+            if (Objects.isNull(discovery)) {
+                LOG.warn("Pod discovery is unavailable for {}/{}; skipping scale-down",
+                        deploymentProperties.getNamespace(), deploymentProperties.getName());
+                return false;
+            }
+            Optional<Set<String>> expectedPods = discovery.listPodNamesForScaleDown(deployment, currentReplicas);
+            if (expectedPods.isEmpty() || !scaleDownPodGuard.test(expectedPods.get())) {
+                return false;
+            }
+        }
+        return replaceDeploymentScale(Math.max(min, currentReplicas - 1), deployment.getMetadata(), writeGate);
+    }
+
+    private DeploymentPodDiscovery resolvePodDiscovery() {
+        if (Objects.nonNull(podDiscovery)) {
+            return podDiscovery;
+        }
+        if (!deriveDiscoveryFallback) {
+            return null;
+        }
+        return new DeploymentPodDiscovery(
+                Optional.ofNullable(appsV1Api),
+                Optional.ofNullable(deriveCoreV1Api(appsV1Api)),
+                deploymentProperties,
+                scaleProperties);
     }
 
     private boolean isDeploymentStableForScaleDown(final V1Deployment deployment, final int currentReplicas) {

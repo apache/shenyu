@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.config;
 
 import io.kubernetes.client.openapi.apis.AppsV1Api;
+import io.kubernetes.client.openapi.apis.CoreV1Api;
 import org.apache.shenyu.admin.config.properties.DeploymentProperties;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.junit.jupiter.api.Test;
@@ -142,16 +143,24 @@ public final class KubernetesConfigurationTest {
 
     @Test
     public void shouldNotCreateClientWhenScalingIsDisabled() {
-        runner.run(context -> assertTrue(context.getBeansOfType(AppsV1Api.class).isEmpty(),
-                "no api client may be created when scaling is disabled"));
+        runner.run(context -> {
+            assertTrue(context.getBeansOfType(AppsV1Api.class).isEmpty(),
+                    "no api client may be created when scaling is disabled");
+            assertTrue(context.getBeansOfType(CoreV1Api.class).isEmpty(),
+                    "no CoreV1Api may be created when scaling is disabled");
+        });
     }
 
     @Test
     public void shouldNotCreateClientWhenControllerIsExternalEvenIfEnabled() {
         runner.withPropertyValues(enabledProps())
                 .withPropertyValues("shenyu.k8s.scale.controller=EXTERNAL")
-                .run(context -> assertTrue(context.getBeansOfType(AppsV1Api.class).isEmpty(),
-                        "EXTERNAL controller mode must suppress Admin AppsV1Api creation even when enabled=true"));
+                .run(context -> {
+                    assertTrue(context.getBeansOfType(AppsV1Api.class).isEmpty(),
+                            "EXTERNAL controller mode must suppress Admin AppsV1Api creation even when enabled=true");
+                    assertTrue(context.getBeansOfType(CoreV1Api.class).isEmpty(),
+                            "EXTERNAL controller mode must suppress CoreV1Api creation");
+                });
     }
 
     @Test
@@ -193,6 +202,7 @@ public final class KubernetesConfigurationTest {
 
     private void assertHasSingleClient(final AssertableApplicationContext context, final String message) {
         assertEquals(1, context.getBeansOfType(AppsV1Api.class).size(), message);
+        assertEquals(1, context.getBeansOfType(CoreV1Api.class).size(), "CoreV1Api must be registered alongside AppsV1Api");
     }
 
     private String[] enabledProps() {

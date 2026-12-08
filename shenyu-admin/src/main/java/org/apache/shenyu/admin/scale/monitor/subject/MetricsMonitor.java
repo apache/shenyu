@@ -26,6 +26,7 @@ import org.apache.shenyu.admin.scale.monitor.observer.Observer;
 import org.apache.shenyu.admin.scale.monitor.observer.RuleObservation;
 import org.apache.shenyu.admin.scale.monitor.observer.ScaleObserver;
 import org.apache.shenyu.admin.scale.monitor.subject.cache.ScaleRuleCache;
+import org.apache.shenyu.admin.scale.scaler.DeploymentPodDiscovery;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -33,6 +34,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
@@ -47,15 +49,26 @@ public class MetricsMonitor implements Subject {
 
     private final ScaleProperties scaleProperties;
 
-    @Autowired
+    private final DeploymentPodDiscovery podDiscovery;
+
     public MetricsMonitor(final PrometheusMetricsProvider metricsProvider,
                           final ScaleRuleCache scaleRuleCache,
                           final List<Observer> observers,
                           final ScaleProperties scaleProperties) {
+        this(metricsProvider, scaleRuleCache, observers, scaleProperties, Optional.empty());
+    }
+
+    @Autowired
+    public MetricsMonitor(final PrometheusMetricsProvider metricsProvider,
+                          final ScaleRuleCache scaleRuleCache,
+                          final List<Observer> observers,
+                          final ScaleProperties scaleProperties,
+                          final Optional<DeploymentPodDiscovery> podDiscovery) {
         this.metricsProvider = metricsProvider;
         this.scaleRuleCache = scaleRuleCache;
         this.observers = new ArrayList<>(observers);
         this.scaleProperties = scaleProperties;
+        this.podDiscovery = podDiscovery.orElse(null);
     }
 
     @Override
@@ -121,11 +134,18 @@ public class MetricsMonitor implements Subject {
         if (sortedRules.isEmpty()) {
             return;
         }
-        List<RuleObservation> observations = new ArrayList<>(sortedRules.size());
-        for (ScaleRuleDO rule : sortedRules) {
-            MetricData metricData = metricsProvider.getMetricData(rule.getMetricName());
-            observations.add(new RuleObservation(rule, metricData));
+        try (DeploymentPodDiscovery.RoundScope ignored = openRoundScope()) {
+            List<RuleObservation> observations = new ArrayList<>(sortedRules.size());
+            for (ScaleRuleDO rule : sortedRules) {
+                MetricData metricData = metricsProvider.getMetricData(rule.getMetricName());
+                observations.add(new RuleObservation(rule, metricData));
+            }
+            notifyScaleObservers(observations, writeGate);
         }
+    }
+
+    private void notifyScaleObservers(final List<RuleObservation> observations,
+                                      final Predicate<BooleanSupplier> writeGate) {
         for (Observer observer : observers) {
             if (observer instanceof ScaleObserver scaleObserver) {
                 if (Objects.nonNull(writeGate)) {
@@ -141,6 +161,10 @@ public class MetricsMonitor implements Subject {
                 }
             }
         }
+    }
+
+    private DeploymentPodDiscovery.RoundScope openRoundScope() {
+        return Objects.nonNull(podDiscovery) ? podDiscovery.openRoundScope() : () -> { };
     }
 
     private boolean isAdminOwned() {

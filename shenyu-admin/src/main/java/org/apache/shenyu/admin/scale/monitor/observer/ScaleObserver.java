@@ -36,6 +36,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
@@ -83,6 +84,13 @@ public class ScaleObserver implements Observer {
         this.scaleProperties = scaleProperties;
         this.clock = Objects.nonNull(clock) ? clock : Clock.systemUTC();
         this.startedAt = this.clock.instant();
+        if (Objects.nonNull(scaleProperties)
+                && scaleProperties.isBlockScaleDownWithActiveStreams()
+                && scaleProperties.hasCustomActiveStreamsQuery()) {
+            LOG.warn("block-scale-down-with-active-streams is enabled with custom active-streams-query '{}'; "
+                            + "built-in per-Pod (sse/websocket) completeness verification is disabled and partial Pod scrape failures may still evaluate to 0",
+                    scaleProperties.getActiveStreamsQuery());
+        }
     }
 
     /**
@@ -175,17 +183,6 @@ public class ScaleObserver implements Observer {
         return Objects.nonNull(action) && action.getActionType() == expected;
     }
 
-    private void actuateScaleUp(final Instant now, final Predicate<BooleanSupplier> writeGate) {
-        long cooldownMs = Objects.nonNull(scaleProperties) ? scaleProperties.getScaleUpStabilizationMs() : 0L;
-        if (isWithinWindow(lastScaleUpAt, now, cooldownMs)) {
-            LOG.info("Skipping scale-up during stabilization window ({}ms)", cooldownMs);
-            return;
-        }
-        if (applyAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP), writeGate)) {
-            lastScaleUpAt = clock.instant();
-        }
-    }
-
     private void actuateScaleDown(final List<RuleObservation> observations,
                                   final RoundSummary summary,
                                   final Instant now,
@@ -198,13 +195,32 @@ public class ScaleObserver implements Observer {
             LOG.info("Skipping scale-down because another enabled rule is above its minimum threshold");
             return;
         }
-        if (isWithinScaleDownCooldown(now)
-                || isVetoedByActiveStreams(now)
-                || isVetoedByStaleRuleSources(observations, now)) {
+        if (isWithinScaleDownCooldown(now) || isVetoedByStaleRuleSources(observations, now)) {
             return;
         }
-        if (applyAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN), writeGate)) {
+        Predicate<Set<String>> activeStreamsPodGuard = null;
+        if (Objects.nonNull(scaleProperties) && scaleProperties.isBlockScaleDownWithActiveStreams()) {
+            if (scaleProperties.hasCustomActiveStreamsQuery()) {
+                if (isVetoedByActiveStreams(now)) {
+                    return;
+                }
+            } else {
+                activeStreamsPodGuard = this::isAllowedByActiveStreamsForPods;
+            }
+        }
+        if (applyAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN), writeGate, activeStreamsPodGuard)) {
             lastScaleDownAt = clock.instant();
+        }
+    }
+
+    private void actuateScaleUp(final Instant now, final Predicate<BooleanSupplier> writeGate) {
+        long cooldownMs = Objects.nonNull(scaleProperties) ? scaleProperties.getScaleUpStabilizationMs() : 0L;
+        if (isWithinWindow(lastScaleUpAt, now, cooldownMs)) {
+            LOG.info("Skipping scale-up during stabilization window ({}ms)", cooldownMs);
+            return;
+        }
+        if (applyAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP), writeGate, null)) {
+            lastScaleUpAt = clock.instant();
         }
     }
 
@@ -250,6 +266,27 @@ public class ScaleObserver implements Observer {
         return false;
     }
 
+    private boolean isAllowedByActiveStreamsForPods(final Set<String> expectedPods) {
+        SourceFreshnessMode activeStreamsMode = scaleProperties.getSourceFreshnessMode() == SourceFreshnessMode.OFF
+                ? SourceFreshnessMode.OFF
+                : SourceFreshnessMode.STRICT;
+        MetricData activeStreams = Objects.nonNull(metricsProvider)
+                ? metricsProvider.getCompleteActiveStreamsData(expectedPods, activeStreamsMode)
+                : null;
+        if (Objects.isNull(activeStreams) || isStale(activeStreams, clock.instant()) || activeStreams.hasWarnings()) {
+            LOG.warn("Skipping scale-down: active_streams metric is missing, incomplete, stale, warned, or failed to query "
+                    + "for Pods {} (check Prometheus reachability/scrape targets and verify gateway shenyu.metrics.enabled=true)", expectedPods);
+            return false;
+        }
+        long threshold = scaleProperties.effectiveMaxActiveStreamsForScaleDown();
+        if (activeStreams.value() > threshold) {
+            LOG.info("Skipping scale-down: active SSE/WebSocket streams ({}) across Pods {} exceed maxActiveStreamsForScaleDown ({})",
+                    activeStreams.value(), expectedPods, threshold);
+            return false;
+        }
+        return true;
+    }
+
     private boolean isVetoedByStaleRuleSources(final List<RuleObservation> observations, final Instant now) {
         if (Objects.isNull(scaleProperties)
                 || scaleProperties.getMaxMetricStalenessMs() <= 0L
@@ -285,11 +322,18 @@ public class ScaleObserver implements Observer {
         return StringUtils.isBlank(rule.getMinimum()) || isAction(action, ScaleAction.ActionType.SCALE_DOWN);
     }
 
-    private boolean applyAction(final ScaleAction action, final Predicate<BooleanSupplier> writeGate) {
+    private boolean applyAction(final ScaleAction action,
+                                final Predicate<BooleanSupplier> writeGate,
+                                final Predicate<Set<String>> scaleDownPodGuard) {
         try {
-            boolean applied = Objects.nonNull(writeGate)
-                    ? kubernetesScaler.scaleByAction(action, writeGate)
-                    : kubernetesScaler.scaleByAction(action);
+            boolean applied;
+            if (Objects.nonNull(scaleDownPodGuard)) {
+                applied = kubernetesScaler.scaleByAction(action, writeGate, scaleDownPodGuard);
+            } else if (Objects.nonNull(writeGate)) {
+                applied = kubernetesScaler.scaleByAction(action, writeGate);
+            } else {
+                applied = kubernetesScaler.scaleByAction(action);
+            }
             if (!applied) {
                 LOG.warn("scale action {} was not applied to the deployment", action.getActionType());
             }
