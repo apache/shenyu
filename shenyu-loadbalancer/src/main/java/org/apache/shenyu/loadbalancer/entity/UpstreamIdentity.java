@@ -82,6 +82,11 @@ public final class UpstreamIdentity {
         return leastActiveKey;
     }
 
+    boolean matches(final String protocol, final String url, final String group, final String version) {
+        return Objects.equals(this.protocol, protocol) && Objects.equals(this.url, url)
+                && Objects.equals(this.group, group) && Objects.equals(this.version, version);
+    }
+
     @Override
     public boolean equals(final Object o) {
         if (this == o) {
