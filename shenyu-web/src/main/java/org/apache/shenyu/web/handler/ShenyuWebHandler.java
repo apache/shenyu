@@ -49,7 +49,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
 /**
@@ -72,6 +74,8 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
     private final ShenyuLoaderService shenyuLoaderService;
 
     private final boolean scheduled;
+
+    private final Set<String> cacheBypassWarnings = ConcurrentHashMap.newKeySet();
 
     private Scheduler scheduler;
     
@@ -145,7 +149,7 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
                 // Preserve the original request's restrictions across downstream header and method rewrites.
                 exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
             }
-            Mono<Void> execute = new DefaultShenyuPluginChain(plugins).execute(exchange);
+            Mono<Void> execute = new DefaultShenyuPluginChain(plugins, this::warnCacheBypassOnce).execute(exchange);
             if (scheduled) {
                 execute = execute.subscribeOn(scheduler);
             }
@@ -289,12 +293,19 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
         }
         int lastSecurityIndex = cacheIndex;
         for (int i = cacheIndex + 1; i < list.size(); i++) {
-            if (ResponseCachePolicy.isSecurityPlugin(list.get(i).named())) {
+            String name = list.get(i).named();
+            if (ResponseCachePolicy.isUnknownPlugin(name)) {
+                warnCacheBypassOnce(name, "plugin " + name + " runs after cache and is not a recognized plugin");
+            }
+            if (ResponseCachePolicy.isRecognizedSecurityPlugin(name)) {
                 lastSecurityIndex = i;
             }
         }
         for (int i = cacheIndex + 1; i < lastSecurityIndex; i++) {
-            if (ResponseCachePolicy.isResponsePlugin(list.get(i).named())) {
+            String name = list.get(i).named();
+            if (ResponseCachePolicy.isUncrossablePlugin(name)) {
+                warnCacheBypassOnce("cross:" + name, "cache cannot move past plugin " + name + " to run after security plugin "
+                        + list.get(lastSecurityIndex).named());
                 return list;
             }
         }
@@ -304,6 +315,12 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
             list.add(lastSecurityIndex, cache);
         }
         return list;
+    }
+
+    private void warnCacheBypassOnce(final String key, final String message) {
+        if (cacheBypassWarnings.add(key)) {
+            LOG.warn("Response cache is bypassed: {}", message);
+        }
     }
 
     /**
@@ -343,19 +360,23 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
         private int index;
 
         private final List<ShenyuPlugin> plugins;
+
+        private final BiConsumer<String, String> bypassWarning;
     
         /**
          * Instantiates a new Default shenyu plugin chain.
          *
          * @param plugins the plugins
+         * @param bypassWarning reports a cache bypass once per reason
          */
-        DefaultShenyuPluginChain(final List<ShenyuPlugin> plugins) {
+        DefaultShenyuPluginChain(final List<ShenyuPlugin> plugins, final BiConsumer<String, String> bypassWarning) {
             this.plugins = plugins;
+            this.bypassWarning = bypassWarning;
         }
 
         @Override
         public ShenyuPluginChain fork() {
-            return new DefaultShenyuPluginChain(plugins);
+            return new DefaultShenyuPluginChain(plugins, bypassWarning);
         }
 
         /**
@@ -377,10 +398,17 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
                             && (!(plugin instanceof AbstractShenyuPlugin) || ResponseCachePolicy.isCustomAuthenticationPlugin(plugin.named()))) {
                         exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
                     }
-                    if (PluginEnum.CACHE.getName().equals(plugin.named()) && plugins.subList(index, plugins.size()).stream()
-                            .anyMatch(candidate -> ResponseCachePolicy.isSecurityPlugin(candidate.named()))) {
-                        // Metadata may change after this request captured its plugin order.
-                        exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
+                    if (PluginEnum.CACHE.getName().equals(plugin.named())) {
+                        String lateSecurity = plugins.subList(index, plugins.size()).stream()
+                                .map(ShenyuPlugin::named)
+                                .filter(ResponseCachePolicy::isSecurityPlugin)
+                                .findFirst()
+                                .orElse(null);
+                        if (Objects.nonNull(lateSecurity)) {
+                            // Metadata may change after this request captured its plugin order.
+                            bypassWarning.accept("late:" + lateSecurity, "security plugin " + lateSecurity + " runs after cache");
+                            exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
+                        }
                     }
                     try {
                         plugin.before(exchange);

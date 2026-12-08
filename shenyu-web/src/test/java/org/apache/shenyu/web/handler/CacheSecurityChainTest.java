@@ -103,6 +103,8 @@ class CacheSecurityChainTest {
 
     private String credentialHeader;
 
+    private int authenticationOrder;
+
     private Sinks.One<Void> upstreamGate;
 
     @BeforeEach
@@ -321,20 +323,31 @@ class CacheSecurityChainTest {
     }
 
     @Test
-    void shouldBypassCacheWhenRoleChangesWithoutASortEvent() {
-        final ShenyuWebHandler handler = handler("customAuth", "X-Tenant");
-        PluginData data = BaseDataCache.getInstance().obtainPluginData("customAuth");
-        data.setRole("Custom");
-        data.setSort(30);
-        data.setEnabled(false);
+    void shouldBypassCacheForRoleLessCustomAuthenticationPlugin() {
+        assertUnknownMatchablePluginBypassesCache(null);
+    }
+
+    @Test
+    void shouldBypassCacheForCustomPluginWithNonAuthenticationRole() {
+        assertUnknownMatchablePluginBypassesCache("Custom");
+    }
+
+    private void assertUnknownMatchablePluginBypassesCache(final String role) {
+        final ShenyuWebHandler handler = handler("myAuth", "X-Credential", 120);
+        PluginData data = BaseDataCache.getInstance().obtainPluginData("myAuth");
+        data.setRole(role);
         handler.onApplicationEvent(new PluginHandlerEvent(PluginHandlerEventEnum.SORTED, data));
-        invoke(handler, "/protected", "alice");
-        assertFalse(entries.isEmpty());
-        data.setRole("Authentication");
-        data.setEnabled(true);
+        assertEquals("cache", handler.getPlugins().get(0).named());
+        assertEquals("private-alice", invoke(handler, "/protected", "alice").getResponse().getBodyAsString().block());
         assertEquals(HttpStatus.UNAUTHORIZED, invoke(handler, "/protected", null).getResponse().getStatusCode());
         assertEquals("private-bob", invoke(handler, "/protected", "bob").getResponse().getBodyAsString().block());
-        assertEquals(2, authenticationCalls.get());
+        assertEquals(3, authenticationCalls.get());
+        assertEquals(2, upstreamCalls.get());
+        assertTrue(entries.isEmpty());
+        invoke(handler, "/public", null);
+        assertEquals("public", invoke(handler, "/public", null).getResponse().getBodyAsString().block());
+        assertEquals(4, upstreamCalls.get());
+        assertTrue(entries.isEmpty());
     }
 
     @ParameterizedTest
@@ -492,12 +505,17 @@ class CacheSecurityChainTest {
     }
 
     private ShenyuWebHandler handler(final String name, final String header) {
+        return handler(name, header, PluginEnum.getPluginEnumByName(name).getCode());
+    }
+
+    private ShenyuWebHandler handler(final String name, final String header, final int order) {
         credentialHeader = header;
+        authenticationOrder = order;
         for (String plugin : List.of("cache", name)) {
             previousPlugins.put(plugin, BaseDataCache.getInstance().obtainPluginData(plugin));
             BaseDataCache.getInstance().cachePluginData(PluginData.builder().name(plugin).enabled(true)
                     .role("cache".equals(plugin) ? "Cache" : "Authentication")
-                    .sort(PluginEnum.getPluginEnumByName(plugin).getCode()).build());
+                    .sort("cache".equals(plugin) ? PluginEnum.CACHE.getCode() : order).build());
         }
         previousSelectors = BaseDataCache.getInstance().obtainSelectorData(name);
         BaseDataCache.getInstance().removeSelectDataByPluginName(name);
@@ -582,7 +600,7 @@ class CacheSecurityChainTest {
 
         @Override
         public int getOrder() {
-            return PluginEnum.getPluginEnumByName(name).getCode();
+            return authenticationOrder;
         }
     }
 }

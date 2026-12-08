@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.base.utils;
 
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
@@ -66,12 +67,20 @@ public final class ResponseCachePolicy {
         return Objects.nonNull(plugin) && "Proxy".equalsIgnoreCase(plugin.getRole());
     }
 
+    public static boolean isUncrossablePlugin(final String name) {
+        return isResponsePlugin(name) || isUnknownMatchablePlugin(name);
+    }
+
     public static boolean isAuthenticationPlugin(final String name) {
         return Objects.nonNull(name) && (AUTHENTICATION_PLUGINS.contains(name) || isCustomAuthenticationPlugin(name));
     }
 
-    public static boolean isSecurityPlugin(final String name) {
+    public static boolean isRecognizedSecurityPlugin(final String name) {
         return PluginEnum.WAF.getName().equals(name) || isAuthenticationPlugin(name);
+    }
+
+    public static boolean isSecurityPlugin(final String name) {
+        return isRecognizedSecurityPlugin(name) || isUnknownMatchablePlugin(name);
     }
 
     public static boolean isCustomAuthenticationPlugin(final String name) {
@@ -80,5 +89,18 @@ public final class ResponseCachePolicy {
         }
         PluginData plugin = BaseDataCache.getInstance().obtainPluginData(name);
         return Objects.nonNull(plugin) && "Authentication".equalsIgnoreCase(plugin.getRole());
+    }
+
+    public static boolean isUnknownPlugin(final String name) {
+        return Objects.nonNull(name) && !isKnownPlugin(name);
+    }
+
+    private static boolean isUnknownMatchablePlugin(final String name) {
+        return isUnknownPlugin(name) && CollectionUtils.isNotEmpty(BaseDataCache.getInstance().obtainSelectorData(name));
+    }
+
+    private static boolean isKnownPlugin(final String name) {
+        PluginEnum plugin = PluginEnum.getPluginEnumByName(name);
+        return plugin != PluginEnum.GLOBAL || PluginEnum.GLOBAL.getName().equals(name);
     }
 }
