@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.scale.config;
 
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
@@ -37,9 +38,6 @@ public class ScaleProperties {
     public static final long DEFAULT_STARTUP_GRACE_MS = 120_000L;
 
     public static final long DEFAULT_MAX_METRIC_STALENESS_MS = 60_000L;
-
-    public static final String DEFAULT_ACTIVE_STREAMS_QUERY =
-            "sum(shenyu_gateway_streams_active{namespace='%s', pod=~'%s.*'})";
 
     private boolean enabled;
 
@@ -67,7 +65,7 @@ public class ScaleProperties {
 
     private long maxActiveStreamsForScaleDown;
 
-    private String activeStreamsQuery = DEFAULT_ACTIVE_STREAMS_QUERY;
+    private String activeStreamsQuery;
 
     /**
      * Resolve effective controller ownership mode. When {@link #controller} is omitted,
@@ -366,6 +364,16 @@ public class ScaleProperties {
      */
     public void setMaxActiveStreamsForScaleDown(final long maxActiveStreamsForScaleDown) {
         this.maxActiveStreamsForScaleDown = maxActiveStreamsForScaleDown;
+    }
+
+    /**
+     * Whether a custom {@code activeStreamsQuery} override is configured.
+     * When {@code false} (null/blank), Admin runs built-in per-Pod completeness verification.
+     *
+     * @return true when a non-blank custom active-streams query is configured
+     */
+    public boolean hasCustomActiveStreamsQuery() {
+        return StringUtils.isNotBlank(activeStreamsQuery);
     }
 
     /**

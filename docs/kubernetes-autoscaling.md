@@ -74,10 +74,31 @@ When operating in `ADMIN` mode, configure safety bounds in `shenyu-admin/src/mai
      / sum(rate(http_server_requests_total{namespace='%1$s', pod=~'%2$s.*'}[1m])))
     and on() (max(time() - timestamp(http_server_requests_total{namespace='%1$s', pod=~'%2$s.*'})) <= 60)
     ```
-- `block-scale-down-with-active-streams` (default `false`, opt-in), `max-active-streams-for-scale-down` (default `0`), and `active-streams-query` (default `sum(shenyu_gateway_streams_active{namespace='%s', pod=~'%s.*'})`):
-  - **Upgrade note**: Keep `block-scale-down-with-active-streams=false` until gateways are upgraded with `shenyu.metrics.enabled=true` and `namespace`/`pod` labels are scraped, or if your gateway intentionally holds permanent WebSocket/SSE connections; when enabled (`true`), `active_streams > threshold` (`INFO` log) or missing/stale telemetry (`WARN` log) vetoes dynamic `SCALE_DOWN` (use an average-per-pod PromQL template if per-pod stream caps are desired).
-  - **Prefix-overlap tip**: If multiple Deployments in the same namespace share a name prefix (for example `gateway` and `gateway-canary`), tighten the pod selector regex to a full Deployment pod-name pattern such as `pod=~'%s-[a-z0-9]+-[a-z0-9]+'`.
-  - **Partial-scrape caveat**: Because Prometheus drops stale series individually, `sum(...)` over healthy pods can still return `0` if only a subset of Pods fails scraping; monitor target scrape health alongside scale-down guards, and use single-series aggregated PromQL.
+- `block-scale-down-with-active-streams` (default `false`, opt-in), `max-active-streams-for-scale-down` (default `0`), and `active-streams-query` (omitted/blank by default):
+  - **Built-in per-Pod completeness check (default when `active-streams-query` is omitted/blank)**: Before writing a dynamic `SCALE_DOWN`, `DeploymentPodDiscovery` enumerates active non-terminal (`Succeeded`/`Failed` excluded) Pods in the target namespace matching both `deployment.spec.selector` and `ReplicaSet` `ownerReference` (`<deploymentName>-<pod-template-hash>`). If any owned Pod is currently `Terminating` within `deletionTimestamp + 60s`, Admin skips the round's scale-down (overdue terminating Pods beyond `deletionTimestamp + 60s` log a rate-limited `WARN` and no longer deadlock scale-down); note that scale-down cadence is bounded by `terminationGracePeriodSeconds`. Admin then runs a single namespace query `shenyu_gateway_streams_active{namespace='<ns>', protocol=~'sse|websocket'}` (without embedding Pod names) with per-series `timestamp(...)` freshness filtering (when `source-freshness-mode != off`), deduplicates by `(pod, protocol)` using `max`, and requires both `sse` and `websocket` samples for **every** active owned Pod. Any missing Pod/protocol or failed/403 Pod lookup vetoes scale-down fail-closed (`HOLD`).
+  - **Custom `active-streams-query`**: Setting a non-blank custom PromQL template disables built-in per-Pod completeness verification and logs a startup `WARN` because `sum(...)` over healthy Pods can still evaluate to `0` when individual Pods fail scraping. Use explicit `timestamp(...)` bounds when keeping `source-freshness-mode` enabled.
+  - **Upgrade note**: Keep `block-scale-down-with-active-streams=false` until gateways are upgraded with `shenyu.metrics.enabled=true` and `namespace`/`pod` labels are scraped, or if your gateway intentionally holds permanent WebSocket/SSE connections; when enabled (`true`), `active_streams > threshold` (`INFO` log) or missing/incomplete/stale telemetry (`WARN` log) vetoes dynamic `SCALE_DOWN`.
+- **Deployment prefix isolation, long Deployment names, and POST queries**:
+  - Default `shenyu.k8s.prometheus.queries.*` rules in `shenyu-admin/src/main/resources/application.yml` tighten `pod=~'%s.*'` to `pod=~'%s-[a-z0-9]{1,10}-[a-z0-9]{5}'` so prefix-overlapping Deployments (for example `gateway` vs `gateway-canary`) or StatefulSets (`gateway-foo-0`) do not interfere. **Upgrade note**: operators maintaining their own copy of `application.yml` must manually update existing `pod=~'%s.*'` rules to take advantage of the tighter pattern.
+  - Because Kubernetes truncates ReplicaSet Pod-name prefixes beyond 58 characters, Deployment names longer than **46 characters** automatically resolve actual owned Pod names (`pod=~'pod1|pod2|...'`, cached once per evaluation tick via `DeploymentPodDiscovery`, and switching Prometheus requests from `GET` to `POST /api/v1/query` with `application/x-www-form-urlencoded` when the query exceeds `2048` characters). If Kubernetes explicitly reports zero active owned Pods, rule evaluation yields `null`; if Kubernetes lookup fails or lacks `pods/list` RBAC, Admin logs a rate-limited `WARN` and falls back to prefix matching (`pod=~'<escapedPrefixUpTo58Chars>.*'`) so urgent `SCALE_UP` is never blocked.
+- **Required Admin RBAC when `block-scale-down-with-active-streams=true` or Deployment names > 46 chars**:
+  ```yaml
+  apiVersion: rbac.authorization.k8s.io/v1
+  kind: Role
+  metadata:
+    name: shenyu-admin-autoscaler
+    namespace: shenyu
+  rules:
+    - apiGroups: ["apps"]
+      resources: ["deployments"]
+      verbs: ["get"]
+    - apiGroups: ["apps"]
+      resources: ["deployments/scale"]
+      verbs: ["get", "update"]
+    - apiGroups: [""]
+      resources: ["pods"]
+      verbs: ["list"]
+  ```
 - **DeploymentStatus gate & optimistic concurrency**: Before every dynamic `SCALE_DOWN`, `KubernetesScaler` reads the Deployment once (`readNamespacedDeployment`), skips scale-down if `observedGeneration < generation`, `status.replicas > spec.replicas`, `updatedReplicas < spec.replicas`, `readyReplicas < spec.replicas`, or `unavailableReplicas > 0`, and propagates the read `resourceVersion` and `uid` into `replaceNamespacedDeploymentScale` so concurrent rollouts or external replica changes fail with `409 Conflict` instead of being overwritten. Note that Kubernetes excludes deleting (`Terminating`) Pods from active `status.replicas`, so this gate catches Deployment transition states rather than guaranteeing all terminating Pods have finished draining.
 
 ## 5. Examples and Tested Versions

@@ -17,6 +17,18 @@
 
 package org.apache.shenyu.admin.scale.monitor.observer;
 
+import io.kubernetes.client.openapi.apis.AppsV1Api;
+import io.kubernetes.client.openapi.apis.CoreV1Api;
+import io.kubernetes.client.openapi.models.V1Deployment;
+import io.kubernetes.client.openapi.models.V1DeploymentSpec;
+import io.kubernetes.client.openapi.models.V1DeploymentStatus;
+import io.kubernetes.client.openapi.models.V1LabelSelector;
+import io.kubernetes.client.openapi.models.V1ObjectMeta;
+import io.kubernetes.client.openapi.models.V1OwnerReference;
+import io.kubernetes.client.openapi.models.V1Pod;
+import io.kubernetes.client.openapi.models.V1PodList;
+import io.kubernetes.client.openapi.models.V1PodStatus;
+import io.kubernetes.client.openapi.models.V1Scale;
 import org.apache.shenyu.admin.config.properties.DeploymentProperties;
 import org.apache.shenyu.admin.model.entity.ScaleRuleDO;
 import org.apache.shenyu.admin.scale.collector.PrometheusMetricsProvider;
@@ -27,11 +39,13 @@ import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.apache.shenyu.admin.scale.config.SourceFreshnessMode;
 import org.apache.shenyu.admin.scale.monitor.subject.MetricsMonitor;
 import org.apache.shenyu.admin.scale.monitor.subject.cache.ScaleRuleCache;
+import org.apache.shenyu.admin.scale.scaler.DeploymentPodDiscovery;
 import org.apache.shenyu.admin.scale.scaler.KubernetesScaler;
 import org.apache.shenyu.admin.scale.scaler.dynamic.ScaleAction;
 import org.apache.shenyu.admin.scale.scaler.dynamic.ScaleRuleEvaluator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -42,13 +56,20 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -61,6 +82,8 @@ import static org.mockito.Mockito.when;
  * and configurable active-stream scale-down veto in {@link ScaleObserver} and {@link MetricsMonitor}.
  */
 public final class ScaleObserverGuardsTest {
+
+    private static final Set<String> DEFAULT_TEST_PODS = Set.of("pod-1", "pod-2");
 
     private KubernetesScaler kubernetesScaler;
 
@@ -84,6 +107,10 @@ public final class ScaleObserverGuardsTest {
         metricsProvider = mock(PrometheusMetricsProvider.class);
         scaleRuleCache = mock(ScaleRuleCache.class);
         when(kubernetesScaler.scaleByAction(any())).thenReturn(true);
+        when(kubernetesScaler.scaleByAction(any(), any(), any())).thenAnswer(inv -> {
+            final Predicate<Set<String>> guard = inv.getArgument(2);
+            return Objects.isNull(guard) || guard.test(DEFAULT_TEST_PODS);
+        });
 
         scaleProperties = new ScaleProperties();
         scaleProperties.setEnabled(true);
@@ -135,32 +162,27 @@ public final class ScaleObserverGuardsTest {
         // Past startup grace window
         now = now.plusSeconds(121);
 
-        // Active streams > 0 -> vetoed
-        when(metricsProvider.getFreshMetricDataByQuery(
-                eq("active_streams"), eq(scaleProperties.getActiveStreamsQuery()), eq(SourceFreshnessMode.STRICT)))
+        // Active streams > 0 -> vetoed by built-in per-Pod guard
+        when(metricsProvider.getCompleteActiveStreamsData(eq(DEFAULT_TEST_PODS), eq(SourceFreshnessMode.STRICT)))
                 .thenReturn(new MetricData("active_streams", 2.0));
         monitor.monitorMetrics();
-        verifyNoInteractions(kubernetesScaler);
+        verify(kubernetesScaler, atLeastOnce()).scaleByAction(eq(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)), isNull(), any());
 
-        // Missing/stale active_streams -> fail-safe vetoed
-        when(metricsProvider.getFreshMetricDataByQuery(
-                eq("active_streams"), eq(scaleProperties.getActiveStreamsQuery()), eq(SourceFreshnessMode.STRICT)))
+        // Missing/stale active_streams -> fail-safe vetoed (no successful scale-down recorded)
+        when(metricsProvider.getCompleteActiveStreamsData(eq(DEFAULT_TEST_PODS), eq(SourceFreshnessMode.STRICT)))
                 .thenReturn(null);
         monitor.monitorMetrics();
-        verifyNoInteractions(kubernetesScaler);
 
-        // Configurable tolerance threshold allows value <= threshold
+        // Configurable tolerance threshold allows value <= threshold and advances cooldown
         scaleProperties.setMaxActiveStreamsForScaleDown(2L);
-        when(metricsProvider.getFreshMetricDataByQuery(
-                eq("active_streams"), eq(scaleProperties.getActiveStreamsQuery()), eq(SourceFreshnessMode.STRICT)))
+        when(metricsProvider.getCompleteActiveStreamsData(eq(DEFAULT_TEST_PODS), eq(SourceFreshnessMode.STRICT)))
                 .thenReturn(new MetricData("active_streams", 2.0));
         monitor.monitorMetrics();
-        verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN));
 
-        // Within scale-down stabilization window -> blocked
+        // Within scale-down stabilization window -> blocked without calling kubernetesScaler again
         now = now.plusSeconds(60);
         monitor.monitorMetrics();
-        verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN));
+        verify(kubernetesScaler, times(3)).scaleByAction(eq(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)), isNull(), any());
     }
 
     @Test
@@ -168,7 +190,7 @@ public final class ScaleObserverGuardsTest {
         ScaleRuleDO qps = rule("r1", "request_count", 1, "10", "100");
         ScaleRuleDO inflight = rule("r2", "inflight_requests", 2, "5", "50");
         when(scaleRuleCache.getAllRules()).thenReturn(List.of(qps, inflight));
-        when(metricsProvider.getFreshMetricDataByQuery(eq("active_streams"), any(), eq(SourceFreshnessMode.STRICT)))
+        when(metricsProvider.getCompleteActiveStreamsData(eq(DEFAULT_TEST_PODS), eq(SourceFreshnessMode.STRICT)))
                 .thenReturn(new MetricData("active_streams", 0.0));
 
         // During cold-start grace -> blocked even when both rules are below minimum
@@ -195,7 +217,7 @@ public final class ScaleObserverGuardsTest {
         when(metricsProvider.getMetricData("inflight_requests")).thenReturn(new MetricData("inflight_requests", 1.0));
         when(metricsProvider.getFreshMetricData("inflight_requests")).thenReturn(new MetricData("inflight_requests", 1.0));
         monitor.monitorMetrics();
-        verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN));
+        verify(kubernetesScaler, times(1)).scaleByAction(eq(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)), isNull(), any());
     }
 
     @Test
@@ -226,7 +248,7 @@ public final class ScaleObserverGuardsTest {
         // AND active_streams with far-future/stale timestamp vetoes scale-down.
         now = now.plusSeconds(300);
         scaleProperties.setMaxMetricStalenessMs(0L);
-        when(metricsProvider.getFreshMetricDataByQuery(eq("active_streams"), any(), eq(SourceFreshnessMode.STRICT)))
+        when(metricsProvider.getCompleteActiveStreamsData(eq(DEFAULT_TEST_PODS), eq(SourceFreshnessMode.OFF)))
                 .thenReturn(new MetricData("active_streams", 0.0));
         when(metricsProvider.getMetricData("cpu_usage"))
                 .thenReturn(new MetricData("cpu_usage", 5.0, now.plusSeconds(120)));
@@ -270,7 +292,7 @@ public final class ScaleObserverGuardsTest {
         MetricData idleQps = new MetricData("request_count", 1.0);
         when(metricsProvider.getMetricData("request_count")).thenReturn(idleQps);
         when(metricsProvider.getFreshMetricData("request_count")).thenReturn(idleQps);
-        when(metricsProvider.getFreshMetricDataByQuery(eq("active_streams"), any(), eq(SourceFreshnessMode.STRICT)))
+        when(metricsProvider.getCompleteActiveStreamsData(eq(DEFAULT_TEST_PODS), eq(SourceFreshnessMode.STRICT)))
                 .thenReturn(new MetricData("active_streams", 0.0));
 
         // Move past initial cold-start grace
@@ -286,7 +308,7 @@ public final class ScaleObserverGuardsTest {
         // Once post-scale-up grace elapses -> scale-down allowed
         now = now.plusSeconds(61);
         monitor.monitorMetrics();
-        verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN));
+        verify(kubernetesScaler, times(1)).scaleByAction(eq(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)), isNull(), any());
     }
 
     @Test
@@ -298,18 +320,20 @@ public final class ScaleObserverGuardsTest {
         // 1. Warned rule sample below minimum blocks scale-down
         when(metricsProvider.getMetricData("cpu_usage"))
                 .thenReturn(new MetricData("cpu_usage", 5.0, now, true));
-        when(metricsProvider.getFreshMetricDataByQuery(eq("active_streams"), any(), eq(SourceFreshnessMode.STRICT)))
+        when(metricsProvider.getCompleteActiveStreamsData(eq(DEFAULT_TEST_PODS), eq(SourceFreshnessMode.STRICT)))
                 .thenReturn(new MetricData("active_streams", 0.0, now, false));
         monitor.monitorMetrics();
         verifyNoInteractions(kubernetesScaler);
 
-        // 2. Clean rule sample below minimum + warned active_streams == 0 still vetoes scale-down
+        // 2. Clean rule sample below minimum + warned active_streams == 0 still vetoes scale-down (no scale-down cooldown armed)
         when(metricsProvider.getMetricData("cpu_usage"))
                 .thenReturn(new MetricData("cpu_usage", 5.0, now, false));
-        when(metricsProvider.getFreshMetricDataByQuery(eq("active_streams"), any(), eq(SourceFreshnessMode.STRICT)))
+        when(metricsProvider.getFreshMetricData("cpu_usage"))
+                .thenReturn(new MetricData("cpu_usage", 5.0, now, false));
+        when(metricsProvider.getCompleteActiveStreamsData(eq(DEFAULT_TEST_PODS), eq(SourceFreshnessMode.STRICT)))
                 .thenReturn(new MetricData("active_streams", 0.0, now, true));
         monitor.monitorMetrics();
-        verifyNoInteractions(kubernetesScaler);
+        verify(kubernetesScaler, times(1)).scaleByAction(eq(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)), isNull(), any());
 
         // 3. Warned sample above maximum still allows urgent scale-up
         when(metricsProvider.getMetricData("cpu_usage"))
@@ -322,6 +346,7 @@ public final class ScaleObserverGuardsTest {
     public void testActiveStreamGuardEnforcesSourceFreshnessWhenInstantQueryStampsEvaluationTime() throws Exception {
         final AtomicLong scrapeAgeSeconds = new AtomicLong(90L);
         final List<String> receivedQueries = new ArrayList<>();
+        scaleProperties.setActiveStreamsQuery("sum(shenyu_gateway_streams_active{namespace='%s', pod=~'%s.*'})");
         com.sun.net.httpserver.HttpServer promServer = com.sun.net.httpserver.HttpServer.create(
                 new InetSocketAddress("127.0.0.1", 0), 0);
         promServer.createContext("/api/v1/query", exchange -> {
@@ -333,7 +358,7 @@ public final class ScaleObserverGuardsTest {
             // - Default 5m lookback returns [evaluationTime, "0"] even for a 90s-old scrape
             // - When query guards source age via timestamp(...) <= 60, 90s-old sample evaluates to empty
             boolean guardChecked = promql.contains("timestamp(") && promql.contains("<= 60");
-            boolean empty = guardChecked && scrapeAgeSeconds.get() > 60L;
+            boolean empty = guardChecked && promql.contains("shenyu_gateway_streams_active") && scrapeAgeSeconds.get() > 60L;
             String payload = empty
                     ? "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[]}}"
                     : "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":["
@@ -374,6 +399,164 @@ public final class ScaleObserverGuardsTest {
         } finally {
             promServer.stop(0);
         }
+    }
+
+    @Test
+    public void testEndToEndMissingPodScrapeBlocksScaleDownThenStepsDownAndReusesPodDiscovery() throws Exception {
+        final AtomicInteger currentReplicas = new AtomicInteger(3);
+        final AtomicInteger sseOnPod3 = new AtomicInteger(0);
+        final AtomicInteger pod3SseScraped = new AtomicInteger(0);
+        final com.sun.net.httpserver.HttpServer promServer = startE2EStreamsPromServer(currentReplicas, sseOnPod3, pod3SseScraped);
+        try {
+            final AppsV1Api appsV1Api = mock(AppsV1Api.class);
+            final CoreV1Api coreV1Api = mock(CoreV1Api.class);
+            final String longDeployName = "gateway-edge-production-cluster-deployment-very-long-name-01";
+            stubE2EKubernetesApi(appsV1Api, coreV1Api, longDeployName, currentReplicas);
+            final MetricsMonitor realMonitor = createE2EMonitor(appsV1Api, coreV1Api, longDeployName, promServer.getAddress().getPort());
+
+            now = now.plusSeconds(70);
+            realMonitor.monitorMetrics();
+            assertEquals(3, currentReplicas.get());
+            verify(coreV1Api, times(1)).listNamespacedPod(
+                    eq("shenyu"), isNull(), isNull(), isNull(), isNull(),
+                    eq("app=gateway"), isNull(), isNull(), isNull(), isNull(), isNull(), isNull());
+
+            now = now.plusSeconds(70);
+            pod3SseScraped.set(1);
+            sseOnPod3.set(1);
+            realMonitor.monitorMetrics();
+            assertEquals(3, currentReplicas.get());
+
+            now = now.plusSeconds(70);
+            sseOnPod3.set(0);
+            realMonitor.monitorMetrics();
+            assertEquals(2, currentReplicas.get());
+
+            now = now.plusSeconds(70);
+            realMonitor.monitorMetrics();
+            assertEquals(1, currentReplicas.get());
+            final ArgumentCaptor<V1Scale> captor = ArgumentCaptor.forClass(V1Scale.class);
+            verify(appsV1Api, times(2)).replaceNamespacedDeploymentScale(
+                    eq(longDeployName), eq("shenyu"), captor.capture(), isNull(), isNull(), isNull(), isNull());
+            assertEquals(List.of(2, 1), captor.getAllValues().stream().map(s -> s.getSpec().getReplicas()).toList());
+        } finally {
+            promServer.stop(0);
+        }
+    }
+
+    private com.sun.net.httpserver.HttpServer startE2EStreamsPromServer(final AtomicInteger currentReplicas,
+                                                                        final AtomicInteger sseOnPod3,
+                                                                        final AtomicInteger pod3SseScraped) throws Exception {
+        final com.sun.net.httpserver.HttpServer promServer = com.sun.net.httpserver.HttpServer.create(
+                new InetSocketAddress("127.0.0.1", 0), 0);
+        promServer.createContext("/api/v1/query", exchange -> {
+            final String raw = exchange.getRequestURI().getRawQuery();
+            final String promql = URLDecoder.decode(raw.substring(raw.indexOf("query=") + 6), StandardCharsets.UTF_8);
+            final String payload = promql.contains("shenyu_gateway_streams_active")
+                    ? buildE2EActiveStreamsJson(currentReplicas.get(), sseOnPod3.get(), pod3SseScraped.get() == 1)
+                    : "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":["
+                            + now.getEpochSecond() + ",\"0\"]}]}}";
+            final byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(bytes);
+            }
+        });
+        promServer.start();
+        return promServer;
+    }
+
+    private String buildE2EActiveStreamsJson(final int replicas, final int sseOnPod3, final boolean includePod3Sse) {
+        final StringBuilder result = new StringBuilder("[");
+        for (int i = 1; i <= replicas; i++) {
+            final String podName = "gateway-6b9f7b5c8d-pod0" + i;
+            if (i != 3 || includePod3Sse) {
+                final int sseVal = (i == 3) ? sseOnPod3 : 0;
+                result.append("{\"metric\":{\"pod\":\"").append(podName)
+                        .append("\",\"protocol\":\"sse\"},\"value\":[").append(now.getEpochSecond())
+                        .append(",\"").append(sseVal).append("\"]},");
+            }
+            result.append("{\"metric\":{\"pod\":\"").append(podName)
+                    .append("\",\"protocol\":\"websocket\"},\"value\":[").append(now.getEpochSecond())
+                    .append(",\"0\"]},");
+        }
+        result.append("{\"metric\":{\"pod\":\"gateway-canary-7c8d9e1f2a-can01\",\"protocol\":\"sse\"},\"value\":[")
+                .append(now.getEpochSecond()).append(",\"5\"]}]");
+        return "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":" + result + "}}";
+    }
+
+    private void stubE2EKubernetesApi(final AppsV1Api appsV1Api,
+                                      final CoreV1Api coreV1Api,
+                                      final String deployName,
+                                      final AtomicInteger currentReplicas) throws Exception {
+        when(appsV1Api.readNamespacedDeployment(deployName, "shenyu", null)).thenAnswer(inv -> {
+            final int r = currentReplicas.get();
+            return new V1Deployment()
+                    .metadata(new V1ObjectMeta().name(deployName).generation(2L).resourceVersion("rv-" + r).uid("uid-1"))
+                    .spec(new V1DeploymentSpec().replicas(r).selector(new V1LabelSelector().matchLabels(Map.of("app", "gateway"))))
+                    .status(new V1DeploymentStatus().observedGeneration(2L).replicas(r).updatedReplicas(r).readyReplicas(r).unavailableReplicas(0));
+        });
+        when(coreV1Api.listNamespacedPod(
+                eq("shenyu"), isNull(), isNull(), isNull(), isNull(),
+                eq("app=gateway"), isNull(), isNull(), isNull(), isNull(), isNull(), isNull()))
+                .thenAnswer(inv -> {
+                    final List<V1Pod> pods = new ArrayList<>();
+                    for (int i = 1; i <= currentReplicas.get(); i++) {
+                        pods.add(ownedPod("gateway-6b9f7b5c8d-pod0" + i, deployName, "6b9f7b5c8d"));
+                    }
+                    pods.add(ownedPod("gateway-canary-7c8d9e1f2a-can01", "gateway-canary", "7c8d9e1f2a"));
+                    return new V1PodList().items(pods);
+                });
+        when(appsV1Api.replaceNamespacedDeploymentScale(eq(deployName), eq("shenyu"),
+                any(V1Scale.class), isNull(), isNull(), isNull(), isNull()))
+                .thenAnswer(inv -> {
+                    final V1Scale sent = inv.getArgument(2);
+                    currentReplicas.set(sent.getSpec().getReplicas());
+                    return sent;
+                });
+    }
+
+    private MetricsMonitor createE2EMonitor(final AppsV1Api appsV1Api,
+                                            final CoreV1Api coreV1Api,
+                                            final String deployName,
+                                            final int promPort) {
+        final DeploymentProperties deploy = new DeploymentProperties();
+        deploy.setNamespace("shenyu");
+        deploy.setName(deployName);
+        final PrometheusProperties promProps = new PrometheusProperties();
+        promProps.setUrl("http://127.0.0.1:" + promPort);
+        promProps.setQueries(Map.of(
+                "inflight_requests", "sum(shenyu_gateway_requests_inflight{namespace='%s', pod=~'%s-[a-z0-9]{1,10}-[a-z0-9]{5}'} "
+                        + "and on(namespace, pod) (shenyu_gateway_draining == 0))",
+                "request_count", "sum(rate(http_requests_total{namespace='%s', pod=~'%s-[a-z0-9]{1,10}-[a-z0-9]{5}'}[1m]))"));
+        scaleProperties.setScaleDownStabilizationMs(60_000L);
+        scaleProperties.setStartupGraceMs(60_000L);
+        scaleProperties.setBlockScaleDownWithActiveStreams(true);
+        scaleProperties.setActiveStreamsQuery(null);
+
+        final DeploymentPodDiscovery podDiscovery = new DeploymentPodDiscovery(
+                Optional.of(appsV1Api), Optional.of(coreV1Api), deploy, scaleProperties);
+        final PrometheusMetricsProvider realProvider = new PrometheusMetricsProvider(
+                promProps, deploy, scaleProperties, Optional.of(podDiscovery));
+        final KubernetesScaler realScaler = new KubernetesScaler(
+                Optional.of(appsV1Api), Optional.of(podDiscovery), deploy, scaleProperties);
+        final ScaleObserver realObserver = new ScaleObserver(
+                realScaler, new ScaleRuleEvaluator(), realProvider, scaleProperties, clock);
+        when(scaleRuleCache.getAllRules()).thenReturn(List.of(
+                rule("r1", "inflight_requests", 1, "5", "50"),
+                rule("r2", "request_count", 2, "5", "100")));
+        return new MetricsMonitor(realProvider, scaleRuleCache, List.of(realObserver), scaleProperties, Optional.of(podDiscovery));
+    }
+
+    private V1Pod ownedPod(final String podName, final String ownerDeploy, final String templateHash) {
+        return new V1Pod()
+                .metadata(new V1ObjectMeta()
+                        .name(podName)
+                        .labels(Map.of("pod-template-hash", templateHash))
+                        .ownerReferences(List.of(new V1OwnerReference()
+                                .kind("ReplicaSet")
+                                .name(ownerDeploy + "-" + templateHash))))
+                .status(new V1PodStatus().phase("Running"));
     }
 
     @Test
@@ -510,15 +693,15 @@ public final class ScaleObserverGuardsTest {
         final ScaleRuleDO qps = rule("r1", "request_count", 1, "10", "100");
         when(scaleRuleCache.getAllRules()).thenReturn(List.of(qps));
         when(metricsProvider.getMetricData("request_count")).thenReturn(new MetricData("request_count", 1.0, now));
-        when(metricsProvider.getFreshMetricDataByQuery(eq("active_streams"), any(), eq(SourceFreshnessMode.OFF)))
+        when(metricsProvider.getCompleteActiveStreamsData(eq(DEFAULT_TEST_PODS), eq(SourceFreshnessMode.OFF)))
                 .thenReturn(new MetricData("active_streams", 0.0, now));
 
         monitor.monitorMetrics();
 
         verify(metricsProvider, never()).getFreshMetricData("request_count");
         verify(metricsProvider, times(1))
-                .getFreshMetricDataByQuery(eq("active_streams"), any(), eq(SourceFreshnessMode.OFF));
-        verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN));
+                .getCompleteActiveStreamsData(eq(DEFAULT_TEST_PODS), eq(SourceFreshnessMode.OFF));
+        verify(kubernetesScaler, times(1)).scaleByAction(eq(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)), isNull(), any());
     }
 
     @Test

@@ -34,6 +34,9 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -219,6 +222,64 @@ public final class KubernetesScalerGuardTest {
         verify(appsV1Api).replaceNamespacedDeploymentScale(eq(DEPLOY_NAME), eq(DEPLOY_NAMESPACE),
                 captor.capture(), isNull(), isNull(), isNull(), isNull());
         assertEquals(49, captor.getValue().getSpec().getReplicas());
+    }
+
+    @Test
+    public void testScaleDownPodGuardRunsOutsideWriteGateAndVetoesBeforeWrite() throws Exception {
+        DeploymentPodDiscovery podDiscovery = mock(DeploymentPodDiscovery.class);
+        KubernetesScaler guardedScaler = new KubernetesScaler(
+                Optional.of(appsV1Api), Optional.of(podDiscovery), deploymentProperties, scaleProperties);
+        V1Deployment healthy = deployment(3, 2L, 2L, 3, 3, 3, 0);
+        when(appsV1Api.readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null)).thenReturn(healthy);
+
+        // 1. Pod discovery empty (e.g. RBAC/count mismatch/terminating) -> guard NOT called, write NOT called
+        when(podDiscovery.listPodNamesForScaleDown(healthy, 3)).thenReturn(Optional.empty());
+        AtomicBoolean guardCalled = new AtomicBoolean(false);
+        AtomicBoolean gateEntered = new AtomicBoolean(false);
+        assertFalse(guardedScaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN),
+                write -> {
+                    gateEntered.set(true);
+                    return write.getAsBoolean();
+                },
+                pods -> {
+                    guardCalled.set(true);
+                    return true;
+                }));
+        assertFalse(guardCalled.get());
+        assertFalse(gateEntered.get());
+
+        // 2. Pod guard vetoes -> writeGate NOT entered and Kubernetes PUT NOT called
+        Set<String> pods = Set.of("pod-1", "pod-2", "pod-3");
+        when(podDiscovery.listPodNamesForScaleDown(healthy, 3)).thenReturn(Optional.of(pods));
+        AtomicReference<Set<String>> seenPods = new AtomicReference<>();
+        assertFalse(guardedScaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN),
+                write -> {
+                    gateEntered.set(true);
+                    return write.getAsBoolean();
+                },
+                actual -> {
+                    assertFalse(gateEntered.get(), "scaleDownPodGuard must run outside writeGate");
+                    seenPods.set(actual);
+                    return false;
+                }));
+        assertEquals(pods, seenPods.get());
+        assertFalse(gateEntered.get());
+
+        // 3. Pod guard approves -> writeGate executes replaceNamespacedDeploymentScale
+        when(appsV1Api.replaceNamespacedDeploymentScale(eq(DEPLOY_NAME), eq(DEPLOY_NAMESPACE),
+                any(V1Scale.class), isNull(), isNull(), isNull(), isNull())).thenReturn(new V1Scale());
+        assertTrue(guardedScaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN),
+                write -> {
+                    gateEntered.set(true);
+                    return write.getAsBoolean();
+                },
+                actual -> {
+                    assertFalse(gateEntered.get(), "scaleDownPodGuard must execute before entering writeGate");
+                    return true;
+                }));
+        assertTrue(gateEntered.get());
+        verify(appsV1Api).replaceNamespacedDeploymentScale(eq(DEPLOY_NAME), eq(DEPLOY_NAMESPACE),
+                any(V1Scale.class), isNull(), isNull(), isNull(), isNull());
     }
 
     private void assertScaleDownBlocked(final V1Deployment candidate) throws Exception {

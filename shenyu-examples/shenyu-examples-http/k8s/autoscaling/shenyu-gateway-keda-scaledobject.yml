@@ -48,20 +48,20 @@ spec:
       metadata:
         serverAddress: http://prometheus-operated.monitoring.svc:9090
         metricName: shenyu_gateway_requests_inflight
-        query: sum(shenyu_gateway_requests_inflight{namespace="shenyu", pod=~"shenyu-bootstrap-[a-z0-9]+-[a-z0-9]+"} and on(namespace, pod) (shenyu_gateway_draining == 0))
+        query: sum(shenyu_gateway_requests_inflight{namespace="shenyu", pod=~"shenyu-bootstrap-[a-z0-9]{1,10}-[a-z0-9]{5}"} and on(namespace, pod) (shenyu_gateway_draining == 0))
         threshold: "100"
         ignoreNullValues: "false"
     - type: prometheus
       metadata:
         serverAddress: http://prometheus-operated.monitoring.svc:9090
         metricName: shenyu_gateway_streams_active
-        query: sum(shenyu_gateway_streams_active{namespace="shenyu", pod=~"shenyu-bootstrap-[a-z0-9]+-[a-z0-9]+"})
+        query: sum(shenyu_gateway_streams_active{namespace="shenyu", pod=~"shenyu-bootstrap-[a-z0-9]{1,10}-[a-z0-9]{5}"})
         threshold: "200"
         ignoreNullValues: "false"
     - type: prometheus
       metadata:
         serverAddress: http://prometheus-operated.monitoring.svc:9090
         metricName: shenyu_httpclient_pool_pending_acquires
-        query: sum(shenyu_httpclient_pool_pending_acquires{namespace="shenyu", pod=~"shenyu-bootstrap-[a-z0-9]+-[a-z0-9]+"} and on(namespace, pod) (shenyu_gateway_draining == 0))
+        query: sum(shenyu_httpclient_pool_pending_acquires{namespace="shenyu", pod=~"shenyu-bootstrap-[a-z0-9]{1,10}-[a-z0-9]{5}"} and on(namespace, pod) (shenyu_gateway_draining == 0))
         threshold: "10"
         ignoreNullValues: "false"

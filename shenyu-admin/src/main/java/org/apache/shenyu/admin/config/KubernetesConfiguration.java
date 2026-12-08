@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.config;
 
 import io.kubernetes.client.openapi.ApiClient;
 import io.kubernetes.client.openapi.apis.AppsV1Api;
+import io.kubernetes.client.openapi.apis.CoreV1Api;
 import io.kubernetes.client.util.Config;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.config.properties.DeploymentProperties;
@@ -103,6 +104,22 @@ public class KubernetesConfiguration {
             logger.error("kubernetes apiClient create error", e);
         }
         return null;
+    }
+
+    /**
+     * kubernetes coreV1Api derived from {@link AppsV1Api} client configuration.
+     *
+     * @param appsV1ApiProvider optional AppsV1Api bean provider
+     * @return CoreV1Api, or {@code null} when AppsV1Api is unavailable
+     */
+    @Bean
+    @ConditionalOnMissingBean(CoreV1Api.class)
+    public CoreV1Api coreV1Api(final ObjectProvider<AppsV1Api> appsV1ApiProvider) {
+        AppsV1Api appsV1Api = appsV1ApiProvider.getIfAvailable();
+        if (Objects.isNull(appsV1Api) || Objects.isNull(appsV1Api.getApiClient())) {
+            return null;
+        }
+        return new CoreV1Api(appsV1Api.getApiClient());
     }
 
     private ScaleControllerMode resolveControllerMode(final ScaleProperties scaleProperties,
