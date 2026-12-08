@@ -29,6 +29,8 @@ import org.apache.shenyu.admin.model.entity.PluginDO;
 import org.apache.shenyu.admin.model.entity.SelectorDO;
 import org.apache.shenyu.admin.model.result.ConfigImportResult;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
+import org.apache.shenyu.admin.service.configs.NamespacePluginDataConfigsExportImportHandler;
+import org.apache.shenyu.admin.service.configs.PluginHandleDataConfigsExportImportHandler;
 import org.apache.shenyu.admin.service.impl.ConfigsServiceImpl;
 import org.apache.shenyu.admin.service.impl.RuleServiceImpl;
 import org.apache.shenyu.admin.service.permission.PluginDataPermissionChecker;
@@ -164,6 +166,28 @@ public final class ConfigsServiceTest {
         assertThat(resultData.get(ExportImportConstants.PROXY_SELECTOR_IMPORT_SUCCESS_COUNT), is(1));
         assertThat(resultData.get(ExportImportConstants.DISCOVERY_UPSTREAM_IMPORT_SUCCESS_COUNT), is(1));
         assertThat(resultData.get(ExportImportConstants.DISCOVERY_IMPORT_SUCCESS_COUNT), is(1));
+    }
+
+    @Test
+    public void testNamespaceImportReportsPluginHandleAndNamespacePluginFailuresSeparately() {
+        ConfigsServiceImpl importService = new ConfigsServiceImpl(appAuthService, pluginService, namespacePluginService,
+                pluginHandleService, selectorService, ruleService, metaDataService, shenyuDictService, proxySelectorService,
+                discoveryService, discoveryUpstreamService, List.of(new PluginHandleDataConfigsExportImportHandler(pluginHandleService),
+                        new NamespacePluginDataConfigsExportImportHandler(namespacePluginService)));
+        ReflectionTestUtils.setField(importService, "maxEntrySize", MAX_ENTRY_SIZE);
+        ReflectionTestUtils.setField(importService, "maxTotalSize", MAX_TOTAL_SIZE);
+        ReflectionTestUtils.setField(importService, "maxEntryCount", MAX_ENTRY_COUNT);
+        when(pluginHandleService.importData(any(), any())).thenReturn(ConfigImportResult.fail(0, "plugin handle rows failed"));
+        when(namespacePluginService.importData(any(), any(), any())).thenReturn(ConfigImportResult.fail(0, "namespace plugin rows failed"));
+        byte[] source = ZipUtil.zip(List.of(new ZipUtil.ZipItem(ExportImportConstants.PLUGIN_HANDLE_JSON, "[]"),
+                new ZipUtil.ZipItem(ExportImportConstants.NAMESPACE_PLUGIN_JSON, "[]")));
+
+        ShenyuAdminResult result = importService.configsImport("namespace-id", source);
+
+        Map<String, Object> resultData = (Map<String, Object>) result.getData();
+        assertThat(resultData.get(ExportImportConstants.PLUGIN_HANDLE_IMPORT_FAIL_MESSAGE), is("plugin handle rows failed"));
+        // the key is given by its literal, because the constant used to carry the plugin handle key
+        assertThat(resultData.get("namespacePluginImportFailMessage"), is("namespace plugin rows failed"));
     }
 
     @Test
