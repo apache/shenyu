@@ -48,6 +48,7 @@ import org.springframework.web.server.adapter.WebHttpHandlerBuilder;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import reactor.netty.DisposableServer;
 import reactor.netty.http.client.HttpClient;
 import reactor.netty.http.server.HttpServer;
@@ -115,24 +116,57 @@ class AiProxyDownstreamDisconnectHttpTest {
     }
 
     @Test
-    void pausedDownstreamResumesWithoutAnUpstreamIdleTimeout() {
-        final AiProxyTransportProperties properties = new AiProxyTransportProperties();
-        properties.setStreamingIdleTimeout(Duration.ofSeconds(1));
-        final int maxEvents = 512;
-        final String event = FIRST_CHUNK.replace("hello", "a".repeat(64 * 1024));
-        final AtomicInteger sent = new AtomicInteger();
-        final AtomicBoolean readerResuming = new AtomicBoolean();
-        final Flux<String> stream = Flux.range(0, maxEvents).takeUntil(ignored -> readerResuming.get()).map(index -> event)
-                .doOnNext(ignored -> sent.incrementAndGet()).concatWithValues(TERMINAL_CHUNK);
-        try (Probe probe = new Probe(stream, properties)) {
-            long bytesRead = probe.consumeWithPausedDemand(Duration.ofSeconds(2), () -> {
-                assertTrue(sent.get() < maxEvents, "the paused reader must backpressure the upstream");
-                readerResuming.set(true);
-            });
-            assertEquals((long) event.length() * sent.get() + TERMINAL_CHUNK.length(), bytesRead);
+    void nativeDisconnectCancelsThePendingUpstream() {
+        try (Probe probe = new Probe(Flux.never(), new AiProxyTransportProperties())) {
+            probe.disconnectBeforeFirstChunk();
             assertSingleObservation(probe);
-            assertEquals(AiCallOutcome.SUCCESS, probe.terminal().outcome());
+            assertEquals(AiCallOutcome.CANCELLED, probe.terminal().outcome());
+            assertTrue(probe.awaitUpstreamCancelled(), "the original pending vendor call must be cancelled");
+            assertTrue(Probe.await(probe.vendorConnectionClosed), "the gateway must release its original vendor connection");
             assertEquals(1, probe.upstreamCalls());
+        }
+    }
+
+    @Test
+    void nativeDisconnectCancelsTheOpenResponseBody() {
+        try (Probe probe = new Probe(Flux.just(FIRST_CHUNK).concatWith(Flux.never()), new AiProxyTransportProperties())) {
+            probe.disconnectAfterFirstChunk();
+            assertInterrupted(probe);
+            assertTrue(Probe.await(probe.vendorConnectionClosed), "the gateway must release its original vendor connection");
+        }
+    }
+
+    @Test
+    void nativeClientReceivesFirstEventBeforeVendorDisconnectsWithoutReplay() {
+        Sinks.Empty<Void> disconnect = Sinks.empty();
+        Flux<String> stream = Flux.just(FIRST_CHUNK).concatWith(disconnect.asMono().then(Mono.error(new IOException("vendor disconnected"))));
+        try (Probe probe = new Probe(stream, new AiProxyTransportProperties())) {
+            StringBuilder received = new StringBuilder();
+            probe.incoming().doOnNext(buffer -> {
+                try {
+                    received.append(buffer.toString(StandardCharsets.UTF_8));
+                    if (received.length() >= FIRST_CHUNK.length()) {
+                        disconnect.tryEmitEmpty();
+                    }
+                } finally {
+                    DataBufferUtils.release(buffer);
+                }
+            }).onErrorResume(ignored -> Flux.empty()).then().block(TIMEOUT);
+            probe.awaitTerminal();
+            assertEquals(FIRST_CHUNK, received.toString());
+            assertEquals(1, probe.upstreamCalls());
+            assertEquals(1, probe.terminal().attemptCount());
+        }
+    }
+
+    @Test
+    void nativeUploadOverflowReturnsPayloadTooLargeToDownstream() {
+        final AiProxyTransportProperties properties = new AiProxyTransportProperties();
+        properties.setMaxRequestBytes(3);
+        try (Probe probe = new Probe(Flux.never(), properties)) {
+            assertEquals(413, probe.statusForChunkedUpload());
+            probe.awaitTerminal();
+            assertEquals(1, probe.terminal().attemptCount(), "a streaming overflow stops an attempt already in progress");
         }
     }
 
@@ -177,6 +211,7 @@ class AiProxyDownstreamDisconnectHttpTest {
         try (Probe probe = new Probe(Flux.just(FIRST_CHUNK)
                 .concatWith(Flux.error(new IllegalStateException("private upstream text"))))) {
             probe.consumeToleratingFailure();
+            assertSingleObservation(probe);
             assertEquals(AiCallOutcome.ERROR, probe.terminal().outcome(), "a failed write is not a success");
             assertEquals(AiCallOutcome.ERROR, probe.attempts().get(0).outcome(), "attempt outcome");
             assertEquals("TRANSPORT_FAILURE", probe.attempts().get(0).completion().evidence().name(),
@@ -184,6 +219,27 @@ class AiProxyDownstreamDisconnectHttpTest {
             assertEquals(1, probe.upstreamCalls(), "a failed write must not start another attempt");
             assertFalse(probe.metricOutcomes().stream().map(Enum::name).anyMatch("SUCCESS"::equals),
                     "a failed write must not increment the success outcome");
+        }
+    }
+
+    @Test
+    void pausedDownstreamResumesWithoutAnUpstreamIdleTimeout() {
+        final AiProxyTransportProperties properties = new AiProxyTransportProperties();
+        properties.setStreamingIdleTimeout(Duration.ofSeconds(1));
+        final int maxEvents = 512;
+        final String event = FIRST_CHUNK.replace("hello", "a".repeat(64 * 1024));
+        final AtomicInteger sent = new AtomicInteger();
+        final AtomicBoolean readerResuming = new AtomicBoolean();
+        final Flux<String> stream = Flux.range(0, maxEvents).takeUntil(ignored -> readerResuming.get()).map(index -> event)
+                .doOnNext(ignored -> sent.incrementAndGet()).concatWithValues(TERMINAL_CHUNK);
+        try (Probe probe = new Probe(stream, null, properties)) {
+            long bytesRead = probe.consumeWithPausedDemand(Duration.ofSeconds(2), () -> {
+                assertTrue(sent.get() < maxEvents, "the paused reader must backpressure the upstream");
+                readerResuming.set(true);
+            });
+            assertEquals((long) event.length() * sent.get() + TERMINAL_CHUNK.length(), bytesRead);
+            assertSingleObservation(probe);
+            assertEquals(AiCallOutcome.SUCCESS, probe.terminal().outcome());
         }
     }
 
@@ -233,6 +289,8 @@ class AiProxyDownstreamDisconnectHttpTest {
 
         private final String selectorId;
 
+        private final String path;
+
         private final DisposableServer upstream;
 
         private final DisposableServer gateway;
@@ -249,23 +307,32 @@ class AiProxyDownstreamDisconnectHttpTest {
 
         private final CountDownLatch upstreamCancelled = new CountDownLatch(1);
 
+        private final CountDownLatch vendorConnectionClosed = new CountDownLatch(1);
+
         private final CountDownLatch terminalRecorded = new CountDownLatch(1);
 
         private volatile Disposable client;
 
         Probe(final Flux<String> upstreamBody) {
-            this(upstreamBody, new AiProxyTransportProperties());
+            this(upstreamBody, null);
         }
 
-        Probe(final Flux<String> upstreamBody, final AiProxyTransportProperties properties) {
+        Probe(final Flux<String> upstreamBody, final AiProxyTransportProperties nativeProperties) {
+            this(upstreamBody, nativeProperties, null);
+        }
+
+        Probe(final Flux<String> upstreamBody, final AiProxyTransportProperties nativeProperties,
+              final AiProxyTransportProperties webClientProperties) {
             this.selectorId = "downstream-disconnect-" + SEQUENCE.incrementAndGet();
+            this.path = Objects.isNull(nativeProperties) ? "/chat" : "/v1/chat/completions";
             this.upstream = HttpServer.create().host("127.0.0.1").port(0)
                     .handle((request, response) -> {
                         upstreamCalls.incrementAndGet();
-                        return response.header("Content-Type", "text/event-stream")
+                        final Mono<Void> write = response.header("Content-Type", "text/event-stream")
                                 .sendString(upstreamBody
                                         .doOnSubscribe(ignored -> upstreamStarted.countDown())
-                                        .doOnCancel(upstreamCancelled::countDown));
+                                        .doOnCancel(upstreamCancelled::countDown)).then();
+                        return Objects.isNull(nativeProperties) ? write : Mono.when(request.receive().then(), write);
                     })
                     .bindNow();
             final AiCallObserver observer = new AiCallObserver() {
@@ -292,11 +359,21 @@ class AiProxyDownstreamDisconnectHttpTest {
             handle.setApiKey("fixture-key");
             handle.setStream(true);
             handle.setModel("fixture-model");
+            WebClientAiProxyTransport transport = Objects.isNull(webClientProperties)
+                    ? new WebClientAiProxyTransport(WebClient.builder().build())
+                    : new WebClientAiProxyTransport(WebClient.builder().build(), webClientProperties);
+            if (Objects.nonNull(nativeProperties)) {
+                handle.setMode("passthrough");
+                final HttpClient client = HttpClient.create().disableRetry(true).followRedirect(false).compress(false)
+                        .doOnRequest((request, connection) -> connection.channel().closeFuture().addListener(ignored -> vendorConnectionClosed.countDown()));
+                final WebClient streaming = WebClient.builder().clientConnector(new ReactorClientHttpConnector(client)).build();
+                transport = new WebClientAiProxyTransport(WebClient.builder().build(), nativeProperties, streaming);
+            }
             AiProxyPluginHandler handler = new AiProxyPluginHandler();
             handler.getSelectorCachedHandle().cachedHandle(CacheKeyUtils.INST.getKey(selectorId, Constants.DEFAULT_RULE), handle);
             AiProxyEngine engine = AiProxyEngine.builder(new AiProxyProtocolFactory(List.of(new OpenAiChat())),
                     new AiProxyProviderFactory(List.of(new OpenAi())), protocolRouteResolver(),
-                    new WebClientAiProxyTransport(WebClient.builder().build(), properties))
+                    transport)
                     .retryProperties(new AiProxyRetryProperties(3, 1, Duration.ZERO))
                     .observer(observer)
                     .build();
@@ -309,8 +386,11 @@ class AiProxyDownstreamDisconnectHttpTest {
             }).build());
             final DisposableServer bound;
             try {
-                bound = HttpServer.create().host("127.0.0.1").port(0)
-                        .childOption(ChannelOption.SO_SNDBUF, SOCKET_BUFFER_BYTES).handle(adapter).bindNow();
+                HttpServer server = HttpServer.create().host("127.0.0.1").port(0);
+                if (Objects.nonNull(webClientProperties)) {
+                    server = server.childOption(ChannelOption.SO_SNDBUF, SOCKET_BUFFER_BYTES);
+                }
+                bound = server.handle(adapter).bindNow();
             } catch (RuntimeException error) {
                 this.upstream.disposeNow();
                 throw error;
@@ -334,7 +414,9 @@ class AiProxyDownstreamDisconnectHttpTest {
 
         long consumeWithPausedDemand(final Duration pause, final Runnable checkPressure) {
             AtomicLong bytesRead = new AtomicLong();
-            StepVerifier.create(incoming().map(buffer -> {
+            HttpClient httpClient = HttpClient.create().option(ChannelOption.SO_RCVBUF, SOCKET_BUFFER_BYTES);
+            WebClient downstream = WebClient.builder().clientConnector(new ReactorClientHttpConnector(httpClient)).build();
+            StepVerifier.create(incoming(downstream).map(buffer -> {
                 try {
                     return bytesRead.addAndGet(buffer.readableByteCount());
                 } finally {
@@ -376,12 +458,20 @@ class AiProxyDownstreamDisconnectHttpTest {
         }
 
         private Flux<DataBuffer> incoming() {
-            HttpClient client = HttpClient.create().option(ChannelOption.SO_RCVBUF, SOCKET_BUFFER_BYTES);
-            return WebClient.builder().clientConnector(new ReactorClientHttpConnector(client)).build()
-                    .post().uri("http://127.0.0.1:" + gateway.port() + "/chat")
+            return incoming(WebClient.create());
+        }
+
+        private Flux<DataBuffer> incoming(final WebClient downstream) {
+            return downstream.post().uri("http://127.0.0.1:" + gateway.port() + path)
                     .header("Content-Type", "application/json")
                     .bodyValue(REQUEST_BODY)
                     .retrieve().bodyToFlux(DataBuffer.class);
+        }
+
+        int statusForChunkedUpload() {
+            return WebClient.create().post().uri("http://127.0.0.1:" + gateway.port() + path)
+                    .body(Flux.just("ab", "cd"), String.class)
+                    .exchangeToMono(response -> Mono.just(response.statusCode().value())).block(TIMEOUT);
         }
 
         void awaitTerminal() {
