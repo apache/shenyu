@@ -138,6 +138,17 @@ public final class DefaultConnectionConfigProviderTest {
         assertParsedWarmup("{\"gray\":\"false\"}", DEFAULT_WARMUP);
     }
 
+    /**
+     * Verify warmup forms the former Integer-map parse accepted keep their value.
+     */
+    @Test
+    public void getProxiedServiceShouldKeepPreviouslyAcceptedWarmupForms() {
+        assertParsedWarmup("{\"warmupTime\":\" 3000 \"}", CUSTOM_WARMUP);
+        assertParsedWarmup("{\"warmupTime\":3000.0}", CUSTOM_WARMUP);
+        assertParsedWarmup("{\"warmupTime\":\"3000\"}", CUSTOM_WARMUP);
+        assertParsedWarmup("{\"warmupTime\":3000.0,\"labels\":{\"release\":\"canary\"},\"gray\":\"false\"}", CUSTOM_WARMUP);
+    }
+
     private void assertParsedWarmup(final String props, final int expectedWarmup) {
         registerUpstream(props);
         DefaultConnectionConfigProvider provider = new DefaultConnectionConfigProvider("random", SELECTOR);

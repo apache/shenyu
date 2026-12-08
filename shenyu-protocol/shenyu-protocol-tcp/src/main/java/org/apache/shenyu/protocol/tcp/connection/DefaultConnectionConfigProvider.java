@@ -19,7 +19,6 @@ package org.apache.shenyu.protocol.tcp.connection;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.loadbalancer.entity.LoadBalanceData;
@@ -103,7 +102,13 @@ public class DefaultConnectionConfigProvider implements ClientConnectionConfigPr
         if (Objects.isNull(propsMap)) {
             return DEFAULT_WARMUP_MILLIS;
         }
-        return NumberUtils.toInt(Objects.toString(propsMap.get(WARMUP_TIME_KEY), null), DEFAULT_WARMUP_MILLIS);
+        Object warmup = propsMap.get(WARMUP_TIME_KEY);
+        if (Objects.isNull(warmup)) {
+            return DEFAULT_WARMUP_MILLIS;
+        }
+        // Convert with the shared mapper so the forms the former Integer-map parse accepted, such as " 3000 " and 3000.0, keep their value.
+        Integer warmupMillis = JsonUtils.jsonToObject(JsonUtils.toJson(warmup), Integer.class);
+        return Objects.isNull(warmupMillis) ? DEFAULT_WARMUP_MILLIS : warmupMillis;
     }
 
 }
