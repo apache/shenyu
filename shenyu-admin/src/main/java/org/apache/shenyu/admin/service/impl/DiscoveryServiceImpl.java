@@ -50,6 +50,7 @@ import org.apache.shenyu.admin.service.SelectorService;
 import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.transfer.DiscoveryTransfer;
+import org.apache.shenyu.admin.utils.DiscoveryPropsMasker;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
@@ -309,6 +310,16 @@ public class DiscoveryServiceImpl implements DiscoveryService {
             return null;
         }
         Timestamp currentTime = new Timestamp(System.currentTimeMillis());
+        // snapshot the pre-update row so the runtime refresh can compare before against
+        // after; updateSelective skips null DTO fields, so null means "leave unchanged"
+        final DiscoveryDO existing = discoveryMapper.selectById(discoveryDTO.getId());
+        // a dashboard client that read a masked props and submits it back must not
+        // overwrite the stored credential with the placeholder
+        final String restoredProps = DiscoveryPropsMasker.restore(discoveryDTO.getProps(),
+                Objects.isNull(existing) ? null : existing.getProps());
+        if (Objects.nonNull(restoredProps)) {
+            discoveryDTO.setProps(restoredProps);
+        }
         DiscoveryDO discoveryDO = DiscoveryDO.builder()
                 .id(discoveryDTO.getId())
                 .discoveryName(discoveryDTO.getName())
@@ -318,9 +329,6 @@ public class DiscoveryServiceImpl implements DiscoveryService {
                 .namespaceId(discoveryDTO.getNamespaceId())
                 .dateUpdated(currentTime)
                 .build();
-        // snapshot the pre-update row so the runtime refresh can compare before against
-        // after; updateSelective skips null DTO fields, so null means "leave unchanged"
-        final DiscoveryDO existing = discoveryMapper.selectById(discoveryDTO.getId());
         if (discoveryMapper.updateSelective(discoveryDO) <= 0) {
             return null;
         }
@@ -338,7 +346,7 @@ public class DiscoveryServiceImpl implements DiscoveryService {
             return;
         }
         final boolean configChanged = !Objects.equals(before.getServerList(), effective(after.getServerList(), before.getServerList()))
-                || !Objects.equals(before.getProps(), effective(after.getProps(), before.getProps()))
+                || !DiscoveryPropsMasker.propsEqual(before.getProps(), effective(after.getProps(), before.getProps()))
                 || !Objects.equals(before.getDiscoveryType(), effective(after.getDiscoveryType(), before.getDiscoveryType()));
         if (configChanged) {
             discoveryProcessorHolder.chooseProcessor(before.getDiscoveryType()).removeDiscovery(before);

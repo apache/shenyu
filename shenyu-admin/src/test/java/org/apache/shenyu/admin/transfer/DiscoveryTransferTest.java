@@ -123,4 +123,23 @@ public final class DiscoveryTransferTest {
         assertEquals("127.0.0.1:2181", discoveryVO.getServerList());
         assertEquals("divide", discoveryVO.getPluginName());
     }
+
+    @Test
+    public void testMapToVoMasksCredentialProps() {
+        DiscoveryDO discoveryDO = DiscoveryDO.builder()
+                .id("id1")
+                .discoveryName("default_nacos")
+                .discoveryType("nacos")
+                .discoveryLevel("1")
+                .serverList("127.0.0.1:8848")
+                .pluginName("divide")
+                .props("{\"username\":\"nacos\",\"password\":\"secret\"}")
+                .namespaceId("ns")
+                .build();
+        DiscoveryVO discoveryVO = DiscoveryTransfer.INSTANCE.mapToVo(discoveryDO);
+        assertNotNull(discoveryVO);
+        assertTrue(discoveryVO.getProps().contains("\"password\":\"******\""));
+        assertFalse(discoveryVO.getProps().contains("secret"));
+        assertTrue(discoveryVO.getProps().contains("\"username\":\"nacos\""));
+    }
 }

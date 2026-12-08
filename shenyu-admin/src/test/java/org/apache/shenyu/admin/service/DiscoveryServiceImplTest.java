@@ -61,9 +61,11 @@ import java.util.Objects;
 
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -696,6 +698,49 @@ public final class DiscoveryServiceImplTest {
         when(discoveryMapper.updateSelective(any())).thenReturn(0);
         assertNull(discoveryService.createOrUpdate(dto));
         verifyNoInteractions(discoveryProcessor);
+    }
+
+    @Test
+    public void testUpdateRestoresStoredCredentialWhenPlaceholderSubmitted() {
+        DiscoveryDO existing = DiscoveryDO.builder().id("d1").discoveryType("nacos").pluginName("divide")
+                .namespaceId("ns").discoveryLevel("1").serverList("localhost:8848")
+                .props("{\"username\":\"nacos\",\"password\":\"secret\"}").build();
+        when(discoveryMapper.selectById("d1")).thenReturn(existing);
+        when(discoveryMapper.updateSelective(any())).thenReturn(1);
+        DiscoveryDTO dto = new DiscoveryDTO();
+        dto.setId("d1");
+        dto.setProps("{\"username\":\"nacos\",\"password\":\"******\"}");
+        DiscoveryVO result = discoveryService.createOrUpdate(dto);
+        ArgumentCaptor<DiscoveryDO> captor = ArgumentCaptor.forClass(DiscoveryDO.class);
+        verify(discoveryMapper).updateSelective(captor.capture());
+        assertEquals("{\"username\":\"nacos\",\"password\":\"secret\"}", captor.getValue().getProps());
+        assertNotNull(result);
+        assertFalse(result.getProps().contains("secret"));
+        assertTrue(result.getProps().contains("******"));
+        // props-only write-back with no effective change must not rebuild the runtime repository
+        verify(discoveryProcessor, never()).removeDiscovery(any());
+        verify(discoveryProcessor, never()).createDiscovery(any());
+    }
+
+    @Test
+    public void testUpdateKeepsSubmittedCredentialAndRebuildsWhenChanged() {
+        DiscoveryDO existing = DiscoveryDO.builder().id("d1").discoveryType("nacos").pluginName("divide")
+                .namespaceId("ns").discoveryLevel("1").serverList("localhost:8848")
+                .props("{\"username\":\"nacos\",\"password\":\"secret\"}").build();
+        when(discoveryMapper.selectById("d1")).thenReturn(existing);
+        when(discoveryMapper.updateSelective(any())).thenReturn(1);
+        DiscoveryDTO dto = new DiscoveryDTO();
+        dto.setId("d1");
+        dto.setProps("{\"username\":\"nacos\",\"password\":\"newsecret\"}");
+        DiscoveryVO result = discoveryService.createOrUpdate(dto);
+        ArgumentCaptor<DiscoveryDO> captor = ArgumentCaptor.forClass(DiscoveryDO.class);
+        verify(discoveryMapper).updateSelective(captor.capture());
+        assertEquals("{\"username\":\"nacos\",\"password\":\"newsecret\"}", captor.getValue().getProps());
+        assertNotNull(result);
+        assertFalse(result.getProps().contains("newsecret"));
+        assertTrue(result.getProps().contains("******"));
+        verify(discoveryProcessor).removeDiscovery(any());
+        verify(discoveryProcessor).createDiscovery(any());
     }
 
     @Test
