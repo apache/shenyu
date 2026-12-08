@@ -239,8 +239,6 @@ public class NamespaceServiceImpl implements NamespaceService {
     }
 
     private NamespaceVO create(final NamespaceDTO namespaceDTO) {
-        Timestamp currentTime = new Timestamp(System.currentTimeMillis());
-        String id = UUIDUtils.getInstance().generateShortUuid();
         String namespaceId = StringUtils.defaultString(namespaceDTO.getNamespaceId(), NamespaceIDUtils.getInstance().generateNamespaceID());
         // The namespace table only makes the primary key unique. Reusing an existing namespace_id
         // would insert a second row for that namespace and let NamespaceCreatedEvent grant the caller
@@ -248,6 +246,12 @@ public class NamespaceServiceImpl implements NamespaceService {
         if (Objects.nonNull(namespaceMapper.selectByNamespaceId(namespaceId))) {
             throw new ShenyuAdminException("namespace id already exist: " + namespaceId);
         }
+        // a namespace that does not exist cannot have members or role bindings, so such rows are leftovers of a deletion made before they were cleaned up
+        List<String> namespaceIdList = Collections.singletonList(namespaceId);
+        namespaceUserRoleMapper.deleteByNamespaceIdList(namespaceIdList);
+        namespaceUserService.deleteByNamespaceIds(namespaceIdList);
+        Timestamp currentTime = new Timestamp(System.currentTimeMillis());
+        String id = UUIDUtils.getInstance().generateShortUuid();
         NamespaceDO namespaceDO = NamespaceDO.builder()
                 .id(id)
                 .namespaceId(namespaceId)

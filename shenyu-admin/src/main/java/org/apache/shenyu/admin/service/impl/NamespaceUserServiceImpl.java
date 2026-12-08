@@ -33,6 +33,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -65,7 +66,7 @@ public class NamespaceUserServiceImpl implements NamespaceUserService {
                 .userId(userId)
                 .build();
         namespaceUserRelMapper.insertSelective(namespaceUserRelDO);
-        machineMembershipCache.evict(userId);
+        evictAfterCommit(Collections.singleton(userId));
 
         return NamespaceUserRelVO.builder()
                 .id(uuid)

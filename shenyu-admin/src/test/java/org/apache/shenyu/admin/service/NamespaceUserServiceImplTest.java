@@ -43,6 +43,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** Tests for {@link NamespaceUserServiceImpl}. */
@@ -67,6 +68,23 @@ public final class NamespaceUserServiceImplTest {
         when(mapper.selectListByUserId("empty")).thenReturn(null);
         assertEquals(Collections.emptyList(), service.listNamespaceIdByUserId("empty"));
         verify(mapper).insertSelective(any(NamespaceUserRelDO.class));
+        verify(machineMembershipCache).evict("u");
+    }
+
+    @Test
+    public void testCreateEvictsOnlyAfterCommit() {
+        when(mapper.selectByNamespaceIdAndUserId("n", "u")).thenReturn(null);
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.create("n", "u");
+            verify(mapper).insertSelective(any(NamespaceUserRelDO.class));
+            verify(machineMembershipCache, never()).evict(anyString());
+
+            TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+            verify(machineMembershipCache, times(1)).evict("u");
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
     @Test
@@ -93,6 +111,14 @@ public final class NamespaceUserServiceImplTest {
         verify(mapper, times(1)).deleteByNamespaceIdList(namespaceIds);
         verify(machineMembershipCache, times(1)).evict("u1");
         verify(machineMembershipCache, times(1)).evict("u2");
+    }
+
+    @Test
+    public void testDeleteByNamespaceIdsIgnoresNullAndEmptyInput() {
+        service.deleteByNamespaceIds(null);
+        service.deleteByNamespaceIds(Collections.emptyList());
+
+        verifyNoInteractions(mapper, machineMembershipCache);
     }
 
     @Test
