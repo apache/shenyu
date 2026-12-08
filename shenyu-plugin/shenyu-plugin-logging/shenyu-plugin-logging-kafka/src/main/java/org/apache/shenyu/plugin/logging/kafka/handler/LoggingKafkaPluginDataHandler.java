@@ -32,7 +32,6 @@ import org.apache.shenyu.plugin.logging.kafka.config.KafkaLogCollectConfig;
 
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 
@@ -92,11 +91,9 @@ public class LoggingKafkaPluginDataHandler extends AbstractLogPluginDataHandler<
         Map<String, Object> kafkaJsonMap = GsonUtils.getInstance().convertToMap(selectorData.getHandle());
         Object hostObj = Objects.isNull(kafkaJsonMap) ? null : kafkaJsonMap.get("bootstrapServer");
         if (Objects.isNull(hostObj) || !(hostObj instanceof String) || ((String) hostObj).trim().isEmpty()) {
-            // a cleared handle must drop the stale selector override, so sampling and the topic fall back to the global config
+            // a cleared handle must drop the stale selector override, so sampling and the topic fall back to the global config.
+            // The collector mode is left as removeSelector leaves it: switching it back would strand logs already queued per selector
             KafkaClientCache.getInstance().invalidate(selectorData.getId());
-            Optional.ofNullable(KafkaClientCache.getInstance().getClientCache())
-                    .filter(Map::isEmpty)
-                    .ifPresent(map -> MULTI_CLIENT.set(false));
             getSelectApiConfigMap().remove(selectorData.getId());
             return;
         }
