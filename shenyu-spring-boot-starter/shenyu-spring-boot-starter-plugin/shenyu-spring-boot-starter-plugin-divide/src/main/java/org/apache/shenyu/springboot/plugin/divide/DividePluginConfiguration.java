@@ -76,7 +76,7 @@ public class DividePluginConfiguration {
                 throw new IllegalArgumentException(DivideCircuitBreakerProperties.HALF_OPEN_WAIT_PROPERTY + " must be a duration");
             }
         });
-        return UpstreamCircuitBreaker.create(properties.getFailureThreshold(), properties.halfOpenWaitMillis());
+        return UpstreamCircuitBreaker.create(properties.failureThreshold(), properties.halfOpenWaitMillis());
     }
 
     /**

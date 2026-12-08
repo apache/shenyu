@@ -31,9 +31,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.io.ByteArrayResource;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -66,7 +70,7 @@ public class DividePluginConfigurationTest {
                 ShenyuPlugin plugin = context.getBean("dividePlugin", ShenyuPlugin.class);
                 assertNotNull(plugin);
                 DivideCircuitBreakerProperties properties = context.getBean(DivideCircuitBreakerProperties.class);
-                assertThat(properties.getFailureThreshold()).isEqualTo(3);
+                assertThat(properties.failureThreshold()).isEqualTo(3);
                 assertThat(properties.getHalfOpenWait()).isEqualTo(Duration.ofSeconds(10));
             }
         );
@@ -103,6 +107,31 @@ public class DividePluginConfigurationTest {
             assertThat(acquired).isTrue();
             assertThat(breaker.tryAcquireHalfOpenProbe("upstream")).isFalse();
         });
+    }
+
+    @Test
+    void testRejectFractionalYamlFailureThreshold() throws IOException {
+        withYamlFailureThreshold("2.5").run(context -> assertThat(context.getStartupFailure())
+                .hasStackTraceContaining("shenyu.upstream-circuit-breaker.failure-threshold"));
+    }
+
+    @Test
+    void testAcceptIntegerYamlFailureThreshold() throws IOException {
+        withYamlFailureThreshold("2").run(context -> {
+            UpstreamCircuitBreaker breaker = context.getBean(UpstreamCircuitBreaker.class);
+            breaker.recordFailure("upstream");
+            assertThat(breaker.isRequestAllowed("upstream")).isTrue();
+            breaker.recordFailure("upstream");
+            assertThat(breaker.isRequestAllowed("upstream")).isFalse();
+        });
+    }
+
+    private ApplicationContextRunner withYamlFailureThreshold(final String value) throws IOException {
+        String yaml = "shenyu:\n  upstream-circuit-breaker:\n    failure-threshold: " + value;
+        ByteArrayResource resource = new ByteArrayResource(yaml.getBytes(StandardCharsets.UTF_8));
+        var sources = new YamlPropertySourceLoader().load("breaker-test.yaml", resource);
+        return applicationContextRunner.withInitializer(context ->
+                sources.forEach(context.getEnvironment().getPropertySources()::addFirst));
     }
 
     @Test

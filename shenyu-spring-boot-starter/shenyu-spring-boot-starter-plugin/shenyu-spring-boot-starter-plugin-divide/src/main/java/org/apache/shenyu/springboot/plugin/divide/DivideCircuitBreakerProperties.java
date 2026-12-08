@@ -33,6 +33,8 @@ public class DivideCircuitBreakerProperties {
 
     static final String HALF_OPEN_WAIT_PROPERTY = PREFIX + ".half-open-wait";
 
+    private static final String INVALID_FAILURE_THRESHOLD = PREFIX + ".failure-threshold must be a positive integer";
+
     private static final Duration MIN_WAIT = Duration.ofMillis(1);
 
     private static final Duration MAX_WAIT = Duration.ofMillis(Long.MAX_VALUE);
@@ -42,24 +44,35 @@ public class DivideCircuitBreakerProperties {
     private Duration halfOpenWait = Duration.ofMillis(UpstreamCircuitBreaker.DEFAULT_HALF_OPEN_WAIT_MILLIS);
 
     /**
-     * Get the consecutive failure threshold.
+     * Get the consecutive failure threshold for Spring Boot property binding.
      *
-     * @return failures that open the breaker
+     * @return failures that open the breaker, as text
      */
-    public int getFailureThreshold() {
-        return failureThreshold;
+    public String getFailureThreshold() {
+        return Integer.toString(failureThreshold);
     }
 
     /**
-     * Set the consecutive failure threshold.
+     * Bind the threshold as text so fractional YAML numbers reach validation before conversion.
      *
      * @param failureThreshold positive number of failures
+     * @throws IllegalArgumentException if the value is missing, out of range or not a positive integer
      */
-    public void setFailureThreshold(final int failureThreshold) {
-        if (failureThreshold < 1) {
-            throw new IllegalArgumentException(PREFIX + ".failure-threshold must be a positive integer");
+    public void setFailureThreshold(final String failureThreshold) {
+        int threshold;
+        try {
+            threshold = Integer.parseInt(Objects.toString(failureThreshold, "").trim());
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException(INVALID_FAILURE_THRESHOLD, ex);
         }
-        this.failureThreshold = failureThreshold;
+        if (threshold < 1) {
+            throw new IllegalArgumentException(INVALID_FAILURE_THRESHOLD);
+        }
+        this.failureThreshold = threshold;
+    }
+
+    int failureThreshold() {
+        return failureThreshold;
     }
 
     /**
