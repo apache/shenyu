@@ -64,6 +64,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -425,6 +426,69 @@ class CacheSecurityChainTest {
         assertEquals(2, proxyCalls.get());
         assertEquals(2, authenticationCalls.get());
         assertTrue(entries.isEmpty());
+    }
+
+    @Test
+    void shouldMoveCacheAcrossAConditionalRedirectPlugin() {
+        final ShenyuWebHandler handler = handler("basicAuth", "X-Basic");
+        registerPlugin(PluginEnum.REDIRECT.getName(), "HttpProcess");
+        AtomicInteger redirectCalls = new AtomicInteger();
+        handler.putExtPlugins(List.of(passThrough(PluginEnum.REDIRECT.getName(), redirectCalls)));
+        assertEquals(List.of(PluginEnum.REDIRECT.getName(), "basicAuth", "cache", "security-test-upstream"),
+                handler.getPlugins().stream().map(ShenyuPlugin::named).collect(Collectors.toList()));
+        invoke(handler, "/public", null);
+        assertEquals("public", invoke(handler, "/public", null).getResponse().getBodyAsString().block());
+        assertEquals(2, redirectCalls.get());
+        assertEquals(1, upstreamCalls.get());
+        assertFalse(entries.isEmpty());
+        assertEquals(HttpStatus.UNAUTHORIZED, invoke(handler, "/protected", null).getResponse().getStatusCode());
+    }
+
+    @Test
+    void shouldReevaluateCachePlacementAfterDisablingABlockingPlugin() {
+        final ShenyuWebHandler handler = handler("basicAuth", "X-Basic");
+        registerPlugin(PluginEnum.MQTT.getName(), "Proxy");
+        handler.putExtPlugins(List.of(passThrough(PluginEnum.MQTT.getName(), new AtomicInteger())));
+        assertEquals("cache", handler.getPlugins().get(0).named());
+        invoke(handler, "/public", null);
+        invoke(handler, "/public", null);
+        assertEquals(2, upstreamCalls.get());
+        assertTrue(entries.isEmpty());
+
+        handler.onApplicationEvent(new PluginHandlerEvent(PluginHandlerEventEnum.DISABLED,
+                BaseDataCache.getInstance().obtainPluginData(PluginEnum.MQTT.getName())));
+        assertEquals(List.of("basicAuth", "cache", "security-test-upstream"),
+                handler.getPlugins().stream().map(ShenyuPlugin::named).collect(Collectors.toList()));
+        invoke(handler, "/public", null);
+        assertEquals("public", invoke(handler, "/public", null).getResponse().getBodyAsString().block());
+        assertEquals(3, upstreamCalls.get());
+        assertFalse(entries.isEmpty());
+    }
+
+    private ShenyuPlugin passThrough(final String name, final AtomicInteger calls) {
+        return new ShenyuPlugin() {
+            @Override
+            public Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
+                calls.incrementAndGet();
+                return chain.execute(exchange);
+            }
+
+            @Override
+            public String named() {
+                return name;
+            }
+
+            @Override
+            public int getOrder() {
+                return PluginEnum.getPluginEnumByName(name).getCode();
+            }
+        };
+    }
+
+    private void registerPlugin(final String name, final String role) {
+        previousPlugins.put(name, BaseDataCache.getInstance().obtainPluginData(name));
+        BaseDataCache.getInstance().cachePluginData(PluginData.builder().name(name).enabled(true).role(role)
+                .sort(PluginEnum.getPluginEnumByName(name).getCode()).build());
     }
 
     private ShenyuWebHandler handler(final String name, final String header) {

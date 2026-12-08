@@ -34,10 +34,11 @@ public final class ResponseCachePolicy {
     private static final Set<String> AUTHENTICATION_PLUGINS = Set.of(PluginEnum.SIGN.getName(), PluginEnum.JWT.getName(),
             PluginEnum.OAUTH2.getName(), PluginEnum.CASDOOR.getName(), PluginEnum.KEY_AUTH.getName(), PluginEnum.BASIC_AUTH.getName());
 
+    // redirect only responds for a matched rule and passes other requests through, so cache may cross it
     private static final Set<String> RESPONSE_PLUGINS = Set.of(PluginEnum.NETTY_HTTP_CLIENT.getName(), PluginEnum.WEB_CLIENT.getName(),
             PluginEnum.URI.getName(), PluginEnum.WEB_SOCKET.getName(), PluginEnum.MQTT.getName(), PluginEnum.TCP.getName(),
             PluginEnum.AI_PROXY.getName(), PluginEnum.MCP_SERVER.getName(), PluginEnum.AGENT_GATEWAY.getName(),
-            PluginEnum.RESPONSE.getName(), PluginEnum.MOCK.getName(), PluginEnum.REDIRECT.getName());
+            PluginEnum.RESPONSE.getName(), PluginEnum.MOCK.getName());
 
     private static final Set<String> ORIGIN_REQUEST_HEADERS = Set.of(HttpHeaders.AUTHORIZATION, HttpHeaders.COOKIE, HttpHeaders.RANGE,
             HttpHeaders.IF_MATCH, HttpHeaders.IF_NONE_MATCH, HttpHeaders.IF_MODIFIED_SINCE, HttpHeaders.IF_UNMODIFIED_SINCE, HttpHeaders.IF_RANGE,

@@ -335,7 +335,7 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
         // copy a new plugin list.
         List<ShenyuPlugin> newPluginList = new ArrayList<>(this.plugins);
         newPluginList.removeIf(plugin -> plugin.named().equals(pluginData.getName()));
-        this.plugins = newPluginList;
+        this.plugins = sortPlugins(newPluginList);
     }
 
     private static class DefaultShenyuPluginChain implements ShenyuPluginChain {
