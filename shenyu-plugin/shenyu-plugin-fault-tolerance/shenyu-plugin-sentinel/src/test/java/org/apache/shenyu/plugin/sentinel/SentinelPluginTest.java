@@ -28,6 +28,10 @@ import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
+import org.apache.shenyu.plugin.metrics.MetricsPlugin;
+import org.apache.shenyu.plugin.metrics.constant.LabelNames;
+import org.apache.shenyu.plugin.metrics.reporter.MetricsReporter;
+import org.apache.shenyu.plugin.metrics.spi.MetricsRegister;
 import org.apache.shenyu.plugin.sentinel.fallback.SentinelFallbackHandler;
 import org.apache.shenyu.plugin.sentinel.handler.SentinelRuleHandle;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,18 +49,26 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Hooks;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.net.InetSocketAddress;
+import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -197,34 +209,10 @@ public final class SentinelPluginTest {
     @ParameterizedTest
     @ValueSource(ints = {499, 520, 502})
     public void testSentinelPluginNonStandardStatus(final int statusCode) {
-        RuleData data = new RuleData();
-        data.setSelectorId("sentinel");
-        data.setName("testSentinelPluginNonStandardStatus");
-        SentinelHandle sentinelHandle = new SentinelHandle();
-        sentinelHandle.setFlowRuleEnable(1);
-        sentinelHandle.setFlowRuleCount(10);
-        sentinelHandle.setFlowRuleGrade(0);
-        sentinelHandle.setFlowRuleControlBehavior(0);
-        sentinelHandle.setDegradeRuleCount(2d);
-        sentinelHandle.setDegradeRuleGrade(2);
-        sentinelHandle.setDegradeRuleTimeWindow(5);
-        sentinelHandle.setDegradeRuleMinRequestAmount(5);
-        sentinelHandle.setDegradeRuleStatIntervals(10);
-        sentinelHandle.setDegradeRuleSlowRatioThreshold(0.5d);
-        data.setHandle(GsonUtils.getGson().toJson(sentinelHandle));
-        sentinelRuleHandle.handlerRule(data);
-
+        RuleData data = upstreamErrorRule("testSentinelPluginNonStandardStatus");
         AtomicBoolean responseWritten = new AtomicBoolean(false);
         HttpStatusCode expectedStatus = HttpStatusCode.valueOf(statusCode);
-        when(chain.execute(exchange)).thenReturn(Mono.defer(() -> {
-            exchange.getResponse().setStatusCode(expectedStatus);
-            exchange.getAttributes().put(Constants.RESPONSE_MONO, Mono.fromRunnable(() -> responseWritten.set(true)));
-            Consumer<HttpStatusCode> consumer = exchange.getAttribute(Constants.WATCHER_HTTP_STATUS);
-            if (Objects.nonNull(consumer)) {
-                consumer.accept(exchange.getResponse().getStatusCode());
-            }
-            return Mono.empty();
-        }));
+        respondWith(expectedStatus, responseWritten);
 
         try {
             StepVerifier.create(sentinelPlugin.doExecute(exchange, chain, selectorData, data))
@@ -233,6 +221,69 @@ public final class SentinelPluginTest {
             assertTrue(responseWritten.get());
             assertNull(exchange.getResponse().getHeaders().getLocation());
         } finally {
+            sentinelRuleHandle.removeRule(data);
+        }
+    }
+
+    /**
+     * The Metrics plugin's Sentinel callback accepts every status code Sentinel passes to it.
+     *
+     * @param statusCode upstream HTTP status code
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {499, 520, 502})
+    public void testMetricsSentinelCallbackAcceptsUpstreamStatus(final int statusCode) {
+        RuleData data = upstreamErrorRule("testMetricsSentinelCallbackAcceptsUpstreamStatus");
+        HttpStatusCode expectedStatus = HttpStatusCode.valueOf(statusCode);
+        respondWith(expectedStatus, new AtomicBoolean(false));
+        MetricsRegister metricsRegister = mock(MetricsRegister.class);
+        List<Throwable> dropped = new CopyOnWriteArrayList<>();
+
+        try {
+            MetricsReporter.register(metricsRegister);
+            // Sentinel calls the Metrics callback in doFinally, where Reactor drops anything it throws.
+            Hooks.onErrorDropped(dropped::add);
+            StepVerifier.create(new MetricsPlugin().execute(exchange, sentinelChain(data)))
+                    .expectSubscription().verifyComplete();
+            assertEquals(expectedStatus, exchange.getResponse().getStatusCode());
+            assertTrue(dropped.isEmpty(), () -> "Sentinel dropped " + dropped);
+            verify(metricsRegister, never()).counterIncrement(eq(LabelNames.SENTINEL_REQUEST_RESTRICT_TOTAL), any(), anyLong());
+            verify(metricsRegister, never()).counterIncrement(eq(LabelNames.SENTINEL_REQUEST_CIRCUITBREAKER_TOTAL), any(), anyLong());
+        } finally {
+            Hooks.resetOnErrorDropped();
+            MetricsReporter.clean();
+            sentinelRuleHandle.removeRule(data);
+        }
+    }
+
+    /**
+     * The Metrics plugin's Sentinel callback still counts a request that Sentinel rejects.
+     */
+    @Test
+    public void testMetricsSentinelCallbackCountsFlowLimitedRequest() {
+        RuleData data = new RuleData();
+        data.setSelectorId("sentinel");
+        data.setName("testMetricsSentinelCallbackCountsFlowLimitedRequest");
+        SentinelHandle sentinelHandle = new SentinelHandle();
+        sentinelHandle.setFlowRuleEnable(1);
+        sentinelHandle.setFlowRuleCount(0);
+        sentinelHandle.setFlowRuleGrade(1);
+        sentinelHandle.setFlowRuleControlBehavior(0);
+        sentinelHandle.setDegradeRuleEnable(0);
+        // without a fallback URI Sentinel answers the rejection itself with 429
+        sentinelHandle.setFallbackUri("");
+        data.setHandle(GsonUtils.getGson().toJson(sentinelHandle));
+        sentinelRuleHandle.handlerRule(data);
+        MetricsRegister metricsRegister = mock(MetricsRegister.class);
+
+        try {
+            MetricsReporter.register(metricsRegister);
+            StepVerifier.create(new MetricsPlugin().execute(exchange, sentinelChain(data)))
+                    .expectSubscription().verifyComplete();
+            assertEquals(HttpStatus.TOO_MANY_REQUESTS, exchange.getResponse().getStatusCode());
+            verify(metricsRegister).counterIncrement(LabelNames.SENTINEL_REQUEST_RESTRICT_TOTAL, null, 1L);
+        } finally {
+            MetricsReporter.clean();
             sentinelRuleHandle.removeRule(data);
         }
     }
@@ -249,6 +300,44 @@ public final class SentinelPluginTest {
         assertEquals(HttpStatus.BAD_GATEWAY, exception.getStatusCode());
         assertEquals(HttpStatusCode.valueOf(520),
                 new SentinelPlugin.SentinelFallbackException(HttpStatusCode.valueOf(520)).getStatusCode());
+    }
+
+    private RuleData upstreamErrorRule(final String name) {
+        RuleData data = new RuleData();
+        data.setSelectorId("sentinel");
+        data.setName(name);
+        SentinelHandle sentinelHandle = new SentinelHandle();
+        sentinelHandle.setFlowRuleEnable(1);
+        sentinelHandle.setFlowRuleCount(10);
+        sentinelHandle.setFlowRuleGrade(0);
+        sentinelHandle.setFlowRuleControlBehavior(0);
+        sentinelHandle.setDegradeRuleCount(2d);
+        sentinelHandle.setDegradeRuleGrade(2);
+        sentinelHandle.setDegradeRuleTimeWindow(5);
+        sentinelHandle.setDegradeRuleMinRequestAmount(5);
+        sentinelHandle.setDegradeRuleStatIntervals(10);
+        sentinelHandle.setDegradeRuleSlowRatioThreshold(0.5d);
+        data.setHandle(GsonUtils.getGson().toJson(sentinelHandle));
+        sentinelRuleHandle.handlerRule(data);
+        return data;
+    }
+
+    private void respondWith(final HttpStatusCode status, final AtomicBoolean responseWritten) {
+        when(chain.execute(exchange)).thenReturn(Mono.defer(() -> {
+            exchange.getResponse().setStatusCode(status);
+            exchange.getAttributes().put(Constants.RESPONSE_MONO, Mono.fromRunnable(() -> responseWritten.set(true)));
+            Consumer<HttpStatusCode> consumer = exchange.getAttribute(Constants.WATCHER_HTTP_STATUS);
+            if (Objects.nonNull(consumer)) {
+                consumer.accept(exchange.getResponse().getStatusCode());
+            }
+            return Mono.empty();
+        }));
+    }
+
+    private ShenyuPluginChain sentinelChain(final RuleData rule) {
+        ShenyuPluginChain metricsChain = mock(ShenyuPluginChain.class);
+        when(metricsChain.execute(exchange)).thenReturn(Mono.defer(() -> sentinelPlugin.doExecute(exchange, chain, selectorData, rule)));
+        return metricsChain;
     }
 
     @Test
