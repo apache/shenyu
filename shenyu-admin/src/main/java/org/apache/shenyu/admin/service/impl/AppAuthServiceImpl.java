@@ -170,7 +170,8 @@ public class AppAuthServiceImpl implements AppAuthService {
             return ShenyuAdminResult.error(ShenyuResultMessage.APPKEY_NOT_EXIST_ERROR);
         }
         AuthParamDO authParamDO = authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName());
-        boolean replacesAppParam = Objects.nonNull(authParamDO) && Objects.nonNull(authApplyDTO.getAppParam());
+        boolean replacesAppParam = Objects.nonNull(authParamDO) && Objects.nonNull(authApplyDTO.getAppParam())
+                && !Objects.equals(authParamDO.getAppParam(), authApplyDTO.getAppParam());
         if (replacesAppParam) {
             // replacing a stored parameter is an edit, checked before any write in the namespace the auth is stored in
             namespacePermissionResolver.requirePermission(appAuthDO.getNamespaceId(), EDIT_PERMISSION);
