@@ -38,6 +38,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
@@ -46,6 +48,7 @@ import reactor.test.StepVerifier;
 
 import java.net.InetSocketAddress;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 /**
  * The Test Case For MetricsPlugin.
@@ -132,6 +135,36 @@ public class MetricsPluginTest {
                 Mockito.verify(metricsRegister).counterIncrement(LabelNames.AGENT_MCP_CALLS_TOTAL, labels, 1L);
                 Mockito.verify(metricsRegister).recordTime(LabelNames.AGENT_MCP_CALL_LATENCY, labels, 42);
             }
+        } finally {
+            MetricsReporter.clean();
+        }
+    }
+
+    @Test
+    public void testSentinelCallbackCountsOnlyRestrictAndCircuitBreakerStatus() {
+        MetricsRegister metricsRegister = Mockito.mock(MetricsRegister.class);
+        MetricsReporter.register(metricsRegister);
+        try {
+            Mockito.when(chain.execute(ArgumentMatchers.any())).thenReturn(Mono.empty());
+            StepVerifier.create(metricsPlugin.execute(exchange, chain)).verifyComplete();
+            Consumer<HttpStatusCode> callback = exchange.getAttribute(Constants.METRICS_SENTINEL);
+            Assertions.assertNotNull(callback);
+            // Sentinel passes the raw response status: a code without an HttpStatus constant, or null when none was set.
+            Assertions.assertDoesNotThrow(() -> callback.accept(HttpStatusCode.valueOf(520)));
+            Assertions.assertDoesNotThrow(() -> callback.accept(null));
+            Mockito.verify(metricsRegister, Mockito.never())
+                    .counterIncrement(ArgumentMatchers.eq(LabelNames.SENTINEL_REQUEST_RESTRICT_TOTAL), ArgumentMatchers.any(), ArgumentMatchers.anyLong());
+            Mockito.verify(metricsRegister, Mockito.never())
+                    .counterIncrement(ArgumentMatchers.eq(LabelNames.SENTINEL_REQUEST_CIRCUITBREAKER_TOTAL), ArgumentMatchers.any(), ArgumentMatchers.anyLong());
+            callback.accept(HttpStatus.INTERNAL_SERVER_ERROR);
+            Mockito.verify(metricsRegister).counterIncrement(LabelNames.SENTINEL_REQUEST_CIRCUITBREAKER_TOTAL, null, 1L);
+            Mockito.verify(metricsRegister, Mockito.never())
+                    .counterIncrement(ArgumentMatchers.eq(LabelNames.SENTINEL_REQUEST_RESTRICT_TOTAL), ArgumentMatchers.any(), ArgumentMatchers.anyLong());
+            callback.accept(HttpStatus.TOO_MANY_REQUESTS);
+            Mockito.verify(metricsRegister).counterIncrement(LabelNames.SENTINEL_REQUEST_RESTRICT_TOTAL, null, 1L);
+            // the 429 call must not be counted as a circuit breaker rejection as well
+            Mockito.verify(metricsRegister)
+                    .counterIncrement(ArgumentMatchers.eq(LabelNames.SENTINEL_REQUEST_CIRCUITBREAKER_TOTAL), ArgumentMatchers.any(), ArgumentMatchers.anyLong());
         } finally {
             MetricsReporter.clean();
         }

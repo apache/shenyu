@@ -61,6 +61,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -219,6 +220,28 @@ public final class SentinelPluginTest {
                     .expectSubscription().verifyComplete();
             assertEquals(expectedStatus, exchange.getResponse().getStatusCode());
             assertTrue(responseWritten.get());
+            assertNull(exchange.getResponse().getHeaders().getLocation());
+        } finally {
+            sentinelRuleHandle.removeRule(data);
+        }
+    }
+
+    /**
+     * Test a successful upstream status code without an HttpStatus constant passes through without the fallback.
+     */
+    @Test
+    public void testSentinelPluginNonStandardSuccessStatus() {
+        RuleData data = upstreamErrorRule("testSentinelPluginNonStandardSuccessStatus");
+        AtomicBoolean responseWritten = new AtomicBoolean(false);
+        HttpStatusCode expectedStatus = HttpStatusCode.valueOf(299);
+        respondWith(expectedStatus, responseWritten);
+
+        try {
+            StepVerifier.create(sentinelPlugin.doExecute(exchange, chain, selectorData, data))
+                    .expectSubscription().verifyComplete();
+            assertEquals(expectedStatus, exchange.getResponse().getStatusCode());
+            // only the fallback handler subscribes to the stored response here, so the flag stays unset
+            assertFalse(responseWritten.get());
             assertNull(exchange.getResponse().getHeaders().getLocation());
         } finally {
             sentinelRuleHandle.removeRule(data);
