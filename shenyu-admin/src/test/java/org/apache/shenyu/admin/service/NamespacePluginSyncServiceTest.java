@@ -51,6 +51,8 @@ public final class NamespacePluginSyncServiceTest {
 
     private static final String NAMESPACE_B = "namespace-b";
 
+    private static final String MISSING_NAMESPACE = "namespace-missing";
+
     private static final String RELATION_IN_A = "relation-a";
 
     private static final String RELATION_IN_B = "relation-b";
@@ -119,6 +121,22 @@ public final class NamespacePluginSyncServiceTest {
         grants.loginAs(AdminConstants.ADMIN_NAME);
         assertTrue(namespacePluginSyncService.syncPluginData(RELATION_IN_A));
         assertFalse(namespacePluginSyncService.syncPluginData(RELATION_IN_B));
+    }
+
+    /**
+     * A namespace that does not exist has no namespace grant, so only a global grant reaches the sync,
+     * which keeps the result the sync gives for that namespace.
+     */
+    @Test
+    public void syncOfAMissingNamespaceIsPermittedOnlyByAGlobalGrant() {
+        grants.grantInNamespace(USER, NAMESPACE_A, MODIFY);
+        assertThrows(UnauthorizedException.class, () -> namespacePluginSyncService.syncAll(MISSING_NAMESPACE));
+        verifyNoInteractions(syncDataService);
+
+        grants.grantGlobally(USER, MODIFY);
+        when(syncDataService.syncAllByNamespaceId(DataEventTypeEnum.REFRESH, MISSING_NAMESPACE)).thenReturn(true);
+        assertTrue(namespacePluginSyncService.syncAll(MISSING_NAMESPACE));
+        verify(syncDataService).syncAllByNamespaceId(DataEventTypeEnum.REFRESH, MISSING_NAMESPACE);
     }
 
     private NamespacePluginVO relation(final String id, final String namespaceId) {
