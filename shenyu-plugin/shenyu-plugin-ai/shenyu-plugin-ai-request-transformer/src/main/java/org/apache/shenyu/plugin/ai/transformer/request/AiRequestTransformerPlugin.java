@@ -219,15 +219,15 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
      * @return an exchange whose request replays the original body
      */
     private static ServerWebExchange replayBody(final ServerWebExchange exchange, final byte[] body) {
-        return exchange.mutate().request(bodyRequest(exchange, body, false)).build();
+        return exchange.mutate().request(bodyRequest(exchange, body, exchange.getRequest().getHeaders())).build();
     }
 
     private static Mono<ServerWebExchange> convertBody(final ServerWebExchange exchange, final String aiResponse, final MediaType originalContentType) {
         MediaType mediaType = Optional.ofNullable(exchange.getRequest().getHeaders().getContentType()).orElse(originalContentType);
         if (MediaType.APPLICATION_JSON.isCompatibleWith(mediaType)) {
-            return replaceBody(exchange, convertBodyJson(aiResponse));
+            return replaceBody(exchange, convertBodyJson(aiResponse), mediaType);
         } else if (MediaType.APPLICATION_FORM_URLENCODED.isCompatibleWith(mediaType)) {
-            return replaceBody(exchange, convertBodyFormData(aiResponse));
+            return replaceBody(exchange, convertBodyFormData(aiResponse), mediaType);
         } else {
             return Mono.just(exchange);
         }
@@ -239,18 +239,24 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
      *
      * @param exchange  the exchange to rewrite
      * @param body      the generated body, or null when the model answer has no usable body
+     * @param mediaType the type used to convert the generated body
      * @return an exchange carrying the generated body
      */
-    private static Mono<ServerWebExchange> replaceBody(final ServerWebExchange exchange, final String body) {
+    private static Mono<ServerWebExchange> replaceBody(final ServerWebExchange exchange, final String body, final MediaType mediaType) {
         if (Objects.isNull(body)) {
             return Mono.error(new IllegalStateException("The model answer does not contain a transformable body"));
         }
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        // The generated body has a different length, so the original content length no longer applies.
-        return Mono.just(exchange.mutate().request(bodyRequest(exchange, bytes, true)).build());
+        HttpHeaders headers = ResponseUtils.chunkedHeader(exchange.getRequest().getHeaders());
+        if (Objects.isNull(headers.getContentType())) {
+            // The model omitted the type. Retain the converter's media type and describe the UTF-8 bytes we write.
+            headers.setContentType(Objects.isNull(mediaType.getCharset()) ? mediaType : new MediaType(mediaType, StandardCharsets.UTF_8));
+        }
+        ServerHttpRequest request = bodyRequest(exchange, bytes, HttpHeaders.readOnlyHttpHeaders(headers));
+        return Mono.just(exchange.mutate().request(request).build());
     }
 
-    private static ServerHttpRequest bodyRequest(final ServerWebExchange exchange, final byte[] body, final boolean chunked) {
+    private static ServerHttpRequest bodyRequest(final ServerWebExchange exchange, final byte[] body, final HttpHeaders headers) {
         ServerHttpRequest request = exchange.getRequest();
         DataBufferFactory bufferFactory = exchange.getResponse().bufferFactory();
         return new ServerHttpRequestDecorator(request) {
@@ -261,7 +267,7 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
 
             @Override
             public HttpHeaders getHeaders() {
-                return chunked ? ResponseUtils.chunkedHeader(request.getHeaders()) : request.getHeaders();
+                return headers;
             }
         };
     }
