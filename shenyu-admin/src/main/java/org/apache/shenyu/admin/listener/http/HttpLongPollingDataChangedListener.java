@@ -166,6 +166,7 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
 
     @Override
     protected void refreshCache(final ConfigGroupEnum group, final String namespaceId, final Runnable rebuild) {
+        String cacheKey = buildCacheKey(namespaceId, group.name());
         if (Objects.isNull(cacheRebuildCoordinator)) {
             super.refreshCache(group, namespaceId, rebuild);
             return;
@@ -184,7 +185,7 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
                 LOG.debug("skip long-polling notification for {} {}: listener is shutting down", namespaceId, group, ex);
             }
         };
-        if (!cacheRebuildCoordinator.request(buildCacheKey(namespaceId, group.name()), work)) {
+        if (!cacheRebuildCoordinator.request(cacheKey, work)) {
             // Bounded memory under overload: new keys apply backpressure to their committing caller.
             work.run();
         }
@@ -527,7 +528,7 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
             }
             List<LongPollingClient> targetClients = new ArrayList<>(namespaceClients.size());
             ConfigDataCache published = CACHE.get(buildCacheKey(namespaceId, groupKey.name()));
-            // A re-sync or delayed notification can describe a snapshot a waiting gateway already has.
+            // The previously notified digest may differ from what each waiting gateway fetched.
             namespaceClients.removeIf(client -> {
                 if (Objects.nonNull(published) && StringUtils.equals(published.getMd5(), client.groupMd5s.get(groupKey))) {
                     return false;

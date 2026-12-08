@@ -173,7 +173,72 @@ conversion and explicitly selected provider dialects. ShenYu remains the
 reactive gateway, not an agent runtime. This integration supports OpenAI Chat
 Completions and OpenAI Responses clients. The built-in OpenAI provider uses the
 native `/v1/responses` endpoint; Chat-only providers use protocol conversion.
-It does not add native Claude or Gemini upstream transports.
+Selectors can also forward vendor-native HTTP requests using the caller's credentials.
+
+## Vendor-native passthrough
+
+Set the following handle on an AI Proxy selector and configure a matching rule.
+
+```json
+{
+  "mode": "passthrough",
+  "baseUrl": "https://vendor.example/api",
+  "stripPrefix": "/claude"
+}
+```
+
+A client can send `POST /claude/v1/messages?beta=true` with its own `x-api-key`
+and `anthropic-version`. The vendor receives `POST /api/v1/messages?beta=true`
+with those headers and the original body bytes. The selector supplies the scheme,
+host and port. A missing `mode` or explicit `converted` selects the existing
+conversion path. Upgrade all gateway nodes before enabling passthrough. Disable
+passthrough selectors before downgrading. The native selector uses only the caller's
+credentials. Configuring a mounted `credentialRef` or `credentialVersion` on
+that selector is rejected when saved or loaded.
+
+The optional prefix consists of literal, unreserved path segments such as
+`/team/claude`. Omit it to keep the entire path. An exact match maps to the
+base directory with a trailing slash. A prefix matches once at a segment
+boundary. A mismatch returns 400. The raw query preserves ordering, repeated
+keys, empty values and credentials. The built-in transport forwards end-to-end
+headers including `Authorization` and `x-goog-api-key`. It removes connection
+headers and derives `Host` from the vendor URL. The same forwarding rules apply to
+`traceparent`, `tracestate` and `baggage`.
+
+| Feature | Passthrough | Converted |
+| --- | --- | --- |
+| Credentials and path | Caller headers, query and native endpoint | Configured credentials, optional proxy-key mapping and provider bindings |
+| Request and response bodies | Stream bytes, including vendor HTTP errors, redirects and SSE | Apply the selected protocol and provider transformations |
+| Prompt, request/response transformers, PII and sensitive-word policies | Admin rejects potentially overlapping enabled selectors. A gateway that receives overlapping updates rejects a matched conflicting request before sending it upstream. | Configured policies apply |
+| Retries | Same endpoint after a vendor 429 and a complete upload, under the streaming retry budget and status replay policy | Existing status and transport retry policies |
+| Model overrides, provider fallback, structured-output repair, response caching | Disabled | Available under their existing configuration |
+| Usage observation | Bounded inspection of JSON and SSE from the native Chat Completions and Responses paths. Other paths, including Anthropic Messages and Gemini, report unsupported usage. | Existing provider and protocol support |
+| Token limiting | Existing admission and output-token accounting for formats the limiter understands, including Chat and Responses | Existing limiter behavior |
+
+Keep policies that change message content on separate routes. Appending a prompt
+message changes the JSON received by the vendor. Admin checks enabled selector
+scopes in the same namespace, including selectors with no enabled rule yet.
+Admin compares consecutive fixed URI segments from the start of each path,
+recognizing ASCII letters, digits, underscores and hyphens.
+For example, `/claude/a/**` and `/claude/b/**` can coexist, while
+`/claude/**` and `/claude/b/**` can match the same request. More complex
+conditions, or an enabled path-rewrite selector, can prevent that check from
+establishing separation. The error identifies both selectors.
+
+The built-in transport limits uploads to 5 MiB or the configured positive
+`maxRequestBytes`, whichever is smaller. If a chunked upload crosses the limit,
+the vendor may already have received earlier chunks. The gateway returns 413
+while it can still set the response status. Redirects are returned to the caller.
+The first upload streams immediately. When status replay is permitted, the gateway
+keeps a bounded copy for retrying a vendor 429. It honors Retry-After and the
+shared request deadline. While deciding whether to retry, the gateway keeps up to
+16 KiB of the 429 response. If the retry delay no longer fits, it returns the
+original 429 with its headers and body. Larger 429 responses stream to the
+client as soon as they cross the limit.
+A 5xx, a connection failure or an interrupted SSE stream never triggers a resend.
+Custom transports must implement streaming uploads to serve passthrough selectors.
+Earlier gateway filters still apply. In the default bootstrap, the upload-size
+filter reads multipart form bodies before plugin execution.
 
 ## Responsibility boundary
 
@@ -482,8 +547,65 @@ configure pools/timeouts, write client responses, or implement retry/fallback po
 - Usage conversion is not billing. Provider charges and gateway quotas must not
   be inferred from synthetic or missing usage values.
 
-No database/configuration migration is required. Existing Chat routes need no
+Existing conversion routes require no selector-data migration. Fresh-install and
+upgrade SQL provide the two optional passthrough form fields. Existing Chat routes need no
 change except for OpenAI token-field normalization described above. Responses routes
 opt in through the selector handle; DeepSeek routes should review the capability and
 dialect validation. Roll back by reverting the
 integration commit and restoring any opt-in selectors to `openai-chat`.
+
+## Managed outbound credentials
+
+An OpenAI selector can opt into a versioned credential mounted on its gateway.
+For example, mount the trusted credential directory and configure
+`shenyu.plugins.ai.proxy.credential-directory=/run/secrets/shenyu-ai`.
+The process needs read access to the mount. An application can supply its own
+single `OutboundCredentialProvider` bean instead. The default configuration
+starts no credential worker and ordinary inline keys continue to work.
+
+For a selector with ID `orders-chat` in namespace `tenant-a`, put these fields
+in the trusted selector handle (alongside its ordinary model/protocol fields):
+
+```json
+{
+  "provider": "OpenAI",
+  "baseUrl": "https://models.example/v1",
+  "model": "orders-chat",
+  "credentialRef": "orders/account",
+  "credentialVersion": "v1"
+}
+```
+
+Mount `orders/account/v1.json` with the following shape. Supply the actual key
+through the deployment's secret management:
+
+```json
+{
+  "name": "orders-chat",
+  "namespaceId": "tenant-a",
+  "endpoint": "https://models.example/v1",
+  "provider": "openai",
+  "credentialRef": "orders/account",
+  "credentialVersion": "v1",
+  "apiKey": "<deployment-provided key>"
+}
+```
+
+Use the actual namespace and selector IDs generated by Admin. A missing source,
+an incomplete reference, a selector-local inline key, an unsupported provider,
+or inbound proxy-key mode on the same managed selector prevents forwarding with
+the managed credential. The protocol adapter retains its existing authentication
+placement. Existing proxy-key mappings and managed MCP bearer files keep their
+own formats.
+
+For rotation, mount the independently bound `v2.json` first, then update
+`credentialVersion` to `v2` on the selector. Preparation runs on a bounded
+gateway worker. A version is immutable: use a new version to reload changed
+contents. Requests already admitted retain their version. While preparing or
+after a failed rotation, the previous version remains eligible only for the
+same namespace, selector, provider, endpoint and reference. A change to any of
+those security boundaries fails closed until a matching document is ready.
+Remove or disable the selector to stop new admissions immediately; previously
+admitted operations retain their credential through termination. Switching
+credential references retires the previous reference even when the new source
+is unavailable. Changes reach each gateway through its normal data-sync channel.

@@ -69,7 +69,9 @@ public final class AiExchangePlanner {
         String upstreamBody = removeFallbackConfig(payload, requestBody);
         AiProxyProtocol clientProtocol = resolveClientProtocol(payload, config);
         validateClientProtocol(clientProtocol, payload);
-        ShenyuAiRequest clientRequest = decodeClientRequest(clientProtocol, upstreamBody, payload, config);
+        ShenyuAiRequest original = clientProtocol.decodeRequest(upstreamBody, payload);
+        final String requestedModel = original.getModel();
+        ShenyuAiRequest clientRequest = applyModelOverride(original, clientProtocol, config);
         AiProxyProvider provider = resolveProvider(config);
         boolean stream = resolveStreamingMode(clientRequest, config);
         AiProtocolRoute route = resolveUpstreamRoute(clientRequest, provider, stream);
@@ -79,7 +81,7 @@ public final class AiExchangePlanner {
         AiProxyProtocol targetProtocol = protocolFactory.getProtocol(route.targetProtocol());
         prepareOutgoingPayload(providerRequest, targetProtocol, provider, config, stream);
         return createPreparedExchange(
-                providerRequest, provider, clientProtocol, targetProtocol, route, config, stream);
+                providerRequest, provider, clientProtocol, targetProtocol, route, config, stream, requestedModel);
     }
 
     private ObjectNode parseRequestPayload(final String requestBody) {
@@ -116,11 +118,6 @@ public final class AiExchangePlanner {
             throw new AiProxyException(AiProxyException.Kind.REQUEST,
                     "Request body does not match AI protocol: " + protocol.name(), null);
         }
-    }
-
-    private ShenyuAiRequest decodeClientRequest(final AiProxyProtocol protocol, final String requestBody,
-                                                final ObjectNode payload, final AiCommonConfig config) {
-        return applyModelOverride(protocol.decodeRequest(requestBody, payload), protocol, config);
     }
 
     private AiProxyProvider resolveProvider(final AiCommonConfig config) {
@@ -182,7 +179,7 @@ public final class AiExchangePlanner {
                                                        final AiProxyProtocol targetProtocol,
                                                        final AiProtocolRoute route,
                                                        final AiCommonConfig config,
-                                                       final boolean stream) {
+                                                       final boolean stream, final String requestedModel) {
         try {
             PreparedAiRequest preparedRequest = provider.prepareRequest(providerRequest, config);
             AiResponseAdapter clientResponseAdapter = response -> clientProtocol.encodeResponse(
@@ -194,7 +191,7 @@ public final class AiExchangePlanner {
                     targetProtocol.responseInspector(),
                     route.clientProtocol(), route.targetProtocol(), stream,
                     conservativeReplaySafe(providerRequest), providerRequest.getOperation(),
-                    providerDeclaredReplaySafe, provider.name(), selectedModel(preparedRequest.request()),
+                    providerDeclaredReplaySafe, provider.name(), requestedModel, selectedModel(preparedRequest.request()),
                     clientProtocol.isExactResponseCacheCompatible()
                             && targetProtocol.isExactResponseCacheCompatible()
                             && provider.isExactResponseCacheCompatible(route.targetProtocol()));
