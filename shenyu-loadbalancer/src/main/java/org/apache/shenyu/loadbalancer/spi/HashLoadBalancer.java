@@ -30,6 +30,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.stream.IntStream;
@@ -56,13 +57,20 @@ public class HashLoadBalancer extends AbstractLoadBalancer {
         final SortedMap<Long, Integer> treeMap = ringCache.computeIfAbsent(List.copyOf(ringKey), this::buildRing);
         // an explicit deterministic key (e.g. extracted from a configured header or cookie)
         // takes precedence over the legacy client-ip key, which stays the default (#8037)
-        final String key = StringUtils.isNotBlank(data.getHashKey()) ? data.getHashKey() : data.getIp();
+        final String key = resolveHashKey(data);
         long hash = hash(key);
         SortedMap<Long, Integer> lastRing = treeMap.tailMap(hash);
         if (!lastRing.isEmpty()) {
             return upstreamList.get(lastRing.get(lastRing.firstKey()));
         }
         return upstreamList.get(treeMap.get(treeMap.firstKey()));
+    }
+
+    private static String resolveHashKey(final LoadBalanceData data) {
+        if (Objects.isNull(data)) {
+            return StringUtils.EMPTY;
+        }
+        return StringUtils.isNotBlank(data.getHashKey()) ? data.getHashKey() : StringUtils.defaultString(data.getIp());
     }
 
     private SortedMap<Long, Integer> buildRing(final List<String> upstreamUrls) {
@@ -78,7 +86,7 @@ public class HashLoadBalancer extends AbstractLoadBalancer {
     private static long hash(final String key) {
         MessageDigest md5 = MD5.get();
         md5.reset();
-        byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
+        byte[] keyBytes = StringUtils.defaultString(key).getBytes(StandardCharsets.UTF_8);
         md5.update(keyBytes);
         byte[] digest = md5.digest();
         // hash code, Truncate to 32-bits

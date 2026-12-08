@@ -19,12 +19,15 @@ package org.apache.shenyu.springboot.starter.plugin.global;
 
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.context.ShenyuContextBuilder;
+import org.apache.shenyu.plugin.base.cache.CommonDiscoveryUpstreamDataSubscriber;
+import org.apache.shenyu.plugin.global.subsciber.MetaDataCacheSubscriber;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -71,5 +74,29 @@ public class GlobalPluginConfigurationTest {
                 assertNotNull(subscriber);
             }
         );
+    }
+
+    @Test
+    public void testSubscribersAreResolvableByConcreteType() {
+        applicationContextRunner
+            .withUserConfiguration(ConcreteSubscriberConsumers.class)
+            .run(context -> {
+                assertNotNull(context.getBean("discoveryUpstreamConsumer"));
+                assertNotNull(context.getBean("metaDataCacheConsumer"));
+            });
+    }
+
+    @Configuration
+    static class ConcreteSubscriberConsumers {
+
+        @Bean
+        public Object discoveryUpstreamConsumer(final CommonDiscoveryUpstreamDataSubscriber subscriber) {
+            return subscriber;
+        }
+
+        @Bean
+        public Object metaDataCacheConsumer(final MetaDataCacheSubscriber subscriber) {
+            return subscriber;
+        }
     }
 }

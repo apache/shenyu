@@ -18,7 +18,6 @@
 package org.apache.shenyu.loadbalancer.cache;
 
 import org.apache.shenyu.common.config.ShenyuConfig;
-import org.apache.shenyu.common.utils.Singleton;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.MethodOrderer;
@@ -27,6 +26,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -43,16 +43,36 @@ public class UpstreamCacheManagerTest {
 
     private static final String SELECTOR_ID = "SELECTOR_ID";
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testOfflineUpstreamRecoversFromSyncWithoutLocalProbes(final boolean initiallyOnline) {
+        final UpstreamCacheManager manager = new UpstreamCacheManager(new ShenyuConfig.UpstreamCheck());
+        final String selectorId = "ADMIN_UPSTREAM_RECOVERY";
+        final String url = "upstream.example:9081";
+        try {
+            if (initiallyOnline) {
+                manager.submit(selectorId, List.of(Upstream.builder().url(url).status(true).build()));
+                Assertions.assertTrue(poolContainsUrl(manager.findUpstreamListBySelectorId(selectorId), url));
+            }
+            final Upstream offline = Upstream.builder().url(url).status(false).build();
+            manager.submit(selectorId, List.of(offline));
+            Assertions.assertFalse(poolContainsUrl(manager.findUpstreamListBySelectorId(selectorId), url));
+            // Admin can report the node offline several times before it recovers.
+            manager.submit(selectorId, List.of(offline));
+            Assertions.assertFalse(poolContainsUrl(manager.findUpstreamListBySelectorId(selectorId), url));
+
+            final Upstream recovered = Upstream.builder().url(url).status(true).build();
+            manager.submit(selectorId, List.of(recovered));
+            Assertions.assertEquals(List.of(recovered), manager.findUpstreamListBySelectorId(selectorId));
+        } finally {
+            manager.removeByKey(selectorId);
+        }
+    }
+
     @Test
     @Order(1)
-    public void initUpstreamCacheManagerTest() throws InterruptedException {
-        final ShenyuConfig shenyuConfig = new ShenyuConfig();
-        shenyuConfig.getUpstreamCheck().setEnabled(true);
-        shenyuConfig.getUpstreamCheck().setPrintEnabled(true);
-        shenyuConfig.getUpstreamCheck().setPrintInterval(1);
-        Singleton.INST.single(ShenyuConfig.class, shenyuConfig);
+    public void initUpstreamCacheManagerTest() {
         Assertions.assertNotNull(UpstreamCacheManager.getInstance());
-        Thread.sleep(3);
     }
 
     @Test
@@ -135,7 +155,7 @@ public class UpstreamCacheManagerTest {
     @Test
     @Order(6)
     public void testSubmitWithStatusFalsePreservesUnhealthyState() {
-        final UpstreamCacheManager upstreamCacheManager = UpstreamCacheManager.getInstance();
+        final UpstreamCacheManager upstreamCacheManager = newManagerWithLocalChecksEnabled();
         final String testSelectorId = "PRESERVE_UNHEALTHY_TEST";
 
         // First, submit healthy upstreams to establish baseline
@@ -200,7 +220,7 @@ public class UpstreamCacheManagerTest {
     @Test
     @Order(7)
     public void testSubmitWithNewOfflineUpstreamAddedToUnhealthy() {
-        final UpstreamCacheManager upstreamCacheManager = UpstreamCacheManager.getInstance();
+        final UpstreamCacheManager upstreamCacheManager = newManagerWithLocalChecksEnabled();
         final String testSelectorId = "NEW_OFFLINE_UNHEALTHY_TEST";
 
         // Submit a list with a new upstream having status=false
@@ -230,7 +250,7 @@ public class UpstreamCacheManagerTest {
     @Test
     @Order(8)
     public void testSubmitPreservesUnhealthyForValidUpstream() {
-        final UpstreamCacheManager upstreamCacheManager = UpstreamCacheManager.getInstance();
+        final UpstreamCacheManager upstreamCacheManager = newManagerWithLocalChecksEnabled();
         final String testSelectorId = "PRESERVE_UNHEALTHY_VALID_TEST";
 
         // First submit and mark an upstream as unhealthy
@@ -343,7 +363,7 @@ public class UpstreamCacheManagerTest {
     @Test
     @Order(11)
     public void testSubmitEmptyEventClearsUnhealthyState() {
-        final UpstreamCacheManager upstreamCacheManager = UpstreamCacheManager.getInstance();
+        final UpstreamCacheManager upstreamCacheManager = newManagerWithLocalChecksEnabled();
         final String testSelectorId = "EMPTY_EVENT_CLEARS_UNHEALTHY_TEST";
 
         List<Upstream> offlineList = new ArrayList<>(1);
@@ -386,7 +406,7 @@ public class UpstreamCacheManagerTest {
 
     @Test
     public void testSnapshotRemovesMissingHealthyAndUnhealthyUpstreams() {
-        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final UpstreamCacheManager manager = newManagerWithLocalChecksEnabled();
         final String selectorId = "SNAPSHOT_REMOVAL_TEST";
         Upstream kept = Upstream.builder().protocol("http://").url("kept:8080").status(true).build();
         Upstream deletedHealthy = Upstream.builder().protocol("http://").url("deleted:8080").status(true).build();
@@ -465,7 +485,7 @@ public class UpstreamCacheManagerTest {
 
     @Test
     public void testSnapshotPreservesRemainingUnhealthyUpstream() {
-        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final UpstreamCacheManager manager = newManagerWithLocalChecksEnabled();
         final String selectorId = "SNAPSHOT_UNHEALTHY_TEST";
         Upstream unhealthy = Upstream.builder().protocol("http://").url("kept:8080").status(false).build();
         Upstream deleted = Upstream.builder().protocol("http://").url("deleted:8080").status(true).build();
@@ -491,7 +511,7 @@ public class UpstreamCacheManagerTest {
     @Test
     @Order(13)
     public void testSubmitKeepsUnhealthyLogicalUpstreamsSeparate() throws ReflectiveOperationException {
-        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final UpstreamCacheManager manager = newManagerWithLocalChecksEnabled();
         final UpstreamCheckTask task = getUpstreamCheckTask(manager);
         Assertions.assertNotNull(task);
         final String selectorId = "LOGICAL_UNHEALTHY_IDENTITY";
@@ -632,6 +652,12 @@ public class UpstreamCacheManagerTest {
         } finally {
             manager.removeByKey(selectorId);
         }
+    }
+
+    private UpstreamCacheManager newManagerWithLocalChecksEnabled() {
+        final ShenyuConfig.UpstreamCheck config = new ShenyuConfig.UpstreamCheck();
+        config.setEnabled(true);
+        return new UpstreamCacheManager(config);
     }
 
     private boolean poolContainsUrl(final List<Upstream> pool, final String url) {

@@ -19,8 +19,11 @@ package org.apache.shenyu.sdk.spring.annotation;
 
 import com.google.common.collect.Maps;
 import java.lang.annotation.Annotation;
+import java.lang.reflect.Array;
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.Map;
+import java.util.Objects;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
@@ -28,6 +31,7 @@ import org.apache.shenyu.sdk.core.common.RequestTemplate;
 import static org.apache.shenyu.sdk.core.util.Util.checkState;
 import org.apache.shenyu.sdk.spring.factory.AnnotatedParameterProcessor;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ValueConstants;
 import org.springframework.web.util.UriUtils;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -50,6 +54,9 @@ public class RequestParamParameterProcessor implements AnnotatedParameterProcess
         String name = StringUtils.defaultIfBlank(requestParam.value(), requestParam.name());
         checkState(StringUtils.isNotBlank(name) || arg instanceof Map, "RequestParam.value() was empty on parameter %s#%s",
             requestTemplate.getMethod().getDeclaringClass().getSimpleName(), requestTemplate.getMethod().getName());
+        if (Objects.isNull(arg) && (!requestParam.required() || !ValueConstants.DEFAULT_NONE.equals(requestParam.defaultValue()))) {
+            return true;
+        }
         StringBuilder urlResult = new StringBuilder(shenyuRequest.getUrl());
         Map<Object, Object> params = Maps.newHashMap();
         if (!(arg instanceof Map) && !(arg instanceof MultipartFile)) {
@@ -57,18 +64,42 @@ public class RequestParamParameterProcessor implements AnnotatedParameterProcess
         } else if (arg instanceof Map) {
             params = (Map<Object, Object>) arg;
         }
-        params.forEach((key, value) -> {
-            if (urlResult.indexOf("?") > 0) {
-                urlResult.append("&");
-            } else {
-                urlResult.append("?");
-            }
-            urlResult.append(UriUtils.encodeQueryParam(String.valueOf(key), StandardCharsets.UTF_8))
-                    .append('=')
-                    .append(UriUtils.encodeQueryParam(String.valueOf(value), StandardCharsets.UTF_8));
-        });
+        params.forEach((key, value) -> appendQueryValues(urlResult, String.valueOf(key), value));
         shenyuRequest.setUrl(urlResult.toString());
         return true;
+    }
+
+    private void appendQueryValues(final StringBuilder urlResult, final String name, final Object value) {
+        if (value instanceof Collection<?> elements) {
+            for (Object element : elements) {
+                appendQueryValue(urlResult, name, element);
+            }
+            return;
+        }
+        if (Objects.nonNull(value) && value.getClass().isArray()) {
+            final int length = Array.getLength(value);
+            for (int index = 0; index < length; index++) {
+                appendQueryValue(urlResult, name, Array.get(value, index));
+            }
+            return;
+        }
+        appendQueryValue(urlResult, name, value);
+    }
+
+    private void appendQueryValue(final StringBuilder urlResult, final String name, final Object value) {
+        if (urlResult.indexOf("?") > 0) {
+            urlResult.append('&');
+        } else {
+            urlResult.append('?');
+        }
+        urlResult.append(encodeQueryComponent(name))
+                .append('=')
+                .append(encodeQueryComponent(String.valueOf(value)));
+    }
+
+    private static String encodeQueryComponent(final String raw) {
+        // Form decoders treat a raw '+' as a space.
+        return UriUtils.encodeQueryParam(raw, StandardCharsets.UTF_8).replace("+", "%2B");
     }
 
 }
