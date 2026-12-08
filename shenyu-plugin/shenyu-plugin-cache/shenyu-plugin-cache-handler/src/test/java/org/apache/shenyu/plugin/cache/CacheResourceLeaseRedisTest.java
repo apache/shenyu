@@ -17,8 +17,10 @@
 
 package org.apache.shenyu.plugin.cache;
 
+import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.config.ShenyuConfig.RuleMatchCache;
 import org.apache.shenyu.common.config.ShenyuConfig.SelectorMatchCache;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -31,11 +33,13 @@ import org.apache.shenyu.plugin.base.lifecycle.SharedResourcePool.Reason;
 import org.apache.shenyu.plugin.cache.handler.CachePluginDataHandler;
 import org.apache.shenyu.plugin.cache.redis.RedisCache;
 import org.apache.shenyu.plugin.cache.utils.CacheUtils;
+import org.apache.shenyu.web.controller.LocalPluginController;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
@@ -189,6 +193,38 @@ class CacheResourceLeaseRedisTest {
             } finally {
                 handler.removeRule(rule);
                 subscriber.unSubscribe(endpoint.config());
+            }
+        }
+    }
+
+    @Test
+    void localManagementPublishesValidatedRedisAndRejectsBadCredentials() throws Exception {
+        try (Endpoint endpoint = new Endpoint(binaries); CacheResourceLeases leases = new CacheResourceLeases(NAMESPACE, 2, TIMEOUT)) {
+            CachePluginDataHandler handler = new CachePluginDataHandler(leases);
+            CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(handler), event -> { }, new SelectorMatchCache(), new RuleMatchCache());
+            ShenyuConfig config = new ShenyuConfig();
+            config.setNamespace(NAMESPACE);
+            WebTestClient client = WebTestClient.bindToController(new LocalPluginController(subscriber, null, config))
+                    .configureClient().responseTimeout(TIMEOUT).build();
+            String savePath = "/shenyu/plugin/saveOrUpdate";
+            PluginData good = endpoint.config();
+            CachePlugin plugin = new CachePlugin(leases);
+            handler.handlerRule(rule);
+            try {
+                client.post().uri(savePath).bodyValue(good).exchange().expectStatus().isOk().expectBody(String.class).isEqualTo(Constants.SUCCESS);
+                assertTrue(leases.isActive(), "a successful local update must publish the Redis lease");
+                assertEquals("local", execute(plugin, request -> write(request, "local")));
+                String key = CacheUtils.responseKey(exchange(), selector.getId(), rule.getId());
+                await().atMost(TIMEOUT).untilAsserted(() -> assertEquals("local", endpoint.body(key)));
+
+                PluginData bad = endpoint.config();
+                bad.setConfig(bad.getConfig().replace("test-password", "incorrect-password"));
+                client.post().uri(savePath).bodyValue(bad).exchange().expectStatus().is5xxServerError();
+                assertEquals(good.getConfig(), BaseDataCache.getInstance().obtainPluginData("cache").getConfig());
+                assertEquals("local", execute(plugin, request -> Mono.error(new AssertionError("expected the previous Redis cache hit"))));
+            } finally {
+                handler.removeRule(rule);
+                subscriber.unSubscribe(good);
             }
         }
     }

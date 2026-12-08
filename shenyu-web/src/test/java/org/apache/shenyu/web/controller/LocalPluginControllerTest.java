@@ -55,6 +55,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -126,11 +127,10 @@ public final class LocalPluginControllerTest {
     @Test
     public void testSaveOrUpdate() throws Exception {
         final String testPluginName = "testSavePluginName";
-        final MockHttpServletResponse response = this.mockMvc.perform(MockMvcRequestBuilders.post("/shenyu/plugin/saveOrUpdate")
+        final MvcResult update = this.mockMvc.perform(MockMvcRequestBuilders.post("/shenyu/plugin/saveOrUpdate")
                 .content(GsonUtils.getGson().toJson(createTestCleanPlugin(testPluginName)))
-                .contentType(MediaType.APPLICATION_JSON))
-                .andReturn()
-                .getResponse();
+                .contentType(MediaType.APPLICATION_JSON)).andReturn();
+        final MockHttpServletResponse response = this.mockMvc.perform(MockMvcRequestBuilders.asyncDispatch(update)).andReturn().getResponse();
         assertThat(response.getStatus()).isEqualTo(HttpStatus.OK.value());
         assertThat(baseDataCache.obtainPluginData(testPluginName)).isNotNull();
         assertThat(baseDataCache.obtainPluginData(testPluginName).getName()).isEqualTo(testPluginName);

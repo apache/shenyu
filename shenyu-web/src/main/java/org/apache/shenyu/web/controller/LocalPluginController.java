@@ -33,6 +33,7 @@ import org.apache.shenyu.common.dto.convert.selector.DivideUpstream;
 import org.apache.shenyu.common.enums.MatchModeEnum;
 import org.apache.shenyu.common.enums.SelectorTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.common.utils.UUIDUtils;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
@@ -51,6 +52,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.sql.Timestamp;
 import java.util.Collections;
@@ -143,8 +145,10 @@ public class LocalPluginController {
     @PostMapping("/plugin/saveOrUpdate")
     public Mono<String> saveOrUpdate(@RequestBody final PluginData pluginData) {
         LOG.info("saveOrUpdate apache shenyu local plugin for {}", pluginData.getName());
-        subscriber.onSubscribe(pluginData);
-        return Mono.just(Constants.SUCCESS);
+        // Plugin handlers may block while validating a resource or register deferred configuration work.
+        return Mono.fromFuture(() -> InitialSyncApplication.observe(() -> subscriber.onSubscribe(pluginData)))
+                .subscribeOn(Schedulers.boundedElastic())
+                .thenReturn(Constants.SUCCESS);
     }
 
     /**
