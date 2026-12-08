@@ -127,18 +127,10 @@ public class ZookeeperInstanceRegisterRepository implements ShenyuInstanceRegist
     public List<InstanceEntity> selectInstances(final String selectKey) {
         try {
             final String watchKey = buildInstancePath(selectKey);
-            final Function<List<String>, List<InstanceEntity>> getInstanceRegisterFun = childrenList -> childrenList.stream().map(childPath -> {
-                String instanceRegisterJsonStr = client.get(InstancePathConstants.buildRealNode(watchKey, childPath));
-                InstanceEntity instanceEntity = GsonUtils.getInstance().fromJson(instanceRegisterJsonStr, InstanceEntity.class);
-                instanceEntity.setUri(getURI(instanceRegisterJsonStr, instanceEntity.getPort(), instanceEntity.getHost()));
-                if (Objects.isNull(instanceEntity.getUri())) {
-                    final JsonObject hashMap = GsonUtils.getInstance().fromJson(instanceRegisterJsonStr, JsonObject.class);
-                    final String address = hashMap.get("address").getAsString();
-                    final Integer port = hashMap.get("port").getAsInt();
-                    instanceEntity.setUri(getURI(instanceRegisterJsonStr, port, address));
-                }
-                return instanceEntity;
-            }).collect(Collectors.toList());
+            final Function<List<String>, List<InstanceEntity>> getInstanceRegisterFun = childrenList -> childrenList.stream()
+                    .map(childPath -> buildInstanceEntity(watchKey, childPath))
+                    .filter(Objects::nonNull)
+                    .collect(Collectors.toList());
 
             final List<InstanceEntity> cachedInstances = watcherInstanceRegisterMap.get(selectKey);
             if (Objects.nonNull(cachedInstances)) {
@@ -234,8 +226,71 @@ public class ZookeeperInstanceRegisterRepository implements ShenyuInstanceRegist
         }
     }
 
+    private InstanceEntity buildInstanceEntity(final String watchKey, final String childPath) {
+        final String nodePath = InstancePathConstants.buildRealNode(watchKey, childPath);
+        final String instanceRegisterJsonStr;
+        try {
+            instanceRegisterJsonStr = client.get(nodePath);
+        } catch (Exception e) {
+            LOGGER.warn("zookeeper registry failed to read instance node {}", nodePath, e);
+            return null;
+        }
+        if (StringUtils.isBlank(instanceRegisterJsonStr)) {
+            LOGGER.warn("zookeeper registry ignored empty instance node {}", nodePath);
+            return null;
+        }
+        final InstanceEntity instanceEntity = parseInstanceEntity(nodePath, instanceRegisterJsonStr);
+        if (Objects.isNull(instanceEntity)) {
+            return null;
+        }
+        URI uri = getURI(instanceRegisterJsonStr, instanceEntity.getPort(), instanceEntity.getHost());
+        if (Objects.isNull(uri)) {
+            uri = resolveFallbackUri(instanceRegisterJsonStr);
+        }
+        if (Objects.isNull(uri)) {
+            LOGGER.warn("zookeeper registry ignored incomplete instance node {}", nodePath);
+            return null;
+        }
+        instanceEntity.setUri(uri);
+        return instanceEntity;
+    }
+
+    private InstanceEntity parseInstanceEntity(final String nodePath, final String json) {
+        try {
+            final InstanceEntity entity = GsonUtils.getInstance().fromJson(json, InstanceEntity.class);
+            if (Objects.isNull(entity)) {
+                LOGGER.warn("zookeeper registry ignored null instance payload for node {}", nodePath);
+            }
+            return entity;
+        } catch (Exception e) {
+            LOGGER.warn("zookeeper registry ignored malformed instance payload for node {}", nodePath, e);
+            return null;
+        }
+    }
+
+    private URI resolveFallbackUri(final String json) {
+        final JsonObject hashMap = GsonUtils.getInstance().fromJson(json, JsonObject.class);
+        if (Objects.isNull(hashMap)) {
+            return null;
+        }
+        final JsonElement addressElement = hashMap.get("address");
+        final JsonElement portElement = hashMap.get("port");
+        if (Objects.isNull(addressElement) || !addressElement.isJsonPrimitive()) {
+            return null;
+        }
+        if (Objects.isNull(portElement) || !portElement.isJsonPrimitive()) {
+            return null;
+        }
+        try {
+            return getURI(json, portElement.getAsInt(), addressElement.getAsString());
+        } catch (NumberFormatException e) {
+            LOGGER.warn("zookeeper registry ignored non-numeric legacy port: {}", portElement, e);
+            return null;
+        }
+    }
+
     private URI getURI(final String instanceRegisterJsonStr, final Integer port, final String host) {
-        if (Objects.isNull(port) || Objects.isNull(host)) {
+        if (Objects.isNull(port) || StringUtils.isBlank(host)) {
             return null;
         }
         String scheme = (instanceRegisterJsonStr.contains("https") || instanceRegisterJsonStr.contains("HTTPS")) ? "https" : "http";
