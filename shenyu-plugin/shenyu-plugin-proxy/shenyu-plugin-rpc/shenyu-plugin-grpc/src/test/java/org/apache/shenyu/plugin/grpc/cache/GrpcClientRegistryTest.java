@@ -117,6 +117,24 @@ class GrpcClientRegistryTest {
     }
 
     @Test
+    void testFailedDeferredCreationRetriesOnNextReap() {
+        when(factory.apply(SELECTOR)).thenReturn(first)
+                .thenThrow(new IllegalStateException("client creation failed")).thenReturn(second);
+        registry.init(SELECTOR);
+        registry.remove(SELECTOR);
+        registry.init(SELECTOR);
+        verify(factory).apply(SELECTOR);
+
+        when(first.isTerminated()).thenReturn(true);
+        registry.reap();
+        assertNull(registry.get(SELECTOR));
+
+        registry.reap();
+        assertSame(second, registry.get(SELECTOR));
+        verify(factory, times(3)).apply(SELECTOR);
+    }
+
+    @Test
     void testDeleteDiscardsDeferredGeneration() {
         when(factory.apply(SELECTOR)).thenReturn(first, second);
         registry.init(SELECTOR);

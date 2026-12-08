@@ -85,8 +85,8 @@ final class GrpcClientRegistry {
             }
             return;
         }
-        pending.remove(selectorId);
         active.put(selectorId, clientFactory.apply(selectorId));
+        pending.remove(selectorId);
     }
 
     private boolean atCapacity(final List<RetiredClient> generations) {
