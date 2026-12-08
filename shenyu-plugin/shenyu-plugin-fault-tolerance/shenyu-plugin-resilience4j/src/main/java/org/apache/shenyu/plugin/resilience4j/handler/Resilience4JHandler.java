@@ -48,30 +48,36 @@ public class Resilience4JHandler implements PluginDataHandler {
     
     @Override
     public void removeSelector(final SelectorData selectorData) {
-        CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));
+        String key = CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE);
+        CACHED_HANDLE.get().removeHandle(key);
+        // the default rule of a non-continued selector registers a limiter under this key
+        Resilience4JRegistryFactory.remove(key);
     }
     
     @Override
     public void handlerRule(final RuleData ruleData) {
-        String key = CacheKeyUtils.INST.getKey(ruleData);
-        // resetting the registry on every update is intentional: a rule change must
-        // not keep breaker/bulkhead/limiter state built from the previous handle (#7914)
-        Resilience4JRegistryFactory.remove(key);
         if (StringUtils.isBlank(ruleData.getHandle())) {
             // a cleared (null or blank) handle must evict the previous rule,
             // not leave it cached and enforcing (#7914)
             removeRule(ruleData);
             return;
         }
+        String key = CacheKeyUtils.INST.getKey(ruleData);
         final Resilience4JHandle resilience4JHandle = GsonUtils.getInstance().fromJson(ruleData.getHandle(), Resilience4JHandle.class);
+        // cache the new handle before the reset: a request that re-registers the entry
+        // in between must build it from the new handle, not from the previous one
         CACHED_HANDLE.get().cachedHandle(key, resilience4JHandle);
+        // resetting the registry on every update is intentional: a rule change must
+        // not keep breaker/bulkhead/limiter state built from the previous handle (#7914)
+        Resilience4JRegistryFactory.remove(key);
     }
 
     @Override
     public void removeRule(final RuleData ruleData) {
         String key = CacheKeyUtils.INST.getKey(ruleData);
-        Resilience4JRegistryFactory.remove(key);
+        // evict the handle before the reset, so a request in between cannot register the entry again
         CACHED_HANDLE.get().removeHandle(key);
+        Resilience4JRegistryFactory.remove(key);
     }
 
     @Override

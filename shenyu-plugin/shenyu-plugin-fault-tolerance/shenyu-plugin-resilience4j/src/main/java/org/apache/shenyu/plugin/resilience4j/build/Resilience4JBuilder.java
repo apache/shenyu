@@ -21,7 +21,10 @@ import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import io.github.resilience4j.core.IntervalFunction;
 import io.github.resilience4j.ratelimiter.RateLimiterConfig;
 import io.github.resilience4j.timelimiter.TimeLimiterConfig;
+import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.convert.rule.Resilience4JHandle;
+import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.resilience4j.conf.Resilience4JConf;
 
 import java.time.Duration;
@@ -32,6 +35,19 @@ import java.time.Duration;
 public final class Resilience4JBuilder {
     
     private Resilience4JBuilder() {
+    }
+
+    /**
+     * build.
+     *
+     * @param ruleData the ruleData
+     * @return Resilience4JConf
+     * @deprecated use {@link #build(String, Resilience4JHandle)} with the cached handle: the default rule of a non-continued selector carries no handle JSON
+     */
+    @Deprecated
+    public static Resilience4JConf build(final RuleData ruleData) {
+        Resilience4JHandle handle = GsonUtils.getGson().fromJson(ruleData.getHandle(), Resilience4JHandle.class);
+        return build(CacheKeyUtils.INST.getKey(ruleData), handle);
     }
 
     /**

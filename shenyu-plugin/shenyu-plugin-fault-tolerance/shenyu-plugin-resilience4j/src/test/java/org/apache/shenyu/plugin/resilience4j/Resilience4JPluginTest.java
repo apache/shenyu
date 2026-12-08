@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.resilience4j;
 
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import io.github.resilience4j.ratelimiter.RateLimiter;
 import io.github.resilience4j.ratelimiter.RateLimiterConfig;
 import io.github.resilience4j.ratelimiter.RequestNotPermitted;
@@ -55,6 +56,8 @@ import reactor.test.StepVerifier;
 import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
@@ -167,7 +170,6 @@ public final class Resilience4JPluginTest {
             StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, defaultRule)).expectSubscription().verifyComplete();
         } finally {
             handler.removeSelector(selectorData);
-            Resilience4JRegistryFactory.remove(CacheKeyUtils.INST.getKey(defaultRule));
         }
     }
 
@@ -203,8 +205,57 @@ public final class Resilience4JPluginTest {
             assertEquals(HttpStatus.TOO_MANY_REQUESTS, exchange.getResponse().getStatusCode());
         } finally {
             handler.removeSelector(selectorData);
-            Resilience4JRegistryFactory.remove(key);
             SpringBeanUtils.getInstance().setApplicationContext(null);
+        }
+    }
+
+    @Test
+    public void removeSelectorClearsDefaultRuleLimiterTest() {
+        SelectorData selectorData = SelectorData.builder().id("removedNonContinuedSelector").continued(false).build();
+        Resilience4JHandler handler = new Resilience4JHandler();
+        handler.handlerSelector(selectorData);
+        RuleData defaultRule = new RuleData();
+        defaultRule.setSelectorId(selectorData.getId());
+        defaultRule.setId(Constants.DEFAULT_RULE);
+        String key = CacheKeyUtils.INST.getKey(defaultRule);
+        resilience4JPlugin = new Resilience4JPlugin(new CombinedExecutor(), new RateLimiterExecutor());
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        try {
+            StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, defaultRule)).expectSubscription().verifyComplete();
+            RateLimiter registered = Resilience4JRegistryFactory.rateLimiter(key, RateLimiterConfig.ofDefaults());
+            // the request registered it: the refresh period is the one of the default handle, not the resilience4j default
+            assertEquals(Duration.ofMillis(Constants.LIMIT_REFRESH_PERIOD), registered.getRateLimiterConfig().getLimitRefreshPeriod());
+            handler.removeSelector(selectorData);
+            assertNull(Resilience4JHandler.CACHED_HANDLE.get().obtainHandle(key));
+            // a leaked limiter would be returned as is, a removed one is created again
+            assertNotSame(registered, Resilience4JRegistryFactory.rateLimiter(key, RateLimiterConfig.ofDefaults()));
+        } finally {
+            handler.removeSelector(selectorData);
+        }
+    }
+
+    @Test
+    public void circuitBreakerFromCachedHandleTest() {
+        // no handle JSON on the rule: the configuration can only come from the cached handle
+        RuleData rule = new RuleData();
+        rule.setSelectorId("combinedSelector");
+        rule.setId("combinedRule");
+        Resilience4JHandle resilience4JHandle = new Resilience4JHandle();
+        resilience4JHandle.setCircuitEnable(Constants.CIRCUIT_ENABLE);
+        resilience4JHandle.setFailureRateThreshold(37F);
+        String key = CacheKeyUtils.INST.getKey(rule);
+        Resilience4JHandler.CACHED_HANDLE.get().cachedHandle(key, resilience4JHandle);
+        resilience4JPlugin = new Resilience4JPlugin(new CombinedExecutor(), new RateLimiterExecutor());
+        when(chain.execute(exchange)).thenReturn(Mono.fromRunnable(() -> exchange.getResponse().setStatusCode(HttpStatus.OK)));
+        SelectorData selectorData = mock(SelectorData.class);
+        try {
+            StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, rule)).expectSubscription().verifyComplete();
+            // the request registered the breaker, so the registry returns it whatever config is passed here
+            CircuitBreaker registered = Resilience4JRegistryFactory.circuitBreaker(key, CircuitBreakerConfig.ofDefaults());
+            assertEquals(37F, registered.getCircuitBreakerConfig().getFailureRateThreshold());
+        } finally {
+            Resilience4JHandler.CACHED_HANDLE.get().removeHandle(key);
+            Resilience4JRegistryFactory.remove(key);
         }
     }
 }

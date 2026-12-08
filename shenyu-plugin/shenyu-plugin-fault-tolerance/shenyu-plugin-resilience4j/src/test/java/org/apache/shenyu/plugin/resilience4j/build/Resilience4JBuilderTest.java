@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.resilience4j.build;
 
+import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.convert.rule.Resilience4JHandle;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.resilience4j.conf.Resilience4JConf;
@@ -44,5 +45,17 @@ public final class Resilience4JBuilderTest {
         Assertions.assertEquals(ID, resilience4JConf.getId());
         Assertions.assertNull(resilience4JConf.getCircuitBreakerConfig());
         Assertions.assertNotNull(resilience4JConf.getRateLimiterConfig());
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    public void testBuildFromRuleData() {
+        RuleData ruleData = new RuleData();
+        ruleData.setSelectorId("selector");
+        ruleData.setId("rule");
+        ruleData.setHandle("{\"circuitEnable\":\"1\"}");
+        Resilience4JConf resilience4JConf = Resilience4JBuilder.build(ruleData);
+        Assertions.assertEquals(ID, resilience4JConf.getId());
+        Assertions.assertNotNull(resilience4JConf.getCircuitBreakerConfig());
     }
 }
