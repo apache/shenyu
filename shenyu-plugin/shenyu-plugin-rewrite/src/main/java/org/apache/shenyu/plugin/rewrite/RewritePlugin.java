@@ -131,8 +131,10 @@ public class RewritePlugin extends AbstractShenyuPlugin {
 
     /**
      * Apply {@code replacement} like {@link Matcher#replaceAll(String)}, but treat an absent optional
-     * named group as empty text instead of the literal {@code "null"} that RE2J inserts for {@code ${name}}.
-     * A backslash-escaped {@code ${name}} stays literal.
+     * named group as empty text instead of the literal {@code "null"} that RE2J inserts for <code>${name}</code>.
+     * The replacement is expanded in a single pass with the same rules as RE2J's appendReplacement,
+     * so removing an absent named reference never joins the neighbouring template text into a new
+     * reference, and a backslash-escaped <code>${name}</code> stays literal.
      *
      * @param pattern compiled rewrite regex
      * @param input request path
@@ -145,68 +147,115 @@ public class RewritePlugin extends AbstractShenyuPlugin {
             return matcher.replaceAll(replacement);
         }
         final StringBuilder result = new StringBuilder();
+        int copied = 0;
         boolean matched = false;
         while (matcher.find()) {
             matched = true;
-            String expanded = replacement;
-            for (final String name : pattern.namedGroups().keySet()) {
-                if (Objects.isNull(matcher.group(name))) {
-                    expanded = blankUnescapedNamedReference(expanded, name);
-                }
-            }
-            matcher.appendReplacement(result, expanded);
+            result.append(input, copied, matcher.start());
+            appendExpandedReplacement(result, matcher, replacement);
+            copied = matcher.end();
         }
         if (!matched) {
             return input;
         }
-        matcher.appendTail(result);
+        result.append(input, copied, input.length());
         return result.toString();
     }
 
     /**
-     * Drop unescaped {@code ${name}} references for a group that did not participate.
-     * {@code String#replace} would also delete the token inside a backslash-escaped reference, and
-     * {@link Matcher#appendReplacement} would then treat the leftover backslash as an escape.
-     * An odd number of preceding backslashes escapes the dollar sign, matching appendReplacement.
+     * Expand one replacement template against the current match, following RE2J's
+     * appendReplacement: a backslash quotes the next character, {@code $n} inserts a numbered
+     * group and <code>${name}</code> inserts a named group. Unlike RE2J, an absent named group
+     * contributes empty text instead of {@code "null"}; an absent numbered group is already empty.
      *
-     * @param template rewrite template
-     * @param name named group that did not participate
-     * @return template with that unescaped reference removed
+     * @param result rewritten output
+     * @param matcher matcher positioned on the current match
+     * @param replacement rewrite template
      */
-    private static String blankUnescapedNamedReference(final String template, final String name) {
-        final String token = "${" + name + "}";
-        final StringBuilder expanded = new StringBuilder(template.length());
-        int start = 0;
-        int found = template.indexOf(token, start);
-        while (found >= 0) {
-            final int tokenEnd = found + token.length();
-            if (isEscapedDollar(template, found)) {
-                expanded.append(template, start, tokenEnd);
+    private static void appendExpandedReplacement(final StringBuilder result, final Matcher matcher,
+                                                  final String replacement) {
+        final int length = replacement.length();
+        int literalStart = 0;
+        int index = 0;
+        while (index < length - 1) {
+            final char current = replacement.charAt(index);
+            if (current == '\\') {
+                // Drop the backslash and copy the quoted character literally, as RE2J does.
+                result.append(replacement, literalStart, index);
+                literalStart = index + 1;
+                index += 2;
+            } else if (current == '$' && replacement.charAt(index + 1) >= '0' && replacement.charAt(index + 1) <= '9') {
+                result.append(replacement, literalStart, index);
+                final int last = appendNumberedGroup(result, matcher, replacement, index);
+                literalStart = last + 1;
+                index = last + 1;
+            } else if (current == '$' && replacement.charAt(index + 1) == '{') {
+                result.append(replacement, literalStart, index);
+                final int last = appendNamedGroup(result, matcher, replacement, index);
+                literalStart = last + 1;
+                index = last + 1;
             } else {
-                expanded.append(template, start, found);
+                index++;
             }
-            start = tokenEnd;
-            found = template.indexOf(token, start);
         }
-        expanded.append(template, start, template.length());
-        return expanded.toString();
+        result.append(replacement, literalStart, length);
     }
 
     /**
-     * Tell whether the dollar sign at {@code dollar} is escaped by a preceding backslash.
+     * Expand a {@code $n} reference, reading as many digits as still name an existing group.
      *
-     * @param template rewrite template
-     * @param dollar index of the dollar sign that opens a named reference
-     * @return true when an odd run of backslashes immediately precedes that dollar sign
+     * @param result rewritten output
+     * @param matcher matcher positioned on the current match
+     * @param replacement rewrite template
+     * @param dollar index of the dollar sign
+     * @return index of the last character of the consumed reference
      */
-    private static boolean isEscapedDollar(final String template, final int dollar) {
-        int slashCount = 0;
-        int cursor = dollar - 1;
-        while (cursor >= 0 && template.charAt(cursor) == '\\') {
-            slashCount++;
-            cursor--;
+    private static int appendNumberedGroup(final StringBuilder result, final Matcher matcher,
+                                           final String replacement, final int dollar) {
+        final int groupCount = matcher.groupCount();
+        int group = replacement.charAt(dollar + 1) - '0';
+        int index = dollar + 2;
+        while (index < replacement.length()) {
+            final char digit = replacement.charAt(index);
+            if (digit < '0' || digit > '9' || group * 10 + digit - '0' > groupCount) {
+                break;
+            }
+            group = group * 10 + digit - '0';
+            index++;
         }
-        return slashCount % 2 == 1;
+        if (group > groupCount) {
+            throw new IndexOutOfBoundsException("n > number of groups: " + group);
+        }
+        final String value = matcher.group(group);
+        if (Objects.nonNull(value)) {
+            result.append(value);
+        }
+        return index - 1;
+    }
+
+    /**
+     * Expand a <code>${name}</code> reference; an absent group contributes empty text.
+     *
+     * @param result rewritten output
+     * @param matcher matcher positioned on the current match
+     * @param replacement rewrite template
+     * @param dollar index of the dollar sign
+     * @return index of the closing brace
+     */
+    private static int appendNamedGroup(final StringBuilder result, final Matcher matcher,
+                                        final String replacement, final int dollar) {
+        int end = dollar + 2;
+        while (end < replacement.length() && replacement.charAt(end) != '}' && replacement.charAt(end) != ' ') {
+            end++;
+        }
+        if (end == replacement.length() || replacement.charAt(end) != '}') {
+            throw new IllegalArgumentException("named capture group is missing trailing '}'");
+        }
+        final String value = matcher.group(replacement.substring(dollar + 2, end));
+        if (Objects.nonNull(value)) {
+            result.append(value);
+        }
+        return end;
     }
 
     @Override
