@@ -21,10 +21,14 @@ import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.plugin.logging.common.handler.AbstractLogPluginDataHandler;
+import org.apache.shenyu.plugin.logging.kafka.cache.KafkaClientCache;
 import org.apache.shenyu.plugin.logging.kafka.client.KafkaLogCollectClient;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -75,6 +79,20 @@ public class LoggingKafkaPluginDataHandlerTest {
     public void testHandlerSelector() {
         loggingKafkaPluginDataHandler.handlerSelector(selectorData);
         Assertions.assertNotEquals(AbstractLogPluginDataHandler.getSelectApiConfigMap().toString(), "{}");
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"{}", "{\"topic\":\"test\", \"sampleRate\":\"1\"}"})
+    public void testHandlerSelectorWithClearedHandleDropsSelectorOverride(final String clearedHandle) {
+        loggingKafkaPluginDataHandler.handlerSelector(selectorData);
+        Assertions.assertNotNull(AbstractLogPluginDataHandler.getSelectApiConfigMap().get(selectorData.getId()));
+
+        selectorData.setHandle(clearedHandle);
+        loggingKafkaPluginDataHandler.handlerSelector(selectorData);
+
+        Assertions.assertNull(AbstractLogPluginDataHandler.getSelectApiConfigMap().get(selectorData.getId()));
+        Assertions.assertNull(KafkaClientCache.getInstance().getKafkaClient(selectorData.getId()));
     }
 
     @Test
