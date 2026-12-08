@@ -550,8 +550,9 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
     private Map<String, Object> postFenced(final FencedDomain domain, final String path, final Object request) {
         RuntimeException failure = null;
         for (String server : domain.servers) {
+            String accessToken = null;
             try {
-                String accessToken = this.accessToken.get(server);
+                accessToken = this.accessToken.get(server);
                 if (StringUtils.isBlank(accessToken)) {
                     throw new NullPointerException("accessToken is null");
                 }
@@ -559,7 +560,8 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
                         .add(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1)
                         .add(Constants.X_ACCESS_TOKEN, accessToken)
                         .build();
-                String body = OkHttpTools.getInstance().post(server.concat(path),
+                // Only a 401 is rejected by status: other non-success fencing responses carry their result code in the body.
+                String body = OkHttpTools.getInstance().postWithUnauthorizedCheck(server.concat(path),
                         GsonUtils.getInstance().toJson(request), headers);
                 Map<String, Object> response = GsonUtils.getInstance().convertToMap(body);
                 if (Objects.isNull(response) || StringUtils.isBlank(responseCode(response))) {
@@ -567,6 +569,7 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
                 }
                 return response;
             } catch (Exception ex) {
+                invalidateRejectedToken(server, accessToken, ex);
                 LOGGER.error("Fencing request to {} is fail, will retry. cause: {}", server, ex.getMessage());
                 if (Objects.isNull(failure)) {
                     failure = new RuntimeException(ex);
@@ -659,10 +662,7 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
                 RegisterUtils.doRegister(GsonUtils.getInstance().toJson(t), concat, type, accessToken);
                 // considering the situation of multiple clusters, we should continue to execute here
             } catch (Exception e) {
-                if (e instanceof HttpResponseException
-                        && ((HttpResponseException) e).getStatusCode() == HttpURLConnection.HTTP_UNAUTHORIZED) {
-                    invalidateRejectedToken(server, accessToken);
-                }
+                invalidateRejectedToken(server, accessToken, e);
                 LOGGER.error("Register admin url :{} is fail, will retry. cause:{}", server, e.getMessage());
                 if (Objects.isNull(failure)) {
                     failure = new RuntimeException(e);
@@ -689,10 +689,7 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
                 }
                 RegisterUtils.doHeartBeat(GsonUtils.getInstance().toJson(t), concat, Constants.HEARTBEAT, accessToken);
             } catch (Exception e) {
-                if (e instanceof HttpResponseException
-                        && ((HttpResponseException) e).getStatusCode() == HttpURLConnection.HTTP_UNAUTHORIZED) {
-                    invalidateRejectedToken(server, accessToken);
-                }
+                invalidateRejectedToken(server, accessToken, e);
                 LOGGER.error("HeartBeat admin url :{} is fail, will retry.", server, e);
                 if (Objects.isNull(failure)) {
                     failure = new RuntimeException(e);
@@ -719,10 +716,7 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
                 RegisterUtils.doUnregister(GsonUtils.getInstance().toJson(t), concat, accessToken);
                 // considering the situation of multiple clusters, we should continue to execute here
             } catch (Exception e) {
-                if (e instanceof HttpResponseException
-                        && ((HttpResponseException) e).getStatusCode() == HttpURLConnection.HTTP_UNAUTHORIZED) {
-                    invalidateRejectedToken(server, accessToken);
-                }
+                invalidateRejectedToken(server, accessToken, e);
                 failureCount++;
                 LOGGER.error("Unregister admin url :{} is fail.", server, e);
                 if (failureCount == serverList.size()) {
@@ -732,9 +726,12 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
         }
     }
 
-    private void invalidateRejectedToken(final String server, final String rejectedToken) {
-        if (StringUtils.isNotBlank(rejectedToken)) {
-            this.accessToken.asMap().remove(server, rejectedToken);
+    private void invalidateRejectedToken(final String server, final String sentToken, final Exception failure) {
+        boolean rejected = failure instanceof HttpResponseException
+                && ((HttpResponseException) failure).getStatusCode() == HttpURLConnection.HTTP_UNAUTHORIZED;
+        if (rejected && StringUtils.isNotBlank(sentToken)) {
+            // Conditional removal keeps a token that another thread refreshed after this request was sent.
+            this.accessToken.asMap().remove(server, sentToken);
         }
     }
 

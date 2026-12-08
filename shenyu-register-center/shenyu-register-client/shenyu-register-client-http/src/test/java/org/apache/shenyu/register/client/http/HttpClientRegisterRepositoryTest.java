@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.register.client.http;
 
+import com.github.benmanes.caffeine.cache.LoadingCache;
 import okhttp3.Headers;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.timer.TaskEntity;
@@ -585,6 +586,47 @@ public final class HttpClientRegisterRepositoryTest {
 
             verify(http, times(1)).post(eq(FIRST_SERVER + Constants.LOGIN_PATH), anyString());
             assertEquals(Arrays.asList(tokenOne, tokenOne), sentTokens);
+        }
+    }
+
+    @Test
+    public void unauthorizedShouldKeepTokenRefreshedSinceTheRequestWasSent() throws ReflectiveOperationException, IOException {
+        final OkHttpTools http = mock(OkHttpTools.class);
+        final String rejectedToken = "token-1";
+        final String refreshedToken = "token-2";
+        final List<String> sentTokens = new ArrayList<>();
+        try (MockedStatic<OkHttpTools> clients = mockStatic(OkHttpTools.class);
+                MockedStatic<RuntimeUtils> runtime = mockStatic(RuntimeUtils.class)) {
+            clients.when(OkHttpTools::getInstance).thenReturn(http);
+            runtime.when(() -> RuntimeUtils.listenByOther(anyInt())).thenReturn(false);
+            when(http.post(eq(FIRST_SERVER + Constants.LOGIN_PATH), anyString()))
+                    .thenReturn("{\"code\":200,\"data\":{\"token\":\"token-1\"}}",
+                            "{\"code\":200,\"data\":{\"token\":\"token-3\"}}");
+            HttpClientRegisterRepository actual = new HttpClientRegisterRepository(config(FIRST_SERVER));
+            Field tokenField = HttpClientRegisterRepository.class.getDeclaredField("accessToken");
+            tokenField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            LoadingCache<String, String> tokens = (LoadingCache<String, String>) tokenField.get(actual);
+            when(http.postWithStatusCheck(eq(FIRST_SERVER + Constants.URI_PATH), anyString(), any(Headers.class)))
+                    .thenAnswer(invocation -> {
+                        Headers headers = invocation.getArgument(2);
+                        String token = headers.get(Constants.X_ACCESS_TOKEN);
+                        sentTokens.add(token);
+                        if (rejectedToken.equals(token)) {
+                            // another thread replaces the token while this request is in flight
+                            tokens.put(FIRST_SERVER, refreshedToken);
+                            throw new HttpResponseException(HttpURLConnection.HTTP_UNAUTHORIZED);
+                        }
+                        return Constants.SUCCESS;
+                    });
+
+            URIRegisterDTO dto = uriRegisterDTO();
+            assertThrows(RuntimeException.class, () -> actual.sendHeartbeat(dto));
+            assertEquals(refreshedToken, tokens.getIfPresent(FIRST_SERVER));
+            assertDoesNotThrow(() -> actual.sendHeartbeat(dto));
+
+            verify(http, times(1)).post(eq(FIRST_SERVER + Constants.LOGIN_PATH), anyString());
+            assertEquals(Arrays.asList(rejectedToken, refreshedToken), sentTokens);
         }
     }
 
