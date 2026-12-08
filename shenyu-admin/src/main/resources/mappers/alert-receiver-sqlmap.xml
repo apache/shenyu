@@ -50,7 +50,7 @@
         <result column="date_created" jdbcType="TIMESTAMP" property="dateCreated"/>
         <result column="date_updated" jdbcType="TIMESTAMP" property="dateUpdated"/>
     </resultMap>
-    <!-- auto-mapping applies no type handler to the JSON columns, so levels and labels are mapped explicitly -->
+    <!-- levels and labels are mapped explicitly: the pg and og profiles replace mybatis.type-handlers-package, so auto-mapping finds no handler for the JSON columns there -->
     <resultMap id="DtoResultMap" type="org.apache.shenyu.alert.model.AlertReceiverDTO" autoMapping="true">
         <id column="id" jdbcType="VARCHAR" property="id"/>
         <result column="labels" jdbcType="VARCHAR" property="labels" javaType="java.util.Map" typeHandler="org.apache.shenyu.admin.mybatis.handler.MapStringTypeHandler"/>
