@@ -20,7 +20,6 @@ package org.apache.shenyu.springboot.starter.plugin.httpclient;
 import io.netty.channel.ChannelOption;
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import io.netty.handler.timeout.IdleStateHandler;
-import io.netty.handler.timeout.ReadTimeoutHandler;
 import io.netty.handler.timeout.WriteTimeoutHandler;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -77,12 +76,20 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
 
     private final ServerProperties serverProperties;
 
+    private final String providerName;
+
     public HttpClientFactory(final HttpClientProperties httpClientProperties,
                              final LoopResources loopResources,
                              final ServerProperties serverProperties) {
+        this(httpClientProperties, loopResources, serverProperties, null);
+    }
+
+    HttpClientFactory(final HttpClientProperties httpClientProperties, final LoopResources loopResources,
+                      final ServerProperties serverProperties, final String providerName) {
         this.properties = httpClientProperties;
         this.loopResources = loopResources;
         this.serverProperties = serverProperties;
+        this.providerName = providerName;
     }
 
     @Override
@@ -140,7 +147,8 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
     protected HttpClient createInstance() {
         // configure pool resources.
         HttpClientProperties.Pool pool = properties.getPool();
-        ConnectionProvider connectionProvider = buildConnectionProvider(pool);
+        String name = Objects.isNull(providerName) ? pool.getName() : providerName;
+        ConnectionProvider connectionProvider = buildConnectionProvider(pool, name);
         return configureClient(HttpClient.create(connectionProvider), pool);
     }
 
@@ -165,9 +173,12 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
             connection.addHandlerLast(new IdleStateHandler(properties.getReaderIdleTime(), properties.getWriterIdleTime(), properties.getAllIdleTime(), TimeUnit.MILLISECONDS));
             connection.addHandlerLast(new WriteTimeoutHandler(properties.getWriteTimeout(), TimeUnit.MILLISECONDS));
             if (properties.getReadTimeout() > 0) {
-                connection.addHandlerLast(new ReadTimeoutHandler(properties.getReadTimeout(), TimeUnit.MILLISECONDS));
+                ResponseBodyIdleTimeoutHandler.addReadTimeout(connection, properties.getReadTimeout());
             }
-        });
+        }).doOnResponse(ResponseBodyIdleTimeoutHandler::onResponse);
+        if (properties.getReadTimeout() > 0) {
+            httpClient = httpClient.doOnRequest((request, connection) -> Http2ReadTimeoutHandler.registerStream(connection));
+        }
         if (Objects.nonNull(loopResources)) {
             httpClient = httpClient.runOn(loopResources);
         }
@@ -287,13 +298,17 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
     }
 
     ConnectionProvider buildConnectionProvider(final HttpClientProperties.Pool pool) {
+        return buildConnectionProvider(pool, pool.getName());
+    }
+
+    private ConnectionProvider buildConnectionProvider(final Pool pool, final String name) {
         if (pool.getType() == HttpClientProperties.Pool.PoolType.DISABLED) {
             return ConnectionProvider.newConnection();
         } else {
             if (pool.getMetrics() && !ClassUtils.isPresent("io.micrometer.core.instrument.Metrics", ClassUtils.getDefaultClassLoader())) {
                 throw new IllegalStateException("pool.metrics requires micrometer-core on the classpath");
             }
-            ConnectionProvider.Builder builder = ConnectionProvider.builder(pool.getName());
+            ConnectionProvider.Builder builder = ConnectionProvider.builder(name);
             if (pool.getType() == HttpClientProperties.Pool.PoolType.FIXED) {
                 // reactor remove fixed pool by fixed method from 0.9.4
                 // reason: https://github.com/reactor/reactor-netty/issues/1499 and https://github.com/reactor/reactor-netty/issues/1960

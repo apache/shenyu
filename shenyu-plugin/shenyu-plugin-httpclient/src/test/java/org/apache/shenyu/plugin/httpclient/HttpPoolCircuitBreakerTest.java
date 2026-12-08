@@ -110,13 +110,14 @@ class HttpPoolCircuitBreakerTest {
             assertNull(fixture.breaker.acquireHalfOpenProbe(fixture.key));
 
             assertPoolRejection(rejected.recordOutcome(fixture.send("/ok", true)));
+            await(() -> !"PROBE_IN_FLIGHT".equals(fixture.breaker.inspectAdmission(fixture.key).phase()));
+            assertEquals("PROBE_ELIGIBLE", fixture.breaker.inspectAdmission(fixture.key).phase());
             fixture.release.tryEmitEmpty();
             active.get(10, SECONDS);
             pending.get(10, SECONDS);
 
-            // Once the retry window expires a new probe can run, and only a real success closes the breaker.
+            // The next acquired probe can confirm recovery as soon as the pool is available.
             assertTrue(fixture.breaker.isBlocking(fixture.key));
-            fixture.expireOpenWindow();
             HalfOpenProbe recovered = fixture.breaker.acquireHalfOpenProbe(fixture.key);
             assertNotNull(recovered);
             recovered.recordOutcome(fixture.send("/ok", true)).block(TEST_TIMEOUT);

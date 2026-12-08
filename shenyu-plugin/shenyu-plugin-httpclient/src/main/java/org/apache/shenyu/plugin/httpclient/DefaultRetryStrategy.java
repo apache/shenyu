@@ -26,7 +26,6 @@ import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.RequestUrlUtils;
-import org.apache.shenyu.plugin.base.circuitbreaker.LocalPoolRejectionException;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.LoadbalancerUtils;
 import org.apache.shenyu.plugin.base.utils.UpstreamAttemptOwner;
@@ -35,6 +34,7 @@ import org.apache.shenyu.plugin.httpclient.exception.ShenyuTimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.apache.shenyu.plugin.base.circuitbreaker.ShenyuLocalRejectException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
@@ -118,6 +118,10 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
                            final int retryTimes, final Duration backoff, final Predicate<Throwable> retryFilter) {
         final Set<URI> exclude = new HashSet<>(Collections.singletonList(Objects.requireNonNull(exchange.getAttribute(Constants.HTTP_URI))));
         final UpstreamAttemptOwner owner = exchange.getAttribute(UpstreamAttemptOwner.ATTRIBUTE);
+        // a gateway-local rejection (e.g. the request-body limit) is not an upstream
+        // failure: failover must not consume a retry on it and the exhausted-retries
+        // mapping must not replace it with a 503 that would count toward the breaker
+        final Predicate<Throwable> retryable = th -> !(th instanceof ShenyuLocalRejectException) && retryFilter.test(th);
         Mono<R> result = rememberPrimaryFailure(clientResponse, exchange);
         if (Objects.nonNull(owner)) {
             // Bind the release to the initial attempt itself, not to the composed failover chain:
@@ -131,7 +135,7 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             });
         }
         for (int i = 0; i < retryTimes; i++) {
-            result = result.onErrorResume(retryFilter, th -> backoff.isZero()
+            result = result.onErrorResume(retryable, th -> backoff.isZero()
                     ? resend(exchange, duration, exclude)
                     : Mono.delay(backoff).flatMap(ignored -> resend(exchange, duration, exclude)));
         }
@@ -159,7 +163,7 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
 
     private Mono<R> rememberPrimaryFailure(final Mono<R> primary, final ServerWebExchange exchange) {
         return primary.doOnError(error -> exchange.getAttributes().put(UpstreamCircuitBreaker.INITIAL_FAILOVER_LOCAL_REJECTION,
-                LocalPoolRejectionException.isLocalRejection(error)));
+                UpstreamCircuitBreaker.isLocalReject(error)));
     }
 
     private Mono<R> mapFailoverErrors(final Mono<R> response) {

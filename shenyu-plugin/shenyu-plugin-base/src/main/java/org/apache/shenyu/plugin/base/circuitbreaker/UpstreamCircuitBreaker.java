@@ -207,12 +207,31 @@ public final class UpstreamCircuitBreaker {
     }
 
     /**
+     * Inspect ordinary admission and recovery without claiming a recovery probe.
+     * @param key the existing selector and upstream key
+     * @return the gateway-local phase and the remaining open wait in milliseconds
+     */
+    public Admission inspectAdmission(final String key) {
+        CircuitBreakerState state = breakers.get(key);
+        return Objects.isNull(state) ? Admission.ALLOWED : state.inspectAdmission();
+    }
+
+    /**
      * Remove the state for the given key, mainly for testing.
      *
      * @param key the breaker key
      */
     public void reset(final String key) {
         this.breakers.remove(key);
+    }
+
+    /**
+     * Whether an attempt was rejected by the gateway before contacting the upstream.
+     * @param error the attempt failure
+     * @return true for explicitly marked gateway rejections
+     */
+    public static boolean isLocalReject(final Throwable error) {
+        return error instanceof ShenyuLocalRejectException || LocalPoolRejectionException.isLocalRejection(error);
     }
 
     /**
@@ -242,7 +261,7 @@ public final class UpstreamCircuitBreaker {
             CircuitBreakerState initial = INSTANCE.breakers.get(key);
             long generation = Objects.isNull(initial) ? 0 : initial.getGeneration();
             final AtomicBoolean localRejection = new AtomicBoolean();
-            return source.doOnError(LocalPoolRejectionException::isLocalRejection, ignored -> localRejection.set(true)).doFinally(signal -> {
+            return source.doOnError(error -> localRejection.set(isLocalReject(error))).doFinally(signal -> {
                 if (signal != SignalType.ON_COMPLETE && signal != SignalType.ON_ERROR) {
                     return;
                 }
@@ -295,6 +314,19 @@ public final class UpstreamCircuitBreaker {
     }
 
     /**
+     * Read-only recovery observation. The remaining wait is meaningful only in WAITING.
+     * @param phase ordinary admission or recovery phase
+     * @param remainingWaitMillis remaining wait before a recovery probe may compete
+     */
+    public record Admission(String phase, long remainingWaitMillis) {
+        private static final Admission ALLOWED = new Admission("ORDINARY_ALLOWED", 0);
+
+        private static final Admission ELIGIBLE = new Admission("PROBE_ELIGIBLE", 0);
+
+        private static final Admission PROBING = new Admission("PROBE_IN_FLIGHT", 0);
+    }
+
+    /**
      * A recovery request's exclusive permission and terminal-signal recorder.
      */
     public final class HalfOpenProbe {
@@ -319,11 +351,23 @@ public final class UpstreamCircuitBreaker {
          * @return the request with probe outcome recording
          */
         public <T> Mono<T> recordOutcome(final Mono<T> source) {
-            return source.doFinally(signal -> {
-                if (breakers.get(key) == state) {
-                    state.recordProbeOutcome(generation, signal);
-                }
-            });
+            final AtomicBoolean localReject = new AtomicBoolean(false);
+            return source
+                    .doOnError(error -> localReject.set(isLocalReject(error)))
+                    .doFinally(signal -> {
+                        if (breakers.get(key) != state) {
+                            return;
+                        }
+                        if (localReject.get()) {
+                            // the gateway rejected the probe before it reached the upstream
+                            // (e.g. an oversized body): an invalid probe, not a failed one —
+                            // release the slot without changing the breaker state so a real
+                            // request can still probe recovery
+                            state.releaseProbe(generation);
+                            return;
+                        }
+                        state.recordProbeOutcome(generation, signal);
+                    });
         }
     }
 
@@ -371,6 +415,17 @@ public final class UpstreamCircuitBreaker {
 
         synchronized boolean isBlocking() {
             return !isRequestAllowed();
+        }
+
+        synchronized Admission inspectAdmission() {
+            if (state == State.CLOSED) {
+                return Admission.ALLOWED;
+            }
+            if (state == State.HALF_OPEN) {
+                return Admission.PROBING;
+            }
+            long remaining = halfOpenWaitMillis - (System.currentTimeMillis() - openedAtMillis);
+            return remaining > 0 ? new Admission("WAITING", remaining) : Admission.ELIGIBLE;
         }
 
         synchronized boolean tryAcquireHalfOpen() {
@@ -427,13 +482,21 @@ public final class UpstreamCircuitBreaker {
             }
         }
 
+        synchronized void releaseProbe(final long expectedGeneration) {
+            if (state == State.HALF_OPEN && generation == expectedGeneration) {
+                // return to OPEN with the wait window already elapsed, so the next request
+                // can immediately acquire a fresh probe
+                state = State.OPEN;
+                openedAtMillis = System.currentTimeMillis() - halfOpenWaitMillis;
+            }
+        }
+
         synchronized void recordProbeOutcome(final long expectedGeneration, final SignalType signal) {
             if (state == State.HALF_OPEN && generation == expectedGeneration) {
                 if (signal == SignalType.ON_COMPLETE) {
                     recordSuccess();
                 } else if (signal == SignalType.ON_ERROR || signal == SignalType.CANCEL) {
-                    // A local pool rejection supplies no evidence of recovery. Release the probe
-                    // and back off so a saturated pool does not admit a stream of new probes.
+                    // A failed or cancelled upstream attempt leaves recovery unconfirmed.
                     open();
                 }
             }
