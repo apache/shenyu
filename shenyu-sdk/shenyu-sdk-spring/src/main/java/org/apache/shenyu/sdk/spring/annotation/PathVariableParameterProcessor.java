@@ -30,6 +30,7 @@ import java.lang.annotation.Annotation;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * {@link PathVariable} parameter processor.
@@ -37,6 +38,8 @@ import java.util.regex.Matcher;
 public class PathVariableParameterProcessor implements AnnotatedParameterProcessor {
 
     private static final Class<PathVariable> ANNOTATION = PathVariable.class;
+
+    private static final Pattern PERCENT_ESCAPE = Pattern.compile("%[0-9A-Fa-f]{2}");
 
     @Override
     public Class<? extends Annotation> getAnnotationType() {
@@ -77,6 +80,11 @@ public class PathVariableParameterProcessor implements AnnotatedParameterProcess
     }
 
     private static String encodePathVariable(final String raw) {
+        // A value that is already a valid path, such as one the caller percent-encoded, is sent unchanged as before: encoding it again would turn %20 into %2520.
+        String withoutEscapes = PERCENT_ESCAPE.matcher(raw).replaceAll("");
+        if (withoutEscapes.equals(UriUtils.encodePath(withoutEscapes, StandardCharsets.UTF_8))) {
+            return raw;
+        }
         // Preserve '/' to match OpenFeign's default decodeSlash=true and keep multi-segment path variables working.
         return UriUtils.encodePath(raw, StandardCharsets.UTF_8);
     }

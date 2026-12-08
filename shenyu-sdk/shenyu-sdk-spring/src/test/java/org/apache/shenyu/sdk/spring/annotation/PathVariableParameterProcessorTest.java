@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -123,6 +124,40 @@ public class PathVariableParameterProcessorTest {
         this.request = ShenyuRequest.create(ShenyuRequest.HttpMethod.POST, backslashTemplate.getUrl() + backslashTemplate.getPath(), Maps.newHashMap(), "", "test", backslashTemplate);
         processor.processArgument(request, path, "a\\b");
         assertTrue(request.getUrl().contains("/a%5Cb"), "backslash value must be percent-encoded");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "a%20b, a%20b",
+        "a%2Fb, a%2Fb",
+        "a%2fb/c, a%2fb/c",
+        "a+b;c=d, a+b;c=d",
+        "100%, 100%25",
+        "%zz, %25zz",
+        "a b, a%20b",
+        "a b%20c, a%20b%2520c"
+    })
+    public void processArgumentKeepsAlreadyEncodedValueTest(final String value, final String expected) {
+        final PathVariable path = spy(PathVariable.class);
+        when(path.value()).thenReturn("id");
+
+        this.request = newIdRequest();
+        processor.processArgument(request, path, value);
+        assertEquals("/url/a/b/id/" + expected, request.getUrl(), "String form");
+
+        when(path.value()).thenReturn("");
+        this.request = newIdRequest();
+        Map<String, String> pathParam = Maps.newHashMap();
+        pathParam.put("id", value);
+        processor.processArgument(request, path, pathParam);
+        assertEquals("/url/a/b/id/" + expected, request.getUrl(), "Map form");
+    }
+
+    private static ShenyuRequest newIdRequest() {
+        final RequestTemplate template = new RequestTemplate();
+        template.setUrl("/url/a/b");
+        template.setPath("/id/{id}");
+        return ShenyuRequest.create(ShenyuRequest.HttpMethod.POST, template.getUrl() + template.getPath(), Maps.newHashMap(), "", "test", template);
     }
 
     @Test
