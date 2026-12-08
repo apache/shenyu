@@ -39,6 +39,7 @@ import org.apache.shenyu.registry.api.event.ChangedEventListener;
 import org.apache.shenyu.registry.api.path.InstancePathConstants;
 import org.apache.shenyu.spi.Join;
 import org.apache.zookeeper.CreateMode;
+import org.apache.zookeeper.KeeperException;
 import org.apache.zookeeper.WatchedEvent;
 import org.apache.zookeeper.data.Stat;
 import org.slf4j.Logger;
@@ -46,14 +47,13 @@ import org.slf4j.LoggerFactory;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 /**
  * The type Zookeeper instance register repository.
@@ -127,11 +127,6 @@ public class ZookeeperInstanceRegisterRepository implements ShenyuInstanceRegist
     public List<InstanceEntity> selectInstances(final String selectKey) {
         try {
             final String watchKey = buildInstancePath(selectKey);
-            final Function<List<String>, List<InstanceEntity>> getInstanceRegisterFun = childrenList -> childrenList.stream()
-                    .map(childPath -> buildInstanceEntity(watchKey, childPath))
-                    .filter(Objects::nonNull)
-                    .collect(Collectors.toList());
-
             final List<InstanceEntity> cachedInstances = watcherInstanceRegisterMap.get(selectKey);
             if (Objects.nonNull(cachedInstances)) {
                 return cachedInstances;
@@ -144,7 +139,13 @@ public class ZookeeperInstanceRegisterRepository implements ShenyuInstanceRegist
                         String path = Objects.isNull(event.getPath()) ? watchKey : event.getPath();
                         List<String> childrenList = StringUtils.isNotBlank(path) ? client.subscribeChildrenChanges(path, this)
                                 : Collections.emptyList();
-                        watcherInstanceRegisterMap.put(selectKey, getInstanceRegisterFun.apply(childrenList));
+                        final SnapshotResult snapshot = buildSnapshot(watchKey, childrenList);
+                        if (snapshot.complete) {
+                            watcherInstanceRegisterMap.put(selectKey, snapshot.instances);
+                        } else {
+                            // Clear stale cache so the next lookup retries instead of pinning a partial list.
+                            watcherInstanceRegisterMap.remove(selectKey);
+                        }
                     } catch (Exception e) {
                         watcherInstanceRegisterMap.remove(selectKey);
                         LOGGER.error("zookeeper registry client subscribeChildrenChanges watch interrupt error:", e);
@@ -152,9 +153,11 @@ public class ZookeeperInstanceRegisterRepository implements ShenyuInstanceRegist
                 }
             });
 
-            final List<InstanceEntity> instanceEntities = getInstanceRegisterFun.apply(childrenPathList);
-            watcherInstanceRegisterMap.put(selectKey, instanceEntities);
-            return instanceEntities;
+            final SnapshotResult snapshot = buildSnapshot(watchKey, childrenPathList);
+            if (snapshot.complete) {
+                watcherInstanceRegisterMap.put(selectKey, snapshot.instances);
+            }
+            return snapshot.instances;
         } catch (Exception e) {
             LOGGER.error("zookeeper registry client selectInstances error:", e);
             return Collections.emptyList();
@@ -226,15 +229,46 @@ public class ZookeeperInstanceRegisterRepository implements ShenyuInstanceRegist
         }
     }
 
-    private InstanceEntity buildInstanceEntity(final String watchKey, final String childPath) {
-        final String nodePath = InstancePathConstants.buildRealNode(watchKey, childPath);
-        final String instanceRegisterJsonStr;
-        try {
-            instanceRegisterJsonStr = client.get(nodePath);
-        } catch (Exception e) {
-            LOGGER.warn("zookeeper registry failed to read instance node {}", nodePath, e);
-            return null;
+    private SnapshotResult buildSnapshot(final String watchKey, final List<String> childrenList) {
+        if (Objects.isNull(childrenList) || childrenList.isEmpty()) {
+            return new SnapshotResult(Collections.emptyList(), true);
         }
+        final List<InstanceEntity> instances = new ArrayList<>(childrenList.size());
+        boolean complete = true;
+        for (String childPath : childrenList) {
+            final String nodePath = InstancePathConstants.buildRealNode(watchKey, childPath);
+            final String instanceRegisterJsonStr;
+            try {
+                instanceRegisterJsonStr = client.get(nodePath);
+            } catch (Exception e) {
+                if (isNoNodeException(e)) {
+                    LOGGER.warn("zookeeper registry skipped vanished instance node {}", nodePath, e);
+                } else {
+                    complete = false;
+                    LOGGER.warn("zookeeper registry failed to read instance node {}", nodePath, e);
+                }
+                continue;
+            }
+            final InstanceEntity instanceEntity = buildInstanceEntity(nodePath, instanceRegisterJsonStr);
+            if (Objects.nonNull(instanceEntity)) {
+                instances.add(instanceEntity);
+            }
+        }
+        return new SnapshotResult(instances, complete);
+    }
+
+    private boolean isNoNodeException(final Throwable throwable) {
+        Throwable current = throwable;
+        while (Objects.nonNull(current)) {
+            if (current instanceof KeeperException.NoNodeException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    private InstanceEntity buildInstanceEntity(final String nodePath, final String instanceRegisterJsonStr) {
         if (StringUtils.isBlank(instanceRegisterJsonStr)) {
             LOGGER.warn("zookeeper registry ignored empty instance node {}", nodePath);
             return null;
@@ -244,11 +278,11 @@ public class ZookeeperInstanceRegisterRepository implements ShenyuInstanceRegist
             return null;
         }
         URI uri = getURI(instanceRegisterJsonStr, instanceEntity.getPort(), instanceEntity.getHost());
-        if (Objects.isNull(uri)) {
+        if (Objects.isNull(uri) && StringUtils.isBlank(instanceEntity.getHost())) {
             uri = resolveFallbackUri(instanceRegisterJsonStr);
         }
         if (Objects.isNull(uri)) {
-            LOGGER.warn("zookeeper registry ignored incomplete instance node {}", nodePath);
+            LOGGER.warn("zookeeper registry ignored incomplete or invalid instance node {}", nodePath);
             return null;
         }
         instanceEntity.setUri(uri);
@@ -295,7 +329,12 @@ public class ZookeeperInstanceRegisterRepository implements ShenyuInstanceRegist
         }
         String scheme = (instanceRegisterJsonStr.contains("https") || instanceRegisterJsonStr.contains("HTTPS")) ? "https" : "http";
         String uri = String.format("%s://%s:%s", scheme, host, port);
-        return URI.create(uri);
+        try {
+            return URI.create(uri);
+        } catch (IllegalArgumentException e) {
+            LOGGER.warn("zookeeper registry ignored invalid instance uri: {}", uri, e);
+            return null;
+        }
     }
 
     @Override
@@ -321,5 +360,21 @@ public class ZookeeperInstanceRegisterRepository implements ShenyuInstanceRegist
         String host = instance.getHost();
         int port = instance.getPort();
         return String.join(Constants.COLONS, host, Integer.toString(port));
+    }
+
+    /**
+     * Snapshot result distinguishing complete snapshots (including vanished NoNode entries)
+     * from incomplete snapshots caused by transient read errors.
+     */
+    private static final class SnapshotResult {
+
+        private final List<InstanceEntity> instances;
+
+        private final boolean complete;
+
+        private SnapshotResult(final List<InstanceEntity> instances, final boolean complete) {
+            this.instances = instances;
+            this.complete = complete;
+        }
     }
 }
