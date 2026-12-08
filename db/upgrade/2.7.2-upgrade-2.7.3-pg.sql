@@ -102,6 +102,12 @@ CREATE INDEX IF NOT EXISTS idx_fencing_domain_session
 ALTER TABLE public.dashboard_user ADD COLUMN token_version int4 NOT NULL DEFAULT 0;
 COMMENT ON COLUMN public.dashboard_user.token_version IS 'token version used to revoke issued JWTs';
 
+-- Add AI Proxy selector fields for vendor-native requests.
+INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj")
+VALUES ('1898454000000000001', '50', 'mode', 'mode', 2, 1, 16, '{"required":"0","defaultValue":"converted","placeholder":"converted / passthrough","rule":""}');
+INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj")
+VALUES ('1898454000000000002', '50', 'stripPrefix', 'stripPrefix', 2, 1, 17, '{"required":"0","placeholder":"/claude","rule":""}');
+
 -- Add the opt-in rate limiter backend-failure policy selector.
 INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj", "date_created", "date_updated")
 VALUES ('1890000000000000001', '4', 'backendFailurePolicy', 'backendFailurePolicy', 3, 2, 5, '{"required":"0","defaultValue":"ALLOW","rule":""}', '2026-10-30 00:00:00', '2026-10-30 00:00:00');
@@ -109,3 +115,27 @@ INSERT INTO "public"."shenyu_dict" ("id", "type", "dict_code", "dict_name", "dic
 VALUES ('1890000000000000002', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_ALLOW', 'ALLOW', 'ALLOW', 'Allow requests when the Redis backend fails', 0, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00');
 INSERT INTO "public"."shenyu_dict" ("id", "type", "dict_code", "dict_name", "dict_value", "desc", "sort", "enabled", "date_created", "date_updated")
 VALUES ('1890000000000000003', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_REJECT', 'REJECT', 'REJECT', 'Reject requests when the Redis backend fails', 1, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00');
+
+-- Namespace-scoped role bindings. user_role keeps the global bindings.
+CREATE TABLE IF NOT EXISTS "public"."namespace_user_role" (
+  "id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "namespace_id" varchar(50) COLLATE "pg_catalog"."default" NOT NULL,
+  "user_id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "role_id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "date_created" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone),
+  "date_updated" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone),
+  CONSTRAINT "namespace_user_role_pkey" PRIMARY KEY ("id")
+);
+COMMENT ON COLUMN "public"."namespace_user_role"."id" IS 'primary key id';
+COMMENT ON COLUMN "public"."namespace_user_role"."namespace_id" IS 'namespace_id';
+COMMENT ON COLUMN "public"."namespace_user_role"."user_id" IS 'user primary key';
+COMMENT ON COLUMN "public"."namespace_user_role"."role_id" IS 'role primary key';
+COMMENT ON COLUMN "public"."namespace_user_role"."date_created" IS 'create time';
+COMMENT ON COLUMN "public"."namespace_user_role"."date_updated" IS 'update time';
+COMMENT ON TABLE "public"."namespace_user_role" IS 'namespace user and role bind table';
+CREATE UNIQUE INDEX IF NOT EXISTS "uk_namespace_user_role_ns_user_role" ON "public"."namespace_user_role" USING btree ("namespace_id", "user_id", "role_id");
+CREATE INDEX IF NOT EXISTS "idx_namespace_user_role_user_ns" ON "public"."namespace_user_role" USING btree ("user_id", "namespace_id");
+
+-- Optional Divide response-body idle interval in milliseconds.
+INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj", "date_created", "date_updated")
+VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}', '2026-11-24 00:00:00', '2026-11-24 00:00:00');

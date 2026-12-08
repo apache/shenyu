@@ -32,6 +32,7 @@ import org.apache.shenyu.plugin.websocket.context.WebSocketShenyuContextDecorato
 import org.apache.shenyu.plugin.websocket.handler.WebSocketPluginDataHandler;
 import org.apache.shenyu.plugin.websocket.handler.WebSocketUpstreamDataHandler;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -78,27 +79,29 @@ public class WebSocketPluginConfiguration {
      * Reactor netty web socket client.
      *
      * @param shenyuConfig the shenyu config
-     * @param httpClient   the http client
+     * @param httpClient the default or application-supplied http client
+     * @param websocketClient the dedicated WebSocket upstream client, when available
      * @return the reactor netty web socket client
      */
     @Bean
     public ReactorNettyWebSocketClient reactorNettyWebSocketClient(final ShenyuConfig shenyuConfig,
-                                                                   final ObjectProvider<HttpClient> httpClient) {
+                                                                   final ObjectProvider<HttpClient> httpClient,
+                                                                   @Qualifier("shenyuWebSocketHttpClient") final ObjectProvider<HttpClient> websocketClient) {
         Supplier<WebsocketClientSpec.Builder> builder = () -> WebsocketClientSpec.builder()
                 .maxFramePayloadLength(shenyuConfig.getWebsocket().getMaxFramePayloadSize() * Constants.BYTES_PER_MB)
                 .handlePing(shenyuConfig.getWebsocket().getEnableProxyPing());
         return new ReactorNettyWebSocketClient(
-                webSocketHttpClient(httpClient.getIfAvailable(HttpClient::create)), builder);
+                webSocketHttpClient(websocketClient.getIfAvailable(() -> httpClient.getIfAvailable(HttpClient::create))), builder);
     }
 
     /**
-     * Remove the HTTP request/response timeout handlers from a shared client used for WebSocket connections.
+     * Remove HTTP channel timeout handlers from the client used for WebSocket connections.
      *
-     * <p>The shared {@code HttpClient} installs idle/read/write timeouts that are meant for short
+     * <p>The HTTP client factory installs idle/read/write timeouts that are meant for short
      * request/response exchanges. A proxied WebSocket is long-lived, so those handlers must not tear it
-     * down while keeping the shared client's SSL, proxy and connection-pool configuration.</p>
+     * down while keeping the client's SSL, proxy and connection-pool configuration.</p>
      *
-     * @param httpClient the shared http client
+     * @param httpClient the upstream http client
      * @return the http client to use for WebSocket connections
      */
     static HttpClient webSocketHttpClient(final HttpClient httpClient) {

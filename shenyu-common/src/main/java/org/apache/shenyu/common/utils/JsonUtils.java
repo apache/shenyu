@@ -172,7 +172,7 @@ public final class JsonUtils {
     public static Optional<Map<String, Object>> tryJsonToMap(final String json) {
         try {
             final MapType mapType = MAPPER.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class);
-            return Optional.of(MAPPER.readValue(json, mapType));
+            return Optional.ofNullable(MAPPER.readValue(json, mapType));
         } catch (IOException e) {
             return Optional.empty();
         }
