@@ -24,7 +24,7 @@ import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyConfigService;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProvider;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiCompatible;
@@ -49,7 +49,10 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.ShenyuAiRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransportProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
+import org.apache.shenyu.plugin.api.credential.OutboundCredentialProvider;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -57,6 +60,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.publisher.Flux;
 
 import java.time.Duration;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
@@ -77,6 +81,17 @@ class AiProxyPluginConfigurationTest {
             .withConfiguration(AutoConfigurations.of(
                     ConfigurationPropertiesAutoConfiguration.class,
                     AiProxyPluginConfiguration.class));
+
+    @Test
+    void createsOnlyOptedInManagedCredentialResources(final @TempDir Path directory) {
+        contextRunner.run(context -> org.assertj.core.api.Assertions.assertThat(context)
+                .doesNotHaveBean(OutboundCredentialProvider.class).doesNotHaveBean(AiSelectorCredentials.class));
+        contextRunner.withPropertyValues("shenyu.plugins.ai.proxy.credential-directory=" + directory).run(context ->
+                org.assertj.core.api.Assertions.assertThat(context).hasSingleBean(OutboundCredentialProvider.class).hasSingleBean(AiSelectorCredentials.class));
+        contextRunner.withBean(OutboundCredentialProvider.class, () -> target -> {
+            throw new IllegalStateException("no test source mounted");
+        }).run(context -> org.assertj.core.api.Assertions.assertThat(context).hasSingleBean(AiSelectorCredentials.class));
+    }
 
     @Test
     void exactResponseCacheIsDisabledByDefaultAndBindsExplicitLimits() {
