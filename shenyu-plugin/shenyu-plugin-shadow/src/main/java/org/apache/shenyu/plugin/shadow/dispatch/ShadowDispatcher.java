@@ -133,7 +133,9 @@ public final class ShadowDispatcher implements AutoCloseable {
      * caller, so the copy must release each one or the pooled direct memory
      * leaks once per sampled response. The client decodes compressed responses,
      * so this bound applies to the decoded bytes; once the copy is truncated the
-     * remaining response is cancelled instead of being drained.</p>
+     * remaining response is cancelled instead of being drained. Cancelling a
+     * partially read response closes its connection, so a truncated sample is
+     * not reused for keep-alive.</p>
      */
     static Mono<Void> consume(final ClientResponse response, final ShadowBodyCapture capture) {
         return response.bodyToFlux(DataBuffer.class)

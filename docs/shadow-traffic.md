@@ -74,7 +74,9 @@ Example rule handle:
 - The shadow client advertises gzip and decodes compressed shadow responses
   before comparison. The decoded copy is bounded by `maxResponseBodyBytes`; once
   the copy is truncated the remaining response is cancelled instead of being
-  drained.
+  drained. Do not forward `Accept-Encoding` through `forwardHeaders`: the
+  forwarded value overrides the client's advertisement, and a response in an
+  encoding the client does not decode falls back to the compressed bytes.
 - The primary response body is observed while it is written, without buffering,
   delaying or releasing primary buffers.
 - A full queue drops the sample; a shadow attempt honours `timeoutMillis`;

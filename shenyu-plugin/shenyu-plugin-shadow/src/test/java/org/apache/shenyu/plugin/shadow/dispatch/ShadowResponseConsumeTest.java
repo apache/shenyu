@@ -29,6 +29,7 @@ import reactor.core.publisher.Flux;
 import reactor.test.StepVerifier;
 
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -63,18 +64,36 @@ public final class ShadowResponseConsumeTest {
         DataBuffer first = factory.wrap("pay".getBytes(StandardCharsets.UTF_8));
         DataBuffer second = factory.wrap("load".getBytes(StandardCharsets.UTF_8));
         DataBuffer third = factory.wrap("more".getBytes(StandardCharsets.UTF_8));
+        AtomicBoolean cancelled = new AtomicBoolean();
         ClientResponse response = mock(ClientResponse.class);
-        when(response.bodyToFlux(DataBuffer.class)).thenReturn(Flux.just(first, second, third));
+        when(response.bodyToFlux(DataBuffer.class)).thenReturn(
+                Flux.just(first, second, third).doOnCancel(() -> cancelled.set(true)));
         ShadowBodyCapture capture = new ShadowBodyCapture(4);
 
         StepVerifier.create(ShadowDispatcher.consume(response, capture)).verifyComplete();
 
         assertEquals("payl", new String(capture.bytes(), StandardCharsets.UTF_8));
         assertTrue(capture.isTruncated());
+        assertTrue(cancelled.get());
         assertFalse(((PooledDataBuffer) first).isAllocated());
         assertFalse(((PooledDataBuffer) second).isAllocated());
         // The buffer after the bound is never emitted; releasing it keeps the test leak-free.
         assertTrue(((PooledDataBuffer) third).isAllocated());
         DataBufferUtils.release(third);
+    }
+
+    @Test
+    public void testExactBoundIsNotTruncated() {
+        NettyDataBufferFactory factory = new NettyDataBufferFactory(PooledByteBufAllocator.DEFAULT);
+        DataBuffer buffer = factory.wrap("abcd".getBytes(StandardCharsets.UTF_8));
+        ClientResponse response = mock(ClientResponse.class);
+        when(response.bodyToFlux(DataBuffer.class)).thenReturn(Flux.just(buffer));
+        ShadowBodyCapture capture = new ShadowBodyCapture(4);
+
+        StepVerifier.create(ShadowDispatcher.consume(response, capture)).verifyComplete();
+
+        assertEquals("abcd", new String(capture.bytes(), StandardCharsets.UTF_8));
+        assertFalse(capture.isTruncated());
+        assertFalse(((PooledDataBuffer) buffer).isAllocated());
     }
 }
