@@ -43,7 +43,10 @@ public class DefaultConnectionConfigProvider implements ClientConnectionConfigPr
 
     private static final Logger LOG = LoggerFactory.getLogger(DefaultConnectionConfigProvider.class);
 
-    // Matches the default warmup used by discovery upstreams (UpstreamProps and admin UI).
+    // 10 ms is the "warmupTime" that the dashboard, CommonUpstreamUtils and InstanceRegisterListener write for new upstreams.
+    // UpstreamProps has the same default for its own "warmup" key, but keeps it private in shenyu-plugin-base, which this module does not depend on.
+    // The 10-minute Constants.DEFAULT_WARMUP and Upstream.Builder default do not apply: they would ramp up the load-balancing weight
+    // of an upstream without a usable warmupTime over its first 10 minutes, unlike one that carries the written 10.
     private static final int DEFAULT_WARMUP_MILLIS = 10;
 
     private static final String WARMUP_TIME_KEY = "warmupTime";

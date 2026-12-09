@@ -24,13 +24,18 @@ import org.apache.shenyu.loadbalancer.factory.LoadBalancerFactory;
 import org.apache.shenyu.protocol.tcp.UpstreamProvider;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 
 import java.net.URI;
 import java.sql.Timestamp;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -98,74 +103,58 @@ public final class DefaultConnectionConfigProviderTest {
     }
 
     /**
-     * Verify admin-formatted props with nested labels and string gray do not throw NPE and keep the configured warmup.
+     * Verify null, blank, malformed and non-object props, and a missing or invalid warmupTime, fall back to the default warmup without throwing.
+     *
+     * @param props the upstream props
      */
-    @Test
-    public void getProxiedServiceShouldHandleAdminFormattedProps() {
-        // A warmup other than the default shows the value was parsed rather than replaced by the fallback.
-        String props = "{\"labels\":{\"release\":\"canary\"},\"warmupTime\":3000,\"gray\":\"false\"}";
-        registerUpstream(props);
-        DefaultConnectionConfigProvider provider = new DefaultConnectionConfigProvider("random", SELECTOR);
-
-        URI proxiedService = provider.getProxiedService(CLIENT_IP);
-
-        assertEquals(EXPECTED_URI, proxiedService);
-        assertParsedWarmup(props, CUSTOM_WARMUP);
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {
+        "",
+        "  ",
+        "null",
+        "not json",
+        "[]",
+        "3000",
+        "{}",
+        "{\"gray\":\"false\"}",
+        "{\"warmupTime\":null}",
+        "{\"warmupTime\":\"abc\"}",
+        "{\"warmupTime\":\"\"}",
+        "{\"warmupTime\":\"  \"}",
+        "{\"warmupTime\":true}",
+        // one above Integer.MAX_VALUE
+        "{\"warmupTime\":2147483648}"
+    })
+    public void getProxiedServiceShouldFallBackToDefaultWarmup(final String props) {
+        assertParsedWarmup(props, DEFAULT_WARMUP);
     }
 
     /**
-     * Verify missing or invalid warmupTime values fall back to the default warmup without throwing.
+     * Verify warmupTime is read next to non-integer props and in every form the former Integer-map parse accepted.
+     *
+     * @param props the upstream props
+     * @param expectedWarmup the warmup the upstream must be built with
      */
-    @Test
-    public void getProxiedServiceShouldHandleMissingOrInvalidWarmupProps() {
-        List<String> propsList = Arrays.asList(
-                null,
-                "",
-                "  ",
-                "{}",
-                "null",
-                "not json",
-                "{\"healthCheckEnabled\":\"true\"}",
-                "{\"warmupTime\":null}",
-                "{\"warmupTime\":\"abc\"}",
-                "{\"warmupTime\":\"\"}",
-                "{\"warmupTime\":\"  \"}",
-                "{\"warmupTime\":true}",
-                // one above Integer.MAX_VALUE
-                "{\"warmupTime\":2147483648}"
-        );
-        DefaultConnectionConfigProvider provider = new DefaultConnectionConfigProvider("random", SELECTOR);
-        for (String props : propsList) {
-            registerUpstream(props);
-            assertEquals(EXPECTED_URI, provider.getProxiedService(CLIENT_IP));
-            assertParsedWarmup(props, DEFAULT_WARMUP);
-        }
+    @ParameterizedTest
+    @MethodSource("parsedWarmupProps")
+    public void getProxiedServiceShouldParseWarmupTime(final String props, final int expectedWarmup) {
+        assertParsedWarmup(props, expectedWarmup);
     }
 
-    /**
-     * Verify parsed warmup values across numeric, string, nested-object, and missing cases.
-     */
-    @Test
-    public void getProxiedServiceShouldParseExpectedWarmupValues() {
-        assertParsedWarmup("{\"warmupTime\":\"3000\",\"gray\":\"false\"}", CUSTOM_WARMUP);
-        assertParsedWarmup("{\"warmupTime\":0,\"gray\":\"false\"}", ZERO_WARMUP);
-        assertParsedWarmup("{\"warmupTime\":3000,\"labels\":{\"release\":\"canary\"}}", CUSTOM_WARMUP);
-        assertParsedWarmup("{\"gray\":\"false\"}", DEFAULT_WARMUP);
-    }
-
-    /**
-     * Verify warmup forms the former Integer-map parse accepted keep their value.
-     */
-    @Test
-    public void getProxiedServiceShouldKeepPreviouslyAcceptedWarmupForms() {
-        assertParsedWarmup("{\"warmupTime\":\" 3000 \"}", CUSTOM_WARMUP);
-        assertParsedWarmup("{\"warmupTime\":3000.0}", CUSTOM_WARMUP);
-        assertParsedWarmup("{\"warmupTime\":\"3000\"}", CUSTOM_WARMUP);
-        assertParsedWarmup("{\"warmupTime\":3000.0,\"labels\":{\"release\":\"canary\"},\"gray\":\"false\"}", CUSTOM_WARMUP);
-        // a fraction is truncated, not rounded
-        assertParsedWarmup("{\"warmupTime\":3000.9}", CUSTOM_WARMUP);
-        assertParsedWarmup("{\"warmupTime\":3e3}", CUSTOM_WARMUP);
-        assertParsedWarmup("{\"warmupTime\":-1}", NEGATIVE_WARMUP);
+    private static Stream<Arguments> parsedWarmupProps() {
+        // Expected values other than the default show the value was parsed rather than replaced by the fallback.
+        return Stream.of(
+                // the dashboard format: nested labels and a string gray
+                Arguments.of("{\"labels\":{\"release\":\"canary\"},\"warmupTime\":3000,\"gray\":\"false\"}", CUSTOM_WARMUP),
+                Arguments.of("{\"warmupTime\":\"3000\",\"gray\":\"false\"}", CUSTOM_WARMUP),
+                Arguments.of("{\"warmupTime\":0,\"gray\":\"false\"}", ZERO_WARMUP),
+                Arguments.of("{\"warmupTime\":\" 3000 \"}", CUSTOM_WARMUP),
+                Arguments.of("{\"warmupTime\":3000.0,\"labels\":{\"release\":\"canary\"},\"gray\":\"false\"}", CUSTOM_WARMUP),
+                // a fraction is truncated, not rounded
+                Arguments.of("{\"warmupTime\":3000.9}", CUSTOM_WARMUP),
+                Arguments.of("{\"warmupTime\":3e3}", CUSTOM_WARMUP),
+                Arguments.of("{\"warmupTime\":-1}", NEGATIVE_WARMUP));
     }
 
     private void assertParsedWarmup(final String props, final int expectedWarmup) {
