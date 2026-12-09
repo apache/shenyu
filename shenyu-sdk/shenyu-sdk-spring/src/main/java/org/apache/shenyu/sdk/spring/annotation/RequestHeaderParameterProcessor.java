@@ -25,13 +25,14 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
 import static org.apache.shenyu.sdk.core.util.Util.checkState;
 import org.apache.shenyu.sdk.spring.factory.AnnotatedParameterProcessor;
+import org.springframework.util.CollectionUtils;
 import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.ValueConstants;
 
 /**
  * {@link RequestHeader} parameter processor.
@@ -47,7 +48,8 @@ public class RequestHeaderParameterProcessor implements AnnotatedParameterProces
 
     @Override
     public boolean processArgument(final ShenyuRequest shenyuRequest, final Annotation annotation, final Object arg) {
-        String name = StringUtils.defaultIfBlank(ANNOTATION.cast(annotation).value(), ANNOTATION.cast(annotation).name());
+        final RequestHeader requestHeader = ANNOTATION.cast(annotation);
+        final String name = StringUtils.defaultIfBlank(requestHeader.value(), requestHeader.name());
         RequestTemplate requestTemplate = shenyuRequest.getRequestTemplate();
         checkState(Objects.nonNull(emptyToNull(name)), "RequestHeader.value() was empty on parameter %s", requestTemplate.getMethod().getName());
         Map<String, Collection<String>> headers = shenyuRequest.getHeaders();
@@ -65,13 +67,28 @@ public class RequestHeaderParameterProcessor implements AnnotatedParameterProces
                     shenyuRequest.setHeaders(headers);
                 }
             });
-        } else if (arg instanceof String) {
-            Collection<String> headerColl = new ArrayList<>(Optional.ofNullable(headers.get(name)).orElseGet(ArrayList::new));
-            headerColl.add((String) arg);
-            headers.put(name, headerColl);
-            shenyuRequest.setHeaders(headers);
+        } else {
+            final Collection<?> values = headerValues(requestHeader, arg);
+            if (!values.isEmpty()) {
+                final Collection<String> merged = new ArrayList<>(Optional.ofNullable(headers.get(name)).orElseGet(Collections::emptyList));
+                values.forEach(value -> merged.add(String.valueOf(value)));
+                headers.put(name, merged);
+            }
         }
         return true;
+    }
+
+    private Collection<?> headerValues(final RequestHeader requestHeader, final Object arg) {
+        if (Objects.isNull(arg) && (!requestHeader.required() || !ValueConstants.DEFAULT_NONE.equals(requestHeader.defaultValue()))) {
+            return Collections.emptyList();
+        }
+        if (arg instanceof Collection<?> values) {
+            return values;
+        }
+        if (Objects.nonNull(arg) && arg.getClass().isArray()) {
+            return CollectionUtils.arrayToList(arg);
+        }
+        return Collections.singletonList(arg);
     }
 
 }
