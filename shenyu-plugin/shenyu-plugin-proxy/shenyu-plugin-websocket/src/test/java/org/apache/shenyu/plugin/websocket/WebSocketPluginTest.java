@@ -39,9 +39,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
-import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.web.reactive.socket.CloseStatus;
+import org.springframework.web.reactive.socket.HandshakeInfo;
 import org.springframework.web.reactive.socket.WebSocketHandler;
 import org.springframework.web.reactive.socket.WebSocketSession;
 import org.springframework.web.reactive.socket.client.WebSocketClient;
@@ -51,13 +53,10 @@ import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -72,6 +71,8 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.http.HttpHeaders.CONNECTION;
 import static org.springframework.http.HttpHeaders.UPGRADE;
@@ -273,19 +274,19 @@ public class WebSocketPluginTest {
      * The query may carry credentials, so the logged url drops it while the proxied url keeps it.
      */
     @Test
-    public void logUrlShouldDropQueryButProxiedUrlShouldKeepIt() throws NoSuchFieldException, IllegalAccessException {
+    public void logUrlShouldDropQueryButProxiedUrlShouldKeepIt() {
         exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/ws/echo?token=secret&access_token=secret").build());
         initMockInfo();
-        AtomicReference<WebSocketHandler> handler = new AtomicReference<>();
-        when(webSocketService.handleRequest(any(), any())).thenAnswer(call -> {
-            handler.set(call.getArgument(1));
+        AtomicReference<URI> url = new AtomicReference<>();
+        when(webSocketService.handleRequest(any(), any())).thenAnswer(call ->
+                call.<WebSocketHandler>getArgument(1).handle(mock(WebSocketSession.class)));
+        when(webSocketClient.execute(any(), any(), any())).thenAnswer(call -> {
+            url.set(call.getArgument(0));
             return Mono.empty();
         });
         StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
 
-        Field urlField = handler.get().getClass().getDeclaredField("url");
-        urlField.setAccessible(true);
-        URI proxied = (URI) urlField.get(handler.get());
+        URI proxied = url.get();
         assertEquals("token=secret&access_token=secret", proxied.getQuery());
         assertFalse(WebSocketPlugin.toLogUrl(proxied).contains("secret"));
     }
@@ -335,16 +336,58 @@ public class WebSocketPluginTest {
     }
 
     @Test
-    public void getSubProtocolsTest() throws NoSuchMethodException, InvocationTargetException, IllegalAccessException, InstantiationException {
-        Class<?>[] clazz = webSocketPlugin.getClass().getDeclaredClasses();
-        Class<?> cla = clazz[0];
-        Method method = cla.getDeclaredMethod("getSubProtocols");
-        method.setAccessible(true);
-        Constructor declaredConstructor = cla.getDeclaredConstructor(URI.class, WebSocketClient.class, HttpHeaders.class, List.class);
-        declaredConstructor.setAccessible(true);
-        Object obj = declaredConstructor.newInstance(null, null, null, null);
-        List<String> list = (List<String>) method.invoke(obj);
-        assertTrue(list.isEmpty());
+    public void shouldNotAdvertiseProtocolsWhenNoneAreOffered() {
+        initMockInfo();
+        when(webSocketService.handleRequest(any(), any())).thenAnswer(call -> {
+            WebSocketHandler handler = call.getArgument(1);
+            assertTrue(handler.getSubProtocols().isEmpty());
+            return handler.handle(mock(WebSocketSession.class));
+        });
+        when(webSocketClient.execute(any(), any(), any())).thenAnswer(call -> {
+            assertTrue(call.<WebSocketHandler>getArgument(2).getSubProtocols().isEmpty());
+            return Mono.empty();
+        });
+        StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
+    }
+
+    @Test
+    public void shouldCancelPendingNegotiationAndReleaseSelection() {
+        exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/socket")
+                .header(com.google.common.net.HttpHeaders.SEC_WEBSOCKET_PROTOCOL, "alpha,beta").build());
+        initMockInfo(LoadBalanceEnum.SHORTEST_RESPONSE.getName());
+        Upstream upstream = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("mock").get(0);
+        long baseline = upstream.getInflight().get();
+        AtomicBoolean cancelled = new AtomicBoolean();
+        when(webSocketClient.execute(any(), any(), any())).thenReturn(Mono.<Void>never().doOnCancel(() -> cancelled.set(true)));
+
+        Disposable pending = webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData).subscribe();
+        assertEquals(baseline + 1, upstream.getInflight().get());
+        pending.dispose();
+        assertTrue(cancelled.get());
+        assertEquals(baseline, upstream.getInflight().get());
+        verifyNoInteractions(webSocketService);
+    }
+
+    @Test
+    public void shouldCloseUpstreamWithoutUpgradingWhenItSelectsAnUnofferedProtocol() {
+        exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/socket")
+                .header(com.google.common.net.HttpHeaders.SEC_WEBSOCKET_PROTOCOL, "alpha,beta").build());
+        initMockInfo();
+        WebSocketSession proxy = mock(WebSocketSession.class);
+        HandshakeInfo info = mock(HandshakeInfo.class);
+        when(info.getSubProtocol()).thenReturn("gamma");
+        when(proxy.getHandshakeInfo()).thenReturn(info);
+        when(proxy.close(CloseStatus.PROTOCOL_ERROR)).thenReturn(Mono.empty());
+        when(webSocketClient.execute(any(), any(), any())).thenAnswer(call -> {
+            WebSocketHandler handler = call.getArgument(2);
+            assertEquals(List.of("alpha", "beta"), handler.getSubProtocols());
+            return handler.handle(proxy);
+        });
+
+        StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
+        verify(proxy).close(CloseStatus.PROTOCOL_ERROR);
+        verifyNoInteractions(webSocketService);
+        assertEquals(HttpStatus.BAD_GATEWAY, exchange.getResponse().getStatusCode());
     }
 
     /**
