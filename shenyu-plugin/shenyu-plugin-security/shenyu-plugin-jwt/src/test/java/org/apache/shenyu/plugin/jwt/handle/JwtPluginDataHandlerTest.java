@@ -154,6 +154,13 @@ public final class JwtPluginDataHandlerTest {
         assertEquals(DISTINCTIVE_WEAK_SECRET, Singleton.INST.get(JwtConfig.class).getSecretKey());
     }
 
+    @Test
+    public void testShortSecretKeyIsWarnedWhenEnabledFlagIsAbsent() {
+        List<ILoggingEvent> events = captureHandlerPluginLogs(secretKeyConfig(DISTINCTIVE_WEAK_SECRET), null);
+        assertEquals(1, events.size());
+        assertEquals(Level.WARN, events.get(0).getLevel());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"custom", "unregistered"})
     public void testShortSecretKeyWithNonDefaultHandleTypeIsNotWarned(final String handleType) {
@@ -199,7 +206,7 @@ public final class JwtPluginDataHandlerTest {
         return "{\"secretKey\":\"" + secretKey + "\"}";
     }
 
-    private List<ILoggingEvent> captureHandlerPluginLogs(final String config, final boolean enabled) {
+    private List<ILoggingEvent> captureHandlerPluginLogs(final String config, final Boolean enabled) {
         return captureLogs(() -> jwtPluginDataHandlerUnderTest.handlerPlugin(new PluginData("pluginId", "pluginName", config, "0", enabled, null)));
     }
 

@@ -50,8 +50,6 @@ public final class DefaultJwtPayloadParseStrategyTest {
 
     private static final String DISTINCTIVE_WEAK_SECRET = "S3cr3t-XYZ";
 
-    private static final String JWT_PLUGIN_PACKAGE = "org.apache.shenyu.plugin.jwt";
-
     private static final int REQUESTS = 3;
 
     private static final String CLAIM_USER_ID = "userId";
@@ -103,7 +101,8 @@ public final class DefaultJwtPayloadParseStrategyTest {
     @Test
     public void testParseWithWeakKeyLogsNothingPerRequest() {
         final String token = signToken(LONG_SECRET);
-        final Logger logger = (Logger) LoggerFactory.getLogger(JWT_PLUGIN_PACKAGE);
+        // the root logger also receives what jjwt or any other package logs, so a per-request log from anywhere fails the test
+        final Logger logger = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
         final Level previousLevel = logger.getLevel();
         final ListAppender<ILoggingEvent> events = new ListAppender<>();
         events.start();

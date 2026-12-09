@@ -30,6 +30,8 @@ import org.apache.shenyu.plugin.base.utils.BeanHolder;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.jwt.config.JwtConfig;
 import org.apache.shenyu.plugin.jwt.rule.JwtRuleHandle;
+import org.apache.shenyu.plugin.jwt.strategy.DefaultJwtPayloadParseStrategy;
+import org.apache.shenyu.plugin.jwt.strategy.JwtPayloadParseStrategyFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -49,13 +51,6 @@ public class JwtPluginDataHandler implements PluginDataHandler {
 
     private static final Logger LOG = LoggerFactory.getLogger(JwtPluginDataHandler.class);
 
-    /**
-     * The minimum HMAC-SHA key length, 256 bits (RFC 7518 section 3.2), that DefaultJwtPayloadParseStrategy accepts.
-     */
-    private static final int MIN_HMAC_SHA_KEY_BYTES = 32;
-
-    private static final String DEFAULT_HANDLE_TYPE = "default";
-
     @Override
     public void handlerPlugin(final PluginData pluginData) {
         if (Objects.isNull(pluginData)) {
@@ -65,30 +60,31 @@ public class JwtPluginDataHandler implements PluginDataHandler {
                 GsonUtils.getInstance().toObjectMap(pluginData.getConfig(), String.class))
                 .orElse(Collections.emptyMap());
         String secretKey = Optional.ofNullable(configMap.get(Constants.SECRET_KEY)).orElse("");
-        String handleType = Optional.ofNullable(configMap.get("handleType")).orElse(DEFAULT_HANDLE_TYPE);
+        String handleType = Optional.ofNullable(configMap.get("handleType")).orElse(JwtPayloadParseStrategyFactory.DEFAULT_HANDLE_TYPE);
         JwtConfig jwtConfig = new JwtConfig();
         jwtConfig.setSecretKey(secretKey);
         jwtConfig.setHandleType(handleType);
         jwtConfig.setResourceMetadataUrl(configMap.get("resourceMetadataUrl"));
         Singleton.INST.single(JwtConfig.class, jwtConfig);
-        // a disabled plugin handles no request, so its key is not reported
-        if (Boolean.TRUE.equals(pluginData.getEnabled())) {
+        // an explicitly disabled plugin handles no request, so its key is not reported (the seeded JWT plugin is disabled with a short key);
+        // the flag is nullable, and a configuration delivered without it is reported like an enabled one
+        if (!Boolean.FALSE.equals(pluginData.getEnabled())) {
             warnIfSecretKeyTooShort(secretKey, handleType);
         }
     }
 
     private void warnIfSecretKeyTooShort(final String secretKey, final String handleType) {
-        int keyBytes = secretKey.getBytes(StandardCharsets.UTF_8).length;
         // an empty key is answered by JwtPlugin itself; the key is never logged
-        if (keyBytes > 0 && keyBytes < MIN_HMAC_SHA_KEY_BYTES && usesDefaultParseStrategy(handleType)) {
-            LOG.warn("JWT plugin secretKey has {} bytes in UTF-8, fewer than the {} bytes (256 bits) HMAC-SHA requires; "
-                    + "the default strategy answers every token with 401 until a longer key is configured", keyBytes, MIN_HMAC_SHA_KEY_BYTES);
+        if (secretKey.isEmpty() || !usesDefaultParseStrategy(handleType) || DefaultJwtPayloadParseStrategy.verificationKey(secretKey).isPresent()) {
+            return;
         }
+        LOG.warn("JWT plugin secretKey has {} bytes in UTF-8, which jjwt rejects as too short for HMAC-SHA (RFC 7518 section 3.2 requires at least 256 bits); "
+                + "the default strategy answers every token with 401 until a longer key is configured", secretKey.getBytes(StandardCharsets.UTF_8).length);
     }
 
     private boolean usesDefaultParseStrategy(final String handleType) {
-        // the key length limit belongs to the default strategy, which JwtPayloadParseStrategyFactory also uses for a blank handleType
-        return StringUtils.isBlank(handleType) || DEFAULT_HANDLE_TYPE.equals(handleType);
+        // the key length limit belongs to the default strategy, which the factory also uses for a blank handleType
+        return StringUtils.isBlank(handleType) || JwtPayloadParseStrategyFactory.DEFAULT_HANDLE_TYPE.equals(handleType);
     }
 
     @Override
