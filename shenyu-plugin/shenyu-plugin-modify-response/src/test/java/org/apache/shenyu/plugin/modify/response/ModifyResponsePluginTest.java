@@ -23,6 +23,7 @@ import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.impl.ModifyResponseRuleHandle;
 import org.apache.shenyu.common.dto.convert.rule.impl.ParamMappingRuleHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
+import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
@@ -33,6 +34,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.reactivestreams.Publisher;
 import org.springframework.core.io.buffer.DataBuffer;
@@ -257,23 +260,53 @@ public final class ModifyResponsePluginTest {
     }
 
     @Test
-    public void testWriteWithModifiesJsonBodyForNonJsonContentType() {
-        mockShenyuResult();
+    public void testWriteWithPreservesUntypedNonJsonBody() {
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        final byte[] body = "not-a-json-body".getBytes(StandardCharsets.UTF_8);
+        response.getHeaders().setContentLength(body.length);
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator = createAddBodyDecorator();
+
+        StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(body)))).verifyComplete();
+
+        assertFalse(response.getHeaders().containsKey(HttpHeaders.CONTENT_TYPE));
+        assertEquals(body.length, response.getHeaders().getContentLength());
+        StepVerifier.create(response.getBodyAsString()).expectNext("not-a-json-body").verifyComplete();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"application/json", "application/problem+json"})
+    public void testWriteWithRejectsInvalidDeclaredJson(final String contentType) {
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(MediaType.parseMediaType(contentType));
+        final DataBuffer body = response.bufferFactory().wrap("not-a-json-body".getBytes(StandardCharsets.UTF_8));
+
+        StepVerifier.create(createAddBodyDecorator().writeWith(Mono.just(body))).expectError(ShenyuException.class).verify();
+    }
+
+    private ModifyResponsePlugin.ModifyResponseDecorator createAddBodyDecorator() {
         final ModifyResponseRuleHandle responseRuleHandle = new ModifyResponseRuleHandle();
         final ParamMappingRuleHandle.ParamMapInfo addBodyKey = new ParamMappingRuleHandle.ParamMapInfo();
         addBodyKey.setPath("$");
         addBodyKey.setKey("added");
         addBodyKey.setValue("true");
         responseRuleHandle.setAddBodyKeys(Collections.singletonList(addBodyKey));
-        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
-                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, responseRuleHandle);
+        return new ModifyResponsePlugin.ModifyResponseDecorator(exchange, responseRuleHandle);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testWriteWithModifiesJsonBodyForPlainOrAbsentContentType(final boolean plainText) {
+        mockShenyuResult();
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator = createAddBodyDecorator();
         final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
-        response.getHeaders().setContentType(MediaType.TEXT_PLAIN);
+        if (plainText) {
+            response.getHeaders().setContentType(MediaType.TEXT_PLAIN);
+        }
         final DataBuffer dataBuffer = response.bufferFactory().wrap("{\"value\":true}".getBytes(StandardCharsets.UTF_8));
 
         StepVerifier.create(decorator.writeWith(Mono.just(dataBuffer))).verifyComplete();
 
-        assertEquals(MediaType.TEXT_PLAIN, response.getHeaders().getContentType());
+        assertEquals(plainText ? MediaType.TEXT_PLAIN : MediaType.APPLICATION_JSON, response.getHeaders().getContentType());
         StepVerifier.create(response.getBodyAsString())
                 .expectNext("{\"value\":true,\"added\":\"true\"}")
                 .verifyComplete();

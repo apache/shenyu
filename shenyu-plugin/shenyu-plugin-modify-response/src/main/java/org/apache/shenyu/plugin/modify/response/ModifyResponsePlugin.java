@@ -179,9 +179,8 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
 
         private boolean isJsonResponse() {
             MediaType contentType = this.getHeaders().getContentType();
-            return Objects.isNull(contentType)
-                    || MediaType.APPLICATION_JSON.isCompatibleWith(contentType)
-                    || contentType.getSubtype().endsWith("+json");
+            return Objects.nonNull(contentType)
+                    && (MediaType.APPLICATION_JSON.isCompatibleWith(contentType) || contentType.getSubtype().endsWith("+json"));
         }
 
         private byte[] modifyBody(final byte[] responseBody) {
