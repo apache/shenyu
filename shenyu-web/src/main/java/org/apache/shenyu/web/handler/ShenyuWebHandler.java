@@ -276,7 +276,8 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
             PluginData pluginData = BaseDataCache.getInstance().obtainPluginData(plugin.named());
             return Optional.ofNullable(pluginData).map(PluginData::getSort).orElse(plugin.getOrder());
         }));
-        list.sort(Comparator.comparingLong(plugin -> pluginSortMap.get(plugin.named())));
+        list.sort(Comparator.comparingLong((ShenyuPlugin plugin) -> pluginSortMap.get(plugin.named()))
+                .thenComparingInt(ShenyuPlugin::getOrder));
         return orderResponseCache(list);
     }
 

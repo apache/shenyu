@@ -201,16 +201,28 @@ public final class ShenyuWebHandlerTest {
 
     @Test
     public void removeExtPluginsRestoresConfiguredCacheOrder() {
-        assertExtensionRemovalRestoresCacheOrder(false);
+        assertExtensionRemovalRestoresCacheOrder(false, false);
     }
 
     @Test
     public void removeExtPluginsByClassLoaderRestoresConfiguredCacheOrder() {
-        assertExtensionRemovalRestoresCacheOrder(true);
+        assertExtensionRemovalRestoresCacheOrder(true, false);
     }
 
-    private void assertExtensionRemovalRestoresCacheOrder(final boolean byClassLoader) {
+    @Test
+    public void removeExtPluginsRestoresOrderWhenConfiguredSortsTie() {
+        assertExtensionRemovalRestoresCacheOrder(false, true);
+    }
+
+    @Test
+    public void removeExtPluginsByClassLoaderRestoresOrderWhenConfiguredSortsTie() {
+        assertExtensionRemovalRestoresCacheOrder(true, true);
+    }
+
+    private void assertExtensionRemovalRestoresCacheOrder(final boolean byClassLoader, final boolean equalSort) {
         String extensionName = "test-auth-extension";
+        int cacheSort = PluginEnum.CACHE.getCode();
+        int rewriteSort = equalSort ? cacheSort : PluginEnum.REWRITE.getCode();
         BaseDataCache dataCache = BaseDataCache.getInstance();
         Map<String, PluginData> previous = new HashMap<>();
         for (String name : List.of("cache", "rewrite", extensionName)) {
@@ -218,8 +230,8 @@ public final class ShenyuWebHandlerTest {
             dataCache.removePluginDataByPluginName(name);
         }
         try {
-            dataCache.cachePluginData(PluginData.builder().name("cache").sort(PluginEnum.CACHE.getCode()).enabled(true).build());
-            dataCache.cachePluginData(PluginData.builder().name("rewrite").sort(PluginEnum.REWRITE.getCode()).enabled(true).build());
+            dataCache.cachePluginData(PluginData.builder().name("cache").sort(cacheSort).enabled(true).build());
+            dataCache.cachePluginData(PluginData.builder().name("rewrite").sort(rewriteSort).enabled(true).build());
             PluginData extensionData = PluginData.builder().name(extensionName).role("Authentication")
                     .sort(PluginEnum.KEY_AUTH.getCode()).enabled(true).build();
             dataCache.cachePluginData(extensionData);
