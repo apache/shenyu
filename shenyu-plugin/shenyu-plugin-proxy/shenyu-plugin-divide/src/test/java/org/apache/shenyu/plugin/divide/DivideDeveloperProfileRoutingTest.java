@@ -98,7 +98,7 @@ class DivideDeveloperProfileRoutingTest {
 
     private final DividePlugin plugin = new DividePlugin(new DefaultCanaryDecisionService(), profiles, UpstreamCircuitBreaker.getInstance());
 
-    private final DividePluginDataHandler data = new DividePluginDataHandler(null, profiles);
+    private final DividePluginDataHandler data = new DividePluginDataHandler(null, profiles, UpstreamCircuitBreaker.getInstance());
 
     private final DivideUpstreamDataHandler discovery = new DivideUpstreamDataHandler(null, profiles);
 
@@ -175,6 +175,15 @@ class DivideDeveloperProfileRoutingTest {
         assertEquals("http://common:8080", request.getAttribute(Constants.HTTP_DOMAIN));
         assertEquals("shared_fallback", request.getAttribute(DividePlugin.PROFILE_REASON));
         assertSame(breaker, request.getAttribute(UpstreamCircuitBreaker.ATTRIBUTE));
+
+        DividePluginDataHandler handler = new DividePluginDataHandler(null, profiles, breaker);
+        handler.removeSelector(selector);
+        handler.handlerSelector(selector);
+        refresh(NAMESPACE, node("a", "alice"), node("b", "bob"), node("common", "shared"));
+        ServerWebExchange restored = exchange();
+        configured.doExecute(restored, ignored -> Mono.empty(), selector, rule).block();
+        assertEquals("http://a:8080", restored.getAttribute(Constants.HTTP_DOMAIN));
+        assertEquals("personal_match", restored.getAttribute(DividePlugin.PROFILE_REASON));
     }
 
     @Test

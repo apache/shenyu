@@ -31,6 +31,7 @@ import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.plugin.base.cache.CommonHandleCache;
 import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.condition.data.ParameterDataFactory;
 import org.apache.shenyu.plugin.base.condition.judge.PredicateJudgeFactory;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
@@ -58,17 +59,38 @@ public class DividePluginDataHandler implements PluginDataHandler {
 
     private final DivideProfileRoutes profileRoutes;
 
+    private final UpstreamCircuitBreaker circuitBreaker;
+
     public DividePluginDataHandler() {
-        this(null);
+        this(null, UpstreamCircuitBreaker.getInstance());
     }
 
     public DividePluginDataHandler(final DivideEligibilityEvidence evidence) {
-        this(evidence, DivideProfileRoutes.DEFAULT);
+        this(evidence, Objects.isNull(evidence) ? UpstreamCircuitBreaker.getInstance() : evidence.getBreaker());
     }
 
-    public DividePluginDataHandler(final DivideEligibilityEvidence evidence, final DivideProfileRoutes profileRoutes) {
+    /**
+     * Create a handler bound to the gateway's breaker so selector deletion can retire
+     * the breaker state that belongs to the deleted selector.
+     *
+     * @param evidence optional diagnostic store
+     * @param circuitBreaker the gateway's upstream circuit breaker
+     */
+    public DividePluginDataHandler(final DivideEligibilityEvidence evidence, final UpstreamCircuitBreaker circuitBreaker) {
+        this(evidence, DivideProfileRoutes.DEFAULT, circuitBreaker);
+    }
+
+    /**
+     * Create a handler sharing the Divide plugin's routing policy and breaker.
+     *
+     * @param evidence optional diagnostic store
+     * @param profileRoutes namespace profile policy
+     * @param circuitBreaker the gateway's upstream circuit breaker
+     */
+    public DividePluginDataHandler(final DivideEligibilityEvidence evidence, final DivideProfileRoutes profileRoutes, final UpstreamCircuitBreaker circuitBreaker) {
         this.evidence = evidence;
-        this.profileRoutes = profileRoutes;
+        this.profileRoutes = Objects.requireNonNull(profileRoutes);
+        this.circuitBreaker = Objects.requireNonNull(circuitBreaker);
     }
 
     @Override
@@ -111,16 +133,17 @@ public class DividePluginDataHandler implements PluginDataHandler {
 
     @Override
     public void removeSelector(final SelectorData selectorData) {
-        profileRoutes.removeSelector(selectorData.getId());
-        UpstreamCacheManager.getInstance().removeLabelSubsets(selectorData.getId());
         String selector = selectorData.getId();
+        profileRoutes.removeSelector(selector);
+        UpstreamCacheManager.getInstance().removeLabelSubsets(selector);
         if (Objects.isNull(evidence)) {
             UpstreamCacheManager.getInstance().removeByKey(selector);
         } else {
             evidence.apply(null, selector, List.of(), () -> UpstreamCacheManager.getInstance().removeByKey(selector));
         }
+        circuitBreaker.resetSelector(selector);
         MetaDataCache.getInstance().clean();
-        CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));
+        CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(selector, Constants.DEFAULT_RULE));
     }
 
     @Override

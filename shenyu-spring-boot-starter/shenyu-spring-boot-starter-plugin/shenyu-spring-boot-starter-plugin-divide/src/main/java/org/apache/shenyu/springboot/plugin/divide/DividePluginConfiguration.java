@@ -108,11 +108,13 @@ public class DividePluginConfiguration {
      *
      * @param evidence optional diagnostic store
      * @param profiles namespace profile policy
+     * @param divideCircuitBreaker the breaker shared with the Divide plugin
      * @return the plugin data handler
      */
     @Bean
-    public PluginDataHandler dividePluginDataHandler(final ObjectProvider<DivideEligibilityEvidence> evidence, final DivideProfileRoutes profiles) {
-        return new DividePluginDataHandler(evidence.getIfAvailable(), profiles);
+    public PluginDataHandler dividePluginDataHandler(final ObjectProvider<DivideEligibilityEvidence> evidence, final DivideProfileRoutes profiles,
+                                                     final UpstreamCircuitBreaker divideCircuitBreaker) {
+        return new DividePluginDataHandler(evidence.getIfAvailable(), profiles, divideCircuitBreaker);
     }
 
     /**
