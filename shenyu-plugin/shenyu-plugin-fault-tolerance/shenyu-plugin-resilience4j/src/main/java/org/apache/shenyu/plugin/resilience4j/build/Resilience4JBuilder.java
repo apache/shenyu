@@ -53,6 +53,8 @@ public final class Resilience4JBuilder {
     /**
      * build.
      *
+     * <p>Normalizes the given handle in place with {@link Resilience4JHandle#checkData}, so a cached handle shared between requests is updated; the handle must not be null.
+     *
      * @param id the rule cache key, used as the registry id
      * @param handle the cached rule handle, which may be the default handle of a non-continued selector
      * @return Resilience4JConf

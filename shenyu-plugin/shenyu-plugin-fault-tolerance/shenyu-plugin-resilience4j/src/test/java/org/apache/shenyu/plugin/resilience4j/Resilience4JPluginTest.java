@@ -87,6 +87,8 @@ public final class Resilience4JPluginTest {
 
     private CircuitBreaker circuitBreaker;
 
+    private final Resilience4JHandler handler = new Resilience4JHandler();
+
     @BeforeEach
     public void setup() {
         rateLimiter = mock(RateLimiter.class, RETURNS_DEEP_STUBS);
@@ -157,15 +159,8 @@ public final class Resilience4JPluginTest {
 
     @Test
     public void nonContinuedSelectorDefaultRuleTest() {
-        SelectorData selectorData = SelectorData.builder().id("nonContinuedSelector").continued(false).build();
-        Resilience4JHandler handler = new Resilience4JHandler();
-        handler.handlerSelector(selectorData);
-        // AbstractShenyuPlugin passes a synthetic default rule without a handle for a non-continued selector
-        RuleData defaultRule = new RuleData();
-        defaultRule.setSelectorId(selectorData.getId());
-        defaultRule.setId(Constants.DEFAULT_RULE);
-        resilience4JPlugin = new Resilience4JPlugin(new CombinedExecutor(), new RateLimiterExecutor());
-        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        SelectorData selectorData = setUpNonContinuedSelector("nonContinuedSelector");
+        RuleData defaultRule = defaultRuleOf(selectorData);
         try {
             StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, defaultRule)).expectSubscription().verifyComplete();
         } finally {
@@ -178,15 +173,9 @@ public final class Resilience4JPluginTest {
         ConfigurableApplicationContext context = mock(ConfigurableApplicationContext.class);
         when(context.getBean(ShenyuResult.class)).thenReturn(new DefaultShenyuResult());
         SpringBeanUtils.getInstance().setApplicationContext(context);
-        SelectorData selectorData = SelectorData.builder().id("nonContinuedLimitedSelector").continued(false).build();
-        Resilience4JHandler handler = new Resilience4JHandler();
-        handler.handlerSelector(selectorData);
-        RuleData defaultRule = new RuleData();
-        defaultRule.setSelectorId(selectorData.getId());
-        defaultRule.setId(Constants.DEFAULT_RULE);
+        SelectorData selectorData = setUpNonContinuedSelector("nonContinuedLimitedSelector");
+        RuleData defaultRule = defaultRuleOf(selectorData);
         String key = CacheKeyUtils.INST.getKey(defaultRule);
-        resilience4JPlugin = new Resilience4JPlugin(new CombinedExecutor(), new RateLimiterExecutor());
-        when(chain.execute(exchange)).thenReturn(Mono.empty());
         try {
             StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, defaultRule)).expectSubscription().verifyComplete();
             // the first request registered the limiter, so the registry returns it whatever config is passed here
@@ -195,11 +184,14 @@ public final class Resilience4JPluginTest {
             assertEquals(Constants.LIMIT_FOR_PERIOD, config.getLimitForPeriod());
             assertEquals(Duration.ofMillis(Constants.LIMIT_REFRESH_PERIOD), config.getLimitRefreshPeriod());
             assertEquals(Duration.ofMillis(Constants.TIMEOUT_DURATION_RATE), config.getTimeoutDuration());
-            // reserve every permit the limiter can still grant within its timeout, so the next request cannot wait for one
+            // reserve every permit up to twice the timeout ahead, then restore the timeout: the next free permit stays
+            // more than one timeout away, so the next request is rejected even if it arrives up to one timeout later
+            limiter.changeTimeoutDuration(Duration.ofMillis(2L * Constants.TIMEOUT_DURATION_RATE));
             long reserved = 0;
             while (limiter.reservePermission() >= 0) {
                 reserved++;
             }
+            limiter.changeTimeoutDuration(config.getTimeoutDuration());
             assertTrue(reserved >= Constants.LIMIT_FOR_PERIOD - 1);
             StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, defaultRule)).expectSubscription().verifyComplete();
             assertEquals(HttpStatus.TOO_MANY_REQUESTS, exchange.getResponse().getStatusCode());
@@ -211,15 +203,9 @@ public final class Resilience4JPluginTest {
 
     @Test
     public void removeSelectorClearsDefaultRuleLimiterTest() {
-        SelectorData selectorData = SelectorData.builder().id("removedNonContinuedSelector").continued(false).build();
-        Resilience4JHandler handler = new Resilience4JHandler();
-        handler.handlerSelector(selectorData);
-        RuleData defaultRule = new RuleData();
-        defaultRule.setSelectorId(selectorData.getId());
-        defaultRule.setId(Constants.DEFAULT_RULE);
+        SelectorData selectorData = setUpNonContinuedSelector("removedNonContinuedSelector");
+        RuleData defaultRule = defaultRuleOf(selectorData);
         String key = CacheKeyUtils.INST.getKey(defaultRule);
-        resilience4JPlugin = new Resilience4JPlugin(new CombinedExecutor(), new RateLimiterExecutor());
-        when(chain.execute(exchange)).thenReturn(Mono.empty());
         try {
             StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, defaultRule)).expectSubscription().verifyComplete();
             RateLimiter registered = Resilience4JRegistryFactory.rateLimiter(key, RateLimiterConfig.ofDefaults());
@@ -257,5 +243,21 @@ public final class Resilience4JPluginTest {
             Resilience4JHandler.CACHED_HANDLE.get().removeHandle(key);
             Resilience4JRegistryFactory.remove(key);
         }
+    }
+
+    private SelectorData setUpNonContinuedSelector(final String selectorId) {
+        SelectorData selectorData = SelectorData.builder().id(selectorId).continued(false).build();
+        handler.handlerSelector(selectorData);
+        resilience4JPlugin = new Resilience4JPlugin(new CombinedExecutor(), new RateLimiterExecutor());
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        return selectorData;
+    }
+
+    private static RuleData defaultRuleOf(final SelectorData selectorData) {
+        // AbstractShenyuPlugin passes a synthetic default rule without a handle for a non-continued selector
+        RuleData defaultRule = new RuleData();
+        defaultRule.setSelectorId(selectorData.getId());
+        defaultRule.setId(Constants.DEFAULT_RULE);
+        return defaultRule;
     }
 }

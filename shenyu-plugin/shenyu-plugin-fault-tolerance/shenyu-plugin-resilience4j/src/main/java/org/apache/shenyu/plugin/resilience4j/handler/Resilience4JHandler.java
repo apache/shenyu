@@ -42,16 +42,14 @@ public class Resilience4JHandler implements PluginDataHandler {
     @Override
     public void handlerSelector(final SelectorData selectorData) {
         if (!selectorData.getContinued()) {
-            CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE), Resilience4JHandle.newDefaultInstance());
+            CACHED_HANDLE.get().cachedHandle(defaultRuleKey(selectorData), Resilience4JHandle.newDefaultInstance());
         }
     }
     
     @Override
     public void removeSelector(final SelectorData selectorData) {
-        String key = CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE);
-        CACHED_HANDLE.get().removeHandle(key);
         // the default rule of a non-continued selector registers a limiter under this key
-        Resilience4JRegistryFactory.remove(key);
+        evict(defaultRuleKey(selectorData));
     }
     
     @Override
@@ -74,14 +72,21 @@ public class Resilience4JHandler implements PluginDataHandler {
 
     @Override
     public void removeRule(final RuleData ruleData) {
-        String key = CacheKeyUtils.INST.getKey(ruleData);
-        // evict the handle before the reset, so a request in between cannot register the entry again
-        CACHED_HANDLE.get().removeHandle(key);
-        Resilience4JRegistryFactory.remove(key);
+        evict(CacheKeyUtils.INST.getKey(ruleData));
     }
 
     @Override
     public String pluginNamed() {
         return PluginEnum.RESILIENCE4J.getName();
+    }
+
+    private static String defaultRuleKey(final SelectorData selectorData) {
+        return CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE);
+    }
+
+    private static void evict(final String key) {
+        // evict the handle before the reset, so a request in between cannot register the entry again
+        CACHED_HANDLE.get().removeHandle(key);
+        Resilience4JRegistryFactory.remove(key);
     }
 }
