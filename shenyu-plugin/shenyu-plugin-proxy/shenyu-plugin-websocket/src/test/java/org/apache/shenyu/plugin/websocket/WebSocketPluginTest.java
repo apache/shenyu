@@ -38,6 +38,8 @@ import org.apache.shenyu.plugin.websocket.handler.WebSocketUpstreamDataHandler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.MockedStatic;
 import org.springframework.http.HttpHeaders;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
@@ -195,12 +197,13 @@ public class WebSocketPluginTest {
     }
 
     /**
-     * Shortest response reserves inflight when the upstream is selected. A handshake that never starts a
-     * session, whether it completes or fails, has to give that reservation back.
+     * Every load balancer that reserves inflight on selection must give the reservation back when a
+     * handshake never starts a session, whether it completes or fails.
      */
-    @Test
-    public void shortestResponseShouldReleaseOnCompletedAndFailedHandshakes() {
-        initMockInfo(LoadBalanceEnum.SHORTEST_RESPONSE.getName());
+    @ParameterizedTest
+    @EnumSource(value = LoadBalanceEnum.class, names = {"ADAPTIVE", "P2C", "SHORTEST_RESPONSE"})
+    public void reservingAlgorithmShouldReleaseOnCompletedAndFailedHandshakes(final LoadBalanceEnum loadBalance) {
+        initMockInfo(loadBalance.getName());
         final Upstream upstream = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("mock").get(0);
         final long baseline = upstream.getInflight().get();
         when(webSocketService.handleRequest(any(), any())).thenReturn(Mono.empty());
@@ -220,9 +223,10 @@ public class WebSocketPluginTest {
      * A session that outlives the upgrade keeps the selection reservation until the session itself ends,
      * including when the session fails or is cancelled.
      */
-    @Test
-    public void shortestResponseShouldReleaseOnSessionTermination() {
-        initMockInfo(LoadBalanceEnum.SHORTEST_RESPONSE.getName());
+    @ParameterizedTest
+    @EnumSource(value = LoadBalanceEnum.class, names = {"ADAPTIVE", "P2C", "SHORTEST_RESPONSE"})
+    public void reservingAlgorithmShouldReleaseOnSessionTermination(final LoadBalanceEnum loadBalance) {
+        initMockInfo(loadBalance.getName());
         final Upstream upstream = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("mock").get(0);
         final long baseline = upstream.getInflight().get();
         when(webSocketService.handleRequest(any(), any())).thenAnswer(call -> {
@@ -241,78 +245,6 @@ public class WebSocketPluginTest {
         assertEquals(baseline, upstream.getInflight().get());
 
         when(webSocketClient.execute(any(), any(), any())).thenReturn(Mono.error(new IllegalStateException("session failed")));
-        StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData))
-                .verifyError(IllegalStateException.class);
-        assertEquals(baseline, upstream.getInflight().get());
-    }
-
-    /**
-     * P2C also reserves inflight when the upstream is selected, so a handshake that never starts a session
-     * has to give that reservation back.
-     */
-    @Test
-    public void p2cShouldReleaseOnFailedHandshake() {
-        initMockInfo(LoadBalanceEnum.P2C.getName());
-        final Upstream upstream = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("mock").get(0);
-        final long baseline = upstream.getInflight().get();
-        when(webSocketService.handleRequest(any(), any())).thenReturn(Mono.error(new IllegalStateException("upgrade failed")));
-        StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData))
-                .verifyError(IllegalStateException.class);
-        assertEquals(baseline, upstream.getInflight().get());
-    }
-
-    /**
-     * The P2C selection reservation follows the session and is released when the session is cancelled.
-     */
-    @Test
-    public void p2cShouldReleaseOnSessionCancellation() {
-        initMockInfo(LoadBalanceEnum.P2C.getName());
-        final Upstream upstream = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("mock").get(0);
-        final long baseline = upstream.getInflight().get();
-        when(webSocketService.handleRequest(any(), any())).thenAnswer(call -> {
-            WebSocketHandler handler = call.getArgument(1);
-            return handler.handle(mock(WebSocketSession.class));
-        });
-        when(webSocketClient.execute(any(), any(), any())).thenReturn(Mono.never());
-
-        Disposable session = webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData).subscribe();
-        assertEquals(baseline + 1, upstream.getInflight().get());
-        session.dispose();
-        assertEquals(baseline, upstream.getInflight().get());
-    }
-
-    /**
-     * A P2C session that completes normally releases its selection reservation.
-     */
-    @Test
-    public void p2cShouldReleaseOnSessionCompletion() {
-        initMockInfo(LoadBalanceEnum.P2C.getName());
-        final Upstream upstream = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("mock").get(0);
-        final long baseline = upstream.getInflight().get();
-        when(webSocketService.handleRequest(any(), any())).thenAnswer(call -> {
-            WebSocketHandler handler = call.getArgument(1);
-            return handler.handle(mock(WebSocketSession.class));
-        });
-        when(webSocketClient.execute(any(), any(), any())).thenReturn(Mono.empty());
-
-        StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
-        assertEquals(baseline, upstream.getInflight().get());
-    }
-
-    /**
-     * A P2C session that fails releases its selection reservation.
-     */
-    @Test
-    public void p2cShouldReleaseOnSessionFailure() {
-        initMockInfo(LoadBalanceEnum.P2C.getName());
-        final Upstream upstream = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("mock").get(0);
-        final long baseline = upstream.getInflight().get();
-        when(webSocketService.handleRequest(any(), any())).thenAnswer(call -> {
-            WebSocketHandler handler = call.getArgument(1);
-            return handler.handle(mock(WebSocketSession.class));
-        });
-        when(webSocketClient.execute(any(), any(), any())).thenReturn(Mono.error(new IllegalStateException("session failed")));
-
         StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData))
                 .verifyError(IllegalStateException.class);
         assertEquals(baseline, upstream.getInflight().get());
