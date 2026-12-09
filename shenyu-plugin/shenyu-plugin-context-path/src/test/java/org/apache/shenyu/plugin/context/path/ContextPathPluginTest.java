@@ -30,6 +30,7 @@ import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
+import org.apache.shenyu.plugin.api.utils.RequestUrlUtils;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
@@ -169,7 +170,34 @@ public final class ContextPathPluginTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/foo", "/api/order/longer"})
+    @CsvSource({
+        "/api, /api, ''",
+        "/api, /api/, /",
+        "/api, /api/users, /users",
+        "/api, /apiary/users, /apiary/users",
+        "/api, /apiv2/users, /apiv2/users",
+        "/api, /api%2Fusers, /api%2Fusers",
+        "/api/, /api/users, /api/users",
+        "/, /users, /users",
+        "/, /, ''"
+    })
+    public void testContextPathBoundaryInUpstreamUri(final String contextPath, final String path, final String expectedPath) {
+        shenyuContext.setPath(path);
+        shenyuContext.setRealUrl(path);
+        ContextMappingRuleHandle handle = new ContextMappingRuleHandle();
+        handle.setContextPath(contextPath);
+        when(ruleData.getId()).thenReturn("contextPathBoundary");
+        CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), handle);
+
+        contextPathPlugin.doExecute(exchange, chain, selectorData, ruleData).block();
+
+        assertEquals(expectedPath, RequestUrlUtils.buildRequestUri(exchange, "http://127.0.0.1:8080").getRawPath());
+        assertEquals(expectedPath, shenyuContext.getRealUrl());
+        verify(chain).execute(exchange);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/foo", "/api/order/longer", "/ap"})
     public void testNonMatchingContextPathPreservesExchange(final String configuredPath) {
         shenyuContext.setPath("/api/order");
         shenyuContext.setRealUrl("/previous/order");

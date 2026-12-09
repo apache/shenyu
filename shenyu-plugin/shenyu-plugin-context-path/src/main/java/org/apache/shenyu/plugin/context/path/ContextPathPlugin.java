@@ -89,6 +89,9 @@ public class ContextPathPlugin extends AbstractShenyuPlugin {
                 return;
             }
             realURI = context.getPath().substring(contextPath.length());
+            if (!realURI.isEmpty() && !realURI.startsWith(Constants.PATH_SEPARATOR)) {
+                return;
+            }
             attributes.put(Constants.CONTEXT_PATH, contextPath);
         }
         final Integer percentage = Optional.ofNullable(handle.getPercentage()).orElse(100);
