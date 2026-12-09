@@ -25,6 +25,7 @@ import org.apache.shenyu.admin.discovery.DiscoveryLevel;
 import org.apache.shenyu.admin.discovery.DiscoveryMode;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessorHolder;
+import org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException;
 import org.apache.shenyu.admin.exception.UnsupportedDiscoveryBindingException;
 import org.apache.shenyu.admin.exception.ValidFailException;
 import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
@@ -140,7 +141,9 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         if (matches.size() > 1) {
             throw new ValidFailException(ambiguousDiscoveryMessage(level, selectorId, discoveryType));
         }
-        return matches.isEmpty() ? null : DiscoveryTransfer.INSTANCE.mapToVo(matches.get(0));
+        // mask at the read boundary: mapToVo also feeds the configs export, which must
+        // keep plaintext credentials for cross-environment migration
+        return matches.isEmpty() ? null : maskReadProps(DiscoveryTransfer.INSTANCE.mapToVo(matches.get(0)));
     }
 
     private static void validateDiscriminator(final String value, final String name, final String level, final DiscoveryLevel supportedLevel) {
@@ -171,7 +174,16 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         if (discoveryDTO.hasDiscoveryBinding()) {
             throw new UnsupportedDiscoveryBindingException();
         }
-        return StringUtils.isBlank(discoveryDTO.getId()) ? this.create(discoveryDTO) : this.update(discoveryDTO);
+        if (StringUtils.isBlank(discoveryDTO.getId())) {
+            // a dashboard create has no stored credential to restore, so submitting the
+            // mask placeholder would persist it as the real credential; the internal
+            // import path (importData -> create) is deliberately not rejected here
+            if (DiscoveryPropsMasker.containsPlaceholder(discoveryDTO.getProps())) {
+                throw new DiscoveryCredentialPlaceholderException();
+            }
+            return this.create(discoveryDTO);
+        }
+        return this.update(discoveryDTO);
     }
 
     @Override
@@ -283,12 +295,6 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         if (Objects.isNull(discoveryDTO)) {
             return null;
         }
-        // a create has no stored credential to restore, so submitting the mask
-        // placeholder would silently persist it as the real credential
-        if (DiscoveryPropsMasker.containsPlaceholder(discoveryDTO.getProps())) {
-            throw new ShenyuException("Discovery props carry the credential mask placeholder; "
-                    + "submit the real credential when creating a discovery");
-        }
         Timestamp currentTime = new Timestamp(System.currentTimeMillis());
         DiscoveryDO discoveryDO = DiscoveryDO.builder()
                 .id(discoveryDTO.getId())
@@ -306,7 +312,8 @@ public class DiscoveryServiceImpl implements DiscoveryService {
             discoveryDO.setId(UUIDUtils.getInstance().generateShortUuid());
         }
         DiscoveryProcessor discoveryProcessor = discoveryProcessorHolder.chooseProcessor(discoveryDO.getDiscoveryType());
-        DiscoveryVO result = discoveryMapper.insert(discoveryDO) > 0 ? DiscoveryTransfer.INSTANCE.mapToVo(discoveryDO) : null;
+        DiscoveryVO result = discoveryMapper.insert(discoveryDO) > 0
+                ? maskReadProps(DiscoveryTransfer.INSTANCE.mapToVo(discoveryDO)) : null;
         discoveryProcessor.createDiscovery(discoveryDO);
         return result;
     }
@@ -339,7 +346,18 @@ public class DiscoveryServiceImpl implements DiscoveryService {
             return null;
         }
         refreshRuntimeRepository(existing, discoveryDO);
-        return DiscoveryTransfer.INSTANCE.mapToVo(discoveryDO);
+        return maskReadProps(DiscoveryTransfer.INSTANCE.mapToVo(discoveryDO));
+    }
+
+    /**
+     * Mask the credential values of a read response VO. The transfer mapping itself stays
+     * plaintext because the configs export shares it and must carry real credentials.
+     */
+    private static DiscoveryVO maskReadProps(final DiscoveryVO discoveryVO) {
+        if (Objects.nonNull(discoveryVO)) {
+            discoveryVO.setProps(DiscoveryPropsMasker.mask(discoveryVO.getProps()));
+        }
+        return discoveryVO;
     }
 
     /**

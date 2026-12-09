@@ -33,7 +33,6 @@ import org.apache.shenyu.admin.model.vo.DiscoveryRelVO;
 import org.apache.shenyu.admin.model.vo.DiscoveryUpstreamVO;
 import org.apache.shenyu.admin.model.vo.DiscoveryVO;
 import org.apache.shenyu.admin.utils.CommonUpstreamUtils;
-import org.apache.shenyu.admin.utils.DiscoveryPropsMasker;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.dto.ProxySelectorData;
 import org.apache.shenyu.common.dto.convert.selector.CommonUpstream;
@@ -151,7 +150,7 @@ public enum DiscoveryTransfer {
             discoveryVO.setLevel(data.getDiscoveryLevel());
             discoveryVO.setServerList(data.getServerList());
             discoveryVO.setPluginName(data.getPluginName());
-            discoveryVO.setProps(DiscoveryPropsMasker.mask(data.getProps()));
+            discoveryVO.setProps(data.getProps());
             return discoveryVO;
         }).orElse(null);
     }

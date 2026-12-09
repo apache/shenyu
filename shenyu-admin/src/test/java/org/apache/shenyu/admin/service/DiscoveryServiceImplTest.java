@@ -518,7 +518,7 @@ public final class DiscoveryServiceImplTest {
         dto.setLevel("plugin");
         dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
         dto.setProps("{\"username\":\"nacos\",\"password\":\"******\"}");
-        assertThrows(org.apache.shenyu.common.exception.ShenyuException.class,
+        assertThrows(org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException.class,
                 () -> discoveryService.createOrUpdate(dto));
         verify(discoveryMapper, never()).insert(any());
         verifyNoInteractions(discoveryProcessor);
@@ -533,7 +533,7 @@ public final class DiscoveryServiceImplTest {
         dto.setLevel("plugin");
         dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
         dto.setProps("{\"accessKey\":\"******\",\"digest\":\"******\"}");
-        assertThrows(org.apache.shenyu.common.exception.ShenyuException.class,
+        assertThrows(org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException.class,
                 () -> discoveryService.createOrUpdate(dto));
         verify(discoveryMapper, never()).insert(any());
         verifyNoInteractions(discoveryProcessor);
@@ -558,6 +558,33 @@ public final class DiscoveryServiceImplTest {
         assertTrue(result.getProps().contains("******"));
         verify(discoveryProcessor, never()).removeDiscovery(any());
         verify(discoveryProcessor, never()).createDiscovery(any());
+    }
+
+    @Test
+    public void testDiscoveryReadMasksCredentialsWhileListAllDataStaysPlaintext() {
+        DiscoveryDO discovery = DiscoveryDO.builder().id("d1").discoveryType("nacos").pluginName("divide")
+                .namespaceId("ns").discoveryLevel("1").serverList("localhost:8848")
+                .props("{\"username\":\"nacos\",\"password\":\"secret\"}").build();
+        when(discoveryMapper.selectByPluginNameAndLevelAndNamespaceId("divide", "1", "ns", null, null))
+                .thenReturn(Collections.singletonList(discovery));
+        when(discoveryMapper.selectAll()).thenReturn(Collections.singletonList(discovery));
+
+        DiscoveryVO read = discoveryService.discovery("divide", "1", "ns");
+        assertTrue(read.getProps().contains("******"));
+        assertFalse(read.getProps().contains("secret"));
+
+        // the configs export shares listAllData and must keep real credentials
+        List<DiscoveryVO> exported = discoveryService.listAllData();
+        assertEquals(1, exported.size());
+        assertTrue(exported.get(0).getProps().contains("secret"));
+    }
+
+    @Test
+    public void testMaskedResponseKeepsNonCredentialPropsByteIdentical() {
+        String props = "{\"groupName\":\"DEFAULT_GROUP\",\"labels\":{\"env\":\"prod\"},\"username\":\"nacos\",\"password\":\"secret\"}";
+        String masked = org.apache.shenyu.admin.utils.DiscoveryPropsMasker.mask(props);
+        com.google.gson.JsonObject maskedJson = org.apache.shenyu.common.utils.GsonUtils.getInstance().fromJson(masked, com.google.gson.JsonObject.class);
+        assertEquals("{\"groupName\":\"DEFAULT_GROUP\",\"labels\":{\"env\":\"prod\"},\"username\":\"nacos\",\"password\":\"******\"}", maskedJson.toString());
     }
 
     @Test

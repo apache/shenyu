@@ -72,6 +72,7 @@ import org.apache.shenyu.admin.service.publish.SelectorEventPublisher;
 import org.apache.shenyu.admin.service.support.AiPassthroughSelectorGuard;
 import org.apache.shenyu.admin.transfer.ConditionTransfer;
 import org.apache.shenyu.admin.transfer.DiscoveryTransfer;
+import org.apache.shenyu.admin.utils.DiscoveryPropsMasker;
 import org.apache.shenyu.admin.utils.SelectorUtil;
 import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shenyu.common.constant.AdminConstants;
@@ -477,6 +478,10 @@ public class SelectorServiceImpl implements SelectorService {
             String discoveryId = discoveryHandlerDO.getDiscoveryId();
             DiscoveryDO discoveryDO = discoveryMapper.selectById(discoveryId);
             DiscoveryVO discoveryVO = DiscoveryTransfer.INSTANCE.mapToVo(discoveryDO);
+            // mask registry credentials on the read boundary; mapToVo stays plaintext for export
+            if (Objects.nonNull(discoveryVO)) {
+                discoveryVO.setProps(DiscoveryPropsMasker.mask(discoveryVO.getProps()));
+            }
             selectorVO.setDiscoveryVO(discoveryVO);
             List<DiscoveryUpstreamDO> discoveryUpstreamDOS = discoveryUpstreamMapper.selectByDiscoveryHandlerId(discoveryHandlerDO.getId());
             Optional.ofNullable(discoveryUpstreamDOS).ifPresent(list -> {

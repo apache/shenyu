@@ -125,7 +125,7 @@ public final class DiscoveryTransferTest {
     }
 
     @Test
-    public void testMapToVoMasksCredentialProps() {
+    public void testMapToVoKeepsPropsPlaintextForExport() {
         DiscoveryDO discoveryDO = DiscoveryDO.builder()
                 .id("id1")
                 .discoveryName("default_nacos")
@@ -138,8 +138,8 @@ public final class DiscoveryTransferTest {
                 .build();
         DiscoveryVO discoveryVO = DiscoveryTransfer.INSTANCE.mapToVo(discoveryDO);
         assertNotNull(discoveryVO);
-        assertTrue(discoveryVO.getProps().contains("\"password\":\"******\""));
-        assertFalse(discoveryVO.getProps().contains("secret"));
-        assertTrue(discoveryVO.getProps().contains("\"username\":\"nacos\""));
+        // the transfer stays plaintext because the configs export shares it;
+        // masking happens at the read boundaries in DiscoveryServiceImpl/SelectorServiceImpl
+        assertEquals("{\"username\":\"nacos\",\"password\":\"secret\"}", discoveryVO.getProps());
     }
 }
