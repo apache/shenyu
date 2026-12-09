@@ -50,11 +50,15 @@ import org.springframework.web.reactive.socket.client.WebSocketClient;
 import org.springframework.web.reactive.socket.server.WebSocketService;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import reactor.test.StepVerifier;
+import reactor.test.publisher.PublisherProbe;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -139,7 +143,7 @@ public class WebSocketPluginTest {
     @Test
     public void doExecuteTest() {
         initMockInfo();
-        when(webSocketService.handleRequest(any(), any())).thenReturn(Mono.empty());
+        when(webSocketClient.execute(any(), any(), any())).thenReturn(Mono.empty());
         StepVerifier.create(Mono.defer(() -> webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData))).expectSubscription().verifyComplete();
         SelectorData selectorData1 = new SelectorData();
         selectorData1.setId("1");
@@ -155,19 +159,16 @@ public class WebSocketPluginTest {
         initMockInfo(LoadBalanceEnum.LEAST_ACTIVITY.getName());
         Upstream upstream = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("mock").get(0);
         AtomicReference<WebSocketHandler> handler = new AtomicReference<>();
-        when(webSocketService.handleRequest(any(), any())).thenAnswer(call -> {
-            handler.set(call.getArgument(1));
-            // The real service completes here, when the upgrade handshake is done.
+        when(webSocketClient.execute(any(), any(), any())).thenAnswer(call -> {
+            handler.set(call.getArgument(2));
+            // Simulate a handshake that returns before the session has finished.
             return Mono.empty();
         });
-        when(webSocketClient.execute(any(), any(), any())).thenReturn(Mono.never());
+        when(webSocketService.handleRequest(any(), any())).thenReturn(Mono.never());
         StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
 
         long initial = upstream.getInflight().get();
-        // The handshake is over, but the session it started is still running.
-        assertEquals(initial, upstream.getInflight().get());
-
-        Disposable session = handler.get().handle(mock(WebSocketSession.class)).subscribe();
+        Disposable session = handler.get().handle(sessionWithoutProtocol()).subscribe();
         assertEquals(initial + 1, upstream.getInflight().get());
 
         session.dispose();
@@ -182,15 +183,15 @@ public class WebSocketPluginTest {
         initMockInfo(LoadBalanceEnum.LEAST_ACTIVITY.getName());
         Upstream upstream = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("mock").get(0);
         AtomicReference<WebSocketHandler> handler = new AtomicReference<>();
-        when(webSocketService.handleRequest(any(), any())).thenAnswer(call -> {
-            handler.set(call.getArgument(1));
+        when(webSocketClient.execute(any(), any(), any())).thenAnswer(call -> {
+            handler.set(call.getArgument(2));
             return Mono.empty();
         });
-        when(webSocketClient.execute(any(), any(), any())).thenReturn(Mono.empty());
+        when(webSocketService.handleRequest(any(), any())).thenReturn(Mono.empty());
         StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
 
         long initial = upstream.getInflight().get();
-        StepVerifier.create(handler.get().handle(mock(WebSocketSession.class))).verifyComplete();
+        StepVerifier.create(handler.get().handle(sessionWithoutProtocol())).verifyComplete();
 
         assertEquals(initial, upstream.getInflight().get());
     }
@@ -204,14 +205,14 @@ public class WebSocketPluginTest {
         initMockInfo(LoadBalanceEnum.SHORTEST_RESPONSE.getName());
         final Upstream upstream = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("mock").get(0);
         final long baseline = upstream.getInflight().get();
-        when(webSocketService.handleRequest(any(), any())).thenReturn(Mono.empty());
+        when(webSocketClient.execute(any(), any(), any())).thenReturn(Mono.empty());
 
         StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
         StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
         StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
         assertEquals(baseline, upstream.getInflight().get());
 
-        when(webSocketService.handleRequest(any(), any())).thenReturn(Mono.error(new IllegalStateException("upgrade failed")));
+        when(webSocketClient.execute(any(), any(), any())).thenReturn(Mono.error(new IllegalStateException("upgrade failed")));
         StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData))
                 .verifyError(IllegalStateException.class);
         assertEquals(baseline, upstream.getInflight().get());
@@ -226,22 +227,22 @@ public class WebSocketPluginTest {
         initMockInfo(LoadBalanceEnum.SHORTEST_RESPONSE.getName());
         final Upstream upstream = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("mock").get(0);
         final long baseline = upstream.getInflight().get();
-        when(webSocketService.handleRequest(any(), any())).thenAnswer(call -> {
-            WebSocketHandler handler = call.getArgument(1);
-            return handler.handle(mock(WebSocketSession.class));
+        when(webSocketClient.execute(any(), any(), any())).thenAnswer(call -> {
+            WebSocketHandler handler = call.getArgument(2);
+            return handler.handle(sessionWithoutProtocol());
         });
-        when(webSocketClient.execute(any(), any(), any())).thenReturn(Mono.never());
+        when(webSocketService.handleRequest(any(), any())).thenReturn(Mono.never());
 
         Disposable session = webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData).subscribe();
         assertEquals(baseline + 1, upstream.getInflight().get());
         session.dispose();
         assertEquals(baseline, upstream.getInflight().get());
 
-        when(webSocketClient.execute(any(), any(), any())).thenReturn(Mono.empty());
+        when(webSocketService.handleRequest(any(), any())).thenReturn(Mono.empty());
         StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
         assertEquals(baseline, upstream.getInflight().get());
 
-        when(webSocketClient.execute(any(), any(), any())).thenReturn(Mono.error(new IllegalStateException("session failed")));
+        when(webSocketService.handleRequest(any(), any())).thenReturn(Mono.error(new IllegalStateException("session failed")));
         StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData))
                 .verifyError(IllegalStateException.class);
         assertEquals(baseline, upstream.getInflight().get());
@@ -255,15 +256,15 @@ public class WebSocketPluginTest {
         initMockInfo(LoadBalanceEnum.RANDOM.getName());
         Upstream upstream = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("mock").get(0);
         AtomicReference<WebSocketHandler> handler = new AtomicReference<>();
-        when(webSocketService.handleRequest(any(), any())).thenAnswer(call -> {
-            handler.set(call.getArgument(1));
+        when(webSocketClient.execute(any(), any(), any())).thenAnswer(call -> {
+            handler.set(call.getArgument(2));
             return Mono.empty();
         });
-        when(webSocketClient.execute(any(), any(), any())).thenReturn(Mono.never());
+        when(webSocketService.handleRequest(any(), any())).thenReturn(Mono.never());
         StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
 
         long initial = upstream.getInflight().get();
-        Disposable session = handler.get().handle(mock(WebSocketSession.class)).subscribe();
+        Disposable session = handler.get().handle(sessionWithoutProtocol()).subscribe();
         assertEquals(initial, upstream.getInflight().get());
 
         session.dispose();
@@ -278,8 +279,6 @@ public class WebSocketPluginTest {
         exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/ws/echo?token=secret&access_token=secret").build());
         initMockInfo();
         AtomicReference<URI> url = new AtomicReference<>();
-        when(webSocketService.handleRequest(any(), any())).thenAnswer(call ->
-                call.<WebSocketHandler>getArgument(1).handle(mock(WebSocketSession.class)));
         when(webSocketClient.execute(any(), any(), any())).thenAnswer(call -> {
             url.set(call.getArgument(0));
             return Mono.empty();
@@ -335,19 +334,98 @@ public class WebSocketPluginTest {
         assertEquals(PluginEnum.WEB_SOCKET.getCode(), webSocketPlugin.getOrder());
     }
 
+    private WebSocketSession sessionWithoutProtocol() {
+        WebSocketSession session = mock(WebSocketSession.class);
+        when(session.getHandshakeInfo()).thenReturn(mock(HandshakeInfo.class));
+        when(session.close()).thenReturn(Mono.empty());
+        return session;
+    }
+
+    @Test
+    public void shouldWaitForCloseInProgressAndPropagateItsFailure() {
+        WebSocketSession proxy = sessionWithoutProtocol();
+        WebSocketSession client = sessionWithoutProtocol();
+        Sinks.Empty<Void> close = Sinks.empty();
+        IllegalStateException failure = new IllegalStateException("close failed");
+        when(proxy.closeStatus()).thenReturn(Mono.just(CloseStatus.NORMAL));
+        when(client.isOpen()).thenReturn(true);
+        when(client.close(CloseStatus.NORMAL)).thenReturn(close.asMono());
+        when(client.closeStatus()).thenReturn(Mono.never());
+        when(proxy.send(any())).thenReturn(Mono.never());
+        when(client.send(any())).thenReturn(Mono.empty());
+
+        StepVerifier.create(startRelay(proxy, client))
+                .then(() -> {
+                    assertEquals(1, close.currentSubscriberCount());
+                    close.tryEmitError(failure);
+                })
+                .expectErrorMatches(error -> error == failure)
+                .verify(Duration.ofSeconds(5));
+        verify(client).close(CloseStatus.NORMAL);
+    }
+
+    @Test
+    public void relayShouldFinishWithoutWaitingForMissingCloseSignals() {
+        WebSocketSession proxy = sessionWithoutProtocol();
+        WebSocketSession client = sessionWithoutProtocol();
+        PublisherProbe<Void> pending = PublisherProbe.of(Mono.never());
+        PublisherProbe<Void> completed = PublisherProbe.empty();
+        when(proxy.send(any())).thenReturn(pending.mono());
+        when(client.send(any())).thenReturn(completed.mono());
+        when(proxy.closeStatus()).thenReturn(Mono.never());
+        when(client.closeStatus()).thenReturn(Mono.never());
+
+        StepVerifier.create(startRelay(proxy, client)).expectComplete().verify(Duration.ofSeconds(5));
+        assertEquals(1, pending.subscribeCount());
+        assertEquals(1, completed.subscribeCount());
+        pending.assertWasCancelled();
+    }
+
+    @Test
+    public void cancellingRelayShouldCancelBothCloseListeners() {
+        WebSocketSession proxy = sessionWithoutProtocol();
+        WebSocketSession client = sessionWithoutProtocol();
+        Sinks.One<CloseStatus> proxyClose = Sinks.one();
+        Sinks.One<CloseStatus> clientClose = Sinks.one();
+        when(proxy.closeStatus()).thenReturn(proxyClose.asMono());
+        when(client.closeStatus()).thenReturn(clientClose.asMono());
+        when(proxy.send(any())).thenReturn(Mono.never());
+        when(client.send(any())).thenReturn(Mono.never());
+
+        Disposable relay = startRelay(proxy, client).subscribe();
+        assertEquals(1, proxyClose.currentSubscriberCount());
+        assertEquals(1, clientClose.currentSubscriberCount());
+        relay.dispose();
+        assertEquals(0, proxyClose.currentSubscriberCount());
+        assertEquals(0, clientClose.currentSubscriberCount());
+    }
+
+    private Mono<Void> startRelay(final WebSocketSession proxy, final WebSocketSession client) {
+        initMockInfo();
+        when(proxy.receive()).thenReturn(Flux.never());
+        when(client.receive()).thenReturn(Flux.never());
+        when(webSocketClient.execute(any(), any(), any())).thenAnswer(call -> call.<WebSocketHandler>getArgument(2).handle(proxy));
+        when(webSocketService.handleRequest(any(), any())).thenAnswer(call -> call.<WebSocketHandler>getArgument(1).handle(client));
+        return webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData);
+    }
+
     @Test
     public void shouldNotAdvertiseProtocolsWhenNoneAreOffered() {
         initMockInfo();
+        WebSocketSession proxy = sessionWithoutProtocol();
+        when(webSocketClient.execute(any(), any(), any())).thenAnswer(call -> {
+            WebSocketHandler handler = call.getArgument(2);
+            assertTrue(handler.getSubProtocols().isEmpty());
+            return handler.handle(proxy);
+        });
         when(webSocketService.handleRequest(any(), any())).thenAnswer(call -> {
             WebSocketHandler handler = call.getArgument(1);
             assertTrue(handler.getSubProtocols().isEmpty());
-            return handler.handle(mock(WebSocketSession.class));
-        });
-        when(webSocketClient.execute(any(), any(), any())).thenAnswer(call -> {
-            assertTrue(call.<WebSocketHandler>getArgument(2).getSubProtocols().isEmpty());
             return Mono.empty();
         });
         StepVerifier.create(webSocketPlugin.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
+        verify(webSocketService).handleRequest(any(), any());
+        verify(proxy).close();
     }
 
     @Test
@@ -369,18 +447,27 @@ public class WebSocketPluginTest {
     }
 
     @Test
+    public void shouldRejectUpstreamSelectionWhenClientOfferedNothing() {
+        assertUnofferedProtocolRejected(List.of(), "beta");
+    }
+
+    @Test
     public void shouldCloseUpstreamWithoutUpgradingWhenItSelectsAnUnofferedProtocol() {
         exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/socket")
                 .header(com.google.common.net.HttpHeaders.SEC_WEBSOCKET_PROTOCOL, "alpha,beta").build());
+        assertUnofferedProtocolRejected(List.of("alpha", "beta"), "gamma");
+    }
+
+    private void assertUnofferedProtocolRejected(final List<String> offered, final String selected) {
         initMockInfo();
         WebSocketSession proxy = mock(WebSocketSession.class);
         HandshakeInfo info = mock(HandshakeInfo.class);
-        when(info.getSubProtocol()).thenReturn("gamma");
+        when(info.getSubProtocol()).thenReturn(selected);
         when(proxy.getHandshakeInfo()).thenReturn(info);
         when(proxy.close(CloseStatus.PROTOCOL_ERROR)).thenReturn(Mono.empty());
         when(webSocketClient.execute(any(), any(), any())).thenAnswer(call -> {
             WebSocketHandler handler = call.getArgument(2);
-            assertEquals(List.of("alpha", "beta"), handler.getSubProtocols());
+            assertEquals(offered, handler.getSubProtocols());
             return handler.handle(proxy);
         });
 

@@ -31,6 +31,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.server.reactive.ReactorHttpHandlerAdapter;
 import org.springframework.web.reactive.socket.client.ReactorNettyWebSocketClient;
 import org.springframework.web.reactive.socket.server.support.HandshakeWebSocketService;
@@ -46,10 +47,11 @@ import reactor.netty.http.server.WebsocketServerSpec;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -69,6 +71,8 @@ class WebSocketSubprotocolTest {
 
     private final AtomicReference<String> clientProtocol = new AtomicReference<>();
 
+    private final AtomicBoolean clientUpgraded = new AtomicBoolean();
+
     private DisposableServer upstream;
 
     private DisposableServer gateway;
@@ -79,6 +83,10 @@ class WebSocketSubprotocolTest {
                     upstreamProtocol.set(in.selectedSubprotocol());
                     return out.sendString(in.receive().asString().map(text -> "echo:" + text));
                 }, serverSpec)).bindNow(TIMEOUT);
+        startGateway();
+    }
+
+    private void startGateway() {
         selector.setId("websocket-subprotocol");
         rule.setSelectorId(selector.getId());
         rule.setId("echo");
@@ -142,12 +150,28 @@ class WebSocketSubprotocolTest {
         assertEquals(protocol, upstreamProtocol.get());
     }
 
-    @Test
-    void shouldRejectTheHandshakeWhenNoProtocolMatches() {
+    @ParameterizedTest
+    @ValueSource(strings = {"alpha", "alpha,gamma"})
+    void shouldRejectTheHandshakeWhenNoProtocolMatches(final String offered) {
         startGateway(WebsocketServerSpec.builder().protocols("beta").build());
-        WebSocketClientHandshakeException error = assertThrows(WebSocketClientHandshakeException.class, () -> sendMessage("alpha").block(TIMEOUT));
-        assertEquals(502, error.response().status().code());
-        assertNull(clientProtocol.get());
+        assertHandshakeRejected(offered);
+    }
+
+    @Test
+    void shouldRejectAnUnsolicitedUpstreamProtocolBeforeUpgradingTheClient() {
+        // A compliant server would omit this header when the client offers nothing.
+        upstream = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((request, response) -> response.header(HttpHeaderNames.SEC_WEBSOCKET_PROTOCOL, "beta")
+                        .sendWebsocket((in, out) -> out.sendString(in.receive().asString())))
+                .bindNow(TIMEOUT);
+        startGateway();
+        assertHandshakeRejected(null);
+    }
+
+    private void assertHandshakeRejected(final String offered) {
+        WebSocketClientHandshakeException error = assertThrows(WebSocketClientHandshakeException.class, () -> sendMessage(offered).block(TIMEOUT));
+        assertEquals(HttpResponseStatus.BAD_GATEWAY, error.response().status());
+        assertFalse(clientUpgraded.get());
     }
 
     private Mono<String> sendMessage(final String offered) {
@@ -157,6 +181,7 @@ class WebSocketSubprotocolTest {
         }
         return HttpClient.create().websocket(spec.build()).uri("ws://127.0.0.1:" + gateway.port() + "/socket")
                 .handle((in, out) -> {
+                    clientUpgraded.set(true);
                     clientProtocol.set(in.selectedSubprotocol());
                     return out.sendString(Mono.just("hello")).then().then(in.receive().asString().next());
                 }).next();
