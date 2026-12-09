@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.mock;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.MockHandle;
@@ -183,6 +184,25 @@ public final class MockPluginTest {
         assertEquals(expected.getBytes(StandardCharsets.UTF_8).length, exchange.getResponse().getHeaders().getContentLength());
         assertEquals(HttpStatus.OK, exchange.getResponse().getStatusCode());
         verify(chain, never()).execute(any());
+    }
+
+    @Test
+    public void testFormattedDoubleProducesValidJson() throws Exception {
+        RuleData ruleData = buildRuleData();
+        MockHandle handle = new MockHandle();
+        handle.setResponseContent("{\"price\":${expression|#double(10.5,10.5,'￥%.2f')},"
+                + "\"amount\":${expression|#double(10.5,10.5,'%.2f')},"
+                + "\"labels\":${expression|#array(#double(10.5,10.5,'\"%.2f\"'),2)}}");
+        MockPluginHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), handle);
+
+        StepVerifier.create(mockPlugin.doExecute(exchange, chain, mock(SelectorData.class), ruleData)).verifyComplete();
+
+        String body = exchange.getResponse().getBodyAsString().block();
+        assertEquals(String.format("￥%.2f", 10.5), new ObjectMapper().readTree(body).get("price").textValue());
+        String amount = String.format("%.2f", 10.5);
+        String jsonAmount = "10.50".equals(amount) ? amount : JsonUtils.toJson(amount);
+        String label = JsonUtils.toJson("\"" + amount + "\"");
+        assertEquals("{\"price\":" + JsonUtils.toJson("￥" + amount) + ",\"amount\":" + jsonAmount + ",\"labels\":[" + label + "," + label + "]}", body);
     }
 
     @Test

@@ -437,7 +437,7 @@ public final class RuleServiceTest {
     public void testRewriteCreateRejectsUnapplicableHandleBeforeWrite() {
         mockRewritePlugin();
         RuleDTO ruleDTO = buildRuleDTO("");
-        ruleDTO.setHandle("{\"regex\":\"test\",\"replace\":\"/v1/$$\"}");
+        ruleDTO.setHandle("{\"regex\":\"test\",\"replace\":\"/new/$1\"}");
 
         assertThrows(ShenyuAdminException.class, () -> ruleService.createOrUpdate(ruleDTO));
 
@@ -449,7 +449,7 @@ public final class RuleServiceTest {
     public void testRewriteUpdateRejectsUnapplicableHandleBeforeWrite() {
         mockRewritePlugin();
         RuleDTO ruleDTO = buildRuleDTO("123");
-        ruleDTO.setHandle("{\"regex\":\"test\",\"replace\":\"/new/$\"}");
+        ruleDTO.setHandle("{\"regex\":\"foo(?=bar)\",\"replace\":\"/new\"}");
 
         assertThrows(ShenyuAdminException.class, () -> ruleService.createOrUpdate(ruleDTO));
 
@@ -469,11 +469,23 @@ public final class RuleServiceTest {
     }
 
     @Test
+    public void testRewriteCreateAcceptsBareDollarHandle() {
+        // re2j keeps a bare dollar literal, so the template is applicable and must not be rejected
+        mockRewritePlugin();
+        RuleDTO ruleDTO = buildRuleDTO("");
+        ruleDTO.setHandle("{\"regex\":\"test\",\"replace\":\"/v1/$$\"}");
+        given(ruleMapper.insertSelective(any())).willReturn(1);
+
+        assertEquals(1, ruleService.createOrUpdate(ruleDTO));
+        verify(ruleEventPublisher).onCreated(any(), any());
+    }
+
+    @Test
     public void testRewriteImportRejectsUnapplicableHandleBeforeWrite() {
         mockRewritePlugin();
         given(ruleMapper.selectAll()).willReturn(Collections.emptyList());
         RuleDTO ruleDTO = buildRuleDTO("");
-        ruleDTO.setHandle("{\"regex\":\"test\",\"replace\":\"/new/$x\"}");
+        ruleDTO.setHandle("{\"regex\":\"(a)\\\\1\",\"replace\":\"/new\"}");
 
         assertThrows(ShenyuAdminException.class, () -> ruleService.importData(Collections.singletonList(ruleDTO)));
         verify(ruleMapper, never()).insertSelective(any());

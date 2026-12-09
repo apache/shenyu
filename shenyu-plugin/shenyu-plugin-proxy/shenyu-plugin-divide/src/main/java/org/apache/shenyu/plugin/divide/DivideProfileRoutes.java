@@ -25,6 +25,7 @@ import org.apache.shenyu.common.dto.convert.plugin.DivideDeveloperProfiles;
 import org.apache.shenyu.common.dto.convert.plugin.DivideDeveloperProfiles.SelectorPolicy;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -208,7 +209,8 @@ public final class DivideProfileRoutes {
         return Objects.isNull(current) || current.containsKey(selectorId);
     }
 
-    Mono<CircuitBreakerCandidates> select(final ServerWebExchange exchange, final SelectorData selector, final RuleData rule, final boolean canary) {
+    Mono<CircuitBreakerCandidates> select(final ServerWebExchange exchange, final SelectorData selector, final RuleData rule,
+                                           final boolean canary, final UpstreamCircuitBreaker circuitBreaker) {
         String id = selector.getId();
         Map<String, SelectorPolicy> current = policies;
         SelectorPolicy policy = Objects.isNull(current) ? null : current.get(id);
@@ -222,7 +224,7 @@ public final class DivideProfileRoutes {
         return exchange.<Principal>getPrincipal()
                 .filter(principal -> !SPRING_SECURITY || SpringSecurityIdentity.isAuthenticated(principal))
                 .mapNotNull(Principal::getName).defaultIfEmpty("")
-                .map(name -> selectForPrincipal(exchange, id, policy, name));
+                .map(name -> selectForPrincipal(exchange, id, policy, name, circuitBreaker));
     }
 
     private synchronized boolean available(final String id, final SelectorPolicy policy) {
@@ -231,10 +233,10 @@ public final class DivideProfileRoutes {
     }
 
     private CircuitBreakerCandidates selectForPrincipal(final ServerWebExchange exchange, final String id,
-                                                        final SelectorPolicy policy, final String principal) {
+                                                        final SelectorPolicy policy, final String principal, final UpstreamCircuitBreaker circuitBreaker) {
         String value = policy.getPersonalLabels().get(principal);
         if (Objects.nonNull(value)) {
-            CircuitBreakerCandidates personal = candidates(exchange, id, policy, value);
+            CircuitBreakerCandidates personal = candidates(exchange, id, policy, value, circuitBreaker);
             if (!personal.getUpstreams().isEmpty()) {
                 report(exchange, id, "personal_match");
                 return personal;
@@ -243,7 +245,7 @@ public final class DivideProfileRoutes {
                 return reject(exchange, id, "strict_miss");
             }
         }
-        CircuitBreakerCandidates shared = candidates(exchange, id, policy, policy.getSharedValue());
+        CircuitBreakerCandidates shared = candidates(exchange, id, policy, policy.getSharedValue(), circuitBreaker);
         if (shared.getUpstreams().isEmpty()) {
             return reject(exchange, id, "shared_miss");
         }
@@ -251,10 +253,11 @@ public final class DivideProfileRoutes {
         return shared;
     }
 
-    private CircuitBreakerCandidates candidates(final ServerWebExchange exchange, final String id, final SelectorPolicy policy, final String value) {
+    private CircuitBreakerCandidates candidates(final ServerWebExchange exchange, final String id, final SelectorPolicy policy,
+                                                 final String value, final UpstreamCircuitBreaker circuitBreaker) {
         UpstreamRoutingContext route = new UpstreamRoutingContext(id, Map.of(policy.getLabelKey(), value), labels -> currentCandidates(id, policy, labels));
         exchange.getAttributes().put(UpstreamRoutingContext.ATTRIBUTE, route);
-        return CircuitBreakerCandidates.filter(id, route.currentCandidates(id), exchange.getRequest().getHeaders().getFirst(Constants.SPECIFY_DOMAIN));
+        return CircuitBreakerCandidates.filter(id, route.currentCandidates(id), exchange.getRequest().getHeaders().getFirst(Constants.SPECIFY_DOMAIN), circuitBreaker);
     }
 
     // Membership and its namespace must come from the same discovery application.

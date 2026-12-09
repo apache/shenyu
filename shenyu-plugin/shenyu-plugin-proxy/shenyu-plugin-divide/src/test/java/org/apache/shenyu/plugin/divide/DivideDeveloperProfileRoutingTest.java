@@ -96,7 +96,7 @@ class DivideDeveloperProfileRoutingTest {
 
     private final DivideProfileRoutes profiles = new DivideProfileRoutes(NAMESPACE);
 
-    private final DividePlugin plugin = new DividePlugin(new DefaultCanaryDecisionService(), profiles);
+    private final DividePlugin plugin = new DividePlugin(new DefaultCanaryDecisionService(), profiles, UpstreamCircuitBreaker.getInstance());
 
     private final DividePluginDataHandler data = new DividePluginDataHandler(null, profiles);
 
@@ -161,6 +161,20 @@ class DivideDeveloperProfileRoutingTest {
         }
         Principal authenticated = UsernamePasswordAuthenticationToken.authenticated("alice@example.org", null, List.of());
         assertRoute(exchange().mutate().principal(Mono.just(authenticated)).build(), "a", "personal_match");
+    }
+
+    @Test
+    void configuredBreakerBlocksPersonalNodeBeforeSharedFallback() {
+        refresh(NAMESPACE, node("a", "alice"), node("b", "bob"), node("common", "shared"));
+        configure("shared");
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, 60000L);
+        breaker.recordFailure(breakerKey("alice"));
+        DividePlugin configured = new DividePlugin(new DefaultCanaryDecisionService(), profiles, breaker);
+        ServerWebExchange request = exchange();
+        configured.doExecute(request, ignored -> Mono.empty(), selector, rule).block();
+        assertEquals("http://common:8080", request.getAttribute(Constants.HTTP_DOMAIN));
+        assertEquals("shared_fallback", request.getAttribute(DividePlugin.PROFILE_REASON));
+        assertSame(breaker, request.getAttribute(UpstreamCircuitBreaker.ATTRIBUTE));
     }
 
     @Test

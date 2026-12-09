@@ -106,17 +106,37 @@ public class DividePlugin extends AbstractShenyuPlugin {
 
     private final DeterministicKeyExtractor deterministicKeyExtractor = new DeterministicKeyExtractor();
 
+    private final UpstreamCircuitBreaker circuitBreaker;
+
     public DividePlugin() {
         this(new DefaultCanaryDecisionService());
     }
 
     public DividePlugin(final CanaryDecisionService canaryDecisionService) {
-        this(canaryDecisionService, DivideProfileRoutes.DEFAULT);
+        this(canaryDecisionService, UpstreamCircuitBreaker.getInstance());
     }
 
-    public DividePlugin(final CanaryDecisionService canaryDecisionService, final DivideProfileRoutes profileRoutes) {
+    /**
+     * Create the Divide plugin with its gateway-scoped upstream circuit breaker.
+     *
+     * @param canaryDecisionService request partition decision service
+     * @param circuitBreaker the gateway's breaker
+     */
+    public DividePlugin(final CanaryDecisionService canaryDecisionService, final UpstreamCircuitBreaker circuitBreaker) {
+        this(canaryDecisionService, DivideProfileRoutes.DEFAULT, circuitBreaker);
+    }
+
+    /**
+     * Create the Divide plugin with its namespace policy and gateway-scoped breaker.
+     *
+     * @param canaryDecisionService request partition decision service
+     * @param profileRoutes namespace profile policy
+     * @param circuitBreaker the gateway's breaker
+     */
+    public DividePlugin(final CanaryDecisionService canaryDecisionService, final DivideProfileRoutes profileRoutes, final UpstreamCircuitBreaker circuitBreaker) {
         this.canaryDecisionService = Objects.requireNonNull(canaryDecisionService);
         this.profileRoutes = Objects.requireNonNull(profileRoutes);
+        this.circuitBreaker = Objects.requireNonNull(circuitBreaker);
     }
 
     @Override
@@ -180,7 +200,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
         }
         if (profileRoutes.participates(selector.getId())) {
             boolean canary = Objects.nonNull(ruleHandle.getCanary()) && ruleHandle.getCanary().isEnabled();
-            return profileRoutes.select(effectiveExchange, selector, rule, canary).flatMap(candidates -> {
+            return profileRoutes.select(effectiveExchange, selector, rule, canary, circuitBreaker).flatMap(candidates -> {
                 if (candidates.getUpstreams().isEmpty()) {
                     exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
                     return WebFluxResultUtils.result(exchange, ShenyuResultWrap.error(exchange, ShenyuResultEnum.CANNOT_FIND_HEALTHY_UPSTREAM_URL));
@@ -209,7 +229,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
             return WebFluxResultUtils.result(exchange, error);
         }
         String requested = exchange.getRequest().getHeaders().getFirst(Constants.SPECIFY_DOMAIN);
-        final CircuitBreakerCandidates candidates = CircuitBreakerCandidates.filter(selector.getId(), upstreamList, requested);
+        final CircuitBreakerCandidates candidates = CircuitBreakerCandidates.filter(selector.getId(), upstreamList, requested, circuitBreaker);
         final List<Upstream> breakeredUpstreamList = candidates.getUpstreams();
         if (CollectionUtils.isEmpty(breakeredUpstreamList)) {
             if (canaryRouting) {
@@ -249,6 +269,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
     private Mono<Void> forwardSelected(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector,
                                         final RuleData rule, final DivideRuleHandle ruleHandle, final CircuitBreakerCandidates candidates) {
         List<Upstream> breakeredUpstreamList = candidates.getUpstreams();
+        exchange.getAttributes().put(UpstreamCircuitBreaker.ATTRIBUTE, circuitBreaker);
         exchange.getAttributes().put(UpstreamCircuitBreaker.HALF_OPEN_PROBE, candidates.isProbe());
         List<String> specifyDomains = exchange.getRequest().getHeaders().get(Constants.SPECIFY_DOMAIN);
         Upstream upstream;
@@ -454,7 +475,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
             // release runs when the response body is done, errors or is cancelled (#8158)
             response = response.doFinally(signalType -> attemptOwner.releaseCurrent());
         }
-        return probe ? response : UpstreamCircuitBreaker.recordOutcome(response, breakerKey);
+        return probe ? response : circuitBreaker.trackOutcome(response, breakerKey);
     }
 
     /**

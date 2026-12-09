@@ -91,7 +91,8 @@ public abstract class AbstractLoggingPlugin<L extends ShenyuRequestLog> extends 
         String dataDesensitizeAlg = DataDesensitizeEnum.MD5_ENCRYPT.getDataDesensitizeAlg();
         if (Objects.nonNull(commonLoggingRuleHandle)) {
             String keywords = commonLoggingRuleHandle.getKeyword();
-            desensitized = StringUtils.isNotBlank(keywords) && commonLoggingRuleHandle.getMaskStatus();
+            // maskStatus is optional in the rule handle, an absent value means masking is off
+            desensitized = StringUtils.isNotBlank(keywords) && Boolean.TRUE.equals(commonLoggingRuleHandle.getMaskStatus());
             if (desensitized) {
                 keyWordMatch = commonLoggingRuleHandle.getKeyWordMatch();
                 dataDesensitizeAlg = Optional.ofNullable(commonLoggingRuleHandle.getMaskType()).orElse(DataDesensitizeEnum.MD5_ENCRYPT.getDataDesensitizeAlg());
