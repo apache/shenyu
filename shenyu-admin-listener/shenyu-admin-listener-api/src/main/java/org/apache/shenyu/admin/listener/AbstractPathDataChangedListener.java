@@ -293,14 +293,15 @@ public abstract class AbstractPathDataChangedListener implements DataChangedList
         for (String pluginName : pluginNames) {
             final String pluginPath = buildChildPath(rootPath, pluginName);
             final Set<String> ids = expectedIds.getOrDefault(pluginName, Collections.emptySet());
-            final List<String> selectorIds = getChildren(pluginPath);
+            final List<String> selectorIds = childrenOrEmpty(pluginPath);
             for (String selectorId : selectorIds) {
                 if (!ids.contains(selectorId)) {
                     deleteNode(buildChildPath(pluginPath, selectorId));
                     this.deleteSelectorRules(namespaceId, pluginName, selectorId);
                 }
             }
-            if (ids.isEmpty() && selectorIds.isEmpty()) {
+            // an empty snapshot for this plugin implies every child was just deleted
+            if (ids.isEmpty()) {
                 deletePathRecursive(pluginPath);
             }
         }
@@ -311,12 +312,8 @@ public abstract class AbstractPathDataChangedListener implements DataChangedList
      */
     private void deleteSelectorRules(final String namespaceId, final String pluginName, final String selectorId) {
         final String rulePluginPath = DefaultPathConstants.buildRuleParentPath(namespaceId, pluginName);
-        final List<String> ruleNodes = getChildren(rulePluginPath);
-        if (Objects.isNull(ruleNodes)) {
-            return;
-        }
         final String ruleNodePrefix = selectorId + DefaultPathConstants.SELECTOR_JOIN_RULE;
-        ruleNodes.stream().filter(nodeName -> nodeName.startsWith(ruleNodePrefix))
+        childrenOrEmpty(rulePluginPath).stream().filter(nodeName -> nodeName.startsWith(ruleNodePrefix))
                 .forEach(nodeName -> deleteNode(buildChildPath(rulePluginPath, nodeName)));
     }
 
@@ -346,13 +343,14 @@ public abstract class AbstractPathDataChangedListener implements DataChangedList
         for (String pluginName : pluginNames) {
             final String pluginPath = buildChildPath(rootPath, pluginName);
             final Set<String> names = expectedNames.getOrDefault(pluginName, Collections.emptySet());
-            final List<String> ruleNodes = getChildren(pluginPath);
+            final List<String> ruleNodes = childrenOrEmpty(pluginPath);
             for (String ruleNodeName : ruleNodes) {
                 if (!names.contains(ruleNodeName)) {
                     deleteNode(buildChildPath(pluginPath, ruleNodeName));
                 }
             }
-            if (names.isEmpty() && ruleNodes.isEmpty()) {
+            // an empty snapshot for this plugin implies every child was just deleted
+            if (names.isEmpty()) {
                 deletePathRecursive(pluginPath);
             }
         }
@@ -387,6 +385,11 @@ public abstract class AbstractPathDataChangedListener implements DataChangedList
 
     private static String buildChildPath(final String parentPath, final String childName) {
         return DefaultPathConstants.handlePathData(parentPath + DefaultPathConstants.PATH_SEPARATOR + childName);
+    }
+
+    private List<String> childrenOrEmpty(final String path) {
+        final List<String> children = getChildren(path);
+        return Objects.isNull(children) ? Collections.emptyList() : children;
     }
 
     /**

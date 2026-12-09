@@ -240,6 +240,36 @@ public final class AbstractPathDataChangedListenerTest {
     }
 
     @Test
+    public void testNamespaceRefreshDeletesSelectorParentOfPluginWithNoSelectors() {
+        TestPathDataChangedListener listener = new TestPathDataChangedListener();
+        listener.putConfig(DefaultPathConstants.buildSelectorRealPath(NAMESPACE_A, "divide", "stale"),
+                selectorData(NAMESPACE_A, "stale"));
+        String kept = DefaultPathConstants.buildSelectorRealPath(NAMESPACE_A, "http", "kept");
+        listener.putConfig(kept, selectorData(NAMESPACE_A, "http", "kept"));
+
+        listener.onSelectorChanged(Collections.singletonList(selectorData(NAMESPACE_A, "http", "kept")),
+                DataEventTypeEnum.REFRESH, NAMESPACE_A);
+
+        assertFalse(listener.has(DefaultPathConstants.buildSelectorParentPath(NAMESPACE_A, "divide")));
+        assertTrue(listener.has(kept));
+    }
+
+    @Test
+    public void testNamespaceRefreshDeletesRuleParentOfPluginWithNoRules() {
+        TestPathDataChangedListener listener = new TestPathDataChangedListener();
+        listener.putConfig(DefaultPathConstants.buildRulePath(NAMESPACE_A, "divide", "selector-a", "rule-a"),
+                ruleData(NAMESPACE_A, "selector-a", "rule-a"));
+        String kept = DefaultPathConstants.buildRulePath(NAMESPACE_A, "http", "selector-b", "rule-b");
+        listener.putConfig(kept, ruleData(NAMESPACE_A, "http", "selector-b", "rule-b"));
+
+        listener.onRuleChanged(Collections.singletonList(ruleData(NAMESPACE_A, "http", "selector-b", "rule-b")),
+                DataEventTypeEnum.REFRESH, NAMESPACE_A);
+
+        assertFalse(listener.has(DefaultPathConstants.buildRuleParentPath(NAMESPACE_A, "divide")));
+        assertTrue(listener.has(kept));
+    }
+
+    @Test
     public void testNamespaceRefreshWithoutChildListingFallsBackToRecursiveDelete() {
         TestPathDataChangedListener listener = new TestPathDataChangedListener();
         listener.supportsChildListing = false;
@@ -277,11 +307,19 @@ public final class AbstractPathDataChangedListenerTest {
     }
 
     private static SelectorData selectorData(final String namespaceId, final String selectorId) {
-        return SelectorData.builder().namespaceId(namespaceId).pluginName("divide").id(selectorId).build();
+        return selectorData(namespaceId, "divide", selectorId);
+    }
+
+    private static SelectorData selectorData(final String namespaceId, final String pluginName, final String selectorId) {
+        return SelectorData.builder().namespaceId(namespaceId).pluginName(pluginName).id(selectorId).build();
     }
 
     private static RuleData ruleData(final String namespaceId, final String selectorId, final String ruleId) {
-        return RuleData.builder().namespaceId(namespaceId).pluginName("divide").selectorId(selectorId).id(ruleId).build();
+        return ruleData(namespaceId, "divide", selectorId, ruleId);
+    }
+
+    private static RuleData ruleData(final String namespaceId, final String pluginName, final String selectorId, final String ruleId) {
+        return RuleData.builder().namespaceId(namespaceId).pluginName(pluginName).selectorId(selectorId).id(ruleId).build();
     }
 
     private static final class TestPathDataChangedListener extends AbstractPathDataChangedListener {
@@ -341,6 +379,13 @@ public final class AbstractPathDataChangedListenerTest {
 
         private void putConfig(final String path, final Object data) {
             configs.put(path, data);
+            // a path center stores a node for every ancestor too, otherwise parent assertions cannot fail
+            int index = path.lastIndexOf(DefaultPathConstants.PATH_SEPARATOR);
+            while (index > 0) {
+                final String parent = path.substring(0, index);
+                configs.putIfAbsent(parent, "");
+                index = parent.lastIndexOf(DefaultPathConstants.PATH_SEPARATOR);
+            }
         }
 
         private boolean has(final String path) {
