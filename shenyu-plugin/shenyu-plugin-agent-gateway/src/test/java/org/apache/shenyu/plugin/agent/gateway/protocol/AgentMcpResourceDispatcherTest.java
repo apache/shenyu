@@ -35,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -149,8 +150,55 @@ public final class AgentMcpResourceDispatcherTest {
                 .verify();
     }
 
+    @Test
+    public void testDispatchReadRejectsAmbiguousUriWithoutInvokingAnyProvider() {
+        AtomicInteger localReads = new AtomicInteger();
+        AgentResourceRegistry registry = new AgentResourceRegistry(List.of(
+                localProvider("local-direct", "docs://items/1", false, "direct", localReads),
+                localProvider("local-template", "docs://items/{id}", true, "template", localReads)));
+        final AgentMcpResourceDispatcher dispatcher = new AgentMcpResourceDispatcher(registry);
+
+        AtomicInteger remoteReads = new AtomicInteger();
+        Map<String, ObjectNode> remoteDefs = new LinkedHashMap<>();
+        remoteDefs.put("remote-direct", remoteMeta("remote-direct", "mcp-resource://srv/r1", false));
+        remoteDefs.put("remote-template", remoteMeta("remote-template", "mcp-resource://srv/{id}", true));
+        AgentMcpRemoteCatalog.Snapshot remote = snapshot(remoteDefs, MAPPER.createObjectNode(), remoteReads);
+
+        AgentMcpExecutionContext ctx = context(
+                Set.of("local-direct", "local-template", "remote-direct", "remote-template"),
+                Set.of("local-direct", "local-template", "remote-direct", "remote-template"));
+
+        // Two allowed local definitions match the same URI.
+        StepVerifier.create(dispatcher.dispatch(
+                        request("resources/read", MAPPER.createObjectNode().put("uri", "docs://items/1")), ctx, remote))
+                .expectErrorSatisfies(error -> {
+                    AgentMcpProtocolException ex = (AgentMcpProtocolException) error;
+                    assertEquals(403, ex.getHttpStatus());
+                    assertEquals(-32002, ex.getCode());
+                })
+                .verify();
+
+        // Two allowed remote definitions match the same URI, where only the dispatcher guard protects the read.
+        StepVerifier.create(dispatcher.dispatch(
+                        request("resources/read", MAPPER.createObjectNode().put("uri", "mcp-resource://srv/r1")), ctx, remote))
+                .expectErrorSatisfies(error -> {
+                    AgentMcpProtocolException ex = (AgentMcpProtocolException) error;
+                    assertEquals(403, ex.getHttpStatus());
+                    assertEquals(-32002, ex.getCode());
+                })
+                .verify();
+
+        assertEquals(0, localReads.get());
+        assertEquals(0, remoteReads.get());
+    }
+
     private static AgentResourceProvider localProvider(final String name, final String uri,
                                                        final boolean template, final String text) {
+        return localProvider(name, uri, template, text, new AtomicInteger());
+    }
+
+    private static AgentResourceProvider localProvider(final String name, final String uri, final boolean template,
+                                                       final String text, final AtomicInteger reads) {
         AgentResourceDefinition def = new AgentResourceDefinition(name, uri, "desc", "text/plain", template);
         return new AgentResourceProvider() {
             @Override
@@ -160,6 +208,7 @@ public final class AgentMcpResourceDispatcherTest {
 
             @Override
             public Mono<List<AgentResourceContent>> read(final AgentResourceInvocation invocation) {
+                reads.incrementAndGet();
                 return Mono.just(List.of(AgentResourceContent.text(invocation.getUri(), "text/plain", text)));
             }
         };
@@ -176,6 +225,11 @@ public final class AgentMcpResourceDispatcherTest {
 
     private static AgentMcpRemoteCatalog.Snapshot snapshot(final Map<String, ObjectNode> resources,
                                                            final ObjectNode readResult) {
+        return snapshot(resources, readResult, new AtomicInteger());
+    }
+
+    private static AgentMcpRemoteCatalog.Snapshot snapshot(final Map<String, ObjectNode> resources,
+                                                           final ObjectNode readResult, final AtomicInteger reads) {
         return new AgentMcpRemoteCatalog.Snapshot() {
             @Override
             public Map<String, ObjectNode> definitions() {
@@ -189,6 +243,7 @@ public final class AgentMcpResourceDispatcherTest {
 
             @Override
             public Mono<ObjectNode> readResource(final String uri, final AgentMcpExecutionContext context) {
+                reads.incrementAndGet();
                 return Mono.just(readResult);
             }
 
