@@ -135,6 +135,32 @@ class GrpcClientRegistryTest {
     }
 
     @Test
+    void testLoweredRetirementLimitAppliesToNewAdmissions() {
+        ShenyuGrpcClient replacement = mock(ShenyuGrpcClient.class);
+        when(factory.apply(SELECTOR)).thenReturn(first, second, replacement);
+        registry.configure(GRACE.toNanos(), 2);
+        registry.init(SELECTOR);
+        registry.remove(SELECTOR);
+        registry.init(SELECTOR);
+        registry.remove(SELECTOR);
+
+        registry.configure(GRACE.toNanos(), 1);
+        registry.init(SELECTOR);
+        assertNull(registry.get(SELECTOR));
+        verify(factory, times(2)).apply(SELECTOR);
+
+        when(first.isTerminated()).thenReturn(true);
+        registry.reap();
+        assertNull(registry.get(SELECTOR));
+        verify(factory, times(2)).apply(SELECTOR);
+
+        when(second.isTerminated()).thenReturn(true);
+        registry.reap();
+        assertSame(replacement, registry.get(SELECTOR));
+        verify(factory, times(3)).apply(SELECTOR);
+    }
+
+    @Test
     void testDeleteDiscardsDeferredGeneration() {
         when(factory.apply(SELECTOR)).thenReturn(first, second);
         registry.init(SELECTOR);
