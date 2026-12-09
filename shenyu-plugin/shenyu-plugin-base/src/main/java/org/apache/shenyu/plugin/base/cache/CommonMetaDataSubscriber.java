@@ -50,20 +50,29 @@ public class CommonMetaDataSubscriber implements MetaDataSubscriber {
 
     @Override
     public void onSubscribe(final MetaData metaData) {
-        Optional.ofNullable(handlerMap.get(metaData.getRpcType()))
-                .ifPresent(handler -> {
-                    LOG.info("subscribe metaData: {}", JsonUtils.toJson(metaData));
-                    handler.handle(metaData);
-                });
+        handlerOf(metaData).ifPresent(handler -> {
+            LOG.info("subscribe metaData: {}", JsonUtils.toJson(metaData));
+            handler.handle(metaData);
+        });
     }
 
     @Override
     public void unSubscribe(final MetaData metaData) {
-        Optional.ofNullable(handlerMap.get(metaData.getRpcType()))
-                .ifPresent(handler -> {
-                    LOG.info("unSubscribe metaData: {}", JsonUtils.toJson(metaData));
-                    handler.remove(metaData);
-                });
+        handlerOf(metaData).ifPresent(handler -> {
+            LOG.info("unSubscribe metaData: {}", JsonUtils.toJson(metaData));
+            handler.remove(metaData);
+        });
+    }
+
+    /**
+     * Resolve the handler registered for the RPC type of the record. Node and path sync publish metadata removals
+     * that carry only an id or only a path, and the handler map is a concurrent map, which rejects a null key.
+     *
+     * @param metaData metadata record
+     * @return the handler of the record, or empty when the record has no handler
+     */
+    private Optional<MetaDataHandler> handlerOf(final MetaData metaData) {
+        return Optional.ofNullable(metaData.getRpcType()).map(handlerMap::get);
     }
 
     @Override
