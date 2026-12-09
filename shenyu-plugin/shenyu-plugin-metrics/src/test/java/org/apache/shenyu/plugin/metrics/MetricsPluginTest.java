@@ -35,6 +35,9 @@ import org.apache.shenyu.plugin.metrics.spi.MetricsRegister;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -47,8 +50,10 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.net.InetSocketAddress;
+import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 /**
  * The Test Case For MetricsPlugin.
@@ -140,8 +145,9 @@ public class MetricsPluginTest {
         }
     }
 
-    @Test
-    public void testSentinelCallbackCountsOnlyRestrictAndCircuitBreakerStatus() {
+    @ParameterizedTest
+    @MethodSource("sentinelCallbackCases")
+    public void testSentinelCallbackCountsOnlyRestrictAndCircuitBreakerStatus(final HttpStatusCode status, final String expectedCounter) {
         MetricsRegister metricsRegister = Mockito.mock(MetricsRegister.class);
         MetricsReporter.register(metricsRegister);
         try {
@@ -149,25 +155,27 @@ public class MetricsPluginTest {
             StepVerifier.create(metricsPlugin.execute(exchange, chain)).verifyComplete();
             Consumer<HttpStatusCode> callback = exchange.getAttribute(Constants.METRICS_SENTINEL);
             Assertions.assertNotNull(callback);
-            // Sentinel passes the raw response status: a code without an HttpStatus constant, or null when none was set.
-            Assertions.assertDoesNotThrow(() -> callback.accept(HttpStatusCode.valueOf(520)));
-            Assertions.assertDoesNotThrow(() -> callback.accept(null));
-            Mockito.verify(metricsRegister, Mockito.never())
-                    .counterIncrement(ArgumentMatchers.eq(LabelNames.SENTINEL_REQUEST_RESTRICT_TOTAL), ArgumentMatchers.any(), ArgumentMatchers.anyLong());
-            Mockito.verify(metricsRegister, Mockito.never())
-                    .counterIncrement(ArgumentMatchers.eq(LabelNames.SENTINEL_REQUEST_CIRCUITBREAKER_TOTAL), ArgumentMatchers.any(), ArgumentMatchers.anyLong());
-            callback.accept(HttpStatus.INTERNAL_SERVER_ERROR);
-            Mockito.verify(metricsRegister).counterIncrement(LabelNames.SENTINEL_REQUEST_CIRCUITBREAKER_TOTAL, null, 1L);
-            Mockito.verify(metricsRegister, Mockito.never())
-                    .counterIncrement(ArgumentMatchers.eq(LabelNames.SENTINEL_REQUEST_RESTRICT_TOTAL), ArgumentMatchers.any(), ArgumentMatchers.anyLong());
-            callback.accept(HttpStatus.TOO_MANY_REQUESTS);
-            Mockito.verify(metricsRegister).counterIncrement(LabelNames.SENTINEL_REQUEST_RESTRICT_TOTAL, null, 1L);
-            // the 429 call must not be counted as a circuit breaker rejection as well
-            Mockito.verify(metricsRegister)
-                    .counterIncrement(ArgumentMatchers.eq(LabelNames.SENTINEL_REQUEST_CIRCUITBREAKER_TOTAL), ArgumentMatchers.any(), ArgumentMatchers.anyLong());
+            Assertions.assertDoesNotThrow(() -> callback.accept(status));
+            for (String counter : List.of(LabelNames.SENTINEL_REQUEST_RESTRICT_TOTAL, LabelNames.SENTINEL_REQUEST_CIRCUITBREAKER_TOTAL)) {
+                if (counter.equals(expectedCounter)) {
+                    Mockito.verify(metricsRegister).counterIncrement(counter, null, 1L);
+                } else {
+                    Mockito.verify(metricsRegister, Mockito.never())
+                            .counterIncrement(ArgumentMatchers.eq(counter), ArgumentMatchers.any(), ArgumentMatchers.anyLong());
+                }
+            }
         } finally {
             MetricsReporter.clean();
         }
+    }
+
+    private static Stream<Arguments> sentinelCallbackCases() {
+        return Stream.of(
+                // Sentinel passes the raw response status: a code without an HttpStatus constant, or null when none was set.
+                Arguments.of(HttpStatusCode.valueOf(520), null),
+                Arguments.of(null, null),
+                Arguments.of(HttpStatus.INTERNAL_SERVER_ERROR, LabelNames.SENTINEL_REQUEST_CIRCUITBREAKER_TOTAL),
+                Arguments.of(HttpStatus.TOO_MANY_REQUESTS, LabelNames.SENTINEL_REQUEST_RESTRICT_TOTAL));
     }
 
     @Test

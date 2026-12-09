@@ -38,6 +38,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -61,14 +62,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -146,22 +148,7 @@ public final class SentinelPluginTest {
      */
     @Test
     public void testSentinelPluginHttpStatusOK() {
-        RuleData data = new RuleData();
-        data.setSelectorId("sentinel");
-        data.setName("testSentinelPluginNullPointException");
-        SentinelHandle sentinelHandle = new SentinelHandle();
-        sentinelHandle.setFlowRuleEnable(1);
-        sentinelHandle.setFlowRuleCount(10);
-        sentinelHandle.setFlowRuleGrade(0);
-        sentinelHandle.setFlowRuleControlBehavior(0);
-        sentinelHandle.setDegradeRuleCount(2d);
-        sentinelHandle.setDegradeRuleGrade(2);
-        sentinelHandle.setDegradeRuleTimeWindow(5);
-        sentinelHandle.setDegradeRuleMinRequestAmount(5);
-        sentinelHandle.setDegradeRuleStatIntervals(10);
-        sentinelHandle.setDegradeRuleSlowRatioThreshold(0.5d);
-        data.setHandle(GsonUtils.getGson().toJson(sentinelHandle));
-        sentinelRuleHandle.handlerRule(data);
+        RuleData data = upstreamErrorRule("testSentinelPluginNullPointException");
 
         Mono mono = Mono.empty().doOnSuccess(v -> exchange.getResponse().setStatusCode(HttpStatus.OK));
         when(chain.execute(exchange)).thenReturn(mono);
@@ -177,22 +164,7 @@ public final class SentinelPluginTest {
      */
     @Test
     public void testSentinelPluginNotHttpStatusOK() {
-        RuleData data = new RuleData();
-        data.setSelectorId("sentinel");
-        data.setName("testSentinelPluginNullPointException");
-        SentinelHandle sentinelHandle = new SentinelHandle();
-        sentinelHandle.setFlowRuleEnable(1);
-        sentinelHandle.setFlowRuleCount(10);
-        sentinelHandle.setFlowRuleGrade(0);
-        sentinelHandle.setFlowRuleControlBehavior(0);
-        sentinelHandle.setDegradeRuleCount(2d);
-        sentinelHandle.setDegradeRuleGrade(2);
-        sentinelHandle.setDegradeRuleTimeWindow(5);
-        sentinelHandle.setDegradeRuleMinRequestAmount(5);
-        sentinelHandle.setDegradeRuleStatIntervals(10);
-        sentinelHandle.setDegradeRuleSlowRatioThreshold(0.5d);
-        data.setHandle(GsonUtils.getGson().toJson(sentinelHandle));
-        sentinelRuleHandle.handlerRule(data);
+        RuleData data = upstreamErrorRule("testSentinelPluginNullPointException");
 
         Mono mono = Mono.empty().doOnSuccess(v -> exchange.getResponse().setStatusCode(HttpStatus.TOO_MANY_REQUESTS));
         when(chain.execute(exchange)).thenReturn(mono);
@@ -203,46 +175,32 @@ public final class SentinelPluginTest {
     }
 
     /**
-     * Test non-standard and standard upstream error status codes preserve the upstream response.
+     * Test the upstream status is kept for codes with and without an HttpStatus constant: an error status goes to the
+     * fallback handler, which writes the upstream response instead of redirecting, and a 2xx status bypasses it.
      *
      * @param statusCode upstream HTTP status code
+     * @param expectFallback whether the status is an upstream error that Sentinel hands to the fallback handler
      */
     @ParameterizedTest
-    @ValueSource(ints = {499, 520, 502})
-    public void testSentinelPluginNonStandardStatus(final int statusCode) {
-        RuleData data = upstreamErrorRule("testSentinelPluginNonStandardStatus");
+    @CsvSource({"499, true", "520, true", "502, true", "299, false"})
+    public void testSentinelPluginKeepsUpstreamStatus(final int statusCode, final boolean expectFallback) {
+        RuleData data = upstreamErrorRule("testSentinelPluginKeepsUpstreamStatus");
         AtomicBoolean responseWritten = new AtomicBoolean(false);
         HttpStatusCode expectedStatus = HttpStatusCode.valueOf(statusCode);
         respondWith(expectedStatus, responseWritten);
+        SentinelFallbackHandler fallbackHandler = spy(new SentinelFallbackHandler());
 
         try {
-            StepVerifier.create(sentinelPlugin.doExecute(exchange, chain, selectorData, data))
+            StepVerifier.create(new SentinelPlugin(fallbackHandler).doExecute(exchange, chain, selectorData, data))
                     .expectSubscription().verifyComplete();
             assertEquals(expectedStatus, exchange.getResponse().getStatusCode());
-            assertTrue(responseWritten.get());
             assertNull(exchange.getResponse().getHeaders().getLocation());
-        } finally {
-            sentinelRuleHandle.removeRule(data);
-        }
-    }
-
-    /**
-     * Test a successful upstream status code without an HttpStatus constant passes through without the fallback.
-     */
-    @Test
-    public void testSentinelPluginNonStandardSuccessStatus() {
-        RuleData data = upstreamErrorRule("testSentinelPluginNonStandardSuccessStatus");
-        AtomicBoolean responseWritten = new AtomicBoolean(false);
-        HttpStatusCode expectedStatus = HttpStatusCode.valueOf(299);
-        respondWith(expectedStatus, responseWritten);
-
-        try {
-            StepVerifier.create(sentinelPlugin.doExecute(exchange, chain, selectorData, data))
-                    .expectSubscription().verifyComplete();
-            assertEquals(expectedStatus, exchange.getResponse().getStatusCode());
-            // only the fallback handler subscribes to the stored response here, so the flag stays unset
-            assertFalse(responseWritten.get());
-            assertNull(exchange.getResponse().getHeaders().getLocation());
+            if (expectFallback) {
+                verify(fallbackHandler).fallback(eq(exchange), any(), isA(SentinelPlugin.SentinelFallbackException.class));
+                assertTrue(responseWritten.get());
+            } else {
+                verify(fallbackHandler, never()).fallback(any(), any(), any());
+            }
         } finally {
             sentinelRuleHandle.removeRule(data);
         }
