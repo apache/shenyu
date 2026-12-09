@@ -31,6 +31,7 @@ import org.apache.shenyu.sdk.core.common.RequestTemplate;
 import static org.apache.shenyu.sdk.core.util.Util.checkState;
 import org.apache.shenyu.sdk.spring.factory.AnnotatedParameterProcessor;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ValueConstants;
 import org.springframework.web.util.UriUtils;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -53,6 +54,9 @@ public class RequestParamParameterProcessor implements AnnotatedParameterProcess
         String name = StringUtils.defaultIfBlank(requestParam.value(), requestParam.name());
         checkState(StringUtils.isNotBlank(name) || arg instanceof Map, "RequestParam.value() was empty on parameter %s#%s",
             requestTemplate.getMethod().getDeclaringClass().getSimpleName(), requestTemplate.getMethod().getName());
+        if (Objects.isNull(arg) && (!requestParam.required() || !ValueConstants.DEFAULT_NONE.equals(requestParam.defaultValue()))) {
+            return true;
+        }
         StringBuilder urlResult = new StringBuilder(shenyuRequest.getUrl());
         Map<Object, Object> params = Maps.newHashMap();
         if (!(arg instanceof Map) && !(arg instanceof MultipartFile)) {

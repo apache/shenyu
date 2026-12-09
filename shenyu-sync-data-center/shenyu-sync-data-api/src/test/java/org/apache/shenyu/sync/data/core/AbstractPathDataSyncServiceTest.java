@@ -152,6 +152,58 @@ public class AbstractPathDataSyncServiceTest {
         assertEquals("tcp", deleted.getValue().getPluginName());
     }
 
+    @Test
+    public void testProxySelectorPutWithNullOrBlankDataIsSkipped() {
+        String namespace = "/namespace";
+        String registerPath = namespace + DefaultPathConstants.PROXY_SELECTOR;
+        String updatePath = registerPath + "/tcp/selector-id";
+
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, null, registerPath, AbstractPathDataSyncService.EventType.PUT));
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, "", registerPath, AbstractPathDataSyncService.EventType.PUT));
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, "   ", registerPath, AbstractPathDataSyncService.EventType.PUT));
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, "null", registerPath, AbstractPathDataSyncService.EventType.PUT));
+
+        verify(proxySelectorDataSubscriber, never()).onSubscribe(any());
+    }
+
+    @Test
+    public void testProxySelectorPutWithEmptyJsonObjectStillCachesWithPathIdentity() {
+        String namespace = "/namespace";
+        String registerPath = namespace + DefaultPathConstants.PROXY_SELECTOR;
+        String updatePath = registerPath + "/tcp/selector-id";
+
+        pathDataSyncService.event(namespace, updatePath, "{}", registerPath, AbstractPathDataSyncService.EventType.PUT);
+
+        ArgumentCaptor<ProxySelectorData> captor = ArgumentCaptor.forClass(ProxySelectorData.class);
+        verify(proxySelectorDataSubscriber).onSubscribe(captor.capture());
+        assertEquals("selector-id", captor.getValue().getId());
+        assertEquals("tcp", captor.getValue().getPluginName());
+    }
+
+    @Test
+    public void testProxySelectorPutValidPayloadAfterSkippedStillCaches() {
+        String namespace = "/namespace";
+        String registerPath = namespace + DefaultPathConstants.PROXY_SELECTOR;
+        String updatePath = registerPath + "/tcp/selector-id";
+
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, null, registerPath, AbstractPathDataSyncService.EventType.PUT));
+        verify(proxySelectorDataSubscriber, never()).onSubscribe(any());
+
+        String json = "{\"name\":\"listener-name\"}";
+        pathDataSyncService.event(namespace, updatePath, json, registerPath, AbstractPathDataSyncService.EventType.PUT);
+
+        ArgumentCaptor<ProxySelectorData> captor = ArgumentCaptor.forClass(ProxySelectorData.class);
+        verify(proxySelectorDataSubscriber).onSubscribe(captor.capture());
+        assertEquals("selector-id", captor.getValue().getId());
+        assertEquals("tcp", captor.getValue().getPluginName());
+        assertEquals("listener-name", captor.getValue().getName());
+    }
+
     // Mock implementation
     static class AbstractPathDataSyncServiceImpl extends AbstractPathDataSyncService {
 

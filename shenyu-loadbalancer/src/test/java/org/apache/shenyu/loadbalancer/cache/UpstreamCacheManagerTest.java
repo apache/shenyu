@@ -19,6 +19,7 @@ package org.apache.shenyu.loadbalancer.cache;
 
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
+import org.apache.shenyu.loadbalancer.entity.UpstreamIdentity;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Test;
@@ -31,9 +32,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 /**
  * The type UpstreamCacheManager check task test.
@@ -662,6 +665,166 @@ public class UpstreamCacheManagerTest {
 
     private boolean poolContainsUrl(final List<Upstream> pool, final String url) {
         return Objects.nonNull(pool) && pool.stream().anyMatch(upstream -> url.equals(upstream.getUrl()));
+    }
+
+    @Test
+    @Order(14)
+    public void testDiscoveryUpdatesConfigurationAndPreservesRuntimeState() {
+        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final String selectorId = "DISCOVERY_CONFIGURATION_TEST";
+        final Upstream existing = Upstream.builder().protocol("http://").url("discovery:8080")
+                .weight(10).warmup(10).timestamp(123).healthCheckEnabled(false).build();
+        existing.setMetadata(Map.of("az", "old", "removed", "old"));
+        existing.getInflight().set(16);
+        final Upstream other = Upstream.builder().protocol("http://").url("other:8080").healthCheckEnabled(false).build();
+        manager.submitDiscovery(selectorId, List.of(existing, other));
+        existing.buildSelectorKey(selectorId);
+        final Upstream updated = Upstream.builder().protocol("https://").url(existing.getUrl())
+                .weight(20).warmup(30).gray(true).timestamp(999).healthCheckEnabled(false).build();
+        updated.setMetadata(new HashMap<>(Map.of("az", "new")));
+
+        manager.submitDiscovery(selectorId, List.of(updated, other));
+        updated.getMetadata().put("az", "later");
+
+        final List<Upstream> result = manager.findAllUpstreamListBySelectorId(selectorId);
+        Assertions.assertEquals(2, result.size());
+        final Map<String, Upstream> byUrl = result.stream().collect(Collectors.toMap(Upstream::getUrl, upstream -> upstream));
+        Assertions.assertSame(existing, byUrl.get(existing.getUrl()));
+        Assertions.assertSame(other, byUrl.get(other.getUrl()));
+        Assertions.assertEquals("https://", existing.getProtocol());
+        Assertions.assertEquals("https://discovery:8080", existing.buildDomain());
+        Assertions.assertEquals(selectorId + ":https://discovery:8080", existing.buildSelectorKey(selectorId));
+        Assertions.assertEquals(20, existing.getWeight());
+        Assertions.assertEquals(30, existing.getWarmup());
+        Assertions.assertTrue(existing.isGray());
+        Assertions.assertEquals(Map.of("az", "new"), existing.getMetadata());
+        Assertions.assertEquals(123, existing.getTimestamp());
+        Assertions.assertEquals(16, existing.getInflight().get());
+        manager.removeByKey(selectorId);
+    }
+
+    @Test
+    @Order(15)
+    public void testDiscoveryUpdatesUnhealthyInstanceWithoutRecoveringIt() {
+        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final String selectorId = "DISCOVERY_UNHEALTHY_UPDATE_TEST";
+        final Upstream existing = Upstream.builder().protocol("http://").url("unhealthy:8080").weight(10).timestamp(123).build();
+        manager.submitDiscovery(selectorId, List.of(existing));
+        final UpstreamCheckTask task = getUpstreamCheckTask(manager);
+        Assertions.assertNotNull(task);
+        existing.setHealthy(false);
+        existing.setLastUnhealthyTimestamp(12);
+        task.putToMap(task.getUnhealthyUpstream(), selectorId, existing);
+        task.removeFromMap(task.getHealthyUpstream(), selectorId, existing);
+        final Upstream updated = Upstream.builder().protocol("https://").url(existing.getUrl())
+                .weight(20).build();
+
+        manager.submitDiscovery(selectorId, List.of(updated));
+
+        final List<Upstream> unhealthy = task.getUnhealthyUpstream().get(selectorId);
+        Assertions.assertEquals(1, unhealthy.size());
+        Assertions.assertSame(existing, unhealthy.get(0));
+        Assertions.assertEquals("https://", existing.getProtocol());
+        Assertions.assertEquals(20, existing.getWeight());
+        Assertions.assertFalse(existing.isHealthy());
+        Assertions.assertEquals(12, existing.getLastUnhealthyTimestamp());
+        Assertions.assertTrue(manager.findUpstreamListBySelectorId(selectorId).isEmpty());
+        manager.removeByKey(selectorId);
+    }
+
+    @Test
+    @Order(16)
+    public void testDiscoveryPreservesExplicitProtocolDeletion() {
+        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final String selectorId = "DISCOVERY_PROTOCOL_DELETION_TEST";
+        for (boolean deletionFirst : List.of(true, false)) {
+            final Upstream existing = Upstream.builder().protocol("http://").url("protocol:8080").build();
+            manager.submitDiscovery(selectorId, List.of(existing));
+            final Upstream deleted = Upstream.builder().protocol("http://").url(existing.getUrl()).status(false).build();
+            final Upstream added = Upstream.builder().protocol("https://").url(existing.getUrl()).build();
+
+            manager.submitDiscovery(selectorId, deletionFirst ? List.of(deleted, added) : List.of(added, deleted));
+
+            final List<Upstream> result = manager.findUpstreamListBySelectorId(selectorId);
+            Assertions.assertEquals(1, result.size());
+            Assertions.assertSame(added, result.get(0));
+            final UpstreamCheckTask task = getUpstreamCheckTask(manager);
+            Assertions.assertNotNull(task);
+            Assertions.assertFalse(task.getUnhealthyUpstream().getOrDefault(selectorId, List.of()).contains(deleted));
+            manager.removeByKey(selectorId);
+        }
+    }
+
+    @Test
+    @Order(17)
+    public void testSubmitPreservesDistinctProtocolsAtSameUrl() {
+        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final String selectorId = "DISTINCT_PROTOCOLS_TEST";
+        final Upstream http = Upstream.builder().protocol("http://").url("shared:8080").healthCheckEnabled(false).build();
+        final Upstream https = Upstream.builder().protocol("https://").url(http.getUrl()).healthCheckEnabled(false).build();
+        manager.submit(selectorId, List.of(http));
+        manager.submit(selectorId, List.of(http, https));
+        final List<Upstream> result = manager.findUpstreamListBySelectorId(selectorId);
+        Assertions.assertEquals(2, result.size());
+        Assertions.assertTrue(result.containsAll(List.of(http, https)));
+        manager.removeByKey(selectorId);
+
+        manager.submitDiscovery(selectorId, List.of(http, https));
+        final Upstream updated = Upstream.builder().protocol("https://").url(http.getUrl()).weight(20).healthCheckEnabled(false).build();
+        manager.submitDiscovery(selectorId, List.of(http, updated));
+        Assertions.assertEquals(2, manager.findUpstreamListBySelectorId(selectorId).size());
+        Assertions.assertEquals("http://", http.getProtocol());
+        Assertions.assertEquals(50, http.getWeight());
+        Assertions.assertEquals("https://", https.getProtocol());
+        Assertions.assertEquals(20, https.getWeight());
+        manager.removeByKey(selectorId);
+    }
+
+    @Test
+    @Order(18)
+    public void testDiscoveryPublishesSnapshotOnce() {
+        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final String selectorId = "DISCOVERY_SINGLE_PUBLICATION_TEST";
+        final Upstream removed = Upstream.builder().protocol("http://").url("removed:8080").healthCheckEnabled(false).build();
+        final Upstream kept = Upstream.builder().protocol("http://").url("kept:8080").healthCheckEnabled(false).build();
+        manager.submitDiscovery(selectorId, List.of(removed, kept));
+
+        final List<Integer> observedSizes = new ArrayList<>();
+        final Upstream keptUpdate = Upstream.builder().protocol("http://").url("kept:8080").healthCheckEnabled(false).build();
+        // The metadata copy runs after stale upstreams are removed and before new ones are added.
+        keptUpdate.setMetadata(new HashMap<>() {
+            @Override
+            public int size() {
+                observedSizes.add(manager.findUpstreamListBySelectorId(selectorId).size());
+                return super.size();
+            }
+        });
+        final Upstream added = Upstream.builder().protocol("http://").url("added:8080").healthCheckEnabled(false).build();
+        manager.submitDiscovery(selectorId, List.of(keptUpdate, added));
+
+        Assertions.assertFalse(observedSizes.isEmpty());
+        observedSizes.forEach(size -> Assertions.assertEquals(2, size));
+        Assertions.assertEquals(2, manager.findUpstreamListBySelectorId(selectorId).size());
+        manager.removeByKey(selectorId);
+    }
+
+    @Test
+    @Order(19)
+    public void testDiscoverySameProtocolKeepsCachedIdentity() {
+        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final String selectorId = "DISCOVERY_SAME_PROTOCOL_IDENTITY_TEST";
+        final Upstream existing = Upstream.builder().protocol("http://").url("same-proto:8080")
+                .weight(10).healthCheckEnabled(false).build();
+        manager.submitDiscovery(selectorId, List.of(existing));
+        final UpstreamIdentity initialIdentity = existing.identity();
+
+        final Upstream updated = Upstream.builder().protocol("http://").url("same-proto:8080")
+                .weight(25).healthCheckEnabled(false).build();
+        manager.submitDiscovery(selectorId, List.of(updated));
+
+        Assertions.assertSame(initialIdentity, existing.identity());
+        Assertions.assertEquals(25, existing.getWeight());
+        manager.removeByKey(selectorId);
     }
 
     /**
