@@ -26,13 +26,13 @@ import org.mockito.ArgumentCaptor;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -44,10 +44,21 @@ public final class StreamingResponseObserverTest {
     @SuppressWarnings("unchecked")
     public void testStartAndTerminateBeforeBeforeStartAreSafeNoOps() {
         StreamObserver<DynamicMessage> delegate = mock(StreamObserver.class);
-        StreamingResponseObserver observer = new StreamingResponseObserver(delegate, List.of());
+        DynamicMessage request = mock(DynamicMessage.class);
+        StreamingResponseObserver observer = new StreamingResponseObserver(delegate, List.of(request));
 
         assertFalse(observer.start());
-        assertDoesNotThrow(observer::terminate);
+        observer.terminate();
+        verifyNoInteractions(delegate);
+
+        // An early terminate must not consume the requests: the sender installed by beforeStart still drains them.
+        ClientCallStreamObserver<DynamicMessage> requestStream = mock(ClientCallStreamObserver.class);
+        when(requestStream.isReady()).thenReturn(true);
+        observer.beforeStart(requestStream);
+        assertTrue(observer.start());
+        verify(requestStream).onNext(request);
+        verify(requestStream).onCompleted();
+        verifyNoInteractions(delegate);
     }
 
     @Test

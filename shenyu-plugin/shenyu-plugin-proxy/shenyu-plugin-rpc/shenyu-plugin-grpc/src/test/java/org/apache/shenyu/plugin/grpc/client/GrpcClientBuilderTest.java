@@ -18,7 +18,6 @@
 package org.apache.shenyu.plugin.grpc.client;
 
 import io.grpc.LoadBalancerRegistry;
-import io.grpc.NameResolverRegistry;
 import org.apache.shenyu.common.concurrent.ShenyuThreadPoolExecutor;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.convert.plugin.GrpcRegisterConfig;
@@ -128,7 +127,6 @@ public final class GrpcClientBuilderTest {
                     .getProvider(LoadBalancerStrategy.RANDOM.getStrategy()));
             assertNotNull(LoadBalancerRegistry.getDefaultRegistry()
                     .getProvider(LoadBalancerStrategy.ROUND_ROBIN.getStrategy()));
-            assertNotNull(NameResolverRegistry.getDefaultRegistry());
         }
     }
 }

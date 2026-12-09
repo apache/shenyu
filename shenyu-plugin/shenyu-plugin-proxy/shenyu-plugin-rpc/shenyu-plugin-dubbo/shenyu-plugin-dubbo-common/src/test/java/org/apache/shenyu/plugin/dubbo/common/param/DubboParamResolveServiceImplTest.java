@@ -51,6 +51,8 @@ public final class DubboParamResolveServiceImplTest {
         assertArrayEquals(new String[]{"java.lang.String", "java.lang.Integer"}, multi.getLeft());
         assertEquals(2, multi.getRight().length);
         assertEquals("alice", multi.getRight()[0]);
-        assertEquals(30, ((Number) multi.getRight()[1]).intValue());
+        // GsonUtils deserializes integral JSON numbers as Long, so the declared java.lang.Integer is not honoured here.
+        assertInstanceOf(Long.class, multi.getRight()[1]);
+        assertEquals(Long.valueOf(30), multi.getRight()[1]);
     }
 }

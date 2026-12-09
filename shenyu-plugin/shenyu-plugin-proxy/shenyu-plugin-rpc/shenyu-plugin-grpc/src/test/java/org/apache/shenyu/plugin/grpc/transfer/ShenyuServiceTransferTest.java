@@ -26,6 +26,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 /**
  * Test cases for {@link ShenyuServiceTransfer}.
@@ -33,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 public final class ShenyuServiceTransferTest {
 
     @Test
-    public void testDeepCopyHandlesNullAndClonesInstanceFields() {
+    public void testDeepCopyHandlesNullAndReturnsNewInstanceSharingMetadata() {
         assertNull(ShenyuServiceTransfer.INSTANCE.deepCopy(null));
 
         Map<String, String> metadata = new HashMap<>();
@@ -46,6 +47,9 @@ public final class ShenyuServiceTransferTest {
         assertNotSame(source, copied);
         assertEquals("127.0.0.1", copied.getHost());
         assertEquals(8080, copied.getPort());
-        assertEquals(metadata, copied.getMetadata());
+        // deepCopy builds a new instance but passes the metadata map through, so later writes stay visible through the copy.
+        assertSame(metadata, copied.getMetadata());
+        metadata.put("status", "false");
+        assertEquals("false", copied.getMetadata().get("status"));
     }
 }

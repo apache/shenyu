@@ -50,7 +50,6 @@ public final class GrpcExtInfoTest {
 
         defaults.setTimeout(3000);
         defaults.setMethodType(MethodDescriptor.MethodType.SERVER_STREAMING);
-        assertEquals(defaults, defaults);
         assertEquals(defaults, configured);
         assertEquals(defaults.hashCode(), configured.hashCode());
         assertNotEquals(defaults, null);

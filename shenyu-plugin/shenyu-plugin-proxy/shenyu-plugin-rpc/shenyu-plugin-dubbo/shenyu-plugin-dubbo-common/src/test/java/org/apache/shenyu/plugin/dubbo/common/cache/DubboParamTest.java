@@ -24,7 +24,6 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertSame;
 
 /**
  * Test cases for {@link DubboParam}.
@@ -61,7 +60,9 @@ public final class DubboParamTest {
         assertEquals("failover", param.getCluster());
         assertEquals("tri", param.getProtocol());
         assertEquals("hessian2", param.getSerialization());
-        assertSame(methods, param.getMethods());
+        assertEquals(1, param.getMethods().size());
+        assertEquals("query", param.getMethods().get(0).getName());
+        assertEquals(Integer.valueOf(1500), param.getMethods().get(0).getTimeout());
 
         DubboParam decoded = GsonUtils.getInstance().fromJson(GsonUtils.getInstance().toJson(param), DubboParam.class);
         assertEquals("orders", decoded.getGroup());
