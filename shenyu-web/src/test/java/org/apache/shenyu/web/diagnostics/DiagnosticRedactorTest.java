@@ -106,7 +106,9 @@ public final class DiagnosticRedactorTest {
             Locale.setDefault(Locale.forLanguageTag("tr-TR"));
             assertTrue(redactor.isSecretKey("X-API-KEY"),
                     "secret-key classification must not depend on the default locale");
-            assertTrue(redactor.isSecretKey("SESSION_ID"));
+            String redacted = redactor.redactJson("{\"X-API-KEY\":\"sk-123\"}");
+            assertFalse(redacted.contains("sk-123"), "a credential must be redacted whatever the default locale is");
+            assertTrue(redacted.contains(DiagnosticRedactor.REDACTED));
         } finally {
             Locale.setDefault(original);
             Locale.setDefault(Locale.Category.DISPLAY, display);

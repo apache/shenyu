@@ -43,6 +43,8 @@ import org.apache.shenyu.plugin.mcp.server.holder.ShenyuMcpExchangeHolder;
 import org.apache.shenyu.plugin.mcp.server.session.McpSessionHelper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -69,6 +71,7 @@ import reactor.test.StepVerifier;
 import reactor.util.context.Context;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -149,6 +152,25 @@ class ShenyuStreamableHttpServerTransportProviderTest {
         assertEquals(HttpStatus.OK, response.statusCode());
         String allowHeaders = response.headers().getFirst("Access-Control-Allow-Headers");
         assertTrue(allowHeaders.toLowerCase(Locale.ROOT).contains("xrequest"));
+    }
+
+    @Test
+    @ResourceLock(Resources.LOCALE)
+    void testInitializedStateNamesAreMatchedWithoutADefaultLocale() {
+        final Locale original = Locale.getDefault();
+        final Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        final Locale format = Locale.getDefault(Locale.Category.FORMAT);
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+
+            assertTrue(ShenyuStreamableHttpServerTransportProvider.isInitializedStateName("INITIALIZED"));
+            assertTrue(ShenyuStreamableHttpServerTransportProvider.isInitializedStateName("INITIALIZING"));
+            assertFalse(ShenyuStreamableHttpServerTransportProvider.isInitializedStateName("UNINITIALIZED"));
+        } finally {
+            Locale.setDefault(original);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
+        }
     }
 
     /**

@@ -23,6 +23,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.util.json.schema.JsonSchemaGenerator;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -316,7 +317,7 @@ class JsonSchemaUtilTest {
         try {
             Locale.setDefault(Locale.forLanguageTag("tr-TR"));
             String schema = JsonSchemaUtil.createParameterSchema(Collections.singletonList(param),
-                    org.springframework.ai.util.json.schema.JsonSchemaGenerator.SchemaOption.UPPER_CASE_TYPE_VALUES);
+                    JsonSchemaGenerator.SchemaOption.UPPER_CASE_TYPE_VALUES);
             assertTrue(schema.contains("\"type\" : \"INTEGER\""), schema);
             assertFalse(schema.contains("İNTEGER"), "schema type must not depend on the default locale");
         } finally {
