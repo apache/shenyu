@@ -221,7 +221,7 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
      */
     public synchronized void removeExtPluginsByClassLoader(final ClassLoader classLoader) {
         sourcePlugins.removeIf(plugin -> plugin.getClass().getClassLoader() == classLoader);
-        plugins = plugins.stream().filter(plugin -> plugin.getClass().getClassLoader() != classLoader).collect(Collectors.toList());
+        plugins = sortPlugins(plugins.stream().filter(plugin -> plugin.getClass().getClassLoader() != classLoader).collect(Collectors.toList()));
     }
 
     /**
@@ -235,7 +235,7 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
         }
         pluginNames.forEach(pluginName -> LOG.info("shenyu auto remove extends plugin:{}", pluginName));
         sourcePlugins.removeIf(plugin -> pluginNames.contains(plugin.named()));
-        plugins = plugins.stream().filter(plugin -> !pluginNames.contains(plugin.named())).collect(Collectors.toList());
+        plugins = sortPlugins(plugins.stream().filter(plugin -> !pluginNames.contains(plugin.named())).collect(Collectors.toList()));
     }
 
     /**
