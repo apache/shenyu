@@ -192,9 +192,7 @@ public class NamespaceServiceImpl implements NamespaceService {
             throw new ShenyuAdminException("discovery exist under those namespace!");
         }
         namespaceMapper.deleteByIds(ids);
-        // role bindings and memberships left behind would persist into a namespace recreated later under the same namespace id
-        namespaceUserRoleMapper.deleteByNamespaceIdList(namespaceIdList);
-        namespaceUserService.deleteByNamespaceIds(namespaceIdList);
+        removeNamespaceMembershipsAndRoleBindings(namespaceIdList);
         return ShenyuResultMessage.DELETE_SUCCESS;
     }
 
@@ -246,10 +244,10 @@ public class NamespaceServiceImpl implements NamespaceService {
         if (Objects.nonNull(namespaceMapper.selectByNamespaceId(namespaceId))) {
             throw new ShenyuAdminException("namespace id already exist: " + namespaceId);
         }
-        // a namespace that does not exist cannot have members or role bindings, so such rows are leftovers of a deletion made before they were cleaned up
-        List<String> namespaceIdList = Collections.singletonList(namespaceId);
-        namespaceUserRoleMapper.deleteByNamespaceIdList(namespaceIdList);
-        namespaceUserService.deleteByNamespaceIds(namespaceIdList);
+        // No namespace has this id, so memberships found for it were left by a deletion made before memberships
+        // were removed with their namespace. Role bindings have been removed with their namespace since the
+        // namespace_user_role table was added, so removing them here is only defensive.
+        removeNamespaceMembershipsAndRoleBindings(Collections.singletonList(namespaceId));
         Timestamp currentTime = new Timestamp(System.currentTimeMillis());
         String id = UUIDUtils.getInstance().generateShortUuid();
         NamespaceDO namespaceDO = NamespaceDO.builder()
@@ -281,6 +279,19 @@ public class NamespaceServiceImpl implements NamespaceService {
                 .build();
         return namespaceMapper.updateSelective(namespaceDO) > 0
                 ? NamespaceTransfer.INSTANCE.mapToVo(namespaceDO) : null;
+    }
+
+    /**
+     * Remove the role bindings and memberships of the given namespaces.
+     *
+     * <p>Namespace ids are chosen by the caller, so rows left behind would carry over into a namespace
+     * created later under the same id and give its former members their access back.
+     *
+     * @param namespaceIds namespace ids
+     */
+    private void removeNamespaceMembershipsAndRoleBindings(final List<String> namespaceIds) {
+        namespaceUserRoleMapper.deleteByNamespaceIdList(namespaceIds);
+        namespaceUserService.deleteByNamespaceIds(namespaceIds);
     }
 
     /**
