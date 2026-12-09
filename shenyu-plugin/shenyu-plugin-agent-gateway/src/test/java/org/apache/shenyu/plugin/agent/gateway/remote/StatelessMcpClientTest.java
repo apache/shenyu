@@ -185,6 +185,21 @@ class StatelessMcpClientTest {
     }
 
     @Test
+    void nativeNotFoundDoesNotTriggerSessionRecoveryOrReplay() {
+        Fixture fixture = new Fixture();
+        fixture.client.initialize().block(WAIT);
+        fixture.status = 404;
+        StepVerifier.create(fixture.call("lookup"))
+                .expectErrorMatches(error -> error instanceof IllegalStateException && "Upstream HTTP 404".equals(error.getMessage()))
+                .verify(WAIT);
+        assertEquals(1, fixture.sideEffects.get());
+        fixture.status = 200;
+        fixture.call("lookup").block(WAIT);
+        assertEquals(List.of("server/discover", "tools/call", "tools/call"), fixture.methods());
+        assertEquals(2, fixture.sideEffects.get());
+    }
+
+    @Test
     void cancellationOnlyCancelsTheDispatchedFutureOwnedByThisCall() {
         Fixture fixture = new Fixture();
         fixture.client.initialize().block(WAIT);
