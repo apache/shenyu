@@ -121,7 +121,8 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
         // handler, which is where the session actually lives, not to the handshake.
         WebSocketHandler handler = new ShenyuWebSocketHandler(wsRequestUrl, this.webSocketClient,
                 filterHeaders(headers), buildWsProtocols(headers));
-        final boolean selectionAlreadyReserved = LoadBalanceEnum.SHORTEST_RESPONSE.getName().equals(ruleHandle.getLoadBalance());
+        final boolean selectionAlreadyReserved = LoadBalanceEnum.SHORTEST_RESPONSE.getName().equals(ruleHandle.getLoadBalance())
+                || LoadBalanceEnum.P2C.getName().equals(ruleHandle.getLoadBalance());
         if (LoadBalanceEnum.LEAST_ACTIVITY.getName().equals(ruleHandle.getLoadBalance()) || selectionAlreadyReserved) {
             InflightWebSocketHandler inflightHandler = new InflightWebSocketHandler(handler, upstream, selectionAlreadyReserved);
             handler = inflightHandler;
@@ -258,8 +259,8 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
      * Keeps an upstream's outstanding-request count paired with the proxied session.
      *
      * <p>Least active reserves when the session starts, because that algorithm does not reserve on selection.
-     * Shortest response already reserved on selection, so this wrapper only releases that reservation: when
-     * the session ends, or when the handshake ends without a session. The count cannot be attached only to
+     * P2C and shortest response already reserved on selection, so this wrapper only releases that reservation:
+     * when the session ends, or when the handshake ends without a session. The count cannot be attached only to
      * the Mono the plugin returns, because that one completes as soon as the upgrade handshake is done while
      * the session keeps running.
      */
