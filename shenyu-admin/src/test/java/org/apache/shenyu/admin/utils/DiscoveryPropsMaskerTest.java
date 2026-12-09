@@ -81,4 +81,46 @@ public final class DiscoveryPropsMaskerTest {
         assertFalse(DiscoveryPropsMasker.propsEqual("{\"password\":\"secret\"}", null));
         assertFalse(DiscoveryPropsMasker.propsEqual("not-json", "{\"password\":\"secret\"}"));
     }
+
+    @Test
+    public void testMaskCoversAllRegistryCredentialKeys() {
+        String masked = DiscoveryPropsMasker.mask("{\"username\":\"nacos\",\"password\":\"pw\",\"passwd\":\"pw2\","
+                + "\"secret\":\"s\",\"secretKey\":\"sk\",\"accessKey\":\"ak\",\"token\":\"t\",\"digest\":\"zk-user:zk-pass\","
+                + "\"groupName\":\"DEFAULT_GROUP\"}");
+        for (String key : new String[]{"password", "passwd", "secret", "secretKey", "accessKey", "token", "digest"}) {
+            assertTrue(masked.contains("\"" + key + "\":\"******\""), key + " should be masked");
+        }
+        assertTrue(masked.contains("\"username\":\"nacos\""));
+        assertTrue(masked.contains("\"groupName\":\"DEFAULT_GROUP\""));
+        assertFalse(masked.contains("pw"));
+        assertFalse(masked.contains("zk-pass"));
+    }
+
+    @Test
+    public void testMaskMatchesCredentialKeysCaseInsensitively() {
+        String masked = DiscoveryPropsMasker.mask("{\"Password\":\"pw\",\"ACCESSKEY\":\"ak\",\"Token\":\"t\"}");
+        assertTrue(masked.contains("\"Password\":\"******\""));
+        assertTrue(masked.contains("\"ACCESSKEY\":\"******\""));
+        assertTrue(masked.contains("\"Token\":\"******\""));
+    }
+
+    @Test
+    public void testRestoreCoversAllRegistryCredentialKeys() {
+        String submitted = "{\"password\":\"******\",\"secretKey\":\"******\",\"digest\":\"******\"}";
+        String stored = "{\"password\":\"pw\",\"secretKey\":\"sk\",\"digest\":\"zk-user:zk-pass\"}";
+        String restored = DiscoveryPropsMasker.restore(submitted, stored);
+        assertTrue(restored.contains("\"password\":\"pw\""));
+        assertTrue(restored.contains("\"secretKey\":\"sk\""));
+        assertTrue(restored.contains("\"digest\":\"zk-user:zk-pass\""));
+    }
+
+    @Test
+    public void testContainsPlaceholderDetectsCredentialPlaceholders() {
+        assertTrue(DiscoveryPropsMasker.containsPlaceholder("{\"password\":\"******\"}"));
+        assertTrue(DiscoveryPropsMasker.containsPlaceholder("{\"GroupName\":\"g\",\"accessKey\":\"******\"}"));
+        assertFalse(DiscoveryPropsMasker.containsPlaceholder("{\"password\":\"real\"}"));
+        assertFalse(DiscoveryPropsMasker.containsPlaceholder("{\"username\":\"nacos\"}"));
+        assertFalse(DiscoveryPropsMasker.containsPlaceholder(null));
+        assertFalse(DiscoveryPropsMasker.containsPlaceholder("not-json"));
+    }
 }

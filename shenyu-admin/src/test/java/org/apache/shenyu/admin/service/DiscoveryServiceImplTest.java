@@ -510,6 +510,57 @@ public final class DiscoveryServiceImplTest {
     }
 
     @Test
+    public void testCreateRejectsCredentialPlaceholderBeforeWriting() {
+        DiscoveryDTO dto = new DiscoveryDTO();
+        dto.setName("clone");
+        dto.setPluginName("divide");
+        dto.setType("nacos");
+        dto.setLevel("plugin");
+        dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        dto.setProps("{\"username\":\"nacos\",\"password\":\"******\"}");
+        assertThrows(org.apache.shenyu.common.exception.ShenyuException.class,
+                () -> discoveryService.createOrUpdate(dto));
+        verify(discoveryMapper, never()).insert(any());
+        verifyNoInteractions(discoveryProcessor);
+    }
+
+    @Test
+    public void testCreateRejectsCredentialPlaceholderForNonPasswordKeys() {
+        DiscoveryDTO dto = new DiscoveryDTO();
+        dto.setName("clone");
+        dto.setPluginName("nacos");
+        dto.setType("nacos");
+        dto.setLevel("plugin");
+        dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        dto.setProps("{\"accessKey\":\"******\",\"digest\":\"******\"}");
+        assertThrows(org.apache.shenyu.common.exception.ShenyuException.class,
+                () -> discoveryService.createOrUpdate(dto));
+        verify(discoveryMapper, never()).insert(any());
+        verifyNoInteractions(discoveryProcessor);
+    }
+
+    @Test
+    public void testUpdateRestoresStoredCredentialForNonPasswordKeys() {
+        DiscoveryDO existing = DiscoveryDO.builder().id("d1").discoveryType("nacos").pluginName("nacos")
+                .namespaceId("ns").discoveryLevel("1").serverList("localhost:8848")
+                .props("{\"accessKey\":\"ak\",\"secretKey\":\"sk\"}").build();
+        when(discoveryMapper.selectById("d1")).thenReturn(existing);
+        when(discoveryMapper.updateSelective(any())).thenReturn(1);
+        DiscoveryDTO dto = new DiscoveryDTO();
+        dto.setId("d1");
+        dto.setProps("{\"accessKey\":\"******\",\"secretKey\":\"******\"}");
+        DiscoveryVO result = discoveryService.createOrUpdate(dto);
+        ArgumentCaptor<DiscoveryDO> captor = ArgumentCaptor.forClass(DiscoveryDO.class);
+        verify(discoveryMapper).updateSelective(captor.capture());
+        assertEquals("{\"accessKey\":\"ak\",\"secretKey\":\"sk\"}", captor.getValue().getProps());
+        assertNotNull(result);
+        assertFalse(result.getProps().contains("ak"));
+        assertTrue(result.getProps().contains("******"));
+        verify(discoveryProcessor, never()).removeDiscovery(any());
+        verify(discoveryProcessor, never()).createDiscovery(any());
+    }
+
+    @Test
     public void testTypeCreateUpdateAndDiscoveryLookup() {
         assertEquals(org.apache.shenyu.admin.model.enums.DiscoveryTypeEnum.types(), discoveryService.typeEnums());
         DiscoveryDTO dto = new DiscoveryDTO();

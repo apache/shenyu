@@ -23,7 +23,11 @@ import com.google.gson.JsonPrimitive;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.utils.GsonUtils;
 
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Masks registry credential values in discovery props for Admin read responses
@@ -36,9 +40,25 @@ public final class DiscoveryPropsMasker {
      */
     public static final String MASK_PLACEHOLDER = "******";
 
-    private static final String PASSWORD_KEY = "password";
+    /**
+     * Registry credential keys consumed by the register repositories: Nacos reads
+     * accessKey/secretKey, ZooKeeper reads digest and Apollo reads token, alongside
+     * the common password-style keys. Matched case-insensitively.
+     */
+    private static final Set<String> CREDENTIAL_KEYS = new HashSet<>(Arrays.asList(
+            "password", "passwd", "secret", "secretkey", "accesskey", "token", "digest"));
 
     private DiscoveryPropsMasker() {
+    }
+
+    /**
+     * Whether the given props key names a registry credential, matched case-insensitively.
+     *
+     * @param key the props key
+     * @return true when the key is a credential key
+     */
+    public static boolean isCredentialKey(final String key) {
+        return Objects.nonNull(key) && CREDENTIAL_KEYS.contains(key.toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -50,16 +70,47 @@ public final class DiscoveryPropsMasker {
      */
     public static String mask(final String props) {
         JsonObject object = parseObject(props);
-        if (Objects.isNull(object) || !object.has(PASSWORD_KEY)) {
+        if (Objects.isNull(object)) {
             return props;
         }
-        JsonElement value = object.get(PASSWORD_KEY);
-        if (!(value instanceof JsonPrimitive) || MASK_PLACEHOLDER.equals(value.getAsString())
-                || StringUtils.isBlank(value.getAsString())) {
-            return props;
+        boolean masked = false;
+        for (String key : new HashSet<>(object.keySet())) {
+            if (!isCredentialKey(key)) {
+                continue;
+            }
+            JsonElement value = object.get(key);
+            if (!(value instanceof JsonPrimitive) || MASK_PLACEHOLDER.equals(value.getAsString())
+                    || StringUtils.isBlank(value.getAsString())) {
+                continue;
+            }
+            object.addProperty(key, MASK_PLACEHOLDER);
+            masked = true;
         }
-        object.addProperty(PASSWORD_KEY, MASK_PLACEHOLDER);
-        return object.toString();
+        return masked ? object.toString() : props;
+    }
+
+    /**
+     * Whether the submitted props carry the mask placeholder for any credential key,
+     * used to reject a create whose credential can never be restored.
+     *
+     * @param props the submitted props JSON
+     * @return true when a credential key equals the placeholder
+     */
+    public static boolean containsPlaceholder(final String props) {
+        JsonObject object = parseObject(props);
+        if (Objects.isNull(object)) {
+            return false;
+        }
+        for (String key : object.keySet()) {
+            if (!isCredentialKey(key)) {
+                continue;
+            }
+            JsonElement value = object.get(key);
+            if (value instanceof JsonPrimitive && MASK_PLACEHOLDER.equals(value.getAsString())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -73,19 +124,26 @@ public final class DiscoveryPropsMasker {
     public static String restore(final String submittedProps, final String storedProps) {
         JsonObject submitted = parseObject(submittedProps);
         JsonObject stored = parseObject(storedProps);
-        if (Objects.isNull(submitted) || Objects.isNull(stored) || !submitted.has(PASSWORD_KEY)) {
+        if (Objects.isNull(submitted) || Objects.isNull(stored)) {
             return null;
         }
-        JsonElement submittedValue = submitted.get(PASSWORD_KEY);
-        if (!(submittedValue instanceof JsonPrimitive) || !MASK_PLACEHOLDER.equals(submittedValue.getAsString())) {
-            return null;
+        boolean restored = false;
+        for (String key : new HashSet<>(submitted.keySet())) {
+            if (!isCredentialKey(key)) {
+                continue;
+            }
+            JsonElement submittedValue = submitted.get(key);
+            if (!(submittedValue instanceof JsonPrimitive) || !MASK_PLACEHOLDER.equals(submittedValue.getAsString())) {
+                continue;
+            }
+            JsonElement storedValue = stored.get(key);
+            if (Objects.isNull(storedValue)) {
+                continue;
+            }
+            submitted.add(key, storedValue);
+            restored = true;
         }
-        JsonElement storedValue = stored.get(PASSWORD_KEY);
-        if (Objects.isNull(storedValue)) {
-            return null;
-        }
-        submitted.add(PASSWORD_KEY, storedValue);
-        return submitted.toString();
+        return restored ? submitted.toString() : null;
     }
 
     /**

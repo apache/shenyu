@@ -283,6 +283,12 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         if (Objects.isNull(discoveryDTO)) {
             return null;
         }
+        // a create has no stored credential to restore, so submitting the mask
+        // placeholder would silently persist it as the real credential
+        if (DiscoveryPropsMasker.containsPlaceholder(discoveryDTO.getProps())) {
+            throw new ShenyuException("Discovery props carry the credential mask placeholder; "
+                    + "submit the real credential when creating a discovery");
+        }
         Timestamp currentTime = new Timestamp(System.currentTimeMillis());
         DiscoveryDO discoveryDO = DiscoveryDO.builder()
                 .id(discoveryDTO.getId())
