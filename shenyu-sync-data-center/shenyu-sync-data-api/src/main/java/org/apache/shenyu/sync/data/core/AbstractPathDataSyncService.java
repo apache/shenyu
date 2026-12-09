@@ -44,6 +44,7 @@ import org.slf4j.LoggerFactory;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -129,11 +130,20 @@ public abstract class AbstractPathDataSyncService implements SyncDataService {
             unCacheProxySelectorData(proxySelectorData);
             return;
         }
+        // Short-circuit missing/blank payloads before JSON parsing; the post-parse check
+        // covers payloads like "null" that Gson deserializes to null.
+        if (StringUtils.isBlank(updateData)) {
+            LOG.warn("Ignore empty proxy selector payload for path: {}", updatePath);
+            return;
+        }
         ProxySelectorData proxySelectorData = GsonUtils.getInstance().fromJson(updateData, ProxySelectorData.class);
+        if (Objects.isNull(proxySelectorData)) {
+            LOG.warn("Ignore null proxy selector data for path: {}", updatePath);
+            return;
+        }
         proxySelectorData.setId(proxySelectorId);
         proxySelectorData.setPluginName(pluginName);
-        Optional.ofNullable(updateData)
-                .ifPresent(e -> cacheProxySelectorData(proxySelectorData));
+        cacheProxySelectorData(proxySelectorData);
     }
 
     private void discoveryUpstreamHandlerEvent(final String updatePath, final String updateData, final EventType eventType) {
@@ -172,13 +182,24 @@ public abstract class AbstractPathDataSyncService implements SyncDataService {
     private void metaDataHandlerEvent(final String updatePath, final String updateData, final EventType eventType) {
         if (EventType.DELETE.equals(eventType)) {
             final String realPath = updatePath.substring(DefaultPathConstants.META_DATA.length() + 1);
-            MetaData metaData = new MetaData();
-            metaData.setPath(URLDecoder.decode(realPath, StandardCharsets.UTF_8));
-            unCacheMetaData(metaData);
+            final String decodedPath = URLDecoder.decode(realPath, StandardCharsets.UTF_8);
+            // The write side joins the metadata path to its node parent, which turns a leading slash into the node
+            // separator, so the node name cannot tell whether the stored path had one. Subscribers cached the path
+            // of the node data as it was, and removing a record that is not cached removes nothing.
+            unCacheMetaData(metadataAt(decodedPath));
+            if (!decodedPath.startsWith(Constants.PATH_SEPARATOR)) {
+                unCacheMetaData(metadataAt(Constants.PATH_SEPARATOR + decodedPath));
+            }
             return;
         }
         Optional.ofNullable(updateData)
                 .ifPresent(e -> cacheMetaData(GsonUtils.getInstance().fromJson(updateData, MetaData.class)));
+    }
+
+    private static MetaData metadataAt(final String path) {
+        MetaData metaData = new MetaData();
+        metaData.setPath(path);
+        return metaData;
     }
 
     private void selectorHandlerEvent(final String updatePath, final String updateData, final EventType eventType) {

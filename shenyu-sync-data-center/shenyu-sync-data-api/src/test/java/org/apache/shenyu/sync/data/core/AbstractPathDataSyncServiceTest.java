@@ -19,6 +19,7 @@ package org.apache.shenyu.sync.data.core;
 
 import org.apache.shenyu.common.constant.DefaultPathConstants;
 import org.apache.shenyu.common.dto.AppAuthData;
+import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.ProxySelectorData;
 import org.apache.shenyu.common.utils.GsonUtils;
@@ -38,12 +39,14 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -169,6 +172,85 @@ public class AbstractPathDataSyncServiceTest {
         verify(proxySelectorDataSubscriber).unSubscribe(deleted.capture());
         assertEquals("selector-id", deleted.getValue().getId());
         assertEquals("tcp", deleted.getValue().getPluginName());
+    }
+
+    @Test
+    public void testProxySelectorPutWithNullOrBlankDataIsSkipped() {
+        String namespace = "/namespace";
+        String registerPath = namespace + DefaultPathConstants.PROXY_SELECTOR;
+        String updatePath = registerPath + "/tcp/selector-id";
+
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, null, registerPath, AbstractPathDataSyncService.EventType.PUT));
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, "", registerPath, AbstractPathDataSyncService.EventType.PUT));
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, "   ", registerPath, AbstractPathDataSyncService.EventType.PUT));
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, "null", registerPath, AbstractPathDataSyncService.EventType.PUT));
+
+        verify(proxySelectorDataSubscriber, never()).onSubscribe(any());
+    }
+
+    @Test
+    public void testProxySelectorPutWithEmptyJsonObjectStillCachesWithPathIdentity() {
+        String namespace = "/namespace";
+        String registerPath = namespace + DefaultPathConstants.PROXY_SELECTOR;
+        String updatePath = registerPath + "/tcp/selector-id";
+
+        pathDataSyncService.event(namespace, updatePath, "{}", registerPath, AbstractPathDataSyncService.EventType.PUT);
+
+        ArgumentCaptor<ProxySelectorData> captor = ArgumentCaptor.forClass(ProxySelectorData.class);
+        verify(proxySelectorDataSubscriber).onSubscribe(captor.capture());
+        assertEquals("selector-id", captor.getValue().getId());
+        assertEquals("tcp", captor.getValue().getPluginName());
+    }
+
+    @Test
+    public void testProxySelectorPutValidPayloadAfterSkippedStillCaches() {
+        String namespace = "/namespace";
+        String registerPath = namespace + DefaultPathConstants.PROXY_SELECTOR;
+        String updatePath = registerPath + "/tcp/selector-id";
+
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, null, registerPath, AbstractPathDataSyncService.EventType.PUT));
+        verify(proxySelectorDataSubscriber, never()).onSubscribe(any());
+
+        String json = "{\"name\":\"listener-name\"}";
+        pathDataSyncService.event(namespace, updatePath, json, registerPath, AbstractPathDataSyncService.EventType.PUT);
+
+        ArgumentCaptor<ProxySelectorData> captor = ArgumentCaptor.forClass(ProxySelectorData.class);
+        verify(proxySelectorDataSubscriber).onSubscribe(captor.capture());
+        assertEquals("selector-id", captor.getValue().getId());
+        assertEquals("tcp", captor.getValue().getPluginName());
+        assertEquals("listener-name", captor.getValue().getName());
+    }
+
+    @Test
+    public void testMetadataDeleteRemovesThePathWithAndWithoutTheSlashFlattenedIntoTheNodePath() {
+        // the write side joins the metadata path to its node parent, which drops a leading slash, so
+        // /http/test/findById and http/test/findById are both stored as this node
+        String registerPath = "/namespace" + DefaultPathConstants.META_DATA;
+        String updatePath = DefaultPathConstants.buildMetaDataPath("namespace", "/http/test/findById");
+
+        pathDataSyncService.event("/namespace", updatePath, null, registerPath, AbstractPathDataSyncService.EventType.DELETE);
+
+        ArgumentCaptor<MetaData> captor = ArgumentCaptor.forClass(MetaData.class);
+        verify(metaDataSubscriber, times(2)).unSubscribe(captor.capture());
+        assertEquals(List.of("http/test/findById", "/http/test/findById"),
+                captor.getAllValues().stream().map(MetaData::getPath).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void testMetadataDeleteKeepsTheSingleDecodedPathOfAnEncodedNode() {
+        String registerPath = "/namespace" + DefaultPathConstants.META_DATA;
+
+        pathDataSyncService.event("/namespace", registerPath + "/%2Fhttp%2Ftest%2FfindById", null,
+                registerPath, AbstractPathDataSyncService.EventType.DELETE);
+
+        ArgumentCaptor<MetaData> captor = ArgumentCaptor.forClass(MetaData.class);
+        verify(metaDataSubscriber).unSubscribe(captor.capture());
+        assertEquals("/http/test/findById", captor.getValue().getPath());
     }
 
     // Mock implementation

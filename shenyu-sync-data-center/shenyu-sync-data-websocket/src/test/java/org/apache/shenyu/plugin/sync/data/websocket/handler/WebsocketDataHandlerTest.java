@@ -235,6 +235,53 @@ public final class WebsocketDataHandlerTest {
     }
 
     @Test
+    public void testRejectedSelectorUpdateIsRetriedAndDeduplicatedAfterSuccess() {
+        final var pluginHandler = mock(org.apache.shenyu.plugin.base.handler.PluginDataHandler.class);
+        Mockito.when(pluginHandler.pluginNamed()).thenReturn("divide");
+        SelectorData selector = SelectorData.builder().id("replayed-selector").pluginName("divide")
+                .namespaceId("namespace-a").sort(1).build();
+        Mockito.doThrow(new IllegalStateException("selector rejected")).doNothing().when(pluginHandler)
+                .handlerSelector(Mockito.argThat(data -> "replayed-selector".equals(data.getId())));
+        PluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(pluginHandler), mock(ApplicationEventPublisher.class),
+                new ShenyuConfig.SelectorMatchCache(), new ShenyuConfig.RuleMatchCache());
+        WebsocketDataHandler handler = new WebsocketDataHandler(subscriber, List.of(), List.of(), List.of(), List.of(), List.of());
+        final String json = GsonUtils.getInstance().toJson(List.of(selector));
+        try {
+            handler.executor(ConfigGroupEnum.SELECTOR, json, DataEventTypeEnum.UPDATE.name());
+
+            org.junit.jupiter.api.Assertions.assertEquals("replayed-selector", BaseDataCache.getInstance().obtainSelectorData("divide").get(0).getId(),
+                    "the base cache is written before the plugin callback rejects the update");
+            Mockito.verify(pluginHandler).handlerSelector(Mockito.any(SelectorData.class));
+
+            handler.executor(ConfigGroupEnum.SELECTOR, json, DataEventTypeEnum.UPDATE.name());
+            handler.executor(ConfigGroupEnum.SELECTOR, json, DataEventTypeEnum.UPDATE.name());
+
+            Mockito.verify(pluginHandler, Mockito.times(2)).handlerSelector(Mockito.any(SelectorData.class));
+        } finally {
+            BaseDataCache.getInstance().removeSelectData(selector);
+        }
+    }
+
+    @Test
+    public void testSelectorUpdateRejectedDuringInitialSyncStillFailsFast() {
+        final var pluginHandler = mock(org.apache.shenyu.plugin.base.handler.PluginDataHandler.class);
+        Mockito.when(pluginHandler.pluginNamed()).thenReturn("divide");
+        Mockito.doThrow(new IllegalStateException("selector rejected")).when(pluginHandler).handlerSelector(Mockito.any(SelectorData.class));
+        PluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(pluginHandler), mock(ApplicationEventPublisher.class),
+                new ShenyuConfig.SelectorMatchCache(), new ShenyuConfig.RuleMatchCache());
+        WebsocketDataHandler handler = new WebsocketDataHandler(subscriber, List.of(), List.of(), List.of(), List.of(), List.of());
+        SelectorData selector = SelectorData.builder().id("initial-selector").pluginName("divide")
+                .namespaceId("namespace-a").sort(1).build();
+        final String json = GsonUtils.getInstance().toJson(List.of(selector));
+        try {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> InitialSyncApplication.run(() ->
+                    handler.executor(ConfigGroupEnum.SELECTOR, json, DataEventTypeEnum.UPDATE.name())));
+        } finally {
+            BaseDataCache.getInstance().cleanSelectorData();
+        }
+    }
+
+    @Test
     public void testPendingRuleUpdateIsCoalescedAndRetriedAfterFailure() {
         CompletableFuture<Void> deferred = new CompletableFuture<>();
         Mockito.doAnswer(invocation -> {
