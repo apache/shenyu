@@ -93,9 +93,12 @@ public final class PluginServiceTest {
     @Mock
     private NamespacePluginRelMapper namespacePluginRelMapper;
 
+    @Mock
+    private ResourceService resourceService;
+
     @BeforeEach
     public void setUp() {
-        pluginService = new PluginServiceImpl(pluginMapper, modelDataEventPublisher, namespacePluginRelMapper);
+        pluginService = new PluginServiceImpl(pluginMapper, modelDataEventPublisher, namespacePluginRelMapper, resourceService);
     }
 
     @Test
@@ -132,7 +135,7 @@ public final class PluginServiceTest {
         PluginDTO request = buildPluginDTO("catalog", "aiProxy");
         request.setConfig("{\"aggregation\":{\"revision\":\"v1\",\"servers\":[],\"refreshConcurrency\":0}}");
         ShenyuAdminException error = assertThrows(ShenyuAdminException.class, () -> pluginService.createOrUpdate(request));
-        assertEquals("Invalid Agent Gateway aggregation configuration", error.getMessage());
+        assertEquals("Invalid plugin configuration: agentGateway SEMANTIC_INVALID", error.getMessage());
         verify(pluginMapper).selectById("catalog");
         verify(pluginMapper, never()).updateSelective(any());
         verifyNoInteractions(modelDataEventPublisher);
@@ -259,6 +262,40 @@ public final class PluginServiceTest {
         Assertions.assertEquals(configImportResult.getSuccessCount(), pluginDTOList.size());
         verify(modelDataEventPublisher).onCreated(any(PluginDO.class));
 
+    }
+
+    @Test
+    public void invalidRegisteredPluginCreateIsRejectedBeforePersistence() {
+        PluginDTO candidate = new PluginDTO();
+        candidate.setName("agentGateway");
+        candidate.setConfig("{\"SECRET\":\"value\"}");
+        assertThrows(ShenyuAdminException.class, () -> pluginService.createOrUpdate(candidate));
+        verifyNoInteractions(pluginMapper, modelDataEventPublisher);
+    }
+
+    @Test
+    public void registeredPluginUpdateUsesPersistedIdentityBeforePersistence() {
+        PluginDTO candidate = new PluginDTO();
+        candidate.setId("existing");
+        candidate.setName("legacy");
+        candidate.setConfig("{\"SECRET\":\"value\"}");
+        PluginDO stored = new PluginDO();
+        stored.setName("agentGateway");
+        when(pluginMapper.selectById("existing")).thenReturn(stored);
+        assertThrows(ShenyuAdminException.class, () -> pluginService.createOrUpdate(candidate));
+        verify(pluginMapper, never()).updateSelective(any());
+        verifyNoInteractions(modelDataEventPublisher);
+    }
+
+    @Test
+    public void invalidRegisteredPluginImportIsRejectedBeforePersistence() {
+        PluginDTO candidate = new PluginDTO();
+        candidate.setName("agentGateway");
+        candidate.setConfig("{\"SECRET\":\"value\"}");
+        when(pluginMapper.selectAll()).thenReturn(Collections.emptyList());
+        assertThrows(ShenyuAdminException.class, () -> pluginService.importData(Collections.singletonList(candidate), null));
+        verify(pluginMapper, never()).insertSelective(any());
+        verifyNoInteractions(modelDataEventPublisher);
     }
 
     private void publishEvent() {

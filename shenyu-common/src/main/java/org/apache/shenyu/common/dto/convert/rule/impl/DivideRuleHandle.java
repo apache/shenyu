@@ -17,6 +17,11 @@
 
 package org.apache.shenyu.common.dto.convert.rule.impl;
 
+import com.google.gson.JsonDeserializationContext;
+import com.google.gson.JsonDeserializer;
+import com.google.gson.JsonElement;
+import com.google.gson.annotations.JsonAdapter;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.convert.rule.RuleHandle;
 import org.apache.shenyu.common.dto.convert.rule.canary.CanaryConfig;
@@ -25,12 +30,17 @@ import org.apache.shenyu.common.enums.HttpRetryBackoffSpecEnum;
 import org.apache.shenyu.common.enums.LoadBalanceEnum;
 import org.apache.shenyu.common.enums.RetryEnum;
 
+import java.lang.reflect.Type;
 import java.util.Objects;
 
 /**
  * The type Divide rule handle.
  */
 public class DivideRuleHandle implements RuleHandle {
+
+    private static final long MAX_STREAM_IDLE_TIMEOUT = 300_000L;
+
+    private static final String INVALID_STREAM_IDLE_TIMEOUT = "streamIdleTimeout must be an integer between 1 and " + MAX_STREAM_IDLE_TIMEOUT + " milliseconds";
 
     /**
      * loadBalance.
@@ -56,6 +66,13 @@ public class DivideRuleHandle implements RuleHandle {
      */
     private long timeout = Constants.TIME_OUT;
 
+    /** Overall HTTPRoute timeout in milliseconds; null selects legacy timeout handling. */
+    private Long requestTimeout;
+
+    /** Maximum inactivity after final response headers, in milliseconds. */
+    @JsonAdapter(StreamIdleTimeoutDeserializer.class)
+    private Long streamIdleTimeout;
+
     /**
      * headerMaxSize.
      */
@@ -75,6 +92,93 @@ public class DivideRuleHandle implements RuleHandle {
      * Optional sticky session affinity configuration.
      */
     private StickySessionConfig sticky;
+
+    /**
+     * Optional name of a configured upstream connection-pool group (see
+     * {@code shenyu.httpclient.pool-groups}); null selects the default shared pool.
+     * The name must reference a group that exists at gateway startup; an unknown
+     * reference visibly fails the request instead of falling back silently.
+     */
+    private String poolGroup;
+
+    private boolean preserveRawQuery;
+
+    /**
+     * Returns whether the upstream URI keeps the request's raw query.
+     *
+     * @return true to preserve the raw query
+     */
+    public boolean isPreserveRawQuery() {
+        return preserveRawQuery;
+    }
+
+    /**
+     * Sets whether the upstream URI keeps the request's raw query.
+     *
+     * @param preserveRawQuery true to preserve the raw query
+     */
+    public void setPreserveRawQuery(final boolean preserveRawQuery) {
+        this.preserveRawQuery = preserveRawQuery;
+    }
+
+    /**
+     * Get the overall HTTPRoute request budget.
+     * @return milliseconds, zero for a disabled deadline, or null for legacy retry handling
+     */
+    public Long getRequestTimeout() {
+        return requestTimeout;
+    }
+
+    /**
+     * Set the overall HTTPRoute request budget.
+     * @param requestTimeout milliseconds, zero for a disabled deadline, or null for legacy retry handling
+     */
+    public void setRequestTimeout(final Long requestTimeout) {
+        this.requestTimeout = requestTimeout;
+    }
+
+    /**
+     * Get the allowed gap between response body reads.
+     *
+     * @return milliseconds, or null to retain the transport timeouts
+     */
+    public Long getStreamIdleTimeout() {
+        return streamIdleTimeout;
+    }
+
+    /**
+     * Set the allowed gap between response body reads.
+     *
+     * @param streamIdleTimeout milliseconds, or null to retain the transport timeouts
+     */
+    public void setStreamIdleTimeout(final Long streamIdleTimeout) {
+        this.streamIdleTimeout = checkedStreamIdleTimeout(streamIdleTimeout);
+    }
+
+    private static Long checkedStreamIdleTimeout(final Long value) {
+        if (Objects.nonNull(value) && (value < 1 || value > MAX_STREAM_IDLE_TIMEOUT)) {
+            throw new IllegalArgumentException(INVALID_STREAM_IDLE_TIMEOUT);
+        }
+        return value;
+    }
+
+    /**
+     * Gets the optional pool group name.
+     *
+     * @return the pool group name, or null for the default pool
+     */
+    public String getPoolGroup() {
+        return poolGroup;
+    }
+
+    /**
+     * Sets the optional pool group name.
+     *
+     * @param poolGroup the pool group name
+     */
+    public void setPoolGroup(final String poolGroup) {
+        this.poolGroup = poolGroup;
+    }
 
     /**
      * New instance divide rule handle.
@@ -249,14 +353,16 @@ public class DivideRuleHandle implements RuleHandle {
         DivideRuleHandle that = (DivideRuleHandle) o;
         return retry == that.retry && timeout == that.timeout && headerMaxSize == that.headerMaxSize
                 && requestMaxSize == that.requestMaxSize && Objects.equals(loadBalance, that.loadBalance)
-                && Objects.equals(retryStrategy, that.retryStrategy)
+                && Objects.equals(requestTimeout, that.requestTimeout) && Objects.equals(streamIdleTimeout, that.streamIdleTimeout) && Objects.equals(retryStrategy, that.retryStrategy)
                 && Objects.equals(retryBackOffSpec, that.retryBackOffSpec) && Objects.equals(canary, that.canary)
-                && Objects.equals(sticky, that.sticky);
+                && Objects.equals(sticky, that.sticky) && Objects.equals(poolGroup, that.poolGroup)
+                && preserveRawQuery == that.preserveRawQuery;
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(loadBalance, retryStrategy, retryBackOffSpec, retry, timeout, headerMaxSize, requestMaxSize, canary, sticky);
+        return Objects.hash(loadBalance, retryStrategy, retryBackOffSpec, retry, timeout, requestTimeout, streamIdleTimeout,
+                headerMaxSize, requestMaxSize, canary, sticky, poolGroup, preserveRawQuery);
     }
 
     @Override
@@ -275,6 +381,10 @@ public class DivideRuleHandle implements RuleHandle {
                 + retry
                 + ", timeout="
                 + timeout
+                + ", requestTimeout="
+                + requestTimeout
+                + ", streamIdleTimeout="
+                + streamIdleTimeout
                 + ", headerMaxSize="
                 + headerMaxSize
                 + ", requestMaxSize="
@@ -283,6 +393,30 @@ public class DivideRuleHandle implements RuleHandle {
                 + canary
                 + ", sticky="
                 + sticky
+                + ", poolGroup='"
+                + poolGroup
+                + '\''
+                + ", preserveRawQuery="
+                + preserveRawQuery
                 + '}';
+    }
+
+    private static final class StreamIdleTimeoutDeserializer implements JsonDeserializer<Long> {
+
+        @Override
+        public Long deserialize(final JsonElement json, final Type type, final JsonDeserializationContext context) {
+            try {
+                if (json.isJsonPrimitive() && json.getAsJsonPrimitive().isNumber()) {
+                    return checkedStreamIdleTimeout(json.getAsBigDecimal().longValueExact());
+                }
+                // The dashboard's numeric rule-form input submits decimal digits as a JSON string.
+                if (json.isJsonPrimitive() && json.getAsJsonPrimitive().isString() && StringUtils.containsOnly(json.getAsString(), "0123456789")) {
+                    return checkedStreamIdleTimeout(Long.valueOf(json.getAsString()));
+                }
+            } catch (ArithmeticException | NumberFormatException ex) {
+                throw new IllegalArgumentException(INVALID_STREAM_IDLE_TIMEOUT, ex);
+            }
+            throw new IllegalArgumentException(INVALID_STREAM_IDLE_TIMEOUT);
+        }
     }
 }

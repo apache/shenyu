@@ -111,14 +111,13 @@ public final class ApplicationConfigCache {
     }
 
     /**
-     * invalidate client.
+     * Clear selector data and retire its cached client. The resolver unregisters its own watcher on shutdown.
      *
      * @param selectorId selectorId
      */
     public void invalidate(final String selectorId) {
         grpcUpstreamCachedHandle.get().removeHandle(selectorId);
         cache.invalidate(selectorId);
-        watchUpstreamListener.remove(selectorId);
         ruleCachedHandle.get().removeHandle(CacheKeyUtils.INST.getKey(selectorId, Constants.DEFAULT_RULE));
         GrpcClientCache.removeClient(selectorId);
     }
@@ -131,6 +130,16 @@ public final class ApplicationConfigCache {
      */
     public void watch(final String key, final Consumer<Object> consumer) {
         watchUpstreamListener.put(key, consumer);
+    }
+
+    /**
+     * Remove a watcher only while it still owns the selector registration.
+     *
+     * @param selectorId selector ID
+     * @param consumer registered watcher
+     */
+    public void unwatch(final String selectorId, final Consumer<Object> consumer) {
+        watchUpstreamListener.remove(selectorId, consumer);
     }
 
     /**

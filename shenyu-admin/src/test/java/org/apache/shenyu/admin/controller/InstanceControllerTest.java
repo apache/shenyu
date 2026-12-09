@@ -71,6 +71,9 @@ public final class InstanceControllerTest {
     @Mock
     private InstanceDiagnosticsService instanceDiagnosticsService;
 
+    @Mock
+    private org.apache.shenyu.admin.service.MachineAccessPolicy machineAccessPolicy;
+
 
     private InstanceInfoVO vo;
 

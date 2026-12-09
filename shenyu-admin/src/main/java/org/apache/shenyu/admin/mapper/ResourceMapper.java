@@ -49,6 +49,22 @@ public interface ResourceMapper extends ExistProvider {
      * @return {@linkplain ResourceDO}
      */
     ResourceDO selectById(String id);
+
+    /**
+     * Find resources by name, including disabled resources.
+     *
+     * @param name resource name
+     * @return matching resources
+     */
+    List<ResourceDO> selectByName(String name);
+
+    /**
+     * Find resources by permissions, including disabled resources.
+     *
+     * @param perms permission values
+     * @return matching resources
+     */
+    List<ResourceDO> selectByPerms(@Param("perms") List<String> perms);
     
     /**
      * select resource by user name.<br>
@@ -59,6 +75,16 @@ public interface ResourceMapper extends ExistProvider {
      */
     List<ResourceDO> selectByUserName(@Param("userName") String userName);
     
+    /**
+     * select resource by user name and namespace id.<br>
+     * Get all resources with permissions granted by the roles bound to the specified user in the namespace.
+     *
+     * @param userName user name
+     * @param namespaceId namespace id
+     * @return {@link ResourceDO} list
+     */
+    List<ResourceDO> selectByUserNameAndNamespaceId(@Param("userName") String userName, @Param("namespaceId") String namespaceId);
+
     /**
      * select resource by id batch.
      *

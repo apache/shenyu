@@ -48,6 +48,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ManagedCatalogRefreshConfigurationTest {
@@ -123,7 +124,8 @@ class ManagedCatalogRefreshConfigurationTest {
                 }).run(context -> {
                     ManagedRemoteMcpCatalog catalog = context.getBean(ManagedRemoteMcpCatalog.class);
                     String source = "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[" + server("orders", TRUSTED_ENDPOINT) + "]," + field + "}}";
-                    context.getBean(PluginDataHandler.class).handlerPlugin(event(source));
+                    PluginDataHandler handler = context.getBean(PluginDataHandler.class);
+                    assertThrows(IllegalArgumentException.class, () -> handler.handlerPlugin(event(source)));
                     await(() -> "IllegalArgumentException".equals(catalog.diagnosticsState().lastFailure()));
                     assertEquals(0, resolutions.get());
                     assertEquals(0L, catalog.diagnosticsState().refresh().attempts());

@@ -42,6 +42,7 @@ import org.slf4j.LoggerFactory;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -127,11 +128,20 @@ public abstract class AbstractPathDataSyncService implements SyncDataService {
             unCacheProxySelectorData(proxySelectorData);
             return;
         }
+        // Short-circuit missing/blank payloads before JSON parsing; the post-parse check
+        // covers payloads like "null" that Gson deserializes to null.
+        if (StringUtils.isBlank(updateData)) {
+            LOG.warn("Ignore empty proxy selector payload for path: {}", updatePath);
+            return;
+        }
         ProxySelectorData proxySelectorData = GsonUtils.getInstance().fromJson(updateData, ProxySelectorData.class);
+        if (Objects.isNull(proxySelectorData)) {
+            LOG.warn("Ignore null proxy selector data for path: {}", updatePath);
+            return;
+        }
         proxySelectorData.setId(proxySelectorId);
         proxySelectorData.setPluginName(pluginName);
-        Optional.ofNullable(updateData)
-                .ifPresent(e -> cacheProxySelectorData(proxySelectorData));
+        cacheProxySelectorData(proxySelectorData);
     }
 
     private void discoveryUpstreamHandlerEvent(final String updatePath, final String updateData, final EventType eventType) {
@@ -252,6 +262,10 @@ public abstract class AbstractPathDataSyncService implements SyncDataService {
         }
         final String pluginName = str.substring(1, pluginNameIndex);
         final List<String> list = Lists.newArrayList(Splitter.on(DefaultPathConstants.SELECTOR_JOIN_RULE).split(ruleDataId));
+        if (list.size() < 2) {
+            LOG.warn("AbstractPathDataSyncService invalid rule removal key: {}", dataPath);
+            return;
+        }
 
         RuleData ruleData = new RuleData();
         ruleData.setPluginName(pluginName);

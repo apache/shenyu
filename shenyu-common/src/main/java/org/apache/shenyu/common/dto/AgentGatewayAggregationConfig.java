@@ -35,7 +35,8 @@ import java.util.Set;
 public record AgentGatewayAggregationConfig(String revision,
                                             List<Server> servers,
                                             int refreshConcurrency,
-                                            AgentGatewayRefreshPolicy refreshPolicy) {
+                                            AgentGatewayRefreshPolicy refreshPolicy,
+                                            AgentGatewayAdmissionConfig admission) {
 
     /** Default to serial remote catalog discovery. */
     public static final int DEFAULT_REFRESH_CONCURRENCY = 1;
@@ -48,6 +49,8 @@ public record AgentGatewayAggregationConfig(String revision,
 
     private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
+    private static final AgentGatewayAdmissionConfig DEFAULT_ADMISSION = AgentGatewayAdmissionConfig.parse(null);
 
     /**
      * Retain serial refresh for existing callers.
@@ -69,7 +72,30 @@ public record AgentGatewayAggregationConfig(String revision,
         this(revision, servers, refreshConcurrency, AgentGatewayRefreshPolicy.defaults());
     }
 
+    /**
+     * Use default admission limits with a configured refresh policy.
+     * @param revision trusted configuration revision
+     * @param servers remote server references
+     * @param refreshConcurrency bounded concurrent discovery targets
+     * @param refreshPolicy catalog refresh timing
+     */
+    public AgentGatewayAggregationConfig(final String revision, final List<Server> servers, final int refreshConcurrency,
+                                         final AgentGatewayRefreshPolicy refreshPolicy) {
+        this(revision, servers, refreshConcurrency, refreshPolicy, DEFAULT_ADMISSION);
+    }
+
+    /**
+     * Use default refresh settings with configured admission limits.
+     * @param revision trusted configuration revision
+     * @param servers remote server references
+     * @param admission configured admission limits
+     */
+    public AgentGatewayAggregationConfig(final String revision, final List<Server> servers, final AgentGatewayAdmissionConfig admission) {
+        this(revision, servers, DEFAULT_REFRESH_CONCURRENCY, AgentGatewayRefreshPolicy.defaults(), admission);
+    }
+
     public AgentGatewayAggregationConfig {
+        Objects.requireNonNull(admission, "admission");
         if (Objects.isNull(revision) || !revision.matches("[A-Za-z0-9_-]{1,48}")) {
             throw new IllegalArgumentException("Invalid aggregation revision");
         }
@@ -92,7 +118,7 @@ public record AgentGatewayAggregationConfig(String revision,
      */
     public static AgentGatewayAggregationConfig parsePluginConfig(final String source) {
         if (Objects.isNull(source) || source.isBlank()) {
-            return new AgentGatewayAggregationConfig("empty", List.of(), DEFAULT_REFRESH_CONCURRENCY);
+            return new AgentGatewayAggregationConfig("empty", List.of(), DEFAULT_ADMISSION);
         }
         if (source.getBytes(StandardCharsets.UTF_8).length > 16384) {
             throw new IllegalArgumentException("Aggregation configuration byte limit");
@@ -103,9 +129,18 @@ public record AgentGatewayAggregationConfig(String revision,
                 throw new IllegalArgumentException("Expected plugin configuration object");
             }
             if (root.isEmpty()) {
-                return new AgentGatewayAggregationConfig("empty", List.of(), DEFAULT_REFRESH_CONCURRENCY);
+                return new AgentGatewayAggregationConfig("empty", List.of(), DEFAULT_ADMISSION);
             }
-            fields(root, Set.of("aggregation"));
+            boolean hasAggregation = root.has("aggregation");
+            Set<String> pluginFields = new HashSet<>(hasAggregation ? Set.of("aggregation") : Set.of());
+            if (root.has("admission")) {
+                pluginFields.add("admission");
+            }
+            fields(root, pluginFields);
+            if (!hasAggregation) {
+                return new AgentGatewayAggregationConfig("empty", List.of(),
+                        AgentGatewayAdmissionConfig.parse(root.get("admission")));
+            }
             JsonNode aggregation = root.get("aggregation");
             fields(aggregation, Set.of("revision", "servers"), Set.of("revision", "servers", "refreshConcurrency", "refreshPolicy"));
             if (!aggregation.path("servers").isArray()) {
@@ -121,7 +156,8 @@ public record AgentGatewayAggregationConfig(String revision,
             if (aggregation.has("refreshConcurrency")) {
                 concurrency = integer(aggregation, "refreshConcurrency");
             }
-            return new AgentGatewayAggregationConfig(text(aggregation, "revision"), servers, concurrency, parseRefreshPolicy(aggregation));
+            return new AgentGatewayAggregationConfig(text(aggregation, "revision"), servers, concurrency, parseRefreshPolicy(aggregation),
+                    AgentGatewayAdmissionConfig.parse(root.get("admission")));
         } catch (Exception error) {
             // Do not include raw config or a parse exception which could contain a supplied secret.
             throw new IllegalArgumentException("Invalid Agent Gateway aggregation configuration");

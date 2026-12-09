@@ -44,6 +44,11 @@ if [[ -n "${example_projects}" ]]; then
   bash "${script_dir}/maven-with-retry.sh" ./mvnw "${common[@]}" "${examples[@]}" \
     "${resolver}:go-offline" "${resolver}:tree" -DoutputType=json -DappendOutput=true \
     "-DoutputFile=${artifact_dir}/example-dependencies.json"
+  # Load the examples' plugin realm: go-offline misses Maven-injected runtime
+  # dependencies. The parent-only invocation skips tests and compiles no scenarios.
+  bash "${script_dir}/maven-with-retry.sh" ./mvnw "${common[@]}" \
+    -f shenyu-examples/pom.xml -N -Dmaven.test.skip=true \
+    org.apache.maven.plugins:maven-surefire-plugin:test
 fi
 
 bash "${script_dir}/maven-with-retry.sh" ./mvnw "${common[@]}" "${tests[@]}" \
@@ -60,7 +65,7 @@ bash "${script_dir}/maven-with-retry.sh" ./mvnw "${common[@]}" "${inputs[@]}" "$
 # those coordinates from the effective POM without running source generation.
 for generator in \
     shenyu-examples-grpc:shenyu-examples/shenyu-examples-grpc/pom.xml \
-    shenyu-examples-apache-dubbo-service:shenyu-examples/shenyu-examples-dubbo/shenyu-examples-dubbo-api/pom.xml; do
+    shenyu-examples-apache-dubbo-fixture:shenyu-examples/shenyu-examples-dubbo/shenyu-examples-dubbo-api/pom.xml; do
   project="${generator%%:*}"
   if [[ ",${example_projects}," == *,:"${project}",* ]]; then
     generator_pom="${generator#*:}"

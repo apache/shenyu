@@ -17,10 +17,12 @@
 
 package org.apache.shenyu.plugin.mock;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.MockHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
+import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.mock.handler.MockPluginHandler;
@@ -29,16 +31,31 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.server.reactive.ReactorHttpHandlerAdapter;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.web.server.adapter.WebHttpHandlerBuilder;
 import reactor.core.publisher.Mono;
+import reactor.netty.DisposableServer;
+import reactor.netty.http.client.HttpClient;
+import reactor.netty.http.server.HttpServer;
 import reactor.test.StepVerifier;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.core.Is.is;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -94,21 +111,98 @@ public final class MockPluginTest {
         verify(chain, never()).execute(any());
     }
 
-    @Test
-    public void testDoExecuteWithSpecifiedHttpStatusCode() {
+    @ParameterizedTest
+    @EnumSource(value = HttpStatus.class, names = {"PROCESSING", "NOT_FOUND"})
+    public void testDoExecuteWithRecognizedHttpStatusCode(final HttpStatus status) {
         RuleData ruleData = buildRuleData();
         MockHandle mockHandle = new MockHandle();
-        mockHandle.setHttpStatusCode(HttpStatus.NOT_FOUND.value());
-        mockHandle.setResponseContent("not found");
+        mockHandle.setHttpStatusCode(status.value());
+        mockHandle.setResponseContent("{\"status\":\"mocked\"}");
         MockPluginHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), mockHandle);
 
         StepVerifier.create(mockPlugin.doExecute(exchange, chain, mock(SelectorData.class), ruleData))
                 .expectSubscription()
                 .verifyComplete();
 
-        assertThat(exchange.getResponse().getStatusCode(), is(HttpStatus.NOT_FOUND));
-        assertThat(exchange.getResponse().getBodyAsString().block(), is("not found"));
+        assertThat(exchange.getResponse().getStatusCode(), is(status));
+        assertThat(exchange.getResponse().getBodyAsString().block(), is("{\"status\":\"mocked\"}"));
         verify(chain, never()).execute(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {404, 599})
+    public void testWritesConfiguredHttpStatusOverHttp(final int configuredStatus) {
+        RuleData ruleData = buildRuleData();
+        MockHandle mockHandle = new MockHandle();
+        mockHandle.setHttpStatusCode(configuredStatus);
+        String content = "{\"status\":\"mocked\"}";
+        mockHandle.setResponseContent(content);
+        MockPluginHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), mockHandle);
+
+        SelectorData selector = mock(SelectorData.class);
+        ReactorHttpHandlerAdapter handler = new ReactorHttpHandlerAdapter(WebHttpHandlerBuilder
+                .webHandler(current -> mockPlugin.doExecute(current, chain, selector, ruleData)).build());
+        DisposableServer server = HttpServer.create().host("127.0.0.1").port(0).handle(handler).bindNow();
+        try {
+            StepVerifier.create(HttpClient.create().get().uri("http://127.0.0.1:" + server.port() + "/mock")
+                    .responseSingle((response, bytes) -> {
+                        assertEquals(configuredStatus, response.status().code());
+                        return bytes.asString();
+                    })).expectNext(content).expectComplete().verify(Duration.ofSeconds(5));
+            verify(chain, never()).execute(any());
+        } finally {
+            server.disposeNow();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {99, 199, 600, 999})
+    public void testRejectsUnknownInformationalAndOutOfRangeHttpStatusCodes(final int configuredStatus) {
+        RuleData ruleData = buildRuleData();
+        MockHandle mockHandle = new MockHandle();
+        mockHandle.setHttpStatusCode(configuredStatus);
+        mockHandle.setResponseContent("{\"status\":\"mocked\"}");
+        MockPluginHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), mockHandle);
+        SelectorData selector = mock(SelectorData.class);
+
+        assertThrows(IllegalArgumentException.class, () -> mockPlugin.doExecute(exchange, chain, selector, ruleData));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$5", "C:\\temp\\file", "say \"hello\"", "first\nsecond"})
+    public void testGeneratedResponsePreservesJsonEscapes(final String value) {
+        exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/mock").queryParam("value", value).build());
+        RuleData ruleData = buildRuleData();
+        MockHandle mockHandle = new MockHandle();
+        mockHandle.setResponseContent("{\"value\":${expression|#req.queries['value']}}");
+        MockPluginHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), mockHandle);
+
+        StepVerifier.create(mockPlugin.doExecute(exchange, chain, mock(SelectorData.class), ruleData)).verifyComplete();
+
+        String expected = "{\"value\":" + JsonUtils.toJson(value) + "}";
+        assertEquals(expected, exchange.getResponse().getBodyAsString().block());
+        assertEquals(expected.getBytes(StandardCharsets.UTF_8).length, exchange.getResponse().getHeaders().getContentLength());
+        assertEquals(HttpStatus.OK, exchange.getResponse().getStatusCode());
+        verify(chain, never()).execute(any());
+    }
+
+    @Test
+    public void testFormattedDoubleProducesValidJson() throws Exception {
+        RuleData ruleData = buildRuleData();
+        MockHandle handle = new MockHandle();
+        handle.setResponseContent("{\"price\":${expression|#double(10.5,10.5,'￥%.2f')},"
+                + "\"amount\":${expression|#double(10.5,10.5,'%.2f')},"
+                + "\"labels\":${expression|#array(#double(10.5,10.5,'\"%.2f\"'),2)}}");
+        MockPluginHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), handle);
+
+        StepVerifier.create(mockPlugin.doExecute(exchange, chain, mock(SelectorData.class), ruleData)).verifyComplete();
+
+        String body = exchange.getResponse().getBodyAsString().block();
+        assertEquals(String.format("￥%.2f", 10.5), new ObjectMapper().readTree(body).get("price").textValue());
+        String amount = String.format("%.2f", 10.5);
+        String jsonAmount = "10.50".equals(amount) ? amount : JsonUtils.toJson(amount);
+        String label = JsonUtils.toJson("\"" + amount + "\"");
+        assertEquals("{\"price\":" + JsonUtils.toJson("￥" + amount) + ",\"amount\":" + jsonAmount + ",\"labels\":[" + label + "," + label + "]}", body);
     }
 
     @Test
@@ -121,6 +215,24 @@ public final class MockPluginTest {
                 .verifyComplete();
 
         verify(chain).execute(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, 2147483647", "2147483647, 2147483647", "0, 0", "10, 15"})
+    public void testIntegerResponseSupportsInclusiveBounds(final int min, final int max) {
+        RuleData ruleData = buildRuleData();
+        MockHandle mockHandle = new MockHandle();
+        mockHandle.setResponseContent(String.format("${int|%d-%d}", min, max));
+        MockPluginHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), mockHandle);
+
+        StepVerifier.create(mockPlugin.doExecute(exchange, chain, mock(SelectorData.class), ruleData)).verifyComplete();
+
+        String body = exchange.getResponse().getBodyAsString().block();
+        int value = Integer.parseInt(body);
+        assertTrue(value >= min && value <= max);
+        assertEquals(HttpStatus.OK, exchange.getResponse().getStatusCode());
+        assertEquals(body.getBytes(StandardCharsets.UTF_8).length, exchange.getResponse().getHeaders().getContentLength());
+        verify(chain, never()).execute(any());
     }
 
     @Test

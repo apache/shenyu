@@ -95,6 +95,7 @@ equal the nonblank `sub` claim. It reads these dedicated, verified claims:
 | `tenant_id` | Nonblank tenant string. Only an absent claim can use explicit `default-tenant`; null/invalid values are rejected. Startup requires exactly one of `tenant-claim-required: true` or `default-tenant`, so missing-tenant behavior is an explicit deployment policy. |
 | `tool_grants` | Optional array of exact tool names; absence grants nothing. Generic OAuth scopes/roles are not implicitly MCP permissions. |
 | `tool_denies` | Optional array of exact tool names; deny takes precedence over grant. |
+| `resource_grants` | Optional array of exact resource definition names, including `server.name` for remote resources; intersected with `allowedResources`. |
 
 For example, signed claims `"tool_grants":["orders.lookup","inventory.lookup"]`
 and `"tool_denies":["inventory.lookup"]` grant only `orders.lookup`, still
@@ -124,6 +125,111 @@ The tenant is available to a provider through the request-local Reactor
 MCP calls. The bridge neither logs credentials/claims nor owns SDK/key lifecycles.
 Cross-request context/event unification and additional authentication adapters
 remain separate work.
+
+### Explicit resource grants in built-in adapters
+
+Resource permissions are separate from tools. All built-in adapters default to
+an empty resource grant set; neither `tool_grants`, generic scopes/roles, request
+headers, arguments nor `_meta` grant resources. The effective set is the exact
+intersection of the verified identity's resource grants and rule
+`allowedResources`, shared by `resources/list`, `resources/templates/list` and
+`resources/read`. Grants name definitions, not URIs or URI-template expansions.
+For example, `local_status` names a local provider and `orders.status` names the
+upstream `status` resource exposed by configured server `orders`.
+
+Use only one security adapter. The JWT bridge above accepts the following
+**verified** JWT claims (the Resource Server still owns token verification):
+
+```json
+{
+  "iss": "https://issuer.example",
+  "aud": ["mcp"],
+  "sub": "service",
+  "tenant_id": "tenant-a",
+  "tool_grants": ["orders.lookup"],
+  "tool_denies": [],
+  "resource_grants": ["local_status", "local_record", "orders.status"]
+}
+```
+
+Key Auth uses an explicit deployment-owned binding to the authenticated rule,
+not the API key or caller-supplied identity headers:
+
+```yaml
+shenyu:
+  plugins:
+    agent:
+      gateway:
+        enabled: true
+        security:
+          key-auth:
+            enabled: true
+            bindings:
+              - namespace-id: production
+                selector-id: service-selector
+                rule-id: service-rule
+                tenant: tenant-a
+                subject: service
+                tool-grants: [orders.lookup]
+                tool-denials: []
+                resource-grants: [local_status, local_record, orders.status]
+```
+
+The Principal adapter supports the same `resource_grants` array from trusted
+JWT, introspection or OAuth2-login attributes, subject to its configured source
+and authority checks. Optionally map an exact verified scope explicitly:
+
+```yaml
+shenyu:
+  plugins:
+    agent:
+      gateway:
+        enabled: true
+        security:
+          principal:
+            enabled: true
+            source: jwt
+            issuer: https://issuer.example
+            audience: mcp
+            scope-mappings:
+              - scope: inventory:read
+                tool-grants: [orders.lookup]
+                resource-grants: [local_status, local_record, orders.status]
+```
+
+For this Principal example the authenticated claims include `sub: service`,
+`tenant_id: tenant-a`, the configured issuer/audience and `scope: inventory:read`.
+For `opaque-token`, configure the same issuer/audience checks and obtain these
+attributes from the trusted introspector. For `oauth2-login`, select that source
+and configure `registration-id` instead of issuer/audience; only attributes from
+that authenticated registration are used. An explicit `default-tenant` may fill
+an absent tenant claim, never a malformed one. Unmapped scopes grant nothing.
+
+Each example also requires registered providers/catalog entries and a separate
+Agent Gateway rule, for example:
+
+```json
+{
+  "trafficType": "mcp",
+  "mcp": {
+    "allowedTools": ["orders.lookup"],
+    "allowedResources": ["local_status", "local_record", "orders.status"],
+    "responseMode": "json"
+  }
+}
+```
+
+`local_record` may name a template such as `record://items/{id}`; authorization
+uses `local_record`, not `record://items/42`. Remote permission names keep their
+`server.name` prefix; use the catalog's canonical `mcp-resource://` URI for reads.
+Resource grant arrays are limited to 1,024 entries and names to 256 characters,
+using the resource definition name validation (including namespaced names), with
+no controls, surrounding whitespace, blank names or wildcard `*`. Malformed
+explicit claims reject the identity as a whole; malformed bindings/scope mappings
+fail startup. Collections are copied into immutable snapshots so later policy
+bean mutation, concurrent identities and subscription reuse cannot mutate grants.
+Tool denial precedence, legacy identity constructors and custom resolvers are
+unchanged. Resource access still requires the independent rule intersection.
 
 ## Rule handle
 
@@ -471,20 +577,21 @@ target-bound fixed service credential. Debug response diagnostics contain only
 server, method, generated outbound id, status and byte count, never credentials,
 Agent identity or result bodies.
 
-Resolve all credentials before replacing the directory. Invalid config/missing
-credentials reject the update. A new configuration event immediately withdraws
-the old directory, before resolving replacement credentials. Failed discovery
-leaves remote access unavailable until a successful recovery or explicit update.
+Validate configuration before replacing the directory. Invalid configuration
+leaves the previous directory available until its original freshness deadline.
+A valid replacement withdraws the old directory before resolving credentials.
+Missing credentials or failed discovery leave remote access unavailable until
+a successful recovery or explicit update.
 Old in-flight calls retain their captured version;
 removing a credential file alone does not revoke already captured leases.
 Disable/removal withdraws new remote access immediately, including an in-progress
 candidate. Queue overflow also withdraws access and requires an explicit valid refresh.
-Cleanup failures remain quarantined and prevent further allocation; shutdown reports failure.
-Closed catalogs, overlapping refresh reservations, exhausted generation budgets
-and quarantined cleanup all reject reservation with the same sanitized
-catalog-unavailable exception. Updates already superseded before reservation
-allocate no generation or client; an in-progress superseded candidate is retired
-and its owned clients are cleaned up.
+An endpoint cleanup failure is isolated to that client instance: it cannot be reused,
+but it does not permanently block an unrelated replacement generation. Shutdown still
+reports the failed cleanup and does not claim false success. Closed catalogs,
+overlapping refresh reservations and exhausted generation budgets reject reservation
+with the same sanitized catalog-unavailable exception. Superseded updates allocate no
+generation or client.
 Failure diagnostics belong to the latest control-event revision; a newer event
 clears the superseded failure even when the older event exits without publication.
 An empty failure field does not mean ready: check the current generation too.
@@ -502,7 +609,8 @@ pagination/call, opt-in resource pagination/read and JSON or a single final SSE 
 recovery, OAuth, Tasks or nonempty request `_meta` delegation, nor change the inbound
 version. Conservative limits retained from verified experiments: 8 Servers, 4 pages
 per Server, 16 remote tools, 8 KiB request/response, 64 in-flight requests per client,
-5-second directory update and 2-second session DELETE completion. The trusted
+5-second directory update, a 5-minute outbound idle threshold, and 2-second session
+DELETE completion. The trusted
 request deadline bounds the individual HTTP future; cancellation does not promise
 remote business rollback, termination of arbitrary backend code or stopped billing.
 
@@ -542,7 +650,7 @@ and schedules the normal interval. Default temporary-failure waits are 1, 2 and
 4 seconds, followed by one recovery probe per 60-second interval until success.
 Credential-resolution and rejected-definition failures use the normal interval
 without fast retries. Invalid configuration stops polling until corrected;
-queue overflow and quarantined cleanup also require explicit intervention.
+queue overflow requires an explicit valid update. Endpoint cleanup follows the quarantine budget described below.
 Every attempt resolves credentials again. No discovery retry replays `tools/call`.
 Before resolving credentials, a periodic attempt withdraws the previous directory
 and closes idle retired clients. A slow credential source therefore cannot keep
@@ -603,6 +711,80 @@ from the hard snapshot admission age above. Metric age does not authorize stale
 access. A custom credential resolver must itself bound blocking work: polling
 does not forcibly terminate arbitrary resolver code. Failure/recovery logs contain
 only categories and fixed messages, with no exception messages or credentials.
+
+### Outbound session recovery
+
+The request-owned adapter remembers the optional `MCP-Session-Id` returned by the older
+remote contract. If a request carrying that ID receives HTTP 404, only that client's
+current session binding is invalidated; a stateless target receiving 404 remains an
+ordinary upstream error and is never assigned an invented session ID. The failed
+logical `tools/call` is not replayed. Agent Gateway returns HTTP 502 / JSON-RPC
+`-32026` with an unknown-outcome error, because the remote side effect may already
+have happened. The next eligible operation performs a fresh initialize/initialized
+handshake; concurrent expiry observations issue their own requests only once and
+coalesce on cleanup/reinitialization work.
+
+A transient handshake transport failure, timeout, HTTP 408/425/429 or 5xx fails
+the current operation but is not cached for later operations. Concurrent later
+operations share one recovery attempt. If initialize already allocated a session,
+only its initialized notification is retried; a new session is not allocated.
+Protocol-invalid responses and other HTTP rejections remain cached until the
+client is replaced. Failed business requests are never replayed by recovery.
+
+An idle session is reclaimed before its next use after five minutes. Its bounded
+DELETE is shared by concurrent operations and retried at most twice across later
+operations. After exhaustion, subsequent calls continue without another DELETE
+attempt. The per-client `exhaustedCleanupCount()` diagnostic is available only to
+direct callers holding a `RequestScopedMcpClient` instance. Catalog-level diagnostics
+expose whole-client cleanup failures. Whole-client shutdown separately
+attempts both the active and abandoned bindings. Concurrent shutdown subscribers share
+an attempt, and a failed shutdown can be retried. HTTP 404 during cleanup is accepted
+because the remote session may already be gone. No request context or Agent identity
+is attached to recovery requests.
+
+The caller's remaining deadline bounds readiness, including cleanup and recovery.
+Before any recovery handshake, the adapter checks its catalog generation guard;
+withdrawn configurations cannot create a session with captured credentials. Safe
+directory/read failures use the catalog-unavailable response rather than claiming
+an unknown mutating tool outcome.
+
+Failed endpoint cleanup is retried once, then retained in an identity-based quarantine
+visible in client diagnostics. New allocation stops at the quarantine budget;
+shutdown retries retained endpoints and reports only unresolved cleanup failures.
+Historical failure diagnostics remain bounded and do not permanently poison a later
+successful shutdown. This is outbound recovery only; it does not add a cap or idle TTL
+to the legacy SDK servlet's inbound session store.
+
+Verified against the repository-managed MCP SDK `0.17.0` streamable HTTP transport:
+unknown `MCP-Session-Id` values produce HTTP 404 without a protocol-defined global
+session-expiry error code, and the SDK servlet transport keeps sessions in a local
+map without an advertised cap or idle TTL. Consequently, deployments are currently
+expected to route one outbound target to one compatible remote instance (or a backend
+that owns replicated session state). Sticky multi-replica routing, remote-server TTL
+and maximum-session behavior are deployment properties and must be documented by the
+operator; the gateway does not assume affinity or a session store.
+
+### Legacy inbound session acceptance boundary
+
+Outbound recovery does not complete the legacy inbound session-level portion of
+#7954. The ShenYu-owned `ShenyuStreamableHttpServerTransportProvider` retains
+initialized sessions in a local map; `ShenyuSseServerTransportProvider` retains
+each connected SSE session separately. Neither currently exposes an enforced
+maximum session count or a healthy-session idle TTL. The SDK's own servlet
+transport is a third ownership boundary, not the implementation of these two
+WebFlux providers. Request cancellation and output-stall detection must not be
+presented as session capacity or idle reclamation.
+
+The independent #8195 / PR #8350 work owns pending SSE output bounds and
+slow-consumer termination. It explicitly keeps a healthy session with no pending
+output alive. Reuse that terminal owner after its interface is accepted rather
+than adding a competing close timer in the SSE provider. The remaining #7954
+work must enforce concurrent session creation atomically, release capacity once
+on all close paths, expire only eligible idle sessions without disrupting active
+operations, and test both entry points, failed creation and shutdown races.
+Deployment remains single-instance or externally managed affinity/session state;
+no distributed session routing is supplied by this recovery PR. These are
+outstanding acceptance items, not implemented guarantees.
 
 ## Resource aggregation
 

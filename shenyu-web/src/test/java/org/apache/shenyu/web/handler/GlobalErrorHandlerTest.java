@@ -18,8 +18,10 @@
 package org.apache.shenyu.web.handler;
 
 import org.apache.shenyu.common.config.ShenyuConfig;
+import org.apache.shenyu.common.exception.StreamIdleTimeoutException;
 import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
+import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.alert.AlarmService;
 import org.junit.jupiter.api.AfterAll;
@@ -39,6 +41,7 @@ import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
+import reactor.test.StepVerifier;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -50,7 +53,6 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.when;
 
 /**
  * test for GlobalErrorHandler.
@@ -81,7 +83,7 @@ public final class GlobalErrorHandlerTest {
     public void setUp() {
         ConfigurableApplicationContext context = mock(ConfigurableApplicationContext.class);
         SpringBeanUtils.getInstance().setApplicationContext(context);
-        when(context.getBean(ShenyuResult.class)).thenReturn(new DefaultShenyuResult() {
+        lenient().when(context.getBean(ShenyuResult.class)).thenReturn(new DefaultShenyuResult() {
         });
         lenient().when(context.getBean(AlarmService.class)).thenReturn(content -> {
         });
@@ -89,6 +91,40 @@ public final class GlobalErrorHandlerTest {
         });
 
         globalErrorHandler = new GlobalErrorHandler();
+    }
+
+    @Test
+    public void testCommittedRouteTimeoutPropagatesToTransport() {
+        ServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/"));
+        exchange.getAttributes().put(HttpRouteDeadline.REQUEST, new HttpRouteDeadline(100));
+        exchange.getResponse().getHeaders().add("Content-Encoding", "gzip");
+        ResponseStatusException failure = HttpRouteDeadline.gatewayTimeout(null);
+        globalErrorHandler.handle(exchange, failure).block();
+        assertEquals(HttpStatus.GATEWAY_TIMEOUT, exchange.getResponse().getStatusCode());
+        assertTrue(exchange.getResponse().getHeaders().getOrEmpty("Content-Encoding").isEmpty());
+        assertTrue(exchange.getResponse().isCommitted());
+        StepVerifier.create(globalErrorHandler.handle(exchange, failure)).expectErrorMatches(error -> error == failure).verify();
+    }
+
+    @Test
+    public void testRuleBodyIdleTimeoutPreservesCommittedResponse() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/"));
+        exchange.getResponse().setStatusCode(HttpStatus.OK);
+        exchange.getResponse().setComplete().block();
+        StreamIdleTimeoutException failure = new StreamIdleTimeoutException(100);
+        StepVerifier.create(globalErrorHandler.handle(exchange, failure)).expectErrorMatches(error -> error == failure).verify();
+        assertEquals(HttpStatus.OK, exchange.getResponse().getStatusCode());
+    }
+
+    @Test
+    public void testUncommittedRuleBodyIdleTimeoutWrites504() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/"));
+        exchange.getResponse().getHeaders().set("Content-Encoding", "gzip");
+        StreamIdleTimeoutException failure = new StreamIdleTimeoutException(100);
+        globalErrorHandler.handle(exchange, new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, failure.getMessage(), failure)).block();
+        assertEquals(HttpStatus.GATEWAY_TIMEOUT, exchange.getResponse().getStatusCode());
+        assertTrue(exchange.getResponse().getHeaders().getOrEmpty("Content-Encoding").isEmpty());
+        assertTrue(exchange.getResponse().getBodyAsString().block().contains("idle timeout"));
     }
 
     @Test

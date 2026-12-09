@@ -21,6 +21,7 @@ import org.apache.shenyu.plugin.mock.api.MockRequest;
 import org.apache.shenyu.spi.Join;
 
 import java.util.List;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -29,6 +30,8 @@ import java.util.stream.IntStream;
  */
 @Join
 public class ArrayGenerator implements Generator<String> {
+
+    private static final Pattern ARRAY_RULE_PATTERN = Pattern.compile("^array\\|.+\\|\\d+$", Pattern.DOTALL);
 
     @Override
     public String getName() {
@@ -52,7 +55,7 @@ public class ArrayGenerator implements Generator<String> {
 
     @Override
     public boolean match(final String rule) {
-        return rule.matches("^array\\|.+\\|\\d+$");
+        return ARRAY_RULE_PATTERN.matcher(rule).matches();
     }
 
     @Override

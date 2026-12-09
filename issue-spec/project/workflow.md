@@ -1,0 +1,149 @@
+# ShenYu IssueSpec policy
+
+This policy adds explicit planning for changes to behavior and public contracts.
+The `issue-spec-policy` check reports success for a validated plan and failure
+for missing evidence or policy findings. Branch protection controls whether
+GitHub requires that check for merge.
+
+## Choose the scope
+
+Use **full** for new capabilities or changes to public SPI, configuration
+semantics, authorization, persistence/upgrade behavior or Admin-to-gateway
+contracts. A full change has linked Proposal, Design and Implement issues, at
+least one confirmed SPEC and an implementation TASK covering every SPEC selected
+by the PR. Several focused PRs may implement one change; each names its own
+SPEC/TASK subset. PROCESS is optional and does not require delegation.
+
+Use **lightweight** for documentation, tests and fixes preserving the existing
+contract. Describe the reason and verification. The checker automatically
+recognizes ordinary documentation and `src/test/` changes. It conservatively
+treats production, build, CI and agent/workflow instructions as requiring full
+planning until a maintainer classifies a behavior-preserving change.
+
+A maintainer with current write, maintain or admin permission may post a PR
+comment containing `IssueSpec-Classification: lightweight <40-character-head-SHA>`
+to classify such a change. The newest authorized comment for that exact head
+wins; `IssueSpec-Classification: full <SHA>` revokes the exception. A new commit
+needs renewed classification. Editing/deleting these comments triggers another
+check, and missing history or permission evidence grants no exception.
+The PR still needs a substantive reason and validation description.
+The maintainer-managed `issuespec:required` label takes precedence.
+CI never creates labels or edits issues. A new feature cannot qualify merely
+by being small. Classification is scoped planning advice, not review approval.
+
+The path classifier is conservative routing, not a semantic proof. Reviewers
+check whether documentation or tests actually change a public contract and
+require full planning when appropriate. Rename checks include both old and new
+paths.
+
+## PR metadata
+
+Keep these fields as visible, unquoted lines outside code blocks and HTML
+comments. Duplicate or unknown fields are errors. References may be `#123` or
+exact `https://github.com/apache/shenyu/issues/123` URLs. The issue numbers below
+are illustrative, not existing approved plans.
+
+~~~text
+IssueSpec-Mode: full
+IssueSpec-Reason: Add resource permissions to the built-in identity adapters.
+IssueSpec-Proposal: #1001
+IssueSpec-Design: #1002
+IssueSpec-Implement: #1003
+IssueSpec-Specs: SPEC-1001001
+IssueSpec-Tasks: TASK-1002001
+IssueSpec-Validation: List the actual commands, results and important unrun checks.
+~~~
+
+For a lightweight change omit the five artifact-reference fields:
+
+~~~text
+IssueSpec-Mode: lightweight
+IssueSpec-Reason: Correct a documentation link without changing the described behavior.
+IssueSpec-Validation: Checked the target document and relative links; runtime tests not applicable.
+~~~
+
+The metadata is a ShenYu convention, not a new upstream IssueSpec command.
+It states validation evidence for reviewers; the policy check cannot establish
+that a claimed test ran or that a linked requirement describes the actual diff.
+Never mark an existing PR template checkbox for a check that was not run.
+
+Use a concrete PR title. For example, a bugfix description can state the trigger,
+before/after behavior and the regression test actually executed. A documentation
+PR can use one sentence describing the correction and its link/content checks.
+Rewrite the title and body after scope changes rather than retaining abandoned
+approaches. Link partial work with `Related to` and use `Fixes` only on completion.
+
+## Tool and workflow ownership
+
+The checked-in workflow pins upstream IssueSpec to
+`ab3e3944b052cc353ab4983c4a8a09e5e09fc2dc`. Install this revision for compatible
+local authoring:
+
+The CLI requires Go 1.25 or newer. Its
+[pinned source and authoring documentation](https://github.com/higress-group/issue-spec/tree/ab3e3944b052cc353ab4983c4a8a09e5e09fc2dc)
+define the phase issues and typed comment formats.
+
+~~~bash
+go install github.com/higress-group/issue-spec/cmd/issue-spec@ab3e3944b052cc353ab4983c4a8a09e5e09fc2dc
+issue-spec workflow validate --repo apache/shenyu --json
+~~~
+
+Before opening a full PR, check its linked plan with
+`issue-spec status --repo apache/shenyu --proposal <number> --design <number> --implement <number> --gate implement --json`.
+Each selected SPEC must be confirmed and carry a durable intent; each selected
+TASK must be ready, in-progress or done and link to the SPEC's canonical comment
+URL. A successful upstream status alone does not replace the PR's selected IDs.
+
+Optional `issue-spec init --repo apache/shenyu --tools codex,claude --skip-labels`
+installs generated skills. Review generated files before committing them.
+Project-owned rules live here and in `AGENTS.md`; inspect
+`workflow update --dry-run` before upgrading generated files. Installing the
+CLI or selecting this workflow does not authorize publication, delegation,
+approval or merge beyond the user's actual request.
+
+At this revision `status` checks planning consistency, not delivery acceptance.
+The old `review`, `verify` and `archive` writers are retired. Use project tests,
+provider-native review and `durable-spec preview/apply/check` for their respective
+purposes. Upstream documentation contains differing role guidance; ShenYu's
+current agent may implement and self-test directly. Add delegation only when
+authorized and useful.
+
+## Head checks and operations
+
+PR updates targeting `master` trigger **IssueSpec PR update** with an empty
+permission set. On completion, the default-branch **IssueSpec Policy** workflow
+uses the run's source repository, branch and SHA to find the open PR. It reads
+the current PR and phase issues from GitHub and publishes `issue-spec-policy`
+on the evaluated head. The publisher loads its scripts and configuration from
+the default branch and uses the pinned CLI. It consumes no PR artifacts.
+
+Maintainer classification comments, linked phase edits and manual dispatch by
+PR number use the same evaluator. A changed planning snapshot or a failed lookup
+during evaluation yields a failed check. If GitHub withholds the PR workflow
+for fork approval or a merge conflict, or no check is published, a maintainer
+can run **IssueSpec Policy** manually against the current PR.
+
+The check validates phase identity/predecessors, selected artifact presence and
+TASK coverage in addition to upstream canonical/gate validation. It does not
+require historical REVIEW/VERIFY objects, PROCESSes or a new approval receipt.
+Durable-spec content belongs in the implementation PR and is reviewed with its
+tests; the privileged policy job never applies or evaluates candidate code.
+
+After this workflow lands on the default branch, exercise a same-repository PR,
+a fork PR, documentation-only PR, a maintainer-classified fix and a full change.
+Also test PR edits/pushes, removed or malformed SPECs, unresolved questions,
+label removal, missing permissions and unavailable APIs. GitHub suppresses some
+events triggered by its own workflow token; manually refresh affected PRs in
+that case. Issue contents can change between validation and merge.
+
+A separate change can add `issue-spec-policy` to the required contexts for
+`master` after maintainers verify automatic publication and refresh on real
+fork and same-repository PRs. Confirm the effective branch protection on GitHub.
+
+Local checks:
+
+~~~bash
+node --test .github/scripts/issue-spec-policy-test.mjs
+node --test .github/scripts/test-ci-workflows.mjs
+issue-spec workflow validate --repo apache/shenyu --json
+~~~

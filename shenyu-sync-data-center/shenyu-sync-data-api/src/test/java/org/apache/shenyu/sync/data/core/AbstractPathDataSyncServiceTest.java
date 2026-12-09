@@ -38,8 +38,10 @@ import org.mockito.junit.MockitoJUnitRunner;
 import java.util.ArrayList;
 import java.util.List;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -119,6 +121,17 @@ public class AbstractPathDataSyncServiceTest {
         assertEquals("testSelectorId", captor.getValue().selectorId());
     }
 
+
+    @Test
+    public void testRuleDeleteWithMalformedKeyIsSkipped() {
+        // a rule leaf without the {selectorId}-{ruleId} pair must be skipped, not throw
+        // IndexOutOfBoundsException from list.get(1) inside the sync listener
+        assertDoesNotThrow(() -> pathDataSyncService.event("/default",
+                "/default/shenyu/rule/divide/onlyone", null,
+                "/default/shenyu/rule", AbstractPathDataSyncService.EventType.DELETE));
+        verify(pluginDataSubscriber, never()).unRuleSubscribe(any());
+    }
+
     @Test
     public void testProxySelectorEventsPreserveIdAndName() {
         String namespace = "/namespace";
@@ -137,6 +150,58 @@ public class AbstractPathDataSyncServiceTest {
         verify(proxySelectorDataSubscriber).unSubscribe(deleted.capture());
         assertEquals("selector-id", deleted.getValue().getId());
         assertEquals("tcp", deleted.getValue().getPluginName());
+    }
+
+    @Test
+    public void testProxySelectorPutWithNullOrBlankDataIsSkipped() {
+        String namespace = "/namespace";
+        String registerPath = namespace + DefaultPathConstants.PROXY_SELECTOR;
+        String updatePath = registerPath + "/tcp/selector-id";
+
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, null, registerPath, AbstractPathDataSyncService.EventType.PUT));
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, "", registerPath, AbstractPathDataSyncService.EventType.PUT));
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, "   ", registerPath, AbstractPathDataSyncService.EventType.PUT));
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, "null", registerPath, AbstractPathDataSyncService.EventType.PUT));
+
+        verify(proxySelectorDataSubscriber, never()).onSubscribe(any());
+    }
+
+    @Test
+    public void testProxySelectorPutWithEmptyJsonObjectStillCachesWithPathIdentity() {
+        String namespace = "/namespace";
+        String registerPath = namespace + DefaultPathConstants.PROXY_SELECTOR;
+        String updatePath = registerPath + "/tcp/selector-id";
+
+        pathDataSyncService.event(namespace, updatePath, "{}", registerPath, AbstractPathDataSyncService.EventType.PUT);
+
+        ArgumentCaptor<ProxySelectorData> captor = ArgumentCaptor.forClass(ProxySelectorData.class);
+        verify(proxySelectorDataSubscriber).onSubscribe(captor.capture());
+        assertEquals("selector-id", captor.getValue().getId());
+        assertEquals("tcp", captor.getValue().getPluginName());
+    }
+
+    @Test
+    public void testProxySelectorPutValidPayloadAfterSkippedStillCaches() {
+        String namespace = "/namespace";
+        String registerPath = namespace + DefaultPathConstants.PROXY_SELECTOR;
+        String updatePath = registerPath + "/tcp/selector-id";
+
+        assertDoesNotThrow(() -> pathDataSyncService.event(
+                namespace, updatePath, null, registerPath, AbstractPathDataSyncService.EventType.PUT));
+        verify(proxySelectorDataSubscriber, never()).onSubscribe(any());
+
+        String json = "{\"name\":\"listener-name\"}";
+        pathDataSyncService.event(namespace, updatePath, json, registerPath, AbstractPathDataSyncService.EventType.PUT);
+
+        ArgumentCaptor<ProxySelectorData> captor = ArgumentCaptor.forClass(ProxySelectorData.class);
+        verify(proxySelectorDataSubscriber).onSubscribe(captor.capture());
+        assertEquals("selector-id", captor.getValue().getId());
+        assertEquals("tcp", captor.getValue().getPluginName());
+        assertEquals("listener-name", captor.getValue().getName());
     }
 
     // Mock implementation
