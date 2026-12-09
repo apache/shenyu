@@ -191,6 +191,7 @@ public class NativeMapperMatrixTest {
             query.setNamespaceId("matrix-a");
             assertEquals(0, session.getMapper(SelectorMapper.class).countByQuery(query));
             assertNull(session.getMapper(AppAuthRequestMapper.class).selectByKey("matrix-caller", "matrix-a", "matrix-request"));
+            assertNull(session.getMapper(AlertReceiverMapper.class).selectByPrimaryKey("matrix-receiver"));
         }
     }
 

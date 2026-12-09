@@ -38,8 +38,8 @@ public abstract class AbstractObjectTypeHandler<T> extends BaseTypeHandler<T> {
 
     protected AbstractObjectTypeHandler() {
         Type genericSuperclass = getClass().getGenericSuperclass();
-        if (genericSuperclass instanceof ParameterizedType) {
-            this.type = ((ParameterizedType) genericSuperclass).getActualTypeArguments()[0];
+        if (genericSuperclass instanceof ParameterizedType parameterizedType) {
+            this.type = parameterizedType.getActualTypeArguments()[0];
         } else {
             this.type = getRawType();
         }
@@ -54,20 +54,21 @@ public abstract class AbstractObjectTypeHandler<T> extends BaseTypeHandler<T> {
     @Override
     public T getNullableResult(final ResultSet rs, final String columnName)
             throws SQLException {
-        String data = rs.getString(columnName);
-        return StringUtils.hasText(data) ? GsonUtils.getGson().fromJson(data, type) : null;
+        return fromJson(rs.getString(columnName));
     }
     
     @Override
     public T getNullableResult(final ResultSet rs, final int columnIndex) throws SQLException {
-        String data = rs.getString(columnIndex);
-        return StringUtils.hasText(data) ? GsonUtils.getGson().fromJson(data, type) : null;
+        return fromJson(rs.getString(columnIndex));
     }
     
     @Override
     public T getNullableResult(final CallableStatement cs, final int columnIndex)
             throws SQLException {
-        String data = cs.getString(columnIndex);
+        return fromJson(cs.getString(columnIndex));
+    }
+    
+    private T fromJson(final String data) {
         return StringUtils.hasText(data) ? GsonUtils.getGson().fromJson(data, type) : null;
     }
 }

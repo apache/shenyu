@@ -50,12 +50,7 @@
         <result column="date_created" jdbcType="TIMESTAMP" property="dateCreated"/>
         <result column="date_updated" jdbcType="TIMESTAMP" property="dateUpdated"/>
     </resultMap>
-    <!-- levels and labels are mapped explicitly: the pg and og profiles replace mybatis.type-handlers-package, so auto-mapping finds no handler for the JSON columns there -->
-    <resultMap id="DtoResultMap" type="org.apache.shenyu.alert.model.AlertReceiverDTO" autoMapping="true">
-        <id column="id" jdbcType="VARCHAR" property="id"/>
-        <result column="labels" jdbcType="VARCHAR" property="labels" javaType="java.util.Map" typeHandler="org.apache.shenyu.admin.mybatis.handler.MapStringTypeHandler"/>
-        <result column="levels" jdbcType="VARCHAR" property="levels" javaType="java.util.List" typeHandler="org.apache.shenyu.admin.mybatis.handler.ListByteTypeHandler"/>
-    </resultMap>
+    <resultMap extends="BaseResultMap" id="DtoResultMap" type="org.apache.shenyu.alert.model.AlertReceiverDTO"/>
     <sql id="Base_Column_List">
         id, `name`, enable, `type`, phone, email, hook_url, wechat_id, access_token, tg_bot_token, tg_user_id, slack_web_hook_url, 
         corp_id, agent_id, app_secret, discord_channel_id, discord_bot_token, smn_ak, smn_sk, smn_project_id, smn_region, 
