@@ -170,13 +170,7 @@ public final class ConfigsServiceTest {
 
     @Test
     public void testNamespaceImportReportsPluginHandleAndNamespacePluginFailuresSeparately() {
-        ConfigsServiceImpl importService = new ConfigsServiceImpl(appAuthService, pluginService, namespacePluginService,
-                pluginHandleService, selectorService, ruleService, metaDataService, shenyuDictService, proxySelectorService,
-                discoveryService, discoveryUpstreamService, List.of(new PluginHandleDataConfigsExportImportHandler(pluginHandleService),
-                        new NamespacePluginDataConfigsExportImportHandler(namespacePluginService)));
-        ReflectionTestUtils.setField(importService, "maxEntrySize", MAX_ENTRY_SIZE);
-        ReflectionTestUtils.setField(importService, "maxTotalSize", MAX_TOTAL_SIZE);
-        ReflectionTestUtils.setField(importService, "maxEntryCount", MAX_ENTRY_COUNT);
+        ConfigsServiceImpl importService = namespaceImportService();
         when(pluginHandleService.importData(any(), any())).thenReturn(ConfigImportResult.fail(0, "plugin handle rows failed"));
         when(namespacePluginService.importData(any(), any(), any())).thenReturn(ConfigImportResult.fail(0, "namespace plugin rows failed"));
         byte[] source = ZipUtil.zip(List.of(new ZipUtil.ZipItem(ExportImportConstants.PLUGIN_HANDLE_JSON, "[]"),
@@ -188,6 +182,31 @@ public final class ConfigsServiceTest {
         assertThat(resultData.get(ExportImportConstants.PLUGIN_HANDLE_IMPORT_FAIL_MESSAGE), is("plugin handle rows failed"));
         // the key is given by its literal, because the constant used to carry the plugin handle key
         assertThat(resultData.get("namespacePluginImportFailMessage"), is("namespace plugin rows failed"));
+    }
+
+    @Test
+    public void testNamespaceImportKeepsTheLegacyKeyForANamespacePluginOnlyFailure() {
+        ConfigsServiceImpl importService = namespaceImportService();
+        when(namespacePluginService.importData(any(), any(), any())).thenReturn(ConfigImportResult.fail(0, "namespace plugin rows failed"));
+        byte[] source = ZipUtil.zip(List.of(new ZipUtil.ZipItem(ExportImportConstants.NAMESPACE_PLUGIN_JSON, "[]")));
+
+        ShenyuAdminResult result = importService.configsImport("namespace-id", source);
+
+        Map<String, Object> resultData = (Map<String, Object>) result.getData();
+        assertThat(resultData.get("namespacePluginImportFailMessage"), is("namespace plugin rows failed"));
+        // callers that predate the dedicated key keep reading the failure from the legacy key
+        assertThat(resultData.get(ExportImportConstants.PLUGIN_HANDLE_IMPORT_FAIL_MESSAGE), is("namespace plugin rows failed"));
+    }
+
+    private ConfigsServiceImpl namespaceImportService() {
+        ConfigsServiceImpl importService = new ConfigsServiceImpl(appAuthService, pluginService, namespacePluginService,
+                pluginHandleService, selectorService, ruleService, metaDataService, shenyuDictService, proxySelectorService,
+                discoveryService, discoveryUpstreamService, List.of(new PluginHandleDataConfigsExportImportHandler(pluginHandleService),
+                        new NamespacePluginDataConfigsExportImportHandler(namespacePluginService)));
+        ReflectionTestUtils.setField(importService, "maxEntrySize", MAX_ENTRY_SIZE);
+        ReflectionTestUtils.setField(importService, "maxTotalSize", MAX_TOTAL_SIZE);
+        ReflectionTestUtils.setField(importService, "maxEntryCount", MAX_ENTRY_COUNT);
+        return importService;
     }
 
     @Test
