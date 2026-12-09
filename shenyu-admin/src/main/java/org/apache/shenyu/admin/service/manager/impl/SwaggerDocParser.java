@@ -56,6 +56,9 @@ public class SwaggerDocParser implements DocParser {
 
     private static final String OBJECT = "object";
 
+    // The synthetic group's ID distinguishes it from a same-named operation parameter.
+    private static final String REQUEST_BODY_GROUP_LABEL = "Request body";
+
     private static final String PROPERTIES = "properties";
 
     private static final String REQUIRED = "required";
@@ -270,19 +273,16 @@ public class SwaggerDocParser implements DocParser {
             .collect(Collectors.toCollection(ArrayList::new));
 
         if (version == SwaggerVersion.V3) {
-            buildJsonRequestBody(docInfo.getAsJsonObject("requestBody"), docRoot).ifPresent(requestParameterList::add);
+            readJsonObject(docInfo, "requestBody").flatMap(body -> buildJsonRequestBody(body, docRoot)).ifPresent(requestParameterList::add);
         }
         docItem.setRequestParameters(requestParameterList);
         docItem.setRequestHeaders(docHeaderParameterList);
     }
 
     private Optional<DocParameter> buildJsonRequestBody(final JsonObject requestBody, final JsonObject docRoot) {
-        JsonObject schema = Optional.ofNullable(requestBody)
-                .map(body -> body.getAsJsonObject("content"))
-                .map(content -> content.getAsJsonObject("application/json"))
-                .map(mediaType -> mediaType.get(SCHEMA))
-                .filter(JsonElement::isJsonObject)
-                .map(JsonElement::getAsJsonObject)
+        JsonObject schema = readJsonObject(requestBody, "content")
+                .flatMap(content -> readJsonObject(content, "application/json"))
+                .flatMap(mediaType -> readJsonObject(mediaType, SCHEMA))
                 .orElse(null);
         if (Objects.isNull(schema)) {
             return Optional.empty();
@@ -296,7 +296,7 @@ public class SwaggerDocParser implements DocParser {
             return Optional.empty();
         }
         DocParameter body = new DocParameter();
-        body.setName("Request body");
+        body.setName(REQUEST_BODY_GROUP_LABEL);
         body.setType(OBJECT);
         JsonElement required = requestBody.get(REQUIRED);
         body.setRequired(Objects.nonNull(required) && required.isJsonPrimitive() && required.getAsJsonPrimitive().isBoolean() && required.getAsBoolean());
@@ -360,7 +360,22 @@ public class SwaggerDocParser implements DocParser {
         parameter.setRequired(required);
         readPrimitiveString(field, DESCRIPTION).ifPresent(parameter::setDescription);
         readPrimitiveString(field, SCHEMA_MAX_LENGTH).ifPresent(parameter::setMaxLength);
+        // OpenAPI 3.0 Reference Objects ignore sibling annotations.
+        JsonObject exampleSource = readPrimitiveString(docRoot, "openapi").filter(version -> version.startsWith("3.0.")).isPresent()
+                ? field : propertySchema;
+        Optional.ofNullable(exampleSource.get("example"))
+                .or(() -> Optional.ofNullable(field.get("example")))
+                .filter(example -> !example.isJsonNull())
+                .map(example -> example.isJsonPrimitive() ? example.getAsString() : example.toString())
+                .ifPresent(parameter::setExample);
+        readPrimitiveString(exampleSource, "x-example")
+                .or(() -> readPrimitiveString(field, "x-example"))
+                .ifPresent(parameter::setXExample);
         return Optional.of(parameter);
+    }
+
+    private Optional<JsonObject> readJsonObject(final JsonObject parent, final String name) {
+        return Optional.ofNullable(parent.get(name)).filter(JsonElement::isJsonObject).map(JsonElement::getAsJsonObject);
     }
 
     private Optional<String> readPrimitiveString(final JsonObject field, final String name) {

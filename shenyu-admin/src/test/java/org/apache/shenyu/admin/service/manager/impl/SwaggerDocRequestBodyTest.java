@@ -32,6 +32,7 @@ import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SwaggerDocRequestBodyTest {
@@ -70,10 +71,108 @@ class SwaggerDocRequestBodyTest {
     @ValueSource(strings = {
         "\"requestBody\":{\"content\":{\"text/plain\":{\"schema\":{\"type\":\"object\",\"properties\":{\"body\":{\"type\":\"string\"}}}}}},",
         "\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}},",
-        "\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"$ref\":\"#/components/schemas/\"}}}},"
+        "\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"$ref\":\"#/components/schemas/\"}}}},",
+        "\"requestBody\":null,",
+        "\"requestBody\":{\"content\":[]},",
+        "\"requestBody\":{\"content\":{\"application/json\":true}},"
     })
     void retainsOperationParametersWithoutSupportedBody(final String requestBody) {
         assertEquals(List.of("code"), existingAndBody(requestBody).stream().map(DocParameter::getName).toList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"example", "x-example"})
+    void preservesRequestBodyFieldExample(final String keyword) {
+        DocParameter body = existingAndBody("""
+                "requestBody":{"content":{"application/json":{"schema":{"properties":{
+                    "code":{"type":"string","%s":"order-42"}
+                }}}}},
+                """.formatted(keyword)).get(1);
+        assertEquals("order-42", body.getRefs().get(0).getExample());
+    }
+
+    @Test
+    void preservesExampleAndXExampleSeparately() {
+        DocParameter body = existingAndBody("""
+                "requestBody":{"content":{"application/json":{"schema":{"properties":{
+                    "code":{"type":"string","example":"order-42","x-example":"legacy-order"}
+                }}}}},
+                """).get(1);
+        DocParameter field = body.getRefs().get(0);
+        assertEquals("order-42", field.getExample());
+        assertEquals("legacy-order", field.getXExample());
+    }
+
+    @Test
+    void preservesInt64PrecisionInRequestBodyExamples() {
+        DocParameter body = existingAndBody("""
+                "requestBody":{"content":{"application/json":{"schema":{"properties":{
+                    "id":{"type":"integer","format":"int64","example":9007199254740993},
+                    "ids":{"type":"array","items":{"type":"integer","format":"int64"},"example":[9007199254740993]}
+                }}}}},
+                """).get(1);
+        assertEquals(List.of("9007199254740993", "[9007199254740993]"),
+                body.getRefs().stream().map(DocParameter::getExample).toList());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+        "type":"object" | {"labels":["sales,eu","priority"],"id":9007199254740993}
+        "type":"array","items":{"type":"object"} | [{"label":"sales,eu","id":9007199254740993},{"label":"priority","id":42}]
+        """)
+    void preservesStructuredRequestBodyExampleInTheStoredDocument(final String schema, final String example) {
+        DocItem document = parseDocItem("""
+                {"openapi":"3.1.0","info":{"title":"Orders","version":"1"},
+                 "paths":{"/orders":{"post":{
+                   "requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{
+                     "data":{%s,"example":%s}
+                   }}}}},
+                   "responses":{"201":{"description":"Created"}}
+                 }}}}
+                """.formatted(schema, example));
+        assertEquals(example, document.getRequestParameters().get(0).getRefs().get(0).getExample());
+
+        DocItem stored = JsonUtils.jsonToObject(JsonUtils.toJson(document), DocItem.class);
+        assertEquals(example, stored.getRequestParameters().get(0).getRefs().get(0).getExample());
+    }
+
+    @Test
+    void distinguishesAnEmptyRequestBodyExampleFromAnAbsentExample() {
+        DocParameter body = existingAndBody("""
+                "requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{
+                    "empty":{"type":"array","items":{"type":"string"},"example":[],"x-example":"empty-fallback"},
+                    "absent":{"type":"array","items":{"type":"string"},"x-example":"absent-fallback"}
+                }}}}},
+                """).get(1);
+        assertEquals(List.of("[]", "absent-fallback"), body.getRefs().stream().map(DocParameter::getExample).toList());
+        assertEquals(List.of("empty-fallback", "absent-fallback"), body.getRefs().stream().map(DocParameter::getXExample).toList());
+
+        DocParameter stored = JsonUtils.jsonToObject(JsonUtils.toJson(body), DocParameter.class);
+        assertEquals(List.of("[]", "absent-fallback"), stored.getRefs().stream().map(DocParameter::getExample).toList());
+        assertEquals(List.of("empty-fallback", "absent-fallback"), stored.getRefs().stream().map(DocParameter::getXExample).toList());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "3.0.3, example, component-code",
+        "3.0.3, x-example, component-code",
+        "3.1.0, example, local-code",
+        "3.1.0, x-example, local-code"
+    })
+    void readsExamplesOnReferencedRequestBodyFields(final String version, final String keyword, final String expectedExample) {
+        DocItem document = parseDocItem("""
+                {"openapi":"%s","info":{"title":"Orders","version":"1"},
+                 "paths":{"/orders":{"post":{
+                   "requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{
+                     "local":{"$ref":"#/components/schemas/Code","%s":"local-code"},
+                     "inherited":{"$ref":"#/components/schemas/Code"}
+                   }}}}},
+                   "responses":{"201":{"description":"Created"}}
+                 }}},
+                 "components":{"schemas":{"Code":{"type":"string","%s":"component-code"}}}}
+                """.formatted(version, keyword, keyword));
+        DocParameter body = document.getRequestParameters().get(0);
+        assertEquals(List.of(expectedExample, "component-code"), body.getRefs().stream().map(DocParameter::getExample).toList());
     }
 
     @Test
@@ -87,6 +186,24 @@ class SwaggerDocRequestBodyTest {
         assertEquals("string", parameters.get(0).getType());
         assertEquals(List.of("code", "quantity"), parameters.get(1).getRefs().stream().map(DocParameter::getName).toList());
         assertEquals("integer", parameters.get(1).getRefs().get(0).getType());
+    }
+
+    @Test
+    void preservesSameNamedRequestBodyGroupAndOperationParameterAfterStorage() {
+        DocItem document = parseDocItem("""
+                {"openapi":"3.0.3","info":{"title":"Orders","version":"1"},
+                 "paths":{"/orders":{"post":{
+                   "parameters":[{"name":"Request body","in":"query","schema":{"type":"string"}}],
+                   "requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{"code":{"type":"integer"}}}}}},
+                   "responses":{"201":{"description":"Created"}}
+                 }}}}
+                """);
+        List<DocParameter> stored = JsonUtils.jsonToObject(JsonUtils.toJson(document), DocItem.class).getRequestParameters();
+        assertEquals(List.of("Request body", "Request body"), stored.stream().map(DocParameter::getName).toList());
+        assertNotEquals(stored.get(0).getId(), stored.get(1).getId());
+        assertEquals("string", stored.get(0).getType());
+        assertEquals("object", stored.get(1).getType());
+        assertEquals(List.of("code"), stored.get(1).getRefs().stream().map(DocParameter::getName).toList());
     }
 
     @Test
