@@ -128,6 +128,10 @@ public class PathVariableParameterProcessorTest {
 
     @ParameterizedTest
     @CsvSource({
+        "a b?c#d%e, a%20b%3Fc%23d%25e",
+        "a b?c#d, a%20b%3Fc%23d",
+        "中, %E4%B8%AD",
+        "x/y, x/y",
         "a%20b, a%20b",
         "a%2Fb, a%2Fb",
         "a%2fb/c, a%2fb/c",
@@ -139,7 +143,25 @@ public class PathVariableParameterProcessorTest {
         "a%2Fb c, a%2Fb%20c",
         "100% a%20b, 100%25%20a%20b"
     })
-    public void processArgumentKeepsAlreadyEncodedValueTest(final String value, final String expected) {
+    public void processArgumentEncodesValueOnceTest(final String value, final String expected) {
+        assertPathVariableEncodedAs(value, expected);
+    }
+
+    /**
+     * Pins the documented contract: a valid escape is sent as written, so literal percent data before two hex digits
+     * is read as an escape by the server ({@code 50%20off} arrives as {@code 50 off}); {@code %25} sends it literally.
+     */
+    @ParameterizedTest
+    @CsvSource({
+        "50%20off, 50%20off",
+        "100%41, 100%41",
+        "50%2520off, 50%2520off"
+    })
+    public void processArgumentPassesPercentEscapesThroughTest(final String value, final String expected) {
+        assertPathVariableEncodedAs(value, expected);
+    }
+
+    private void assertPathVariableEncodedAs(final String value, final String expected) {
         final PathVariable path = spy(PathVariable.class);
         when(path.value()).thenReturn("id");
 
@@ -160,64 +182,6 @@ public class PathVariableParameterProcessorTest {
         template.setUrl("/url/a/b");
         template.setPath("/id/{id}");
         return ShenyuRequest.create(ShenyuRequest.HttpMethod.POST, template.getUrl() + template.getPath(), Maps.newHashMap(), "", "test", template);
-    }
-
-    @Test
-    public void processArgumentStringEncodesReservedCharactersTest() {
-        final RequestTemplate template = new RequestTemplate();
-        template.setUrl("/url/a/b");
-        template.setPath("/id/{id}");
-        this.request = ShenyuRequest.create(ShenyuRequest.HttpMethod.POST, template.getUrl() + template.getPath(), Maps.newHashMap(), "", "test", template);
-        final PathVariable path = spy(PathVariable.class);
-        when(path.value()).thenReturn("id");
-
-        processor.processArgument(request, path, "a b?c#d%e");
-
-        assertEquals("/url/a/b/id/a%20b%3Fc%23d%25e", request.getUrl());
-    }
-
-    @Test
-    public void processArgumentStringEncodesNonAsciiCharactersTest() {
-        final RequestTemplate template = new RequestTemplate();
-        template.setUrl("/url/a/b");
-        template.setPath("/id/{id}");
-        this.request = ShenyuRequest.create(ShenyuRequest.HttpMethod.POST, template.getUrl() + template.getPath(), Maps.newHashMap(), "", "test", template);
-        final PathVariable path = spy(PathVariable.class);
-        when(path.value()).thenReturn("id");
-
-        processor.processArgument(request, path, "中");
-
-        assertEquals("/url/a/b/id/%E4%B8%AD", request.getUrl());
-    }
-
-    @Test
-    public void processArgumentStringPreservesSlashTest() {
-        final RequestTemplate template = new RequestTemplate();
-        template.setUrl("/url/a/b");
-        template.setPath("/id/{id}");
-        this.request = ShenyuRequest.create(ShenyuRequest.HttpMethod.POST, template.getUrl() + template.getPath(), Maps.newHashMap(), "", "test", template);
-        final PathVariable path = spy(PathVariable.class);
-        when(path.value()).thenReturn("id");
-
-        processor.processArgument(request, path, "x/y");
-
-        assertEquals("/url/a/b/id/x/y", request.getUrl());
-    }
-
-    @Test
-    public void processArgumentMapEncodesReservedCharactersTest() {
-        final RequestTemplate template = new RequestTemplate();
-        template.setUrl("/url/a/b");
-        template.setPath("/id/{id}");
-        this.request = ShenyuRequest.create(ShenyuRequest.HttpMethod.POST, template.getUrl() + template.getPath(), Maps.newHashMap(), "", "test", template);
-        Map<String, String> pathParam = Maps.newHashMap();
-        pathParam.put("id", "a b?c#d");
-        final PathVariable path = spy(PathVariable.class);
-        when(path.value()).thenReturn("");
-
-        processor.processArgument(request, path, pathParam);
-
-        assertEquals("/url/a/b/id/a%20b%3Fc%23d", request.getUrl());
     }
 
     @ParameterizedTest

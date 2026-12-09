@@ -34,6 +34,19 @@ import java.util.regex.Pattern;
 
 /**
  * {@link PathVariable} parameter processor.
+ *
+ * <p>Encoding contract for path variable values, the same rule as OpenFeign 13.6 {@code UriUtils.encodeInternal}:
+ * <ul>
+ *     <li>every valid percent escape ({@code %} followed by two hex digits) is sent as written, so a value the caller
+ *     already encoded is not encoded twice;</li>
+ *     <li>all other text is percent-encoded once as a path, including a {@code %} that does not start a valid escape
+ *     ({@code 100%} is sent as {@code 100%25});</li>
+ *     <li>{@code /} is kept, as with OpenFeign's default {@code decodeSlash=true}, so a value containing {@code /} adds
+ *     path segments, while an encoded {@code %2F} stays inside one segment.</li>
+ * </ul>
+ * As a consequence a literal {@code %} followed by two hex digits cannot be sent as data: {@code 50%20off} reaches the
+ * server as {@code 50 off}. Pass {@code 50%2520off} to send the literal text. Query values are different:
+ * {@link RequestParamParameterProcessor} encodes every {@code %}.
  */
 public class PathVariableParameterProcessor implements AnnotatedParameterProcessor {
 
@@ -80,9 +93,7 @@ public class PathVariableParameterProcessor implements AnnotatedParameterProcess
     }
 
     private static String encodePathVariable(final String raw) {
-        // Like OpenFeign's UriUtils.encodeInternal, keep every valid %XX escape as written and encode only the text between them,
-        // so an escape the caller already made is never encoded twice; a '%' followed by two hex digits is therefore always read as an escape.
-        // encodePath preserves '/' to match OpenFeign's default decodeSlash=true and keep multi-segment path variables working.
+        // see the class javadoc: valid escapes pass through, the text between them is encoded as a path (keeping '/')
         Matcher escape = PERCENT_ESCAPE.matcher(raw);
         StringBuilder encoded = new StringBuilder(raw.length());
         int start = 0;
