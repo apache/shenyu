@@ -30,10 +30,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * The type app auth data refresh.
@@ -47,8 +47,8 @@ public class AppAuthDataRefresh extends AbstractDataRefresh<AppAuthData> {
 
     private final List<AuthDataSubscriber> authDataSubscribers;
 
-    // Only the synchronized refresh method accesses this shared mutable snapshot.
-    private final List<String> previousAppKeys = new ArrayList<>();
+    // Guarded by the monitor of refresh(JsonObject): the app keys of the snapshot applied last, in its order.
+    private final Set<String> previousAppKeys = new LinkedHashSet<>();
 
     public AppAuthDataRefresh(final List<AuthDataSubscriber> authDataSubscribers) {
         this.authDataSubscribers = authDataSubscribers;
@@ -76,27 +76,45 @@ public class AppAuthDataRefresh extends AbstractDataRefresh<AppAuthData> {
     }
 
     @Override
-    protected synchronized void refresh(final List<AppAuthData> data) {
+    public synchronized Boolean refresh(final JsonObject data) {
+        // Version selection and the subscriber callbacks must complete in the same order. Otherwise a snapshot
+        // that was selected first is reconciled against a newer one, and removes apps that the newer one still has.
+        return super.refresh(data);
+    }
+
+    @Override
+    protected void refresh(final List<AppAuthData> data) {
         if (CollectionUtils.isEmpty(data)) {
             LOG.info("clear all appAuth data cache");
             previousAppKeys.clear();
             authDataSubscribers.forEach(AuthDataSubscriber::refresh);
             return;
         }
-        Set<String> currentAppKeys = data.stream()
-                .filter(authData -> Objects.nonNull(authData) && StringUtils.isNotBlank(authData.getAppKey()))
-                .map(AppAuthData::getAppKey)
-                .collect(Collectors.toSet());
-        // A full snapshot replaces the applied set: remove the entries it no longer contains,
-        // otherwise a deleted app keeps authenticating against the stale gateway cache.
-        for (String previousKey : previousAppKeys) {
-            if (!currentAppKeys.contains(previousKey)) {
-                AppAuthData removed = new AppAuthData();
-                removed.setAppKey(previousKey);
-                authDataSubscribers.forEach(subscriber -> subscriber.unSubscribe(removed));
+        // The tracked keys and the applied entries must be the same set, so both skip what has no app key.
+        List<AppAuthData> currentApps = new ArrayList<>();
+        Set<String> currentAppKeys = new LinkedHashSet<>();
+        for (AppAuthData appAuthData : data) {
+            if (Objects.nonNull(appAuthData) && StringUtils.isNotBlank(appAuthData.getAppKey())) {
+                currentApps.add(appAuthData);
+                currentAppKeys.add(appAuthData.getAppKey());
+            } else {
+                LOG.warn("ignore app auth snapshot entry without appKey");
             }
         }
-        data.forEach(authData -> authDataSubscribers.forEach(subscriber -> subscriber.onSubscribe(authData)));
+        List<String> removedAppKeys = new ArrayList<>();
+        for (String previousAppKey : previousAppKeys) {
+            if (!currentAppKeys.contains(previousAppKey)) {
+                removedAppKeys.add(previousAppKey);
+            }
+        }
+        if (!removedAppKeys.isEmpty()) {
+            // the only trace an operator gets when the gateway stops accepting these apps
+            LOG.warn("Remove the app auth data that the HTTP snapshot no longer contains: {}", removedAppKeys);
+        }
+        removedAppKeys.forEach(appKey -> authDataSubscribers.forEach(
+                subscriber -> subscriber.unSubscribe(AppAuthData.builder().appKey(appKey).build())));
+        // A full snapshot replaces the applied set: an app missing from it keeps authenticating otherwise.
+        currentApps.forEach(appAuthData -> authDataSubscribers.forEach(subscriber -> subscriber.onSubscribe(appAuthData)));
         previousAppKeys.clear();
         previousAppKeys.addAll(currentAppKeys);
     }

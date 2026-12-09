@@ -17,25 +17,63 @@
 
 package org.apache.shenyu.sync.data.http.refresh;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import org.apache.shenyu.common.dto.AppAuthData;
 import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/**
+ * Tests for {@link AppAuthDataRefresh}.
+ */
 public final class AppAuthDataRefreshTest {
 
+    private static final long OLDER_VERSION = 1L;
+
+    private static final long NEWER_VERSION = 2L;
+
+    private static final long AWAIT_SECONDS = 5L;
+
+    private static final long NEWER_CALLBACK_MILLIS = 500L;
+
     private final AppAuthDataRefresh mockAppAuthDataRefresh = this.buildMockAppAuthDataRefresh();
+
+    private final RecordingSubscriber subscriber = new RecordingSubscriber();
+
+    private final AppAuthDataRefresh dataRefresh = new AppAuthDataRefresh(Collections.singletonList(subscriber));
+
+    @BeforeEach
+    public void resetAppAuthGroup() {
+        AbstractDataRefresh.GROUP_CACHE.remove(ConfigGroupEnum.APP_AUTH);
+    }
+
+    @AfterEach
+    public void clearAppAuthGroup() {
+        AbstractDataRefresh.GROUP_CACHE.remove(ConfigGroupEnum.APP_AUTH);
+    }
 
     @Test
     public void testConvert() {
@@ -75,69 +113,105 @@ public final class AppAuthDataRefreshTest {
     }
 
     @Test
-    public void refreshRemovesEntriesMissingFromNonEmptySnapshot() {
-        final List<String> subscribed = new ArrayList<>();
-        final List<String> unsubscribed = new ArrayList<>();
-        final List<AuthDataSubscriber> subscribers = new ArrayList<>();
-        subscribers.add(recordingSubscriber(subscribed, unsubscribed));
-        final AppAuthDataRefresh dataRefresh = new AppAuthDataRefresh(subscribers);
+    public void testNonEmptySnapshotRemovesEveryMissingApp() {
+        assertTrue(dataRefresh.refresh(snapshot(1, "appA", "appB", "appC")));
+        assertTrue(dataRefresh.refresh(snapshot(2, "appC")));
 
-        final AppAuthData appA = new AppAuthData();
-        appA.setAppKey("appA");
-        final AppAuthData appB = new AppAuthData();
-        appB.setAppKey("appB");
-        dataRefresh.refresh(new ArrayList<>(Arrays.asList(appA, appB)));
+        assertEquals(Set.of("appC"), subscriber.appKeys, "the apps missing from the snapshot must be unsubscribed");
+        assertEquals(List.of("appA", "appB"), subscriber.removed);
+        assertFalse(subscriber.refreshed, "the retained app must not be torn down by a full clear");
 
-        dataRefresh.refresh(new ArrayList<>(Collections.singletonList(appB)));
-
-        assertThat("the app missing from the snapshot must be unsubscribed", unsubscribed, is(Collections.singletonList("appA")));
-        assertThat(subscribed, is(Arrays.asList("appA", "appB", "appB")));
+        assertFalse(dataRefresh.refresh(snapshot(1, "appA", "appB", "appC")), "an older snapshot is not applied again");
+        assertEquals(Set.of("appC"), subscriber.appKeys);
     }
 
     @Test
-    public void refreshKeepsEntriesRetainedByTheSnapshot() {
-        final List<String> subscribed = new ArrayList<>();
-        final List<String> unsubscribed = new ArrayList<>();
-        final List<AuthDataSubscriber> subscribers = new ArrayList<>();
-        subscribers.add(recordingSubscriber(subscribed, unsubscribed));
-        final AppAuthDataRefresh dataRefresh = new AppAuthDataRefresh(subscribers);
+    public void testRemovedAppIsSubscribedAgainWhenASnapshotContainsItAgain() {
+        assertTrue(dataRefresh.refresh(snapshot(1, "appA", "appB")));
+        assertTrue(dataRefresh.refresh(snapshot(2, "appB")));
+        assertEquals(List.of("appA"), subscriber.removed);
 
-        final AppAuthData appA = new AppAuthData();
-        appA.setAppKey("appA");
-        dataRefresh.refresh(new ArrayList<>(Collections.singletonList(appA)));
-        dataRefresh.refresh(new ArrayList<>(Collections.singletonList(appA)));
+        assertTrue(dataRefresh.refresh(snapshot(3, "appA", "appB")));
 
-        assertThat("a retained app must not be unsubscribed", unsubscribed, is(Collections.emptyList()));
+        assertEquals(Set.of("appA", "appB"), subscriber.appKeys);
+        assertEquals(List.of("appA", "appB", "appB", "appA", "appB"), subscriber.subscribed);
     }
 
     @Test
-    public void refreshForgetsTrackedKeysAfterAnEmptySnapshot() {
-        final List<String> unsubscribed = new ArrayList<>();
-        final List<AuthDataSubscriber> subscribers = new ArrayList<>();
-        subscribers.add(recordingSubscriber(new ArrayList<>(), unsubscribed));
-        final AppAuthDataRefresh dataRefresh = new AppAuthDataRefresh(subscribers);
+    public void testEmptyEntriesAreNotSubscribedAndKeepTheValidOnesWorking() {
+        JsonArray entries = new JsonArray();
+        entries.add(JsonNull.INSTANCE);
+        entries.add(app("appA"));
+        entries.add(app(" "));
+        JsonObject withoutAppKey = new JsonObject();
+        withoutAppKey.addProperty("appSecret", "secret");
+        entries.add(withoutAppKey);
 
-        final AppAuthData appA = new AppAuthData();
-        appA.setAppKey("appA");
-        dataRefresh.refresh(new ArrayList<>(Collections.singletonList(appA)));
-        dataRefresh.refresh(new ArrayList<>());
-        dataRefresh.refresh(new ArrayList<>(Collections.singletonList(appA)));
+        assertTrue(dataRefresh.refresh(snapshot(1, entries)));
 
-        assertThat("an empty snapshot already cleared the cache: no further unsubscribe", unsubscribed, is(Collections.emptyList()));
+        assertEquals(List.of("appA"), subscriber.subscribed, "an entry without an app key cannot be tracked or applied");
+        assertEquals(Set.of("appA"), subscriber.appKeys);
+        assertFalse(subscriber.refreshed, "a non-empty snapshot is not a full clear");
     }
 
-    private AuthDataSubscriber recordingSubscriber(final List<String> subscribed, final List<String> unsubscribed) {
-        return new AuthDataSubscriber() {
-            @Override
-            public void onSubscribe(final AppAuthData appAuthData) {
-                subscribed.add(appAuthData.getAppKey());
-            }
+    @Test
+    public void testEmptySnapshotForgetsTheTrackedApps() {
+        assertTrue(dataRefresh.refresh(snapshot(1, "appA")));
 
-            @Override
-            public void unSubscribe(final AppAuthData appAuthData) {
-                unsubscribed.add(appAuthData.getAppKey());
-            }
-        };
+        assertTrue(dataRefresh.refresh(snapshot(2)));
+
+        assertTrue(subscriber.refreshed, "an empty snapshot clears the cache through the subscribers");
+        assertTrue(dataRefresh.refresh(snapshot(3, "appA")));
+        assertTrue(subscriber.removed.isEmpty(), "the apps were already cleared by the empty snapshot");
+        assertEquals(Set.of("appA"), subscriber.appKeys);
+    }
+
+    @Test
+    public void testOlderSnapshotSelectedFirstIsAppliedBeforeTheNewerOne() throws Exception {
+        final PausingAppAuthDataRefresh pausingRefresh =
+                new PausingAppAuthDataRefresh(Collections.singletonList(subscriber), OLDER_VERSION);
+        final ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            final Future<Boolean> older = executor.submit(() -> pausingRefresh.refresh(snapshot(OLDER_VERSION, "removed")));
+            assertTrue(pausingRefresh.selected.await(AWAIT_SECONDS, TimeUnit.SECONDS));
+            final Future<Boolean> newer = executor.submit(() -> pausingRefresh.refresh(snapshot(NEWER_VERSION, "kept")));
+            // Gives the newer snapshot time to run. It is applied at once unless selection and callbacks keep their order.
+            subscriber.keptSubscribed.await(NEWER_CALLBACK_MILLIS, TimeUnit.MILLISECONDS);
+            pausingRefresh.resume.countDown();
+
+            assertTrue(older.get(AWAIT_SECONDS, TimeUnit.SECONDS));
+            assertTrue(newer.get(AWAIT_SECONDS, TimeUnit.SECONDS));
+            assertEquals(Set.of("kept"), subscriber.appKeys, "the newest snapshot decides the cache");
+            assertEquals(List.of("removed"), subscriber.removed, "an app of the newest snapshot is never removed");
+        } finally {
+            pausingRefresh.resume.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(AWAIT_SECONDS, TimeUnit.SECONDS));
+        }
+    }
+
+    private JsonObject snapshot(final long version, final String... appKeys) {
+        JsonArray entries = new JsonArray();
+        for (String appKey : appKeys) {
+            entries.add(app(appKey));
+        }
+        return snapshot(version, entries);
+    }
+
+    private JsonObject snapshot(final long version, final JsonArray entries) {
+        JsonObject group = new JsonObject();
+        group.addProperty("md5", "v" + version);
+        group.addProperty("lastModifyTime", version);
+        group.add("data", entries);
+        JsonObject response = new JsonObject();
+        response.add(ConfigGroupEnum.APP_AUTH.name(), group);
+        return response;
+    }
+
+    private JsonObject app(final String appKey) {
+        JsonObject item = new JsonObject();
+        item.addProperty("appKey", appKey);
+        return item;
     }
 
     private AppAuthDataRefresh buildMockAppAuthDataRefresh() {
@@ -154,5 +228,71 @@ public final class AppAuthDataRefreshTest {
             }
         });
         return new AppAuthDataRefresh(authDataSubscribers);
+    }
+
+    private static final class RecordingSubscriber implements AuthDataSubscriber {
+
+        private final Set<String> appKeys = new LinkedHashSet<>();
+
+        private final List<String> subscribed = new ArrayList<>();
+
+        private final List<String> removed = new ArrayList<>();
+
+        private final CountDownLatch keptSubscribed = new CountDownLatch(1);
+
+        private boolean refreshed;
+
+        @Override
+        public void onSubscribe(final AppAuthData appAuthData) {
+            subscribed.add(appAuthData.getAppKey());
+            appKeys.add(appAuthData.getAppKey());
+            if ("kept".equals(appAuthData.getAppKey())) {
+                keptSubscribed.countDown();
+            }
+        }
+
+        @Override
+        public void unSubscribe(final AppAuthData appAuthData) {
+            removed.add(appAuthData.getAppKey());
+            appKeys.remove(appAuthData.getAppKey());
+        }
+
+        @Override
+        public void refresh() {
+            appKeys.clear();
+            refreshed = true;
+        }
+    }
+
+    /**
+     * Pauses an accepted snapshot between its version selection and its subscriber callbacks.
+     */
+    private static final class PausingAppAuthDataRefresh extends AppAuthDataRefresh {
+
+        private final long pausedVersion;
+
+        private final CountDownLatch selected = new CountDownLatch(1);
+
+        private final CountDownLatch resume = new CountDownLatch(1);
+
+        private PausingAppAuthDataRefresh(final List<AuthDataSubscriber> authDataSubscribers, final long pausedVersion) {
+            super(authDataSubscribers);
+            this.pausedVersion = pausedVersion;
+        }
+
+        @Override
+        protected boolean updateCacheIfNeed(final ConfigData<AppAuthData> result) {
+            final boolean accepted = super.updateCacheIfNeed(result);
+            if (accepted && result.getLastModifyTime() == pausedVersion) {
+                selected.countDown();
+                try {
+                    assertTrue(resume.await(AWAIT_SECONDS, TimeUnit.SECONDS), "the paused snapshot must be resumed");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            }
+            return accepted;
+        }
     }
 }
