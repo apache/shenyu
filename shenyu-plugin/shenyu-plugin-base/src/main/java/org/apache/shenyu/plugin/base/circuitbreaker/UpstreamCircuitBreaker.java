@@ -224,6 +224,23 @@ public final class UpstreamCircuitBreaker {
         this.breakers.remove(key);
     }
 
+    /**
+     * Remove every breaker state owned by the given selector.
+     *
+     * <p>The selector id is the first segment of {@link #buildKey(String, Upstream)}, so
+     * a selector deletion retires only its own state. Selector ids are generated
+     * identifiers and are not expected to contain the {@code ':'} separator.
+     *
+     * @param selectorId the selector whose upstream state should be retired
+     */
+    public void resetSelector(final String selectorId) {
+        if (Objects.isNull(selectorId)) {
+            return;
+        }
+        String prefix = selectorId + ":";
+        this.breakers.keySet().removeIf(key -> key.startsWith(prefix));
+    }
+
     private static boolean isLocalReject(final Throwable error) {
         // classified by the explicit marker type, not by status: a 408 mapped by the
         // retry strategy from an exhausted upstream timeout is an upstream failure and
