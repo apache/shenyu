@@ -80,12 +80,16 @@ public class PathVariableParameterProcessor implements AnnotatedParameterProcess
     }
 
     private static String encodePathVariable(final String raw) {
-        // A value that is already a valid path, such as one the caller percent-encoded, is sent unchanged as before: encoding it again would turn %20 into %2520.
-        String withoutEscapes = PERCENT_ESCAPE.matcher(raw).replaceAll("");
-        if (withoutEscapes.equals(UriUtils.encodePath(withoutEscapes, StandardCharsets.UTF_8))) {
-            return raw;
+        // Like OpenFeign's UriUtils.encodeInternal, keep every valid %XX escape as written and encode only the text between them,
+        // so an escape the caller already made is never encoded twice; a '%' followed by two hex digits is therefore always read as an escape.
+        // encodePath preserves '/' to match OpenFeign's default decodeSlash=true and keep multi-segment path variables working.
+        Matcher escape = PERCENT_ESCAPE.matcher(raw);
+        StringBuilder encoded = new StringBuilder(raw.length());
+        int start = 0;
+        while (escape.find()) {
+            encoded.append(UriUtils.encodePath(raw.substring(start, escape.start()), StandardCharsets.UTF_8)).append(escape.group());
+            start = escape.end();
         }
-        // Preserve '/' to match OpenFeign's default decodeSlash=true and keep multi-segment path variables working.
-        return UriUtils.encodePath(raw, StandardCharsets.UTF_8);
+        return encoded.append(UriUtils.encodePath(raw.substring(start), StandardCharsets.UTF_8)).toString();
     }
 }

@@ -135,7 +135,9 @@ public class PathVariableParameterProcessorTest {
         "100%, 100%25",
         "%zz, %25zz",
         "a b, a%20b",
-        "a b%20c, a%20b%2520c"
+        "a b%20c, a%20b%20c",
+        "a%2Fb c, a%2Fb%20c",
+        "100% a%20b, 100%25%20a%20b"
     })
     public void processArgumentKeepsAlreadyEncodedValueTest(final String value, final String expected) {
         final PathVariable path = spy(PathVariable.class);
