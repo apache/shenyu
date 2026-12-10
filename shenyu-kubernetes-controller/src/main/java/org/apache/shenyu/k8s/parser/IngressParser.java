@@ -25,6 +25,7 @@ import io.kubernetes.client.openapi.models.V1HTTPIngressPath;
 import io.kubernetes.client.openapi.models.V1Ingress;
 import io.kubernetes.client.openapi.models.V1IngressRule;
 import io.kubernetes.client.openapi.models.V1Service;
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
 import org.apache.shenyu.k8s.common.IngressConstants;
 import org.apache.shenyu.k8s.common.ShenyuMemoryConfig;
@@ -144,8 +145,9 @@ public class IngressParser implements K8sResourceListParser<V1Ingress> {
     }
 
     private void contextPathParse(final V1Ingress ingress, final List<ShenyuMemoryConfig> shenyuMemoryConfigList, final CoreV1Api coreV1Api) {
+        // an ingress without rules routes every request to its defaultBackend, so it has no path to strip
         List<V1IngressRule> rules = ingress.getSpec().getRules();
-        for (V1IngressRule rule : rules) {
+        for (V1IngressRule rule : CollectionUtils.emptyIfNull(rules)) {
             List<V1HTTPIngressPath> paths = rule.getHttp().getPaths();
             for (V1HTTPIngressPath path : paths) {
                 if ("Prefix".equals(path.getPathType())) {
