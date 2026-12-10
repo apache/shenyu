@@ -42,6 +42,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.server.ServerWebExchange;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
@@ -202,12 +204,21 @@ public class ComposableSignService implements SignService {
 
         String sign = signFunction.apply(signKey, signParameters);
 
-        boolean result = Objects.equals(sign, signParameters.getSignature());
+        boolean result = signatureEquals(sign, signParameters.getSignature());
         if (!result) {
             LOG.error("the SignUtils generated signature value is:{},the accepted value is:{}", sign, signParameters.getSignature());
             return VerifyResult.fail(Constants.SIGN_VALUE_IS_ERROR);
         }
         return VerifyResult.success();
+    }
+
+    static boolean signatureEquals(final String expected, final String actual) {
+        if (Objects.isNull(expected) || Objects.isNull(actual)) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8),
+                actual.getBytes(StandardCharsets.UTF_8));
     }
 
     private void handleExchange(final ServerWebExchange exchange,
