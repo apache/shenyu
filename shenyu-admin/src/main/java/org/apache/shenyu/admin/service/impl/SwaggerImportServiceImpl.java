@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.service.impl;
 
+import com.google.gson.JsonSyntaxException;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
@@ -181,7 +182,14 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
     }
 
     private JsonObject parseSwaggerDocument(final String swaggerJson) {
-        JsonElement document = JsonParser.parseString(swaggerJson);
+        JsonElement document;
+        try {
+            document = JsonParser.parseString(swaggerJson);
+        } catch (JsonSyntaxException e) {
+            // malformed JSON is bad user input, not a server error; keep the
+            // 400 contract that importMcpConfig relies on
+            throw new IllegalArgumentException("Invalid or unsupported Swagger/OpenAPI document");
+        }
         if (!document.isJsonObject()) {
             throw new IllegalArgumentException("Invalid or unsupported Swagger/OpenAPI document");
         }
