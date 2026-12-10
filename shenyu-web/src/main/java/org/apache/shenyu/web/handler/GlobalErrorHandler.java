@@ -59,9 +59,6 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
     @NonNull
     public Mono<Void> handle(@NonNull final ServerWebExchange exchange, @NonNull final Throwable throwable) {
         final GatewayFailure facts = WebFluxResultUtils.failure(exchange, classify(throwable), GatewayFailure.Stage.GLOBAL_HANDLER, null);
-        if (facts.reason() == GatewayFailure.Reason.CANCELLATION) {
-            return WebFluxResultUtils.failureResult(exchange, facts, null, 500, "Internal Server Error", throwable);
-        }
         LOG.error("handle error: {} formatError:{} throwable:", exchange.getLogPrefix(), formatError(throwable, exchange.getRequest()), throwable);
         HttpStatusCode httpStatusCode;
         String errorMsg = "";
@@ -86,7 +83,7 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
         labels.put("global", "error");
         labels.put("component", "gateway");
         AlarmSender.alarmMediumCritical("ShenYu-Gateway-Global-Error", errorMsg, labels);
-        if (facts.output() == GatewayFailure.Output.STARTED_OR_COMMITTED) {
+        if (facts.reason() == GatewayFailure.Reason.CANCELLATION || facts.output() == GatewayFailure.Output.STARTED_OR_COMMITTED) {
             return WebFluxResultUtils.failureResult(exchange, facts, null, 500, "Internal Server Error", throwable);
         }
         if (throwable instanceof ResponseStatusException status

@@ -26,12 +26,19 @@ import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
+import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
+import org.apache.shenyu.plugin.base.alert.AlarmSender;
 import org.apache.shenyu.plugin.base.alert.AlarmService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.MockedStatic;
+import org.slf4j.LoggerFactory;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.http.HttpStatus;
@@ -58,6 +65,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mockStatic;
 
 class GatewayFailureMappingTest {
 
@@ -235,6 +246,64 @@ class GatewayFailureMappingTest {
         StepVerifier.create(new GlobalErrorHandler().handle(started, original)).expectErrorMatches(value -> value == original).verify();
         assertNull(started.getResponse().getStatusCode());
         assertEquals(0, mappings.get());
+    }
+
+    @Test
+    void timeoutAfterCommitAndCancellationRetainDiagnosticsWithoutAnotherWrite() {
+        start(List.of());
+        Logger logger = (Logger) LoggerFactory.getLogger(GlobalErrorHandler.class);
+        ListAppender<ILoggingEvent> events = new ListAppender<>();
+        events.start();
+        logger.addAppender(events);
+        try (MockedStatic<AlarmSender> alarms = mockStatic(AlarmSender.class)) {
+            for (boolean committed : List.of(true, false)) {
+                MockServerWebExchange exchange = exchange();
+                Throwable failure;
+                if (committed) {
+                    exchange.getAttributes().put(HttpRouteDeadline.REQUEST, new HttpRouteDeadline(100));
+                    exchange.getResponse().setStatusCode(HttpStatus.OK);
+                    exchange.getResponse().writeWith(Mono.just(exchange.getResponse().bufferFactory()
+                            .wrap("data: original\n\n".getBytes(StandardCharsets.UTF_8)))).block();
+                    failure = HttpRouteDeadline.gatewayTimeout(null);
+                } else {
+                    failure = new CancellationException("cancelled");
+                }
+                events.list.clear();
+                StepVerifier.create(new GlobalErrorHandler().handle(exchange, failure)).expectErrorMatches(value -> value == failure).verify();
+                assertTrue(events.list.stream().anyMatch(event -> java.util.Objects.nonNull(event.getThrowableProxy())
+                        && event.getThrowableProxy().getClassName().equals(failure.getClass().getName())));
+                assertEquals(committed ? HttpStatus.OK : null, exchange.getResponse().getStatusCode());
+                if (committed) {
+                    assertEquals("data: original\n\n", exchange.getResponse().getBodyAsString().block());
+                } else {
+                    assertTrue(!exchange.getResponse().isCommitted());
+                }
+            }
+            alarms.verify(() -> AlarmSender.alarmMediumCritical(eq("ShenYu-Gateway-Global-Error"), anyString(), anyMap()), org.mockito.Mockito.times(2));
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
+    }
+
+    @Test
+    void formattingFailureCanReachTheGlobalErrorEnvelopeBeforeWriting() {
+        context.removeBeanDefinition("deploymentResult");
+        context.registerBean("deploymentResult", ShenyuResult.class, () -> new DefaultShenyuResult() {
+            @Override
+            public Object format(final org.springframework.web.server.ServerWebExchange exchange, final Object result) {
+                if ("explode".equals(result)) {
+                    throw new IllegalStateException("format failed");
+                }
+                return super.format(exchange, result);
+            }
+        });
+        start(List.of());
+        MockServerWebExchange exchange = exchange();
+        StepVerifier.create(WebFluxResultUtils.result(exchange, "explode")
+                .onErrorResume(error -> new GlobalErrorHandler().handle(exchange, error))).verifyComplete();
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exchange.getResponse().getStatusCode());
+        assertTrue(exchange.getResponse().getBodyAsString().block().contains("Internal Server Error"));
     }
 
     private void start(final List<GatewayFailureMapper> mappers) {

@@ -310,6 +310,23 @@ public final class ModifyResponsePluginTest {
     }
 
     @Test
+    public void testClaimedResultPassesThroughTheBodyRewriteDecorator() {
+        ApplicationContext context = mock(ApplicationContext.class);
+        when(context.getBean(ShenyuResult.class)).thenReturn(new DefaultShenyuResult());
+        SpringBeanUtils.getInstance().setApplicationContext(context);
+        ModifyResponseRuleHandle rule = new ModifyResponseRuleHandle();
+        rule.setRemoveBodyKeys(Collections.singleton("$.remove"));
+        ModifyResponsePlugin.ModifyResponseDecorator decorator = new ModifyResponsePlugin.ModifyResponseDecorator(exchange, rule);
+        ServerWebExchange decorated = exchange.mutate().response(decorator).build();
+        StepVerifier.create(org.apache.shenyu.plugin.api.utils.WebFluxResultUtils.result(decorated,
+                Collections.singletonMap("remove", true))).verifyComplete();
+        MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        StepVerifier.create(response.getBodyAsString()).expectNext("{}").verifyComplete();
+        StepVerifier.create(org.apache.shenyu.plugin.api.utils.WebFluxResultUtils.result(exchange, "competing"))
+                .expectErrorMessage("Response output already started").verify();
+    }
+
+    @Test
     public void testNamed() {
         assertEquals(modifyResponsePlugin.named(), PluginEnum.MODIFY_RESPONSE.getName());
     }
