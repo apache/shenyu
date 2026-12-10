@@ -34,4 +34,18 @@ Paths are an exact match against the original escaped path before rewrites. Quer
 
 For a finite HTTP response, expiry before commitment returns 504. After commitment, expiry terminates the write and cancels the upstream operation. If the accepted final upstream headers identify an SSE or NDJSON response, the shared timer ends at those headers. Stream-specific timeouts continue to apply. A call without deadline propagation metadata works identically; the gateway does not propagate a deadline across the network.
 
-The Actuator meter `shenyu.shared.http.budget.exhausted` counts each shared expiry once, including expiry before any plugin starts. The Prometheus counter is `shenyu_shared_http_budget_exhausted_total`. It has no route or request labels. Earlier component timeouts have their own outcome.
+## Monitor budget exhaustion
+
+The meter `shenyu.shared.http.budget.exhausted` counts each shared expiry once, including expiry before any plugin starts. It has no route or request labels. Earlier component timeouts have their own outcome.
+
+The packaged HTTP gateway exposes `health` and `info` by default. Add `metrics` to the Actuator web exposure list in your gateway configuration:
+
+```yaml
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+```
+
+Read the counter at `/actuator/metrics/shenyu.shared.http.budget.exhausted`. If you build a gateway with `io.micrometer:micrometer-registry-prometheus` on the runtime classpath, add `prometheus` to the same exposure list and scrape `/actuator/prometheus` for `shenyu_shared_http_budget_exhausted_total`.

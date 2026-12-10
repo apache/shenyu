@@ -21,6 +21,7 @@ import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.junit.jupiter.api.AfterEach;
@@ -95,6 +96,28 @@ class ShenyuWebHandlerLifecycleTest {
                 .verify(Duration.ofSeconds(3));
         verify(plugin, times(2)).execute(any(), any());
         assertTrue(first.get().expired());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void optedInAttributesAreReleasedTogether(final boolean cancel) {
+        ShenyuConfig config = new ShenyuConfig();
+        config.getScheduler().setEnabled(false);
+        config.getHttpRequestBudget().setPaths(Set.of("/lifecycle"));
+        config.getHttpRequestBudget().setTimeoutMillis(5000);
+        ShenyuWebHandler handler = new ShenyuWebHandler(Collections.singletonList(plugin), mock(ShenyuLoaderService.class), config);
+        when(plugin.execute(any(), any())).thenAnswer(invocation -> {
+            assertNotNull(exchange.getAttribute(SharedHttpRequestDeadline.ATTRIBUTE));
+            assertNotNull(exchange.getAttribute(HttpRouteResponseHeaders.ATTRIBUTE));
+            return cancel ? Mono.never() : Mono.empty();
+        });
+
+        Disposable subscription = handler.handle(exchange).subscribe();
+        if (cancel) {
+            subscription.dispose();
+        }
+        assertNull(exchange.getAttribute(SharedHttpRequestDeadline.ATTRIBUTE));
+        assertNull(exchange.getAttribute(HttpRouteResponseHeaders.ATTRIBUTE));
     }
 
     @ParameterizedTest

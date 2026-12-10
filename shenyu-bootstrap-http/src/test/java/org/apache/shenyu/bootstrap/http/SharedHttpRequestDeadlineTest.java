@@ -30,6 +30,7 @@ import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
+import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.alert.AlarmService;
 import org.apache.shenyu.plugin.divide.DividePlugin;
@@ -299,6 +300,29 @@ class SharedHttpRequestDeadlineTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"netty", "webclient"})
+    void sharedBudgetAloneReleasesACommittedResponse(final String transport) throws Exception {
+        try (GatewayFixture fixture = new GatewayFixture(transport, 700)) {
+            fixture.configure("{\"timeout\":2000,\"retry\":0}");
+            fixture.origin.scenario.set(Scenario.PARTIAL_FINITE_BODY);
+            final CountDownLatch cancelled = fixture.origin.observeCancellation();
+
+            final Signal<Observation> expired = request(fixture.gateway, PATH).materialize().block(Duration.ofSeconds(8));
+            assertNotNull(expired);
+            assertTrue(expired.isOnError(), expired.toString());
+            assertEquals(200, fixture.committedStatus.get());
+            assertTrue(cancelled.await(3, TimeUnit.SECONDS));
+
+            fixture.origin.scenario.set(Scenario.FAST);
+            final Observation next = request(fixture.gateway);
+            assertEquals(200, next.status(), next.toString());
+            assertEquals("application/json", next.contentType());
+            assertEquals(2, fixture.origin.calls.get());
+            assertEquals(1, fixture.expirations());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"netty", "webclient"})
     void downstreamCancellationReleasesTheOriginalUpstreamCall(final String transport) throws Exception {
         try (GatewayFixture fixture = new GatewayFixture(transport, 5000)) {
             fixture.configure("{\"timeout\":4000,\"retry\":0}");
@@ -316,6 +340,19 @@ class SharedHttpRequestDeadlineTest {
             } finally {
                 request.cancel(true);
             }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"netty", "webclient"})
+    void recreatesMissingResponseHeadersForAnOptedInRoute(final String transport) throws Exception {
+        try (GatewayFixture fixture = new GatewayFixture(transport, 1500)) {
+            fixture.configure("{\"requestTimeout\":300,\"timeout\":2000,\"retry\":0}");
+            fixture.origin.scenario.set(Scenario.MISSING_BUDGET_HEADERS);
+            final Observation response = request(fixture.gateway);
+            assertEquals(504, response.status(), response.toString());
+            assertTrue(response.body().contains("HTTPRoute deadline exceeded"), response.toString());
+            assertEquals(0, fixture.expirations());
         }
     }
 
@@ -397,6 +434,9 @@ class SharedHttpRequestDeadlineTest {
                 if (origin.scenario.get() == Scenario.STALLED_FRONT) {
                     return Mono.delay(Duration.ofSeconds(2)).then(Mono.defer(() -> chain.execute(exchange))).doOnCancel(queue.frontCancelled::countDown);
                 }
+                if (origin.scenario.get() == Scenario.MISSING_BUDGET_HEADERS) {
+                    exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE);
+                }
                 if (origin.scenario.get() == Scenario.COMBINED) {
                     return HttpClient.create().get().uri(origin.url(FRONT_CHECK_PATH)).responseSingle((response, body) -> body.then())
                             .then(Mono.defer(() -> chain.execute(exchange)));
@@ -440,7 +480,19 @@ class SharedHttpRequestDeadlineTest {
     }
 
     private enum Scenario {
-        FAST, COMBINED, STALLED_FRONT, DELAY_BEFORE_DIVIDE, SLOW_HEADERS, SSE, QUEUED, SLOW_STREAM_BODY, SLOW_FINITE_BODY, PARTIAL_FINITE_BODY, RETRY_ONCE, GATEWAY_ONLY_SSE_HEADER
+        FAST,
+        COMBINED,
+        STALLED_FRONT,
+        DELAY_BEFORE_DIVIDE,
+        SLOW_HEADERS,
+        SSE,
+        QUEUED,
+        SLOW_STREAM_BODY,
+        SLOW_FINITE_BODY,
+        PARTIAL_FINITE_BODY,
+        RETRY_ONCE,
+        GATEWAY_ONLY_SSE_HEADER,
+        MISSING_BUDGET_HEADERS
     }
 
     private static final class GatewayFixture implements AutoCloseable {
@@ -585,7 +637,7 @@ class SharedHttpRequestDeadlineTest {
                 return releasePoolHolder.asMono().then(Mono.defer(() -> response.sendString(Mono.just("held")).then()));
             }
             return switch (scenario.get()) {
-                case SLOW_HEADERS, COMBINED -> slowHeaders(response);
+                case SLOW_HEADERS, COMBINED, MISSING_BUDGET_HEADERS -> slowHeaders(response);
                 case SSE -> response.header("Content-Type", "text/event-stream").sendString(Mono.just("data: item\n\n"));
                 case SLOW_STREAM_BODY -> slowBody(response, "text/event-stream", "data: first\n\n", "data: last\n\n");
                 case PARTIAL_FINITE_BODY -> slowBody(response, "application/json", "{\"part\":", "1}");

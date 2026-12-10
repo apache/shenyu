@@ -128,9 +128,11 @@ public class DividePlugin extends AbstractShenyuPlugin {
             }
             HttpRouteDeadline deadline = new HttpRouteDeadline(handle.getRequestTimeout());
             exchange.getAttributes().put(HttpRouteDeadline.REQUEST, deadline);
-            HttpRouteResponseHeaders headers = exchange.getAttributes().containsKey(SharedHttpRequestDeadline.ATTRIBUTE)
-                    ? exchange.getRequiredAttribute(HttpRouteResponseHeaders.ATTRIBUTE) : new HttpRouteResponseHeaders();
-            exchange.getAttributes().put(HttpRouteResponseHeaders.ATTRIBUTE, headers);
+            if (!exchange.getAttributes().containsKey(SharedHttpRequestDeadline.ATTRIBUTE)) {
+                exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE);
+            }
+            HttpRouteResponseHeaders headers = (HttpRouteResponseHeaders) exchange.getAttributes()
+                    .computeIfAbsent(HttpRouteResponseHeaders.ATTRIBUTE, key -> new HttpRouteResponseHeaders());
             return deadline.limit(Mono.defer(() -> executeRequest(exchange, chain, selector, rule, handle)))
                     .onErrorMap(java.util.concurrent.TimeoutException.class, HttpRouteDeadline::gatewayTimeout)
                     .doOnError(ResponseStatusException.class, error -> {

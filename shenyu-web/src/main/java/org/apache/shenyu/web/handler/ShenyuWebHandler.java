@@ -168,8 +168,12 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
         exchange.getAttributes().put(SharedHttpRequestDeadline.ATTRIBUTE, deadline);
         return deadline.limit(request).doOnError(SharedHttpRequestDeadline.Expired.class, error -> {
             budgetExpirations.increment();
-            headers.restore(exchange);
-        }).doFinally(signal -> exchange.getAttributes().remove(SharedHttpRequestDeadline.ATTRIBUTE, deadline));
+            exchange.getAttributeOrDefault(HttpRouteResponseHeaders.ATTRIBUTE, headers).restore(exchange);
+        }).doFinally(signal -> {
+            if (exchange.getAttributes().remove(SharedHttpRequestDeadline.ATTRIBUTE, deadline)) {
+                exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE);
+            }
+        });
     }
 
     @Override

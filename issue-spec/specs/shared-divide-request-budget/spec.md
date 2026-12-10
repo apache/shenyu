@@ -1,4 +1,7 @@
+<!-- issue-spec:type=SPEC id=SPEC-8862001 version=1 -->
 # shared-divide-request-budget
+
+Implementation task: [TASK-8870001](https://github.com/apache/shenyu/issues/8871).
 
 ## Purpose
 
@@ -32,6 +35,12 @@ For a configured original ordinary HTTP path the gateway MUST arm a monotonic de
 
 - **WHEN** the shared budget expires during a committed ordinary response
 - **THEN** the original upstream subscription and response write end without writing another error response; the shared expiry is observable once.
+
+#### Scenario: Opted-in response ownership without an HTTPRoute timeout
+
+- **WHEN** an opted-in ordinary request receives upstream headers without a separate HTTPRoute timeout
+- **THEN** Netty uses the response-header path that can restore gateway headers before commitment, and the HTTP client owns cleanup of the accepted upstream response until it completes or is cancelled.
+- **AND** cancellation or shared expiry releases the upstream response so another request can use the pool.
 
 Source SPEC comments:
 - https://github.com/apache/shenyu/issues/8862#issuecomment-7377203109

@@ -84,11 +84,7 @@ public final class SharedHttpRequestDeadline {
         }
     }
 
-    /**
-     * Time left for an external operation in this request.
-     * @return remaining monotonic duration, or zero after expiry
-     */
-    public Duration remaining() {
+    private Duration remaining() {
         return Duration.ofNanos(Math.max(0, remainingNanos()));
     }
 
