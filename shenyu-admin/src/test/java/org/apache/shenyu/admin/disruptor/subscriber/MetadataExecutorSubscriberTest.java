@@ -116,7 +116,37 @@ public class MetadataExecutorSubscriberTest {
     public void testProvisionerLinkageErrorIsolated() {
         ClientRegisterProvisioner failing = mock(ClientRegisterProvisioner.class);
         when(failing.pluginName()).thenReturn("broken");
+        when(failing.supports(any())).thenReturn(true);
         doThrow(new NoClassDefFoundError("missing plugin class")).when(failing).provision(any());
+        ClientRegisterProvisioner healthy = mock(ClientRegisterProvisioner.class);
+        when(healthy.pluginName()).thenReturn("healthy");
+        when(healthy.supports(any())).thenReturn(true);
+        MetadataExecutorSubscriber subscriber =
+                new MetadataExecutorSubscriber(registerServiceMap, List.of(failing, healthy));
+        subscriber.executor(Collections.singletonList(buildMetaData()));
+        verify(healthy).provision(any());
+    }
+
+    @Test
+    public void testProvisionerServiceConfigurationErrorIsolated() {
+        ClientRegisterProvisioner failing = mock(ClientRegisterProvisioner.class);
+        when(failing.pluginName()).thenReturn("broken-services");
+        when(failing.supports(any())).thenReturn(true);
+        doThrow(new java.util.ServiceConfigurationError("bad META-INF/services entry")).when(failing).provision(any());
+        ClientRegisterProvisioner healthy = mock(ClientRegisterProvisioner.class);
+        when(healthy.pluginName()).thenReturn("healthy");
+        when(healthy.supports(any())).thenReturn(true);
+        MetadataExecutorSubscriber subscriber =
+                new MetadataExecutorSubscriber(registerServiceMap, List.of(failing, healthy));
+        subscriber.executor(Collections.singletonList(buildMetaData()));
+        verify(healthy).provision(any());
+    }
+
+    @Test
+    public void testProvisionerSupportsFailureIsolated() {
+        ClientRegisterProvisioner failing = mock(ClientRegisterProvisioner.class);
+        when(failing.pluginName()).thenReturn("broken-supports");
+        when(failing.supports(any())).thenThrow(new IllegalStateException("supports failed"));
         ClientRegisterProvisioner healthy = mock(ClientRegisterProvisioner.class);
         when(healthy.pluginName()).thenReturn("healthy");
         when(healthy.supports(any())).thenReturn(true);
