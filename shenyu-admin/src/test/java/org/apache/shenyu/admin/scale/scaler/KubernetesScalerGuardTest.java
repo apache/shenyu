@@ -40,7 +40,9 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -280,6 +282,25 @@ public final class KubernetesScalerGuardTest {
         assertTrue(gateEntered.get());
         verify(appsV1Api).replaceNamespacedDeploymentScale(eq(DEPLOY_NAME), eq(DEPLOY_NAMESPACE),
                 any(V1Scale.class), isNull(), isNull(), isNull(), isNull());
+    }
+
+    @Test
+    public void testThreeArgConstructorReusesSinglePodDiscoveryInstance() throws Exception {
+        verifyNoInteractions(appsV1Api);
+        final var field = KubernetesScaler.class.getDeclaredField("podDiscovery");
+        field.setAccessible(true);
+        assertNull(field.get(scaler));
+
+        final V1Deployment healthy = deployment(3, 2L, 2L, 3, 3, 3, 0);
+        when(appsV1Api.readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null)).thenReturn(healthy);
+
+        assertFalse(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN), write -> true, pods -> false));
+        final DeploymentPodDiscovery first = (DeploymentPodDiscovery) field.get(scaler);
+        assertNotNull(first);
+
+        assertFalse(scaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN), write -> true, pods -> false));
+        assertSame(first, field.get(scaler));
+        verify(appsV1Api, org.mockito.Mockito.times(1)).getApiClient();
     }
 
     private void assertScaleDownBlocked(final V1Deployment candidate) throws Exception {

@@ -110,6 +110,8 @@ public class PrometheusMetricsProvider implements MetricsProvider {
 
     private static final String WARN_KEY_TRUNCATION_FALLBACK = "truncation-fallback";
 
+    private static final String WARN_KEY_ACTIVE_STREAMS_INCOMPLETE = "active-streams-incomplete";
+
     private static final String RESULT_TYPE_SCALAR = "scalar";
 
     private static final String RESULT_TYPE_VECTOR = "vector";
@@ -392,7 +394,8 @@ public class PrometheusMetricsProvider implements MetricsProvider {
         }
         JsonNode resultNode = dataObject.path("result");
         if (!resultNode.isArray() || resultNode.isEmpty()) {
-            LOG.warn("No active_streams series returned by Prometheus for expected Pods");
+            warnRateLimited(WARN_KEY_ACTIVE_STREAMS_INCOMPLETE,
+                    "No active_streams series returned by Prometheus for expected Pods");
             return null;
         }
         return resultNode;
@@ -493,7 +496,8 @@ public class PrometheusMetricsProvider implements MetricsProvider {
                                                       final Instant earliestSampleTime,
                                                       final boolean warned) {
         if (deduplicated.isEmpty()) {
-            LOG.warn("No active_streams samples matched expected Pods {}", expectedPods);
+            warnRateLimited(WARN_KEY_ACTIVE_STREAMS_INCOMPLETE,
+                    "No active_streams samples matched expected Pods {}", expectedPods);
             return null;
         }
         List<String> missing = new ArrayList<>();
@@ -506,10 +510,12 @@ public class PrometheusMetricsProvider implements MetricsProvider {
             }
         }
         if (!missing.isEmpty()) {
-            LOG.warn("Skipping scale-down: incomplete active_streams telemetry (missing or stale {} for expected Pods {})",
+            warnRateLimited(WARN_KEY_ACTIVE_STREAMS_INCOMPLETE,
+                    "Skipping scale-down: incomplete active_streams telemetry (missing or stale {} for expected Pods {})",
                     missing, expectedPods);
             return null;
         }
+        clearWarnState(WARN_KEY_ACTIVE_STREAMS_INCOMPLETE);
         double total = 0.0D;
         for (Double val : deduplicated.values()) {
             total += val;
