@@ -26,6 +26,7 @@ import org.apache.shenyu.common.dto.convert.rule.impl.WebSocketRuleHandle;
 import org.apache.shenyu.common.enums.LoadBalanceEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
+import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
@@ -57,6 +58,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -378,32 +380,67 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
         @NonNull
         @Override
         public Mono<Void> handle(@NonNull final WebSocketSession session) {
-            // pass headers along so custom headers can be sent through
-            return client.execute(url, this.headers, new WebSocketHandler() {
+            return Mono.defer(() -> {
+                GatewayRuntimeMetrics.incrementWebSocketStreams();
+                AtomicBoolean released = new AtomicBoolean(false);
+                AtomicBoolean upstreamConnected = new AtomicBoolean(false);
+                try {
+                    // pass headers along so custom headers can be sent through
+                    Mono<Void> proxied = client.execute(url, this.headers, new WebSocketHandler() {
 
-                @NonNull
-                @Override
-                public Mono<Void> handle(@NonNull final WebSocketSession proxySocketSession) {
-                    Mono<Void> serverClose = proxySocketSession.closeStatus().filter(it -> session.isOpen())
-                        .map(WebSocketPlugin::adaptCloseStatus).flatMap(session::close);
-                    Mono<Void> proxyClose = session.closeStatus().filter(it -> proxySocketSession.isOpen())
-                        .map(WebSocketPlugin::adaptCloseStatus).flatMap(proxySocketSession::close);
-                    // Use retain() for Reactor Netty
-                    Mono<Void> proxySessionSend = proxySocketSession
-                        .send(session.receive().doOnNext(WebSocketMessage::retain));
-                    Mono<Void> serverSessionSend = session.send(
-                        proxySocketSession.receive().doOnNext(WebSocketMessage::retain));
-                    // Ensure closeStatus from one propagates to the other
-                    Mono.when(serverClose, proxyClose).subscribe();
-                    return Mono.zip(proxySessionSend, serverSessionSend).then();
-                }
+                        @NonNull
+                        @Override
+                        public Mono<Void> handle(@NonNull final WebSocketSession proxySocketSession) {
+                            upstreamConnected.set(true);
+                            Mono<Void> serverClose = proxySocketSession.closeStatus().filter(it -> session.isOpen())
+                                .map(WebSocketPlugin::adaptCloseStatus).flatMap(session::close);
+                            Mono<Void> proxyClose = session.closeStatus().filter(it -> proxySocketSession.isOpen())
+                                .map(WebSocketPlugin::adaptCloseStatus).flatMap(proxySocketSession::close);
+                            // Use retain() for Reactor Netty
+                            Mono<Void> proxySessionSend = proxySocketSession
+                                .send(session.receive().doOnNext(WebSocketMessage::retain));
+                            Mono<Void> serverSessionSend = session.send(
+                                proxySocketSession.receive().doOnNext(WebSocketMessage::retain));
+                            // Ensure closeStatus from one propagates to the other
+                            Mono.when(serverClose, proxyClose).subscribe();
+                            return Mono.zip(proxySessionSend, serverSessionSend).then();
+                        }
 
-                @NonNull
-                @Override
-                public List<String> getSubProtocols() {
-                    return ShenyuWebSocketHandler.this.subProtocols;
+                        @NonNull
+                        @Override
+                        public List<String> getSubProtocols() {
+                            return ShenyuWebSocketHandler.this.subProtocols;
+                        }
+                    });
+                    if (Objects.isNull(proxied)) {
+                        releaseStreamOnce(released);
+                        return Mono.empty();
+                    }
+                    return Mono.firstWithSignal(proxied, observePreHandshakeDisconnect(session, upstreamConnected))
+                            .doFinally(signalType -> releaseStreamOnce(released));
+                } catch (Throwable throwable) {
+                    releaseStreamOnce(released);
+                    throw throwable;
                 }
             });
+        }
+
+        private Mono<Void> observePreHandshakeDisconnect(final WebSocketSession session,
+                                                         final AtomicBoolean upstreamConnected) {
+            Mono<CloseStatus> closeStatus = session.closeStatus();
+            if (Objects.isNull(closeStatus)) {
+                return Mono.never();
+            }
+            return closeStatus
+                    .filter(ignored -> !upstreamConnected.get())
+                    .switchIfEmpty(Mono.defer(() -> upstreamConnected.get() ? Mono.never() : Mono.empty()))
+                    .then();
+        }
+
+        private void releaseStreamOnce(final AtomicBoolean released) {
+            if (released.compareAndSet(false, true)) {
+                GatewayRuntimeMetrics.decrementWebSocketStreams();
+            }
         }
     }
 }
