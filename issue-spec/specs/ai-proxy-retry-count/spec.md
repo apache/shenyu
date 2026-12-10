@@ -125,7 +125,9 @@ was registered, the count was not observed and the field MUST stay absent.
 ### Requirement: The audit record rejects a retry count it cannot own
 
 The audit event builder MUST reject a retry count on a record that is not a
-logical record, and MUST reject a negative retry count.
+logical record, and MUST reject a negative retry count. The shared terminal
+event MUST reject a negative retry count as well, so that one invariant holds
+for every carrier of the count.
 
 #### Scenario: An attempt or governance record with a retry count
 
@@ -134,8 +136,8 @@ logical record, and MUST reject a negative retry count.
 
 #### Scenario: A negative retry count
 
-- **WHEN** a negative retry count is supplied for a logical record
-- **THEN** the record is rejected
+- **WHEN** a negative retry count is supplied for a logical audit record or a shared terminal event
+- **THEN** construction is rejected
 
 ## Out of scope
 
@@ -158,6 +160,4 @@ observes the consequence of the attempt registration boundary for the count, so
 that a count the gateway never observed stays absent.
 
 Source SPEC comments:
-- https://github.com/apache/shenyu/issues/8465 — the canonical comment for
-  `SPEC-8465002` is created on this issue and its permalink replaces this entry
-  once it exists
+- https://github.com/apache/shenyu/issues/8465#issuecomment-7598718832
