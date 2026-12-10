@@ -18,10 +18,12 @@
 package org.apache.shenyu.loadbalancer.cache;
 
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestReporter;
 import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
@@ -29,22 +31,24 @@ import java.lang.reflect.Field;
 import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.core.Is.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -373,256 +377,88 @@ public class UpstreamCheckTaskTest {
         healthCheckTask.triggerRemoveAll(selectorId);
     }
 
-    /**
-     * A configuration update must not wait for a health round: with a probe deliberately pending,
-     * an update for another selector has to complete immediately (#8139). While the round held the
-     * configuration lock across its probe wait, this update blocked until the probe finished.
-     */
     @Test
     @Timeout(20)
-    public void configurationUpdateDoesNotWaitForPendingProbe() throws Exception {
-        final UpstreamCheckTask task = new UpstreamCheckTask(50000);
-        final ExecutorService checks = Executors.newSingleThreadExecutor();
-        final ExecutorService rounds = Executors.newSingleThreadExecutor();
-        final ExecutorService updates = Executors.newSingleThreadExecutor();
-        final CountDownLatch releaseProbe = new CountDownLatch(1);
-        final Field executor = UpstreamCheckTask.class.getDeclaredField("executor");
-        executor.setAccessible(true);
-        executor.set(task, checks);
-        task.triggerAddOne("selector-a", Upstream.builder().protocol("http://").url("probed:8080").build());
-        try {
-            // Hold the only probe worker so the round has to wait for its probe.
-            checks.submit(() -> {
-                releaseProbe.await();
-                return null;
+    public void configurationUpdateDoesNotWaitForPendingProbe(final TestReporter reporter) throws Exception {
+        final String other = "unrelated-selector";
+        try (PendingProbe fixture = new PendingProbe()) {
+            fixture.probeDuring(() -> {
+                final long start = System.nanoTime();
+                fixture.manager.submit(other, List.of(failingEndpoint()));
+                fixture.manager.removeByKey(other);
+                reporter.publishEntry("unrelated submit and removal (us)", Long.toString(TimeUnit.NANOSECONDS.toMicros(System.nanoTime() - start)));
             });
-            final Future<?> round = rounds.submit(task);
-            awaitPendingProbe(task);
-
-            final long start = System.nanoTime();
-            // withLock is what UpstreamCacheManager.submit and removeByKey take.
-            final Future<?> update = updates.submit(() -> task.withLock(() ->
-                    task.putToMap(task.getHealthyUpstream(), "selector-b",
-                            Upstream.builder().protocol("http://").url("unrelated:8080").build())));
-            try {
-                update.get(3, TimeUnit.SECONDS);
-            } catch (TimeoutException e) {
-                fail("the configuration update blocked behind a pending probe of another selector");
-            }
-            final long updateMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
-            assertTrue(updateMillis < 3000L,
-                    "the configuration update waited " + updateMillis + "ms for a probe of another selector");
-
-            releaseProbe.countDown();
-            round.get(5, TimeUnit.SECONDS);
-        } finally {
-            releaseProbe.countDown();
-            rounds.shutdownNow();
-            updates.shutdownNow();
-            checks.shutdownNow();
+            assertNull(fixture.manager.findAllUpstreamListBySelectorId(other));
+            assertEquals(List.of(fixture.upstream), fixture.task.getUnhealthyUpstream().get(PendingProbe.SELECTOR));
         }
     }
 
-    /**
-     * A probe that is still in flight when its selector is removed must not put the endpoint back
-     * into a health pool: the removal stays authoritative and the late result is discarded (#8139).
-     */
     @Test
     @Timeout(20)
     public void lateProbeResultDoesNotReintroduceRemovedUpstream() throws Exception {
-        final UpstreamCheckTask task = new UpstreamCheckTask(50000);
-        final ExecutorService checks = Executors.newSingleThreadExecutor();
-        final ExecutorService rounds = Executors.newSingleThreadExecutor();
-        final CountDownLatch releaseProbe = new CountDownLatch(1);
-        final Field executor = UpstreamCheckTask.class.getDeclaredField("executor");
-        executor.setAccessible(true);
-        executor.set(task, checks);
-        // The probe of this unreachable endpoint fails, which would move it to the unhealthy pool.
-        final Upstream removed = Upstream.builder().protocol("http://").url("removed:8080").build();
-        removed.setHealthy(true);
-        task.triggerAddOne("selector", removed);
-        try {
-            checks.submit(() -> {
-                releaseProbe.await();
-                return null;
-            });
-            final Future<?> round = rounds.submit(task);
-            awaitPendingProbe(task);
-
-            task.triggerRemoveAll("selector");
-
-            releaseProbe.countDown();
-            round.get(5, TimeUnit.SECONDS);
-
-            assertFalse(task.getHealthyUpstream().getOrDefault("selector", List.of()).contains(removed),
-                    "a removed upstream must not return to the healthy pool");
-            assertFalse(task.getUnhealthyUpstream().getOrDefault("selector", List.of()).contains(removed),
-                    "a removed upstream must not be reintroduced into the unhealthy pool");
-        } finally {
-            releaseProbe.countDown();
-            rounds.shutdownNow();
-            checks.shutdownNow();
+        try (PendingProbe fixture = new PendingProbe()) {
+            fixture.probeDuring(() -> fixture.manager.removeByKey(PendingProbe.SELECTOR));
+            assertNull(fixture.manager.findAllUpstreamListBySelectorId(PendingProbe.SELECTOR));
+            assertNull(fixture.task.getUnhealthyUpstream().get(PendingProbe.SELECTOR));
         }
     }
 
-    /**
-     * A stale probe result must not undo a replacement: the endpoint that was registered while the
-     * probe was in flight keeps serving, and the replaced instance stays out of every pool (#8139).
-     */
     @Test
     @Timeout(20)
     public void lateProbeResultDoesNotOverrideReplacement() throws Exception {
-        final UpstreamCheckTask task = new UpstreamCheckTask(50000);
-        final ExecutorService checks = Executors.newSingleThreadExecutor();
-        final ExecutorService rounds = Executors.newSingleThreadExecutor();
-        final CountDownLatch releaseProbe = new CountDownLatch(1);
-        final Field executor = UpstreamCheckTask.class.getDeclaredField("executor");
-        executor.setAccessible(true);
-        executor.set(task, checks);
-        final Upstream original = Upstream.builder().protocol("http://").url("replaced:8080").build();
-        original.setHealthy(true);
-        task.triggerAddOne("selector", original);
-        final Upstream replacement = Upstream.builder().protocol("http://").url("replaced:8080").build();
-        replacement.setHealthy(true);
-        try {
-            checks.submit(() -> {
-                releaseProbe.await();
-                return null;
+        try (PendingProbe fixture = new PendingProbe()) {
+            final Upstream replacement = failingEndpoint();
+            fixture.probeDuring(() -> {
+                fixture.manager.removeByKey(PendingProbe.SELECTOR);
+                fixture.manager.submit(PendingProbe.SELECTOR, List.of(replacement));
             });
-            final Future<?> round = rounds.submit(task);
-            awaitPendingProbe(task);
-
-            task.triggerRemoveOne("selector", original);
-            task.triggerAddOne("selector", replacement);
-
-            releaseProbe.countDown();
-            round.get(5, TimeUnit.SECONDS);
-
-            final List<Upstream> healthy = task.getHealthyUpstream().getOrDefault("selector", List.of());
-            assertTrue(healthy.stream().anyMatch(upstream -> upstream == replacement),
-                    "the replacement must stay in the healthy pool");
-            assertFalse(healthy.stream().anyMatch(upstream -> upstream == original),
-                    "the replaced instance must not stay in the healthy pool");
-            assertFalse(task.getUnhealthyUpstream().getOrDefault("selector", List.of())
-                            .stream().anyMatch(upstream -> upstream == original),
-                    "the replaced instance must not be moved to the unhealthy pool by a stale probe");
-        } finally {
-            releaseProbe.countDown();
-            rounds.shutdownNow();
-            checks.shutdownNow();
+            assertSame(replacement, fixture.manager.findAllUpstreamListBySelectorId(PendingProbe.SELECTOR).get(0));
+            assertNull(fixture.task.getUnhealthyUpstream().get(PendingProbe.SELECTOR));
+            assertTrue(fixture.upstream.isHealthy());
         }
     }
 
-    /**
-     * Disabling health checking while a probe is in flight must not let that probe's failure take
-     * the endpoint out of the healthy pool: the configuration change fences the result (#8139).
-     *
-     * <p>The mutation below is the one {@code UpstreamCacheManager.updateExistingUpstreams}
-     * performs on the cached upstream when a snapshot only changes {@code healthCheckEnabled}:
-     * no pool membership changes, so the fence has to come from the configuration itself.
-     */
     @Test
     @Timeout(20)
     public void disablingHealthCheckFencesPendingFailure() throws Exception {
-        final UpstreamCheckTask task = new UpstreamCheckTask(50000);
-        final ExecutorService checks = Executors.newSingleThreadExecutor();
-        final ExecutorService rounds = Executors.newSingleThreadExecutor();
-        final CountDownLatch releaseProbe = new CountDownLatch(1);
-        final Field executor = UpstreamCheckTask.class.getDeclaredField("executor");
-        executor.setAccessible(true);
-        executor.set(task, checks);
-        // The probe of this unreachable endpoint fails, which would move it to the unhealthy pool.
-        final Upstream disabled = Upstream.builder().protocol("http://").url("disabled:8080").build();
-        disabled.setHealthy(true);
-        task.triggerAddOne("selector", disabled);
-        try {
-            checks.submit(() -> {
-                releaseProbe.await();
-                return null;
-            });
-            final Future<?> round = rounds.submit(task);
-            awaitPendingProbe(task);
-
+        try (PendingProbe fixture = new PendingProbe()) {
+            final Upstream disabled = failingEndpoint();
             disabled.setHealthCheckEnabled(false);
-            disabled.setHealthy(true);
-
-            releaseProbe.countDown();
-            round.get(5, TimeUnit.SECONDS);
-
-            assertTrue(task.getHealthyUpstream().getOrDefault("selector", List.of()).contains(disabled),
-                    "an endpoint with health checking disabled must stay healthy");
-            assertFalse(task.getUnhealthyUpstream().getOrDefault("selector", List.of()).contains(disabled),
-                    "a probe submitted before health checking was disabled must not move it to unhealthy");
-        } finally {
-            releaseProbe.countDown();
-            rounds.shutdownNow();
-            checks.shutdownNow();
+            fixture.probeDuring(() -> fixture.manager.submit(PendingProbe.SELECTOR, List.of(disabled)));
+            assertSame(fixture.upstream, fixture.manager.findAllUpstreamListBySelectorId(PendingProbe.SELECTOR).get(0));
+            assertFalse(fixture.upstream.isHealthCheckEnabled());
+            assertTrue(fixture.upstream.isHealthy());
         }
     }
 
-    /**
-     * A configuration update that changes nothing must not fence the round. Periodic discovery
-     * snapshots re-apply the same endpoints and re-remove already absent ones, and those no-ops
-     * must keep the health results of the selector flowing (#8139).
-     */
+    @Test
+    @Timeout(20)
+    public void readinessAloneFencesPendingFailure() throws Exception {
+        try (PendingProbe fixture = new PendingProbe()) {
+            // Keep membership fixed: removing the endpoint as submit normally does would mask a missing ready bit.
+            fixture.probeDuring(() -> fixture.task.withLock(() -> fixture.upstream.setReady(false)));
+            assertTrue(fixture.upstream.isHealthy());
+            assertEquals(0L, fixture.upstream.getLastUnhealthyTimestamp());
+        }
+    }
+
     @Test
     @Timeout(20)
     public void unchangedReapplicationDoesNotFencePendingProbe() throws Exception {
-        final UpstreamCheckTask task = new UpstreamCheckTask(50000);
-        final ExecutorService checks = Executors.newSingleThreadExecutor();
-        final ExecutorService rounds = Executors.newSingleThreadExecutor();
-        final CountDownLatch releaseProbe = new CountDownLatch(1);
-        final Field executor = UpstreamCheckTask.class.getDeclaredField("executor");
-        executor.setAccessible(true);
-        executor.set(task, checks);
-        // The probe of this unreachable endpoint fails, which moves it to the unhealthy pool.
-        final Upstream upstream = Upstream.builder().protocol("http://").url("stable:8080").build();
-        upstream.setHealthy(true);
-        task.triggerAddOne("selector", upstream);
-        try {
-            checks.submit(() -> {
-                releaseProbe.await();
-                return null;
-            });
-            final Future<?> round = rounds.submit(task);
-            awaitPendingProbe(task);
-
-            // the two no-ops a repeated snapshot performs: re-add what is present, remove what is not
-            task.triggerAddOne("selector", upstream);
-            task.triggerRemoveOne("selector", Upstream.builder().protocol("http://").url("absent:8080").build());
-
-            releaseProbe.countDown();
-            round.get(5, TimeUnit.SECONDS);
-
-            assertTrue(task.getUnhealthyUpstream().getOrDefault("selector", List.of()).contains(upstream),
-                    "an unchanged re-application must not discard the probe result");
-        } finally {
-            releaseProbe.countDown();
-            rounds.shutdownNow();
-            checks.shutdownNow();
+        try (PendingProbe fixture = new PendingProbe()) {
+            final Upstream draining = Upstream.builder().url("draining").draining(true).build();
+            fixture.manager.submit(PendingProbe.SELECTOR, List.of(fixture.upstream, draining));
+            fixture.probeDuring(() -> fixture.manager.submit(PendingProbe.SELECTOR, List.of(failingEndpoint(), draining)));
+            assertEquals(List.of(fixture.upstream), fixture.task.getUnhealthyUpstream().get(PendingProbe.SELECTOR));
+            assertTrue(fixture.manager.findAllUpstreamListBySelectorId(PendingProbe.SELECTOR).isEmpty());
         }
     }
 
-    /**
-     * Wait until the round has submitted its only probe and is blocked on it, so that a test which
-     * changes the configuration afterwards is guaranteed to race the in-flight result instead of
-     * the snapshot. Only usable while the task holds exactly one probe.
-     *
-     * @param task the task running the round
-     * @throws Exception when the futures cannot be read
-     */
-    private void awaitPendingProbe(final UpstreamCheckTask task) throws Exception {
-        Awaitility.await().atMost(3, TimeUnit.SECONDS).until(() -> {
-            final List<CompletableFuture<UpstreamCheckTask.ProbeResult>> pending = futuresOf(task);
-            return pending.size() == 1 && !pending.get(0).isDone();
-        });
-    }
-
-    @SuppressWarnings("unchecked")
-    private List<CompletableFuture<UpstreamCheckTask.ProbeResult>> futuresOf(final UpstreamCheckTask task) throws Exception {
-        final Field field = UpstreamCheckTask.class.getDeclaredField("futures");
-        field.setAccessible(true);
-        return (List<CompletableFuture<UpstreamCheckTask.ProbeResult>>) field.get(task);
+    private static Upstream failingEndpoint() {
+        // checkUrl("") returns false before resolving a hostname or opening a socket.
+        final Upstream upstream = Upstream.builder().protocol("http://").url("").build();
+        upstream.setHealthy(true);
+        return upstream;
     }
 
     /**
@@ -778,17 +614,12 @@ public class UpstreamCheckTaskTest {
         final UpstreamCheckTask task = new UpstreamCheckTask(50000);
         final Field futuresField = UpstreamCheckTask.class.getDeclaredField("futures");
         futuresField.setAccessible(true);
-        final List<CompletableFuture<UpstreamCheckTask.ProbeResult>> futures =
-                (List<CompletableFuture<UpstreamCheckTask.ProbeResult>>) futuresField.get(task);
+        final List<CompletableFuture<?>> futures = (List<CompletableFuture<?>>) futuresField.get(task);
+        futures.add(CompletableFuture.failedFuture(new IllegalStateException("probe setup failed")));
 
         final String selectorId = "future-skip";
         final Upstream recovered = Upstream.builder().url("").healthCheckEnabled(false).build();
-        recovered.setHealthy(true);
-        futures.add(CompletableFuture.supplyAsync(() -> {
-            throw new IllegalStateException("probe setup failed");
-        }));
-        futures.add(CompletableFuture.completedFuture(
-                UpstreamCheckTask.ProbeResult.notProbed(selectorId, task.fingerprintOf(selectorId), recovered)));
+        task.putToMap(task.getUnhealthyUpstream(), selectorId, recovered);
 
         task.run();
 
@@ -856,5 +687,51 @@ public class UpstreamCheckTaskTest {
         assertTrue(task.getTotalRounds() > firstRounds, "round counter must advance across runs");
         assertTrue(task.getLastRoundSubmittedChecks() == 0,
                 "second round must not carry over submitted count from the first round");
+    }
+
+    private static final class PendingProbe implements AutoCloseable {
+
+        private static final String SELECTOR = "pending-probe-selector";
+
+        private final UpstreamCacheManager manager;
+
+        private final UpstreamCheckTask task;
+
+        private final Upstream upstream = failingEndpoint();
+
+        private final BlockingQueue<Runnable> probes = new LinkedBlockingQueue<>();
+
+        private final ExecutorService threads = Executors.newFixedThreadPool(2);
+
+        private PendingProbe() throws ReflectiveOperationException {
+            final ShenyuConfig.UpstreamCheck config = new ShenyuConfig.UpstreamCheck();
+            config.setEnabled(true);
+            manager = new UpstreamCacheManager(config);
+            final Field taskField = UpstreamCacheManager.class.getDeclaredField("task");
+            taskField.setAccessible(true);
+            task = (UpstreamCheckTask) taskField.get(manager);
+            final Field executor = UpstreamCheckTask.class.getDeclaredField("executor");
+            executor.setAccessible(true);
+            executor.set(task, (Executor) probes::add);
+            manager.submit(SELECTOR, List.of(upstream));
+        }
+
+        private void probeDuring(final Runnable update) throws Exception {
+            final Future<?> round = threads.submit(task);
+            final Runnable probe = probes.poll(5, TimeUnit.SECONDS);
+            assertNotNull(probe, "the round must submit its probe before the update");
+            try {
+                threads.submit(update).get(5, TimeUnit.SECONDS);
+            } finally {
+                probe.run();
+                round.get(5, TimeUnit.SECONDS);
+            }
+        }
+
+        @Override
+        public void close() {
+            threads.shutdownNow();
+            manager.removeByKey(SELECTOR);
+        }
     }
 }
