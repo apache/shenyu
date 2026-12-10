@@ -57,9 +57,69 @@ ALTER TABLE mock_request_record RENAME COLUMN header_clob TO header;
 ALTER TABLE mock_request_record MODIFY header DEFAULT EMPTY_CLOB() NOT NULL;
 COMMENT ON COLUMN mock_request_record.header IS 'the request param in header';
 
+-- Clarify existing instance states; stored numeric values are unchanged.
+COMMENT ON COLUMN instance_info.instance_state IS '0-deleted 1-online 2-offline';
+
+-- Agent Gateway OpenAPI import ownership: Admin-only provenance, never synchronized to gateways.
+CREATE TABLE agent_gateway_import
+(
+    id             VARCHAR2(128) not null,
+    rule_id        VARCHAR2(128) not null,
+    namespace_id   VARCHAR2(50) not null,
+    manifest       CLOB not null,
+    date_created   timestamp(3) default SYSDATE not null,
+    date_updated   timestamp(3) default SYSDATE not null,
+    CONSTRAINT pk_agent_gateway_import PRIMARY KEY (id),
+    CONSTRAINT uk_agent_gateway_import_rule UNIQUE (rule_id)
+);
+
+
+CREATE TABLE registration_fencing_target (
+    id varchar2(128) NOT NULL,
+    date_created timestamp(3) DEFAULT SYSTIMESTAMP NOT NULL,
+    date_updated timestamp(3) DEFAULT SYSTIMESTAMP NOT NULL,
+    domain_id varchar2(128) NOT NULL,
+    namespace_id varchar2(64) NOT NULL,
+    selector_id varchar2(128) NOT NULL,
+    plugin_id varchar2(128) NOT NULL,
+    protocol varchar2(32) NOT NULL,
+    host varchar2(255) NOT NULL,
+    port number(10) NOT NULL,
+    principal_id varchar2(128) NOT NULL,
+    enabled number(3) NOT NULL,
+    state varchar2(16) NOT NULL,
+    generation number(19) NOT NULL,
+    owner_startup_id varchar2(64),
+    session_id varchar2(128),
+    last_sequence number(19) NOT NULL,
+    last_payload clob,
+    last_result clob,
+    last_request_id varchar2(64),
+    last_request_payload clob,
+    retired_startups clob,
+    CONSTRAINT registration_fencing_target_pk PRIMARY KEY (id),
+    CONSTRAINT uk_registration_fencing_target_address UNIQUE (selector_id, host, port)
+);
+CREATE INDEX idx_registration_fencing_target_address ON registration_fencing_target (namespace_id, host, port);
+CREATE INDEX idx_fencing_domain_session ON registration_fencing_target (domain_id, session_id);
+
 -- Revoke JWTs issued before a password change or an explicit revocation.
 ALTER TABLE dashboard_user ADD token_version NUMBER(10) DEFAULT 0 NOT NULL;
 COMMENT ON COLUMN dashboard_user.token_version IS 'token version used to revoke issued JWTs';
+
+-- Add AI Proxy selector fields for vendor-native requests.
+INSERT INTO plugin_handle (id, plugin_id, field, label, data_type, type, sort, ext_obj)
+VALUES ('1898454000000000001', '50', 'mode', 'mode', 2, 1, 16, '{"required":"0","defaultValue":"converted","placeholder":"converted / passthrough","rule":""}');
+INSERT INTO plugin_handle (id, plugin_id, field, label, data_type, type, sort, ext_obj)
+VALUES ('1898454000000000002', '50', 'stripPrefix', 'stripPrefix', 2, 1, 17, '{"required":"0","placeholder":"/claude","rule":""}');
+-- Only relax each shipped selector field if it still has its original metadata.
+UPDATE plugin_handle SET ext_obj = REPLACE(ext_obj, '"required":"1"', '"required":"0"')
+WHERE plugin_id = '50' AND type = 1 AND (
+  (id = '1722804548510507041' AND field = 'provider'
+    AND DBMS_LOB.COMPARE(ext_obj, TO_CLOB('{"required":"1","defaultValue":"OpenAI","placeholder":"provider","rule":""}')) = 0)
+  OR ((id, field) IN (('1722804548510507043', 'model'), ('1722804548510507044', 'apiKey'))
+    AND DBMS_LOB.COMPARE(ext_obj, TO_CLOB('{"required":"1","rule":""}')) = 0));
+
 -- Add the opt-in rate limiter backend-failure policy selector.
 INSERT INTO plugin_handle (ID, PLUGIN_ID, FIELD, LABEL, DATA_TYPE, TYPE, SORT, EXT_OBJ)
 VALUES ('1890000000000000001', '4', 'backendFailurePolicy', 'backendFailurePolicy', 3, 2, 5, '{"required":"0","defaultValue":"ALLOW","rule":""}');
@@ -67,3 +127,35 @@ INSERT INTO SHENYU_DICT (ID, TYPE, DICT_CODE, DICT_NAME, DICT_VALUE, "desc", SOR
 VALUES ('1890000000000000002', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_ALLOW', 'ALLOW', 'ALLOW', 'Allow requests when the Redis backend fails', 0, 1);
 INSERT INTO SHENYU_DICT (ID, TYPE, DICT_CODE, DICT_NAME, DICT_VALUE, "desc", SORT, ENABLED)
 VALUES ('1890000000000000003', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_REJECT', 'REJECT', 'REJECT', 'Reject requests when the Redis backend fails', 1, 1);
+
+-- Namespace-scoped role bindings. user_role keeps the global bindings.
+create table namespace_user_role
+(
+    id           VARCHAR2(128) not null,
+    namespace_id VARCHAR2(50) not null,
+    user_id      VARCHAR2(128) not null,
+    role_id      VARCHAR2(128) not null,
+    date_created timestamp(3) default SYSDATE not null,
+    date_updated timestamp(3) default SYSDATE not null,
+    PRIMARY KEY (id)
+);
+CREATE UNIQUE INDEX uk_namespace_user_role_ns_user_role ON namespace_user_role (namespace_id, user_id, role_id);
+create index idx_namespace_user_role_user_ns on namespace_user_role (user_id, namespace_id);
+comment on table NAMESPACE_USER_ROLE
+  is 'namespace user and role bind table';
+comment on column NAMESPACE_USER_ROLE.id
+  is 'primary key id';
+comment on column NAMESPACE_USER_ROLE.namespace_id
+  is 'namespace_id';
+comment on column NAMESPACE_USER_ROLE.user_id
+  is 'user primary key';
+comment on column NAMESPACE_USER_ROLE.role_id
+  is 'role primary key';
+comment on column NAMESPACE_USER_ROLE.date_created
+  is 'create time';
+comment on column NAMESPACE_USER_ROLE.date_updated
+  is 'update time';
+
+-- Optional Divide response-body idle interval in milliseconds.
+INSERT INTO plugin_handle (ID, PLUGIN_ID, FIELD, LABEL, DATA_TYPE, TYPE, SORT, EXT_OBJ)
+VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}');

@@ -181,10 +181,10 @@ resolve_k8s_change() {
     return 0
   fi
 
+
   if [[ "${mode}" == "k8s-examples-http" ]]; then
     case "${file}" in
       pom.xml|mvnw|mvnw.cmd|.mvn/*|\
-      shenyu-examples/shenyu-examples-http*/*|\
       shenyu-common/*|shenyu-web/*|shenyu-bootstrap/*|shenyu-admin/*|\
       shenyu-admin-listener/*|shenyu-sync-data-center/*|\
       shenyu-loadbalancer/*|shenyu-protocol/*|shenyu-register-center/*|shenyu-registry/*|\
@@ -312,6 +312,8 @@ map_direct_case_path() {
         ;;
     esac
   fi
+
+
 }
 
 map_domain_path() {
@@ -426,6 +428,11 @@ while IFS= read -r file; do
 
   if [[ "${mode}" == "e2e" ]]; then
     case "${file}" in
+      .github/scripts/select-e2e-sync.sh)
+        add_admin_register_e2e_cases
+        add_unique e2e_cases "e2e-logging-rocketmq-compose"
+        continue
+        ;;
       .github/workflows/e2e-k8s.yml|.github/scripts/*e2e-maven-repository*|.github/scripts/resolve-test-case-matrix.sh|.github/scripts/resolve-test-case-matrix-test.sh)
         full_required=true
         continue
@@ -435,8 +442,42 @@ while IFS= read -r file; do
 
   if [[ "${mode}" == "k8s-ingress" ]]; then
     case "${file}" in
-      .github/workflows/integrated-test-k8s-ingress.yml)
+      shenyu-e2e/shenyu-e2e-case/compose/fixtures/grpc/*)
+        add_unique k8s_ingress_cases "shenyu-integrated-test-k8s-ingress-grpc"
+        continue
+        ;;
+      .github/workflows/integrated-test-k8s-ingress.yml|.github/scripts/resolve-example-projects.py|actions/*)
         add_k8s_ingress_all
+        continue
+        ;;
+    esac
+  fi
+
+  # Changes to the workflow or shared preparation code must exercise the matrix.
+  if [[ "${mode}" == "integration" ]]; then
+    case "${file}" in
+      shenyu-e2e/shenyu-e2e-case/compose/fixtures/grpc/*)
+        add_unique integration_cases "shenyu-integrated-test-grpc"
+        continue
+        ;;
+      shenyu-e2e/shenyu-e2e-case/compose/fixtures/websocket/*)
+        add_unique integration_cases "shenyu-integrated-test-websocket"
+        continue
+        ;;
+      .github/workflows/integrated-test.yml|.github/scripts/resolve-example-projects.py|.github/scripts/resolve-test-case-matrix*|actions/*)
+        full_required=true
+        continue
+        ;;
+    esac
+  fi
+
+  if [[ "${mode}" == "k8s-examples-http" ]]; then
+    case "${file}" in
+      .github/workflows/k8s-examples-http.yml|.github/scripts/install-k3s*|.github/scripts/free-disk-space*|actions/*|\
+      shenyu-e2e/shenyu-e2e-case/k8s/http-smoke/*|shenyu-e2e/shenyu-e2e-case/compose/fixtures/httpbin.py|\
+      shenyu-e2e/pom.xml|shenyu-e2e/shenyu-e2e-client/*|shenyu-e2e/shenyu-e2e-common/*|shenyu-e2e/shenyu-e2e-engine/*|\
+      shenyu-e2e/shenyu-e2e-case/pom.xml|shenyu-e2e/shenyu-e2e-case/shenyu-e2e-case-http/*)
+        run_k8s_examples=true
         continue
         ;;
     esac
@@ -481,35 +522,35 @@ e2e_matrix="$(printf '%s\n' "${e2e_cases[@]}" | jq -R . | jq -cs '
     {
       "e2e-http-sync-compose": {
         case: "shenyu-e2e-case-http",
-        example_projects: ":shenyu-examples-http"
+        example_projects: ""
       },
       "e2e-springcloud-sync-compose": {
         case: "shenyu-e2e-case-spring-cloud",
-        example_projects: ":shenyu-examples-eureka,:shenyu-examples-springcloud"
+        example_projects: ":shenyu-examples-eureka,:shenyu-examples-springcloud-fixture"
       },
       "e2e-apache-dubbo-sync-compose": {
         case: "shenyu-e2e-case-apache-dubbo",
-        example_projects: ":shenyu-examples-apache-dubbo-service"
+        example_projects: ":shenyu-examples-apache-dubbo-fixture"
       },
       "e2e-grpc-sync-compose": {
         case: "shenyu-e2e-case-grpc",
-        example_projects: ":shenyu-examples-grpc"
+        example_projects: ""
       },
       "e2e-websocket-sync-compose": {
         case: "shenyu-e2e-case-websocket",
-        example_projects: ":shenyu-example-spring-native-websocket"
+        example_projects: ""
       },
       "e2e-logging-rocketmq-compose": {
         case: "shenyu-e2e-case-logging-rocketmq",
-        example_projects: ":shenyu-examples-http"
+        example_projects: ""
       },
       "e2e-cluster-jdbc-compose": {
         case: "shenyu-e2e-case-cluster",
-        example_projects: ":shenyu-examples-http"
+        example_projects: ""
       },
       "e2e-cluster-zookeeper-compose": {
         case: "shenyu-e2e-case-cluster",
-        example_projects: ":shenyu-examples-http"
+        example_projects: ""
       }
     }[.];
 

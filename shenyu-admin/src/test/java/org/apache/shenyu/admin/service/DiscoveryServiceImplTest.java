@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.service;
 
 import org.apache.shenyu.admin.discovery.DiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessorHolder;
+import org.apache.shenyu.admin.exception.ValidFailException;
 import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryRelMapper;
@@ -37,6 +38,7 @@ import org.apache.shenyu.admin.model.entity.SelectorDO;
 import org.apache.shenyu.admin.model.result.ConfigImportResult;
 import org.apache.shenyu.admin.model.vo.DiscoveryVO;
 import org.apache.shenyu.admin.service.impl.DiscoveryServiceImpl;
+import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.register.common.dto.DiscoveryConfigRegisterDTO;
@@ -107,12 +109,16 @@ public final class DiscoveryServiceImplTest {
     @Mock
     private PlatformTransactionManager transactionManager;
 
+    @Mock
+    private RegistrationFencingGuard registrationFencingGuard;
+
     private DiscoveryServiceImpl discoveryService;
 
     @BeforeEach
     public void setUp() {
         discoveryService = new DiscoveryServiceImpl(discoveryMapper, proxySelectorMapper, discoveryRelMapper,
-                discoveryHandlerMapper, selectorService, selectorMapper, discoveryProcessorHolder, transactionManager);
+                discoveryHandlerMapper, selectorService, selectorMapper, discoveryProcessorHolder,
+                registrationFencingGuard, transactionManager);
         given(discoveryProcessorHolder.chooseProcessor(anyString())).willReturn(discoveryProcessor);
     }
 
@@ -485,6 +491,23 @@ public final class DiscoveryServiceImplTest {
     }
 
     @Test
+    public void testCreateRejectsNestedDiscoveryHandlerBeforeWriting() {
+        DiscoveryDTO dto = new DiscoveryDTO();
+        dto.setDiscoveryHandler(new DiscoveryHandlerDTO());
+        assertThrows(ValidFailException.class, () -> discoveryService.createOrUpdate(dto));
+        verifyNoInteractions(discoveryMapper, discoveryHandlerMapper, discoveryRelMapper, discoveryProcessor);
+    }
+
+    @Test
+    public void testUpdateRejectsEchoedDiscoveryRelationBeforeWriting() {
+        DiscoveryDTO dto = new DiscoveryDTO();
+        dto.setId("discovery-1");
+        dto.setDiscoveryRel(new DiscoveryRelDTO());
+        assertThrows(ValidFailException.class, () -> discoveryService.createOrUpdate(dto));
+        verifyNoInteractions(discoveryMapper, discoveryHandlerMapper, discoveryRelMapper, discoveryProcessor);
+    }
+
+    @Test
     public void testTypeCreateUpdateAndDiscoveryLookup() {
         assertEquals(org.apache.shenyu.admin.model.enums.DiscoveryTypeEnum.types(), discoveryService.typeEnums());
         DiscoveryDTO dto = new DiscoveryDTO();
@@ -502,7 +525,7 @@ public final class DiscoveryServiceImplTest {
         when(discoveryMapper.insert(any())).thenReturn(0);
         assertNull(discoveryService.createOrUpdate(dto));
         discoveryService.discovery("divide", "plugin", SYS_DEFAULT_NAMESPACE_ID);
-        verify(discoveryMapper).selectByPluginNameAndLevelAndNamespaceId("divide", "plugin", SYS_DEFAULT_NAMESPACE_ID);
+        verify(discoveryMapper).selectByPluginNameAndLevelAndNamespaceId("divide", "plugin", SYS_DEFAULT_NAMESPACE_ID, null, null);
     }
 
     @Test
@@ -685,7 +708,7 @@ public final class DiscoveryServiceImplTest {
     public void testDiscoveryLookupMapsRecord() {
         DiscoveryDO discovery = DiscoveryDO.builder().id("d").discoveryType("local")
                 .pluginName("divide").namespaceId("ns").discoveryLevel("0").serverList("localhost:8848").props("{}").build();
-        when(discoveryMapper.selectByPluginNameAndLevelAndNamespaceId("divide", "0", "ns")).thenReturn(discovery);
+        when(discoveryMapper.selectByPluginNameAndLevelAndNamespaceId("divide", "0", "ns", null, null)).thenReturn(List.of(discovery));
         DiscoveryVO result = discoveryService.discovery("divide", "0", "ns");
         assertEquals("d", result.getId());
         assertEquals("local", result.getDiscoveryType());

@@ -25,6 +25,7 @@ import reactor.core.publisher.SignalType;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -41,13 +42,13 @@ class AiRequestObservationTest {
         final AgentRequestContext base = new AgentRequestContext("request", "llm", "selector", "rule");
         final AiRequestObservation observation = new AiRequestObservation(sink, base);
         final AiRequestObservation.Attempt first = observation.startAttempt(base.withTarget("primary", "chat", null),
-                AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", false);
+                AiAttemptEvent.Kind.PRIMARY, new AiAttemptRoute("openai", "openai-responses", "openai-chat", "client-alias", "upstream-model"), false);
         first.status(503);
-        first.usage(new AiUsage(5L, 2L, null, AiUsage.Status.REPORTED));
+        first.usage(new AiUsage(5L, 2L, null, 2L, Map.of("reasoning_tokens", 1L), AiUsage.Status.REPORTED));
         first.finish(SignalType.ON_COMPLETE, null);
         first.finish(SignalType.CANCEL, null);
         final AiRequestObservation.Attempt second = observation.startAttempt(base.withTarget("fallback", "chat", null),
-                AiAttemptEvent.Kind.FALLBACK, "openai", "openai-chat", false);
+                AiAttemptEvent.Kind.FALLBACK, new AiAttemptRoute("fallback-provider", "openai-responses", "openai-chat", "client-alias", "fallback-model"), false);
         second.status(200);
         second.finish(SignalType.ON_COMPLETE, null);
         observation.finish(SignalType.ON_COMPLETE, 200);
@@ -58,7 +59,19 @@ class AiRequestObservationTest {
         assertEquals(1, sink.events.size());
         assertEquals(2, sink.events.get(0).attemptCount());
         assertSame(AiUsage.UNKNOWN, sink.events.get(0).usage());
+        final AiUsageSummary totals = sink.events.get(0).usageTotals();
+        assertEquals(5L, totals.promptTokens());
+        assertEquals(2L, totals.completionTokens());
+        assertEquals(2L, totals.cachedPromptTokens());
+        assertEquals(1L, totals.providerCountReports());
+        assertEquals(1, totals.reportedAttemptCount());
+        assertEquals(1, totals.unreportedAttemptCount());
         assertEquals("fallback", sink.events.get(0).context().getTarget());
+        assertEquals("openai-responses", sink.attempts.get(0).clientProtocol());
+        assertEquals("openai-chat", sink.attempts.get(0).targetProtocol());
+        assertEquals("client-alias", sink.attempts.get(0).requestedModel());
+        assertEquals("upstream-model", sink.attempts.get(0).resolvedModel());
+        assertEquals("fallback-provider", sink.attempts.get(1).provider());
     }
 
     @Test
@@ -68,14 +81,19 @@ class AiRequestObservationTest {
         final AiRequestObservation observation = new AiRequestObservation(sink, base);
         final AiRequestObservation.Attempt attempt = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", true);
         attempt.status(200);
+        attempt.streamEvidence(AiStreamCompletion.Evidence.PENDING);
         observation.finish(SignalType.CANCEL, 200);
         attempt.usage(new AiUsage(1L, 1L, 2L, AiUsage.Status.REPORTED));
         attempt.finish(SignalType.ON_COMPLETE, null);
         observation.updateContext(base.withIdentity("late", "late"));
         assertEquals(List.of("attempt", "terminal"), sink.order);
         assertEquals(AiCallOutcome.CANCELLED, sink.attempts.get(0).outcome());
+        assertEquals(AiStreamCompletion.Evidence.SOURCE_CANCELLED, sink.attempts.get(0).completion().evidence());
+        assertEquals(AiStreamCompletion.Framing.NOT_INSPECTED, sink.attempts.get(0).completion().framing());
         assertEquals(AiCallOutcome.CANCELLED, sink.events.get(0).outcome());
         assertSame(AiUsage.UNKNOWN, sink.events.get(0).usage());
+        assertEquals(1, sink.events.get(0).usageTotals().attemptCount());
+        assertEquals(1, sink.events.get(0).usageTotals().unreportedAttemptCount());
         assertNull(observation.getContext().getTenant());
     }
 
@@ -145,6 +163,75 @@ class AiRequestObservationTest {
         final AiRequestObservation unhandled = new AiRequestObservation(sink, base);
         unhandled.finish(SignalType.ON_ERROR, status);
         assertEquals(AiCallOutcome.ERROR, sink.events.get(2).outcome());
+    }
+
+    @Test
+    void downstreamDisconnectOnlyExplainsACommittedSuccessfulResponse() {
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final Sink sink = new Sink();
+        final AiRequestObservation delivered = new AiRequestObservation(sink, base);
+        delivered.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", true).status(200);
+        delivered.downstreamDisconnected();
+        delivered.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(AiCallOutcome.CANCELLED, sink.events.get(0).outcome());
+        assertEquals(Integer.valueOf(200), sink.events.get(0).httpStatus());
+        assertEquals(AiCallOutcome.CANCELLED, sink.attempts.get(0).outcome());
+
+        final AiRequestObservation failed = new AiRequestObservation(sink, base);
+        failed.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", true).status(500);
+        failed.failure(AiCallOutcome.ERROR);
+        failed.downstreamDisconnected();
+        failed.finish(SignalType.ON_COMPLETE, 500);
+        assertEquals(AiCallOutcome.ERROR, sink.events.get(1).outcome());
+        assertEquals(AiCallOutcome.ERROR, sink.attempts.get(1).outcome());
+
+        final AiRequestObservation rejected = new AiRequestObservation(sink, base);
+        rejected.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", true).status(400);
+        rejected.downstreamDisconnected();
+        rejected.finish(SignalType.ON_COMPLETE, 400);
+        assertEquals(AiCallOutcome.REJECTED, sink.events.get(2).outcome());
+        assertEquals(AiCallOutcome.REJECTED, sink.attempts.get(2).outcome());
+
+        final AiRequestObservation timedOut = new AiRequestObservation(sink, base);
+        timedOut.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", true).status(504);
+        timedOut.downstreamDisconnected();
+        timedOut.finish(SignalType.ON_COMPLETE, 504);
+        assertEquals(AiCallOutcome.TIMEOUT, sink.events.get(3).outcome());
+        assertEquals(AiStreamCompletion.Evidence.NOT_INSPECTED, sink.attempts.get(0).completion().evidence(),
+                "evidence that was never inspected must not be invented");
+    }
+
+    @Test
+    void writeFailureIsRecordedAndOutranksNormalCompletion() {
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final Sink sink = new Sink();
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", true);
+        observation.downstreamWriteFailed();
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(AiCallOutcome.ERROR, sink.events.get(0).outcome());
+        assertEquals(Integer.valueOf(200), sink.events.get(0).httpStatus());
+    }
+
+    @Test
+    void disconnectEvidenceDoesNotOutliveItsAttemptOrASettledObservation() {
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final Sink sink = new Sink();
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        final AiRequestObservation.Attempt first = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", true);
+        first.status(200);
+        observation.downstreamDisconnected();
+        first.finish(SignalType.ON_COMPLETE, null);
+        final AiRequestObservation.Attempt second = observation.startAttempt(base, AiAttemptEvent.Kind.FALLBACK, "openai", "openai-chat", true);
+        second.status(200);
+        second.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(AiCallOutcome.CANCELLED, sink.attempts.get(0).outcome());
+        assertEquals(AiCallOutcome.SUCCESS, sink.attempts.get(1).outcome());
+        assertEquals(AiCallOutcome.SUCCESS, sink.events.get(0).outcome());
+        observation.downstreamDisconnected();
+        observation.downstreamWriteFailed();
+        assertEquals(1, sink.events.size());
     }
 
     private static final class Sink implements AiCallObserver {

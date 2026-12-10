@@ -22,26 +22,33 @@ import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.httpclient.NettyHttpClientPlugin;
 import org.apache.shenyu.plugin.httpclient.WebClientPlugin;
 import org.apache.shenyu.plugin.httpclient.config.HttpClientProperties;
+import org.apache.shenyu.plugin.httpclient.config.UpstreamPoolGroupRegistry;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.netty.http.client.HttpClient;
 import reactor.netty.resources.LoopResources;
 
+import java.util.HashSet;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * The type Http client plugin configuration.
  */
 @Configuration
 public class HttpClientPluginConfiguration {
+
+    private static final String WEB_SOCKET_POOL_NAME = "shenyu-websocket";
 
     /**
      * Http client properties.
@@ -84,6 +91,58 @@ public class HttpClientPluginConfiguration {
         return new HttpClientFactory(properties, provider.getIfAvailable(), serverProperties);
     }
 
+    /**
+     * Create the dedicated upstream WebSocket transport without replacing the default HTTP client.
+     *
+     * @param properties the http client properties
+     * @param provider the loop resources bean provider
+     * @param serverProperties the server properties
+     * @return the factory that owns the WebSocket connection provider
+     */
+    @Bean(defaultCandidate = false)
+    @Lazy
+    @ConditionalOnBean(HttpClientFactory.class)
+    @ConditionalOnMissingBean(name = "shenyuWebSocketHttpClient")
+    public HttpClientFactory shenyuWebSocketHttpClient(final HttpClientProperties properties,
+                                                      final ObjectProvider<LoopResources> provider,
+                                                      final ServerProperties serverProperties) {
+        return new HttpClientFactory(properties, provider.getIfAvailable(), serverProperties, webSocketPoolName(properties));
+    }
+
+    private static String webSocketPoolName(final HttpClientProperties properties) {
+        Set<String> names = new HashSet<>();
+        names.add(properties.getPool().getName());
+        properties.getPoolGroups().stream().filter(Objects::nonNull).map(HttpClientProperties.Pool::getName).forEach(names::add);
+        String candidate = WEB_SOCKET_POOL_NAME;
+        int suffix = 1;
+        while (names.contains(candidate)) {
+            candidate = WEB_SOCKET_POOL_NAME + "-" + suffix++;
+        }
+        return candidate;
+    }
+
+
+    /**
+     * Registry of the named upstream pool groups built from startup configuration.
+     *
+     * @param factoryProvider the http client factory, absent when a custom HttpClient bean replaces it
+     * @param properties the http client properties
+     * @return the registry, empty when no groups are configured or no factory exists
+     */
+    @Bean(destroyMethod = "close")
+    @ConditionalOnMissingBean
+    public UpstreamPoolGroupRegistry upstreamPoolGroupRegistry(final ObjectProvider<HttpClientFactory> factoryProvider,
+                                                               final HttpClientProperties properties) {
+        HttpClientFactory factory = factoryProvider.getIfAvailable();
+        if (Objects.isNull(factory)) {
+            if (!properties.getPoolGroups().isEmpty()) {
+                throw new IllegalStateException("shenyu.httpclient.pool-groups requires the ShenYu-managed HttpClient; "
+                        + "remove the custom HttpClient bean or the pool-groups configuration");
+            }
+            return UpstreamPoolGroupRegistry.empty();
+        }
+        return factory.buildGroupRegistry();
+    }
 
     /**
      * The type Web client configuration.
@@ -101,7 +160,8 @@ public class HttpClientPluginConfiguration {
         @Bean
         public ShenyuPlugin webClientPlugin(
                 final HttpClientProperties properties,
-                final ObjectProvider<HttpClient> httpClient) {
+                final ObjectProvider<HttpClient> httpClient,
+                final UpstreamPoolGroupRegistry poolGroups) {
             int maxInMemorySize =
                     properties.getMaxInMemorySize() * Constants.BYTES_PER_MB;
             WebClient webClient = WebClient.builder()
@@ -112,7 +172,7 @@ public class HttpClientPluginConfiguration {
                             .build())
                     .clientConnector(new ReactorClientHttpConnector(Objects.requireNonNull(httpClient.getIfAvailable())))
                     .build();
-            return new WebClientPlugin(webClient, (long) properties.getMaxInMemorySize() * Constants.BYTES_PER_MB);
+            return new WebClientPlugin(webClient, (long) properties.getMaxInMemorySize() * Constants.BYTES_PER_MB, poolGroups);
         }
     }
 
@@ -128,12 +188,14 @@ public class HttpClientPluginConfiguration {
          *
          * @param httpClient the http client
          * @param properties the http client properties
+         * @param poolGroups the upstream pool group registry
          * @return the shenyu plugin
          */
         @Bean
         public ShenyuPlugin nettyHttpClientPlugin(final ObjectProvider<HttpClient> httpClient,
-                                                  final HttpClientProperties properties) {
-            return new NettyHttpClientPlugin(httpClient.getIfAvailable(), (long) properties.getMaxInMemorySize() * Constants.BYTES_PER_MB);
+                                                  final HttpClientProperties properties,
+                                                  final UpstreamPoolGroupRegistry poolGroups) {
+            return new NettyHttpClientPlugin(httpClient.getIfAvailable(), (long) properties.getMaxInMemorySize() * Constants.BYTES_PER_MB, poolGroups);
         }
     }
 }

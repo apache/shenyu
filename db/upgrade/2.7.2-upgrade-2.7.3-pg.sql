@@ -52,9 +52,62 @@ CREATE UNIQUE INDEX uk_instance_info_identity ON instance_info (namespace_id, in
 -- Stop Admin writers and back up mock_request_record before the one-time migration.
 ALTER TABLE public.mock_request_record ALTER COLUMN header TYPE TEXT;
 
+-- Clarify existing instance states; stored numeric values are unchanged.
+COMMENT ON COLUMN "public"."instance_info"."instance_state" IS '0-deleted 1-online 2-offline';
+
+-- Agent Gateway OpenAPI import ownership: Admin-only provenance, never synchronized to gateways.
+CREATE TABLE "public"."agent_gateway_import" (
+  "id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "rule_id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "namespace_id" varchar(50) COLLATE "pg_catalog"."default" NOT NULL,
+  "manifest" text COLLATE "pg_catalog"."default" NOT NULL,
+  "date_created" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone),
+  "date_updated" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone),
+  PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX "uk_agent_gateway_import_rule" ON "public"."agent_gateway_import" USING btree ("rule_id");
+
+
+CREATE TABLE IF NOT EXISTS "public"."registration_fencing_target" (
+    "id" varchar(128) NOT NULL PRIMARY KEY,
+    "date_created" timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "date_updated" timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "domain_id" varchar(128) NOT NULL,
+    "namespace_id" varchar(64) NOT NULL,
+    "selector_id" varchar(128) NOT NULL,
+    "plugin_id" varchar(128) NOT NULL,
+    "protocol" varchar(32) NOT NULL,
+    "host" varchar(255) NOT NULL,
+    "port" integer NOT NULL,
+    "principal_id" varchar(128) NOT NULL,
+    "enabled" smallint NOT NULL,
+    "state" varchar(16) NOT NULL,
+    "generation" bigint NOT NULL,
+    "owner_startup_id" varchar(64),
+    "session_id" varchar(128),
+    "last_sequence" bigint NOT NULL,
+    "last_payload" text,
+    "last_result" text,
+    "last_request_id" varchar(64),
+    "last_request_payload" text,
+    "retired_startups" text,
+    CONSTRAINT "uk_registration_fencing_target_address" UNIQUE ("selector_id", "host", "port")
+);
+CREATE INDEX IF NOT EXISTS idx_registration_fencing_target_address
+    ON "public"."registration_fencing_target" ("namespace_id", "host", "port");
+CREATE INDEX IF NOT EXISTS idx_fencing_domain_session
+    ON "public"."registration_fencing_target" ("domain_id", "session_id");
+
 -- Revoke JWTs issued before a password change or an explicit revocation.
 ALTER TABLE public.dashboard_user ADD COLUMN token_version int4 NOT NULL DEFAULT 0;
 COMMENT ON COLUMN public.dashboard_user.token_version IS 'token version used to revoke issued JWTs';
+
+-- Add AI Proxy selector fields for vendor-native requests.
+INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj")
+VALUES ('1898454000000000001', '50', 'mode', 'mode', 2, 1, 16, '{"required":"0","defaultValue":"converted","placeholder":"converted / passthrough","rule":""}');
+INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj")
+VALUES ('1898454000000000002', '50', 'stripPrefix', 'stripPrefix', 2, 1, 17, '{"required":"0","placeholder":"/claude","rule":""}');
+
 -- Add the opt-in rate limiter backend-failure policy selector.
 INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj", "date_created", "date_updated")
 VALUES ('1890000000000000001', '4', 'backendFailurePolicy', 'backendFailurePolicy', 3, 2, 5, '{"required":"0","defaultValue":"ALLOW","rule":""}', '2026-10-30 00:00:00', '2026-10-30 00:00:00');
@@ -62,3 +115,27 @@ INSERT INTO "public"."shenyu_dict" ("id", "type", "dict_code", "dict_name", "dic
 VALUES ('1890000000000000002', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_ALLOW', 'ALLOW', 'ALLOW', 'Allow requests when the Redis backend fails', 0, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00');
 INSERT INTO "public"."shenyu_dict" ("id", "type", "dict_code", "dict_name", "dict_value", "desc", "sort", "enabled", "date_created", "date_updated")
 VALUES ('1890000000000000003', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_REJECT', 'REJECT', 'REJECT', 'Reject requests when the Redis backend fails', 1, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00');
+
+-- Namespace-scoped role bindings. user_role keeps the global bindings.
+CREATE TABLE IF NOT EXISTS "public"."namespace_user_role" (
+  "id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "namespace_id" varchar(50) COLLATE "pg_catalog"."default" NOT NULL,
+  "user_id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "role_id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "date_created" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone),
+  "date_updated" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone),
+  CONSTRAINT "namespace_user_role_pkey" PRIMARY KEY ("id")
+);
+COMMENT ON COLUMN "public"."namespace_user_role"."id" IS 'primary key id';
+COMMENT ON COLUMN "public"."namespace_user_role"."namespace_id" IS 'namespace_id';
+COMMENT ON COLUMN "public"."namespace_user_role"."user_id" IS 'user primary key';
+COMMENT ON COLUMN "public"."namespace_user_role"."role_id" IS 'role primary key';
+COMMENT ON COLUMN "public"."namespace_user_role"."date_created" IS 'create time';
+COMMENT ON COLUMN "public"."namespace_user_role"."date_updated" IS 'update time';
+COMMENT ON TABLE "public"."namespace_user_role" IS 'namespace user and role bind table';
+CREATE UNIQUE INDEX IF NOT EXISTS "uk_namespace_user_role_ns_user_role" ON "public"."namespace_user_role" USING btree ("namespace_id", "user_id", "role_id");
+CREATE INDEX IF NOT EXISTS "idx_namespace_user_role_user_ns" ON "public"."namespace_user_role" USING btree ("user_id", "namespace_id");
+
+-- Optional Divide response-body idle interval in milliseconds.
+INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj", "date_created", "date_updated")
+VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}', '2026-11-24 00:00:00', '2026-11-24 00:00:00');

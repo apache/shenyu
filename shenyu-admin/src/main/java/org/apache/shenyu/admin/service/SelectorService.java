@@ -27,6 +27,7 @@ import org.apache.shenyu.admin.model.result.ConfigImportResult;
 import org.apache.shenyu.admin.model.vo.SelectorVO;
 import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
 import org.apache.shenyu.admin.utils.Assert;
+import org.apache.shenyu.admin.validation.MatchingConditionEnforcement;
 import org.apache.shenyu.admin.validation.validator.UriConditionValidator;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.ParamTypeEnum;
@@ -67,6 +68,7 @@ public interface SelectorService extends PageService<SelectorQueryCondition, Sel
      */
     default int createOrUpdate(SelectorDTO selectorDTO) {
         if (Objects.equals(SelectorTypeEnum.CUSTOM_FLOW.getCode(), selectorDTO.getType())) {
+            MatchingConditionEnforcement.checkSelectorConditions(selectorDTO.getSelectorConditions());
             Assert.notNull(selectorDTO.getMatchMode(), "if type is custom, matchMode is not null");
             Assert.notEmpty(selectorDTO.getSelectorConditions(), "if type is custom, selectorConditions is not empty");
             selectorDTO.getSelectorConditions().forEach(selectorConditionDTO -> {
@@ -113,6 +115,18 @@ public interface SelectorService extends PageService<SelectorQueryCondition, Sel
     int updateSelective(SelectorDO selectorDO);
 
     /**
+     * Update a selector handle from the business registration lifecycle.
+     *
+     * <p>This path keeps the selector row as the member-aggregation lock, but
+     * deliberately does not apply the selector-wide management fencing guard.
+     * Registration fencing is enforced per target address by the caller.</p>
+     *
+     * @param selectorDO selector update
+     * @return affected rows
+     */
+    int updateSelectiveForRegistration(SelectorDO selectorDO);
+
+    /**
      * delete selectors by ids and namespaceId.
      *
      * @param ids         primary key.
@@ -120,6 +134,18 @@ public interface SelectorService extends PageService<SelectorQueryCondition, Sel
      * @return rows int
      */
     int deleteByNamespaceId(List<String> ids, String namespaceId);
+
+    /**
+     * delete selectors for the registration flow.
+     *
+     * <p>Registration runs without a login user, so this path skips the plugin data permission
+     * check applied by {@link #deleteByNamespaceId(List, String)}. Only use it from registration.</p>
+     *
+     * @param ids         primary key.
+     * @param namespaceId namespaceId.
+     * @return rows int
+     */
+    int deleteForRegistration(List<String> ids, String namespaceId);
 
     /**
      * find selector by id and namespaceId.

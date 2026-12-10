@@ -17,15 +17,19 @@
 
 package org.apache.shenyu.plugin.ai.token.limiter;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
+import org.apache.shenyu.common.metrics.AiUsage;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.AiTokenLimiterHandle;
 import org.apache.shenyu.common.enums.AiTokenLimiterEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
+import org.apache.shenyu.plugin.ai.common.view.AiRequestViewOperations;
 import org.apache.shenyu.plugin.ai.token.limiter.handler.AiTokenLimiterPluginHandler;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
@@ -43,6 +47,7 @@ import org.springframework.http.HttpCookie;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.http.server.reactive.ServerHttpResponseDecorator;
@@ -52,15 +57,15 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.util.annotation.NonNull;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Shenyu ai token limiter plugin.
@@ -86,17 +91,13 @@ public class AiTokenLimiterPlugin extends AbstractShenyuPlugin {
      */
     private static final String RESPONSES_EVENT_OBJECT = "response";
 
-    /**
-     * Output tokens of the Chat and Responses protocols. The leading quote keeps {@code max_output_tokens}, a request
-     * echo, from being read as an accounted count.
-     */
-    private static final Pattern OUTPUT_TOKENS_PATTERN = Pattern.compile("\"(?:completion|output)_tokens\"\\s*:\\s*(\\d+)");
-
-    private static final Pattern SSE_LINE_PATTERN = Pattern.compile("\\r?\\n");
-
     @Override
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain,
                                    final SelectorData selector, final RuleData rule) {
+
+        // inspection-only view consumer: budget estimation later plugs into the same
+        // seam; when no publisher ran before this stage nothing is recorded
+        AiRequestViewOperations.snapshotAndRecordInspection(exchange, PluginEnum.AI_TOKEN_LIMITER.getName());
 
         AiTokenLimiterHandle aiTokenLimiterHandle = AiTokenLimiterPluginHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(rule));
 
@@ -116,10 +117,8 @@ public class AiTokenLimiterPlugin extends AbstractShenyuPlugin {
         String cacheKey = REDIS_KEY_PREFIX + CacheKeyUtils.INST.getKey(rule) + ":" + getCacheKey(exchange, tokenLimitType, keyName);
 
         final AiStatisticServerHttpResponse loggingServerHttpResponse = new AiStatisticServerHttpResponse(exchange, exchange.getResponse(),
-                tokens -> recordTokensUsage(reactiveRedisTemplate,
-                        cacheKey,
-                        tokens,
-                        timeWindowSeconds).subscribe(unused -> { }, error -> LOG.error("Failed to record AI token usage", error)));
+                usage -> applyUsageOutcome(usage, reactiveRedisTemplate, cacheKey, timeWindowSeconds)
+                        .subscribe(unused -> { }, error -> LOG.error("Failed to record AI token usage", error)));
 
         // check if the request is allowed
         return isAllowed(reactiveRedisTemplate, cacheKey, tokenLimit)
@@ -199,6 +198,29 @@ public class AiTokenLimiterPlugin extends AbstractShenyuPlugin {
         return reactiveRedisTemplate.execute(TOKEN_USAGE_SCRIPT, List.of(cacheKey), List.of(tokens.toString(), windowSeconds.toString())).single();
     }
 
+    /**
+     * Apply one usage outcome emitted by the response observer. Only an explicitly reported
+     * count debits the existing counter, exactly once per request; every other outcome is
+     * observable through a single bounded diagnostic that names the fixed status only — no
+     * response content, credentials or caller labels. Unavailable usage is never treated as
+     * zero, so reservation-enabled consumers must not settle or release reserved consumption
+     * based on it (that reconciliation belongs to the reservation tasks, not here).
+     *
+     * @param usage the usage outcome of one observed response
+     * @param reactiveRedisTemplate the Redis template backing the counter
+     * @param cacheKey the counter key for this rule and resolver
+     * @param windowSeconds the accounting window in seconds
+     * @return the accounting write, or an empty mono when the outcome is not reportable
+     */
+    Mono<Void> applyUsageOutcome(final AiUsage usage, final ReactiveRedisTemplate<String, String> reactiveRedisTemplate,
+                                 final String cacheKey, final Long windowSeconds) {
+        if (usage.status() == AiUsage.Status.REPORTED && Objects.nonNull(usage.completionTokens())) {
+            return recordTokensUsage(reactiveRedisTemplate, cacheKey, usage.completionTokens(), windowSeconds).then();
+        }
+        LOG.warn("Skipped AI token usage accounting: {}", usage.status());
+        return Mono.empty();
+    }
+
     @Override
     public int getOrder() {
         return PluginEnum.AI_TOKEN_LIMITER.getCode();
@@ -210,31 +232,33 @@ public class AiTokenLimiterPlugin extends AbstractShenyuPlugin {
     }
 
     static class AiStatisticServerHttpResponse extends ServerHttpResponseDecorator {
-        private static final ObjectMapper MAPPER = new ObjectMapper();
+
+        private static final int MAX_USAGE_PAYLOAD_SIZE = 64 * 1024;
+
+        private static final ObjectMapper MAPPER = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
         private final ServerWebExchange exchange;
 
         private final ServerHttpResponse serverHttpResponse;
 
-        private final Consumer<Long> tokensRecorder;
+        private final Consumer<AiUsage> usageRecorder;
 
-        private final AtomicBoolean streamingUsageRecorded = new AtomicBoolean(false);
-
-        AiStatisticServerHttpResponse(final ServerWebExchange exchange, final ServerHttpResponse delegate, final Consumer<Long> tokensRecorder) {
+        AiStatisticServerHttpResponse(final ServerWebExchange exchange, final ServerHttpResponse delegate, final Consumer<AiUsage> usageRecorder) {
             super(delegate);
             this.exchange = exchange;
             this.serverHttpResponse = delegate;
-            this.tokensRecorder = tokensRecorder;
+            this.usageRecorder = usageRecorder;
         }
 
         @Override
         @NonNull
         public Mono<Void> writeWith(@NonNull final Publisher<? extends DataBuffer> body) {
             return Mono.defer(() -> {
-                final BodyWriter writer = new BodyWriter();
+                final ResponseUsageExtractor extractor = new ResponseUsageExtractor(isEventStream());
                 final GzipStreamDecoder decoder = createDecoder();
-                return super.writeWith(appendResponse(body, writer, decoder))
-                        .doFinally(signal -> finishResponse(writer, decoder));
+                return super.writeWith(appendResponse(body, extractor, decoder))
+                        .doFinally(signal -> finishResponse(extractor, decoder));
             });
         }
 
@@ -242,16 +266,22 @@ public class AiTokenLimiterPlugin extends AbstractShenyuPlugin {
         @NonNull
         public Mono<Void> writeAndFlushWith(@NonNull final Publisher<? extends Publisher<? extends DataBuffer>> body) {
             return Mono.defer(() -> {
-                final BodyWriter writer = new BodyWriter();
+                final ResponseUsageExtractor extractor = new ResponseUsageExtractor(isEventStream());
                 final GzipStreamDecoder decoder = createDecoder();
                 Flux<? extends Publisher<? extends DataBuffer>> intercepted = Flux.from(body)
-                        .map(inner -> appendResponse(inner, writer, decoder));
+                        .map(inner -> appendResponse(inner, extractor, decoder));
                 return super.writeAndFlushWith(intercepted)
-                        .doFinally(signal -> finishResponse(writer, decoder));
+                        .doFinally(signal -> finishResponse(extractor, decoder));
             });
         }
 
-        private GzipStreamDecoder createDecoder() {
+        private boolean isEventStream() {
+            MediaType contentType = serverHttpResponse.getHeaders().getContentType();
+            return Objects.nonNull(contentType) && MediaType.TEXT_EVENT_STREAM.isCompatibleWith(contentType);
+        }
+
+        // Package-visible so tests can substitute a decoder and verify its lifecycle.
+        GzipStreamDecoder createDecoder() {
             HttpHeaders headers = serverHttpResponse.getHeaders();
             boolean isGzip = headers.containsKey(Constants.CONTENT_ENCODING)
                     && headers.getFirst(Constants.CONTENT_ENCODING)
@@ -261,7 +291,7 @@ public class AiTokenLimiterPlugin extends AbstractShenyuPlugin {
 
         @NonNull
         private Flux<? extends DataBuffer> appendResponse(final Publisher<? extends DataBuffer> body,
-                                                        final BodyWriter writer, final GzipStreamDecoder decoder) {
+                                                        final ResponseUsageExtractor extractor, final GzipStreamDecoder decoder) {
             return Flux.<DataBuffer>from(body)
                     .doOnNext(buffer -> {
                         try (DataBuffer.ByteBufferIterator it = buffer.readableByteBuffers()) {
@@ -270,9 +300,16 @@ public class AiTokenLimiterPlugin extends AbstractShenyuPlugin {
                                 byte[] inBytes = new byte[ro.remaining()];
                                 ro.get(inBytes);
 
-                                byte[] processedBytes = Objects.nonNull(decoder) ? decoder.decode(inBytes) : inBytes;
-                                if (processedBytes.length > 0) {
-                                    processChunk(processedBytes, writer);
+                                if (Objects.nonNull(decoder)) {
+                                    // Push bounded slices straight into the extractor; once its budget
+                                    // is exhausted the decoder stops inflating, and later chunks skip
+                                    // decompression entirely. Forwarded bytes are untouched either way.
+                                    decoder.decode(inBytes, slice -> {
+                                        extractor.accept(slice);
+                                        return extractor.isActive();
+                                    });
+                                } else {
+                                    extractor.accept(inBytes);
                                 }
                             });
                         } catch (Exception e) {
@@ -281,60 +318,31 @@ public class AiTokenLimiterPlugin extends AbstractShenyuPlugin {
                     });
         }
 
-        private void finishResponse(final BodyWriter writer, final GzipStreamDecoder decoder) {
+        private void finishResponse(final ResponseUsageExtractor extractor, final GzipStreamDecoder decoder) {
             if (Objects.nonNull(decoder)) {
                 decoder.close();
             }
-            if (!streamingUsageRecorded.get()) {
-                String sse = writer.output();
-                long usageTokens = extractUsageTokensFromSse(sse);
-                tokensRecorder.accept(usageTokens);
-            }
-        }
-
-        private void processChunk(final byte[] processedBytes, final BodyWriter writer) {
-            String chunk = new String(processedBytes, StandardCharsets.UTF_8);
-            for (String line : SSE_LINE_PATTERN.split(chunk)) {
-                if (!line.startsWith("data:")) {
-                    continue;
-                }
-                String payload = line.substring("data:".length()).trim();
-                if (payload.isEmpty() || "[DONE]".equals(payload)) {
-                    continue;
-                }
-                if (!payload.startsWith("{")) {
-                    continue;
-                }
-                try {
-                    JsonNode node = MAPPER.readTree(payload);
-                    JsonNode usage = usageOf(node);
-                    JsonNode outputTokens = Objects.isNull(usage) ? null : outputTokensOf(usage);
-                    if (Objects.nonNull(outputTokens)) {
-                        tokensRecorder.accept(outputTokens.asLong());
-                        streamingUsageRecorded.set(true);
-                    }
-                } catch (Exception e) {
-                    LOG.error("Failed to parse AI response JSON payload", e);
-                }
-            }
-            writer.write(ByteBuffer.wrap(processedBytes));
+            // every terminal signal yields exactly one outcome: a reported count, or an
+            // explicitly unknown/invalid/limited one — never a silent omission
+            usageRecorder.accept(extractor.finishOutcome());
         }
 
         /**
-         * Locate the usage object of a payload: Chat payloads carry it at the root, while a Responses terminal event
-         * carries it inside its {@code response} object.
+         * Locate the usage object of a payload. Chat and complete Responses payloads carry it at the root, while a
+         * Responses terminal event carries it inside its {@code response} object.
          *
          * @param node parsed payload of a stream event or a complete body
-         * @return the usage object, or null when the payload reports none
+         * @param eventStream whether the payload is an SSE event
+         * @return the usage node, or null when the payload reports none
          */
-        private JsonNode usageOf(final JsonNode node) {
+        private static JsonNode usageOf(final JsonNode node, final boolean eventStream) {
             JsonNode usage = node.get(Constants.USAGE);
-            if (Objects.isNull(usage)) {
-                // Chat never uses a top-level "response" field, so the fallback cannot shadow a Chat payload.
+            if (Objects.isNull(usage) && eventStream) {
                 JsonNode responsesEvent = node.get(RESPONSES_EVENT_OBJECT);
-                usage = Objects.isNull(responsesEvent) ? null : responsesEvent.get(Constants.USAGE);
+                usage = Objects.nonNull(responsesEvent) && responsesEvent.isObject()
+                        ? responsesEvent.get(Constants.USAGE) : null;
             }
-            return Objects.nonNull(usage) && usage.isObject() ? usage : null;
+            return usage;
         }
 
         /**
@@ -343,73 +351,184 @@ public class AiTokenLimiterPlugin extends AbstractShenyuPlugin {
          * @param usage usage object of a Chat or Responses payload
          * @return the reported output tokens, or null when the object has neither field
          */
-        private JsonNode outputTokensOf(final JsonNode usage) {
+        private static JsonNode outputTokensOf(final JsonNode usage) {
             if (usage.has(Constants.COMPLETION_TOKENS)) {
                 return usage.get(Constants.COMPLETION_TOKENS);
             }
             return usage.has(Constants.OUTPUT_TOKENS) ? usage.get(Constants.OUTPUT_TOKENS) : null;
         }
 
-        private long extractUsageTokensFromSse(final String sse) {
-            // The usage of a body is reported once, at its end, so the last match of either field is the count.
-            Matcher matcher = OUTPUT_TOKENS_PATTERN.matcher(sse);
-            long last = 0L;
-            while (matcher.find()) {
-                last = Long.parseLong(matcher.group(1));
+        /**
+         * Bounded response usage extractor for complete JSON bodies and incrementally framed SSE events.
+         */
+        static final class ResponseUsageExtractor {
+
+            private final boolean eventStream;
+
+            private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+
+            private final StringBuilder event = new StringBuilder();
+
+            private boolean carriageReturn;
+
+            private boolean stopped;
+
+            private boolean invalid;
+
+            private AiUsage.Status failureStatus;
+
+            private boolean finished;
+
+            private int eventBytes;
+
+            private Long outputTokens;
+
+            ResponseUsageExtractor(final boolean eventStream) {
+                this.eventStream = eventStream;
             }
-            return last;
-        }
 
-    }
-
-    static class BodyWriter {
-
-        private static final int MAX_BUFFER_SIZE = 64 * 1024;
-
-        private final byte[] bytes;
-
-        private int size;
-
-        private final AtomicBoolean isClosed = new AtomicBoolean(false);
-
-        BodyWriter() {
-            this(MAX_BUFFER_SIZE);
-        }
-
-        BodyWriter(final int maxBufferSize) {
-            if (maxBufferSize <= 0) {
-                throw new IllegalArgumentException("maxBufferSize must be greater than zero");
+            synchronized boolean isActive() {
+                return !stopped && !invalid && !finished;
             }
-            this.bytes = new byte[maxBufferSize];
-        }
 
-        void write(final ByteBuffer source) {
-            if (isClosed.get() || !source.hasRemaining()) {
-                return;
+            synchronized void accept(final byte[] bytes) {
+                if (stopped || invalid || finished) {
+                    return;
+                }
+                try {
+                    if (!eventStream) {
+                        if (bytes.length > MAX_USAGE_PAYLOAD_SIZE - buffer.size()) {
+                            invalidate(AiUsage.Status.LIMIT_EXCEEDED);
+                        } else {
+                            buffer.writeBytes(bytes);
+                        }
+                        return;
+                    }
+                    for (byte value : bytes) {
+                        if (stopped || invalid) {
+                            break;
+                        }
+                        if (carriageReturn && value == '\n') {
+                            carriageReturn = false;
+                            continue;
+                        }
+                        carriageReturn = false;
+                        if (++eventBytes > MAX_USAGE_PAYLOAD_SIZE) {
+                            invalidate(AiUsage.Status.LIMIT_EXCEEDED);
+                            break;
+                        }
+                        if (value == '\r' || value == '\n') {
+                            readLine();
+                            carriageReturn = value == '\r';
+                        } else {
+                            buffer.write(value);
+                        }
+                    }
+                } catch (Exception ignored) {
+                    invalidate(AiUsage.Status.INVALID);
+                }
             }
-            int incomingSize = source.remaining();
-            if (incomingSize >= bytes.length) {
-                source.position(source.limit() - bytes.length);
-                source.get(bytes);
-                size = bytes.length;
-                return;
-            }
-            int overflow = Math.max(0, size + incomingSize - bytes.length);
-            if (overflow > 0) {
-                System.arraycopy(bytes, overflow, bytes, 0, size - overflow);
-                size -= overflow;
-            }
-            source.get(bytes, size, incomingSize);
-            size += incomingSize;
-        }
 
-        boolean isEmpty() {
-            return size == 0;
-        }
+            /**
+             * One outcome per observed response: a reported count, or an explicitly
+             * unavailable usage with its fixed reason — size limit, malformed data, or
+             * unknown (missing usage and observations that ended before any usage arrived,
+             * including cancellations). Known zero stays a reported zero.
+             *
+             * @return the usage outcome of this response
+             */
+            synchronized AiUsage finishOutcome() {
+                if (finished) {
+                    return AiUsage.UNKNOWN;
+                }
+                finished = true;
+                if (!invalid && !eventStream && buffer.size() > 0) {
+                    try {
+                        capture(MAPPER.readTree(buffer.toByteArray()));
+                    } catch (Exception ignored) {
+                        invalidate(AiUsage.Status.INVALID);
+                    }
+                }
+                AiUsage outcome;
+                if (invalid) {
+                    outcome = new AiUsage(null, null, null,
+                            Objects.nonNull(failureStatus) ? failureStatus : AiUsage.Status.INVALID);
+                } else if (Objects.nonNull(outputTokens)) {
+                    outcome = new AiUsage(null, outputTokens, null, AiUsage.Status.REPORTED);
+                } else {
+                    outcome = AiUsage.UNKNOWN;
+                }
+                clear();
+                return outcome;
+            }
 
-        String output() {
-            isClosed.compareAndSet(false, true);
-            return new String(bytes, 0, size, StandardCharsets.UTF_8);
+            private void readLine() throws IOException {
+                String text = StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(buffer.toByteArray())).toString();
+                buffer.reset();
+                if (text.isEmpty()) {
+                    dispatch();
+                    eventBytes = 0;
+                } else if ("data".equals(text) || text.startsWith("data:")) {
+                    String value = "data".equals(text) ? "" : text.substring("data:".length());
+                    event.append(value.startsWith(" ") ? value.substring(1) : value).append('\n');
+                }
+            }
+
+            private void dispatch() throws IOException {
+                if (event.isEmpty()) {
+                    return;
+                }
+                String payload = event.substring(0, event.length() - 1);
+                event.setLength(0);
+                if ("[DONE]".equals(payload)) {
+                    stopped = true;
+                } else {
+                    capture(MAPPER.readTree(payload));
+                }
+            }
+
+            private void capture(final JsonNode root) {
+                if (Objects.isNull(root) || !root.isObject()) {
+                    invalidate(AiUsage.Status.INVALID);
+                    return;
+                }
+                JsonNode usage = usageOf(root, eventStream);
+                if (Objects.isNull(usage) || usage.isNull()) {
+                    return;
+                }
+                if (!usage.isObject()) {
+                    invalidate(AiUsage.Status.INVALID);
+                    return;
+                }
+                JsonNode outputTokenNode = outputTokensOf(usage);
+                if (Objects.isNull(outputTokenNode)) {
+                    outputTokens = null;
+                    return;
+                }
+                if (!outputTokenNode.isIntegralNumber() || !outputTokenNode.canConvertToLong()
+                        || outputTokenNode.longValue() < 0) {
+                    invalidate(AiUsage.Status.INVALID);
+                    return;
+                }
+                outputTokens = outputTokenNode.longValue();
+            }
+
+            private void invalidate(final AiUsage.Status reason) {
+                if (!invalid) {
+                    invalid = true;
+                    failureStatus = reason;
+                }
+                outputTokens = null;
+                clear();
+            }
+
+            private void clear() {
+                buffer.reset();
+                event.setLength(0);
+            }
         }
     }
 }

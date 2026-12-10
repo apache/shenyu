@@ -24,7 +24,7 @@ import java.util.stream.Stream;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
 import org.apache.shenyu.sdk.spring.factory.AnnotatedParameterProcessor;
-import org.junit.Assert;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -75,7 +75,7 @@ public class PathVariableParameterProcessorTest {
         when(method.getName()).thenReturn("controllerMethod");
         template.setMethod(method);
 
-        Assert.assertThrows(IllegalStateException.class, () -> processor.processArgument(request, path, ""));
+        assertThrows(IllegalStateException.class, () -> processor.processArgument(request, path, ""));
     }
 
     @ParameterizedTest

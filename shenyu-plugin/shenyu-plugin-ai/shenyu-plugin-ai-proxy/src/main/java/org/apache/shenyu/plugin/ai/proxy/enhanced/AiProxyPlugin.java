@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced;
 
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.AgentRequestContext;
+import org.apache.shenyu.common.dto.ProxyApiKeyData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
@@ -28,15 +29,20 @@ import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AgentRuntimeMetrics;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
+import org.apache.shenyu.plugin.ai.common.view.AiRequestViewOperations;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiProxyApiKeyCache;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScope;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScopeResolver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiObservationSupport;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyConfigService;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiObservationSupport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.api.credential.PreparedOutboundCredential;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
-import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
+import org.apache.shenyu.plugin.base.utils.AiPassthroughPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
@@ -49,11 +55,9 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
-import java.util.HashSet;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * Terminal AI proxy gateway boundary backed exclusively by AiProxyEngine.
@@ -63,9 +67,6 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
     private static final Logger LOG = LoggerFactory.getLogger(AiProxyPlugin.class);
 
     private static final int MAX_REQUEST_BODY_SIZE_BYTES = 5 * 1024 * 1024;
-
-    private static final Set<String> HOP_HEADERS = Set.of("connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-            "te", "trailer", "transfer-encoding", "upgrade");
 
     private static final AiProxyFailureMapper FAILURE_MAPPER = new AiProxyFailureMapper();
 
@@ -77,16 +78,34 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
 
     private final AiCallObserver observer;
 
+    private final AiResponseCacheScopeResolver cacheScopeResolver;
+
     public AiProxyPlugin(final AiProxyConfigService aiProxyConfigService, final AiProxyEngine aiProxyEngine, final AiProxyPluginHandler aiProxyPluginHandler) {
         this(aiProxyConfigService, aiProxyEngine, aiProxyPluginHandler, null);
     }
 
     public AiProxyPlugin(final AiProxyConfigService aiProxyConfigService, final AiProxyEngine aiProxyEngine,
                          final AiProxyPluginHandler aiProxyPluginHandler, final AiCallObserver observer) {
+        this(aiProxyConfigService, aiProxyEngine, aiProxyPluginHandler, observer, null);
+    }
+
+    /**
+     * Create a proxy with an explicit, application-owned cache authorization adapter.
+     *
+     * @param aiProxyConfigService configuration resolver
+     * @param aiProxyEngine exchange engine
+     * @param aiProxyPluginHandler synchronized configuration
+     * @param observer optional logical call observer
+     * @param cacheScopeResolver optional cache authorization adapter
+     */
+    public AiProxyPlugin(final AiProxyConfigService aiProxyConfigService, final AiProxyEngine aiProxyEngine,
+                         final AiProxyPluginHandler aiProxyPluginHandler, final AiCallObserver observer,
+                         final AiResponseCacheScopeResolver cacheScopeResolver) {
         this.aiProxyConfigService = aiProxyConfigService;
         this.aiProxyEngine = aiProxyEngine;
         this.aiProxyPluginHandler = aiProxyPluginHandler;
         this.observer = observer;
+        this.cacheScopeResolver = cacheScopeResolver;
     }
 
     @Override
@@ -97,7 +116,7 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
             AiRequestObservation observation = Objects.nonNull(inherited) ? inherited
                     : new AiRequestObservation(observer, AiObservationSupport.context(view, selector.getId(), rule.getId()),
                             callback instanceof AgentRuntimeMetrics metrics ? metrics : AgentRuntimeMetrics.NOOP);
-            return executeRequest(exchange, selector)
+            return executeRequest(exchange, selector, rule, observation)
                     .doOnError(error -> observation.failure(AiObservationSupport.outcome(error)))
                     .onErrorResume(error -> handleFailure(exchange.getResponse(), error))
                     .doFinally(signal -> {
@@ -110,27 +129,42 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
         });
     }
 
-    private Mono<Void> executeRequest(final ServerWebExchange exchange, final SelectorData selector) {
+    private Mono<Void> executeRequest(final ServerWebExchange exchange, final SelectorData selector, final RuleData rule, final AiRequestObservation observation) {
         return Mono.defer(() -> {
-            AiProxyHandle handle = aiProxyPluginHandler.getSelectorCachedHandle()
-                    .obtainHandle(CacheKeyUtils.INST.getKey(selector.getId(), Constants.DEFAULT_RULE));
+            final AiProxyHandle handle;
+            try {
+                handle = aiProxyPluginHandler.resolveSelectorHandle(selector);
+            } catch (IllegalArgumentException invalidConfig) {
+                exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+                return exchange.getResponse().setComplete();
+            }
+            if (Objects.nonNull(handle) && handle.isPassthrough()) {
+                return forwardNative(exchange, handle, observation);
+            }
             final String realApiKey;
             if (Objects.nonNull(handle) && "true".equalsIgnoreCase(handle.getProxyEnabled())) {
                 String proxyKey = exchange.getRequest().getHeaders().getFirst(Constants.X_API_KEY);
-                realApiKey = Objects.isNull(proxyKey) || proxyKey.isEmpty() ? null
-                        : AiProxyApiKeyCache.getInstance().getRealApiKey(selector.getId(), proxyKey);
+                ProxyApiKeyData mapping = Objects.isNull(proxyKey) || proxyKey.isEmpty() ? null
+                        : AiProxyApiKeyCache.getInstance().getValidatedMapping(selector.getId(), proxyKey);
+                realApiKey = Objects.isNull(mapping) ? null : mapping.getRealApiKey();
                 if (Objects.isNull(realApiKey)) {
                     exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
                     return exchange.getResponse().setComplete();
                 }
+                observation.updateContext(observation.getContext().withApiKeyId(mapping.getId()));
             } else {
                 realApiKey = null;
             }
             AiCommonConfig config = aiProxyConfigService.resolvePrimaryConfig(handle);
             if (Objects.nonNull(realApiKey)) {
                 config.setApiKey(realApiKey);
+                ProxyApiKeyData mapping = AiProxyApiKeyCache.getInstance()
+                        .getValidatedMapping(selector.getId(), exchange.getRequest().getHeaders().getFirst(Constants.X_API_KEY));
+                if (Objects.nonNull(mapping)) {
+                    observation.updateContext(observation.getContext().withApiKeyId(mapping.getId()));
+                }
             }
-            return DataBufferUtils.join(exchange.getRequest().getBody(), MAX_REQUEST_BODY_SIZE_BYTES)
+            Supplier<Mono<Void>> forward = () -> DataBufferUtils.join(exchange.getRequest().getBody(), MAX_REQUEST_BODY_SIZE_BYTES)
                     .switchIfEmpty(Mono.error(new ShenyuException("AI request body must not be empty")))
                     .flatMap(buffer -> {
                         final String body;
@@ -139,33 +173,62 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
                         } finally {
                             DataBufferUtils.release(buffer);
                         }
-                        Optional<AiCommonConfig> fallback = aiProxyConfigService.resolveDynamicFallbackConfig(config, body)
+                        // the body about to be decoded is authoritative; publishing it keeps the
+                        // view generation current and makes stale consumer inspections observable
+                        AiRequestViewOperations.ensurePublished(exchange, body, PluginEnum.AI_PROXY.getName());
+                        Optional<AiCommonConfig> fallback = aiProxyConfigService.resolveDynamicFallbackConfig(config, handle, body)
                                 .or(() -> aiProxyConfigService.resolveAdminFallbackConfig(config, handle));
-                        return aiProxyEngine.execute(body, config, fallback, response -> writeResponse(exchange.getResponse(), response));
+                        return cacheScope(exchange, selector, rule).flatMap(scope ->
+                                aiProxyEngine.execute(body, config, fallback, response -> writeResponse(exchange.getResponse(), response, observation))
+                                        .contextWrite(context -> scope.map(value -> context.put(AiResponseCacheScope.REACTOR_KEY, value))
+                                                .orElseGet(() -> context.delete(AiResponseCacheScope.REACTOR_KEY))));
                     });
+            if (AiSelectorCredentials.managed(handle)) {
+                return Mono.using(() -> aiProxyPluginHandler.acquireCredential(selector, handle, config),
+                        lease -> lease.apply(key -> {
+                            config.setApiKey(key);
+                            return forward.get();
+                        }), PreparedOutboundCredential.Lease::close);
+            }
+            return forward.get();
         });
     }
 
-    private Mono<Void> writeResponse(final ServerHttpResponse response, final AiUpstreamResponse upstream) {
+    private Mono<Void> forwardNative(final ServerWebExchange exchange, final AiProxyHandle handle, final AiRequestObservation observation) {
+        if (AiPassthroughPolicy.isIncompatible(exchange)) {
+            exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+            return exchange.getResponse().setComplete();
+        }
+        AiPassthroughRequest request = AiPassthroughRequest.from(exchange.getRequest(), handle);
+        return aiProxyEngine.forwardNative(request.upstream(), exchange.getRequest().getBody(), request.protocol(), observation,
+                upstream -> writeResponse(exchange.getResponse(), upstream, observation));
+    }
+
+    private Mono<Optional<AiResponseCacheScope>> cacheScope(final ServerWebExchange exchange, final SelectorData selector, final RuleData rule) {
+        if (Objects.isNull(cacheScopeResolver) || !org.springframework.http.HttpMethod.POST.equals(exchange.getRequest().getMethod())
+                || !exchange.getRequest().getCookies().isEmpty()
+                || exchange.getRequest().getHeaders().containsKey("Cache-Control")
+                || exchange.getRequest().getHeaders().containsKey("Pragma")) {
+            return Mono.just(Optional.empty());
+        }
+        return Mono.defer(() -> cacheScopeResolver.resolve(exchange, selector.getId(), rule.getId()))
+                .map(scope -> Optional.of(new AiResponseCacheScope(scope.tenant(), scope.subject(), scope.accessScope(),
+                        scope.policyRevision(), scope.promptVersion(), selector.getId(), rule.getId())))
+                .defaultIfEmpty(Optional.empty());
+    }
+
+    private Mono<Void> writeResponse(final ServerHttpResponse response, final AiUpstreamResponse upstream, final AiRequestObservation observation) {
         response.setStatusCode(HttpStatusCode.valueOf(upstream.getStatusCode()));
-        Set<String> excluded = new HashSet<>(HOP_HEADERS);
-        upstream.getHeaders().forEach((name, values) -> {
-            if ("connection".equalsIgnoreCase(name)) {
-                values.forEach(value -> {
-                    for (String token : value.split(",")) {
-                        excluded.add(token.trim().toLowerCase(Locale.ROOT));
-                    }
-                });
-            }
-        });
-        upstream.getHeaders().forEach((name, values) -> {
-            if (!excluded.contains(name.toLowerCase(Locale.ROOT))) {
-                response.getHeaders().put(name, values);
-            }
-        });
+        AiPassthroughRequest.copyEndToEndHeaders(upstream.getHeaders(), response.getHeaders());
         Flux<DataBuffer> body = upstream.getBody().map(bytes -> response.bufferFactory().wrap(bytes))
-                .doOnDiscard(DataBuffer.class, DataBufferUtils::release);
-        return response.writeAndFlushWith(body.map(buffer -> Mono.just(buffer).doOnDiscard(DataBuffer.class, DataBufferUtils::release)));
+                .doOnDiscard(DataBuffer.class, DataBufferUtils::release)
+                .doOnCancel(observation::downstreamDisconnected);
+        // the body subscription and the outer writing publisher terminate independently: the first
+        // one observes a peer that stopped consuming, the second one reports how the write ended,
+        // so an aborted or failed write is never inferred from a normal outer completion alone
+        return response.writeAndFlushWith(body.map(buffer -> Mono.just(buffer).doOnDiscard(DataBuffer.class, DataBufferUtils::release)))
+                .doOnCancel(observation::downstreamDisconnected)
+                .doOnError(ignored -> observation.downstreamWriteFailed());
     }
 
     private Mono<Void> handleFailure(final ServerHttpResponse response, final Throwable error) {

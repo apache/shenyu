@@ -17,7 +17,14 @@
 
 package org.apache.shenyu.plugin.logging.console;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
+import org.apache.shenyu.plugin.logging.console.handler.LoggingConsolePluginDataHandler;
+import org.apache.shenyu.plugin.logging.common.handler.AbstractLogPluginDataHandler;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
@@ -26,9 +33,14 @@ import org.apache.shenyu.plugin.logging.desensitize.api.factory.DataDesensitizeF
 import org.apache.shenyu.plugin.logging.desensitize.api.matcher.KeyWordMatch;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.mock.http.server.reactive.MockServerHttpResponse;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
@@ -43,11 +55,13 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -98,6 +112,59 @@ public final class LoggingConsolePluginTest {
         StepVerifier.create(result).expectSubscription().verifyComplete();
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testCredentialHeadersAndConfigReload(final boolean error) {
+        final String pluginId = "console-credential-test";
+        final LoggingConsolePluginDataHandler handler = new LoggingConsolePluginDataHandler();
+        final PluginData data = new PluginData();
+        data.setId(pluginId);
+        data.setEnabled(true);
+        data.setConfig("{\"maskedHeaders\":[\"X-Api-Key\"]}");
+        handler.handlerPlugin(data);
+        final SelectorData selector = new SelectorData();
+        selector.setPluginId(pluginId);
+        try {
+            final AtomicReference<StringBuilder> logged = new AtomicReference<>();
+            final MockServerWebExchange credentialExchange = MockServerWebExchange.from(MockServerHttpRequest.get("/")
+                    .header("aUtHoRiZaTiOn", "request-secret").header("X-Api-Key", "custom-secret").build());
+            final Mono<Void> execution = loggingConsolePlugin.doExecute(credentialExchange, decorated -> {
+                assertEquals("request-secret", decorated.getRequest().getHeaders().getFirst("Authorization"));
+                decorated.getResponse().getHeaders().add("Set-Cookie", "response-secret");
+                logged.set((StringBuilder) ReflectionTestUtils.getField(decorated.getResponse(), "logInfo"));
+                data.setConfig("{\"maskCredentialHeaders\":false}");
+                handler.handlerPlugin(data);
+                return error ? Mono.error(new IllegalStateException("failure"))
+                        : decorated.getResponse().writeWith(Mono.just(decorated.getResponse().bufferFactory().wrap(new byte[] {1})));
+            }, selector, ruleData);
+            if (error) {
+                assertThrows(IllegalStateException.class, execution::block);
+            } else {
+                execution.block();
+            }
+            assertTrue(logged.get().toString().contains("aUtHoRiZaTiOn: ***"));
+            assertTrue(logged.get().toString().contains("X-Api-Key: ***"));
+            assertTrue(logged.get().toString().contains("Set-Cookie: ***"));
+            assertFalse(logged.get().toString().contains("secret"));
+            assertEquals("response-secret", credentialExchange.getResponse().getHeaders().getFirst("Set-Cookie"));
+            final MockServerWebExchange next = MockServerWebExchange.from(MockServerHttpRequest.get("/").header("Authorization", "visible").build());
+            loggingConsolePlugin.doExecute(next, decorated -> {
+                logged.set((StringBuilder) ReflectionTestUtils.getField(decorated.getResponse(), "logInfo"));
+                return Mono.empty();
+            }, selector, ruleData).block();
+            assertTrue(logged.get().toString().contains("Authorization: visible"));
+            data.setEnabled(false);
+            handler.handlerPlugin(data);
+            assertFalse(AbstractLogPluginDataHandler.getPluginGlobalConfigMap().containsKey(pluginId));
+            data.setEnabled(true);
+            handler.handlerPlugin(data);
+            handler.removePlugin(data);
+            assertFalse(AbstractLogPluginDataHandler.getPluginGlobalConfigMap().containsKey(pluginId));
+        } finally {
+            AbstractLogPluginDataHandler.getPluginGlobalConfigMap().remove(pluginId);
+        }
+    }
+
     @Test
     public void testDesensitizationAlgorithmIsIsolatedAcrossDecorators() {
         final String body = "{\"password\":\"secret\"}";
@@ -141,6 +208,39 @@ public final class LoggingConsolePluginTest {
         assertFalse(md5ResponseLog.toString().contains(replaceValue));
         assertTrue(replaceResponseLog.toString().contains(replaceValue));
         assertFalse(replaceResponseLog.toString().contains(md5Value));
+    }
+
+    @Test
+    public void testFlushedGroupsLogHeadersWithoutResponseBody() {
+        final Logger logger = (Logger) LoggerFactory.getLogger(LoggingConsolePlugin.class);
+        final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            final MockServerHttpResponse response = new MockServerHttpResponse();
+            response.setStatusCode(HttpStatus.ACCEPTED);
+            response.getHeaders().set(HttpHeaders.SET_COOKIE, "private-cookie");
+            final StringBuilder requestLog = new StringBuilder("POST /v1/chat/completions");
+            final LoggingConsolePlugin.LoggingServerHttpResponse decorator = loggingConsolePlugin.new LoggingServerHttpResponse(
+                    response, requestLog, false, new KeyWordMatch(Collections.emptySet()), null);
+            requestLog.append("private-prompt");
+            decorator.writeAndFlushWith(Flux.just(Mono.just(response.bufferFactory().wrap("first".getBytes(StandardCharsets.UTF_8))),
+                    Mono.just(response.bufferFactory().wrap("last".getBytes(StandardCharsets.UTF_8))))).block();
+
+            assertEquals("firstlast", response.getBodyAsString().block());
+            assertEquals(1, appender.list.size());
+            final String entry = appender.list.get(0).getFormattedMessage();
+            assertTrue(entry.contains("POST /v1/chat/completions"));
+            assertTrue(entry.contains("202"));
+            assertTrue(entry.contains("Set-Cookie: ***"));
+            assertFalse(entry.contains("private-cookie"));
+            assertFalse(entry.contains("first"));
+            assertFalse(entry.contains("last"));
+            assertFalse(entry.contains("private-prompt"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test

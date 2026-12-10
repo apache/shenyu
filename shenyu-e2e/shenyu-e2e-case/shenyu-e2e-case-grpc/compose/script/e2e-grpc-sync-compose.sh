@@ -16,17 +16,17 @@
 # limitations under the License.
 #
 
+# shellcheck source=.github/scripts/select-e2e-sync.sh
+source "$(dirname "$0")/../../../../../.github/scripts/select-e2e-sync.sh"
+
 # init kubernetes for mysql
 SHENYU_TESTCASE_DIR=$(dirname "$(dirname "$(dirname "$(dirname "$0")")")")
-bash "${SHENYU_TESTCASE_DIR}"/k8s/script/storage/storage_init_mysql.sh
+bash "${SHENYU_TESTCASE_DIR}"/k8s/script/storage/storage_init_mysql.sh || exit $?
 
 # init register center
 CUR_PATH=$(readlink -f "$(dirname "$0")")
 PRGDIR=$(dirname "$CUR_PATH")
 # init shenyu sync
-SYNC_ARRAY=("websocket" "http" "zookeeper")
-#SYNC_ARRAY=("websocket" "nacos")
-#MIDDLEWARE_SYNC_ARRAY=("zookeeper" "etcd" "nacos")
 
 docker network create -d bridge shenyu
 
@@ -36,9 +36,7 @@ for sync in "${SYNC_ARRAY[@]}"; do
   docker compose -f "$SHENYU_TESTCASE_DIR"/compose/sync/shenyu-sync-"${sync}".yml up -d --quiet-pull
   sh "$SHENYU_TESTCASE_DIR"/k8s/script/healthcheck.sh http://localhost:31095/actuator/health
   sh "$SHENYU_TESTCASE_DIR"/k8s/script/healthcheck.sh http://localhost:31195/actuator/health
-  docker compose -f "${PRGDIR}"/shenyu-examples-grpc-compose.yml up -d --quiet-pull
-  sh "$SHENYU_TESTCASE_DIR"/k8s/script/healthcheck.sh http://localhost:30290/actuator/health
-  sleep 10s
+  docker compose -f "${PRGDIR}"/grpc-fixture-compose.yml up --build --wait --quiet-pull || exit 1
   docker ps -a
   ## run e2e-test
   ./mvnw -B -f ./shenyu-e2e/pom.xml -pl shenyu-e2e-case/shenyu-e2e-case-grpc -am test
@@ -52,12 +50,12 @@ for sync in "${SYNC_ARRAY[@]}"; do
     echo "shenyu-bootstrap log:"
     echo "------------------"
     docker compose -f "$SHENYU_TESTCASE_DIR"/compose/sync/shenyu-sync-"${sync}".yml logs shenyu-bootstrap
-    echo "shenyu-examples-grpc log:"
+    echo "gRPC fixture log:"
     echo "------------------"
-    docker compose -f "${PRGDIR}"/shenyu-examples-grpc-compose.yml logs shenyu-examples-grpc
+    docker compose -f "${PRGDIR}"/grpc-fixture-compose.yml logs grpc-fixture
     exit 1
   fi
   docker compose -f "$SHENYU_TESTCASE_DIR"/compose/sync/shenyu-sync-"${sync}".yml down
-  docker compose -f "${PRGDIR}"/shenyu-examples-grpc-compose.yml down
+  docker compose -f "${PRGDIR}"/grpc-fixture-compose.yml down
   echo "[Remove ${sync} synchronous] delete shenyu-admin-${sync}.yml shenyu-bootstrap-${sync}.yml "
 done
