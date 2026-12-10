@@ -209,14 +209,24 @@ public class LocalPluginController {
                 properties.setProperty("warmup", String.valueOf(up.getWarmup()));
                 properties.setProperty("upstreamHost", String.valueOf(up.getUpstreamHost()));
                 properties.setProperty("healthCheckEnabled", String.valueOf(up.isHealthCheckEnabled()));
-                upstreamData.setDateUpdated(Optional.of(up.getTimestamp()).map(Timestamp::new).orElse(new Timestamp(System.currentTimeMillis())));
+                upstreamData.setDateUpdated(registeredAt(up));
                 upstreamData.setProps(GsonUtils.getInstance().toJson(properties));
-                upstreamData.setDateCreated(Optional.of(up.getTimestamp()).map(Timestamp::new).orElse(new Timestamp(System.currentTimeMillis())));
+                upstreamData.setDateCreated(registeredAt(up));
                 return upstreamData;
             }).collect(Collectors.toList());
             discoverySyncData.setUpstreamDataList(discoveryUpstreamDataList);
             discoveryUpstreamDataSubscriber.onSubscribe(discoverySyncData);
         }
+    }
+
+    /**
+     * The timestamp of an upstream is a primitive long, so an upstream whose handle carries none arrives with 0.
+     *
+     * @param upstream the upstream of the selector handle
+     * @return the time the upstream was registered, or the current time when it has none
+     */
+    private static Timestamp registeredAt(final DivideUpstream upstream) {
+        return upstream.getTimestamp() > 0 ? new Timestamp(upstream.getTimestamp()) : new Timestamp(System.currentTimeMillis());
     }
 
     /**
