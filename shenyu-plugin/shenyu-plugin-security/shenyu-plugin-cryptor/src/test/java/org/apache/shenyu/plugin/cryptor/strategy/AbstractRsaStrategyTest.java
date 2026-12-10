@@ -66,7 +66,10 @@ class AbstractRsaStrategyTest {
      */
     private static final int OAEP_SHA256_PLAINTEXT_LIMIT = BLOCK_BYTES - 2 - 2 * 32;
 
-    private static final String PKCS1_TRANSFORMATION = "RSA/ECB/PKCS1Padding";
+    /**
+     * The cipher of the legacy padding scheme, declared by the strategy which ships it.
+     */
+    private static final String PKCS1_TRANSFORMATION = new RsaStrategy().transformation();
 
     private static final String OAEP_TRANSFORMATION = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding";
 

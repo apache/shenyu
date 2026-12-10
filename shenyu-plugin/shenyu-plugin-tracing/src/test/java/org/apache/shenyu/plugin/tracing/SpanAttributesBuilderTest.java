@@ -226,6 +226,18 @@ public class SpanAttributesBuilderTest {
     }
 
     @ParameterizedTest
+    @ValueSource(ints = {408, 504})
+    public void testATimeoutStatusIsAnErrorSpanEvenWhenTheFailureIsNotATimeout(final int code) {
+        // a retry gives up with 408 without a timeout exception in the chain of causes
+        Throwable failure = new ResponseStatusException(HttpStatusCode.valueOf(code), "gave up");
+
+        SpanData span = outcome(exchange(null), failure);
+
+        Assertions.assertEquals(TracingConstants.ERROR_TYPE_TIMEOUT, span.getAttributes().get(ERROR_TYPE));
+        Assertions.assertEquals(StatusCode.ERROR, span.getStatus().getStatusCode());
+    }
+
+    @ParameterizedTest
     @CsvSource({"302, false", "399, false", "400, true", "499, true", "500, false"})
     public void testAFailureIsNoErrorSpanOnlyForAStatusCodeFrom400To499(final int code, final boolean clientError) {
         Throwable failure = new ResponseStatusException(HttpStatusCode.valueOf(code), "failed");
