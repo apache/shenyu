@@ -54,6 +54,7 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.time.Duration;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -203,21 +204,15 @@ public final class Resilience4JPluginTest {
 
     @Test
     public void removeSelectorClearsDefaultRuleLimiterTest() {
-        SelectorData selectorData = setUpNonContinuedSelector("removedNonContinuedSelector");
-        RuleData defaultRule = defaultRuleOf(selectorData);
-        String key = CacheKeyUtils.INST.getKey(defaultRule);
-        try {
-            StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, defaultRule)).expectSubscription().verifyComplete();
-            RateLimiter registered = Resilience4JRegistryFactory.rateLimiter(key, RateLimiterConfig.ofDefaults());
-            // the request registered it: the refresh period is the one of the default handle, not the resilience4j default
-            assertEquals(Duration.ofMillis(Constants.LIMIT_REFRESH_PERIOD), registered.getRateLimiterConfig().getLimitRefreshPeriod());
-            handler.removeSelector(selectorData);
-            assertNull(Resilience4JHandler.CACHED_HANDLE.get().obtainHandle(key));
-            // a leaked limiter would be returned as is, a removed one is created again
-            assertNotSame(registered, Resilience4JRegistryFactory.rateLimiter(key, RateLimiterConfig.ofDefaults()));
-        } finally {
-            handler.removeSelector(selectorData);
-        }
+        assertDefaultRuleLimiterClearedBy("removedNonContinuedSelector", handler::removeSelector);
+    }
+
+    @Test
+    public void continuedSelectorUpdateClearsDefaultRuleLimiterTest() {
+        assertDefaultRuleLimiterClearedBy("continuedAfterUpdateSelector", selectorData -> {
+            selectorData.setContinued(true);
+            handler.handlerSelector(selectorData);
+        });
     }
 
     @Test
@@ -242,6 +237,24 @@ public final class Resilience4JPluginTest {
         } finally {
             Resilience4JHandler.CACHED_HANDLE.get().removeHandle(key);
             Resilience4JRegistryFactory.remove(key);
+        }
+    }
+
+    private void assertDefaultRuleLimiterClearedBy(final String selectorId, final Consumer<SelectorData> selectorChange) {
+        SelectorData selectorData = setUpNonContinuedSelector(selectorId);
+        RuleData defaultRule = defaultRuleOf(selectorData);
+        String key = CacheKeyUtils.INST.getKey(defaultRule);
+        try {
+            StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, defaultRule)).expectSubscription().verifyComplete();
+            RateLimiter registered = Resilience4JRegistryFactory.rateLimiter(key, RateLimiterConfig.ofDefaults());
+            // the request registered it: the refresh period is the one of the default handle, not the resilience4j default
+            assertEquals(Duration.ofMillis(Constants.LIMIT_REFRESH_PERIOD), registered.getRateLimiterConfig().getLimitRefreshPeriod());
+            selectorChange.accept(selectorData);
+            assertNull(Resilience4JHandler.CACHED_HANDLE.get().obtainHandle(key));
+            // a leaked limiter would be returned as is, a removed one is created again
+            assertNotSame(registered, Resilience4JRegistryFactory.rateLimiter(key, RateLimiterConfig.ofDefaults()));
+        } finally {
+            handler.removeSelector(selectorData);
         }
     }
 

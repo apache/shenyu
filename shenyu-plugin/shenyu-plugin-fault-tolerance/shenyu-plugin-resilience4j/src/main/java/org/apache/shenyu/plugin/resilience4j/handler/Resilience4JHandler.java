@@ -41,8 +41,13 @@ public class Resilience4JHandler implements PluginDataHandler {
     
     @Override
     public void handlerSelector(final SelectorData selectorData) {
-        if (!selectorData.getContinued()) {
-            CACHED_HANDLE.get().cachedHandle(defaultRuleKey(selectorData), Resilience4JHandle.newDefaultInstance());
+        String key = defaultRuleKey(selectorData);
+        if (selectorData.getContinued()) {
+            // a selector updated to continued no longer runs its default rule: drop the
+            // handle and the limiter registered under the default key, as removeSelector does
+            evict(key);
+        } else {
+            CACHED_HANDLE.get().cachedHandle(key, Resilience4JHandle.newDefaultInstance());
         }
     }
     
