@@ -46,6 +46,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -92,6 +93,10 @@ public class DeploymentPodDiscovery {
     private static final String WARN_KEY_READ_DEPLOYMENT = "read-deployment";
 
     private static final String WARN_KEY_LIST_FAILED = "list-pods-failed";
+
+    private static final String WARN_KEY_OVERDUE_PREFIX = "overdue:";
+
+    private static final String WARN_KEY_REPLICA_MISMATCH = "replica-mismatch";
 
     private final AppsV1Api appsV1Api;
 
@@ -184,10 +189,12 @@ public class DeploymentPodDiscovery {
         }
         Set<String> names = snapshot.activePodNames();
         if (names.isEmpty() || names.size() != expectedReplicas) {
-            LOG.warn("Deployment {}/{} owned active Pod count ({}) does not match spec.replicas ({}); skipping scale-down",
+            warnRateLimited(WARN_KEY_REPLICA_MISMATCH,
+                    "Deployment {}/{} owned active Pod count ({}) does not match spec.replicas ({}); skipping scale-down",
                     deploymentProperties.getNamespace(), deploymentProperties.getName(), names.size(), expectedReplicas);
             return Optional.empty();
         }
+        clearWarnState(WARN_KEY_REPLICA_MISMATCH);
         return Optional.of(names);
     }
 
@@ -202,10 +209,7 @@ public class DeploymentPodDiscovery {
             return roundState.snapshot;
         }
         PodSnapshot snapshot = enumerateOwnedPods(deployment);
-        if (Objects.nonNull(roundState)) {
-            roundState.snapshot = snapshot;
-            roundState.deploymentStamp = freshStamp;
-        }
+        cacheRoundSnapshot(snapshot, freshStamp);
         return snapshot;
     }
 
@@ -219,15 +223,21 @@ public class DeploymentPodDiscovery {
         clearWarnState(WARN_KEY_MISSING_CLIENT);
         V1Deployment deployment = readDeployment();
         if (Objects.isNull(deployment)) {
-            return PodSnapshot.unavailable();
+            PodSnapshot unavailable = PodSnapshot.unavailable();
+            cacheRoundSnapshot(unavailable, null);
+            return unavailable;
         }
         PodSnapshot snapshot = enumerateOwnedPods(deployment);
+        cacheRoundSnapshot(snapshot, DeploymentStamp.from(deployment));
+        return snapshot;
+    }
+
+    private void cacheRoundSnapshot(final PodSnapshot snapshot, final DeploymentStamp stamp) {
         RoundState roundState = currentRoundState();
         if (Objects.nonNull(roundState)) {
             roundState.snapshot = snapshot;
-            roundState.deploymentStamp = DeploymentStamp.from(deployment);
+            roundState.deploymentStamp = stamp;
         }
-        return snapshot;
     }
 
     private V1Deployment readDeployment() {
@@ -267,22 +277,23 @@ public class DeploymentPodDiscovery {
     }
 
     private PodSnapshot collectOwnedPodSnapshot(final String labelSelector) {
-        Set<String> podNames = new TreeSet<>();
-        boolean[] blockingTerminating = new boolean[1];
+        PodScanState state = new PodScanState(clock.instant());
+        lastWarnedAt.entrySet().removeIf(entry ->
+                entry.getKey().startsWith(WARN_KEY_OVERDUE_PREFIX) && !entry.getValue().plus(WARN_INTERVAL).isAfter(state.now));
         String continueToken = null;
-        Instant now = clock.instant();
         for (int page = 0; page < MAX_POD_LIST_PAGES; page++) {
             V1PodList podList = listPodsPage(labelSelector, continueToken);
             if (Objects.isNull(podList)) {
                 return PodSnapshot.unavailable();
             }
-            if (!appendOwnedPods(podList.getItems(), podNames, blockingTerminating, now)) {
+            if (!appendOwnedPods(podList.getItems(), state)) {
                 return PodSnapshot.unavailable();
             }
             String nextToken = nextContinueToken(podList.getMetadata(), continueToken);
             if (StringUtils.isBlank(nextToken)) {
                 clearWarnState(WARN_KEY_LIST_FAILED);
-                return new PodSnapshot(LookupStatus.OK, Collections.unmodifiableSet(podNames), blockingTerminating[0]);
+                lastWarnedAt.keySet().removeIf(key -> key.startsWith(WARN_KEY_OVERDUE_PREFIX) && !state.seenOverdueKeys.contains(key));
+                return new PodSnapshot(LookupStatus.OK, Collections.unmodifiableSet(state.activePodNames), state.blockingTerminating);
             }
             if (Objects.equals(continueToken, nextToken)) {
                 warnRateLimited(WARN_KEY_LIST_FAILED,
@@ -327,10 +338,7 @@ public class DeploymentPodDiscovery {
         }
     }
 
-    private boolean appendOwnedPods(final List<V1Pod> pods,
-                                    final Set<String> podNames,
-                                    final boolean[] blockingTerminating,
-                                    final Instant now) {
+    private boolean appendOwnedPods(final List<V1Pod> pods, final PodScanState state) {
         if (Objects.isNull(pods)) {
             return true;
         }
@@ -345,8 +353,8 @@ public class DeploymentPodDiscovery {
                         deploymentProperties.getNamespace());
                 return false;
             }
-            if (!classifyDeletionState(pod, podName, blockingTerminating, now)) {
-                podNames.add(podName);
+            if (!classifyDeletionState(pod, podName, state)) {
+                state.activePodNames.add(podName);
             }
         }
         return true;
@@ -354,17 +362,18 @@ public class DeploymentPodDiscovery {
 
     private boolean classifyDeletionState(final V1Pod pod,
                                           final String podName,
-                                          final boolean[] blockingTerminating,
-                                          final Instant now) {
+                                          final PodScanState state) {
         OffsetDateTime deletionTimestamp = pod.getMetadata().getDeletionTimestamp();
         if (Objects.isNull(deletionTimestamp)) {
             return false;
         }
         // Kubernetes sets deletionTimestamp to deletion request time + terminationGracePeriodSeconds.
-        if (!now.isAfter(deletionTimestamp.toInstant().plus(TERMINATION_OVERDUE_SLACK))) {
-            blockingTerminating[0] = true;
+        if (!state.now.isAfter(deletionTimestamp.toInstant().plus(TERMINATION_OVERDUE_SLACK))) {
+            state.blockingTerminating = true;
         } else {
-            warnRateLimited("overdue:" + podName,
+            String overdueKey = WARN_KEY_OVERDUE_PREFIX + podName;
+            state.seenOverdueKeys.add(overdueKey);
+            warnRateLimited(overdueKey,
                     "Ignoring overdue terminating Pod {} for {}/{} (deletionTimestamp={}, slack={}s)",
                     podName, deploymentProperties.getNamespace(), deploymentProperties.getName(),
                     deletionTimestamp, TERMINATION_OVERDUE_SLACK.toSeconds());
@@ -560,5 +569,20 @@ public class DeploymentPodDiscovery {
         private DeploymentStamp deploymentStamp;
 
         private PodSnapshot snapshot;
+    }
+
+    private static final class PodScanState {
+
+        private final Set<String> activePodNames = new TreeSet<>();
+
+        private final Set<String> seenOverdueKeys = new HashSet<>();
+
+        private final Instant now;
+
+        private boolean blockingTerminating;
+
+        private PodScanState(final Instant now) {
+            this.now = now;
+        }
     }
 }

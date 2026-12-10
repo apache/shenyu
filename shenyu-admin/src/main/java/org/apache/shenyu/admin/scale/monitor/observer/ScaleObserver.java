@@ -33,6 +33,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
@@ -47,6 +48,8 @@ public class ScaleObserver implements Observer {
 
     private static final String ACTIVE_STREAMS_METRIC = "active_streams";
 
+    private static final Duration WARN_INTERVAL = Duration.ofMinutes(5);
+
     private static final long MAX_FUTURE_SKEW_MS = 60_000L;
 
     private final KubernetesScaler kubernetesScaler;
@@ -58,6 +61,8 @@ public class ScaleObserver implements Observer {
     private final ScaleProperties scaleProperties;
 
     private final Clock clock;
+
+    private volatile Instant lastActiveStreamsWarnAt;
 
     private Instant startedAt;
 
@@ -253,10 +258,12 @@ public class ScaleObserver implements Observer {
                         ACTIVE_STREAMS_METRIC, scaleProperties.getActiveStreamsQuery(), activeStreamsMode)
                 : null;
         if (Objects.isNull(activeStreams) || isStale(activeStreams, now) || activeStreams.hasWarnings()) {
-            LOG.warn("Skipping scale-down: active_streams metric is missing, stale, warned, or failed to query "
-                    + "(check Prometheus reachability/scrape targets and verify gateway shenyu.metrics.enabled=true)");
+            warnActiveStreamsRateLimited(now,
+                    "Skipping scale-down: active_streams metric is missing, stale, warned, or failed to query "
+                            + "(check Prometheus reachability/scrape targets and verify gateway shenyu.metrics.enabled=true)");
             return true;
         }
+        lastActiveStreamsWarnAt = null;
         long threshold = scaleProperties.effectiveMaxActiveStreamsForScaleDown();
         if (activeStreams.value() > threshold) {
             LOG.info("Skipping scale-down: active SSE/WebSocket streams ({}) exceed maxActiveStreamsForScaleDown ({})",
@@ -273,11 +280,15 @@ public class ScaleObserver implements Observer {
         MetricData activeStreams = Objects.nonNull(metricsProvider)
                 ? metricsProvider.getCompleteActiveStreamsData(expectedPods, activeStreamsMode)
                 : null;
-        if (Objects.isNull(activeStreams) || isStale(activeStreams, clock.instant()) || activeStreams.hasWarnings()) {
-            LOG.warn("Skipping scale-down: active_streams metric is missing, incomplete, stale, warned, or failed to query "
-                    + "for Pods {} (check Prometheus reachability/scrape targets and verify gateway shenyu.metrics.enabled=true)", expectedPods);
+        Instant now = clock.instant();
+        if (Objects.isNull(activeStreams) || isStale(activeStreams, now) || activeStreams.hasWarnings()) {
+            warnActiveStreamsRateLimited(now,
+                    "Skipping scale-down: active_streams metric is missing, incomplete, stale, warned, or failed to query "
+                            + "for Pods {} (check Prometheus reachability/scrape targets and verify gateway shenyu.metrics.enabled=true)",
+                    expectedPods);
             return false;
         }
+        lastActiveStreamsWarnAt = null;
         long threshold = scaleProperties.effectiveMaxActiveStreamsForScaleDown();
         if (activeStreams.value() > threshold) {
             LOG.info("Skipping scale-down: active SSE/WebSocket streams ({}) across Pods {} exceed maxActiveStreamsForScaleDown ({})",
@@ -335,7 +346,7 @@ public class ScaleObserver implements Observer {
                 applied = kubernetesScaler.scaleByAction(action);
             }
             if (!applied) {
-                LOG.warn("scale action {} was not applied to the deployment", action.getActionType());
+                LOG.info("scale action {} was not applied to the deployment", action.getActionType());
             }
             return applied;
         } catch (Exception e) {
@@ -367,6 +378,13 @@ public class ScaleObserver implements Observer {
             return false;
         }
         return now.toEpochMilli() - reference.toEpochMilli() < windowMs;
+    }
+
+    private synchronized void warnActiveStreamsRateLimited(final Instant now, final String format, final Object... args) {
+        if (Objects.isNull(lastActiveStreamsWarnAt) || !now.isBefore(lastActiveStreamsWarnAt.plus(WARN_INTERVAL))) {
+            lastActiveStreamsWarnAt = now;
+            LOG.warn(format, args);
+        }
     }
 
     private record RoundSummary(boolean hasScaleUp,

@@ -46,8 +46,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -225,6 +227,86 @@ public final class DeploymentPodDiscoveryTest {
                 Optional.of(appsV1Api), Optional.empty(), deploymentProperties, scaleProperties);
         assertEquals(LookupStatus.UNAVAILABLE, noCore.listActivePodsForQuery().status());
         assertTrue(noCore.listPodNamesForScaleDown(deployment, 2).isEmpty());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testOverdueTerminatingWarnKeyIsPrunedAfterPodDisappears() throws Exception {
+        final V1Deployment deployment = deploymentWithSimpleSelector();
+        final OffsetDateTime overdueDeadline = OffsetDateTime.ofInstant(now.minusSeconds(120), ZoneOffset.UTC);
+        when(coreV1Api.listNamespacedPod(
+                eq(DEPLOY_NAMESPACE), isNull(), isNull(), isNull(), isNull(),
+                eq("app=gateway"), isNull(), isNull(), isNull(), isNull(), isNull(), isNull()))
+                .thenReturn(new V1PodList().items(List.of(
+                        ownedPod("gateway-6b9f7b5c8d-aaa11", DEPLOY_NAME, "6b9f7b5c8d", "Running", null),
+                        ownedPod("gateway-6b9f7b5c8d-stuck", DEPLOY_NAME, "6b9f7b5c8d", "Running", overdueDeadline))))
+                .thenReturn(new V1PodList().items(List.of(
+                        ownedPod("gateway-6b9f7b5c8d-aaa11", DEPLOY_NAME, "6b9f7b5c8d", "Running", null))));
+
+        final Optional<Set<String>> first = discovery.listPodNamesForScaleDown(deployment, 1);
+        assertTrue(first.isPresent());
+        final var field = DeploymentPodDiscovery.class.getDeclaredField("lastWarnedAt");
+        field.setAccessible(true);
+        final ConcurrentHashMap<String, Instant> warnMap = (ConcurrentHashMap<String, Instant>) field.get(discovery);
+        assertTrue(warnMap.containsKey("overdue:gateway-6b9f7b5c8d-stuck"));
+
+        final Optional<Set<String>> second = discovery.listPodNamesForScaleDown(deployment, 1);
+        assertTrue(second.isPresent());
+        assertFalse(warnMap.containsKey("overdue:gateway-6b9f7b5c8d-stuck"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testExpiredOverdueWarnKeysArePrunedEvenWhenLaterPageFails() throws Exception {
+        final V1Deployment deployment = deploymentWithSimpleSelector();
+        final OffsetDateTime overdueDeadline = OffsetDateTime.ofInstant(now.minusSeconds(120), ZoneOffset.UTC);
+        when(coreV1Api.listNamespacedPod(
+                eq(DEPLOY_NAMESPACE), isNull(), isNull(), isNull(), isNull(),
+                eq("app=gateway"), isNull(), isNull(), isNull(), isNull(), isNull(), isNull()))
+                .thenReturn(new V1PodList()
+                        .metadata(new V1ListMeta()._continue("page-2"))
+                        .items(List.of(ownedPod("gateway-6b9f7b5c8d-stuck1", DEPLOY_NAME, "6b9f7b5c8d", "Running", overdueDeadline))))
+                .thenReturn(new V1PodList()
+                        .metadata(new V1ListMeta()._continue("page-2"))
+                        .items(List.of(ownedPod("gateway-6b9f7b5c8d-stuck2", DEPLOY_NAME, "6b9f7b5c8d", "Running", overdueDeadline))));
+        when(coreV1Api.listNamespacedPod(
+                eq(DEPLOY_NAMESPACE), isNull(), isNull(), eq("page-2"), isNull(),
+                eq("app=gateway"), isNull(), isNull(), isNull(), isNull(), isNull(), isNull()))
+                .thenThrow(new ApiException(500, "temporary page-2 error"));
+
+        assertTrue(discovery.listPodNamesForScaleDown(deployment, 1).isEmpty());
+        final var field = DeploymentPodDiscovery.class.getDeclaredField("lastWarnedAt");
+        field.setAccessible(true);
+        final ConcurrentHashMap<String, Instant> warnMap = (ConcurrentHashMap<String, Instant>) field.get(discovery);
+        assertTrue(warnMap.containsKey("overdue:gateway-6b9f7b5c8d-stuck1"));
+
+        // Advance past WARN_INTERVAL; even if page-2 keeps failing, expired overdue keys are pruned.
+        now = now.plusSeconds(301);
+        assertTrue(discovery.listPodNamesForScaleDown(deployment, 1).isEmpty());
+        assertFalse(warnMap.containsKey("overdue:gateway-6b9f7b5c8d-stuck1"));
+        assertTrue(warnMap.containsKey("overdue:gateway-6b9f7b5c8d-stuck2"));
+    }
+
+    @Test
+    public void testReadDeploymentFailureCachesUnavailableInRoundScopeWithoutBlockingScaleDown() throws Exception {
+        final V1Deployment freshDeployment = deploymentWithSimpleSelector();
+        when(appsV1Api.readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null))
+                .thenThrow(new ApiException(500, "temporary error"));
+        when(coreV1Api.listNamespacedPod(
+                eq(DEPLOY_NAMESPACE), isNull(), isNull(), isNull(), isNull(),
+                eq("app=gateway"), isNull(), isNull(), isNull(), isNull(), isNull(), isNull()))
+                .thenReturn(new V1PodList().items(List.of(
+                        ownedPod("gateway-6b9f7b5c8d-aaa11", DEPLOY_NAME, "6b9f7b5c8d", "Running", null))));
+
+        try (DeploymentPodDiscovery.RoundScope ignored = discovery.openRoundScope()) {
+            assertEquals(LookupStatus.UNAVAILABLE, discovery.listActivePodsForQuery().status());
+            assertEquals(LookupStatus.UNAVAILABLE, discovery.listActivePodsForQuery().status());
+            final Optional<Set<String>> scaleDownPods = discovery.listPodNamesForScaleDown(freshDeployment, 1);
+            assertTrue(scaleDownPods.isPresent());
+            assertEquals(Set.of("gateway-6b9f7b5c8d-aaa11"), scaleDownPods.get());
+        }
+
+        verify(appsV1Api, times(1)).readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null);
     }
 
     private V1Deployment deploymentWithSelector() {

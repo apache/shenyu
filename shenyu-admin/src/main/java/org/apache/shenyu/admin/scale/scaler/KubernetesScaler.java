@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.scale.scaler;
 
+import io.kubernetes.client.openapi.ApiClient;
 import io.kubernetes.client.openapi.ApiException;
 import io.kubernetes.client.openapi.apis.AppsV1Api;
 import io.kubernetes.client.openapi.apis.CoreV1Api;
@@ -47,13 +48,13 @@ public class KubernetesScaler {
 
     private final AppsV1Api appsV1Api;
 
-    private final DeploymentPodDiscovery podDiscovery;
-
     private final DeploymentProperties deploymentProperties;
 
     private final ScaleProperties scaleProperties;
 
     private final boolean deriveDiscoveryFallback;
+
+    private volatile DeploymentPodDiscovery podDiscovery;
 
     public KubernetesScaler(final Optional<AppsV1Api> appsV1Api,
                             final DeploymentProperties deploymentProperties,
@@ -82,9 +83,8 @@ public class KubernetesScaler {
     }
 
     private static CoreV1Api deriveCoreV1Api(final AppsV1Api api) {
-        return Objects.nonNull(api) && Objects.nonNull(api.getApiClient())
-                ? new CoreV1Api(api.getApiClient())
-                : null;
+        ApiClient apiClient = Objects.nonNull(api) ? api.getApiClient() : null;
+        return Objects.nonNull(apiClient) ? new CoreV1Api(apiClient) : null;
     }
 
     /**
@@ -282,17 +282,20 @@ public class KubernetesScaler {
     }
 
     private DeploymentPodDiscovery resolvePodDiscovery() {
-        if (Objects.nonNull(podDiscovery)) {
+        DeploymentPodDiscovery existing = podDiscovery;
+        if (Objects.nonNull(existing) || !deriveDiscoveryFallback) {
+            return existing;
+        }
+        synchronized (this) {
+            if (Objects.isNull(podDiscovery)) {
+                podDiscovery = new DeploymentPodDiscovery(
+                        Optional.ofNullable(appsV1Api),
+                        Optional.ofNullable(deriveCoreV1Api(appsV1Api)),
+                        deploymentProperties,
+                        scaleProperties);
+            }
             return podDiscovery;
         }
-        if (!deriveDiscoveryFallback) {
-            return null;
-        }
-        return new DeploymentPodDiscovery(
-                Optional.ofNullable(appsV1Api),
-                Optional.ofNullable(deriveCoreV1Api(appsV1Api)),
-                deploymentProperties,
-                scaleProperties);
     }
 
     private boolean isDeploymentStableForScaleDown(final V1Deployment deployment, final int currentReplicas) {
