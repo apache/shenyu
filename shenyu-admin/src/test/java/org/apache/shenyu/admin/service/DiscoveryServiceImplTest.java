@@ -57,6 +57,7 @@ import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -622,6 +623,37 @@ public final class DiscoveryServiceImplTest {
         verify(discoveryMapper).insert(imported.capture());
         assertEquals("shared", imported.getValue().getDiscoveryName());
         assertEquals("local", imported.getValue().getDiscoveryType());
+    }
+
+    @Test
+    public void testListDataKeepsOneHandlerOfADiscoverySharedBySeveralProxySelectors() {
+        // each proxy selector that reuses a discovery gets its own discovery handler row
+        DiscoveryDO discovery = DiscoveryDO.builder().id("d").discoveryName("name").discoveryType("local").build();
+        DiscoveryHandlerDO first = DiscoveryHandlerDO.builder().id("h1").discoveryId("d").build();
+        DiscoveryHandlerDO second = DiscoveryHandlerDO.builder().id("h2").discoveryId("d").build();
+        when(discoveryMapper.selectAll()).thenReturn(Collections.singletonList(discovery));
+        when(discoveryHandlerMapper.selectAll()).thenReturn(Arrays.asList(first, second));
+        when(discoveryRelMapper.selectAll()).thenReturn(Collections.emptyList());
+
+        List<DiscoveryVO> all = discoveryService.listAllData();
+
+        assertEquals(1, all.size());
+        assertEquals("h1", all.get(0).getDiscoveryHandler().getId());
+    }
+
+    @Test
+    public void testListDataByNamespaceKeepsOneHandlerOfADiscoverySharedBySeveralProxySelectors() {
+        DiscoveryDO discovery = DiscoveryDO.builder().id("d").discoveryType("local").build();
+        DiscoveryHandlerDO first = DiscoveryHandlerDO.builder().id("h1").discoveryId("d").build();
+        DiscoveryHandlerDO second = DiscoveryHandlerDO.builder().id("h2").discoveryId("d").build();
+        when(discoveryMapper.selectAllByNamespaceId("ns")).thenReturn(Collections.singletonList(discovery));
+        when(discoveryHandlerMapper.selectByDiscoveryIds(any())).thenReturn(Arrays.asList(first, second));
+        when(discoveryRelMapper.selectAll()).thenReturn(Collections.emptyList());
+
+        List<DiscoveryVO> all = discoveryService.listAllDataByNamespaceId("ns");
+
+        assertEquals(1, all.size());
+        assertEquals("h1", all.get(0).getDiscoveryHandler().getId());
     }
 
     @Test

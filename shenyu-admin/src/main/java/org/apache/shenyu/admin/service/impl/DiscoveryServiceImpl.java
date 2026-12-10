@@ -447,7 +447,8 @@ public class DiscoveryServiceImpl implements DiscoveryService {
                 .selectAll()
                 .stream()
                 .map(DiscoveryTransfer.INSTANCE::mapToVo)
-                .collect(Collectors.toMap(DiscoveryHandlerVO::getDiscoveryId, x -> x));
+                // every proxy selector that reuses a discovery has its own handler row; the export carries one of them
+                .collect(Collectors.toMap(DiscoveryHandlerVO::getDiscoveryId, x -> x, (first, second) -> first));
         Map<String, DiscoveryRelVO> discoveryRelMap = discoveryRelMapper
                 .selectAll()
                 .stream()
@@ -488,7 +489,7 @@ public class DiscoveryServiceImpl implements DiscoveryService {
             discoveryHandlerMap = discoveryHandlerDOList
                     .stream()
                     .map(DiscoveryTransfer.INSTANCE::mapToVo)
-                    .collect(Collectors.toMap(DiscoveryHandlerVO::getDiscoveryId, x -> x));
+                    .collect(Collectors.toMap(DiscoveryHandlerVO::getDiscoveryId, x -> x, (first, second) -> first));
             discoveryRelMap = discoveryRelMapper
                     .selectAll()
                     .stream()
