@@ -59,21 +59,10 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
     @NonNull
     public Mono<Void> handle(@NonNull final ServerWebExchange exchange, @NonNull final Throwable throwable) {
         final GatewayFailure facts = WebFluxResultUtils.failure(exchange, classify(throwable), GatewayFailure.Stage.GLOBAL_HANDLER, null);
-        if (facts.reason() == GatewayFailure.Reason.CANCELLATION || facts.output() == GatewayFailure.Output.STARTED_OR_COMMITTED) {
+        if (facts.reason() == GatewayFailure.Reason.CANCELLATION) {
             return WebFluxResultUtils.failureResult(exchange, facts, null, 500, "Internal Server Error", throwable);
         }
         LOG.error("handle error: {} formatError:{} throwable:", exchange.getLogPrefix(), formatError(throwable, exchange.getRequest()), throwable);
-        if (throwable instanceof ResponseStatusException status
-                && (Objects.nonNull(exchange.getAttribute(HttpRouteDeadline.REQUEST)) || status.getCause() instanceof StreamIdleTimeoutException)
-                && HttpStatus.GATEWAY_TIMEOUT.equals(status.getStatusCode())) {
-            if (exchange.getResponse().isCommitted()) {
-                return Mono.error(throwable);
-            }
-            // A timeout can follow upstream headers. They describe a different body from the error response.
-            exchange.getResponse().getHeaders().remove(HttpHeaders.CONTENT_ENCODING);
-            exchange.getResponse().getHeaders().remove(HttpHeaders.CONTENT_TYPE);
-            exchange.getResponse().getHeaders().remove(HttpHeaders.CONTENT_LENGTH);
-        }
         HttpStatusCode httpStatusCode;
         String errorMsg = "";
         if (throwable instanceof IllegalArgumentException) {
@@ -97,6 +86,17 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
         labels.put("global", "error");
         labels.put("component", "gateway");
         AlarmSender.alarmMediumCritical("ShenYu-Gateway-Global-Error", errorMsg, labels);
+        if (facts.output() == GatewayFailure.Output.STARTED_OR_COMMITTED) {
+            return WebFluxResultUtils.failureResult(exchange, facts, null, 500, "Internal Server Error", throwable);
+        }
+        if (throwable instanceof ResponseStatusException status
+                && (Objects.nonNull(exchange.getAttribute(HttpRouteDeadline.REQUEST)) || status.getCause() instanceof StreamIdleTimeoutException)
+                && HttpStatus.GATEWAY_TIMEOUT.equals(status.getStatusCode())) {
+            // A timeout can follow upstream headers. They describe a different body from the error response.
+            exchange.getResponse().getHeaders().remove(HttpHeaders.CONTENT_ENCODING);
+            exchange.getResponse().getHeaders().remove(HttpHeaders.CONTENT_TYPE);
+            exchange.getResponse().getHeaders().remove(HttpHeaders.CONTENT_LENGTH);
+        }
         return WebFluxResultUtils.failureResult(exchange, facts, httpStatusCode, httpStatusCode.value(), errorMsg, throwable);
     }
 

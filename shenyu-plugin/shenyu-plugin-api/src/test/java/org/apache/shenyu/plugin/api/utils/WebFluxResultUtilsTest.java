@@ -44,6 +44,7 @@ import java.util.Collections;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -138,6 +139,51 @@ class WebFluxResultUtilsTest {
 
         assertEquals(MediaType.APPLICATION_XML, exchange.getResponse().getHeaders().getContentType());
         assertEquals(-1, exchange.getResponse().getHeaders().getContentLength());
+    }
+
+    @Test
+    void testRewriteConsumesTheClaimedWriteWithoutOpeningASecondWriter() {
+        exchange.getAttributes().put(WebFluxResultUtils.OUTPUT_STARTED_ATTRIBUTE, Boolean.TRUE);
+
+        StepVerifier.create(WebFluxResultUtils.rewrittenResult(exchange, "modified"))
+                .verifyComplete();
+        StepVerifier.create(WebFluxResultUtils.result(exchange, "competing"))
+                .expectErrorMessage("Response output already started")
+                .verify();
+
+        StepVerifier.create(exchange.getResponse().getBodyAsString()).expectNext("modified").verifyComplete();
+    }
+
+    @Test
+    void testFormattingFailureReleasesReservationForGlobalErrorResponse() {
+        when(context.getBean(ShenyuResult.class)).thenReturn(new ShenyuResult<>() {
+            @Override
+            public Object format(final ServerWebExchange webExchange, final Object origin) {
+                if ("explode".equals(origin)) {
+                    throw new IllegalStateException("format failed");
+                }
+                return origin;
+            }
+
+            @Override
+            public Object result(final ServerWebExchange webExchange, final Object formatted) {
+                return formatted;
+            }
+
+            @Override
+            public MediaType contentType(final ServerWebExchange webExchange, final Object formatted) {
+                return MediaType.APPLICATION_JSON;
+            }
+        });
+
+        StepVerifier.create(WebFluxResultUtils.result(exchange, "explode"))
+                .expectErrorMessage("format failed")
+                .verify();
+        assertFalse(exchange.getAttributes().containsKey(WebFluxResultUtils.OUTPUT_STARTED_ATTRIBUTE));
+
+        StepVerifier.create(WebFluxResultUtils.result(exchange, "recovered"))
+                .verifyComplete();
+        StepVerifier.create(exchange.getResponse().getBodyAsString()).expectNext("recovered").verifyComplete();
     }
 
     private void setUpstreamResponse(final boolean netty) {

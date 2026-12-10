@@ -69,8 +69,40 @@ public final class WebFluxResultUtils {
             if (exchange.getResponse().isCommitted() || !claim(exchange)) {
                 return Mono.error(new IllegalStateException("Response output already started"));
             }
-            return writeResult(exchange, result);
+            return writeClaimedResult(exchange, result);
         });
+    }
+
+    /**
+     * Writes a body rewritten by a response decorator that intercepted the claimed write.
+     * @param exchange the exchange whose write is already claimed
+     * @param result the rewritten result
+     * @return the response write
+     */
+    public static Mono<Void> rewrittenResult(final ServerWebExchange exchange, final Object result) {
+        if (Objects.isNull(result)) {
+            return Mono.empty();
+        }
+        return Mono.defer(() -> {
+            if (exchange.getResponse().isCommitted()) {
+                return Mono.error(new IllegalStateException("Response output already started"));
+            }
+            if (!exchange.getAttributes().containsKey(OUTPUT_STARTED_ATTRIBUTE) && !claim(exchange)) {
+                return Mono.error(new IllegalStateException("Response output already started"));
+            }
+            return writeClaimedResult(exchange, result);
+        });
+    }
+
+    private static Mono<Void> writeClaimedResult(final ServerWebExchange exchange, final Object result) {
+        try {
+            return writeResult(exchange, result);
+        } catch (RuntimeException exception) {
+            if (!exchange.getResponse().isCommitted()) {
+                exchange.getAttributes().remove(OUTPUT_STARTED_ATTRIBUTE, Boolean.TRUE);
+            }
+            throw exception;
+        }
     }
 
     private static boolean claim(final ServerWebExchange exchange) {
@@ -165,12 +197,12 @@ public final class WebFluxResultUtils {
                 var presentation = selected.get();
                 exchange.getResponse().setStatusCode(HttpStatusCode.valueOf(presentation.status()));
                 return presentation.emptyBody() ? exchange.getResponse().setComplete()
-                        : writeResult(exchange, ShenyuResultWrap.error(exchange, presentation.code(), presentation.message(), null));
+                        : writeClaimedResult(exchange, ShenyuResultWrap.error(exchange, presentation.code(), presentation.message(), null));
             }
             if (Objects.nonNull(legacyStatus)) {
                 exchange.getResponse().setStatusCode(legacyStatus);
             }
-            return writeResult(exchange, ShenyuResultWrap.error(exchange, legacyCode, legacyMessage, null));
+            return writeClaimedResult(exchange, ShenyuResultWrap.error(exchange, legacyCode, legacyMessage, null));
         });
     }
 
