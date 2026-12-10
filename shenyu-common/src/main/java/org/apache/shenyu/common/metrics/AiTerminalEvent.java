@@ -19,6 +19,8 @@ package org.apache.shenyu.common.metrics;
 
 import org.apache.shenyu.common.dto.AgentRequestContext;
 
+import java.util.Objects;
+
 /**
  * One logical terminal event after recovery and response writing. Usage belongs
  * only to the last started attempt, while usageTotals exposes bounded sums over
@@ -36,6 +38,16 @@ import org.apache.shenyu.common.dto.AgentRequestContext;
 public record AiTerminalEvent(AgentRequestContext context, AiCallOutcome outcome, Integer httpStatus,
                               long elapsedMillis, int attemptCount, AiUsage usage, AiUsageSummary usageTotals, AiStreamCompletion completion,
                               Integer retryCount) {
+
+    /**
+     * Reject a negative retry count here as well as in the audit record, so one
+     * invariant holds for every carrier of the count.
+     */
+    public AiTerminalEvent {
+        if (Objects.nonNull(retryCount) && retryCount < 0) {
+            throw new IllegalArgumentException("retryCount must not be negative");
+        }
+    }
 
     /**
      * Preserve the original terminal constructor, keeping unavailable per-attempt totals unknown.
