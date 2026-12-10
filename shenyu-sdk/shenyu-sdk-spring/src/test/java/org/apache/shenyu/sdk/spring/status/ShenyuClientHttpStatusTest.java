@@ -111,6 +111,12 @@ class ShenyuClientHttpStatusTest {
             final PackagePrivateClient client = context.getBean(PackagePrivateClient.class);
             final IllegalStateException failure = assertThrows(IllegalStateException.class, client::explode);
             assertEquals("boom", failure.getMessage());
+            // the handle lookup succeeds, so a checked exception declared and
+            // thrown by the method body must reach the caller unchanged instead
+            // of being misreported as a failed default-method invocation
+            final IllegalAccessException checked = assertThrows(IllegalAccessException.class,
+                    client::illegalAccessExplode);
+            assertEquals("body failure keeps its identity", checked.getMessage());
         });
     }
 
@@ -339,6 +345,10 @@ class ShenyuClientHttpStatusTest {
 
         default String explode() {
             throw new IllegalStateException("boom");
+        }
+
+        default String illegalAccessExplode() throws IllegalAccessException {
+            throw new IllegalAccessException("body failure keeps its identity");
         }
     }
 

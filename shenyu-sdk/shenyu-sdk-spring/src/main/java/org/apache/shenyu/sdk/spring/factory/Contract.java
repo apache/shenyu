@@ -63,6 +63,12 @@ public interface Contract extends ResourceLoaderAware {
             checkState(targetType.getInterfaces().length <= 1, "Only single inheritance supported: %s",
                     targetType.getSimpleName());
             final Map<Method, RequestTemplate> result = new LinkedHashMap<>();
+            // Method.isDefault() is the right predicate here: the handler
+            // dispatches default methods through the same check, and a synthetic
+            // bridge default would fail the unreflectSpecial lookup in
+            // ShenyuClientInvocationHandler anyway, so the wider modifier-based
+            // predicate the removed Util.isDefault used added no protection this
+            // loop needs.
             for (final Method method : targetType.getMethods()) {
                 if (method.getDeclaringClass() == Object.class
                         || (method.getModifiers() & Modifier.STATIC) != 0

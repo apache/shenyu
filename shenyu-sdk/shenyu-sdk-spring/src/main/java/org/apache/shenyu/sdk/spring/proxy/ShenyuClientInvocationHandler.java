@@ -86,12 +86,18 @@ public class ShenyuClientInvocationHandler implements InvocationHandler {
             return invokeObjectMethod(proxy, method, args);
         }
         if (method.isDefault()) {
+            // resolve the handle inside the guard so only a lookup failure is
+            // reported as "cannot invoke default method"; the invocation itself
+            // runs outside the catch because invokeWithArguments rethrows the
+            // method body's exception unchanged and must keep its identity
+            MethodHandle handle;
             try {
-                return defaultMethodHandle(method).bindTo(proxy).invokeWithArguments(args);
+                handle = defaultMethodHandle(method);
             } catch (IllegalAccessException exception) {
                 throw new ShenyuException(String.format("cannot invoke default method %s on %s",
                         method.getName(), apiClass.getName()), exception);
             }
+            return handle.bindTo(proxy).invokeWithArguments(args);
         }
         ShenyuClientMethodHandler handler = methodHandlerMap.get(method);
         if (ObjectUtils.isEmpty(handler)) {
