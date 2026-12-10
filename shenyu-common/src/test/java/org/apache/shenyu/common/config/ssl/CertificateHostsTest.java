@@ -47,6 +47,15 @@ class CertificateHostsTest {
         assertTrue(hosts.contains("localhost"));
     }
 
+    @Test
+    void shouldMatchExactAndWildcardHostNames() {
+        Set<String> hosts = Set.of("api.example.com", "*.shenyu.apache.org");
+
+        assertTrue(CertificateHosts.matches(hosts, "api.example.com"));
+        assertTrue(CertificateHosts.matches(hosts, "gw.shenyu.apache.org"));
+        assertFalse(CertificateHosts.matches(hosts, "other.example.com"));
+    }
+
     private static X509Certificate leaf() throws Exception {
         try (InputStream input = CertificateHostsTest.class.getResourceAsStream(CERTIFICATE_CHAIN)) {
             assertNotNull(input, "Missing test resource " + CERTIFICATE_CHAIN);

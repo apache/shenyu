@@ -71,7 +71,7 @@ class TlsSecretReconcilerTest {
 
     private static final String DEFAULT_NAME = "default-cert";
 
-    private static final String DEFAULT_SOURCE = "kubernetes-secret:" + DEFAULT_NAMESPACE + "/" + DEFAULT_NAME;
+    private static final String DEFAULT_SOURCE = TlsSecretTargets.SECRET_SOURCE_PREFIX + DEFAULT_NAMESPACE + "/" + DEFAULT_NAME;
 
     @Test
     @SuppressWarnings("unchecked")
@@ -80,7 +80,7 @@ class TlsSecretReconcilerTest {
         V1Ingress ingress = ingress("ns-a", "ingress-a", "tls-a");
         V1Ingress other = ingress("ns-b", "ingress-b", "tls-a");
         TlsSecretReconciler reconciler = new TlsSecretReconciler(ingressInformer(List.of(ingress, other)),
-                secretInformer(null), workQueue, new ShenyuSniAsyncMapping(), null, null, null);
+                secretInformer(null), workQueue, new TlsSecretTargets(new ShenyuSniAsyncMapping(), null, null, null, false));
 
         reconciler.reconcile(new Request("ns-a", "tls-a"));
 
@@ -94,7 +94,7 @@ class TlsSecretReconcilerTest {
     void shouldIgnoreUnrelatedSecrets() {
         WorkQueue<Request> workQueue = mock(WorkQueue.class);
         TlsSecretReconciler reconciler = new TlsSecretReconciler(ingressInformer(List.of(ingress("ns-a", "ingress-a", "tls-a"))),
-                secretInformer(null), workQueue, new ShenyuSniAsyncMapping(), null, null, null);
+                secretInformer(null), workQueue, new TlsSecretTargets(new ShenyuSniAsyncMapping(), null, null, null, false));
 
         reconciler.reconcile(new Request("ns-a", "other-secret"));
 
@@ -106,7 +106,7 @@ class TlsSecretReconcilerTest {
     void shouldDoNothingWhenSniIsDisabled() {
         WorkQueue<Request> workQueue = mock(WorkQueue.class);
         TlsSecretReconciler reconciler = new TlsSecretReconciler(ingressInformer(List.of(ingress("ns-a", "ingress-a", "tls-a"))),
-                secretInformer(null), workQueue, null, null, null, null);
+                secretInformer(null), workQueue, new TlsSecretTargets(null, null, null, null, false));
 
         reconciler.reconcile(new Request("ns-a", "tls-a"));
 
@@ -120,7 +120,8 @@ class TlsSecretReconcilerTest {
         TlsCertificateCatalog catalog = new TlsCertificateCatalog();
         catalog.register(snapshot("old.example.com"));
         TlsSecretReconciler reconciler = new TlsSecretReconciler(ingressInformer(List.of()),
-                secretInformer(defaultSecret()), mock(WorkQueue.class), mapping, catalog, DEFAULT_NAMESPACE, DEFAULT_NAME);
+                secretInformer(defaultSecret()), mock(WorkQueue.class),
+                new TlsSecretTargets(mapping, catalog, DEFAULT_NAMESPACE, DEFAULT_NAME, true));
 
         reconciler.reconcile(new Request(DEFAULT_NAMESPACE, DEFAULT_NAME));
 
@@ -132,6 +133,21 @@ class TlsSecretReconcilerTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void shouldNotApplyTheDefaultSecretInManualMode() throws IOException {
+        ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
+        TlsCertificateCatalog catalog = new TlsCertificateCatalog();
+        TlsSecretReconciler reconciler = new TlsSecretReconciler(ingressInformer(List.of()),
+                secretInformer(defaultSecret()), mock(WorkQueue.class),
+                new TlsSecretTargets(mapping, catalog, DEFAULT_NAMESPACE, DEFAULT_NAME, false));
+
+        reconciler.reconcile(new Request(DEFAULT_NAMESPACE, DEFAULT_NAME));
+
+        assertFalse(mapping.map("localhost", ImmediateEventExecutor.INSTANCE.newPromise()).isSuccess());
+        assertFalse(catalog.snapshot("localhost").isPresent());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void shouldRecordARejectedDefaultSecretWithoutReplacingHosts() throws IOException {
         ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
         TlsCertificateCatalog catalog = new TlsCertificateCatalog();
@@ -139,7 +155,8 @@ class TlsSecretReconcilerTest {
         V1Secret secret = new V1SecretBuilder().withNewMetadata().withName(DEFAULT_NAME).withNamespace(DEFAULT_NAMESPACE)
                 .endMetadata().withData(Map.of("tls.crt", readResource(CERTIFICATE_CHAIN), "tls.key", generateRsaKey())).build();
         TlsSecretReconciler reconciler = new TlsSecretReconciler(ingressInformer(List.of()),
-                secretInformer(secret), mock(WorkQueue.class), mapping, catalog, DEFAULT_NAMESPACE, DEFAULT_NAME);
+                secretInformer(secret), mock(WorkQueue.class),
+                new TlsSecretTargets(mapping, catalog, DEFAULT_NAMESPACE, DEFAULT_NAME, true));
 
         reconciler.reconcile(new Request(DEFAULT_NAMESPACE, DEFAULT_NAME));
 
@@ -156,7 +173,8 @@ class TlsSecretReconcilerTest {
         assertTrue(IngressSecretCache.getInstance().claimDomain("localhost", "owner-ns", "owner-ingress"));
         try {
             TlsSecretReconciler reconciler = new TlsSecretReconciler(ingressInformer(List.of()),
-                    secretInformer(defaultSecret()), mock(WorkQueue.class), mapping, catalog, DEFAULT_NAMESPACE, DEFAULT_NAME);
+                    secretInformer(defaultSecret()), mock(WorkQueue.class),
+                    new TlsSecretTargets(mapping, catalog, DEFAULT_NAMESPACE, DEFAULT_NAME, true));
 
             reconciler.reconcile(new Request(DEFAULT_NAMESPACE, DEFAULT_NAME));
 
@@ -165,6 +183,11 @@ class TlsSecretReconcilerTest {
         } finally {
             IngressSecretCache.getInstance().releaseDomain("localhost", "owner-ns", "owner-ingress");
         }
+    }
+
+    @Test
+    void shouldRecognizeASecretWithCertificateAndKey() throws IOException {
+        assertTrue(TlsSecretReconciler.isTlsSecret(defaultSecret()));
     }
 
     @Test

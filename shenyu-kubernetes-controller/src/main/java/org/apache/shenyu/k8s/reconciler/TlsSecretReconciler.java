@@ -35,8 +35,6 @@ import org.apache.shenyu.common.config.ssl.CertificateMaterial;
 import org.apache.shenyu.common.config.ssl.CertificateSnapshot;
 import org.apache.shenyu.common.config.ssl.CertificateValidationException;
 import org.apache.shenyu.common.config.ssl.CertificateValidator;
-import org.apache.shenyu.common.config.ssl.ShenyuSniAsyncMapping;
-import org.apache.shenyu.common.config.ssl.TlsCertificateCatalog;
 import org.apache.shenyu.common.config.ssl.ValidatedCertificate;
 import org.apache.shenyu.k8s.cache.IngressSecretCache;
 import org.slf4j.Logger;
@@ -65,29 +63,13 @@ public class TlsSecretReconciler implements Reconciler {
 
     private static final Logger LOG = LoggerFactory.getLogger(TlsSecretReconciler.class);
 
-    private static final String TLS_CERTIFICATE_KEY = "tls.crt";
-
-    private static final String TLS_PRIVATE_KEY_KEY = "tls.key";
-
-    private static final String DEFAULT_SECRET_NAMESPACE = "default";
-
-    private static final String DEFAULT_SECRET_NAME = "default-ingress-crt";
-
-    private static final String SECRET_SOURCE_PREFIX = "kubernetes-secret:";
-
     private final SharedIndexInformer<V1Ingress> ingressInformer;
 
     private final Lister<V1Secret> secretLister;
 
     private final WorkQueue<Request> ingressWorkQueue;
 
-    private final ShenyuSniAsyncMapping shenyuSniAsyncMapping;
-
-    private final TlsCertificateCatalog certificateCatalog;
-
-    private final String defaultSecretNamespace;
-
-    private final String defaultSecretName;
+    private final TlsSecretTargets targets;
 
     /**
      * Instantiates a new TLS secret reconciler.
@@ -95,37 +77,30 @@ public class TlsSecretReconciler implements Reconciler {
      * @param ingressInformer the ingress informer
      * @param secretInformer the secret informer
      * @param ingressWorkQueue the shared ingress work queue
-     * @param shenyuSniAsyncMapping the gateway SNI mapping, or null when SNI is disabled
-     * @param certificateCatalog the active certificate catalog, or null when unavailable
-     * @param defaultSecretNamespace the namespace of the default Secret, or null to use the built-in default
-     * @param defaultSecretName the name of the default Secret, or null to use the built-in default
+     * @param targets the resolved certificate targets
      */
     public TlsSecretReconciler(final SharedIndexInformer<V1Ingress> ingressInformer,
                                final SharedIndexInformer<V1Secret> secretInformer,
                                final WorkQueue<Request> ingressWorkQueue,
-                               final ShenyuSniAsyncMapping shenyuSniAsyncMapping,
-                               final TlsCertificateCatalog certificateCatalog,
-                               final String defaultSecretNamespace,
-                               final String defaultSecretName) {
+                               final TlsSecretTargets targets) {
         this.ingressInformer = ingressInformer;
         this.secretLister = new Lister<>(secretInformer.getIndexer());
         this.ingressWorkQueue = ingressWorkQueue;
-        this.shenyuSniAsyncMapping = shenyuSniAsyncMapping;
-        this.certificateCatalog = certificateCatalog;
-        this.defaultSecretNamespace = Objects.isNull(defaultSecretNamespace) ? DEFAULT_SECRET_NAMESPACE : defaultSecretNamespace;
-        this.defaultSecretName = Objects.isNull(defaultSecretName) ? DEFAULT_SECRET_NAME : defaultSecretName;
+        this.targets = targets;
     }
 
     @Override
     public Result reconcile(final Request request) {
-        if (Objects.isNull(shenyuSniAsyncMapping)) {
+        if (Objects.isNull(targets.shenyuSniAsyncMapping())) {
             // SNI is disabled, so no certificate is served and no Ingress needs a TLS refresh.
             return new Result(false);
         }
         final String namespace = request.getNamespace();
         final String secretName = request.getName();
         final int affected = enqueueAffectedIngresses(namespace, secretName);
-        if (isDefaultSecret(namespace, secretName)) {
+        // In manual certificate mode the default Secret is not a certificate source, so a Secret
+        // change must not replace a provider loaded from shenyu.netty.http.sni.certificates.
+        if (targets.k8sCertificateMode() && targets.isDefaultSecret(namespace, secretName)) {
             applyDefaultSecret(namespace, secretName);
         }
         if (affected > 0) {
@@ -155,13 +130,13 @@ public class TlsSecretReconciler implements Reconciler {
             LOG.info("Keep the active default certificate because {}/{} is unavailable", namespace, secretName);
             return;
         }
-        byte[] certificateChain = secret.getData().get(TLS_CERTIFICATE_KEY);
-        byte[] privateKey = secret.getData().get(TLS_PRIVATE_KEY_KEY);
+        byte[] certificateChain = secret.getData().get(TlsSecretTargets.TLS_CERTIFICATE_KEY);
+        byte[] privateKey = secret.getData().get(TlsSecretTargets.TLS_PRIVATE_KEY_KEY);
         if (Objects.isNull(certificateChain) || Objects.isNull(privateKey)) {
             LOG.info("Keep the active default certificate because {}/{} has no tls.crt or tls.key", namespace, secretName);
             return;
         }
-        final String sourceId = SECRET_SOURCE_PREFIX + namespace + "/" + secretName;
+        final String sourceId = targets.secretSourceId();
         try {
             CertificateMaterial material = new CertificateMaterial(secretName, certificateChain, privateKey, sourceId, Instant.now());
             ValidatedCertificate validated = CertificateValidator.validate(material, Instant.now());
@@ -173,9 +148,9 @@ public class TlsSecretReconciler implements Reconciler {
                     // An Ingress still serves this host from its own Secret.
                     continue;
                 }
-                shenyuSniAsyncMapping.removeSslCertificate(host);
-                if (Objects.nonNull(certificateCatalog)) {
-                    certificateCatalog.remove(host);
+                targets.shenyuSniAsyncMapping().removeSslCertificate(host);
+                if (Objects.nonNull(targets.certificateCatalog())) {
+                    targets.certificateCatalog().remove(host);
                 }
             }
             SslProvider provider = CertificateActivation.toProvider(validated);
@@ -184,27 +159,27 @@ public class TlsSecretReconciler implements Reconciler {
                     // Do not overwrite a provider that an Ingress owns.
                     continue;
                 }
-                shenyuSniAsyncMapping.addSslProvider(host, provider);
-                if (Objects.nonNull(certificateCatalog)) {
-                    certificateCatalog.register(CertificateActivation.snapshotFor(host, validated));
+                targets.shenyuSniAsyncMapping().addSslProvider(host, provider);
+                if (Objects.nonNull(targets.certificateCatalog())) {
+                    targets.certificateCatalog().register(CertificateActivation.snapshotFor(host, validated));
                 }
             }
             LOG.info("Apply rotated default certificate from {}/{} for {}", namespace, secretName, hosts);
         } catch (CertificateValidationException e) {
             LOG.error("Keep the active default certificate because {}/{} is rejected: {}", namespace, secretName, e.getMessage());
-            if (Objects.nonNull(certificateCatalog)) {
+            if (Objects.nonNull(targets.certificateCatalog())) {
                 for (String host : activeDefaultHosts(sourceId)) {
-                    certificateCatalog.recordFailure(host, e.getMessage());
+                    targets.certificateCatalog().recordFailure(host, e.getMessage());
                 }
             }
         }
     }
 
     private Set<String> activeDefaultHosts(final String sourceId) {
-        if (Objects.isNull(certificateCatalog)) {
+        if (Objects.isNull(targets.certificateCatalog())) {
             return Set.of();
         }
-        return certificateCatalog.snapshots().stream()
+        return targets.certificateCatalog().snapshots().stream()
                 .filter(snapshot -> sourceId.equals(snapshot.sourceId()))
                 .map(CertificateSnapshot::domain)
                 .collect(Collectors.toSet());
@@ -218,7 +193,8 @@ public class TlsSecretReconciler implements Reconciler {
      */
     public static boolean isTlsSecret(final V1Secret secret) {
         Map<String, byte[]> data = secret.getData();
-        return Objects.nonNull(data) && data.containsKey(TLS_CERTIFICATE_KEY) && data.containsKey(TLS_PRIVATE_KEY_KEY);
+        return Objects.nonNull(data) && data.containsKey(TlsSecretTargets.TLS_CERTIFICATE_KEY)
+                && data.containsKey(TlsSecretTargets.TLS_PRIVATE_KEY_KEY);
     }
 
     /**
@@ -243,10 +219,6 @@ public class TlsSecretReconciler implements Reconciler {
             }
         }
         return true;
-    }
-
-    private boolean isDefaultSecret(final String namespace, final String secretName) {
-        return defaultSecretNamespace.equals(namespace) && defaultSecretName.equals(secretName);
     }
 
     private static boolean referencesSecret(final V1Ingress ingress, final String secretName) {

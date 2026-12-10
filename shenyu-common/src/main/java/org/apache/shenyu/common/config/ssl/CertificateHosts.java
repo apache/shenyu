@@ -28,6 +28,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Derives the host names a certificate can serve from its subject alternative names and CN.
@@ -66,6 +67,31 @@ public final class CertificateHosts {
             hosts.addAll(subjectCommonNames(certificate));
         }
         return Set.copyOf(hosts);
+    }
+
+    /**
+     * Whether any of the certificate host names covers the requested domain.
+     *
+     * <p>Wildcards follow the existing SNI matcher: {@code *.example.com} covers
+     * {@code api.example.com}.</p>
+     *
+     * @param hosts the host names a certificate can serve
+     * @param domain the requested domain
+     * @return true when a certificate host name covers the domain
+     */
+    public static boolean matches(final Set<String> hosts, final String domain) {
+        return hosts.stream().anyMatch(host -> matches(host, domain));
+    }
+
+    /**
+     * Whether one certificate host name covers the requested domain.
+     *
+     * @param host the certificate host name, which may contain a wildcard
+     * @param domain the requested domain
+     * @return true when the host name covers the domain
+     */
+    public static boolean matches(final String host, final String domain) {
+        return Pattern.matches(host.replace(".", "\\.").replace("*", ".*"), domain);
     }
 
     private static List<String> subjectCommonNames(final X509Certificate certificate) {

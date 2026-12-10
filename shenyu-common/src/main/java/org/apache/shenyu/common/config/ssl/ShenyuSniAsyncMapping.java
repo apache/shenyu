@@ -30,7 +30,6 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Pattern;
 
 /**
  * Sni async map, can be used to dynamically configure ssl certificates.
@@ -122,6 +121,6 @@ public class ShenyuSniAsyncMapping implements AsyncMapping<String, SslProvider> 
     }
 
     private boolean matchDomain(final String domain, final String pattern) {
-        return Pattern.matches(pattern.replace(".", "\\.").replace("*", ".*"), domain);
+        return CertificateHosts.matches(pattern, domain);
     }
 }

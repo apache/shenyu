@@ -81,7 +81,14 @@ invalid keeps the previous certificate serving, and a host that an Ingress serve
 Secret is not overwritten or removed by default Secret rotation.
 
 Removing a host from an Ingress removes its mapping only when the last Ingress referencing it no
-longer does (the existing reference count is preserved).
+longer does (the existing reference count is preserved). When the removed Ingress owned the mapping
+and another Ingress still declares the same host, the surviving declarer reclaims the domain and
+publishes its own certificate. When no Ingress declares the host any more and the default Secret in
+`mod: k8s` covers it, the default certificate is restored instead of removed; otherwise the mapping
+is removed and the pre-SNI fallback applies.
+
+In `mod: manual` the default Secret is not a certificate source, so a Secret change does not replace
+a provider loaded from `shenyu.netty.http.sni.certificates`.
 
 ## Visibility
 
