@@ -201,6 +201,11 @@ plan memory, retained-revision memory, and internal-dispatch recursion.
 | max retained revisions per graph | 8 | bound admin/gateway memory |
 | max graphs per namespace | 32 | bound sync + registry cardinality |
 
+Each declared CHOICE branch and its default count as separate edges, even when they share a target.
+Each PLUGIN `next` contributes one edge. The per-graph validator counts conditions across all branches.
+The executor enforces fork depth. The revision store and namespace registry own the retained-revision
+and graph-count limits when publication is implemented; checking one definition cannot count other revisions or graphs.
+
 Check aggregate bounds before materializing compiled predicates. Also bound source bytes, condition
 string lengths, installed catalog size and retained compiled-plan bytes in the implementation;
 defaults require measurement. Errors name the graph/node/branch and exceeded limit. Limit checks
