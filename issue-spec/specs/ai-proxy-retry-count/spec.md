@@ -2,8 +2,7 @@
 
 ## Purpose
 
-Define the behavior contract for the started retry count that the shared AI
-observability contracts expose.
+Define the long-lived behavior contract for this capability.
 
 This capability is the first of the operational fields requested by
 https://github.com/apache/shenyu/issues/8125 , which is the task issue tracking
@@ -18,6 +17,9 @@ affect MCP records. Audit records are backward compatible, and a consumer that
 does not know the field does not read it, so the version is deliberately left
 unchanged.
 
+Proposal Issues:
+- https://github.com/apache/shenyu/issues/8465
+
 Related AI Proxy orchestration and extension contract planning artifacts exist
 and are background for this capability:
 
@@ -26,24 +28,30 @@ and are background for this capability:
 - Orchestration Implement: https://github.com/apache/shenyu/issues/8467
 
 Those artifacts specify the orchestration contract: how a request is planned, how
-attempts execute and how retry, fallback and commitment behave. They do not
-identify this capability, and their own SPEC and TASK identifiers belong to
-them rather than to the retry count. This capability adds the counting
-semantics to the attempt lifecycle those artifacts describe, and it adds no
-attempt decision and no retry policy of its own.
+attempts execute and how retry, fallback and commitment behave. Their own SPEC
+and TASK identifiers — `SPEC-8465001` and `TASK-8466001` — were delivered with
+that capability and belong to it. This capability adds the counting semantics
+to the attempt lifecycle those artifacts describe, and it adds no attempt
+decision and no retry policy of its own.
 
 ### This capability's own planning artifacts
 
-The retry count is its own capability, so it carries its own Proposal, Design
-and Implement issues and its own SPEC and TASK identifiers. Those identifiers
-are not yet assigned: they are created on the planning issues for this
-capability, and this section records them once they exist.
+The retry count is its own capability, so it carries its own SPEC and TASK
+identifiers rather than borrowing the delivered orchestration ones.
 
-- Proposal issue: not yet assigned
-- Design issue: not yet assigned
-- Implement issue: not yet assigned
-- SPEC identifier: not yet assigned
-- TASK identifier: not yet assigned
+- SPEC identifier: `SPEC-8465002`
+- TASK identifier: `TASK-8466002`
+
+The SPEC is numbered from the Proposal issue that owns the attempt lifecycle
+this capability observes, and the TASK from the Design issue that plans the
+work, following the repository convention that an artifact identifier is
+scoped to the issue that carries it. An issue may carry more than one
+artifact: the Gateway TLS certificate lifecycle change carries three confirmed
+SPECs and the namespace-scoped roles change carries five.
+
+These two identifiers identify this capability alone. The orchestration
+capability keeps `SPEC-8465001` and `TASK-8466001`, so no two capabilities
+claim the same SPEC or TASK.
 
 ## Requirements
 
@@ -62,14 +70,10 @@ The count MUST travel on the logical request facts. An attempt record describes
 one attempt and MUST NOT carry a retry count. A governance observation is not
 an execution result and MUST NOT carry a retry count either.
 
-The count MUST distinguish "no retry started" from "not observed". A logical
-request with no retry MUST report zero. A logical request whose retry count was
-not observed MUST leave the field absent, and MUST NOT report zero in its place.
-
-The count is observed once the gateway has registered an attempt. A request that
-never reached that point has no observed count, so the field stays absent. A
-request that was refused after the attempt was registered has an observed count,
-and that count is a real zero rather than an absence.
+The count is observed once the gateway has registered an attempt, even if the
+transport refuses that attempt. An AI logical request with at least one
+registered attempt and no registered retries MUST report zero. If no attempt
+was registered, the count was not observed and the field MUST stay absent.
 
 #### Scenario: Primary, retries and one fallback
 
@@ -106,11 +110,11 @@ and that count is a real zero rather than an absence.
 - **THEN** the retry count was never observed and the field stays absent
 - **AND** it is NOT reported as zero
 
-#### Scenario: A request refused after an attempt was registered
+#### Scenario: The first attempt is refused after registration
 
-- **WHEN** a request is refused by the transport after the gateway registered an attempt
+- **WHEN** the transport refuses the first attempt after registration and no retry starts
 - **THEN** the attempt exists and the retry count was observed
-- **AND** the count is zero, because no retry started on top of that attempt
+- **AND** the count is zero
 
 #### Scenario: An executed request that did not retry
 
@@ -153,7 +157,7 @@ separately, because it does not belong to a count. This specification only
 observes the consequence of the attempt registration boundary for the count, so
 that a count the gateway never observed stays absent.
 
-## Source SPEC comments
-
-- not yet assigned — the canonical SPEC comment for this capability is created
-  on its own planning issue
+Source SPEC comments:
+- https://github.com/apache/shenyu/issues/8465 — the canonical comment for
+  `SPEC-8465002` is created on this issue and its permalink replaces this entry
+  once it exists

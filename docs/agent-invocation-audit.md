@@ -8,17 +8,13 @@ Logical and attempt events have schema version `2`, a logical request id, select
 
 Schema version `2` adds the usage enrichment fields to the version-1 terminal records, and the optional `retryCount` of a logical record. Schema version `3` adds non-terminal `GOVERNANCE` observations. Their outcome is a policy result (`ALLOW`, `WOULD_DENY`, `DENY`), not execution success or failure. They share the request id for correlation but must not be counted as logical calls, attempts, or billable usage. Existing version-1 terminal records and their single owner remain unchanged. Consumers that do not support version 3 must skip these records rather than treating every non-attempt as a terminal result.
 
-A logical record may carry an optional `retryCount`: the number of retries that actually started for that logical request. It excludes the primary attempt, excludes the fallback attempt, and excludes a retry that was blocked or cancelled before an attempt started. The field is absent when the count was not observed, which is distinct from a count of zero: a request that never reached an upstream attempt has no observed count and the field stays absent, while a request that executed and did not retry reports zero. Attempt records never carry it, because an attempt record describes one attempt.
+An AI logical record may carry an optional `retryCount`: the number of retries that were registered as attempts for that request. It excludes primary and fallback attempts, as well as retries blocked or cancelled before registration. Once an attempt is registered, the count is observed even if no request reaches the upstream. When an attempt was registered and no retry started, the count is zero.
 
 ### Reading an absent `retryCount`
 
-`retryCount` was added to schema version `2` without changing the version, so a record without the field is ambiguous on its own. A consumer that sees no `retryCount` cannot tell, from the record alone, which of these applies:
+`retryCount` applies only to AI logical records. Attempt records, governance observations and MCP logical records never carry it.
 
-- the producer does not support the field yet, because it predates this capability;
-- the producer supports the field, but the request never registered an attempt, so no count was observed;
-- the record is not a logical record, because attempt records and governance observations never carry it.
-
-Only an explicit `retryCount=0` states that the gateway observed an attempt and that no retry started on top of it. An absent field never states that no retry happened. A consumer that must distinguish "no retry" from "not observed" therefore has to read the explicit zero, and must treat the absence as unknown rather than as a count of zero. The default log sink omits an absent count and prints an explicit zero as `retryCount=0`, so the two are distinguishable in the log as well.
+The field was added without changing schema version `2`. In an AI logical record, its absence can mean the producer predates the field or the request ended before registering any attempt. Consumers should treat absence as unknown. Only an explicit `retryCount=0` means that an attempt was registered and no retries started. The default log sink omits an absent count and prints an explicit zero as `retryCount=0`.
 
 Trusted tenant and subject are included when a server-side identity adapter resolves them. No prompt, arguments, response body, credential, raw API key, header map, or trace id is stored. W3C trace ids are correlation-only when used by tracing, never identity.
 
