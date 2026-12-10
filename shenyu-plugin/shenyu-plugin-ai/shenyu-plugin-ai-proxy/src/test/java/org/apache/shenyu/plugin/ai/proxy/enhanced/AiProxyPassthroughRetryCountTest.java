@@ -41,13 +41,15 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyTestUtils.protocolRouteResolver;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -59,7 +61,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 class AiProxyPassthroughRetryCountTest {
 
-    private final List<AiTerminalEvent> events = new ArrayList<>();
+    private final List<AiTerminalEvent> events = new CopyOnWriteArrayList<>();
 
     private final AtomicInteger upstreamCalls = new AtomicInteger();
 
@@ -92,6 +94,10 @@ class AiProxyPassthroughRetryCountTest {
                 .verifyComplete();
 
         assertEquals(2, upstreamCalls.get(), "the rate-limited upload is replayed once");
+        // The terminal event is published when the exchange terminates, which is after the
+        // call itself completed. Waiting for it keeps the assertion independent of how
+        // quickly the scheduler runs the terminating hook.
+        await().atMost(Duration.ofSeconds(5)).until(() -> events.size() == 1);
         assertEquals(1, events.size(), "the logical request reports one terminal event");
         assertEquals(2, events.get(0).attemptCount(), "both attempts are reported");
         assertEquals(Optional.of(1), Optional.ofNullable(events.get(0).retryCount()),

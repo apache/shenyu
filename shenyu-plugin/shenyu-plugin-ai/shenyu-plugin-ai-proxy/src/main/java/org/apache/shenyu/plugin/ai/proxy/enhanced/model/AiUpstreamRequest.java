@@ -20,7 +20,6 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.model;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * Protocol-independent request sent to an AI upstream.
@@ -74,13 +73,10 @@ public final class AiUpstreamRequest {
     /**
      * Get request headers.
      *
-     * <p>A request without headers is legitimate, so an absent map reads as an empty one.
-     * A provider that sets no header still produces a request the transport can send.</p>
-     *
-     * @return request headers, never null
+     * @return request headers
      */
     public Map<String, List<String>> getHeaders() {
-        return Objects.isNull(headers) ? Map.of() : headers;
+        return headers;
     }
 
     /**

@@ -18,17 +18,32 @@ affect MCP records. Audit records are backward compatible, and a consumer that
 does not know the field does not read it, so the version is deliberately left
 unchanged.
 
-Related AI Proxy orchestration and extension contract planning artifacts:
+Related AI Proxy orchestration and extension contract planning artifacts exist
+and are background for this capability:
 
-- Proposal: https://github.com/apache/shenyu/issues/8465
-- Design: https://github.com/apache/shenyu/issues/8466
-- Implement: https://github.com/apache/shenyu/issues/8467
-- SPEC: `SPEC-8465001`
-- TASK: `TASK-8466001`
+- Orchestration Proposal: https://github.com/apache/shenyu/issues/8465
+- Orchestration Design: https://github.com/apache/shenyu/issues/8466
+- Orchestration Implement: https://github.com/apache/shenyu/issues/8467
 
-The retry count projects the retry facts that those artifacts already place
-inside the AI Proxy attempt lifecycle onto the shared audit contract. It adds
-no new attempt decision and no new retry policy.
+Those artifacts specify the orchestration contract: how a request is planned, how
+attempts execute and how retry, fallback and commitment behave. They do not
+identify this capability, and their own SPEC and TASK identifiers belong to
+them rather than to the retry count. This capability adds the counting
+semantics to the attempt lifecycle those artifacts describe, and it adds no
+attempt decision and no retry policy of its own.
+
+### This capability's own planning artifacts
+
+The retry count is its own capability, so it carries its own Proposal, Design
+and Implement issues and its own SPEC and TASK identifiers. Those identifiers
+are not yet assigned: they are created on the planning issues for this
+capability, and this section records them once they exist.
+
+- Proposal issue: not yet assigned
+- Design issue: not yet assigned
+- Implement issue: not yet assigned
+- SPEC identifier: not yet assigned
+- TASK identifier: not yet assigned
 
 ## Requirements
 
@@ -51,6 +66,11 @@ The count MUST distinguish "no retry started" from "not observed". A logical
 request with no retry MUST report zero. A logical request whose retry count was
 not observed MUST leave the field absent, and MUST NOT report zero in its place.
 
+The count is observed once the gateway has registered an attempt. A request that
+never reached that point has no observed count, so the field stays absent. A
+request that was refused after the attempt was registered has an observed count,
+and that count is a real zero rather than an absence.
+
 #### Scenario: Primary, retries and one fallback
 
 - **WHEN** a logical request performs a primary attempt, two retries and one fallback attempt
@@ -68,7 +88,8 @@ not observed MUST leave the field absent, and MUST NOT report zero in its place.
 
 #### Scenario: A suppressed retry never becomes an attempt
 
-- **WHEN** a scheduled retry is not started because the request was refused before the attempt
+- **WHEN** a scheduled retry is not started because the request was refused before the retry
+  could be registered
 - **THEN** the retry is not counted
 - **AND** no attempt record is produced for it
 
@@ -80,9 +101,16 @@ not observed MUST leave the field absent, and MUST NOT report zero in its place.
 
 #### Scenario: A request that never reached an attempt
 
-- **WHEN** a request is refused before any upstream attempt starts
+- **WHEN** a request is refused before the gateway registers an attempt, for example because
+  the request body cannot be planned into an upstream call
 - **THEN** the retry count was never observed and the field stays absent
 - **AND** it is NOT reported as zero
+
+#### Scenario: A request refused after an attempt was registered
+
+- **WHEN** a request is refused by the transport after the gateway registered an attempt
+- **THEN** the attempt exists and the retry count was observed
+- **AND** the count is zero, because no retry started on top of that attempt
 
 #### Scenario: An executed request that did not retry
 
@@ -105,139 +133,6 @@ logical record, and MUST reject a negative retry count.
 - **WHEN** a negative retry count is supplied for a logical record
 - **THEN** the record is rejected
 
-### Requirement: A request refused during precheck does not start an attempt
-
-On the forwarding path, the WebClient transport MUST precheck the HTTP method,
-destination, and known request size before registering the attempt. A refusal
-at this point MUST NOT create an attempt record or increment the retry count.
-The logical retry count stays absent if no previous attempt started.
-
-The default precheck does nothing so that other transports can opt in to
-checking their own prerequisites. Failures detected after registration,
-including connector validation, connection failures, DNS failures and
-timeouts, remain attempt outcomes.
-
-A request that is legitimate MUST NOT be refused. A request without headers is
-legitimate, so an absent header map is read as an empty one and the request is
-sent.
-
-The gateway status of such a refusal MUST stay the one the gateway reported
-before the refusal became knowable, because the status is the gateway's
-outward behavior. A request the gateway could not build at all, such as one
-that declares no HTTP method, keeps the internal error status the gateway
-reported for such a request. A destination the gateway could not reach, such
-as one without a host, with a scheme the transport does not speak or with a
-port outside the port range, keeps the bad gateway status the gateway
-reported for such a destination. A method that is present but cannot form a
-request line also keeps the previously reported bad gateway status.
-
-If the buffered body or declared streaming upload size is already known to
-exceed its limit, the gateway MUST report payload too large (`413`) even if
-the request also has an invalid method or destination.
-
-The precheck covers the forwarding path. The streaming path prepares the
-upload first and registers its attempt afterwards, so the streaming path
-checks the declared size, the method and the destination while preparing the
-request, before the attempt is registered. A failure that only the upload can
-discover, such as a body that exceeds the upload budget, stays on the publisher the streaming
-prepare returns and keeps its attempt. The two paths therefore have different
-guarantees and MUST NOT be described as one.
-
-A refusal made before the attempt is registered MUST bypass the retry
-classification. It never started an attempt, so the retry policy MUST NOT see
-it and the request MUST NOT be asked again. The status of the refusal is
-unaffected: the gateway still reports the status the refusal carries.
-
-#### Scenario: A request without an HTTP method
-
-- **WHEN** a provider builds an upstream request without an HTTP method
-- **THEN** the transport refuses it before the attempt is registered
-- **AND** no attempt record is produced
-- **AND** the logical retry count stays absent rather than being reported as zero
-
-#### Scenario: A request for a destination the transport does not speak
-
-- **WHEN** a provider builds an upstream request for a destination without a host
-  or with a scheme the transport does not speak
-- **THEN** the transport refuses it before the attempt is registered
-- **AND** the upstream is not contacted
-
-#### Scenario: A request for a destination with a port outside the port range
-
-- **WHEN** a provider builds an upstream request for a destination whose port is
-  zero or above the highest port
-- **THEN** the transport refuses it before the attempt is registered
-- **AND** the upstream is not contacted
-- **AND** no attempt record is produced
-
-#### Scenario: A request whose method cannot form a request line
-
-- **WHEN** a provider builds an upstream request whose method carries a space or
-  a control character
-- **THEN** the transport refuses it before the attempt is registered
-- **AND** the gateway keeps the previously reported bad gateway status
-- **AND** a method that is absent altogether keeps the internal error status,
-  because the gateway could not build a request at all
-
-#### Scenario: A method the upstream does not know
-
-- **WHEN** a provider builds an upstream request whose method is a valid HTTP token
-  that the upstream does not know
-- **THEN** the transport sends it
-- **AND** the upstream answer is reported as an attempt outcome
-
-#### Scenario: A request without headers
-
-- **WHEN** a provider builds an upstream request without any header
-- **THEN** the transport sends it with no header
-- **AND** the request is reported as an attempt that reached the upstream
-
-#### Scenario: The upstream cannot be reached
-
-- **WHEN** the transport fails to connect to the upstream, or fails to resolve the
-  upstream name
-- **THEN** the failure is reported as a transport failure
-- **AND** the attempt remains an attempt
-
-#### Scenario: The gateway status of a local refusal
-
-- **WHEN** the transport refuses a request before registering the attempt
-- **THEN** the gateway reports the same status it reported for that request before
-  the refusal became knowable
-- **AND** a request the gateway could not build keeps the internal error status
-- **AND** a destination the gateway could not reach keeps the bad gateway status
-
-#### Scenario: A request that is too large and unsendable keeps the size status
-
-- **WHEN** the buffered body or declared streaming upload size exceeds its limit
-  and the request also has an invalid method or destination
-- **THEN** the gateway reports payload too large (`413`)
-- **AND** no attempt record is produced
-
-#### Scenario: A local refusal is not retried
-
-- **WHEN** the transport refuses a request before registering the attempt
-- **THEN** the request is not sent again
-- **AND** the refusal does not increment the retry count
-- **AND** the transport is asked to check the request exactly once, because the
-  refusal bypasses the retry classification
-- **AND** the gateway still reports the status the refusal carries
-
-#### Scenario: The streaming path refuses bad metadata when the request is prepared
-
-- **WHEN** the streaming path prepares an upload whose method or destination the
-  transport cannot send
-- **THEN** the transport refuses it while the request is prepared, before the
-  attempt is registered
-- **AND** no attempt record is produced
-- **AND** the upload is never subscribed
-
-#### Scenario: A streaming failure found during the upload keeps its attempt
-
-- **WHEN** the streaming upload fails after the attempt was registered
-- **THEN** the failure is reported on the publisher the prepare returned
-- **AND** the attempt remains an attempt
-
 ## Out of scope
 
 The remaining operational fields of https://github.com/apache/shenyu/issues/8125
@@ -248,3 +143,17 @@ target reference.
 
 The audit schema version strategy is not among them. This specification settles
 the version for this capability: the version stays unchanged, as described above.
+
+The local request precheck and the local refusal rules are not among them
+either. A precheck refuses a request the gateway cannot send before it reaches
+the upstream, and it changes the gateway's own outward behavior: which status
+the gateway reports, whether the refusal is retried and whether the attempt is
+registered at all. That behavior is a separate capability and is specified
+separately, because it does not belong to a count. This specification only
+observes the consequence of the attempt registration boundary for the count, so
+that a count the gateway never observed stays absent.
+
+## Source SPEC comments
+
+- not yet assigned — the canonical SPEC comment for this capability is created
+  on its own planning issue

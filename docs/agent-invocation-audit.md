@@ -10,6 +10,16 @@ Schema version `2` adds the usage enrichment fields to the version-1 terminal re
 
 A logical record may carry an optional `retryCount`: the number of retries that actually started for that logical request. It excludes the primary attempt, excludes the fallback attempt, and excludes a retry that was blocked or cancelled before an attempt started. The field is absent when the count was not observed, which is distinct from a count of zero: a request that never reached an upstream attempt has no observed count and the field stays absent, while a request that executed and did not retry reports zero. Attempt records never carry it, because an attempt record describes one attempt.
 
+### Reading an absent `retryCount`
+
+`retryCount` was added to schema version `2` without changing the version, so a record without the field is ambiguous on its own. A consumer that sees no `retryCount` cannot tell, from the record alone, which of these applies:
+
+- the producer does not support the field yet, because it predates this capability;
+- the producer supports the field, but the request never registered an attempt, so no count was observed;
+- the record is not a logical record, because attempt records and governance observations never carry it.
+
+Only an explicit `retryCount=0` states that the gateway observed an attempt and that no retry started on top of it. An absent field never states that no retry happened. A consumer that must distinguish "no retry" from "not observed" therefore has to read the explicit zero, and must treat the absence as unknown rather than as a count of zero. The default log sink omits an absent count and prints an explicit zero as `retryCount=0`, so the two are distinguishable in the log as well.
+
 Trusted tenant and subject are included when a server-side identity adapter resolves them. No prompt, arguments, response body, credential, raw API key, header map, or trace id is stored. W3C trace ids are correlation-only when used by tracing, never identity.
 
 Target is optional metadata. The bridge omits caller-supplied targets that are blank, longer than 256 characters, padded with whitespace, or contain control characters. It preserves the logical rejection record and its trusted identity, outcome and status; it does not truncate an invalid target into another tool name. Valid targets remain unchanged, and direct audit-event builders retain strict metadata validation.

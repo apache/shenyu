@@ -239,24 +239,6 @@ class WebClientAiProxyTransportTest {
     }
 
     @Test
-    void testPrecheckRejectsOversizedRequestBeforeTheExchange() {
-        final AtomicBoolean exchanged = new AtomicBoolean();
-        final WebClient webClient = WebClient.builder()
-                .exchangeFunction(request -> {
-                    exchanged.set(true);
-                    return Mono.just(ClientResponse.create(HttpStatus.OK).build());
-                })
-                .build();
-        final AiProxyTransportProperties properties = new AiProxyTransportProperties();
-        properties.setMaxRequestBytes(1);
-        final WebClientAiProxyTransport transport = new WebClientAiProxyTransport(webClient, properties);
-
-        final AiTransportException error = assertThrows(AiTransportException.class, () -> transport.precheck(createRequest()));
-        assertEquals(AiTransportException.Kind.REQUEST_TOO_LARGE, error.getKind());
-        assertEquals(false, exchanged.get());
-    }
-
-    @Test
     void testAllowsRequestExactlyAtMaximumSize() {
         final WebClient webClient = WebClient.builder()
                 .exchangeFunction(request -> Mono.just(ClientResponse.create(HttpStatus.OK).build()))

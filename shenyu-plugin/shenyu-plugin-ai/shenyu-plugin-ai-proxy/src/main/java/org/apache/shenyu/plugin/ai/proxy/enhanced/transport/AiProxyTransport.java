@@ -38,31 +38,7 @@ public interface AiProxyTransport {
     Mono<AiUpstreamResponse> execute(AiUpstreamRequest request);
 
     /**
-     * Check transport prerequisites before the forwarding attempt is registered.
-     *
-     * <p>A refusal from this check does not start an attempt. The default implementation
-     * performs no checks. Failures detected after registration, such as DNS or connection
-     * failures, remain part of the attempt.</p>
-     *
-     * <p>The gateway calls this before {@link #execute(AiUpstreamRequest)}. The streaming
-     * path instead calls {@link #prepareStreaming(AiUpstreamRequest, Flux)} before it
-     * registers the attempt.</p>
-     *
-     * @param request upstream request
-     * @throws AiTransportException when the transport refuses the request before sending it
-     * @throws AiProxyException when the request cannot be sent at all
-     */
-    default void precheck(final AiUpstreamRequest request) {
-        // Existing transports can opt in to prechecking.
-    }
-
-    /**
      * Prepare a one-shot upload and return a cold publisher that starts it on subscription.
-     *
-     * <p>The gateway registers the attempt after preparation and before subscription.
-     * A refusal during preparation does not start an attempt. Failures reported on the
-     * returned publisher, such as an upload exceeding its budget while streaming, remain
-     * part of the attempt.</p>
      *
      * @param request destination, method and end-to-end headers
      * @param body original upload
