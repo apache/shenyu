@@ -93,6 +93,12 @@ public class OpenApiConstants {
     public static final String OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_NAME_KEY = "name";
 
     /**
+     * the $ref of a parameter key, present when a Swagger 2.0 parameter points
+     * at a shared definition instead of inlining its own name.
+     */
+    public static final String OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_REF_KEY = "$ref";
+
+    /**
      * the location of parameter key.
      */
     public static final String OPEN_API_OPERATION_PATH_METHOD_PARAMETERS_IN_KEY = "in";
