@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.mock;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.MockHandle;
@@ -186,6 +187,25 @@ public final class MockPluginTest {
     }
 
     @Test
+    public void testFormattedDoubleProducesValidJson() throws Exception {
+        RuleData ruleData = buildRuleData();
+        MockHandle handle = new MockHandle();
+        handle.setResponseContent("{\"price\":${expression|#double(10.5,10.5,'￥%.2f')},"
+                + "\"amount\":${expression|#double(10.5,10.5,'%.2f')},"
+                + "\"labels\":${expression|#array(#double(10.5,10.5,'\"%.2f\"'),2)}}");
+        MockPluginHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), handle);
+
+        StepVerifier.create(mockPlugin.doExecute(exchange, chain, mock(SelectorData.class), ruleData)).verifyComplete();
+
+        String body = exchange.getResponse().getBodyAsString().block();
+        assertEquals(String.format("￥%.2f", 10.5), new ObjectMapper().readTree(body).get("price").textValue());
+        String amount = String.format("%.2f", 10.5);
+        String jsonAmount = "10.50".equals(amount) ? amount : JsonUtils.toJson(amount);
+        String label = JsonUtils.toJson("\"" + amount + "\"");
+        assertEquals("{\"price\":" + JsonUtils.toJson("￥" + amount) + ",\"amount\":" + jsonAmount + ",\"labels\":[" + label + "," + label + "]}", body);
+    }
+
+    @Test
     public void testDoExecuteWithoutCachedHandle() {
         RuleData ruleData = buildRuleData();
         when(chain.execute(any())).thenReturn(Mono.empty());
@@ -215,6 +235,18 @@ public final class MockPluginTest {
         verify(chain, never()).execute(any());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"\"%.2f\"", "C:\\%.2f", "first%n%.2f"})
+    public void testFormattedDoubleEscapesJson(final String format) throws Exception {
+        assertFormattedResponse("double|10.5-10.5|" + format, String.format(format, 10.5));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"quoted\"", "C:\\temp"})
+    public void testFormattedCurrentTimeEscapesJson(final String literal) throws Exception {
+        assertFormattedResponse("current|'" + literal + "'", literal);
+    }
+
     @Test
     public void testGetOrder() {
         final int result = mockPlugin.getOrder();
@@ -225,6 +257,22 @@ public final class MockPluginTest {
     public void testNamed() {
         final String result = mockPlugin.named();
         assertThat(PluginEnum.MOCK.getName(), Matchers.is(result));
+    }
+
+    private void assertFormattedResponse(final String rule, final String expected) throws Exception {
+        RuleData ruleData = buildRuleData();
+        MockHandle handle = new MockHandle();
+        handle.setResponseContent("{\"value\":${" + rule + "}}");
+        ruleData.setHandle(JsonUtils.toJson(handle));
+        new MockPluginHandler().handlerRule(ruleData);
+
+        StepVerifier.create(mockPlugin.doExecute(exchange, chain, mock(SelectorData.class), ruleData))
+                .expectComplete().verify(Duration.ofSeconds(5));
+
+        String body = exchange.getResponse().getBodyAsString().block(Duration.ofSeconds(5));
+        assertEquals(expected, new ObjectMapper().readTree(body).get("value").textValue());
+        assertEquals(HttpStatus.OK, exchange.getResponse().getStatusCode());
+        verify(chain, never()).execute(any());
     }
 
     private RuleData buildRuleData() {

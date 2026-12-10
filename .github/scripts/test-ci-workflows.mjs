@@ -37,6 +37,27 @@ const { Filter, yaml } = context.module.exports;
 const workflows = new Map(readdirSync(resolve(root, '.github/workflows')).filter(name => name.endsWith('.yml'))
   .map(name => [name, yaml.load(readFileSync(resolve(root, '.github/workflows', name), 'utf8'))]));
 
+test('IssueSpec PR events use read-only steps and leave Check Runs writes to trusted triggers', () => {
+  const { jobs, on, permissions } = workflows.get('issue-spec-policy.yml');
+  assert.deepEqual(Object.keys(permissions), []);
+  const signal = workflows.get('issue-spec-pr-update.yml');
+  assert.deepEqual(Object.keys(signal.permissions), []);
+  assert.ok(signal.on.pull_request.types.includes('synchronize'));
+  assert.ok(signal.on.pull_request.types.includes('edited'));
+  assert.equal(on.pull_request, undefined);
+  assert.deepEqual(Array.from(on.workflow_run.workflows), [signal.name]);
+  assert.deepEqual(Array.from(on.workflow_run.types), ['completed']);
+  assert.equal(jobs.policy.needs, 'discover');
+  assert.equal(jobs.policy.permissions.checks, 'write');
+  assert.equal(jobs.discover.permissions.checks, undefined);
+  for (const job of [jobs.discover, jobs.policy]) {
+    const checkout = job.steps.find(step => step.uses?.startsWith('actions/checkout@'));
+    assert.equal(checkout.with.ref, '${{ github.event.repository.default_branch }}');
+    assert.equal(checkout.with['persist-credentials'], false);
+    assert.ok(job.steps.every(step => !step.uses?.startsWith('actions/download-artifact@')));
+  }
+});
+
 for (const [name, workflow] of workflows) {
   for (const [jobName, job] of Object.entries(workflow.jobs)) {
     for (const step of job.steps ?? []) {
@@ -144,10 +165,10 @@ test('E2E protocol shards retain every sync channel and leave other scenarios in
     rmSync(temporary, { recursive: true, force: true });
   }
   const shards = JSON.parse(output.slice('matrix='.length)).include;
-  assert.equal(shards.length, 10);
+  assert.equal(shards.length, 13);
   for (const entry of original.include) {
     const selected = shards.filter(shard => shard.script === entry.script);
-    assert.deepEqual(selected.map(shard => shard.sync), entry.case === 'cluster' ? [''] : ['websocket', 'http', 'zookeeper']);
+    assert.deepEqual(selected.map(shard => shard.sync), entry.case === 'cluster' ? [''] : ['websocket', 'http', 'zookeeper', 'etcd']);
     for (const shard of selected) {
       assert.equal(shard.case, entry.case);
       assert.equal(shard.example_projects, entry.example_projects);
@@ -155,53 +176,59 @@ test('E2E protocol shards retain every sync channel and leave other scenarios in
   }
 });
 
-test('integration example selection distinguishes an empty result from resolver failure', t => {
-  const step = workflows.get('integrated-test.yml').jobs.build.steps.find(step => step.id === 'examples');
-  assert.ok(step.shell === undefined || step.shell === 'bash');
-  const shell = step.shell === 'bash' ? ['--noprofile', '--norc', '-eo', 'pipefail'] : ['-e'];
-  const temporary = mkdtempSync(resolve(root, '.github/scripts/.example-selection-test-'));
-  t.after(() => rmSync(temporary, { recursive: true, force: true }));
+const exampleSelections = [
+  ['integrated-test.yml', 'shenyu-integrated-test-websocket', 'websocket', ['docker-compose.yml'], /Missing Compose fixture build context/],
+  ['integrated-test-k8s-ingress.yml', 'shenyu-integrated-test-k8s-ingress-grpc', 'grpc',
+    ['deploy/grpc-fixture.yaml', 'deploy/grpc-ingress.yaml'], /Missing fixture input/],
+];
+for (const [workflow, name, fixtureName, inputs, error] of exampleSelections) {
+  test(workflow + ' distinguishes an empty result from resolver failure', t => {
+    const step = workflows.get(workflow).jobs.build.steps.find(step => step.id === 'examples');
+    assert.ok(step.shell === undefined || step.shell === 'bash');
+    const shell = step.shell === 'bash' ? ['--noprofile', '--norc', '-eo', 'pipefail'] : ['-e'];
+    const temporary = mkdtempSync(resolve(root, '.github/scripts/.example-selection-test-'));
+    t.after(() => rmSync(temporary, { recursive: true, force: true }));
 
-  const name = 'shenyu-integrated-test-websocket';
-  const fixture = 'shenyu-e2e/shenyu-e2e-case/compose/fixtures/websocket';
-  for (const file of [
-    '.github/scripts/resolve-example-projects.py',
-    `shenyu-integrated-test/${name}/pom.xml`,
-    `shenyu-integrated-test/${name}/docker-compose.yml`,
-    `${fixture}/Dockerfile`,
-  ]) {
-    const target = resolve(temporary, file);
-    mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(resolve(root, file), target);
-  }
-  const output = resolve(temporary, 'output');
-  const run = () => {
-    writeFileSync(output, '');
-    const result = spawnSync('bash', [...shell, '-c', step.run], {
-      cwd: temporary, encoding: 'utf8', env: { ...process.env, INTEGRATION_CASE: name, GITHUB_OUTPUT: output },
-    });
-    assert.ifError(result.error);
-    return result;
-  };
+    const fixture = 'shenyu-e2e/shenyu-e2e-case/compose/fixtures/' + fixtureName;
+    for (const file of [
+      '.github/scripts/resolve-example-projects.py',
+      `shenyu-integrated-test/${name}/pom.xml`,
+      ...inputs.map(file => 'shenyu-integrated-test/' + name + '/' + file),
+      `${fixture}/Dockerfile`,
+    ]) {
+      const target = resolve(temporary, file);
+      mkdirSync(dirname(target), { recursive: true });
+      copyFileSync(resolve(root, file), target);
+    }
+    const output = resolve(temporary, 'output');
+    const run = () => {
+      writeFileSync(output, '');
+      const result = spawnSync('bash', [...shell, '-c', step.run], {
+        cwd: temporary, encoding: 'utf8', env: { ...process.env, INTEGRATION_CASE: name, GITHUB_OUTPUT: output },
+      });
+      assert.ifError(result.error);
+      return result;
+    };
 
-  const success = run();
-  assert.equal(success.status, 0, success.stderr);
-  assert.equal(readFileSync(output, 'utf8'), 'projects=\n');
+    const success = run();
+    assert.equal(success.status, 0, success.stderr);
+    assert.equal(readFileSync(output, 'utf8'), 'projects=\n');
 
-  renameSync(resolve(temporary, fixture), resolve(temporary, `${fixture}-unavailable`));
-  const failure = run();
-  assert.match(failure.stderr, /Missing Compose fixture build context/);
-  assert.equal(failure.status, 1, failure.stderr);
-  assert.equal(readFileSync(output, 'utf8'), '');
-});
+    renameSync(resolve(temporary, fixture), resolve(temporary, `${fixture}-unavailable`));
+    const failure = run();
+    assert.match(failure.stderr, error);
+    assert.equal(failure.status, 1, failure.stderr);
+    assert.equal(readFileSync(output, 'utf8'), '');
+  });
+}
 
 test('manual E2E runs keep all sync channels and invalid selections fail', () => {
   const command = 'source .github/scripts/select-e2e-sync.sh; printf "%s\\n" "${SYNC_ARRAY[@]}"';
-  for (const channel of ['', 'websocket', 'http', 'zookeeper']) {
+  for (const channel of ['', 'websocket', 'http', 'zookeeper', 'etcd']) {
     const actual = execFileSync('bash', ['-c', command], {
       cwd: root, env: { ...process.env, SHENYU_E2E_SYNC: channel }, encoding: 'utf8',
     }).trim().split('\n');
-    assert.deepEqual(actual, channel ? [channel] : ['websocket', 'http', 'zookeeper']);
+    assert.deepEqual(actual, channel ? [channel] : ['websocket', 'http', 'zookeeper', 'etcd']);
   }
   assert.throws(() => execFileSync('bash', ['-c', command], {
     cwd: root, env: { ...process.env, SHENYU_E2E_SYNC: 'unsupported' }, stdio: 'pipe',
@@ -276,12 +303,12 @@ for (const [index, stage] of webSocketStartup.entries()) {
   });
 }
 
-for (const channel of ['', 'websocket', 'http', 'zookeeper']) {
+for (const channel of ['', 'websocket', 'http', 'zookeeper', 'etcd']) {
   test(`WebSocket Compose retains successful setup, tests and cleanup for ${channel || 'all channels'}`, () => {
     const result = runWebSocketCompose('', channel);
     assert.equal(result.status, 0, result.stderr);
     const iteration = [...webSocketStartup.slice(2), 'ps', 'maven', 'sync:down', 'fixture:down'];
-    const iterations = channel ? iteration : [iteration, iteration, iteration].flat();
+    const iterations = channel ? iteration : [iteration, iteration, iteration, iteration].flat();
     assert.deepEqual(result.calls, [...webSocketStartup.slice(0, 2), ...iterations]);
   });
 }

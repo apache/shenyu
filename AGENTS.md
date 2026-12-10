@@ -78,7 +78,33 @@ python3 .github/scripts/check-new-code-quality.py --base origin/master --checkst
 - Follow [the IssueSpec policy](issue-spec/project/workflow.md). New capabilities and changes to public SPI, configuration semantics, authorization or Admin-to-gateway contracts need a Proposal, Design, confirmed SPECs and implementation TASKs. Read the complete current Design and applicable decisions before implementing. Use the lightweight path for documentation, tests and behavior-preserving fixes; production fixes need the documented maintainer classification.
 - Read `issue-spec/config.yaml` and the guidance for the current phase. Keep durable behavior contracts in `issue-spec/specs/<capability>/spec.md` with their implementation. Record genuine unresolved decisions as blocking QUESTIONs; do not invent approval steps, require multiple agents or create PROCESSes for ordinary sequential work.
 - Use the checked-in PR template. Write a concrete title and lead the description with the problem and resulting behavior. Explain material choices, compatibility and remaining limitations; identify unmerged dependencies. Use `Fixes #...` only for issues fully resolved, and `Related to #...` for partial work. Keep one coherent change per PR, including the necessary cross-module changes.
-- Fill the IssueSpec metadata and verification description truthfully. Report commands, executed tests, results and important unrun checks; compilation and `-DskipTests` are not test execution. Keep the title, description and evidence aligned with the final diff. The advisory policy check validates planning metadata, not correctness, review approval or merge readiness.
+- Fill the IssueSpec metadata and verification description truthfully. Report commands, executed tests, results and important unrun checks; compilation and `-DskipTests` are not test execution. Keep the title, description and evidence aligned with the final diff. The `issue-spec-policy` check validates planning metadata. Reviewers assess correctness and merge readiness separately.
+
+### Coding agent attribution
+
+Every contributor should include two declarations under **Problem and change** in the PR description:
+
+- `Submitted-By: human` or `Submitted-By: coding-agent` identifies who performed the action that opened the PR. An agent that runs `gh pr create` using a contributor's account declares `coding-agent`.
+- `AI-Assisted: yes` or `AI-Assisted: no` records whether a coding agent helped prepare or submit the change. A contributor who uses an agent to write a patch and then opens the PR personally declares `human` and `yes`. An agent opening the PR always declares `yes`.
+
+For `AI-Assisted: yes`, include the following fields in the PR description for each contributing agent. When you create a commit as a coding agent, also append your two Git trailers to the commit message after a blank line.
+
+```text
+Coding-Agent: <coding tool name>
+Model: <model identifier reported by the tool>
+```
+
+Use the identifier visible for the current run. If the tool exposes only a routing alias, record that alias. If it exposes no identifier, write `Model: unknown`.
+
+### Agent context at submission
+
+For an AI-assisted PR, include an **Agent context** section in the PR description. Give reviewers a concise account of the task and the material inputs the agent actually used by the time it opened the PR or handed the change to the contributor:
+
+- State the request and constraints that shaped the change. Link the issue, review comment or public task description when available.
+- Identify the relevant repository instructions, code, tests and other evidence the agent consulted. Use paths, commit SHAs or links; mention a validation result if it affected the change. Refer to details already in the PR rather than repeating them.
+- Disclose what is known even when the client cannot export its full context. Mark material private inputs as `withheld` and material inputs the contributor cannot identify as `unavailable`. Omit credentials, private conversations and internal prompts. A persistent memory entry belongs here only if it informed the change.
+
+These fields are contributor declarations. If attribution is missing, ask the contributor to clarify it. The GitHub account and the style of the patch alone cannot establish who submitted it.
 
 ## Architecture
 

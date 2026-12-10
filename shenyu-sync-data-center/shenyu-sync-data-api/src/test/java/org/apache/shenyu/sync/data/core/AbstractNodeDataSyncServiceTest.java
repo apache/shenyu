@@ -30,13 +30,12 @@ import org.apache.shenyu.sync.data.api.DiscoveryUpstreamKey;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.sync.data.api.ProxySelectorDataSubscriber;
-import org.junit.Before;
-import org.junit.Test;
-import org.junit.runner.RunWith;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
-import org.mockito.junit.MockitoJUnitRunner;
+import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -52,9 +51,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
 
-@RunWith(MockitoJUnitRunner.class)
+@ExtendWith(MockitoExtension.class)
 public class AbstractNodeDataSyncServiceTest {
 
     @Mock
@@ -88,10 +88,8 @@ public class AbstractNodeDataSyncServiceTest {
 
     private AbstractNodeDataSyncService nodeDataSyncService;
 
-    @Before
+    @BeforeEach
     public void setUp() {
-
-        MockitoAnnotations.openMocks(this);
 
         authDataSubscribers = new ArrayList<>();
         authDataSubscribers.add(authDataSubscriber);
@@ -111,6 +109,84 @@ public class AbstractNodeDataSyncServiceTest {
                 discoveryUpstreamDataSubscribers,
                 shenyuConfig
         );
+    }
+
+    @Test
+    public void testUnCachePluginDataRemovesExactlyThePluginListeners() {
+        final java.util.SortedSet<String> removedKeys = new java.util.TreeSet<>();
+        final AbstractNodeDataSyncService service = new AbstractNodeDataSyncServiceImpl(
+                changeData, pluginDataSubscriber, metaDataSubscribers, authDataSubscribers,
+                proxySelectorDataSubscribers, discoveryUpstreamDataSubscribers, shenyuConfig) {
+            @Override
+            protected void doRemoveListener(final String removeKey) {
+                removedKeys.add(removeKey);
+            }
+        };
+        when(changeData.getSelectorDataId()).thenReturn("selector");
+
+        service.unCachePluginData("namespace.plugin.testPlugin");
+
+        // the removal set is exactly the four listeners watcherPlugin registered for this
+        // plugin — no sibling plugin's listeners may be touched
+        final java.util.SortedSet<String> expected = new java.util.TreeSet<>(java.util.Arrays.asList(
+                "namespace.plugin.testPlugin",
+                "namespace.selector.testPlugin.list",
+                "namespace.proxy.selector.testPlugin.list",
+                "namespace.discovery.testPlugin.list"));
+        assertEquals(expected, removedKeys, "exactly the four listeners of the deleted plugin must be removed");
+
+        // isolation: a sibling plugin registered with the same shape keeps its listeners
+        removedKeys.clear();
+        service.unCachePluginData("namespace.plugin.otherPlugin");
+        final java.util.SortedSet<String> expectedSibling = new java.util.TreeSet<>(java.util.Arrays.asList(
+                "namespace.plugin.otherPlugin",
+                "namespace.selector.otherPlugin.list",
+                "namespace.proxy.selector.otherPlugin.list",
+                "namespace.discovery.otherPlugin.list"));
+        assertEquals(expectedSibling, removedKeys, "the sibling plugin must only lose its own listeners");
+        org.junit.jupiter.api.Assertions.assertFalse(removedKeys.contains("namespace.selector.testPlugin.list"),
+                "the first plugin's listeners must not be removed again");
+    }
+
+    @Test
+    public void testUnCacheSelectorDataAlsoRemovesTheRuleListListener() {
+        final java.util.SortedSet<String> removedKeys = new java.util.TreeSet<>();
+        final AbstractNodeDataSyncService service = new AbstractNodeDataSyncServiceImpl(
+                changeData, pluginDataSubscriber, metaDataSubscribers, authDataSubscribers,
+                proxySelectorDataSubscribers, discoveryUpstreamDataSubscribers, shenyuConfig) {
+            @Override
+            protected void doRemoveListener(final String removeKey) {
+                removedKeys.add(removeKey);
+            }
+        };
+        when(changeData.getRuleDataId()).thenReturn("rule");
+
+        service.unCacheSelectorData("namespace.selector.testPlugin.selectorId");
+
+        // watcherSelector registered the selector key and the rule list listener; both go together
+        final java.util.SortedSet<String> expected = new java.util.TreeSet<>(java.util.Arrays.asList(
+                "namespace.selector.testPlugin.selectorId",
+                "namespace.rule.testPlugin.selectorId.list"));
+        assertEquals(expected, removedKeys, "the selector removal must take its rule list listener with it");
+    }
+
+
+    @Test
+    public void testUnCachePluginDataRemovesListenerLikeSiblingCaches() {
+        final java.util.List<String> removedKeys = new java.util.ArrayList<>();
+        final AbstractNodeDataSyncService service = new AbstractNodeDataSyncServiceImpl(
+                changeData, pluginDataSubscriber, metaDataSubscribers, authDataSubscribers,
+                proxySelectorDataSubscribers, discoveryUpstreamDataSubscribers, shenyuConfig) {
+            @Override
+            protected void doRemoveListener(final String removeKey) {
+                removedKeys.add(removeKey);
+            }
+        };
+
+        service.unCachePluginData("namespace.plugin.testPlugin");
+
+        assertTrue(removedKeys.contains("namespace.plugin.testPlugin"),
+                "unCachePluginData must remove the per-plugin listener like the sibling unCache methods do");
     }
 
     @Test
