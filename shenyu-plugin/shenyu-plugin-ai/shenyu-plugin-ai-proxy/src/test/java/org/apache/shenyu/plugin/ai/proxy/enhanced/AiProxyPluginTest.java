@@ -83,7 +83,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -195,7 +194,7 @@ class AiProxyPluginTest {
         handler.handlerRule(rule);
         var previous = handler.getRuleOverrides(SELECTOR_ID, rule.getId());
         rule.setHandle("{\"generationOverrides\":{\"apiKey\":\"FAKE_SECRET\"}}");
-        assertThrows(IllegalArgumentException.class, () -> handler.handlerRule(rule));
+        handler.handlerRule(rule);
         assertSame(previous, handler.getRuleOverrides(SELECTOR_ID, rule.getId()));
         assertTrue(handler.getRuleOverrides("another-selector", rule.getId()).specified().isEmpty());
         handler.removeRule(rule);

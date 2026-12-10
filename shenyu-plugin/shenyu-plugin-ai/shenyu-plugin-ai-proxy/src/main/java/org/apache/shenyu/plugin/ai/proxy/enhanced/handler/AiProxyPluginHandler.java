@@ -281,9 +281,13 @@ public class AiProxyPluginHandler implements PluginDataHandler {
 
     @Override
     public void handlerRule(final RuleData ruleData) {
-        AiProxyRuleOverrides overrides = AiProxyRuleOverrides.parse(ruleData.getHandle());
-        if (Objects.nonNull(ruleData.getId())) {
-            rules.put(ruleData.getId(), new PublishedRule(ruleData.getSelectorId(), overrides));
+        try {
+            AiProxyRuleOverrides overrides = AiProxyRuleOverrides.parse(ruleData.getHandle());
+            if (Objects.nonNull(ruleData.getId())) {
+                rules.put(ruleData.getId(), new PublishedRule(ruleData.getSelectorId(), overrides));
+            }
+        } catch (IllegalArgumentException e) {
+            LOG.warn("AI proxy Rule configuration rejected; retaining previous value: ruleId={}", ruleData.getId());
         }
     }
 
