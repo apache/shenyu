@@ -422,15 +422,15 @@ public final class UpstreamCircuitBreakerTest {
 
     @Test
     public void testPrimaryPoolRejectionDoesNotInheritStandbyFailureOrSuccess() {
-        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(3, 100L);
         breaker.reset(KEY);
         try {
             breaker.recordFailure(KEY);
             breaker.recordFailure(KEY);
-            StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(Mono.error(new IllegalStateException("standby down")), KEY, () -> true))
+            StepVerifier.create(breaker.trackOutcome(Mono.error(new IllegalStateException("standby down")), KEY, () -> true))
                     .expectError(IllegalStateException.class).verify();
             assertTrue(breaker.isRequestAllowed(KEY));
-            StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(Mono.empty(), KEY, () -> true)).verifyComplete();
+            StepVerifier.create(breaker.trackOutcome(Mono.empty(), KEY, () -> true)).verifyComplete();
             breaker.recordFailure(KEY);
             assertTrue(breaker.isBlocking(KEY));
         } finally {
@@ -440,12 +440,12 @@ public final class UpstreamCircuitBreakerTest {
 
     @Test
     public void testStandbyPoolRejectionDoesNotHidePrimaryFailure() {
-        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(3, 100L);
         breaker.reset(KEY);
         try {
             breaker.recordFailure(KEY);
             breaker.recordFailure(KEY);
-            StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(
+            StepVerifier.create(breaker.trackOutcome(
                             Mono.error(new LocalPoolRejectionException(new RuntimeException("standby pool full"))), KEY,
                             () -> false))
                     .expectError(LocalPoolRejectionException.class).verify();
@@ -574,6 +574,21 @@ public final class UpstreamCircuitBreakerTest {
         assertTrue(breaker.isBlocking(KEY));
         breaker.reset(KEY);
         assertFalse(breaker.isBlocking(KEY));
+    }
+
+    @Test
+    public void testResetSelectorClearsOnlyThatSelectorsState() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, 100000L);
+        String first = UpstreamCircuitBreaker.buildKey("selector-a", Upstream.builder().url("http://a:8080").build());
+        String second = UpstreamCircuitBreaker.buildKey("selector-b", Upstream.builder().url("http://b:8080").build());
+        breaker.recordFailure(first);
+        breaker.recordFailure(second);
+
+        breaker.resetSelector("selector-a");
+
+        assertFalse(breaker.isBlocking(first));
+        assertTrue(breaker.isBlocking(second));
+        breaker.reset(second);
     }
 
     @Test

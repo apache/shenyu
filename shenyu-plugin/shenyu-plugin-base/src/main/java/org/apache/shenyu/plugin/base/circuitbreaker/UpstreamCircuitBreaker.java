@@ -44,6 +44,11 @@ import java.util.function.Supplier;
 public final class UpstreamCircuitBreaker {
 
     /**
+     * Exchange attribute carrying the Divide breaker's instance into HTTP failover.
+     */
+    public static final String ATTRIBUTE = "shenyu.upstreamCircuitBreaker";
+
+    /**
      * Exchange attribute marking an exclusive, single-attempt recovery probe.
      */
     public static final String HALF_OPEN_PROBE = "shenyu.upstreamCircuitBreaker.halfOpenProbe";
@@ -79,7 +84,7 @@ public final class UpstreamCircuitBreaker {
     }
 
     /**
-     * Get the singleton instance used by the gateway plugins.
+     * Get the default breaker used when no gateway-scoped instance is supplied.
      *
      * @return the shared {@link UpstreamCircuitBreaker} instance
      */
@@ -88,7 +93,7 @@ public final class UpstreamCircuitBreaker {
     }
 
     /**
-     * Create a standalone breaker with custom thresholds, mainly for testing.
+     * Create a breaker with custom thresholds.
      *
      * @param failureThreshold consecutive failures required to open the breaker
      * @param halfOpenWaitMillis wait time in milliseconds before a half-open probe is allowed
@@ -226,12 +231,73 @@ public final class UpstreamCircuitBreaker {
     }
 
     /**
+     * Remove every breaker state owned by the given selector.
+     *
+     * <p>The selector id is the first segment of {@link #buildKey(String, Upstream)}, so
+     * a selector deletion retires only its own state. Selector ids are generated
+     * identifiers and are not expected to contain the {@code ':'} separator.
+     *
+     * @param selectorId the selector whose upstream state should be retired
+     */
+    public void resetSelector(final String selectorId) {
+        if (Objects.isNull(selectorId)) {
+            return;
+        }
+        String prefix = selectorId + ":";
+        this.breakers.keySet().removeIf(key -> key.startsWith(prefix));
+    }
+
+    /**
      * Whether an attempt was rejected by the gateway before contacting the upstream.
      * @param error the attempt failure
      * @return true for explicitly marked gateway rejections
      */
     public static boolean isLocalReject(final Throwable error) {
         return error instanceof ShenyuLocalRejectException || LocalPoolRejectionException.isLocalRejection(error);
+    }
+
+    /**
+     * Record the ordinary request outcome against this breaker's state.
+     *
+     * @param <T> source element type
+     * @param source the upstream call
+     * @param key the breaker key
+     * @return the wrapped call
+     */
+    public <T> Mono<T> trackOutcome(final Mono<T> source, final String key) {
+        return trackOutcome(source, key, () -> null);
+    }
+
+    /**
+     * Track an outcome using the primary attempt's rejection status when failover ran.
+     *
+     * @param <T> source element type
+     * @param source the upstream call, including any failover
+     * @param key the primary breaker key
+     * @param initialLocalRejection whether the primary was rejected locally, or null when it did not fail over
+     * @return the wrapped call
+     */
+    public <T> Mono<T> trackOutcome(final Mono<T> source, final String key, final Supplier<Boolean> initialLocalRejection) {
+        return Mono.defer(() -> {
+            CircuitBreakerState initial = breakers.get(key);
+            long generation = Objects.isNull(initial) ? 0 : initial.getGeneration();
+            // a client-caused 4xx (e.g. the gateway's own request-body limit) is not an
+            // upstream failure; counting it would open the breaker for a healthy backend,
+            // so classify the terminal error before the outcome reaches the state machine
+            final AtomicBoolean localReject = new AtomicBoolean(false);
+            return source.doOnError(error -> localReject.set(isLocalReject(error)))
+                    .doFinally(signal -> {
+                        if (signal != SignalType.ON_COMPLETE && signal != SignalType.ON_ERROR) {
+                            return;
+                        }
+                        final Boolean primaryRejected = initialLocalRejection.get();
+                        // The standby may end differently from the primary attempt.
+                        if (Objects.isNull(primaryRejected) ? localReject.get() : primaryRejected) {
+                            return;
+                        }
+                        recordOrdinaryOutcome(key, initial, generation, signal);
+                    });
+        });
     }
 
     /**
@@ -244,36 +310,7 @@ public final class UpstreamCircuitBreaker {
      * @return the wrapped mono with outcome recording attached
      */
     public static <T> Mono<T> recordOutcome(final Mono<T> source, final String key) {
-        return recordOutcome(source, key, () -> null);
-    }
-
-    /**
-     * Record an outcome, keeping local rejections neutral for the selected target.
-     *
-     * @param <T> the element type of the source mono
-     * @param source the forwarding operation
-     * @param key the breaker key
-     * @param initialLocalRejection whether the primary error was a local rejection, or null if no primary failure was recorded
-     * @return the wrapped mono with outcome recording attached
-     */
-    public static <T> Mono<T> recordOutcome(final Mono<T> source, final String key, final Supplier<Boolean> initialLocalRejection) {
-        return Mono.defer(() -> {
-            CircuitBreakerState initial = INSTANCE.breakers.get(key);
-            long generation = Objects.isNull(initial) ? 0 : initial.getGeneration();
-            final AtomicBoolean localRejection = new AtomicBoolean();
-            return source.doOnError(error -> localRejection.set(isLocalReject(error))).doFinally(signal -> {
-                if (signal != SignalType.ON_COMPLETE && signal != SignalType.ON_ERROR) {
-                    return;
-                }
-                final Boolean primaryRejected = initialLocalRejection.get();
-                // A standby's terminal result may differ from the primary's own rejection.
-                final boolean rejectedLocally = Objects.isNull(primaryRejected) ? localRejection.get() : primaryRejected;
-                if (rejectedLocally) {
-                    return;
-                }
-                INSTANCE.recordOrdinaryOutcome(key, initial, generation, signal);
-            });
-        });
+        return INSTANCE.trackOutcome(source, key);
     }
 
     /**

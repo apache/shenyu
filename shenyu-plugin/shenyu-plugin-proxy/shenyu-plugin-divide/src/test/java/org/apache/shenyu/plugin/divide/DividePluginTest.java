@@ -38,10 +38,12 @@ import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
+import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
 import org.apache.shenyu.plugin.base.circuitbreaker.LocalPoolRejectionException;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.base.utils.LoadbalancerUtils;
+import org.apache.shenyu.plugin.divide.canary.DefaultCanaryDecisionService;
 import org.apache.shenyu.plugin.divide.handler.DividePluginDataHandler;
 import org.apache.shenyu.plugin.divide.handler.DivideUpstreamDataHandler;
 import org.apache.shenyu.plugin.httpclient.DefaultRetryStrategy;
@@ -73,14 +75,17 @@ import reactor.netty.http.client.HttpClient;
 import reactor.netty.http.client.HttpClientResponse;
 import reactor.test.StepVerifier;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -91,6 +96,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -235,6 +241,60 @@ public final class DividePluginTest {
         when(chain.execute(postExchange)).thenReturn(Mono.empty());
         Mono<Void> result = dividePlugin.doExecute(postExchange, chain, selectorData, ruleData);
         StepVerifier.create(result).expectSubscription().verifyComplete();
+    }
+
+    @Test
+    void forwardsAndRecordsAnUpstreamFailureWithTheConfiguredBreaker() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, UpstreamCircuitBreaker.DEFAULT_HALF_OPEN_WAIT_MILLIS);
+        DividePlugin configured = new DividePlugin(new DefaultCanaryDecisionService(), breaker);
+        Upstream upstream = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(selectorData.getId()).get(0);
+        IllegalStateException failure = new IllegalStateException("upstream failed");
+        when(chain.execute(exchange)).thenAnswer(invocation -> {
+            assertSame(breaker, exchange.getAttribute(UpstreamCircuitBreaker.ATTRIBUTE));
+            return Mono.error(failure);
+        });
+
+        StepVerifier.create(configured.doExecute(exchange, chain, selectorData, ruleData)).expectErrorMatches(error -> error == failure).verify();
+
+        assertTrue(breaker.isBlocking(UpstreamCircuitBreaker.buildKey(selectorData.getId(), upstream)));
+    }
+
+    @Test
+    public void removedSelectorsShouldReleaseTheirBreakerStates() throws Exception {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, 60_000);
+        DivideEligibilityEvidence evidence = new DivideEligibilityEvidence("test", breaker);
+        DividePluginDataHandler dataHandler = new DividePluginDataHandler(evidence);
+        DividePlugin configured = new DividePlugin(new DefaultCanaryDecisionService(), breaker);
+        List<String> breakerKeys = new ArrayList<>();
+        Field stateField = UpstreamCircuitBreaker.class.getDeclaredField("breakers");
+        stateField.setAccessible(true);
+        Map<?, ?> states = (Map<?, ?>) stateField.get(breaker);
+        try {
+            for (int index = 0; index < 32; index++) {
+                String selectorId = "breaker-scan-" + index;
+                Upstream upstream = Upstream.builder()
+                        .protocol("http://").url("127.0.0.1:8700").status(true).weight(50).healthCheckEnabled(false).build();
+                UpstreamCacheManager.getInstance().submit(selectorId, List.of(upstream));
+                assertFalse(UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(selectorId).isEmpty());
+                String breakerKey = UpstreamCircuitBreaker.buildKey(selectorId, upstream);
+                breakerKeys.add(breakerKey);
+                when(selectorData.getId()).thenReturn(selectorId);
+                IllegalStateException failure = new IllegalStateException("simulated upstream failure");
+                StepVerifier.create(configured.doExecute(freshExchange(), current -> Mono.error(failure), selectorData, ruleData))
+                        .expectErrorMatches(error -> error == failure).verify();
+                assertTrue(breaker.isBlocking(breakerKey));
+
+                dataHandler.removeSelector(selectorData);
+
+                assertNull(UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(selectorId));
+            }
+            long retainedOpen = breakerKeys.stream().filter(breaker::isBlocking).count();
+            assertEquals(0, states.size());
+            assertEquals(0, retainedOpen);
+        } finally {
+            breakerKeys.forEach(breaker::reset);
+            when(selectorData.getId()).thenReturn("mock");
+        }
     }
 
 
