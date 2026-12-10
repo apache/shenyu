@@ -29,6 +29,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -40,7 +41,7 @@ import static org.mockito.Mockito.when;
 public final class OracleClobStringTypeHandlerTest {
 
     @Test
-    public void testSetNonNullParameterBindsClobReaderAndReadsResults() throws SQLException, IOException {
+    public void testSetNonNullParameterBindsClobReader() throws SQLException, IOException {
         OracleClobStringTypeHandler handler = new OracleClobStringTypeHandler();
         PreparedStatement ps = mock(PreparedStatement.class);
 
@@ -52,15 +53,25 @@ public final class OracleClobStringTypeHandlerTest {
         int read = readerCaptor.getValue().read(buf);
         assertEquals(13, read);
         assertEquals("large-payload", new String(buf));
+    }
 
+    @Test
+    public void testGetNullableResultDelegatesToStringGetters() throws SQLException {
         ResultSet rs = mock(ResultSet.class);
         when(rs.getString("handle")).thenReturn("h1");
+        when(rs.getString("empty")).thenReturn(null);
         when(rs.getString(1)).thenReturn("h2");
+        final OracleClobStringTypeHandler handler = new OracleClobStringTypeHandler();
         assertEquals("h1", handler.getNullableResult(rs, "handle"));
+        assertNull(handler.getNullableResult(rs, "empty"));
         assertEquals("h2", handler.getNullableResult(rs, 1));
+        verify(rs).getString("handle");
+        verify(rs).getString("empty");
+        verify(rs).getString(1);
 
         CallableStatement cs = mock(CallableStatement.class);
         when(cs.getString(3)).thenReturn("h3");
         assertEquals("h3", handler.getNullableResult(cs, 3));
+        verify(cs).getString(3);
     }
 }

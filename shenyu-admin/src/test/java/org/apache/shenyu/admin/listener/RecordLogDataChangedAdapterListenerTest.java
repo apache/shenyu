@@ -54,10 +54,10 @@ public final class RecordLogDataChangedAdapterListenerTest {
         verify(logMapper).insert(captor.capture());
         OperationRecordLog saved = captor.getValue();
         assertEquals(EventTypeEnum.SELECTOR_CREATE.getColor(), saved.getColor());
-        assertEquals(EventTypeEnum.SELECTOR_CREATE.getTypeName(), saved.getOperationType());
+        assertEquals("CREATE:Selector", saved.getOperationType());
         assertEquals("admin", saved.getOperator());
         assertEquals(event.getDate(), saved.getOperationTime());
-        assertEquals(event.buildContext(), saved.getContext());
+        assertEquals("data changed(CREATE:Selector)[before-state = > after-state]", saved.getContext());
         assertTrue(event.isConsumed());
     }
 

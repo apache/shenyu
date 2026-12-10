@@ -60,12 +60,11 @@ public final class ExistedValidatorTest {
     @Test
     public void testNullOfIgnoreAllowsNullWithoutCallingProvider() {
         Existed annotation = mockAnnotation(TestExistProvider.class, true, false, Existed.EXISTED);
-        TestExistProvider provider = mock(TestExistProvider.class);
         ExistedValidator validator = new ExistedValidator();
         validator.initialize(annotation);
 
         assertTrue(validator.isValid(null, context));
-        verifyNoInteractions(provider, applicationContext);
+        verifyNoInteractions(applicationContext);
     }
 
     @Test

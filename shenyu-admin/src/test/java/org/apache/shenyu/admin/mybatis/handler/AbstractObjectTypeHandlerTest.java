@@ -51,12 +51,12 @@ public final class AbstractObjectTypeHandlerTest {
         when(rs.getString("props")).thenReturn("{\"env\":\"prod\"}");
         when(rs.getString(2)).thenReturn("   ");
         Map<String, String> byName = handler.getNullableResult(rs, "props");
-        assertEquals("prod", byName.get("env"));
+        assertEquals(Collections.singletonMap("env", "prod"), byName);
         assertNull(handler.getNullableResult(rs, 2));
 
         CallableStatement cs = mock(CallableStatement.class);
         when(cs.getString(1)).thenReturn("{\"a\":\"1\"}");
-        assertEquals("1", handler.getNullableResult(cs, 1).get("a"));
+        assertEquals(Collections.singletonMap("a", "1"), handler.getNullableResult(cs, 1));
     }
 
     @Test
@@ -71,10 +71,12 @@ public final class AbstractObjectTypeHandlerTest {
         when(rs.getString(1)).thenReturn("[1,2]");
         assertNull(handler.getNullableResult(rs, "levels"));
         List<Byte> parsed = handler.getNullableResult(rs, 1);
-        assertEquals(2, parsed.size());
+        assertEquals(Arrays.asList((byte) 1, (byte) 2), parsed);
 
         CallableStatement cs = mock(CallableStatement.class);
         when(cs.getString(3)).thenReturn("");
         assertNull(handler.getNullableResult(cs, 3));
+        when(cs.getString(4)).thenReturn("[3,4]");
+        assertEquals(Arrays.asList((byte) 3, (byte) 4), handler.getNullableResult(cs, 4));
     }
 }

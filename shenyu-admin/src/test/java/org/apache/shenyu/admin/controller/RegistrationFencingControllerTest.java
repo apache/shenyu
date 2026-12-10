@@ -23,6 +23,7 @@ import org.apache.shenyu.admin.service.fencing.RegistrationFencingException;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingService;
 import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shenyu.common.constant.AdminConstants;
+import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.register.common.protocol.RegistrationFencingProtocol;
 import org.apache.shenyu.register.common.protocol.RegistrationProtocol;
 import org.junit.jupiter.api.AfterEach;
@@ -32,16 +33,20 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import static org.hamcrest.core.Is.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * Unit tests for {@link RegistrationFencingController}.
@@ -54,13 +59,14 @@ public final class RegistrationFencingControllerTest {
 
     private RegistrationFencingProperties properties;
 
-    private RegistrationFencingController controller;
+    private MockMvc mockMvc;
 
     @BeforeEach
     public void setUp() {
         properties = new RegistrationFencingProperties();
         properties.setEnabled(true);
-        controller = new RegistrationFencingController(fencingService, properties);
+        RegistrationFencingController controller = new RegistrationFencingController(fencingService, properties);
+        mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
         SessionUtil.setLocalVisitor(UserInfo.builder().userId("u-1").userName(AdminConstants.ADMIN_NAME).build());
     }
 
@@ -70,76 +76,104 @@ public final class RegistrationFencingControllerTest {
     }
 
     @Test
-    public void testRejectsWhenFencingDisabled() {
+    public void testRejectsWhenFencingDisabled() throws Exception {
         properties.setEnabled(false);
         RegistrationFencingProtocol.TargetRequest request = new RegistrationFencingProtocol.TargetRequest(
                 "dom", "ns", "sel", "http", "127.0.0.1", 8080, "u-1");
-        ResponseEntity<RegistrationFencingProtocol.Response<RegistrationFencingProtocol.TargetData>> response =
-                controller.createTarget(RegistrationProtocol.V1, request);
-        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
-        assertNotNull(response.getBody());
-        assertEquals(RegistrationFencingProtocol.FENCING_NOT_ENABLED, response.getBody().code());
+        mockMvc.perform(MockMvcRequestBuilders.post(RegistrationFencingProtocol.TARGETS_PATH)
+                        .header(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(GsonUtils.getInstance().toJson(request)))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code", is(RegistrationFencingProtocol.FENCING_NOT_ENABLED)));
         verify(fencingService, never()).createTarget(any(), eq(true));
     }
 
     @Test
-    public void testRejectsInvalidOrMissingProtocolVersion() {
+    public void testRejectsMissingProtocolVersionHeader() throws Exception {
         RegistrationFencingProtocol.AcquireRequest request = new RegistrationFencingProtocol.AcquireRequest(
                 "dom", "target-1", "startup-1", "1");
-        ResponseEntity<RegistrationFencingProtocol.Response<RegistrationFencingProtocol.SessionData>> missingVersion =
-                controller.acquire(null, request);
-        assertEquals(HttpStatus.BAD_REQUEST, missingVersion.getStatusCode());
-        assertNotNull(missingVersion.getBody());
-        assertEquals(RegistrationFencingProtocol.INVALID_REQUEST, missingVersion.getBody().code());
-
-        ResponseEntity<RegistrationFencingProtocol.Response<RegistrationFencingProtocol.SessionData>> wrongVersion =
-                controller.acquire("2", request);
-        assertEquals(HttpStatus.BAD_REQUEST, wrongVersion.getStatusCode());
-        assertNotNull(wrongVersion.getBody());
-        assertEquals(RegistrationFencingProtocol.INVALID_REQUEST, wrongVersion.getBody().code());
+        mockMvc.perform(MockMvcRequestBuilders.post(RegistrationFencingProtocol.ACQUIRE_PATH)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(GsonUtils.getInstance().toJson(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code", is(RegistrationFencingProtocol.INVALID_REQUEST)));
+        verify(fencingService, never()).acquire(any(), any());
     }
 
     @Test
-    public void testCreateTargetAndReplaceAndDisableSuccess() {
+    public void testRejectsInvalidProtocolVersionHeader() throws Exception {
+        RegistrationFencingProtocol.AcquireRequest request = new RegistrationFencingProtocol.AcquireRequest(
+                "dom", "target-1", "startup-1", "1");
+        mockMvc.perform(MockMvcRequestBuilders.post(RegistrationFencingProtocol.ACQUIRE_PATH)
+                        .header(RegistrationProtocol.VERSION_HEADER, "2")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(GsonUtils.getInstance().toJson(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code", is(RegistrationFencingProtocol.INVALID_REQUEST)));
+        verify(fencingService, never()).acquire(any(), any());
+    }
+
+    @Test
+    public void testCreateTargetSuccess() throws Exception {
         RegistrationFencingProtocol.TargetData targetData = new RegistrationFencingProtocol.TargetData(
                 "t-1", "dom", "ns", "sel", "http", "127.0.0.1", 8080, "1", "ACTIVE");
         when(fencingService.createTarget(any(), eq(true))).thenReturn(RegistrationFencingProtocol.Response.ok(targetData));
         RegistrationFencingProtocol.TargetRequest targetReq = new RegistrationFencingProtocol.TargetRequest(
                 "dom", "ns", "sel", "http", "127.0.0.1", 8080, "u-1");
-        ResponseEntity<RegistrationFencingProtocol.Response<RegistrationFencingProtocol.TargetData>> createResp =
-                controller.createTarget(RegistrationProtocol.V1, targetReq);
-        assertEquals(HttpStatus.OK, createResp.getStatusCode());
-        assertEquals(targetData, createResp.getBody().data());
+        mockMvc.perform(MockMvcRequestBuilders.post(RegistrationFencingProtocol.TARGETS_PATH)
+                        .header(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(GsonUtils.getInstance().toJson(targetReq)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code", is(RegistrationFencingProtocol.OK)))
+                .andExpect(jsonPath("$.data.targetId", is("t-1")));
+    }
 
+    @Test
+    public void testReplaceSuccess() throws Exception {
         RegistrationFencingProtocol.SessionData sessionData = new RegistrationFencingProtocol.SessionData(
                 "dom", "t-1", "ns", "sel", "sess-1", "startup-2", "2", "ACTIVE", "0", "127.0.0.1", 8080, "http");
         when(fencingService.replace(eq("t-1"), any(), eq(true))).thenReturn(RegistrationFencingProtocol.Response.ok(sessionData));
         RegistrationFencingProtocol.ReplaceRequest replaceReq = new RegistrationFencingProtocol.ReplaceRequest(
                 "req-1", "startup-1", "1", "startup-2", "u-1");
-        ResponseEntity<RegistrationFencingProtocol.Response<RegistrationFencingProtocol.SessionData>> replaceResp =
-                controller.replace(RegistrationProtocol.V1, "t-1", replaceReq);
-        assertEquals(HttpStatus.OK, replaceResp.getStatusCode());
-        assertEquals("sess-1", replaceResp.getBody().data().sessionId());
+        mockMvc.perform(MockMvcRequestBuilders.post(RegistrationFencingProtocol.REPLACE_PATH, "t-1")
+                        .header(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(GsonUtils.getInstance().toJson(replaceReq)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code", is(RegistrationFencingProtocol.OK)))
+                .andExpect(jsonPath("$.data.sessionId", is("sess-1")));
+    }
 
+    @Test
+    public void testDisableSuccess() throws Exception {
+        RegistrationFencingProtocol.TargetData targetData = new RegistrationFencingProtocol.TargetData(
+                "t-1", "dom", "ns", "sel", "http", "127.0.0.1", 8080, "1", "DISABLED");
         when(fencingService.disable("t-1", true)).thenReturn(RegistrationFencingProtocol.Response.ok(targetData));
-        ResponseEntity<RegistrationFencingProtocol.Response<RegistrationFencingProtocol.TargetData>> disableResp =
-                controller.disable(RegistrationProtocol.V1, "t-1");
-        assertEquals(HttpStatus.OK, disableResp.getStatusCode());
+        mockMvc.perform(MockMvcRequestBuilders.post(RegistrationFencingProtocol.DISABLE_PATH, "t-1")
+                        .header(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code", is(RegistrationFencingProtocol.OK)))
+                .andExpect(jsonPath("$.data.state", is("DISABLED")));
         verify(fencingService).disable("t-1", true);
     }
 
     @Test
-    public void testMutateOverridesMismatchedBodySessionIdWithPathSessionId() {
+    public void testMutateOverridesMismatchedBodySessionIdWithPathSessionId() throws Exception {
         RegistrationFencingProtocol.MutationRequest request = new RegistrationFencingProtocol.MutationRequest(
                 "dom", "wrong-session", "sel", "1", "1", RegistrationFencingProtocol.REGISTER, null);
         RegistrationFencingProtocol.MutationData mutationData = new RegistrationFencingProtocol.MutationData(
                 "1", "1", RegistrationFencingProtocol.REGISTER, "APPLIED");
         when(fencingService.mutate(any(), eq("u-1"))).thenReturn(RegistrationFencingProtocol.Response.ok(mutationData));
 
-        ResponseEntity<RegistrationFencingProtocol.Response<RegistrationFencingProtocol.MutationData>> response =
-                controller.mutate(RegistrationProtocol.V1, "path-session", request);
+        mockMvc.perform(MockMvcRequestBuilders.post(RegistrationFencingProtocol.MUTATE_PATH, "path-session")
+                        .header(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(GsonUtils.getInstance().toJson(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code", is(RegistrationFencingProtocol.OK)));
 
-        assertEquals(HttpStatus.OK, response.getStatusCode());
         ArgumentCaptor<RegistrationFencingProtocol.MutationRequest> captor =
                 ArgumentCaptor.forClass(RegistrationFencingProtocol.MutationRequest.class);
         verify(fencingService).mutate(captor.capture(), eq("u-1"));
@@ -148,7 +182,7 @@ public final class RegistrationFencingControllerTest {
     }
 
     @Test
-    public void testMapsFencingExceptionCodesToHttpStatuses() {
+    public void testMapsFencingExceptionCodesToHttpStatuses() throws Exception {
         when(fencingService.acquire(any(), eq("u-1")))
                 .thenThrow(new RegistrationFencingException(RegistrationFencingProtocol.FORBIDDEN, "forbidden"))
                 .thenThrow(new RegistrationFencingException(RegistrationFencingProtocol.TARGET_NOT_FOUND, "missing"))
@@ -156,10 +190,27 @@ public final class RegistrationFencingControllerTest {
                 .thenThrow(new RegistrationFencingException(RegistrationFencingProtocol.CAS_MISMATCH, "conflict"));
         RegistrationFencingProtocol.AcquireRequest request = new RegistrationFencingProtocol.AcquireRequest(
                 "dom", "target-1", "startup-1", "1");
+        String payload = GsonUtils.getInstance().toJson(request);
 
-        assertEquals(HttpStatus.FORBIDDEN, controller.acquire(RegistrationProtocol.V1, request).getStatusCode());
-        assertEquals(HttpStatus.NOT_FOUND, controller.acquire(RegistrationProtocol.V1, request).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, controller.acquire(RegistrationProtocol.V1, request).getStatusCode());
-        assertEquals(HttpStatus.CONFLICT, controller.acquire(RegistrationProtocol.V1, request).getStatusCode());
+        mockMvc.perform(MockMvcRequestBuilders.post(RegistrationFencingProtocol.ACQUIRE_PATH)
+                        .header(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(MockMvcRequestBuilders.post(RegistrationFencingProtocol.ACQUIRE_PATH)
+                        .header(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(MockMvcRequestBuilders.post(RegistrationFencingProtocol.ACQUIRE_PATH)
+                        .header(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(MockMvcRequestBuilders.post(RegistrationFencingProtocol.ACQUIRE_PATH)
+                        .header(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isConflict());
     }
 }
