@@ -36,9 +36,15 @@ import java.util.Set;
 public final class DiscoveryPropsMasker {
 
     /**
+     * The fixed placeholder token shared by every masking surface (discovery props
+     * read masking, websocket payload redaction).
+     */
+    public static final String MASKING_PLACEHOLDER = "******";
+
+    /**
      * Placeholder returned in place of a credential value and recognized on write-back.
      */
-    public static final String MASK_PLACEHOLDER = "******";
+    public static final String MASK_PLACEHOLDER = MASKING_PLACEHOLDER;
 
     /**
      * Registry credential keys consumed by the register repositories: Nacos reads
@@ -52,18 +58,10 @@ public final class DiscoveryPropsMasker {
     }
 
     /**
-     * Whether the given props key names a registry credential, matched case-insensitively.
-     *
-     * @param key the props key
-     * @return true when the key is a credential key
-     */
-    public static boolean isCredentialKey(final String key) {
-        return Objects.nonNull(key) && CREDENTIAL_KEYS.contains(key.toLowerCase(Locale.ROOT));
-    }
-
-    /**
      * Replace credential values with the mask placeholder for read responses.
      * Props without credentials or that cannot be parsed are returned unchanged.
+     * Non-string credential values (numbers, booleans) are left unchanged because
+     * they never carry a credential and are not part of the masked contract.
      *
      * @param props the stored props JSON
      * @return the masked props JSON
@@ -78,8 +76,8 @@ public final class DiscoveryPropsMasker {
             if (!isCredentialKey(key)) {
                 continue;
             }
-            JsonElement value = object.get(key);
-            if (!(value instanceof JsonPrimitive) || MASK_PLACEHOLDER.equals(value.getAsString())
+            JsonPrimitive value = object.get(key).getAsJsonPrimitive();
+            if (!value.isString() || MASK_PLACEHOLDER.equals(value.getAsString())
                     || StringUtils.isBlank(value.getAsString())) {
                 continue;
             }
@@ -105,12 +103,52 @@ public final class DiscoveryPropsMasker {
             if (!isCredentialKey(key)) {
                 continue;
             }
-            JsonElement value = object.get(key);
-            if (value instanceof JsonPrimitive && MASK_PLACEHOLDER.equals(value.getAsString())) {
+            JsonPrimitive value = object.get(key).getAsJsonPrimitive();
+            if (value.isString() && MASK_PLACEHOLDER.equals(value.getAsString())) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Whether the submitted props carry the placeholder for a credential key that
+     * the stored props never carried, so the update has no stored value to restore
+     * and the placeholder would otherwise be persisted as the real credential.
+     *
+     * @param submittedProps the props JSON submitted by the client
+     * @param storedProps the currently stored props JSON
+     * @return true when a placeholder credential key has no stored counterpart
+     */
+    public static boolean hasUnrestorablePlaceholder(final String submittedProps, final String storedProps) {
+        JsonObject submitted = parseObject(submittedProps);
+        JsonObject stored = parseObject(storedProps);
+        if (Objects.isNull(submitted) || Objects.isNull(stored)) {
+            return false;
+        }
+        for (String key : new HashSet<>(submitted.keySet())) {
+            if (!isCredentialKey(key)) {
+                continue;
+            }
+            JsonPrimitive submittedValue = submitted.get(key).getAsJsonPrimitive();
+            if (!submittedValue.isString() || !MASK_PLACEHOLDER.equals(submittedValue.getAsString())) {
+                continue;
+            }
+            if (!stored.has(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the given props key names a registry credential, matched case-insensitively.
+     *
+     * @param key the props key
+     * @return true when the key is a credential key
+     */
+    public static boolean isCredentialKey(final String key) {
+        return Objects.nonNull(key) && CREDENTIAL_KEYS.contains(key.toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -133,7 +171,7 @@ public final class DiscoveryPropsMasker {
                 continue;
             }
             JsonElement submittedValue = submitted.get(key);
-            if (!(submittedValue instanceof JsonPrimitive) || !MASK_PLACEHOLDER.equals(submittedValue.getAsString())) {
+            if (!(submittedValue instanceof JsonPrimitive) || !MASK_PLACEHOLDER.equals(((JsonPrimitive) submittedValue).getAsString())) {
                 continue;
             }
             JsonElement storedValue = stored.get(key);

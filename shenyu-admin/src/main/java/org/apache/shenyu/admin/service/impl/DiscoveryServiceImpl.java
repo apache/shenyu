@@ -330,6 +330,13 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         // overwrite the stored credential with the placeholder
         final String restoredProps = DiscoveryPropsMasker.restore(discoveryDTO.getProps(),
                 Objects.isNull(existing) ? null : existing.getProps());
+        // a placeholder whose key the stored props never carried has no value to restore;
+        // without this rejection the placeholder would be persisted as the real credential
+        if (Objects.isNull(restoredProps)
+                && DiscoveryPropsMasker.hasUnrestorablePlaceholder(discoveryDTO.getProps(),
+                        Objects.isNull(existing) ? null : existing.getProps())) {
+            throw new DiscoveryCredentialPlaceholderException();
+        }
         if (Objects.nonNull(restoredProps)) {
             discoveryDTO.setProps(restoredProps);
         }

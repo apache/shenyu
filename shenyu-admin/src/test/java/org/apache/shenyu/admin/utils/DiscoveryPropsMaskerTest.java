@@ -123,4 +123,28 @@ public final class DiscoveryPropsMaskerTest {
         assertFalse(DiscoveryPropsMasker.containsPlaceholder(null));
         assertFalse(DiscoveryPropsMasker.containsPlaceholder("not-json"));
     }
+
+    @Test
+    public void testMaskKeepsNonStringCredentialValuesUnchanged() {
+        String props = "{\"password\":42,\"token\":true,\"secretKey\":\"ak\",\"username\":\"nacos\"}";
+        String masked = DiscoveryPropsMasker.mask(props);
+        assertTrue(masked.contains("\"password\":42"));
+        assertTrue(masked.contains("\"token\":true"));
+        assertTrue(masked.contains("\"secretKey\":\"******\""));
+        assertTrue(masked.contains("\"username\":\"nacos\""));
+        assertFalse(masked.contains("42\""));
+        assertFalse(masked.contains("true\""));
+    }
+
+    @Test
+    public void testHasUnrestorablePlaceholderDetectsMissingStoredCounterpart() {
+        assertTrue(DiscoveryPropsMasker.hasUnrestorablePlaceholder("{\"password\":\"******\"}", "{\"username\":\"nacos\"}"));
+        assertTrue(DiscoveryPropsMasker.hasUnrestorablePlaceholder("{\"accessKey\":\"******\"}", "{}"));
+        assertFalse(DiscoveryPropsMasker.hasUnrestorablePlaceholder("{\"password\":\"******\"}",
+                "{\"password\":\"stored\"}"));
+        assertFalse(DiscoveryPropsMasker.hasUnrestorablePlaceholder("{\"password\":\"real\"}", "{}"));
+        assertFalse(DiscoveryPropsMasker.hasUnrestorablePlaceholder("{\"password\":42}", "{}"));
+        assertFalse(DiscoveryPropsMasker.hasUnrestorablePlaceholder(null, "{}"));
+        assertFalse(DiscoveryPropsMasker.hasUnrestorablePlaceholder("{\"password\":\"******\"}", "not-json"));
+    }
 }

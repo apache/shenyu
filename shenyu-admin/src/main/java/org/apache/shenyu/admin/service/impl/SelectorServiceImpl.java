@@ -479,9 +479,7 @@ public class SelectorServiceImpl implements SelectorService {
             DiscoveryDO discoveryDO = discoveryMapper.selectById(discoveryId);
             DiscoveryVO discoveryVO = DiscoveryTransfer.INSTANCE.mapToVo(discoveryDO);
             // mask registry credentials on the read boundary; mapToVo stays plaintext for export
-            if (Objects.nonNull(discoveryVO)) {
-                discoveryVO.setProps(DiscoveryPropsMasker.mask(discoveryVO.getProps()));
-            }
+            discoveryVO = maskReadProps(discoveryVO);
             selectorVO.setDiscoveryVO(discoveryVO);
             List<DiscoveryUpstreamDO> discoveryUpstreamDOS = discoveryUpstreamMapper.selectByDiscoveryHandlerId(discoveryHandlerDO.getId());
             Optional.ofNullable(discoveryUpstreamDOS).ifPresent(list -> {
@@ -496,6 +494,17 @@ public class SelectorServiceImpl implements SelectorService {
     public SelectorDO findByNameAndNamespaceId(final String name, final String namespaceId) {
         List<SelectorDO> doList = selectorMapper.selectByNameAndNamespaceId(name, namespaceId);
         return CollectionUtils.isNotEmpty(doList) ? doList.get(0) : null;
+    }
+
+    /**
+     * Mask the credential values of a read response VO. The transfer mapping itself stays
+     * plaintext because the export paths share it and must carry real credentials.
+     */
+    private static DiscoveryVO maskReadProps(final DiscoveryVO discoveryVO) {
+        if (Objects.nonNull(discoveryVO)) {
+            discoveryVO.setProps(DiscoveryPropsMasker.mask(discoveryVO.getProps()));
+        }
+        return discoveryVO;
     }
 
     @Override
