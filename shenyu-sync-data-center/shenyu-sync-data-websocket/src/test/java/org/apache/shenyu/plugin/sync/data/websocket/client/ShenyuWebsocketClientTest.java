@@ -22,6 +22,7 @@ import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.WebsocketData;
+import org.apache.shenyu.common.dto.WebsocketRuleAcknowledgement;
 import org.apache.shenyu.common.dto.WebsocketSyncFrame;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
@@ -68,6 +69,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.mockito.Answers;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
@@ -118,11 +120,36 @@ public class ShenyuWebsocketClientTest {
     }
 
     @Test
+    void acknowledgesOnlyAfterTheRuleSubscriberCompletes() {
+        ShenyuWebsocketClient client = spy(shenyuWebsocketClient);
+        List<String> messages = new ArrayList<>();
+        doAnswer(invocation -> messages.add(invocation.getArgument(0))).when(client).send(anyString());
+        doReturn(true).when(client).isOpen();
+        client.onOpen(mock(ServerHandshake.class));
+        CompletableFuture<Void> completion = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            InitialSyncApplication.register(completion);
+            return null;
+        }).when(pluginDataSubscriber).onRuleSubscribe(any(RuleData.class));
+
+        WebsocketData<RuleData> update = new WebsocketData<>("RULE", "UPDATE",
+                List.of(RuleData.builder().id("tracked-rule").pluginName("divide").build()));
+        update.setRuleUpdateId("update-id");
+        client.onMessage(GsonUtils.getInstance().toJson(update));
+
+        assertTrue(messages.stream().noneMatch(message -> message.startsWith(WebsocketRuleAcknowledgement.RESULT_PREFIX)));
+        completion.complete(null);
+        WebsocketRuleAcknowledgement expected = new WebsocketRuleAcknowledgement("update-id", true);
+        assertTrue(messages.contains(WebsocketRuleAcknowledgement.RESULT_PREFIX + GsonUtils.getInstance().toJson(expected)));
+    }
+
+    @Test
     public void testOnOpen() {
         shenyuWebsocketClient = spy(shenyuWebsocketClient);
-        ServerHandshake serverHandshake = mock(ServerHandshake.class);
+        final ServerHandshake serverHandshake = mock(ServerHandshake.class);
         doNothing().when(shenyuWebsocketClient).send(DataEventTypeEnum.RUNNING_MODE.name());
         doNothing().when(shenyuWebsocketClient).send(DataEventTypeEnum.MYSELF.name());
+        doNothing().when(shenyuWebsocketClient).send(startsWith(WebsocketRuleAcknowledgement.CAPABILITY_PREFIX));
         shenyuWebsocketClient.onOpen(serverHandshake);
         verify(shenyuWebsocketClient).send(DataEventTypeEnum.RUNNING_MODE.name());
         verify(shenyuWebsocketClient).send(DataEventTypeEnum.MYSELF.name());

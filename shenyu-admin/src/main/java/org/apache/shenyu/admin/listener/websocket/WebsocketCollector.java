@@ -34,10 +34,14 @@ import org.apache.shenyu.admin.utils.ThreadLocalUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.InstanceTypeConstants;
 import org.apache.shenyu.common.constant.RunningModeConstants;
+import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.WebsocketData;
+import org.apache.shenyu.common.dto.WebsocketRuleAcknowledgement;
 import org.apache.shenyu.common.dto.WebsocketSyncFrame;
 import org.apache.shenyu.common.dto.WebsocketSyncFrameV2;
+import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.RunningModeEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
@@ -115,6 +119,10 @@ public class WebsocketCollector {
      * {@code @OnClose} runs, so the namespace cannot be read from the session at teardown.
      */
     private static final Map<Session, String> SESSION_NAMESPACE_IDS = Maps.newConcurrentMap();
+
+    private static final String RULE_ACK_BOOT_ID = "ruleAckBootId";
+
+    private static final RuleApplicationTracker RULE_APPLICATIONS = new RuleApplicationTracker();
     
     private static final String SESSION_KEY = "sessionKey";
 
@@ -196,6 +204,14 @@ public class WebsocketCollector {
      */
     @OnMessage
     public void onMessage(final String message, final Session session) {
+        if (message.startsWith(WebsocketRuleAcknowledgement.CAPABILITY_PREFIX)) {
+            registerRuleAcknowledgements(message, session);
+            return;
+        }
+        if (message.startsWith(WebsocketRuleAcknowledgement.RESULT_PREFIX)) {
+            receiveRuleAcknowledgement(message, session);
+            return;
+        }
         if (WebsocketSyncFrame.STRUCTURED_SYNC_CAPABILITY.equals(message)) {
             STRUCTURED_SYNC_SESSIONS.add(session);
             return;
@@ -471,7 +487,81 @@ public class WebsocketCollector {
             sendMessageBySession(session, data);
             return;
         }
+        if (DataEventTypeEnum.UPDATE == type && ConfigGroupEnum.RULE.name().equals(data.getGroupType())
+                && !data.isFullSnapshot() && Objects.nonNull(data.getData())
+                && data.getData().size() == 1 && data.getData().get(0) instanceof RuleData rule
+                && PluginEnum.DIVIDE.getName().equals(rule.getPluginName())) {
+            sendTrackedRuleUpdate(namespaceId, data, rule);
+            return;
+        }
         send(namespaceId, GsonUtils.getInstance().toJson(data), type);
+    }
+
+    /**
+     * Query the most recent Divide rule application results on this Admin.
+     *
+     * @param namespaceId namespace identifier
+     * @return latest observation, or null
+     */
+    public static RuleApplicationTracker.Snapshot latestRuleApplication(final String namespaceId) {
+        return RULE_APPLICATIONS.latest(namespaceId);
+    }
+
+    private static void sendTrackedRuleUpdate(final String namespaceId, final WebsocketData<?> data, final RuleData rule) {
+        List<Session> recipients = new ArrayList<>(NAMESPACE_SESSION_MAP.getOrDefault(namespaceId, Collections.emptySet()));
+        recipients.stream().filter(session -> !session.isOpen()).forEach(WebsocketCollector::removeSessionIndexes);
+        List<Session> openRecipients = recipients.stream().filter(Session::isOpen).toList();
+        String updateId = RULE_APPLICATIONS.begin(namespaceId, rule.getId(),
+                openRecipients.stream().map(WebsocketCollector::acknowledgementGateway).toList());
+        String legacyMessage = GsonUtils.getInstance().toJson(data);
+        WebsocketData<?> tracked = new WebsocketData<>(data.getGroupType(), data.getEventType(), data.getData());
+        tracked.setRuleUpdateId(updateId);
+        String trackedMessage = GsonUtils.getInstance().toJson(tracked);
+        for (Session session : openRecipients) {
+            sendMessageBySession(session, session.getUserProperties().containsKey(RULE_ACK_BOOT_ID) ? trackedMessage : legacyMessage);
+        }
+    }
+
+    private static RuleApplicationTracker.Gateway acknowledgementGateway(final Session session) {
+        String address = Objects.toString(session.getUserProperties().get(WebsocketListener.CLIENT_IP_NAME), null);
+        Object port = session.getUserProperties().get(Constants.CLIENT_PORT_NAME);
+        if (StringUtils.isBlank(address) || Objects.isNull(port)) {
+            address = session.getId();
+        } else {
+            address = address + ":" + port;
+        }
+        return new RuleApplicationTracker.Gateway(address, (String) session.getUserProperties().get(RULE_ACK_BOOT_ID), session);
+    }
+
+    private static void registerRuleAcknowledgements(final String message, final Session session) {
+        int prefixLength = WebsocketRuleAcknowledgement.CAPABILITY_PREFIX.length();
+        if (message.length() != prefixLength + 36 || !SESSION_NAMESPACE_IDS.containsKey(session)) {
+            return;
+        }
+        try {
+            String bootId = UUID.fromString(message.substring(prefixLength)).toString();
+            session.getUserProperties().putIfAbsent(RULE_ACK_BOOT_ID, bootId);
+        } catch (IllegalArgumentException ex) {
+            LOG.debug("Ignoring a malformed rule acknowledgement capability");
+        }
+    }
+
+    private static void receiveRuleAcknowledgement(final String message, final Session session) {
+        String namespace = SESSION_NAMESPACE_IDS.get(session);
+        if (Objects.isNull(namespace) || message.length() > 256 || !session.getUserProperties().containsKey(RULE_ACK_BOOT_ID)) {
+            return;
+        }
+        try {
+            JsonObject result = GsonUtils.getInstance().fromJson(
+                    message.substring(WebsocketRuleAcknowledgement.RESULT_PREFIX.length()), JsonObject.class);
+            if (Objects.nonNull(result) && result.has("updateId") && result.has("applied")
+                    && result.get("applied").isJsonPrimitive() && result.getAsJsonPrimitive("applied").isBoolean()) {
+                RULE_APPLICATIONS.acknowledge(namespace, session, new WebsocketRuleAcknowledgement(
+                        result.get("updateId").getAsString(), result.get("applied").getAsBoolean()));
+            }
+        } catch (RuntimeException ex) {
+            LOG.debug("Ignoring a malformed rule application result");
+        }
     }
 
     /**
@@ -562,6 +652,7 @@ public class WebsocketCollector {
         removeSessionSendQueue(session);
         String namespaceId = SESSION_NAMESPACE_IDS.remove(session);
         if (StringUtils.isNotBlank(namespaceId)) {
+            RULE_APPLICATIONS.disconnected(namespaceId, acknowledgementGateway(session));
             NAMESPACE_SESSION_MAP.compute(namespaceId, (id, sessions) -> {
                 if (Objects.isNull(sessions)) {
                     return null;

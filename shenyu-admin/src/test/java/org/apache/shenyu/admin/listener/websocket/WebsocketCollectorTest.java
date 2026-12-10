@@ -36,7 +36,9 @@ import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.InstanceTypeConstants;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.WebsocketData;
+import org.apache.shenyu.common.dto.WebsocketRuleAcknowledgement;
 import org.apache.shenyu.common.dto.WebsocketSyncFrame;
 import org.apache.shenyu.common.dto.WebsocketSyncFrameV2;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
@@ -64,6 +66,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -120,6 +123,60 @@ public final class WebsocketCollectorTest {
     @AfterAll
     public static void close() {
         loggerFactoryMockedStatic.close();
+    }
+
+    @Test
+    void tracksTheOutcomeOfDivideRuleDeliveryForThreeGateways() {
+        String namespace = "rule-application-test";
+        Session applied = ruleApplicationSession(namespace, "gateway-a");
+        Session rejected = ruleApplicationSession(namespace, "gateway-b");
+        Session disconnected = ruleApplicationSession(namespace, "gateway-c");
+        websocketCollector.onOpen(applied);
+        websocketCollector.onOpen(rejected);
+        websocketCollector.onOpen(disconnected);
+
+        String bootId = UUID.randomUUID().toString();
+        String capability = WebsocketRuleAcknowledgement.CAPABILITY_PREFIX + bootId;
+        websocketCollector.onMessage(capability, applied);
+        websocketCollector.onMessage(WebsocketRuleAcknowledgement.CAPABILITY_PREFIX + UUID.randomUUID(), rejected);
+        websocketCollector.onMessage(WebsocketRuleAcknowledgement.CAPABILITY_PREFIX + UUID.randomUUID(), disconnected);
+        when(disconnected.isOpen()).thenReturn(false);
+        websocketCollector.onClose(disconnected);
+
+        RuleData rule = RuleData.builder().id("divide-rule").pluginName("divide").namespaceId(namespace).build();
+        new WebsocketDataChangedListener().onRuleChanged(List.of(rule), DataEventTypeEnum.UPDATE);
+        ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+        verify(applied.getAsyncRemote()).sendText(payload.capture(), any(SendHandler.class));
+        WebsocketData<?> sent = GsonUtils.getInstance().fromJson(payload.getValue(), WebsocketData.class);
+        String updateId = sent.getRuleUpdateId();
+        assertNotNull(updateId);
+        assertEquals(RuleApplicationTracker.State.PENDING, ruleStatus(namespace, bootId));
+
+        String prefix = WebsocketRuleAcknowledgement.RESULT_PREFIX;
+        websocketCollector.onMessage(prefix + GsonUtils.getInstance().toJson(new WebsocketRuleAcknowledgement(updateId, true)), applied);
+        websocketCollector.onMessage(prefix + GsonUtils.getInstance().toJson(new WebsocketRuleAcknowledgement(updateId, false)), rejected);
+        List<RuleApplicationTracker.State> states = WebsocketCollector.latestRuleApplication(namespace).gateways().stream()
+                .map(RuleApplicationTracker.GatewayStatus::state).toList();
+        assertEquals(RuleApplicationTracker.State.APPLIED, ruleStatus(namespace, bootId));
+        assertEquals(Set.of(RuleApplicationTracker.State.APPLIED, RuleApplicationTracker.State.FAILED,
+                RuleApplicationTracker.State.UNKNOWN), Set.copyOf(states));
+        websocketCollector.onClose(applied);
+        websocketCollector.onClose(rejected);
+    }
+
+    private RuleApplicationTracker.State ruleStatus(final String namespace, final String bootId) {
+        return WebsocketCollector.latestRuleApplication(namespace).gateways().stream()
+                .filter(gateway -> bootId.equals(gateway.bootId()))
+                .findFirst().orElseThrow().state();
+    }
+
+    private Session ruleApplicationSession(final String namespace, final String id) {
+        Session gateway = mock(Session.class);
+        when(gateway.isOpen()).thenReturn(true);
+        when(gateway.getId()).thenReturn(id);
+        when(gateway.getUserProperties()).thenReturn(new HashMap<>(Map.of(Constants.SHENYU_NAMESPACE_ID, namespace)));
+        when(gateway.getAsyncRemote()).thenReturn(mock(RemoteEndpoint.Async.class));
+        return gateway;
     }
 
     @Test
