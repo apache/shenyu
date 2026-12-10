@@ -58,6 +58,7 @@ import org.apache.shenyu.admin.transfer.ConditionTransfer;
 import org.apache.shenyu.admin.utils.Assert;
 import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shenyu.admin.validation.validator.AgentGatewayRuleHandleValidator;
+import org.apache.shenyu.admin.validation.validator.RewriteRuleHandleValidator;
 import org.apache.shenyu.common.config.contract.ConfigurationContractRegistry;
 import org.apache.shenyu.common.config.contract.ConfigurationScope;
 import org.apache.shenyu.common.config.contract.ConfigurationValidation;
@@ -551,6 +552,10 @@ public class RuleServiceImpl implements RuleService {
     private void validateOtherPluginHandle(final PluginDO plugin, final String handle) {
         if (PluginEnum.AGENT_GATEWAY.getName().equals(plugin.getName())) {
             AgentGatewayRuleHandleValidator.validate(handle);
+        }
+        if (PluginEnum.REWRITE.getName().equals(plugin.getName())) {
+            RewriteRuleHandleValidator.validate(handle);
+            return;
         }
         ConfigurationValidation validation = ConfigurationContractRegistry.shared().validate(plugin.getName(), ConfigurationScope.RULE, "1", handle);
         if (validation.status() == ConfigurationValidation.Status.INVALID) {
