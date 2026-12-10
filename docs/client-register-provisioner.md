@@ -61,9 +61,11 @@ or client SDK initialization. When a matching
 returns successfully. If built-in registration throws, the hook does not run.
 When no built-in service is registered for the rpcType, the hook still runs.
 
-Provisioner failures, including class-loading failures such as
-`LinkageError`, are logged and isolated from built-in registration and from the
-remaining provisioners.
+Provisioner failures are logged and isolated from built-in registration and
+from the remaining provisioners of the batch. The isolation covers `Exception`
+and `Error` alike, including the `ServiceConfigurationError` a broken
+`META-INF/services` entry raises; only `VirtualMachineError` is rethrown because
+the JVM is no longer in a usable state.
 
 ## Registering a third-party jar
 

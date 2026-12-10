@@ -30,10 +30,14 @@ import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
  * its own rpcType without patching shenyu.</p>
  *
  * <p>The callback runs on the register center disruptor thread. Implementations
- * must therefore be idempotent, thread-safe and fast. Failures are logged and
- * isolated so that built-in registration and the remaining provisioners are
- * never affected. See {@code docs/client-register-provisioner.md} for the
- * supported bean registration paths.</p>
+ * must therefore be idempotent, thread-safe and fast. Failures thrown by
+ * {@link #supports(MetaDataRegisterDTO)} or {@link #provision(MetaDataRegisterDTO)}
+ * are logged and isolated — including {@link Error}s such as the
+ * {@link java.util.ServiceConfigurationError} a broken plugin jar raises — so
+ * that built-in registration and the remaining provisioners of the batch are
+ * never affected; only {@link VirtualMachineError} is rethrown because the JVM
+ * is no longer in a usable state. See {@code docs/client-register-provisioner.md}
+ * for the supported bean registration paths.</p>
  */
 public interface ClientRegisterProvisioner {
 

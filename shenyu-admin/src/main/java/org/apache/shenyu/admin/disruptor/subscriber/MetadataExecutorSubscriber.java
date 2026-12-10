@@ -71,13 +71,24 @@ public class MetadataExecutorSubscriber implements ExecutorTypeSubscriber<MetaDa
 
     private void runProvisioners(final MetaDataRegisterDTO metaDataRegisterDTO) {
         for (ClientRegisterProvisioner provisioner : clientRegisterProvisioners) {
-            String pluginName = resolvePluginName(provisioner);
             try {
                 if (provisioner.supports(metaDataRegisterDTO)) {
+                    // resolve the plugin name only for provisioners that actually
+                    // provision, so a hook that never matches never runs third-party
+                    // name-resolution code on the hot path
+                    String pluginName = resolvePluginName(provisioner);
                     provisioner.provision(metaDataRegisterDTO);
+                    LOG.debug("client register provisioner [{}] provisioned", pluginName);
                 }
-            } catch (Exception | LinkageError ex) {
-                LOG.warn("client register provisioner [{}] failed", pluginName, ex);
+            } catch (Throwable ex) {
+                // an out-of-tree provisioner jar can fail with an Error (broken
+                // META-INF/services, version conflict) as easily as an Exception;
+                // isolate both so built-in registration and the remaining
+                // provisioners of this batch are never affected
+                if (ex instanceof VirtualMachineError) {
+                    throw (VirtualMachineError) ex;
+                }
+                LOG.warn("client register provisioner failed", ex);
             }
         }
     }
