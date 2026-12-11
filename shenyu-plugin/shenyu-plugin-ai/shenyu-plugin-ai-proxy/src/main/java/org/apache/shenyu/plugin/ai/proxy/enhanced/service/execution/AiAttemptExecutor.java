@@ -21,6 +21,7 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiAttemptRoute;
+import org.apache.shenyu.common.metrics.AiBoundedText;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptEvent;
@@ -94,8 +95,7 @@ public final class AiAttemptExecutor {
     }
 
     private static String observedModel(final String model) {
-        return Objects.isNull(model) || model.isBlank() || model.length() > 256 || !model.equals(model.strip())
-                || model.chars().anyMatch(Character::isISOControl) ? null : model;
+        return AiBoundedText.observedModel(model);
     }
 
 }

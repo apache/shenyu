@@ -71,10 +71,10 @@ public record AiFallbackFacts(String fromProvider, String fromModel, String toPr
      * @param reason bounded classification of why the fallback was chosen
      */
     public AiFallbackFacts {
-        requireIdentifier(fromProvider, "fallback source provider");
-        requireIdentifier(toProvider, "fallback target provider");
-        requireModel(fromModel);
-        requireModel(toModel);
+        AiBoundedText.requireIdentifier(fromProvider, "fallback source provider");
+        AiBoundedText.requireIdentifier(toProvider, "fallback target provider");
+        AiBoundedText.requireModel(fromModel, "fallback source model");
+        AiBoundedText.requireModel(toModel, "fallback target model");
         Objects.requireNonNull(reason, "fallback reason is required");
     }
 
@@ -85,20 +85,5 @@ public record AiFallbackFacts(String fromProvider, String fromModel, String toPr
      */
     public boolean sameProvider() {
         return fromProvider.equals(toProvider);
-    }
-
-    private static void requireIdentifier(final String value, final String name) {
-        Objects.requireNonNull(value, name + " is required");
-        if (value.isBlank() || value.length() > 128 || !value.equals(value.strip())
-                || value.chars().anyMatch(Character::isISOControl)) {
-            throw new IllegalArgumentException(name + " must be bounded nonblank text");
-        }
-    }
-
-    private static void requireModel(final String value) {
-        if (Objects.nonNull(value) && (value.isBlank() || value.length() > 256 || !value.equals(value.strip())
-                || value.chars().anyMatch(Character::isISOControl))) {
-            throw new IllegalArgumentException("fallback model must be bounded text");
-        }
     }
 }

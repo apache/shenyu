@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration;
 
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOutcome.Decision;
 
+import org.apache.shenyu.common.metrics.AiBoundedText;
 import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.common.metrics.AiStreamCompletion;
@@ -335,8 +336,7 @@ public final class AiAttemptOrchestrator {
      * @return bounded model, or null
      */
     private static String observedModel(final String model) {
-        return Objects.isNull(model) || model.isBlank() || model.length() > 256 || !model.equals(model.strip())
-                || model.chars().anyMatch(Character::isISOControl) ? null : model;
+        return AiBoundedText.observedModel(model);
     }
 
     private static AiProxyAttemptEvent.Reason fallbackReason(final Throwable error) {

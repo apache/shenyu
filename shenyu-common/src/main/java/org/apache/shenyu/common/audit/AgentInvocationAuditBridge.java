@@ -104,17 +104,44 @@ public final class AgentInvocationAuditBridge {
                 ? AgentInvocationAuditEvent.logical() : AgentInvocationAuditEvent.attempt(payload.attempt());
         sink.record(builder.requestId(context.getRequestId()).tenant(context.getTenant()).subject(context.getSubject()).apiKeyId(context.getApiKeyId())
                 .selectorId(context.getSelectorId()).ruleId(context.getRuleId()).target(auditTarget(context.getTarget()))
-                .configurationVersion(Objects.isNull(context.getConfigurationVersion()) ? "unknown" : context.getConfigurationVersion().toString())
-                .policyVersion("mcp".equals(context.getTrafficType()) ? "tool-grant-intersection-v1" : "agent-ai-admission-v1")
-                .decision("REJECTED".equals(payload.outcome()) || "RATE_LIMITED".equals(payload.outcome())
-                        ? AgentInvocationAuditEvent.Decision.REJECTED : AgentInvocationAuditEvent.Decision.ALLOWED)
-                .outcome("ERROR".equals(payload.outcome()) ? "SERVER_ERROR" : payload.outcome())
-                .reason("CANCELLED".equals(payload.outcome()) ? "DOWNSTREAM_CANCELLED" : "TIMEOUT".equals(payload.outcome()) ? "DEADLINE_EXCEEDED"
-                        : "TOOL_ERROR".equals(payload.outcome()) ? "TOOL_REPORTED_ERROR" : Objects.isNull(payload.status()) ? "NO_RESPONSE" : "HTTP_" + payload.status())
+                .configurationVersion(configurationVersion(context)).policyVersion(policyVersion(context))
+                .decision(decision(payload.outcome()))
+                .outcome(outcome(payload.outcome()))
+                .reason(reason(payload.outcome(), payload.status()))
                 .httpStatus(payload.status()).elapsedMillis(payload.elapsed()).provider(payload.provider())
                 .clientProtocol(payload.clientProtocol()).targetProtocol(payload.targetProtocol())
                 .requestedModel(payload.requestedModel()).resolvedModel(payload.resolvedModel())
                 .usage(payload.usage()).usageTotals(payload.usageTotals()).fallbackFacts(payload.fallbackFacts()).build());
+    }
+
+    private static String configurationVersion(final AgentRequestContext context) {
+        return Objects.isNull(context.getConfigurationVersion()) ? "unknown" : context.getConfigurationVersion().toString();
+    }
+
+    private static String policyVersion(final AgentRequestContext context) {
+        return "mcp".equals(context.getTrafficType()) ? "tool-grant-intersection-v1" : "agent-ai-admission-v1";
+    }
+
+    private static AgentInvocationAuditEvent.Decision decision(final String outcome) {
+        return "REJECTED".equals(outcome) || "RATE_LIMITED".equals(outcome)
+                ? AgentInvocationAuditEvent.Decision.REJECTED : AgentInvocationAuditEvent.Decision.ALLOWED;
+    }
+
+    private static String outcome(final String outcome) {
+        return "ERROR".equals(outcome) ? "SERVER_ERROR" : outcome;
+    }
+
+    private static String reason(final String outcome, final Integer status) {
+        if ("CANCELLED".equals(outcome)) {
+            return "DOWNSTREAM_CANCELLED";
+        }
+        if ("TIMEOUT".equals(outcome)) {
+            return "DEADLINE_EXCEEDED";
+        }
+        if ("TOOL_ERROR".equals(outcome)) {
+            return "TOOL_REPORTED_ERROR";
+        }
+        return Objects.isNull(status) ? "NO_RESPONSE" : "HTTP_" + status;
     }
 
     private static String auditTarget(final String value) {
