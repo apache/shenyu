@@ -33,17 +33,21 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -57,7 +61,7 @@ public final class AppAuthDataRefreshTest {
 
     private static final long AWAIT_SECONDS = 5L;
 
-    private static final long NEWER_CALLBACK_MILLIS = 500L;
+    private static final long POLL_MILLIS = 10L;
 
     private final AppAuthDataRefresh mockAppAuthDataRefresh = this.buildMockAppAuthDataRefresh();
 
@@ -174,9 +178,14 @@ public final class AppAuthDataRefreshTest {
         try {
             final Future<Boolean> older = executor.submit(() -> pausingRefresh.refresh(snapshot(OLDER_VERSION, "removed")));
             assertTrue(pausingRefresh.selected.await(AWAIT_SECONDS, TimeUnit.SECONDS));
-            final Future<Boolean> newer = executor.submit(() -> pausingRefresh.refresh(snapshot(NEWER_VERSION, "kept")));
-            // Gives the newer snapshot time to run. It is applied at once unless selection and callbacks keep their order.
-            subscriber.keptSubscribed.await(NEWER_CALLBACK_MILLIS, TimeUnit.MILLISECONDS);
+            final AtomicReference<Thread> newerThread = new AtomicReference<>();
+            final Future<Boolean> newer = executor.submit(() -> {
+                newerThread.set(Thread.currentThread());
+                return pausingRefresh.refresh(snapshot(NEWER_VERSION, "kept"));
+            });
+            // The newer snapshot is applied while the older one is paused unless selection and callbacks keep their
+            // order; with the order kept it waits for the monitor of refresh. Wait for either, without a fixed delay.
+            await(() -> newer.isDone() || Objects.nonNull(newerThread.get()) && newerThread.get().getState() == Thread.State.BLOCKED);
             pausingRefresh.resume.countDown();
 
             assertTrue(older.get(AWAIT_SECONDS, TimeUnit.SECONDS));
@@ -188,6 +197,48 @@ public final class AppAuthDataRefreshTest {
             executor.shutdownNow();
             assertTrue(executor.awaitTermination(AWAIT_SECONDS, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    public void testSnapshotWithoutAnAppKeyKeepsTheAppliedApps() {
+        assertTrue(dataRefresh.refresh(snapshot(1, "appA", "appB")));
+        JsonArray unusable = new JsonArray();
+        unusable.add(JsonNull.INSTANCE);
+        JsonObject withoutAppKey = new JsonObject();
+        withoutAppKey.addProperty("appSecret", "secret");
+        unusable.add(withoutAppKey);
+        unusable.add(app(" "));
+
+        dataRefresh.refresh(snapshot(2, unusable));
+
+        assertEquals(Set.of("appA", "appB"), subscriber.appKeys, "a snapshot without any usable entry is not an empty snapshot");
+        assertTrue(subscriber.removed.isEmpty());
+        assertFalse(subscriber.refreshed);
+    }
+
+    @Test
+    public void testAnAppAppliedBeforeASubscriberThrewIsRemovedByTheNextSnapshot() {
+        final RecordingSubscriber failing = new RecordingSubscriber();
+        failing.failOnSubscribeOf = "appB";
+        final AppAuthDataRefresh refresh = new AppAuthDataRefresh(List.of(subscriber, failing));
+        assertTrue(refresh.refresh(snapshot(1, "appA")));
+
+        // the first subscriber applies appB, then the second one throws on it
+        assertThrows(IllegalStateException.class, () -> refresh.refresh(snapshot(2, "appA", "appB")));
+        assertEquals(Set.of("appA", "appB"), subscriber.appKeys);
+
+        assertTrue(refresh.refresh(snapshot(3, "appA")));
+
+        assertEquals(List.of("appB"), subscriber.removed, "an app of a snapshot a subscriber threw on must still be removed later");
+        assertEquals(Set.of("appA"), subscriber.appKeys);
+    }
+
+    private static void await(final BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(AWAIT_SECONDS);
+        while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(POLL_MILLIS);
+        }
+        assertTrue(condition.getAsBoolean(), "the newer snapshot must be applied or wait for the older one");
     }
 
     private JsonObject snapshot(final long version, final String... appKeys) {
@@ -238,7 +289,7 @@ public final class AppAuthDataRefreshTest {
 
         private final List<String> removed = new ArrayList<>();
 
-        private final CountDownLatch keptSubscribed = new CountDownLatch(1);
+        private String failOnSubscribeOf;
 
         private boolean refreshed;
 
@@ -246,8 +297,8 @@ public final class AppAuthDataRefreshTest {
         public void onSubscribe(final AppAuthData appAuthData) {
             subscribed.add(appAuthData.getAppKey());
             appKeys.add(appAuthData.getAppKey());
-            if ("kept".equals(appAuthData.getAppKey())) {
-                keptSubscribed.countDown();
+            if (appAuthData.getAppKey().equals(failOnSubscribeOf)) {
+                throw new IllegalStateException("subscriber failed for " + appAuthData.getAppKey());
             }
         }
 

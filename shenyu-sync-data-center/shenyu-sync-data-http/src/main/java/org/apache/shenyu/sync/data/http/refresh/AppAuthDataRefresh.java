@@ -101,6 +101,12 @@ public class AppAuthDataRefresh extends AbstractDataRefresh<AppAuthData> {
                 LOG.warn("ignore app auth snapshot entry without appKey");
             }
         }
+        if (currentApps.isEmpty()) {
+            // An unusable snapshot, not an empty one: removing every app here would stop all traffic on a payload
+            // that no admin can have meant, as the metadata refresh keeps its version for a snapshot of null rows.
+            LOG.warn("ignore HTTP app auth snapshot without an entry that has an appKey");
+            return;
+        }
         List<String> removedAppKeys = new ArrayList<>();
         for (String previousAppKey : previousAppKeys) {
             if (!currentAppKeys.contains(previousAppKey)) {
@@ -111,11 +117,14 @@ public class AppAuthDataRefresh extends AbstractDataRefresh<AppAuthData> {
             // the only trace an operator gets when the gateway stops accepting these apps
             LOG.warn("Remove the app auth data that the HTTP snapshot no longer contains: {}", removedAppKeys);
         }
+        // The tracked keys are the keys of this snapshot before any subscriber is called. When a subscriber throws,
+        // the snapshot is not applied again, and an app that an earlier subscriber applied already must still be
+        // removed by the next snapshot that drops it.
+        previousAppKeys.clear();
+        previousAppKeys.addAll(currentAppKeys);
         removedAppKeys.forEach(appKey -> authDataSubscribers.forEach(
                 subscriber -> subscriber.unSubscribe(AppAuthData.builder().appKey(appKey).build())));
         // A full snapshot replaces the applied set: an app missing from it keeps authenticating otherwise.
         currentApps.forEach(appAuthData -> authDataSubscribers.forEach(subscriber -> subscriber.onSubscribe(appAuthData)));
-        previousAppKeys.clear();
-        previousAppKeys.addAll(currentAppKeys);
     }
 }
