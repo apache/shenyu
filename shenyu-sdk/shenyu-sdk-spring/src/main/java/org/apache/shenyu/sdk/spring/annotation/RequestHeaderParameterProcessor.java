@@ -36,6 +36,19 @@ import org.springframework.web.bind.annotation.ValueConstants;
 
 /**
  * {@link RequestHeader} parameter processor.
+ *
+ * <p>A named scalar (for example a string, number, boolean or enum) produces one
+ * header value using {@link String#valueOf(Object)}. A collection or array,
+ * including a primitive array, produces one value per element in iteration or
+ * array order.
+ *
+ * <p>Expansion stops after one level. A nested collection, array or map is
+ * converted to a single string, and an {@link Optional} is not unwrapped. Pass
+ * their scalar values explicitly when that string representation is unsuitable.
+ *
+ * <p>A top-level map argument such as Spring
+ * {@link org.springframework.http.HttpHeaders} uses its string keys as header
+ * names and supports string values or collections of strings.
  */
 public class RequestHeaderParameterProcessor implements AnnotatedParameterProcessor {
 
