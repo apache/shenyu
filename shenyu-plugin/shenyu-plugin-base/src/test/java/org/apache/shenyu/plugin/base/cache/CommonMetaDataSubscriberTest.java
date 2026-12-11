@@ -24,16 +24,19 @@ import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.core.AbstractNodeDataSyncService;
 import org.apache.shenyu.sync.data.core.AbstractPathDataSyncService;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
@@ -78,7 +81,7 @@ class CommonMetaDataSubscriberTest {
     }
 
     @Test
-    void testRemovalWithoutRpcTypeReachesNoHandler() {
+    void testRemovalOfARecordThatWasNotSubscribedReachesNoHandler() {
         MetaDataHandler dubbo = handler("dubbo");
         CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(dubbo));
         clearInvocations(dubbo);
@@ -88,6 +91,36 @@ class CommonMetaDataSubscriberTest {
         assertDoesNotThrow(() -> subscriber.unSubscribe(MetaData.builder().id("1516548628199075840").build()));
 
         verifyNoInteractions(dubbo);
+    }
+
+    @Test
+    void testRemovalWithoutRpcTypeReachesTheHandlerOfTheSubscribedRecord() {
+        MetaDataHandler dubbo = handler("dubbo");
+        MetaDataHandler grpc = handler("grpc");
+        CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(dubbo, grpc));
+        clearInvocations(dubbo, grpc);
+        MetaData subscribed = MetaData.builder().id("1516548628199075840").path("/dubbo/findAll").rpcType("dubbo")
+                .serviceName("org.apache.shenyu.DubboService").methodName("findAll").build();
+
+        // node sync removes by id only; the handler gets the subscribed record, which has the path and id of its references
+        subscriber.onSubscribe(subscribed);
+        clearInvocations(dubbo, grpc);
+        subscriber.unSubscribe(MetaData.builder().id("1516548628199075840").build());
+
+        verify(dubbo).remove(subscribed);
+        verifyNoInteractions(grpc);
+        clearInvocations(dubbo, grpc);
+
+        // path sync removes by path only, and forgets the record: a repeated removal reaches no handler
+        MetaData other = MetaData.builder().id("1516548628199075841").path("/grpc/findAll").rpcType("grpc").build();
+        subscriber.onSubscribe(other);
+        clearInvocations(dubbo, grpc);
+        subscriber.unSubscribe(MetaData.builder().path("/grpc/findAll").build());
+        verify(grpc).remove(other);
+        verifyNoInteractions(dubbo);
+        clearInvocations(dubbo, grpc);
+        subscriber.unSubscribe(MetaData.builder().path("/grpc/findAll").build());
+        verifyNoInteractions(dubbo, grpc);
     }
 
     @Test
@@ -124,8 +157,11 @@ class CommonMetaDataSubscriberTest {
         pathSync.event("/namespace", registerPath + "/dubbo/findAll", null, registerPath,
                 AbstractPathDataSyncService.EventType.DELETE);
 
-        // the number of removal records is the sync service's choice; the subscriber chain must get through
-        verify(downstream, atLeastOnce()).unSubscribe(any(MetaData.class));
+        // path sync removes the path in both stored forms, and the record of a removal carries the path and no id
+        ArgumentCaptor<MetaData> removals = ArgumentCaptor.forClass(MetaData.class);
+        verify(downstream, atLeastOnce()).unSubscribe(removals.capture());
+        assertEquals(List.of("dubbo/findAll", "/dubbo/findAll"), removals.getAllValues().stream().map(MetaData::getPath).collect(Collectors.toList()));
+        assertTrue(removals.getAllValues().stream().allMatch(removal -> Objects.isNull(removal.getId())));
     }
 
     @Test
