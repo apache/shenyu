@@ -19,6 +19,26 @@ body:
       4. Task4...
   validations:
     required: false
+- type: dropdown
+  id: ai-assistance
+  attributes:
+    label: AI assistance
+    description: >
+      Declare whether AI tools helped write or investigate this issue, as required by the
+      [AI-assisted contribution policy](https://github.com/apache/shenyu/blob/master/docs/ai-assisted-contributions.md).
+      Do not file unverified AI output.
+    options:
+      - No AI tools were used
+      - AI tools were used, and I verified the content myself
+  validations:
+    required: true
+- type: textarea
+  id: ai-scope
+  attributes:
+    label: AI scope
+    description: If AI tools were used, briefly describe what they did (for example analysis, reproduction, code or wording).
+  validations:
+    required: false
 - type: markdown
   attributes:
     value: |

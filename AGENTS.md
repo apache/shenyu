@@ -80,6 +80,16 @@ python3 .github/scripts/check-new-code-quality.py --base origin/master --checkst
 - Use the checked-in PR template. Write a concrete title and lead the description with the problem and resulting behavior. Explain material choices, compatibility and remaining limitations; identify unmerged dependencies. Use `Fixes #...` only for issues fully resolved, and `Related to #...` for partial work. Keep one coherent change per PR, including the necessary cross-module changes.
 - Fill the IssueSpec metadata and verification description truthfully. Report commands, executed tests, results and important unrun checks; compilation and `-DskipTests` are not test execution. Keep the title, description and evidence aligned with the final diff. The `issue-spec-policy` check validates planning metadata. Reviewers assess correctness and merge readiness separately.
 
+### AI-assisted contribution policy
+
+Issues and PRs follow [the AI-assisted contribution policy](docs/ai-assisted-contributions.md): the contributor whose account files them is accountable, and claims must be backed by evidence they actually produced. Coding agents must also:
+
+- Not modify `.github/` or weaken any check (pipeline configuration, Checkstyle, license/RAT, coverage, disabled or deleted tests, loosened assertions) unless the task is an agreed CI change.
+- Run the checks they report and paste real output; never invent logs, stack traces, test results or benchmark numbers.
+- Not file issues from code scans, and not bulk-file; report security findings privately as described in `SECURITY.md`.
+- Check that an issue is unassigned and has no open PR before starting work on it.
+- Not post review replies or push follow-up changes on the contributor's behalf until the contributor has read and approved them.
+
 ### Coding agent attribution
 
 Every contributor should include two declarations under **Problem and change** in the PR description:
