@@ -41,6 +41,8 @@ import org.apache.shenyu.admin.service.impl.DiscoveryServiceImpl;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.exception.ShenyuException;
+import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.register.common.dto.DiscoveryConfigRegisterDTO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -70,6 +72,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -595,6 +598,30 @@ public final class DiscoveryServiceImplTest {
         when(discoveryHandlerMapper.selectByDiscoveryIds(any())).thenReturn(Collections.singletonList(handler));
         when(discoveryRelMapper.selectAll()).thenReturn(Collections.singletonList(relation));
         assertEquals("r", discoveryService.listAllDataByNamespaceId("ns").get(0).getDiscoveryRel().getId());
+    }
+
+    @Test
+    public void testImportDataReadsTheNameAndTypeThatTheExportWrites() {
+        // discovery.json is written from the view, whose name and type fields are named differently from the DTO's
+        DiscoveryProcessorHolder realHolder = new DiscoveryProcessorHolder(mock(DiscoveryProcessor.class), mock(DiscoveryProcessor.class),
+                mock(DiscoveryProcessor.class));
+        DiscoveryServiceImpl importer = new DiscoveryServiceImpl(discoveryMapper, proxySelectorMapper, discoveryRelMapper,
+                discoveryHandlerMapper, selectorService, selectorMapper, realHolder, registrationFencingGuard, transactionManager);
+        when(discoveryMapper.selectAllByNamespaceId("source")).thenReturn(Collections.singletonList(
+                DiscoveryDO.builder().id("d").discoveryName("shared").discoveryType("local").pluginName("divide").build()));
+        when(discoveryHandlerMapper.selectByDiscoveryIds(any())).thenReturn(Collections.emptyList());
+        String archive = JsonUtils.toJson(discoveryService.listAllDataByNamespaceId("source"));
+        when(discoveryMapper.selectAllByNamespaceId("target")).thenReturn(Collections.emptyList());
+        when(discoveryMapper.insert(any())).thenReturn(1);
+
+        List<DiscoveryDTO> archived = GsonUtils.getInstance().fromList(archive, DiscoveryDTO.class);
+        ConfigImportResult result = importer.importData("target", archived, new ConfigsImportContext());
+
+        assertEquals(1, result.getSuccessCount());
+        ArgumentCaptor<DiscoveryDO> imported = ArgumentCaptor.forClass(DiscoveryDO.class);
+        verify(discoveryMapper).insert(imported.capture());
+        assertEquals("shared", imported.getValue().getDiscoveryName());
+        assertEquals("local", imported.getValue().getDiscoveryType());
     }
 
     @Test
