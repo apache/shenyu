@@ -18,7 +18,7 @@
 
 # init kubernetes for mysql
 SHENYU_TESTCASE_DIR=$(dirname "$(dirname "$(dirname "$(dirname "$0")")")")
-bash "${SHENYU_TESTCASE_DIR}"/k8s/script/storage/storage_init_mysql.sh
+bash "${SHENYU_TESTCASE_DIR}"/k8s/script/storage/storage_init_mysql.sh || exit $?
 
 # init ip
 export HOST_IP=$(hostname -I | awk '{print $1}')
@@ -29,7 +29,7 @@ PRGDIR=$(dirname "$CUR_PATH")
 # init shenyu sync
 SYNC_ARRAY=("websocket" "http" "zookeeper")
 #SYNC_ARRAY=("websocket" "nacos")
-#MIDDLEWARE_SYNC_ARRAY=("zookeeper" "nacos")
+#MIDDLEWARE_SYNC_ARRAY=("zookeeper" "etcd" "nacos")
 
 docker network create -d bridge shenyu
 

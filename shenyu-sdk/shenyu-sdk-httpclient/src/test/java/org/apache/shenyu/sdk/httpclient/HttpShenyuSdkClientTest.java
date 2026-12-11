@@ -31,8 +31,9 @@ import org.apache.http.HttpResponse;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.HttpUriRequest;
 import org.apache.http.concurrent.FutureCallback;
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.mockito.Mockito;
 
 import java.io.IOException;
@@ -52,7 +53,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
 
-import static org.junit.Assert.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -100,24 +101,27 @@ public class HttpShenyuSdkClientTest {
 
         ShenyuResponse response = client.doRequest(request);
 
-        Assert.assertEquals(status, response.getStatus());
-        Assert.assertEquals(reason, response.getReason());
-        Assert.assertEquals(body, response.getBody());
-        Assert.assertEquals(Arrays.asList("first", "second"), response.getHeaders().get("X-Fixture"));
-        Assert.assertSame(request, response.getRequest());
+        Assertions.assertEquals(status, response.getStatus());
+        Assertions.assertEquals(reason, response.getReason());
+        Assertions.assertEquals(body, response.getBody());
+        Assertions.assertEquals(Arrays.asList("first", "second"), response.getHeaders().get("X-Fixture"));
+        Assertions.assertSame(request, response.getRequest());
     }
 
-    @Test(timeout = 15000)
+    @Test
+    @Timeout(15)
     public void testHeadResponseWithoutEntityOverHttp() throws IOException {
         assertResponseWithoutEntityOverHttp(ShenyuRequest.HttpMethod.HEAD, 200);
     }
 
-    @Test(timeout = 15000)
+    @Test
+    @Timeout(15)
     public void testNoContentResponseWithoutEntityOverHttp() throws IOException {
         assertResponseWithoutEntityOverHttp(ShenyuRequest.HttpMethod.GET, 204);
     }
 
-    @Test(timeout = 15000)
+    @Test
+    @Timeout(15)
     public void testNotModifiedResponseWithoutEntityOverHttp() throws IOException {
         assertResponseWithoutEntityOverHttp(ShenyuRequest.HttpMethod.GET, 304);
     }
@@ -146,11 +150,11 @@ public class HttpShenyuSdkClientTest {
 
             ShenyuResponse response = client.doRequest(request);
 
-            Assert.assertEquals(method.name(), requestMethod.get());
-            Assert.assertEquals(status, response.getStatus());
-            Assert.assertNull(response.getBody());
-            Assert.assertSame(request, response.getRequest());
-            Assert.assertTrue(response.getHeaders().entrySet().stream()
+            Assertions.assertEquals(method.name(), requestMethod.get());
+            Assertions.assertEquals(status, response.getStatus());
+            Assertions.assertNull(response.getBody());
+            Assertions.assertSame(request, response.getRequest());
+            Assertions.assertTrue(response.getHeaders().entrySet().stream()
                     .anyMatch(header -> "X-Fixture".equalsIgnoreCase(header.getKey()) && header.getValue().contains("no-entity")));
         } finally {
             try {
@@ -161,7 +165,8 @@ public class HttpShenyuSdkClientTest {
         }
     }
 
-    @Test(timeout = 15000)
+    @Test
+    @Timeout(15)
     public void testShenyuHttpClient() throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         HttpShenyuSdkClient shenyuHttpClient = new HttpShenyuSdkClient();
@@ -197,13 +202,13 @@ public class HttpShenyuSdkClientTest {
 
             ShenyuResponse response = shenyuHttpClient.doRequest(shenyuRequest);
 
-            Assert.assertEquals("GET", requestMethod.get());
-            Assert.assertEquals("/sdk?source=local", requestUri.get());
-            Assert.assertEquals(Arrays.asList("test1", "test2"), requestHeaders.get());
-            Assert.assertEquals(201, response.getStatus());
-            Assert.assertEquals(responseBody, response.getBody());
-            Assert.assertSame(shenyuRequest, response.getRequest());
-            Assert.assertTrue(response.getHeaders().entrySet().stream()
+            Assertions.assertEquals("GET", requestMethod.get());
+            Assertions.assertEquals("/sdk?source=local", requestUri.get());
+            Assertions.assertEquals(Arrays.asList("test1", "test2"), requestHeaders.get());
+            Assertions.assertEquals(201, response.getStatus());
+            Assertions.assertEquals(responseBody, response.getBody());
+            Assertions.assertSame(shenyuRequest, response.getRequest());
+            Assertions.assertTrue(response.getHeaders().entrySet().stream()
                     .anyMatch(header -> "X-Fixture".equalsIgnoreCase(header.getKey()) && header.getValue().contains("local")));
         } finally {
             try {
@@ -236,7 +241,7 @@ public class HttpShenyuSdkClientTest {
         try {
             client.initClient(props);
             RequestConfig requestConfig = (RequestConfig) getField(client, "requestConfig");
-            Assert.assertEquals(50, requestConfig.getConnectionRequestTimeout());
+            Assertions.assertEquals(50, requestConfig.getConnectionRequestTimeout());
         } finally {
             client.close();
         }
@@ -248,7 +253,7 @@ public class HttpShenyuSdkClientTest {
         try {
             client.initClient(new Properties());
             RequestConfig requestConfig = (RequestConfig) getField(client, "requestConfig");
-            Assert.assertEquals(2000, requestConfig.getConnectionRequestTimeout());
+            Assertions.assertEquals(2000, requestConfig.getConnectionRequestTimeout());
         } finally {
             client.close();
         }
@@ -284,7 +289,7 @@ public class HttpShenyuSdkClientTest {
         when(future.get()).thenThrow(new ExecutionException(new IOException("connection reset")));
         setHttpAsyncClient(shenyuHttpClient, httpAsyncClient);
 
-        Assert.assertThrows(IOException.class, () -> shenyuHttpClient.doRequest(createRequest()));
+        Assertions.assertThrows(IOException.class, () -> shenyuHttpClient.doRequest(createRequest()));
     }
 
     @Test
@@ -298,8 +303,8 @@ public class HttpShenyuSdkClientTest {
         setHttpAsyncClient(shenyuHttpClient, httpAsyncClient);
 
         try {
-            Assert.assertThrows(IOException.class, () -> shenyuHttpClient.doRequest(createRequest()));
-            Assert.assertTrue(Thread.currentThread().isInterrupted());
+            Assertions.assertThrows(IOException.class, () -> shenyuHttpClient.doRequest(createRequest()));
+            Assertions.assertTrue(Thread.currentThread().isInterrupted());
             verify(future).cancel(true);
         } finally {
             Thread.interrupted();
@@ -316,7 +321,7 @@ public class HttpShenyuSdkClientTest {
         when(future.get()).thenThrow(new CancellationException("cancelled"));
         setHttpAsyncClient(shenyuHttpClient, httpAsyncClient);
 
-        Assert.assertThrows(IOException.class, () -> shenyuHttpClient.doRequest(createRequest()));
+        Assertions.assertThrows(IOException.class, () -> shenyuHttpClient.doRequest(createRequest()));
     }
 
     private ShenyuRequest createRequest() {

@@ -95,6 +95,27 @@ public final class JwtPluginDataHandlerTest {
     }
 
     @Test
+    public void testHandlerNullPluginDataPreservesPreviousConfig() {
+        PluginData pluginData = new PluginData("pluginId", "pluginName", "{\"secretKey\":\"shenyu\"}", "0", false, null);
+        jwtPluginDataHandlerUnderTest.handlerPlugin(pluginData);
+        JwtConfig previous = Singleton.INST.get(JwtConfig.class);
+        jwtPluginDataHandlerUnderTest.handlerPlugin(null);
+        assertSame(previous, Singleton.INST.get(JwtConfig.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "   ", "null"})
+    public void testHandlerBlankOrNullConfigDoesNotThrow(final String rawConfig) {
+        String config = "null".equals(rawConfig) ? null : rawConfig;
+        PluginData pluginData = new PluginData("pluginId", "pluginName", config, "0", false, null);
+        jwtPluginDataHandlerUnderTest.handlerPlugin(pluginData);
+        JwtConfig jwtConfig = Singleton.INST.get(JwtConfig.class);
+        assertEquals("", jwtConfig.getSecretKey());
+        assertEquals("default", jwtConfig.getHandleType());
+        assertNull(jwtConfig.getResourceMetadataUrl());
+    }
+
+    @Test
     public void testPluginNamed() {
         final String result = jwtPluginDataHandlerUnderTest.pluginNamed();
         assertEquals(PluginEnum.JWT.getName(), result);

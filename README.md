@@ -78,6 +78,8 @@ docker run -d --name shenyu-bootstrap --network shenyu -p 127.0.0.1:9195:9195 \
   apache/shenyu-bootstrap:latest
 ```
 
+Local management controllers are registered only when `SHENYU_LOCAL_ENABLED=true`; omitting it disables the controllers and their dispatch filter together.
+
 Admin listens on `http://localhost:9095`; the gateway listens on `http://localhost:9195`. Wait for both services to start, then check their health endpoints:
 
 ```bash
@@ -133,6 +135,7 @@ The name reflects three ideas:
 ## Community and Support
 
 * [Contribute to ShenYu](https://shenyu.apache.org/community/contributor-guide)
+* [AI-assisted contribution policy](docs/ai-assisted-contributions.md)
 * [Windows checkout and long-path troubleshooting](docs/windows-checkout.md)
 * [Split Java client migration and contribution guide](docs/split-client-contribution.md)
 * [Join the development mailing list](mailto:dev@shenyu.apache.org)

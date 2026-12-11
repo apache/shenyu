@@ -124,6 +124,21 @@ instance update/delete/lease expiry and client shutdown. CI uses Testcontainers;
 a native etcd binary is an explicit local alternative. Full deployment validation
 uses the real Admin API and gateway HTTP traffic with externally supplied JARs.
 
+## Core protocol tests after cutover
+
+The core Compose and Kubernetes fixtures still exercise the etcd sync channel.
+The etcd cases require an Admin image containing the external listener and a
+gateway image containing the external sync starter, each with its runtime
+dependencies. The default core images omit these extensions. Supply the
+extension-enabled images for these cases before switching the distribution.
+
+Keep WebSocket sync disabled on both sides. Admin sets
+`shenyu.sync.websocket.enabled=false` and the gateway overrides
+`shenyu.sync.websocket.urls` with the literal string `false`. A successful
+WebSocket connection would mask a missing etcd listener or subscriber.
+Verify the protocol cases as well as the store's real-server tests before
+cutover.
+
 ## Upgrade and rollback
 
 1. Back up Admin's database and take an etcd snapshot. Record namespace, endpoints,

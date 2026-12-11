@@ -99,7 +99,6 @@ Test dependencies are NOT shipped in published artifacts.
 | GroupId | ArtifactId | Typical Version | JDK 8? | Verified How | Notes |
 |---------|-----------|----------------|--------|-------------|-------|
 | `org.junit.jupiter` | `junit-jupiter` | BOM (5.8.x) | ✅ | JUnit 5 documentation | JUnit 5.8.x from Spring Boot 2.7.x BOM. |
-| `org.junit.vintage` | `junit-vintage-engine` | BOM | ✅ | JUnit Vintage docs | |
 | `org.hamcrest` | `hamcrest-library` | BOM | ✅ | Hamcrest docs | |
 | `org.mockito` | `mockito-core` | 3.5.15 | ✅ | [Mockito README](https://github.com/mockito/mockito) | **🔒 CAPPED ≤ 4.11.0.** Mockito 5.x = JDK 11. Can upgrade within 3.x or 4.x. |
 | `org.mockito` | `mockito-junit-jupiter` | 3.5.15 | ✅ | Same as mockito-core | |

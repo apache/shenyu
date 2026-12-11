@@ -27,6 +27,7 @@ import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
+import org.apache.shenyu.plugin.base.utils.ResponseCachePolicy;
 import org.apache.shenyu.plugin.cache.cache.ApplicationConfigCache;
 import org.apache.shenyu.plugin.cache.cache.ResponseSingleFlight;
 import org.apache.shenyu.plugin.cache.handler.CachePluginDataHandler;
@@ -37,7 +38,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.server.reactive.ServerHttpRequestDecorator;
 import org.springframework.http.server.reactive.ServerHttpResponseDecorator;
@@ -49,7 +49,6 @@ import reactor.util.annotation.NonNull;
 
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -59,17 +58,10 @@ public class CachePlugin extends AbstractShenyuPlugin {
 
     private static final Logger LOG = LoggerFactory.getLogger(CachePlugin.class);
 
-    private static final Set<String> ORIGIN_REQUEST_HEADERS = Set.of(HttpHeaders.AUTHORIZATION, HttpHeaders.COOKIE, HttpHeaders.RANGE,
-            HttpHeaders.IF_MATCH, HttpHeaders.IF_NONE_MATCH, HttpHeaders.IF_MODIFIED_SINCE, HttpHeaders.IF_UNMODIFIED_SINCE, HttpHeaders.IF_RANGE,
-            HttpHeaders.CACHE_CONTROL, HttpHeaders.PRAGMA);
-
     @Override
     public Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain,
                                 final SelectorData selector, final RuleData rule) {
-        if (!HttpMethod.GET.equals(exchange.getRequest().getMethod())
-                || exchange.getRequest().getHeaders().getContentLength() > 0
-                || exchange.getRequest().getHeaders().containsKey(HttpHeaders.TRANSFER_ENCODING)
-                || ORIGIN_REQUEST_HEADERS.stream().anyMatch(exchange.getRequest().getHeaders()::containsKey)) {
+        if (Boolean.TRUE.equals(exchange.getAttribute(ResponseCachePolicy.BYPASS_ATTRIBUTE)) || ResponseCachePolicy.requiresOrigin(exchange.getRequest())) {
             return chain.execute(exchange);
         }
         final CacheRuleHandle cacheRuleHandle = buildRuleHandle(rule);
