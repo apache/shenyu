@@ -54,29 +54,28 @@ The facts MUST be reported on the attempt that was actually started as the
 fallback. A fallback target that was configured or proposed but never started
 MUST NOT be reported as a transition, and MUST NOT produce an attempt record.
 
-### Requirement: The failed attempt reports why it was replaced
+### Requirement: The failed attempt reports no transition
 
-The attempt that failed and caused the fallback MUST report the classified
-reason for the transition.
+The attempt that failed and caused the fallback MUST NOT report the transition.
 
-The failed attempt MUST NOT report the target the request went to, because that
-target belongs to the fallback attempt and was not known when the failed
-attempt ran.
+The failed attempt is published before the fallback decision is made, so the
+target the request went to was not known when that attempt ran, and reporting
+the transition there would either invent a target or report a partial one. The
+failed attempt therefore carries no fallback facts, and the attempt that
+actually started the fallback carries the whole transition.
 
-### Requirement: The logical request reports the fallback it made
+### Requirement: The logical request reports no transition
 
-The logical request MUST report the fallback transition when the request made
-one, so that a reader of the logical record can tell that a fallback happened
-and what it was, without joining the attempt records.
+The logical request MUST NOT report the fallback transition.
 
-The logical request MUST leave the fallback facts absent when no fallback
-happened.
+The logical record describes the request as a whole rather than the upstream
+exchange, and it carries the aggregate of the attempts that already include
+the fallback attempt and its transition. A reader of the logical record learns
+that the request succeeded, and a reader of the attempt records learns that a
+fallback happened and why.
 
-### Requirement: A fallback is bounded to one transition per logical request
-
-A logical request MUST report at most one fallback transition. A second
-fallback MUST NOT be started, so the logical record can carry a single set of
-fallback facts.
+The logical request MUST therefore leave the fallback facts absent, also when
+no fallback happened.
 
 ### Requirement: Unknown values stay absent
 
@@ -130,6 +129,18 @@ than printing a default.
 - **WHEN** a logical request completes on its primary attempt
 - **THEN** the logical record leaves the fallback facts absent
 - **AND** the audit sink omits the fields from its output
+
+#### Scenario: The failed attempt carries no transition
+
+- **WHEN** a primary attempt fails and a fallback attempt starts
+- **THEN** the failed attempt record carries no fallback facts
+- **AND** the fallback attempt record carries the whole transition
+
+#### Scenario: The logical record carries no transition
+
+- **WHEN** a request completed through a fallback attempt
+- **THEN** the logical record carries no fallback facts
+- **AND** the fallback attempt record carries the transition
 
 #### Scenario: The target references carry no content
 
