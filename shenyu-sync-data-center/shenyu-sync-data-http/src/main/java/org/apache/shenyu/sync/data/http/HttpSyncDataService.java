@@ -85,6 +85,8 @@ public class HttpSyncDataService implements SyncDataService {
 
     private final List<String> serverList;
 
+    private final boolean compactDiscoveryPayload;
+
     private final DataRefreshFactory factory;
 
     private final AccessTokenManager accessTokenManager;
@@ -108,6 +110,7 @@ public class HttpSyncDataService implements SyncDataService {
                                final List<AiProxyApiKeyDataSubscriber> aiProxyApiKeyDataSubscribers,
                                final AccessTokenManager accessTokenManager,
                                final ShenyuConfig shenyuConfig) {
+        this.compactDiscoveryPayload = httpConfig.isCompactDiscoveryPayload();
         this.accessTokenManager = accessTokenManager;
         this.factory = new DataRefreshFactory(
                 pluginDataSubscriber,
@@ -189,10 +192,12 @@ public class HttpSyncDataService implements SyncDataService {
         String url = server + Constants.SHENYU_ADMIN_PATH_CONFIGS_FETCH + "?" + StringUtils.removeEnd(params.toString(), "&");
         LOG.info("request configs: [{}]", url);
         String json;
-        Request request = new Request.Builder().url(url)
-                .addHeader(Constants.X_ACCESS_TOKEN, this.accessTokenManager.getAccessToken())
-                .get()
-                .build();
+        Request.Builder builder = new Request.Builder().url(url)
+                .addHeader(Constants.X_ACCESS_TOKEN, this.accessTokenManager.getAccessToken());
+        if (compactDiscoveryPayload) {
+            builder.header(Constants.X_SHENYU_DISCOVERY_PAYLOAD, Constants.COMPACT_DISCOVERY_PAYLOAD_V1);
+        }
+        Request request = builder.get().build();
         try (Response response = okHttpClient.newCall(request).execute()) {
             if (!response.isSuccessful()) {
                 String message = String.format("fetch config fail from server[%s], http status code[%s]", url, response.code());
