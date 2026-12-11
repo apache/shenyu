@@ -109,6 +109,10 @@ public class ShenyuSniAsyncMapping implements AsyncMapping<String, SslProvider> 
     @Override
     public Future<SslProvider> map(final String domain, final Promise<SslProvider> promise) {
         try {
+            SslProvider exactMatch = sslProviderMap.get(domain);
+            if (Objects.nonNull(exactMatch)) {
+                return promise.setSuccess(exactMatch);
+            }
             for (String key : sslProviderMap.keySet()) {
                 if (matchDomain(domain, key)) {
                     return promise.setSuccess(sslProviderMap.get(key));
