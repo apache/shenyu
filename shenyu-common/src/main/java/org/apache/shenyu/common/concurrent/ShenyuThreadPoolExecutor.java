@@ -23,11 +23,14 @@ import java.util.concurrent.RejectedExecutionHandler;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
  * ShenyuThreadPoolExecutor.
  */
 public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements EagerExecutorService {
+
+    private final LongAdder rejectedCount = new LongAdder();
 
     public ShenyuThreadPoolExecutor(final int corePoolSize,
                                     final int maximumPoolSize,
@@ -37,7 +40,35 @@ public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements Eage
                                     final ThreadFactory threadFactory,
                                     final RejectedExecutionHandler handler) {
         super(corePoolSize, maximumPoolSize, keepAliveTime, unit, workQueue, threadFactory, handler);
+        super.setRejectedExecutionHandler(new CountingRejectedExecutionHandler(
+                unwrapHandler(Objects.requireNonNull(handler, "handler must not be null")),
+                rejectedCount));
         workQueue.setExecutor(this);
+    }
+
+    /**
+     * Get cumulative executions rejected after queue retry or by a non-throwing handler.
+     *
+     * @return cumulative rejected task count
+     */
+    public long getRejectedCount() {
+        return rejectedCount.sum();
+    }
+
+    @Override
+    public void setRejectedExecutionHandler(final RejectedExecutionHandler handler) {
+        Objects.requireNonNull(handler, "handler must not be null");
+        if (Objects.isNull(this.rejectedCount)) {
+            super.setRejectedExecutionHandler(handler);
+            return;
+        }
+        super.setRejectedExecutionHandler(new CountingRejectedExecutionHandler(
+                unwrapHandler(handler), this.rejectedCount));
+    }
+
+    @Override
+    public RejectedExecutionHandler getRejectedExecutionHandler() {
+        return unwrapHandler(super.getRejectedExecutionHandler());
     }
 
     @Override
@@ -51,13 +82,46 @@ public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements Eage
         } catch (RejectedExecutionException e) {
             // retry to offer the task into queue.
             final TaskQueue<Runnable> queue = (TaskQueue<Runnable>) super.getQueue();
+            final boolean offered;
             try {
-                if (!queue.retryOffer(command, 0, TimeUnit.MILLISECONDS)) {
-                    throw new RejectedExecutionException("Queue capacity is full.", e);
-                }
+                offered = queue.retryOffer(command, 0, TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException retryRejected) {
+                rejectedCount.increment();
+                throw retryRejected;
             } catch (InterruptedException t) {
+                rejectedCount.increment();
                 throw new RejectedExecutionException(t);
             }
+            if (!offered) {
+                rejectedCount.increment();
+                throw new RejectedExecutionException("Queue capacity is full.", e);
+            }
+        }
+    }
+
+    private static RejectedExecutionHandler unwrapHandler(final RejectedExecutionHandler handler) {
+        if (handler instanceof CountingRejectedExecutionHandler countingHandler) {
+            return countingHandler.delegate;
+        }
+        return handler;
+    }
+
+    private static final class CountingRejectedExecutionHandler implements RejectedExecutionHandler {
+
+        private final RejectedExecutionHandler delegate;
+
+        private final LongAdder rejectedCount;
+
+        private CountingRejectedExecutionHandler(final RejectedExecutionHandler delegate,
+                                               final LongAdder rejectedCount) {
+            this.delegate = delegate;
+            this.rejectedCount = rejectedCount;
+        }
+
+        @Override
+        public void rejectedExecution(final Runnable runnable, final ThreadPoolExecutor executor) {
+            delegate.rejectedExecution(runnable, executor);
+            rejectedCount.increment();
         }
     }
 }
