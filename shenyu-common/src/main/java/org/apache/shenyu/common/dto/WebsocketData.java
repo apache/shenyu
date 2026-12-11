@@ -53,6 +53,8 @@ public class WebsocketData<T> {
 
     private boolean fullSnapshot;
 
+    private String ruleUpdateId;
+
     /**
      * no args constructor.
      */
@@ -102,6 +104,24 @@ public class WebsocketData<T> {
      */
     public void setFullSnapshot(final boolean fullSnapshot) {
         this.fullSnapshot = fullSnapshot;
+    }
+
+    /**
+     * Get the optional rule update identifier.
+     *
+     * @return update identifier
+     */
+    public String getRuleUpdateId() {
+        return ruleUpdateId;
+    }
+
+    /**
+     * Set an identifier for a rule update whose application is being tracked.
+     *
+     * @param ruleUpdateId update identifier
+     */
+    public void setRuleUpdateId(final String ruleUpdateId) {
+        this.ruleUpdateId = ruleUpdateId;
     }
 
     /**
