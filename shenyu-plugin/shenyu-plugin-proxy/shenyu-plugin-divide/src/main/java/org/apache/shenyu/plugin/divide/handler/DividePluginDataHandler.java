@@ -29,6 +29,7 @@ import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.plugin.base.cache.CommonHandleCache;
 import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.condition.data.ParameterDataFactory;
 import org.apache.shenyu.plugin.base.condition.judge.PredicateJudgeFactory;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
@@ -53,12 +54,26 @@ public class DividePluginDataHandler implements PluginDataHandler {
     
     private final DivideEligibilityEvidence evidence;
 
+    private final UpstreamCircuitBreaker circuitBreaker;
+
     public DividePluginDataHandler() {
-        this(null);
+        this(null, UpstreamCircuitBreaker.getInstance());
     }
 
     public DividePluginDataHandler(final DivideEligibilityEvidence evidence) {
+        this(evidence, Objects.isNull(evidence) ? UpstreamCircuitBreaker.getInstance() : evidence.getBreaker());
+    }
+
+    /**
+     * Create a handler bound to the gateway's breaker so selector deletion can retire
+     * the breaker state that belongs to the deleted selector.
+     *
+     * @param evidence optional diagnostic store
+     * @param circuitBreaker the gateway's upstream circuit breaker
+     */
+    public DividePluginDataHandler(final DivideEligibilityEvidence evidence, final UpstreamCircuitBreaker circuitBreaker) {
         this.evidence = evidence;
+        this.circuitBreaker = Objects.requireNonNull(circuitBreaker);
     }
 
     /**
@@ -97,6 +112,7 @@ public class DividePluginDataHandler implements PluginDataHandler {
         } else {
             evidence.apply(null, selector, List.of(), () -> UpstreamCacheManager.getInstance().removeByKey(selector));
         }
+        circuitBreaker.resetSelector(selector);
         MetaDataCache.getInstance().clean();
         CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));
     }
