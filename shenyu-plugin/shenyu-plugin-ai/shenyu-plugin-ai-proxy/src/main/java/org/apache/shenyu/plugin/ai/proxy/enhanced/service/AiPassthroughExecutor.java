@@ -27,6 +27,8 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.model.ShenyuAiRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiResponses;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiResponseConsumer;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptIdentity;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptTracer;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiObservationSupport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiUpstreamUsageTap;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiProxyRetryPolicy;
@@ -41,6 +43,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 import reactor.core.scheduler.Schedulers;
+import reactor.util.context.ContextView;
 
 import java.io.ByteArrayOutputStream;
 import java.time.Duration;
@@ -66,20 +69,28 @@ final class AiPassthroughExecutor {
 
     private final AiResponseConsumer responseConsumer = new AiResponseConsumer();
 
+    private final AiAttemptTracer tracer;
+
     AiPassthroughExecutor(final AiProxyTransport transport, final AiProxyRetryProperties retryProperties, final AiRetrySettings retrySettings) {
+        this(transport, retryProperties, retrySettings, AiAttemptTracer.noop());
+    }
+
+    AiPassthroughExecutor(final AiProxyTransport transport, final AiProxyRetryProperties retryProperties, final AiRetrySettings retrySettings,
+                          final AiAttemptTracer tracer) {
         this.aiProxyTransport = transport;
         this.retryProperties = retryProperties;
         this.retrySettings = retrySettings;
+        this.tracer = AiAttemptTracer.orNoop(tracer);
     }
 
     Mono<Void> forwardNative(final AiUpstreamRequest request, final Flux<DataBuffer> upload, final String protocol,
                              final AiRequestObservation observation, final Function<AiUpstreamResponse, Mono<Void>> writer) {
-        return Mono.defer(() -> {
+        return Mono.deferContextual(view -> {
             int maxRetries = nativeStatusRetries(protocol);
             AiUploadReplayBuffer copy = new AiUploadReplayBuffer();
             long deadline = nativeTimeNanos() + retryProperties.getRequestDeadline().toNanos();
             NativeCall call = new NativeCall(request, copy, protocol, observation, writer, maxRetries, deadline);
-            return sendNative(call, maxRetries == 0 ? upload : copy.capture(upload), 0, null);
+            return sendNative(view, call, maxRetries == 0 ? upload : copy.capture(upload), 0, null);
         });
     }
 
@@ -98,13 +109,17 @@ final class AiPassthroughExecutor {
         return Schedulers.parallel().now(TimeUnit.NANOSECONDS);
     }
 
-    private Mono<Void> sendNative(final NativeCall call, final Flux<DataBuffer> upload, final int retries, final AiUpstreamResponse previousResponse) {
+    private Mono<Void> sendNative(final ContextView view, final NativeCall call, final Flux<DataBuffer> upload, final int retries, final AiUpstreamResponse previousResponse) {
         long remaining = call.deadline() - nativeTimeNanos();
         if (remaining <= 0) {
             return Objects.nonNull(previousResponse) ? call.write(previousResponse) : Mono.error(nativeDeadlineExceeded());
         }
         Mono<AiUpstreamResponse> prepared = aiProxyTransport.prepareStreaming(call.request(), upload);
         AiRequestObservation.Attempt attempt = call.startAttempt(retries);
+        // The span covers the whole upstream exchange, so it starts with the attempt and ends
+        // where the attempt ends: when the upstream body was consumed.
+        AiAttemptTracer.Trace trace = tracer.start(new AiAttemptIdentity(call.observation().getContext(), attempt.number(),
+                attempt.kind(), attempt.route(), false), view);
         return prepared.flatMap(response -> {
             AiUpstreamResponse observed = observeNative(response, call.protocol(), attempt);
             if (response.getStatusCode() == HttpStatus.TOO_MANY_REQUESTS.value() && retries < call.maxRetries() && call.uploadCopy().isComplete()) {
@@ -115,16 +130,27 @@ final class AiPassthroughExecutor {
             }
             return responseConsumer.consume(observed, call::write, new AtomicBoolean()).then(Mono.<RateLimitRetry>empty());
         }).timeout(Duration.ofNanos(remaining), Mono.error(AiPassthroughExecutor::nativeDeadlineExceeded))
-                .doOnSuccess(ignored -> attempt.finish(SignalType.ON_COMPLETE, null))
-                .doOnError(error -> attempt.finish(SignalType.ON_ERROR, AiObservationSupport.outcome(error)))
-                .doOnCancel(() -> attempt.finish(SignalType.CANCEL, null))
+                .doOnSuccess(ignored -> {
+                    // The trace reports the outcome the attempt record carries, so a rate limited
+                    // or server error response is not reported as a successful span.
+                    attempt.finish(SignalType.ON_COMPLETE, null);
+                    trace.finish(attempt.outcome(), attempt.httpStatus());
+                })
+                .doOnError(error -> {
+                    attempt.finish(SignalType.ON_ERROR, AiObservationSupport.outcome(error));
+                    trace.finish(attempt.outcome(), attempt.httpStatus());
+                })
+                .doOnCancel(() -> {
+                    attempt.finish(SignalType.CANCEL, null);
+                    trace.finish(attempt.outcome(), attempt.httpStatus());
+                })
                 .contextWrite(context -> context.put(AiRequestObservation.Attempt.REACTOR_KEY, attempt))
                 .flatMap(retry -> {
                     if (retry.delay().toNanos() >= call.deadline() - nativeTimeNanos()) {
                         return call.write(retry.response());
                     }
                     return Mono.delay(retry.delay()).then(Mono.defer(() ->
-                            sendNative(call, call.uploadCopy().replay(), retries + 1, retry.response())));
+                            sendNative(view, call, call.uploadCopy().replay(), retries + 1, retry.response())));
                 });
     }
 

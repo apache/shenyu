@@ -24,6 +24,8 @@ import org.apache.shenyu.common.metrics.AiAttemptRoute;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptEvent;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptIdentity;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptTracer;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiObservationSupport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOutcome;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.planning.AiPreparedExchange;
@@ -40,8 +42,15 @@ public final class AiAttemptExecutor {
 
     private final AiProxyTransport transport;
 
+    private final AiAttemptTracer tracer;
+
     public AiAttemptExecutor(final AiProxyTransport transport) {
+        this(transport, AiAttemptTracer.noop());
+    }
+
+    public AiAttemptExecutor(final AiProxyTransport transport, final AiAttemptTracer tracer) {
         this.transport = Objects.requireNonNull(transport, "transport must not be null");
+        this.tracer = AiAttemptTracer.orNoop(tracer);
     }
 
     public Mono<AiAttemptOutcome> execute(final AiExecutionState.AttemptLifecycle lifecycle,
@@ -49,21 +58,34 @@ public final class AiAttemptExecutor {
                                    final int attemptIndex, final AiProxyAttemptEvent.Phase phase,
                                    final AiAttemptResponseHandler responseHandler) {
         Objects.requireNonNull(responseHandler, "responseHandler must not be null");
-        return Mono.defer(() -> {
+        return Mono.deferContextual(view -> {
             AgentRequestContext target = lifecycle.observation().getContext()
                     .withTarget(prepared.selectedModel(), prepared.operation().name(), null);
             AiRequestObservation.Attempt observation = lifecycle.observation().startAttempt(
                     target, attemptKind(phase, attemptIndex), new AiAttemptRoute(prepared.providerName(), prepared.clientProtocol(),
                             prepared.targetProtocol(), observedModel(prepared.requestedModel()), observedModel(prepared.selectedModel())), prepared.stream());
+            // The span covers the whole upstream exchange, so it starts with the attempt and ends
+            // where the attempt ends: when the upstream body was consumed.
+            AiAttemptTracer.Trace trace = tracer.start(new AiAttemptIdentity(target, observation.number(),
+                    observation.kind(), observation.route(), prepared.stream()), view);
             return transport.execute(prepared.request())
                     .flatMap(response -> handleResponse(response, prepared, observation, responseHandler))
                     .timeout(lifecycle.requestDeadline().remainingTimeout(),
                             Mono.error(lifecycle.requestDeadline().timeoutException()))
-                    .doOnSuccess(ignored -> observation.finish(SignalType.ON_COMPLETE, null))
-                    .doOnError(error -> observation.finish(SignalType.ON_ERROR, AiObservationSupport.outcome(error)))
+                    .doOnSuccess(ignored -> {
+                        // The trace reports the outcome the attempt record carries, so a rate
+                        // limited or server error response is not reported as a successful span.
+                        observation.finish(SignalType.ON_COMPLETE, null);
+                        trace.finish(observation.outcome(), observation.httpStatus());
+                    })
+                    .doOnError(error -> {
+                        observation.finish(SignalType.ON_ERROR, AiObservationSupport.outcome(error));
+                        trace.finish(observation.outcome(), observation.httpStatus());
+                    })
                     .doFinally(signal -> {
                         if (signal == SignalType.CANCEL) {
                             observation.finish(SignalType.CANCEL, null);
+                            trace.finish(observation.outcome(), observation.httpStatus());
                         }
                     })
                     .contextWrite(context -> context.put(AgentRequestContext.REACTOR_KEY, target)
