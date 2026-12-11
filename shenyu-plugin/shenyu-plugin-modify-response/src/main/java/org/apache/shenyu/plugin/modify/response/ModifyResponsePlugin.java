@@ -107,13 +107,13 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
                 dataBuffer.read(bytes);
                 DataBufferUtils.release(dataBuffer);
                 if (isJsonResponse()) {
-                    return WebFluxResultUtils.result(this.exchange, modifyBody(bytes));
+                    return WebFluxResultUtils.rewrittenResult(this.exchange, modifyBody(bytes));
                 }
                 byte[] modifiedBody = tryModifyBody(bytes);
                 if (Objects.isNull(modifiedBody)) {
                     return super.writeWith(Mono.just(this.getDelegate().bufferFactory().wrap(bytes)));
                 }
-                return WebFluxResultUtils.result(this.exchange, modifiedBody);
+                return WebFluxResultUtils.rewrittenResult(this.exchange, modifiedBody);
             });
         }
 
