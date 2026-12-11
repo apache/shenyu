@@ -205,6 +205,25 @@ public class ShenyuWebsocketClientTest {
     }
 
     @Test
+    void testRejectedSelectorUpdateReplaysWithoutClosingConnection() {
+        ShenyuWebsocketClient client = spy(shenyuWebsocketClient);
+        doAnswer(invocation -> {
+            InitialSyncApplication.reportFailure(new IllegalStateException("selector rejected"));
+            return null;
+        }).doNothing().when(pluginDataSubscriber).onSelectorSubscribe(any(SelectorData.class));
+        SelectorData selector = SelectorData.builder().id("replayed-selector").pluginName("divide").build();
+        WebsocketData<SelectorData> update = new WebsocketData<>(ConfigGroupEnum.SELECTOR.name(), DataEventTypeEnum.UPDATE.name(), List.of(selector));
+        String json = GsonUtils.getInstance().toJson(update);
+
+        client.onMessage(json);
+        client.onMessage(json);
+        client.onMessage(json);
+
+        verify(client, never()).close();
+        verify(pluginDataSubscriber, times(2)).onSelectorSubscribe(any(SelectorData.class));
+    }
+
+    @Test
     public void testOnMessage() {
         doNothing().when(pluginDataSubscriber).onPluginRefresh(any());
         String json = GsonUtils.getInstance().toJson(websocketData);

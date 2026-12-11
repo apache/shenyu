@@ -20,6 +20,7 @@ package org.apache.shenyu.web.handler;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.PluginHandlerEventEnum;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
@@ -43,10 +44,14 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.lang.reflect.Modifier;
+import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
@@ -65,7 +70,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * test for ShenyuWebHandler.
@@ -246,6 +253,95 @@ public final class ShenyuWebHandlerTest {
         shenyuWebHandler.removeExtPlugins(Collections.emptySet());
         shenyuWebHandler.removeExtPlugins(Set.of(plugin1.named()));
         assertEquals(Collections.singletonList(plugin2), shenyuWebHandler.getPlugins());
+    }
+
+    @Test
+    public void removeExtPluginsRestoresConfiguredCacheOrder() {
+        assertExtensionRemovalRestoresCacheOrder(false, false);
+    }
+
+    @Test
+    public void removeExtPluginsByClassLoaderRestoresConfiguredCacheOrder() {
+        assertExtensionRemovalRestoresCacheOrder(true, false);
+    }
+
+    @Test
+    public void removeExtPluginsRestoresOrderWhenConfiguredSortsTie() {
+        assertExtensionRemovalRestoresCacheOrder(false, true);
+    }
+
+    @Test
+    public void removeExtPluginsByClassLoaderRestoresOrderWhenConfiguredSortsTie() {
+        assertExtensionRemovalRestoresCacheOrder(true, true);
+    }
+
+    private void assertExtensionRemovalRestoresCacheOrder(final boolean byClassLoader, final boolean equalSort) {
+        String extensionName = "test-auth-extension";
+        int cacheSort = PluginEnum.CACHE.getCode();
+        int rewriteSort = equalSort ? cacheSort : PluginEnum.REWRITE.getCode();
+        BaseDataCache dataCache = BaseDataCache.getInstance();
+        Map<String, PluginData> previous = new HashMap<>();
+        for (String name : List.of("cache", "rewrite", extensionName)) {
+            previous.put(name, dataCache.obtainPluginData(name));
+            dataCache.removePluginDataByPluginName(name);
+        }
+        try {
+            dataCache.cachePluginData(PluginData.builder().name("cache").sort(cacheSort).enabled(true).build());
+            dataCache.cachePluginData(PluginData.builder().name("rewrite").sort(rewriteSort).enabled(true).build());
+            PluginData extensionData = PluginData.builder().name(extensionName).role("Authentication")
+                    .sort(PluginEnum.KEY_AUTH.getCode()).enabled(true).build();
+            dataCache.cachePluginData(extensionData);
+            List<String> executions = new ArrayList<>();
+            ShenyuPlugin cache = recordingPlugin("cache", PluginEnum.CACHE.getCode(), executions);
+            ShenyuPlugin rewrite = recordingPlugin("rewrite", PluginEnum.REWRITE.getCode(), executions);
+            ShenyuPlugin delegate = recordingPlugin(extensionName, PluginEnum.KEY_AUTH.getCode(), executions);
+            ClassLoader extensionLoader = new ClassLoader(ShenyuPlugin.class.getClassLoader()) { };
+            ShenyuPlugin extension = (ShenyuPlugin) Proxy.newProxyInstance(extensionLoader, new Class<?>[] {ShenyuPlugin.class},
+                    (proxy, method, args) -> method.invoke(delegate, args));
+            ShenyuConfig config = new ShenyuConfig();
+            config.getScheduler().setEnabled(false);
+            ShenyuWebHandler handler = new ShenyuWebHandler(List.of(cache, rewrite), shenyuLoaderService, config);
+            handler.putExtPlugins(List.of(extension));
+            List<ShenyuPlugin> previousOrder = handler.getPlugins();
+            assertEquals(List.of(rewrite, extension, cache), previousOrder);
+            StepVerifier.create(handler.handle(MockServerWebExchange.from(MockServerHttpRequest.get("/original"))))
+                    .expectComplete().verify(Duration.ofSeconds(2));
+            assertEquals(List.of("rewrite:/original", extensionName + ":/rewritten", "cache:/rewritten"), executions);
+            if (byClassLoader) {
+                handler.removeExtPluginsByClassLoader(extensionLoader);
+            } else {
+                handler.removeExtPlugins(Set.of(extensionName));
+            }
+            assertEquals(List.of(cache, rewrite), handler.getPlugins());
+            assertEquals(List.of(rewrite, extension, cache), previousOrder);
+            executions.clear();
+            StepVerifier.create(handler.handle(MockServerWebExchange.from(MockServerHttpRequest.get("/original"))))
+                    .expectComplete().verify(Duration.ofSeconds(2));
+            assertEquals(List.of("cache:/original", "rewrite:/original"), executions);
+            handler.onApplicationEvent(new PluginHandlerEvent(PluginHandlerEventEnum.ENABLED, extensionData));
+            assertEquals(List.of(cache, rewrite), handler.getPlugins());
+        } finally {
+            previous.forEach((name, data) -> {
+                dataCache.removePluginDataByPluginName(name);
+                dataCache.cachePluginData(data);
+            });
+        }
+    }
+
+    private ShenyuPlugin recordingPlugin(final String name, final int order, final List<String> executions) {
+        ShenyuPlugin plugin = mock(ShenyuPlugin.class, name);
+        when(plugin.named()).thenReturn(name);
+        when(plugin.getOrder()).thenReturn(order);
+        when(plugin.execute(any(), any())).thenAnswer(invocation -> {
+            ServerWebExchange exchange = invocation.getArgument(0);
+            ShenyuPluginChain chain = invocation.getArgument(1);
+            executions.add(name + ":" + exchange.getRequest().getPath().value());
+            if ("rewrite".equals(name)) {
+                exchange = exchange.mutate().request(exchange.getRequest().mutate().path("/rewritten").build()).build();
+            }
+            return chain.execute(exchange);
+        });
+        return plugin;
     }
 
     @Test

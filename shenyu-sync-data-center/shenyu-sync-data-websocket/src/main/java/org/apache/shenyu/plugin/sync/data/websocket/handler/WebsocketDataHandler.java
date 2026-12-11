@@ -50,7 +50,7 @@ public class WebsocketDataHandler {
     /**
      * Latest payload per group for the current connection.
      * Admin can resend the entire group payload, so an identical delivery can share a pending application
-     * or be skipped after success. A failed rule update can be applied again on the next delivery.
+     * or be skipped after success. A failed rule or selector update can be applied again on the next delivery.
      */
     private final Map<ConfigGroupEnum, PayloadApplication> lastApplications = new ConcurrentHashMap<>();
 
@@ -111,13 +111,13 @@ public class WebsocketDataHandler {
 
     private CompletableFuture<Boolean> apply(final ConfigGroupEnum type, final String json, final String eventType) {
         DataHandler handler = handlers.get(type);
-        if (ConfigGroupEnum.RULE == type && DataEventTypeEnum.UPDATE.name().equals(eventType)) {
+        if ((ConfigGroupEnum.RULE == type || ConfigGroupEnum.SELECTOR == type) && DataEventTypeEnum.UPDATE.name().equals(eventType)) {
             CompletableFuture<Void> completion = InitialSyncApplication.observe(() -> handler.handle(json, eventType));
             if (InitialSyncApplication.isActive() && completion.isCompletedExceptionally()) {
                 // Preserve immediate failure handling during the initial sync attempt.
                 completion.join();
             }
-            // A rejected ordinary rule update stays replayable on the same connection.
+            // A rejected ordinary rule or selector update stays replayable on the same connection.
             return completion.handle((ignored, failure) -> Objects.isNull(failure));
         }
         handler.handle(json, eventType);
