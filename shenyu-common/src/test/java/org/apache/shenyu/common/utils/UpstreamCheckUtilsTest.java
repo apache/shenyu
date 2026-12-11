@@ -41,6 +41,15 @@ public final class UpstreamCheckUtilsTest {
     }
 
     @Test
+    public void testMalformedUrlIsFailedProbe() {
+        assertFalse(UpstreamCheckUtils.checkUrl("127.0.0.1:notaport"));
+        assertFalse(UpstreamCheckUtils.checkUrl("http://127.0.0.1:notaport"));
+        assertFalse(UpstreamCheckUtils.checkUrl("https://127.0.0.1:99999999999"));
+        assertFalse(UpstreamCheckUtils.checkUrl("http://"));
+        assertFalse(UpstreamCheckUtils.checkUrl(":"));
+    }
+
+    @Test
     @ResourceLock("java.net.ProxySelector")
     public void testSocketConnectIgnoresDefaultProxy() throws IOException {
         ProxySelector original = ProxySelector.getDefault();
