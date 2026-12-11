@@ -83,13 +83,15 @@ public class ContextPathPlugin extends AbstractShenyuPlugin {
     private void buildRealURI(final ServerWebExchange exchange, final ShenyuContext context, final ContextMappingRuleHandle handle) {
         Map<String, Object> attributes = exchange.getAttributes();
         String realURI = "";
+        boolean suffixNeedsSeparator = false;
         String contextPath = handle.getContextPath();
         if (StringUtils.isNoneBlank(contextPath)) {
             if (!StringUtils.startsWith(context.getPath(), contextPath)) {
                 return;
             }
             realURI = context.getPath().substring(contextPath.length());
-            if (!realURI.isEmpty() && !realURI.startsWith(Constants.PATH_SEPARATOR)) {
+            suffixNeedsSeparator = !realURI.isEmpty() && !realURI.startsWith(Constants.PATH_SEPARATOR);
+            if (suffixNeedsSeparator && !contextPath.endsWith(Constants.PATH_SEPARATOR)) {
                 return;
             }
             attributes.put(Constants.CONTEXT_PATH, contextPath);
@@ -98,7 +100,7 @@ public class ContextPathPlugin extends AbstractShenyuPlugin {
         final String rewriteContextPath = handle.getRewriteContextPath();
         if (StringUtils.isNoneBlank(rewriteContextPath) && ThreadLocalRandom.current().nextInt(100) < percentage) {
             // when the rewritten uri crosses plugins, this is necessary
-            MetaData metaData = MetaDataCache.getInstance().obtain(rewriteContextPath + realURI);
+            MetaData metaData = MetaDataCache.getInstance().obtain(prependPath(rewriteContextPath, realURI, suffixNeedsSeparator));
             Optional.ofNullable(exchange.getAttribute(Constants.META_DATA))
                     .ifPresent(metadata -> attributes.put(Constants.OLD_CONTEXT_PATH_META_DATA, metadata));
             if (Objects.nonNull(metaData)) {
@@ -107,14 +109,16 @@ public class ContextPathPlugin extends AbstractShenyuPlugin {
             attributes.put(Constants.REWRITE_CONTEXT_PATH, rewriteContextPath);
         }
         String addPrefix = handle.getAddPrefix();
-        if (StringUtils.isNoneBlank(addPrefix)) {
-            // An exact context-path match leaves an empty suffix that must not restore the original path.
-            if (StringUtils.isNotBlank(contextPath)) {
-                realURI = addPrefix + realURI;
-            } else {
-                realURI = addPrefix + context.getPath();
-            }
+        if (StringUtils.isNotBlank(addPrefix) && StringUtils.isBlank(contextPath)) {
+            context.setRealUrl(addPrefix + context.getPath());
+            return;
         }
-        context.setRealUrl(realURI);
+        // An exact context-path match keeps its empty suffix.
+        context.setRealUrl(prependPath(StringUtils.defaultIfBlank(addPrefix, ""), realURI, suffixNeedsSeparator));
+    }
+
+    private String prependPath(final String prefix, final String suffix, final boolean suffixNeedsSeparator) {
+        // The configured context path consumed the separator. Add it back if the new prefix does not have one.
+        return suffixNeedsSeparator && !prefix.endsWith(Constants.PATH_SEPARATOR) ? prefix + Constants.PATH_SEPARATOR + suffix : prefix + suffix;
     }
 }
