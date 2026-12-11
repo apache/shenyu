@@ -60,7 +60,7 @@ public final class AgentInvocationAuditBridge {
                         .httpStatus(event.httpStatus()).elapsedMillis(event.elapsedMillis())
                         .provider(event.provider()).clientProtocol(event.clientProtocol()).targetProtocol(event.targetProtocol())
                         .requestedModel(event.requestedModel()).resolvedModel(event.resolvedModel()).usage(event.usage())
-                        .timing(event.timing())));
+                        .timing(event.timing()).fallbackFacts(event.fallbackFacts())));
                 if (Objects.nonNull(existing)) {
                     safely(() -> existing.recordAttempt(event));
                 }

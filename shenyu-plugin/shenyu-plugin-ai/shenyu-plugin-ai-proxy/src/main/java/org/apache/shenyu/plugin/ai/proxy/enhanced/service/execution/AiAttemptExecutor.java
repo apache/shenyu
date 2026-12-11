@@ -29,6 +29,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiObservat
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiUpstreamBodyObserver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOutcome;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOutcome.Decision;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptPlan;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.planning.AiPreparedExchange;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import reactor.core.publisher.Mono;
@@ -56,11 +57,11 @@ public final class AiAttemptExecutor {
     }
 
     public Mono<AiAttemptOutcome> execute(final AiExecutionState.AttemptLifecycle lifecycle,
-                                   final AiPreparedExchange prepared,
-                                   final int attemptIndex, final AiProxyAttemptEvent.Phase phase,
+                                   final AiAttemptPlan plan, final int attemptIndex,
                                    final AiAttemptResponseHandler responseHandler) {
         Objects.requireNonNull(responseHandler, "responseHandler must not be null");
         return Mono.deferContextual(view -> {
+            AiPreparedExchange prepared = plan.prepared();
             // The request is checked before the attempt is registered. A provider builds the
             // upstream request through a public extension point, so it can reach the transport
             // with a request the transport cannot send, and the transport can refuse it on its
@@ -84,8 +85,9 @@ public final class AiAttemptExecutor {
             AgentRequestContext target = lifecycle.observation().getContext()
                     .withTarget(prepared.selectedModel(), prepared.operation().name(), null);
             AiRequestObservation.Attempt observation = lifecycle.observation().startAttempt(
-                    target, attemptKind(phase, attemptIndex), new AiAttemptRoute(prepared.providerName(), prepared.clientProtocol(),
+                    target, attemptKind(plan.phase(), attemptIndex), new AiAttemptRoute(prepared.providerName(), prepared.clientProtocol(),
                             prepared.targetProtocol(), observedModel(prepared.requestedModel()), observedModel(prepared.selectedModel())), prepared.stream());
+            observation.fallbackFacts(plan.fallbackFacts());
             // The span covers the whole upstream exchange, so it starts with the attempt and ends
             // where the attempt ends: when the upstream body was consumed.
             AiAttemptTracer.Trace trace = tracer.start(new AiAttemptIdentity(target, observation.number(),

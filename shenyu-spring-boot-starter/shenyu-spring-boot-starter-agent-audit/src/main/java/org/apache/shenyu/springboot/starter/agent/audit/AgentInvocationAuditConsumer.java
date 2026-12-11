@@ -18,6 +18,7 @@
 package org.apache.shenyu.springboot.starter.agent.audit;
 
 import org.apache.shenyu.common.audit.AgentInvocationAuditEvent;
+import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -39,14 +40,16 @@ public interface AgentInvocationAuditConsumer {
         events.forEach(event -> logger.info("schema={} type={} request={} tenant={} subject={} apiKeyId={} selector={} rule={} "
                         + "configuration={} policy={} target={} decision={} outcome={} reason={} status={} attempt={} elapsedMs={} "
                         + "provider={} clientProtocol={} targetProtocol={} requestedModel={} resolvedModel={} usage={} usageTotals={} "
-                        + "{}timestamp={}",
+                        + "{}fallbackFromProvider={} fallbackFromModel={} fallbackToProvider={} fallbackToModel={} fallbackReason={} timestamp={}",
                 event.getSchemaVersion(), event.getRecordType(), event.getRequestId(), event.getTenant().orElse(null),
                 event.getSubject().orElse(null), event.getApiKeyId().orElse(null), event.getSelectorId().orElse(null),
                 event.getRuleId().orElse(null), event.getConfigurationVersion(), event.getPolicyVersion(), event.getTarget().orElse(null),
                 event.getDecision(), event.getOutcome(), event.getReason(), event.getHttpStatus().orElse(null), event.getAttempt().orElse(null),
                 event.getElapsedMillis(), event.getProvider().orElse(null), event.getClientProtocol().orElse(null),
                 event.getTargetProtocol().orElse(null), event.getRequestedModel().orElse(null), event.getResolvedModel().orElse(null),
-                event.getUsage().orElse(null), event.getUsageTotals().orElse(null), optionalPrefix(event), event.getTimestamp()));
+                event.getUsage().orElse(null), event.getUsageTotals().orElse(null), optionalPrefix(event),
+                fallbackFromProvider(event), fallbackFromModel(event), fallbackToProvider(event), fallbackToModel(event),
+                fallbackReason(event), event.getTimestamp()));
     }
 
     /**
@@ -73,5 +76,25 @@ public interface AgentInvocationAuditConsumer {
         });
         event.getDownstreamFlushMillis().ifPresent(value -> prefix.append("downstreamFlushMs=").append(value).append(' '));
         return prefix.toString();
+    }
+
+    private static String fallbackFromProvider(final AgentInvocationAuditEvent event) {
+        return event.getFallbackFacts().map(AiFallbackFacts::fromProvider).orElse(null);
+    }
+
+    private static String fallbackFromModel(final AgentInvocationAuditEvent event) {
+        return event.getFallbackFacts().map(AiFallbackFacts::fromModel).orElse(null);
+    }
+
+    private static String fallbackToProvider(final AgentInvocationAuditEvent event) {
+        return event.getFallbackFacts().map(AiFallbackFacts::toProvider).orElse(null);
+    }
+
+    private static String fallbackToModel(final AgentInvocationAuditEvent event) {
+        return event.getFallbackFacts().map(AiFallbackFacts::toModel).orElse(null);
+    }
+
+    private static String fallbackReason(final AgentInvocationAuditEvent event) {
+        return event.getFallbackFacts().map(facts -> facts.reason().name()).orElse(null);
     }
 }

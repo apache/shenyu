@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration;
 
+import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptEvent;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiExecutionState;
@@ -32,26 +33,35 @@ import java.util.Optional;
  * @param fallback optional fallback configuration and its replay capability
  * @param retryBudget configured and remaining retry allowance
  * @param phase primary, fallback or repair execution phase
+ * @param fallbackFacts facts of the fallback transition this attempt starts, null when it starts none
  */
 public record AiAttemptPlan(
         AiExecutionState execution,
         AiPreparedExchange prepared,
         Optional<FallbackPlan> fallback,
         RetryBudget retryBudget,
-        AiProxyAttemptEvent.Phase phase) {
+        AiProxyAttemptEvent.Phase phase,
+        AiFallbackFacts fallbackFacts) {
 
     public AiAttemptPlan nextRetry() {
-        return new AiAttemptPlan(execution, prepared, fallback, retryBudget.consume(), phase);
+        return new AiAttemptPlan(execution, prepared, fallback, retryBudget.consume(), phase, fallbackFacts);
     }
 
-    public AiAttemptPlan forFallback(final AiPreparedExchange fallbackExchange) {
+    /**
+     * Move to the fallback attempt and carry the facts of the transition it starts.
+     *
+     * @param fallbackExchange provider-ready exchange for the fallback target
+     * @param facts facts of the fallback transition
+     * @return plan for the fallback attempt
+     */
+    public AiAttemptPlan forFallback(final AiPreparedExchange fallbackExchange, final AiFallbackFacts facts) {
         return new AiAttemptPlan(execution, fallbackExchange, Optional.empty(),
-                new RetryBudget(0, 0), AiProxyAttemptEvent.Phase.FALLBACK);
+                new RetryBudget(0, 0), AiProxyAttemptEvent.Phase.FALLBACK, facts);
     }
 
     public AiAttemptPlan forRepair(final AiPreparedExchange repairExchange) {
         return new AiAttemptPlan(execution, repairExchange, Optional.empty(),
-                new RetryBudget(0, 0), AiProxyAttemptEvent.Phase.REPAIR);
+                new RetryBudget(0, 0), AiProxyAttemptEvent.Phase.REPAIR, null);
     }
 
     /**
