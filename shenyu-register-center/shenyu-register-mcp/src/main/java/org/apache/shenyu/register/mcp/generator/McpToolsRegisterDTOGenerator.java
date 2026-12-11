@@ -65,7 +65,7 @@ public class McpToolsRegisterDTOGenerator {
             return formattedParameters;
         }
         for (JsonElement parameter : parameters) {
-            JsonObject paramObj = parameter.getAsJsonObject();
+            JsonObject paramObj = parameter.getAsJsonObject().deepCopy();
 
             // a Swagger 2.0 parameter may legally be a $ref with no inline name;
             // drop it instead of dereferencing a null name
