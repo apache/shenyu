@@ -219,6 +219,12 @@ class AiProxyFallbackFactsTest {
         assertEquals(1, sink.events.size());
         assertEquals(AiCallOutcome.SUCCESS, sink.events.get(0).outcome());
         assertEquals(3, sink.events.get(0).attemptCount());
+        // The logical record describes the request rather than one transition, so it carries no
+        // fallback facts. The attempt that actually started the fallback carries the transition.
+        assertTrue(sink.attempts.stream().filter(attempt -> attempt.kind() != AiAttemptEvent.Kind.FALLBACK)
+                .allMatch(attempt -> Objects.isNull(attempt.fallbackFacts())));
+        assertNotNull(sink.attempts.stream().filter(attempt -> attempt.kind() == AiAttemptEvent.Kind.FALLBACK)
+                .findFirst().orElseThrow().fallbackFacts());
     }
 
     private AiProxyEngine engine(final AiProxyTransport transport, final AiCallObserver observer) {
