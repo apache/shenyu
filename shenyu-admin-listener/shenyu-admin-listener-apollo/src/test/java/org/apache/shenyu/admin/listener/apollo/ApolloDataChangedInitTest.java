@@ -19,22 +19,22 @@ package org.apache.shenyu.admin.listener.apollo;
 
 import org.apache.shenyu.admin.config.properties.ApolloProperties;
 import org.apache.shenyu.admin.listener.utils.NodeDataPathUtils;
-import org.junit.Test;
 import org.junit.jupiter.api.Assertions;
-import org.junit.runner.RunWith;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.test.context.ContextConfiguration;
-import org.springframework.test.context.junit4.SpringJUnit4ClassRunner;
+import org.springframework.test.context.junit.jupiter.SpringExtension;
 
 import static org.apache.shenyu.common.constant.ApolloPathConstants.AUTH_DATA_ID;
 import static org.apache.shenyu.common.constant.ApolloPathConstants.META_DATA_ID;
 import static org.apache.shenyu.common.constant.ApolloPathConstants.PLUGIN_DATA_ID;
 import static org.apache.shenyu.common.constant.ApolloPathConstants.PROXY_SELECTOR_DATA_ID;
-import static org.junit.Assert.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.Mockito.when;
 
 @ContextConfiguration(classes = {ApolloDataChangedInit.class})
-@RunWith(SpringJUnit4ClassRunner.class)
+@ExtendWith(SpringExtension.class)
 public class ApolloDataChangedInitTest {
 
     @MockBean
