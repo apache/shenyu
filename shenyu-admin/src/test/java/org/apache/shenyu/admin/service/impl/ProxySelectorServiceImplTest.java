@@ -26,10 +26,17 @@ import org.apache.shenyu.admin.mapper.DiscoveryMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryRelMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryUpstreamMapper;
 import org.apache.shenyu.admin.mapper.ProxySelectorMapper;
+import org.apache.shenyu.admin.mapper.SelectorMapper;
+import org.apache.shenyu.admin.model.dto.DiscoveryDTO;
 import org.apache.shenyu.admin.model.dto.ProxySelectorAddDTO;
 import org.apache.shenyu.admin.model.entity.DiscoveryDO;
 import org.apache.shenyu.admin.model.entity.DiscoveryHandlerDO;
 import org.apache.shenyu.admin.model.entity.DiscoveryRelDO;
+import org.apache.shenyu.admin.model.entity.ProxySelectorDO;
+import org.apache.shenyu.admin.model.page.CommonPager;
+import org.apache.shenyu.admin.model.page.PageParameter;
+import org.apache.shenyu.admin.model.query.ProxySelectorQuery;
+import org.apache.shenyu.admin.model.vo.ProxySelectorVO;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -38,8 +45,13 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 
+import java.util.Collections;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import org.mockito.ArgumentCaptor;
@@ -78,6 +90,9 @@ public final class ProxySelectorServiceImplTest {
 
     @Mock
     private ApplicationEventPublisher eventPublisher;
+
+    @Mock
+    private SelectorMapper selectorMapper;
 
     @InjectMocks
     private ProxySelectorServiceImpl proxySelectorService;
@@ -185,5 +200,39 @@ public final class ProxySelectorServiceImplTest {
         assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, proxySelectorService.update(dto));
         // Without transaction synchronization, a successful update publishes immediately.
         verify(eventPublisher).publishEvent(any(DataChangedEvent.class));
+    }
+
+    @Test
+    public void listByPageMasksDiscoveryCredentials() {
+        final ProxySelectorDO proxySelectorDO = new ProxySelectorDO();
+        proxySelectorDO.setId("ps-1");
+        proxySelectorDO.setName("tcp-selector");
+        proxySelectorDO.setNamespaceId("default");
+        final DiscoveryRelDO relDO = new DiscoveryRelDO();
+        relDO.setProxySelectorId("ps-1");
+        relDO.setDiscoveryHandlerId("handler-1");
+        final DiscoveryHandlerDO handlerDO = new DiscoveryHandlerDO();
+        handlerDO.setId("handler-1");
+        handlerDO.setDiscoveryId("discovery-1");
+        final DiscoveryDO discoveryDO = new DiscoveryDO();
+        discoveryDO.setId("discovery-1");
+        discoveryDO.setDiscoveryName("nacos-discovery");
+        discoveryDO.setDiscoveryType("nacos");
+        discoveryDO.setNamespaceId("default");
+        discoveryDO.setProps("{\"username\":\"nacos\",\"password\":\"secret\"}");
+        when(proxySelectorMapper.selectByQuery(any())).thenReturn(Collections.singletonList(proxySelectorDO));
+        when(discoveryRelMapper.selectByProxySelectorIds(any())).thenReturn(Collections.singletonList(relDO));
+        when(discoveryHandlerMapper.selectByIds(any())).thenReturn(Collections.singletonList(handlerDO));
+        when(discoveryMapper.selectByIds(any())).thenReturn(Collections.singletonList(discoveryDO));
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerIds(any())).thenReturn(Collections.emptyList());
+
+        final CommonPager<ProxySelectorVO> page = proxySelectorService.listByPage(
+                new ProxySelectorQuery(null, new PageParameter(1, 10), "default"));
+
+        assertEquals(1, page.getDataList().size());
+        final DiscoveryDTO discovery = page.getDataList().get(0).getDiscovery();
+        assertNotNull(discovery);
+        assertTrue(discovery.getProps().contains("******"));
+        assertFalse(discovery.getProps().contains("secret"));
     }
 }

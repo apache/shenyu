@@ -49,6 +49,7 @@ import org.apache.shenyu.admin.model.vo.ProxySelectorVO;
 import org.apache.shenyu.admin.service.ProxySelectorService;
 import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
 import org.apache.shenyu.admin.transfer.DiscoveryTransfer;
+import org.apache.shenyu.admin.utils.DiscoveryPropsMasker;
 import org.apache.shenyu.admin.utils.DiscoveryUpstreamPropsValidator;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.admin.utils.Assert;
@@ -165,6 +166,9 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
                     vo.setHandler(discoveryHandlerDO.getHandler());
                     DiscoveryDO discoveryDO = discoveries.get(discoveryHandlerDO.getDiscoveryId());
                     DiscoveryDTO discoveryDTO = DiscoveryTransfer.INSTANCE.mapToDTO(discoveryDO);
+                    // mask registry credentials on the dashboard read boundary; the
+                    // transfer mapping stays plaintext for the sync and export paths
+                    discoveryDTO = maskReadProps(discoveryDTO);
                     vo.setDiscovery(discoveryDTO);
                     List<DiscoveryUpstreamDO> discoveryUpstreamDOList = upstreams.getOrDefault(discoveryRelDO.getDiscoveryHandlerId(), Collections.emptyList());
                     Optional.ofNullable(discoveryUpstreamDOList).ifPresent(list -> {
@@ -184,6 +188,17 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
             result.addAll(query.apply(batch));
         }
         return result;
+    }
+
+    /**
+     * Mask the credential values of a read response DTO. The transfer mapping itself stays
+     * plaintext because the sync and export paths share it and must carry real credentials.
+     */
+    private static DiscoveryDTO maskReadProps(final DiscoveryDTO discoveryDTO) {
+        if (Objects.nonNull(discoveryDTO)) {
+            discoveryDTO.setProps(DiscoveryPropsMasker.mask(discoveryDTO.getProps()));
+        }
+        return discoveryDTO;
     }
 
     /**

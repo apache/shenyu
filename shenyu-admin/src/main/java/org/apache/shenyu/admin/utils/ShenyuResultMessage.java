@@ -27,6 +27,9 @@ public final class ShenyuResultMessage {
     public static final String UNSUPPORTED_NESTED_DISCOVERY =
             "Omit discoveryHandler and discoveryRel when saving discovery configuration, including when reusing a GET response. "
                     + "Use POST /proxy-selector/binding to create a selector discovery binding.";
+
+    public static final String DISCOVERY_CREDENTIAL_PLACEHOLDER =
+            "Discovery props carry the credential mask placeholder; submit the real credential when creating a discovery.";
     
     public static final String CREATE_SUCCESS = "create success";
     
