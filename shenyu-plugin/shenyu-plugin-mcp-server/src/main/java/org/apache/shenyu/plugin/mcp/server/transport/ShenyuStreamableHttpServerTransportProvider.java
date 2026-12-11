@@ -1059,10 +1059,11 @@ public class ShenyuStreamableHttpServerTransportProvider implements McpServerTra
     }
 
     /**
-     * Tells an initialized session state from its name, for session layouts that name their states.
+     * Tells an initialized session state from its name, for a session layout that names its states. The SDK pinned
+     * here keeps the state as a number, whose name never contains {@code init}.
      *
      * @param stateName the name of a session state
-     * @return true if the name stands for an initialized state
+     * @return true if the name contains {@code init} and not {@code uninit}, so {@code INITIALIZING} counts as well
      */
     static boolean isInitializedStateName(final String stateName) {
         final String folded = stateName.toLowerCase(Locale.ROOT);

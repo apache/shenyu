@@ -173,6 +173,36 @@ class ShenyuStreamableHttpServerTransportProviderTest {
         }
     }
 
+    @Test
+    @ResourceLock(Resources.LOCALE)
+    void testSessionWithANamedStateIsHandledWithoutADefaultLocale() throws Exception {
+        final ShenyuStreamableHttpServerTransportProvider provider =
+                new ShenyuStreamableHttpServerTransportProvider(new ObjectMapper(), "/mcp/streamablehttp");
+        final NamedStateSession session = new NamedStateSession(NamedState.UNINITIALIZED);
+        final Class<ShenyuStreamableHttpServerTransportProvider> providerClass = ShenyuStreamableHttpServerTransportProvider.class;
+        final Method isInitialized = providerClass.getDeclaredMethod("verifySessionInitialized", McpServerSession.class, String.class);
+        isInitialized.setAccessible(true);
+        final Method completeHandshake = providerClass.getDeclaredMethod("completeInitializationHandshakeAsync", McpServerSession.class,
+                String.class);
+        completeHandshake.setAccessible(true);
+        final Locale original = Locale.getDefault();
+        final Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        final Locale format = Locale.getDefault(Locale.Category.FORMAT);
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+
+            assertEquals(Boolean.FALSE, isInitialized.invoke(provider, session, session.getId()));
+            completeHandshake.invoke(provider, session, session.getId());
+
+            assertEquals(NamedState.INITIALIZED, session.state(), "the handshake must set the initialized state");
+            assertEquals(Boolean.TRUE, isInitialized.invoke(provider, session, session.getId()));
+        } finally {
+            Locale.setDefault(original);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
+        }
+    }
+
     /**
      * JSON-RPC notifications on an existing session must be acknowledged with
      * HTTP 202 and an empty body instead of a fabricated JSON-RPC response.
@@ -756,5 +786,33 @@ class ShenyuStreamableHttpServerTransportProviderTest {
                 MockServerWebExchange.from(request),
                 HandlerStrategies.withDefaults().messageReaders()
         );
+    }
+
+    /** A session layout that names its states. The SDK pinned here keeps a number instead. */
+    private static final class NamedStateSession extends McpServerSession {
+
+        private final NamedState state;
+
+        private NamedStateSession(final NamedState state) {
+            super("named-state", Duration.ofSeconds(10), null, null, Map.of(), Map.of());
+            this.state = state;
+        }
+
+        private NamedState state() {
+            return state;
+        }
+
+        @Override
+        public Mono<Void> handle(final McpSchema.JSONRPCMessage message) {
+            // The notification of the handshake goes to the session of the SDK, which has no state to set here
+            return Mono.empty();
+        }
+    }
+
+    private enum NamedState {
+
+        UNINITIALIZED,
+
+        INITIALIZED
     }
 }
