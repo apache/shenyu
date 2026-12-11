@@ -163,6 +163,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         this.namespaceId = namespaceId;
         this.addHeader(Constants.SHENYU_NAMESPACE_ID, namespaceId);
         this.addHeader(Constants.CLIENT_PORT_NAME, String.valueOf(port));
+        this.addHeader(WebsocketRuleAcknowledgement.BOOT_ID_HEADER, BOOT_ID);
         this.websocketDataHandler = new WebsocketDataHandler(
                 pluginDataSubscriber,
                 metaDataSubscribers,
@@ -267,6 +268,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         LOG.info("shenyu bootstrap websocket namespaceId: {}", namespaceId);
         this.addHeader(Constants.SHENYU_NAMESPACE_ID, namespaceId);
         this.addHeader(Constants.CLIENT_PORT_NAME, String.valueOf(port));
+        this.addHeader(WebsocketRuleAcknowledgement.BOOT_ID_HEADER, BOOT_ID);
         this.websocketDataHandler = new WebsocketDataHandler(
                 pluginDataSubscriber,
                 metaDataSubscribers,
@@ -319,7 +321,6 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         LOG.info("websocket connection server[{}] is opened, sending sync msg", this.getURI().toString());
         send(DataEventTypeEnum.RUNNING_MODE.name());
         acknowledgementConnection = new Object();
-        send(WebsocketRuleAcknowledgement.CAPABILITY_PREFIX + BOOT_ID);
         if (!alreadySync) {
             if (Objects.nonNull(initialSyncState)) {
                 send(WebsocketSyncFrame.STRUCTURED_SYNC_CAPABILITY);

@@ -120,8 +120,6 @@ public class WebsocketCollector {
      */
     private static final Map<Session, String> SESSION_NAMESPACE_IDS = Maps.newConcurrentMap();
 
-    private static final String RULE_ACK_BOOT_ID = "ruleAckBootId";
-
     private static final RuleApplicationTracker RULE_APPLICATIONS = new RuleApplicationTracker();
     
     private static final String SESSION_KEY = "sessionKey";
@@ -204,10 +202,6 @@ public class WebsocketCollector {
      */
     @OnMessage
     public void onMessage(final String message, final Session session) {
-        if (message.startsWith(WebsocketRuleAcknowledgement.CAPABILITY_PREFIX)) {
-            registerRuleAcknowledgements(message, session);
-            return;
-        }
         if (message.startsWith(WebsocketRuleAcknowledgement.RESULT_PREFIX)) {
             receiveRuleAcknowledgement(message, session);
             return;
@@ -518,7 +512,7 @@ public class WebsocketCollector {
         tracked.setRuleUpdateId(updateId);
         String trackedMessage = GsonUtils.getInstance().toJson(tracked);
         for (Session session : openRecipients) {
-            sendMessageBySession(session, session.getUserProperties().containsKey(RULE_ACK_BOOT_ID) ? trackedMessage : legacyMessage);
+            sendMessageBySession(session, session.getUserProperties().containsKey(WebsocketRuleAcknowledgement.BOOT_ID_HEADER) ? trackedMessage : legacyMessage);
         }
     }
 
@@ -530,25 +524,12 @@ public class WebsocketCollector {
         } else {
             address = address + ":" + port;
         }
-        return new RuleApplicationTracker.Gateway(address, (String) session.getUserProperties().get(RULE_ACK_BOOT_ID), session);
-    }
-
-    private static void registerRuleAcknowledgements(final String message, final Session session) {
-        int prefixLength = WebsocketRuleAcknowledgement.CAPABILITY_PREFIX.length();
-        if (message.length() != prefixLength + 36 || !SESSION_NAMESPACE_IDS.containsKey(session)) {
-            return;
-        }
-        try {
-            String bootId = UUID.fromString(message.substring(prefixLength)).toString();
-            session.getUserProperties().putIfAbsent(RULE_ACK_BOOT_ID, bootId);
-        } catch (IllegalArgumentException ex) {
-            LOG.debug("Ignoring a malformed rule acknowledgement capability");
-        }
+        return new RuleApplicationTracker.Gateway(address, (String) session.getUserProperties().get(WebsocketRuleAcknowledgement.BOOT_ID_HEADER), session);
     }
 
     private static void receiveRuleAcknowledgement(final String message, final Session session) {
         String namespace = SESSION_NAMESPACE_IDS.get(session);
-        if (Objects.isNull(namespace) || message.length() > 256 || !session.getUserProperties().containsKey(RULE_ACK_BOOT_ID)) {
+        if (Objects.isNull(namespace) || message.length() > 256 || !session.getUserProperties().containsKey(WebsocketRuleAcknowledgement.BOOT_ID_HEADER)) {
             return;
         }
         try {

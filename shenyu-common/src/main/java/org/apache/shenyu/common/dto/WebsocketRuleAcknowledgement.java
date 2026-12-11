@@ -25,7 +25,7 @@ package org.apache.shenyu.common.dto;
  */
 public record WebsocketRuleAcknowledgement(String updateId, boolean applied) {
 
-    public static final String CAPABILITY_PREFIX = "RULE_ACK_V1:";
+    public static final String BOOT_ID_HEADER = "X-Shenyu-Rule-Ack-V1";
 
     public static final String RESULT_PREFIX = "RULE_ACK_RESULT_V1:";
 }

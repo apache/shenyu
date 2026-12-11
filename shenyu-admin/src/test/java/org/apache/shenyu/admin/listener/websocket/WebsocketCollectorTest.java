@@ -136,10 +136,9 @@ public final class WebsocketCollectorTest {
         websocketCollector.onOpen(disconnected);
 
         String bootId = UUID.randomUUID().toString();
-        String capability = WebsocketRuleAcknowledgement.CAPABILITY_PREFIX + bootId;
-        websocketCollector.onMessage(capability, applied);
-        websocketCollector.onMessage(WebsocketRuleAcknowledgement.CAPABILITY_PREFIX + UUID.randomUUID(), rejected);
-        websocketCollector.onMessage(WebsocketRuleAcknowledgement.CAPABILITY_PREFIX + UUID.randomUUID(), disconnected);
+        applied.getUserProperties().put(WebsocketRuleAcknowledgement.BOOT_ID_HEADER, bootId);
+        rejected.getUserProperties().put(WebsocketRuleAcknowledgement.BOOT_ID_HEADER, UUID.randomUUID().toString());
+        disconnected.getUserProperties().put(WebsocketRuleAcknowledgement.BOOT_ID_HEADER, UUID.randomUUID().toString());
         when(disconnected.isOpen()).thenReturn(false);
         websocketCollector.onClose(disconnected);
 

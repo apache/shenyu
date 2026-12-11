@@ -69,7 +69,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.mockito.Answers;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
@@ -149,7 +148,6 @@ public class ShenyuWebsocketClientTest {
         final ServerHandshake serverHandshake = mock(ServerHandshake.class);
         doNothing().when(shenyuWebsocketClient).send(DataEventTypeEnum.RUNNING_MODE.name());
         doNothing().when(shenyuWebsocketClient).send(DataEventTypeEnum.MYSELF.name());
-        doNothing().when(shenyuWebsocketClient).send(startsWith(WebsocketRuleAcknowledgement.CAPABILITY_PREFIX));
         shenyuWebsocketClient.onOpen(serverHandshake);
         verify(shenyuWebsocketClient).send(DataEventTypeEnum.RUNNING_MODE.name());
         verify(shenyuWebsocketClient).send(DataEventTypeEnum.MYSELF.name());

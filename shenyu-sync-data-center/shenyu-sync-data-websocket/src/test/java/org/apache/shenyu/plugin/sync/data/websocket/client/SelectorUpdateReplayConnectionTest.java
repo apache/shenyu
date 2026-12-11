@@ -164,6 +164,7 @@ class SelectorUpdateReplayConnectionTest {
                     Collections.emptyList(), Collections.emptyList(), Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
                     NAMESPACE_ID, GATEWAY_PORT, ready);
             await().atMost(Duration.ofSeconds(AWAIT_SECONDS)).untilTrue(ready);
+            assertEquals(server.ruleAckBootId, java.util.UUID.fromString(server.ruleAckBootId).toString());
             RuleData rule = RuleData.builder().id("tracked-divide-rule").selectorId(SELECTOR_ID)
                     .pluginName("divide").namespaceId(NAMESPACE_ID).sort(1).build();
             WebsocketData<RuleData> update = new WebsocketData<>(ConfigGroupEnum.RULE.name(), DataEventTypeEnum.UPDATE.name(), List.of(rule));
@@ -233,6 +234,8 @@ class SelectorUpdateReplayConnectionTest {
 
         private volatile WebSocket connection;
 
+        private volatile String ruleAckBootId;
+
         private TestServer() {
             super(new InetSocketAddress("127.0.0.1", 0));
         }
@@ -240,6 +243,7 @@ class SelectorUpdateReplayConnectionTest {
         @Override
         public void onOpen(final WebSocket socket, final ClientHandshake handshake) {
             connections.incrementAndGet();
+            ruleAckBootId = handshake.getFieldValue(WebsocketRuleAcknowledgement.BOOT_ID_HEADER);
             connection = socket;
         }
 
