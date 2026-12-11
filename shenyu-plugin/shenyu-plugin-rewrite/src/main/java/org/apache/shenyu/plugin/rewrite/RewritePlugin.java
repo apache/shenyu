@@ -86,11 +86,13 @@ public class RewritePlugin extends AbstractShenyuPlugin {
                     rewriteUri = PathMatchUtils.replaceAll(replacement, regex.substring(placeholderStart), rewriteUri.substring(placeholderStart));
                 } else if (placeholderStart == RewriteHandleUtils.GUARDED_REGEX) {
                     // A named replacement that used to enter placeholder mode must not overwrite the upstream path on a miss.
-                    final Matcher matcher = Pattern.compile(regex).matcher(rewriteUri);
-                    rewriteUri = matcher.find() ? matcher.replaceAll(replacement) : null;
+                    final Pattern pattern = Pattern.compile(regex);
+                    rewriteUri = pattern.matcher(rewriteUri).find()
+                            ? replaceAll(pattern, rewriteUri, replacement)
+                            : null;
                 } else {
                     // re2j keeps the match linear in the request path, a backtracking engine can stall the event loop here.
-                    rewriteUri = Pattern.compile(regex).matcher(rewriteUri).replaceAll(replacement);
+                    rewriteUri = replaceAll(Pattern.compile(regex), rewriteUri, replacement);
                 }
             } catch (IllegalArgumentException | IndexOutOfBoundsException | PatternSyntaxException ex) {
                 // an unusable rule must not break the request, skip the rewrite and keep the original uri.
@@ -124,6 +126,136 @@ public class RewritePlugin extends AbstractShenyuPlugin {
             attributes.put(Constants.REWRITE_URI, rewriteUri);
         }
         return chain.execute(exchange);
+    }
+
+
+    /**
+     * Apply {@code replacement} like {@link Matcher#replaceAll(String)}, but treat an absent optional
+     * named group as empty text instead of the literal {@code "null"} that RE2J inserts for <code>${name}</code>.
+     * The replacement is expanded in a single pass with the same rules as RE2J's appendReplacement,
+     * so removing an absent named reference never joins the neighbouring template text into a new
+     * reference, and a backslash-escaped <code>${name}</code> stays literal.
+     *
+     * @param pattern compiled rewrite regex
+     * @param input request path
+     * @param replacement rewrite template
+     * @return rewritten path
+     */
+    private static String replaceAll(final Pattern pattern, final String input, final String replacement) {
+        final Matcher matcher = pattern.matcher(input);
+        if (pattern.namedGroups().isEmpty() || !replacement.contains("${")) {
+            return matcher.replaceAll(replacement);
+        }
+        final StringBuilder result = new StringBuilder();
+        int copied = 0;
+        boolean matched = false;
+        while (matcher.find()) {
+            matched = true;
+            result.append(input, copied, matcher.start());
+            appendExpandedReplacement(result, matcher, replacement);
+            copied = matcher.end();
+        }
+        if (!matched) {
+            return input;
+        }
+        result.append(input, copied, input.length());
+        return result.toString();
+    }
+
+    /**
+     * Expand one replacement template against the current match, following RE2J's
+     * appendReplacement: a backslash quotes the next character, {@code $n} inserts a numbered
+     * group and <code>${name}</code> inserts a named group. Unlike RE2J, an absent named group
+     * contributes empty text instead of {@code "null"}; an absent numbered group is already empty.
+     *
+     * @param result rewritten output
+     * @param matcher matcher positioned on the current match
+     * @param replacement rewrite template
+     */
+    private static void appendExpandedReplacement(final StringBuilder result, final Matcher matcher,
+                                                  final String replacement) {
+        final int length = replacement.length();
+        int literalStart = 0;
+        int index = 0;
+        while (index < length - 1) {
+            final char current = replacement.charAt(index);
+            if (current == '\\') {
+                // Drop the backslash and copy the quoted character literally, as RE2J does.
+                result.append(replacement, literalStart, index);
+                literalStart = index + 1;
+                index += 2;
+            } else if (current == '$' && replacement.charAt(index + 1) >= '0' && replacement.charAt(index + 1) <= '9') {
+                result.append(replacement, literalStart, index);
+                final int last = appendNumberedGroup(result, matcher, replacement, index);
+                literalStart = last + 1;
+                index = last + 1;
+            } else if (current == '$' && replacement.charAt(index + 1) == '{') {
+                result.append(replacement, literalStart, index);
+                final int last = appendNamedGroup(result, matcher, replacement, index);
+                literalStart = last + 1;
+                index = last + 1;
+            } else {
+                index++;
+            }
+        }
+        result.append(replacement, literalStart, length);
+    }
+
+    /**
+     * Expand a {@code $n} reference, reading as many digits as still name an existing group.
+     *
+     * @param result rewritten output
+     * @param matcher matcher positioned on the current match
+     * @param replacement rewrite template
+     * @param dollar index of the dollar sign
+     * @return index of the last character of the consumed reference
+     */
+    private static int appendNumberedGroup(final StringBuilder result, final Matcher matcher,
+                                           final String replacement, final int dollar) {
+        final int groupCount = matcher.groupCount();
+        int group = replacement.charAt(dollar + 1) - '0';
+        int index = dollar + 2;
+        while (index < replacement.length()) {
+            final char digit = replacement.charAt(index);
+            if (digit < '0' || digit > '9' || group * 10 + digit - '0' > groupCount) {
+                break;
+            }
+            group = group * 10 + digit - '0';
+            index++;
+        }
+        if (group > groupCount) {
+            throw new IndexOutOfBoundsException("n > number of groups: " + group);
+        }
+        final String value = matcher.group(group);
+        if (Objects.nonNull(value)) {
+            result.append(value);
+        }
+        return index - 1;
+    }
+
+    /**
+     * Expand a <code>${name}</code> reference; an absent group contributes empty text.
+     *
+     * @param result rewritten output
+     * @param matcher matcher positioned on the current match
+     * @param replacement rewrite template
+     * @param dollar index of the dollar sign
+     * @return index of the closing brace
+     */
+    private static int appendNamedGroup(final StringBuilder result, final Matcher matcher,
+                                        final String replacement, final int dollar) {
+        int end = dollar + 2;
+        while (end < replacement.length() && replacement.charAt(end) != '}' && replacement.charAt(end) != ' ') {
+            end++;
+        }
+        if (end == replacement.length() || replacement.charAt(end) != '}') {
+            throw new IllegalArgumentException("named capture group is missing trailing '}'");
+        }
+        final String value = matcher.group(replacement.substring(dollar + 2, end));
+        if (Objects.nonNull(value)) {
+            result.append(value);
+        }
+        return end;
     }
 
     @Override

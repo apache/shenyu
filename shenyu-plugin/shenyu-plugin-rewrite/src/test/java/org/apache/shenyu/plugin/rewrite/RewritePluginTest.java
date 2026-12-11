@@ -137,6 +137,78 @@ public final class RewritePluginTest {
     }
 
     @Test
+    public void shouldLeaveAbsentOptionalNamedGroupEmpty() {
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"^/orders/(?<id>[0-9]+)(?:/(?<page>[0-9]+))?$\",\"replace\":\"/items/${id}/${page}\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        ServerWebExchange order = MockServerWebExchange.from(MockServerHttpRequest.get("/orders/1234").build());
+        when(chain.execute(order)).thenReturn(Mono.empty());
+
+        StepVerifier.create(rewritePlugin.doExecute(order, chain, new SelectorData(), data)).verifyComplete();
+
+        assertEquals("/items/1234/", order.getAttribute(Constants.REWRITE_URI));
+    }
+
+    @Test
+    public void shouldRewritePresentOptionalNamedGroup() {
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"^/orders/(?<id>[0-9]+)(?:/(?<page>[0-9]+))?$\",\"replace\":\"/items/${id}/${page}\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        ServerWebExchange order = MockServerWebExchange.from(MockServerHttpRequest.get("/orders/1234/7").build());
+        when(chain.execute(order)).thenReturn(Mono.empty());
+
+        StepVerifier.create(rewritePlugin.doExecute(order, chain, new SelectorData(), data)).verifyComplete();
+
+        assertEquals("/items/1234/7", order.getAttribute(Constants.REWRITE_URI));
+    }
+
+    @Test
+    public void shouldPreserveEscapedNamedGroupLiteralWhenOptionalGroupIsAbsent() {
+        RuleData data = new RuleData();
+        // The parsed replacement is /out/$1/\${page}/tail. The backslash keeps ${page} literal.
+        data.setHandle("{\"regex\":\"^/orders/(?<id>[0-9]+)(?:/(?<page>[0-9]+))?$\",\"replace\":\"/out/$1/\\\\${page}/tail\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        ServerWebExchange order = MockServerWebExchange.from(MockServerHttpRequest.get("/orders/7").build());
+        when(chain.execute(order)).thenReturn(Mono.empty());
+
+        StepVerifier.create(rewritePlugin.doExecute(order, chain, new SelectorData(), data)).verifyComplete();
+
+        assertEquals("/out/7/${page}/tail", order.getAttribute(Constants.REWRITE_URI));
+    }
+
+    @Test
+    public void shouldKeepTokenBoundariesAroundAbsentNamedGroupNextToNumberedGroup() {
+        RuleData data = new RuleData();
+        // 13 capture groups, so the numbered or named reference before the absent named reference
+        // and the trailing digit cannot merge into a different reference.
+        data.setHandle("{\"regex\":\"^(?<a>[a-z])(?<b>[a-z])?(?<c>[a-z])?(?<d>[a-z])?(?<e>[a-z])?(?<f>[a-z])?"
+                       + "(?<g>[a-z])?(?<h>[a-z])?(?<i>[a-z])?(?<j>[a-z])?(?<k>[a-z])?(?<l>[a-z])?(?:/(?<page>[0-9]+))?$\",\"replace\":\"/out/$1${page}2\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        ServerWebExchange order = MockServerWebExchange.from(MockServerHttpRequest.get("a").build());
+        when(chain.execute(order)).thenReturn(Mono.empty());
+
+        StepVerifier.create(rewritePlugin.doExecute(order, chain, new SelectorData(), data)).verifyComplete();
+
+        assertEquals("/out/a2", order.getAttribute(Constants.REWRITE_URI));
+    }
+
+    @Test
+    public void shouldKeepTokenBoundariesAroundAbsentNamedGroupNextToNamedGroup() {
+        RuleData data = new RuleData();
+        // 13 capture groups, so the numbered or named reference before the absent named reference
+        // and the trailing digit cannot merge into a different reference.
+        data.setHandle("{\"regex\":\"^(?<a>[a-z])(?<b>[a-z])?(?<c>[a-z])?(?<d>[a-z])?(?<e>[a-z])?(?<f>[a-z])?"
+                       + "(?<g>[a-z])?(?<h>[a-z])?(?<i>[a-z])?(?<j>[a-z])?(?<k>[a-z])?(?<l>[a-z])?(?:/(?<page>[0-9]+))?$\",\"replace\":\"/out/${a}${page}2\"}");
+        new RewritePluginDataHandler().handlerRule(data);
+        ServerWebExchange order = MockServerWebExchange.from(MockServerHttpRequest.get("a").build());
+        when(chain.execute(order)).thenReturn(Mono.empty());
+
+        StepVerifier.create(rewritePlugin.doExecute(order, chain, new SelectorData(), data)).verifyComplete();
+
+        assertEquals("/out/a2", order.getAttribute(Constants.REWRITE_URI));
+    }
+
+    @Test
     public void shouldRewriteBoundedNamedCaptureGroup() {
         RuleData data = new RuleData();
         data.setHandle("{\"regex\":\"^/orders/(?<id>[0-9]{4})$\",\"replace\":\"/items/${id}\"}");
