@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.sdk.core.util;
 
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
@@ -103,6 +105,28 @@ public final class Util {
             throw new IllegalStateException(
                     format(errorMessageTemplate, errorMessageArgs));
         }
+    }
+
+    /**
+     * Identifies a method as a default instance method.
+     *
+     * @param method method
+     * @return bool
+     * @deprecated the Spring SDK dispatches default methods through
+     *     {@link Method#isDefault()} and resolves the handle with a private
+     *     lookup; this predicate has no production caller left. It is kept for
+     *     binary compatibility with 2.7.2 callers and must not change behaviour.
+     */
+    @Deprecated
+    public static boolean isDefault(final Method method) {
+        // Default methods are public non-abstract, non-synthetic, and non-static instance methods
+        // declared in an interface.
+        // method.isDefault() is not sufficient for external callers of this utility as it does not
+        // check for synthetic methods. As a result, it picks up overridden methods as well as actual
+        // default methods.
+        return (method.getModifiers()
+                & (Modifier.ABSTRACT | Modifier.PUBLIC | Modifier.STATIC | 0x00001000)) == Modifier.PUBLIC
+                && method.getDeclaringClass().isInterface();
     }
 
 }

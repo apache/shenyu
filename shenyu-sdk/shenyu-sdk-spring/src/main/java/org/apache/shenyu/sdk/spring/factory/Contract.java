@@ -66,9 +66,9 @@ public interface Contract extends ResourceLoaderAware {
             // Method.isDefault() is the right predicate here: the handler
             // dispatches default methods through the same check, and a synthetic
             // bridge default would fail the unreflectSpecial lookup in
-            // ShenyuClientInvocationHandler anyway, so the wider modifier-based
-            // predicate the removed Util.isDefault used added no protection this
-            // loop needs.
+            // ShenyuClientInvocationHandler anyway. Util.isDefault remains as a
+            // deprecated public utility for 2.7.2 binary compatibility, but this
+            // loop does not need its wider modifier predicate.
             for (final Method method : targetType.getMethods()) {
                 if (method.getDeclaringClass() == Object.class
                         || (method.getModifiers() & Modifier.STATIC) != 0
