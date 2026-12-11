@@ -33,6 +33,18 @@ Applications using @EnableClientRegister MUST publish local upstream URIs throug
 - **WHEN** HTTP and WebSocket starter configurations coexist and the API or bean is eligible for local URI registration
 - **THEN** each URI uses the matching RPC type's configuration for its endpoint, scheme and identity. Missing or ambiguous matching configuration fails with a clear diagnostic instead of publishing another protocol's endpoint
 
+#### Scenario: Protocol-specific metadata and API documents
+
+- **WHEN** an extractor supplies an explicit RPC type for a method in an application with multiple client configurations
+- **THEN** its metadata and API document use that RPC type and the corresponding endpoint settings, including the context path, host and port. Bean-level metadata honors the RPC type on the bean. Without an override, metadata retains the extractor's client name.
+- **WHEN** the advertised protocol differs from the primary protocol in a mixed context
+- **THEN** metadata and document registration require exactly one matching secondary configuration. A missing or ambiguous match fails before the affected event is published.
+
+#### Scenario: Standalone custom extractor
+
+- **WHEN** the primary configuration is the only client configuration bean and a custom extractor advertises another protocol
+- **THEN** metadata and document registration can use the primary endpoint settings. A distinct configuration instance does not enable that fallback. Local URI registration retains its own protocol selection rules.
+
 #### Scenario: Unresolved and invalid advertised ports
 
 - **WHEN** an HTTP/WebSocket advertised port is temporarily unresolved (0 or -1)
