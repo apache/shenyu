@@ -337,6 +337,8 @@ public final class AiRequestObservation {
 
         private AiStreamCompletion completion = AiStreamCompletion.NOT_INSPECTED;
 
+        private AiFallbackFacts fallbackFacts;
+
         private boolean completed;
 
         private Attempt(final AiRequestObservation owner, final AgentRequestContext context, final int number,
@@ -379,6 +381,20 @@ public final class AiRequestObservation {
             synchronized (owner) {
                 if (!completed) {
                     usage = Objects.requireNonNull(value);
+                }
+            }
+        }
+
+        /**
+         * Record the fallback transition this attempt started. Only an attempt that actually
+         * started a fallback carries these facts; a suppressed or prepared-but-not-started
+         * fallback leaves them absent.
+         * @param value facts of the fallback transition, or null when this attempt started none
+         */
+        public void fallbackFacts(final AiFallbackFacts value) {
+            synchronized (owner) {
+                if (!completed) {
+                    fallbackFacts = value;
                 }
             }
         }
@@ -456,7 +472,7 @@ public final class AiRequestObservation {
             } else {
                 outcome = terminalOutcome(status, error);
             }
-            return new AiAttemptEvent(context, number, kind, route, streaming, outcome, status, elapsed(started), usage, completion);
+            return new AiAttemptEvent(context, number, kind, route, streaming, outcome, status, elapsed(started), usage, completion, fallbackFacts);
         }
     }
 }
