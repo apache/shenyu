@@ -44,6 +44,15 @@ public final class UpstreamCheckUtilsTest {
     }
 
     @Test
+    public void testMalformedUrlIsFailedProbe() {
+        assertFalse(UpstreamCheckUtils.checkUrl("127.0.0.1:notaport"));
+        assertFalse(UpstreamCheckUtils.checkUrl("http://127.0.0.1:notaport"));
+        assertFalse(UpstreamCheckUtils.checkUrl("https://127.0.0.1:80/path"));
+        assertFalse(UpstreamCheckUtils.checkUrl("http://"));
+        assertFalse(UpstreamCheckUtils.checkUrl(":"));
+    }
+
+    @Test
     @Disabled
     public void testSocketConnect() {
         Runnable runnable = () -> {
