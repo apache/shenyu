@@ -65,7 +65,7 @@ bash "${script_dir}/maven-with-retry.sh" ./mvnw "${common[@]}" "${inputs[@]}" "$
 # those coordinates from the effective POM without running source generation.
 for generator in \
     shenyu-examples-grpc:shenyu-examples/shenyu-examples-grpc/pom.xml \
-    shenyu-examples-apache-dubbo-service:shenyu-examples/shenyu-examples-dubbo/shenyu-examples-dubbo-api/pom.xml; do
+    shenyu-examples-apache-dubbo-fixture:shenyu-examples/shenyu-examples-dubbo/shenyu-examples-dubbo-api/pom.xml; do
   project="${generator%%:*}"
   if [[ ",${example_projects}," == *,:"${project}",* ]]; then
     generator_pom="${generator#*:}"
