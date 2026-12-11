@@ -178,6 +178,86 @@ public class SwaggerImportServiceImplTest {
     }
 
     @Test
+    public void importMcpConfigRegistersSwaggerTwoOperation() throws IOException {
+        String document = "{\"swagger\":\"2.0\",\"info\":{\"title\":\"Warehouse\",\"version\":\"1.0\"},"
+                + "\"host\":\"warehouse.example:8080\",\"basePath\":\"/\",\"schemes\":[\"http\"],"
+                + "\"paths\":{\"/items\":{\"get\":{\"operationId\":\"listItems\","
+                + "\"responses\":{\"200\":{\"description\":\"OK\"}}}}}}";
+        httpUtils.setResponse(response(responseBody(document, -1, JSON_UTF_8)));
+
+        String result = service.importMcpConfig(request());
+
+        assertTrue(result.contains("successful"));
+        ArgumentCaptor<McpToolsRegisterDTO> captor = ArgumentCaptor.forClass(McpToolsRegisterDTO.class);
+        verify(mcpService).registerMcpTools(captor.capture());
+        assertEquals("listItems", captor.getValue().getMetaDataRegisterDTO().getMethodName());
+        assertEquals("warehouse.example", captor.getValue().getMetaDataRegisterDTO().getHost());
+        assertEquals(8080, captor.getValue().getMetaDataRegisterDTO().getPort());
+        JsonObject mcpConfig = JsonParser.parseString(captor.getValue().getMcpConfig()).getAsJsonObject();
+        assertEquals(0, mcpConfig.getAsJsonArray("parameters").size());
+    }
+
+    @Test
+    public void importMcpConfigShouldRejectNonObjectDocument() throws IOException {
+        httpUtils.setResponse(response(responseBody("[]", -1, JSON_UTF_8)));
+
+        assertThrows(IllegalArgumentException.class, () -> service.importMcpConfig(request()));
+    }
+
+    @Test
+    public void importMcpConfigShouldRejectNullSwaggerVersion() throws IOException {
+        String document = "{\"swagger\":null,\"paths\":{}}";
+        httpUtils.setResponse(response(responseBody(document, -1, JSON_UTF_8)));
+
+        assertThrows(IllegalArgumentException.class, () -> service.importMcpConfig(request()));
+    }
+
+    @Test
+    public void importMcpConfigShouldRejectMalformedJson() throws IOException {
+        httpUtils.setResponse(response(responseBody("{\"paths\":", -1, JSON_UTF_8)));
+
+        assertThrows(IllegalArgumentException.class, () -> service.importMcpConfig(request()));
+    }
+
+    @Test
+    public void importMcpConfigShouldTolerateNullParametersMember() throws IOException {
+        String document = "{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"test\",\"version\":\"1.0\"},"
+                + "\"servers\":[{\"url\":\"http://localhost:8080\"}],\"paths\":{\"/pets\":{\"get\":{"
+                + "\"operationId\":\"listPets\",\"parameters\":null,\"responses\":{\"200\":{\"description\":\"ok\"}}}}}}";
+        httpUtils.setResponse(response(responseBody(document, -1, JSON_UTF_8)));
+
+        String result = service.importMcpConfig(request());
+
+        assertTrue(result.contains("successful"));
+        ArgumentCaptor<McpToolsRegisterDTO> captor = ArgumentCaptor.forClass(McpToolsRegisterDTO.class);
+        verify(mcpService).registerMcpTools(captor.capture());
+        JsonObject mcpConfig = JsonParser.parseString(captor.getValue().getMcpConfig()).getAsJsonObject();
+        assertEquals(0, mcpConfig.getAsJsonArray("parameters").size());
+    }
+
+    @Test
+    public void importMcpConfigShouldSkipRefParameters() throws IOException {
+        String document = "{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"test\",\"version\":\"1.0\"},"
+                + "\"servers\":[{\"url\":\"http://localhost:8080\"}],\"paths\":{\"/pets\":{\"get\":{"
+                + "\"operationId\":\"listPets\",\"parameters\":[{\"$ref\":\"#/components/parameters/Limit\"},"
+                + "{\"name\":\"q\",\"in\":\"query\",\"schema\":{\"type\":\"string\"}}],"
+                + "\"responses\":{\"200\":{\"description\":\"ok\"}}}}}}";
+        httpUtils.setResponse(response(responseBody(document, -1, JSON_UTF_8)));
+
+        String result = service.importMcpConfig(request());
+
+        assertTrue(result.contains("successful"));
+        ArgumentCaptor<McpToolsRegisterDTO> captor = ArgumentCaptor.forClass(McpToolsRegisterDTO.class);
+        verify(mcpService).registerMcpTools(captor.capture());
+        JsonObject mcpConfig = JsonParser.parseString(captor.getValue().getMcpConfig()).getAsJsonObject();
+        // the $ref entry is skipped, the inline parameter keeps its generated description
+        assertEquals(1, mcpConfig.getAsJsonArray("parameters").size());
+        JsonObject param = mcpConfig.getAsJsonArray("parameters").get(0).getAsJsonObject();
+        assertEquals("q", param.get("name").getAsString());
+        assertEquals("q", param.get("description").getAsString());
+    }
+
+    @Test
     public void importMcpConfigShouldDefaultMissingNamespaceId() throws IOException {
         httpUtils.setResponse(response(responseBody(MCP_SWAGGER_JSON,
                 MCP_SWAGGER_JSON.getBytes(StandardCharsets.UTF_8).length, JSON_UTF_8)));
