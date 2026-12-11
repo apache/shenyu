@@ -281,10 +281,11 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
         if (Objects.isNull(ruleData)) {
             return;
         }
-        unregisterTool(ruleData);
+        // Stop selector replay on delete even if unregistering the applied registration fails.
         if (Objects.nonNull(ruleData.getId())) {
             rules.remove(ruleData.getId());
         }
+        unregisterTool(ruleData);
         MetaDataCache.getInstance().clean();
     }
 
