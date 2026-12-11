@@ -21,6 +21,8 @@ import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
+import org.apache.shenyu.common.metrics.AiAttemptEvent;
+import org.apache.shenyu.common.metrics.AgentRuntimeMetrics;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiProxyApiKeyCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
@@ -55,10 +57,12 @@ import reactor.test.StepVerifier;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyTestUtils.protocolRouteResolver;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Coverage for the gateway status a request the transport refuses locally produces.
@@ -162,6 +166,28 @@ class AiProxyPluginLocalRejectionStatusTest {
 
         assertEquals(HttpStatus.BAD_GATEWAY, exchange.getResponse().getStatusCode());
         assertEquals(0, upstreamCalls.get(), NO_UPSTREAM_CALL);
+    }
+
+    @Test
+    void aLocalRefusalProducesNoAttemptMetricBecauseItNeverStartedAnAttempt() {
+        // The provider attempt population is measured from the attempts that actually
+        // started. A request the gateway refused locally never became one, so it must
+        // not be counted as a provider attempt.
+        final List<String> attemptMetrics = new CopyOnWriteArrayList<>();
+        exchange.getAttributes().put(AgentRuntimeMetrics.KEY, new AgentRuntimeMetrics() {
+
+            @Override
+            public void attempt(final AiAttemptEvent.Kind kind, final Outcome outcome, final long millis) {
+                attemptMetrics.add(kind.name() + ":" + outcome.name());
+            }
+        });
+        final AiProxyPlugin plugin = plugin(List.of(new MethodlessProvider(), new OpenAi(), new OpenAiCompatible(FALLBACK_PROVIDER)));
+
+        StepVerifier.create(execute(plugin)).verifyComplete();
+
+        assertEquals(0, upstreamCalls.get(), NO_UPSTREAM_CALL);
+        assertTrue(attemptMetrics.isEmpty(),
+                "a request refused locally must not be counted as a provider attempt, but was: " + attemptMetrics);
     }
 
     @Test
