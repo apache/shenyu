@@ -25,17 +25,19 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.apache.shenyu.common.dto.AgentGatewayHttpToolConfig;
+import org.apache.shenyu.plugin.agent.gateway.remote.RemoteSessionExpiredException;
+import org.apache.shenyu.plugin.agent.gateway.resource.AgentResourceRegistry;
+import org.apache.shenyu.plugin.agent.gateway.tool.AgentHttpToolProvider;
 import org.apache.shenyu.plugin.agent.gateway.tool.AgentToolArgumentException;
 import org.apache.shenyu.plugin.agent.gateway.tool.AgentToolCapabilityException;
 import org.apache.shenyu.plugin.agent.gateway.tool.AgentToolDefinition;
 import org.apache.shenyu.plugin.agent.gateway.tool.AgentToolExecutionException;
 import org.apache.shenyu.plugin.agent.gateway.tool.AgentToolInvocation;
 import org.apache.shenyu.plugin.agent.gateway.tool.AgentToolRegistry;
-import org.apache.shenyu.plugin.agent.gateway.resource.AgentResourceRegistry;
 import org.apache.shenyu.plugin.agent.gateway.tool.AgentToolProvider;
-import org.apache.shenyu.plugin.agent.gateway.tool.AgentHttpToolProvider;
 import reactor.core.publisher.Mono;
 
+import java.util.List;
 import java.util.Map;
 import java.net.http.HttpTimeoutException;
 import java.util.concurrent.TimeoutException;
@@ -50,6 +52,8 @@ public final class AgentMcpDispatcher {
     private final AgentToolRegistry registry;
 
     private final AgentMcpRemoteCatalog remoteCatalog;
+
+    private final AgentMcpResourceAdmission admission;
 
     private final AgentMcpResourceDispatcher resources;
 
@@ -66,15 +70,52 @@ public final class AgentMcpDispatcher {
     }
 
     public AgentMcpDispatcher(final AgentToolRegistry registry, final String serverName, final String serverVersion, final AgentMcpRemoteCatalog remoteCatalog) {
-        this(registry, serverName, serverVersion, remoteCatalog, new AgentResourceRegistry(java.util.List.of()));
+        this(registry, serverName, serverVersion, remoteCatalog, AgentMcpResourceAdmission.NOOP);
     }
 
+    /**
+     * Managed dispatcher with bounded remote resource admission.
+     * @param registry trusted local tool registry
+     * @param serverName server name
+     * @param serverVersion server version
+     * @param remoteCatalog optional remote catalog
+     * @param admission remote admission policy
+     */
+    public AgentMcpDispatcher(final AgentToolRegistry registry, final String serverName, final String serverVersion,
+                              final AgentMcpRemoteCatalog remoteCatalog, final AgentMcpResourceAdmission admission) {
+        this(registry, serverName, serverVersion, remoteCatalog, new AgentResourceRegistry(List.of()), admission);
+    }
+
+    /**
+     * Managed dispatcher with local resources.
+     * @param registry trusted local tool registry
+     * @param serverName server name
+     * @param serverVersion server version
+     * @param remoteCatalog optional remote catalog
+     * @param resourceRegistry explicitly registered local resources
+     */
     public AgentMcpDispatcher(final AgentToolRegistry registry, final String serverName, final String serverVersion, final AgentMcpRemoteCatalog remoteCatalog,
                               final AgentResourceRegistry resourceRegistry) {
+        this(registry, serverName, serverVersion, remoteCatalog, resourceRegistry, AgentMcpResourceAdmission.NOOP);
+    }
+
+    /**
+     * Managed dispatcher with local resources and bounded remote resource admission.
+     * @param registry trusted local tool registry
+     * @param serverName server name
+     * @param serverVersion server version
+     * @param remoteCatalog optional remote catalog
+     * @param resourceRegistry explicitly registered local resources
+     * @param admission remote admission policy
+     */
+    public AgentMcpDispatcher(final AgentToolRegistry registry, final String serverName, final String serverVersion,
+                              final AgentMcpRemoteCatalog remoteCatalog, final AgentResourceRegistry resourceRegistry,
+                              final AgentMcpResourceAdmission admission) {
         this.registry = Objects.requireNonNull(registry, "registry");
         this.remoteCatalog = remoteCatalog;
         this.resourceRegistry = Objects.requireNonNull(resourceRegistry, "resourceRegistry");
-        resources = new AgentMcpResourceDispatcher(resourceRegistry);
+        this.resources = new AgentMcpResourceDispatcher(resourceRegistry);
+        this.admission = Objects.requireNonNull(admission, "admission");
         if (Objects.requireNonNull(serverName, "serverName").isBlank() || Objects.requireNonNull(serverVersion, "serverVersion").isBlank()) {
             throw new IllegalArgumentException("Server identity must not be blank");
         }
@@ -106,7 +147,8 @@ public final class AgentMcpDispatcher {
                         context.getConfigurationVersion(), context.getRuleTools(), context.getAllowedTools(), context.getDeadline(), context.getResultFilters(),
                         context.getRuleResources(), context.getAllowedResources(), AgentGatewayHttpToolConfig.empty(), null,
                         context.getTenant().orElse(null), context::notifyAttempt);
-                return new AgentMcpDispatcher(captured, serverName, serverVersion, remoteCatalog, resourceRegistry).dispatch(request, () -> bound);
+                return new AgentMcpDispatcher(captured, serverName, serverVersion, remoteCatalog,
+                        resourceRegistry, Objects.isNull(remoteCatalog) ? admission : remoteCatalog.admission()).dispatch(request, () -> bound);
             }
             if (Objects.nonNull(remoteCatalog)) {
                 return remoteCatalog.withSnapshot(snapshot -> routeWithRemote(request, context, snapshot))
@@ -128,12 +170,18 @@ public final class AgentMcpDispatcher {
                 return error;
             }
             if (error instanceof HttpTimeoutException) {
-                TimeoutException timeout = new TimeoutException("Upstream request timed out");
-                timeout.initCause(error);
-                return timeout;
+                return timeout("Upstream request timed out", error);
             }
             if (error instanceof AgentMcpProtocolException) {
                 return error;
+            }
+            if (hasRemoteSessionExpired(error)) {
+                AgentMcpProtocolException expired = "tools/call".equals(request.getMethod())
+                        ? failure(request, RemoteSessionExpiredException.HTTP_STATUS, RemoteSessionExpiredException.RPC_CODE, RemoteSessionExpiredException.MESSAGE)
+                        : failure(request, AgentMcpRemoteCatalog.CatalogUnavailableException.HTTP_STATUS,
+                                AgentMcpRemoteCatalog.CatalogUnavailableException.RPC_CODE, AgentMcpRemoteCatalog.CatalogUnavailableException.MESSAGE);
+                expired.initCause(error);
+                return expired;
             }
             if (error instanceof AgentMcpRemoteCatalog.CatalogUnavailableException) {
                 AgentMcpProtocolException failure = failure(request, AgentMcpRemoteCatalog.CatalogUnavailableException.HTTP_STATUS,
@@ -141,10 +189,34 @@ public final class AgentMcpDispatcher {
                 failure.initCause(error);
                 return failure;
             }
+            if (error instanceof AgentResourceAdmission.AgentAdmissionException) {
+                AgentResourceAdmission.AgentAdmissionException rejected = (AgentResourceAdmission.AgentAdmissionException) error;
+                AgentMcpProtocolException failure = failure(request, rejected.isTimeout() ? 504 : 429, -32026,
+                        rejected.isTimeout() ? "Gateway admission deadline exceeded" : "Gateway resource limit exceeded");
+                failure.initCause(error);
+                return failure;
+            }
             AgentMcpProtocolException failure = failure(request, 500, -32603, "Internal error");
             failure.initCause(error);
             return failure;
         });
+    }
+
+    private static TimeoutException timeout(final String message, final Throwable cause) {
+        TimeoutException timeout = new TimeoutException(message);
+        timeout.initCause(cause);
+        return timeout;
+    }
+
+    private static boolean hasRemoteSessionExpired(final Throwable error) {
+        Throwable current = error;
+        while (Objects.nonNull(current)) {
+            if (current instanceof RemoteSessionExpiredException) {
+                return true;
+            }
+            current = current.getCause() == current ? null : current.getCause();
+        }
+        return false;
     }
 
     private Mono<ObjectNode> routeWithRemote(final AgentMcpRequest request, final AgentMcpExecutionContext context,
@@ -192,8 +264,8 @@ public final class AgentMcpDispatcher {
                 ObjectNode params = request.getParams();
                 JsonObject arguments = params.has("arguments") ? JsonParser.parseString(params.get("arguments").toString()).getAsJsonObject() : new JsonObject();
                 return Mono.defer(() -> {
-                    context.notifyAttempt();
-                    return snapshot.invoke(name, arguments, context);
+                    return admission.withRemote(remoteServer(name), context.getDeadline(),
+                            Mono.fromRunnable(context::notifyAttempt).then(snapshot.invoke(name, arguments, context)));
                 })
                         .switchIfEmpty(Mono.error(new IllegalStateException("Remote tool completed without a result")))
                         .map(value -> {
@@ -265,7 +337,8 @@ public final class AgentMcpDispatcher {
         JsonObject capabilities = request.getClientCapabilities();
         return registry.invoke(name, context.getAllowedTools(),
                 () -> new AgentToolInvocation(context.getRequestId(), context.getSubject(), arguments,
-                        context.getRuleId(), context.getConfigurationVersion(), context.getDeadline(), capabilities), context::notifyAttempt)
+                        context.getRuleId(), context.getConfigurationVersion(), context.getDeadline(), capabilities), context::notifyAttempt,
+                execution -> admission.withLocal(context.getDeadline(), execution))
                 .map(value -> {
                     // Active field policies must not introduce an opaque metadata channel.
                     ObjectNode result = filter.isActive() ? mapper.createObjectNode().put("resultType", "complete") : complete();
@@ -294,6 +367,11 @@ public final class AgentMcpDispatcher {
         result.putArray("content").addObject().put("type", "text").put("text", text);
         result.put("isError", true);
         return response(request, filterResult(request, filter, result));
+    }
+
+    private String remoteServer(final String exposedName) {
+        int separator = exposedName.indexOf('.');
+        return separator > 0 ? exposedName.substring(0, separator) : exposedName;
     }
 
     private AgentMcpResultFilter prepareResultFilter(final AgentMcpRequest request, final AgentMcpExecutionContext context,

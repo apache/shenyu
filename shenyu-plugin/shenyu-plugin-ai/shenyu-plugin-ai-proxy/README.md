@@ -15,14 +15,230 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# AI Proxy protocol conversion with Connect
+# AI Proxy
+
+AI Proxy decodes a client AI request, selects a provider-native protocol, prepares
+the upstream request, and returns the response in the client protocol. The engine
+owns HTTP execution, retries, fallback, caching and observation. Protocol and
+provider implementations describe their own formats and service behavior.
+
+## Developer entry points
+
+The built-in implementations are the extension references:
+
+| Task | Start here | What to learn |
+| --- | --- | --- |
+| Understand the public execution entry point | [AiProxyEngine](src/main/java/org/apache/shenyu/plugin/ai/proxy/enhanced/service/AiProxyEngine.java) | Request and response stages, execution ownership |
+| Follow request planning | [AiExchangePlanner](src/main/java/org/apache/shenyu/plugin/ai/proxy/enhanced/service/planning/AiExchangePlanner.java) | Decode, route, prepare, and bind response adaptation |
+| Add a native protocol | [OpenAiResponses](src/main/java/org/apache/shenyu/plugin/ai/proxy/enhanced/protocol/OpenAiResponses.java) | Envelope validation, decoded request fields, outgoing options, native response passthrough |
+| Add protocol stream framing or inspection | [OpenAiChat](src/main/java/org/apache/shenyu/plugin/ai/proxy/enhanced/protocol/OpenAiChat.java) | SSE encoding, usage and completion inspection |
+| Implement provider request construction | [OpenAi](src/main/java/org/apache/shenyu/plugin/ai/proxy/enhanced/provider/OpenAi.java) | Defaults, model mapping, provider transformation, endpoint and authentication |
+| Reuse request construction for a compatible service | [OpenAiCompatible](src/main/java/org/apache/shenyu/plugin/ai/proxy/enhanced/provider/OpenAiCompatible.java) and [OpenAiProviderOptions](src/main/java/org/apache/shenyu/plugin/ai/proxy/enhanced/provider/OpenAiProviderOptions.java) | Named profiles, native bindings and the built-in DeepSeek profile |
+| Add a directional protocol conversion | [ConnectResponsesToChatConverter](src/main/java/org/apache/shenyu/plugin/ai/proxy/enhanced/conversion/ConnectResponsesToChatConverter.java) | Request conversion and the matching reverse response adapter |
+| Register implementations | [AiProxyPluginConfiguration](../../../shenyu-spring-boot-starter/shenyu-spring-boot-starter-plugin/shenyu-spring-boot-starter-plugin-ai-proxy/src/main/java/org/apache/shenyu/springboot/starter/plugin/ai/proxy/AiProxyPluginConfiguration.java) | Protocol and provider beans collected by their factories |
+
+## Request and response flow
+
+```mermaid
+flowchart TD
+    A[Client protocol decoding] --> B[Native protocol routing or conversion]
+    B --> C[Target protocol request preparation]
+    C --> D[Provider request adaptation]
+    D --> E[Transport execution]
+    E --> F[Raw target protocol response inspection]
+    F --> G[Provider response adaptation]
+    G --> H[Optional reverse protocol conversion]
+    H --> I[Client protocol response encoding]
+    I --> J[Downstream response consumption]
+```
+
+The client protocol and target protocol can differ in one exchange. For example,
+a Responses request uses the OpenAI provider's native Responses binding, while a
+Responses request to the Chat-only DeepSeek profile uses a Responses-to-Chat
+converter. Both paths use the same engine and transport.
+
+The internal execution pipeline coordinates observation and caching, attempt
+orchestration owns primary/retry/fallback transitions, and the attempt executor
+owns one upstream subscription. Protocol and provider extensions can start from
+the interfaces and built-in implementations above without following these
+execution internals.
+
+Programmatic integrations should construct the public execution facade through
+`AiProxyEngine.builder(protocols, providers, routeResolver, transport)` and add
+only the optional policies they need. Planning, coordination and attempt classes
+are package-private implementation details; protocol, provider, converter and
+transport contracts remain the supported extension surface. The builder is the
+single Engine construction contract and owns defaults for optional policies.
+
+## Extending a native protocol
+
+Use [AiProxyProtocol](src/main/java/org/apache/shenyu/plugin/ai/proxy/enhanced/protocol/AiProxyProtocol.java)
+and `OpenAiResponses` as the starting point:
+
+1. Choose a unique `name()` and implement `matches()` to recognize the envelope.
+   Matching also runs when a selector explicitly names the protocol.
+2. In `decodeRequest()`, validate the envelope and populate the protocol,
+   operation, raw body and a request-owned payload. Decode model, stream and token
+   settings when present. Preserve an absent stream value so configuration can
+   supply its default; keep the raw body and payload consistent.
+3. Implement `prepareOutgoingRequest()` to map gateway options to native fields,
+   such as Responses `max_output_tokens`. The engine calls this on the target
+   protocol after routing/conversion and before provider preparation.
+4. Choose response hooks according to the protocol. Native Responses currently
+   uses default byte passthrough. `OpenAiChat.encodeResponse()` demonstrates
+   protocol framing, while its `responseInspector()` attaches passive usage and
+   completion inspection. Inspectors run on the raw target-protocol response;
+   encoders run after provider adaptation and reverse conversion.
+5. Register a protocol bean and declare a matching native binding in the provider
+   capabilities. Set the selector's `protocol` and `provider` identifiers.
+
+`detectionOrder()` resolves overlapping envelope detection. Exact response caching
+is an explicit opt-in; its existing native text Chat eligibility rules still apply.
+Implement a converter only when clients need this protocol against an upstream
+that speaks another protocol. Register its directional route and return the
+request-scoped reverse response adapter together with the converted request.
+
+## Extending a provider
+
+Use [AiProxyProvider](src/main/java/org/apache/shenyu/plugin/ai/proxy/enhanced/provider/AiProxyProvider.java)
+to choose the appropriate implementation path:
+
+- For an OpenAI-compatible service, follow the existing DeepSeek registration:
+  `new OpenAiCompatible("DeepSeek", OpenAiProviderOptions.deepSeek())`. A profile
+  declares native protocol bindings, endpoint paths, authentication, model aliases,
+  defaults and provider transformations. The built-in profile shows where vendor
+  token and dialect differences belong.
+- For independent request construction, implement `name()`, `capabilities()` and
+  `prepareRequest()`. Return the upstream HTTP request together with its
+  request-scoped response adapter; do not open the connection in this method.
+- When no Provider response adaptation is needed, use
+  `PreparedAiRequest.identity(upstreamRequest)`. When response adaptation needs
+  request state, allocate that state during preparation and return the matching
+  adapter in the same `PreparedAiRequest`.
+
+`OpenAi.prepareRequest()` is the complete built-in reference: validate the
+configuration and capabilities, prepare the provider payload, validate the final
+stream setting and features, then construct the HTTP request. Its payload stage
+applies defaults, model mappings and the selected native binding in that order.
+Endpoint and authentication handling stay in the provider. Response adapters
+transform the body lazily so the engine retains subscription and cancellation
+ownership.
+
+Register the provider as a bean with a unique provider identifier. The existing
+factory collects provider beans and rejects duplicate normalized identifiers.
+Native bindings declare accepted protocols; converters supply any supported
+cross-protocol routes. Ordinary protocol and provider additions use the existing
+engine, transport and synchronized selector configuration.
+
+## Java API migration
+
+This release intentionally consolidates the experimental AI Proxy Java extension
+API. External integrations must migrate source code together with the gateway
+artifact:
+
+| Previous API | Replacement |
+| --- | --- |
+| `AiProxyProvider.buildRequest(request, config)` | Implement `capabilities()` and `prepareRequest(request, config)`; return `PreparedAiRequest.identity(upstreamRequest)` when no response adaptation is required |
+| Public `AiProxyEngine` constructor overloads | `AiProxyEngine.builder(protocols, providers, routeResolver, transport)`, optional policy setters, then `build()` |
+| `service.AiProxyConfigService` | `service.config.AiProxyConfigService` |
+| `service.AiProxyAttemptEvent` | `service.event.AiProxyAttemptEvent` |
+| `service.AiProxyAttemptListener` | `service.event.AiProxyAttemptListener` |
+| `service.AiObservationSupport` | `service.observation.AiObservationSupport` |
+| `service.AiUpstreamUsageTap` | Public `service.observation.AiUpstreamUsageTap` |
+
+The `OpenAi(ProviderProfile)` constructor remains available. This does not retain
+source or binary compatibility for implementations of the old Provider interface
+or callers of the removed Engine constructors.
+
+Exact response caching is also an explicit extension opt-in. An independent
+custom Provider must override `isExactResponseCacheCompatible(targetProtocol)`
+for every native target protocol it approves; the default is `false`.
+`OpenAiCompatible` delegates this decision to its wrapped `OpenAi` profile.
+Protocol compatibility, route eligibility, request shape and cache authorization
+are still checked independently, so this hook alone never authorizes reuse.
+
+Use the built-in tests as verification references:
+[OpenAiResponsesTest](src/test/java/org/apache/shenyu/plugin/ai/proxy/enhanced/protocol/OpenAiResponsesTest.java),
+[OpenAiTest](src/test/java/org/apache/shenyu/plugin/ai/proxy/enhanced/provider/OpenAiTest.java),
+[AiProxyProviderHttpTest](src/test/java/org/apache/shenyu/plugin/ai/proxy/enhanced/provider/AiProxyProviderHttpTest.java)
+and [AiProxyEngineOrchestrationTest](src/test/java/org/apache/shenyu/plugin/ai/proxy/enhanced/service/AiProxyEngineOrchestrationTest.java).
+Check envelope validation, optional/default values, prepared requests, response
+adaptation and source-data isolation. Streaming extensions also exercise framing,
+error, cancellation and backpressure through the existing engine and transport.
+
+## Protocol conversion with Connect
 
 The AI Proxy uses `io.github.agentic-ai-java:connect:0.1.0` for JSON protocol
 conversion and explicitly selected provider dialects. ShenYu remains the
 reactive gateway, not an agent runtime. This integration supports OpenAI Chat
 Completions and OpenAI Responses clients. The built-in OpenAI provider uses the
 native `/v1/responses` endpoint; Chat-only providers use protocol conversion.
-It does not add native Claude or Gemini upstream transports.
+Selectors can also forward vendor-native HTTP requests using the caller's credentials.
+
+## Vendor-native passthrough
+
+Set the following handle on an AI Proxy selector and configure a matching rule.
+
+```json
+{
+  "mode": "passthrough",
+  "baseUrl": "https://vendor.example/api",
+  "stripPrefix": "/claude"
+}
+```
+
+A client can send `POST /claude/v1/messages?beta=true` with its own `x-api-key`
+and `anthropic-version`. The vendor receives `POST /api/v1/messages?beta=true`
+with those headers and the original body bytes. The selector supplies the scheme,
+host and port. A missing `mode` or explicit `converted` selects the existing
+conversion path. Upgrade all gateway nodes before enabling passthrough. Disable
+passthrough selectors before downgrading. The native selector uses only the caller's
+credentials. Configuring a mounted `credentialRef` or `credentialVersion` on
+that selector is rejected when saved or loaded.
+
+The optional prefix consists of literal, unreserved path segments such as
+`/team/claude`. Omit it to keep the entire path. An exact match maps to the
+base directory with a trailing slash. A prefix matches once at a segment
+boundary. A mismatch returns 400. The raw query preserves ordering, repeated
+keys, empty values and credentials. The built-in transport forwards end-to-end
+headers including `Authorization` and `x-goog-api-key`. It removes connection
+headers and derives `Host` from the vendor URL. The same forwarding rules apply to
+`traceparent`, `tracestate` and `baggage`.
+
+| Feature | Passthrough | Converted |
+| --- | --- | --- |
+| Credentials and path | Caller headers, query and native endpoint | Configured credentials, optional proxy-key mapping and provider bindings |
+| Request and response bodies | Stream bytes, including vendor HTTP errors, redirects and SSE | Apply the selected protocol and provider transformations |
+| Prompt, request/response transformers, PII and sensitive-word policies | Admin rejects potentially overlapping enabled selectors. A gateway that receives overlapping updates rejects a matched conflicting request before sending it upstream. | Configured policies apply |
+| Retries | Same endpoint after a vendor 429 and a complete upload, under the streaming retry budget and status replay policy | Existing status and transport retry policies |
+| Model overrides, provider fallback, structured-output repair, response caching | Disabled | Available under their existing configuration |
+| Usage observation | Bounded inspection of JSON and SSE from the native Chat Completions and Responses paths. Other paths, including Anthropic Messages and Gemini, report unsupported usage. | Existing provider and protocol support |
+| Token limiting | Existing admission and output-token accounting for formats the limiter understands, including Chat and Responses | Existing limiter behavior |
+
+Keep policies that change message content on separate routes. Appending a prompt
+message changes the JSON received by the vendor. Admin checks enabled selector
+scopes in the same namespace, including selectors with no enabled rule yet.
+Admin compares consecutive fixed URI segments from the start of each path,
+recognizing ASCII letters, digits, underscores and hyphens.
+For example, `/claude/a/**` and `/claude/b/**` can coexist, while
+`/claude/**` and `/claude/b/**` can match the same request. More complex
+conditions, or an enabled path-rewrite selector, can prevent that check from
+establishing separation. The error identifies both selectors.
+
+The built-in transport limits uploads to 5 MiB or the configured positive
+`maxRequestBytes`, whichever is smaller. If a chunked upload crosses the limit,
+the vendor may already have received earlier chunks. The gateway returns 413
+while it can still set the response status. Redirects are returned to the caller.
+The first upload streams immediately. When status replay is permitted, the gateway
+keeps a bounded copy for retrying a vendor 429. It honors Retry-After and the
+shared request deadline. While deciding whether to retry, the gateway keeps up to
+16 KiB of the 429 response. If the retry delay no longer fits, it returns the
+original 429 with its headers and body. Larger 429 responses stream to the
+client as soon as they cross the limit.
+A 5xx, a connection failure or an interrupted SSE stream never triggers a resend.
+Custom transports must implement streaming uploads to serve passthrough selectors.
+Earlier gateway filters still apply. In the default bootstrap, the upload-size
+filter reads multipart form bodies before plugin execution.
 
 ## Responsibility boundary
 
@@ -127,7 +343,12 @@ An opt-in, tenant/subject-isolated local cache is available for explicitly appro
 bounded nonstreaming text Chat routes. It is disabled by default and requires an
 application-owned cache authorization adapter; diagnostic identity and client
 headers do not authorize reuse. Streams, tools, sessions, fallback and unsupported
-payloads bypass. See [configuration, isolation and lifecycle limits](../../../docs/ai-exact-response-cache.md).
+payloads bypass. Custom Providers default to ineligible and must override
+`isExactResponseCacheCompatible(targetProtocol)` to opt in for an approved native
+protocol. When the cache component is configured, `Snapshot.bypasses` counts every
+request forwarded without a cache lookup or fill, including requests rejected by
+these eligibility checks and requests bypassed because fill capacity is exhausted.
+See [configuration, isolation and lifecycle limits](../../../docs/ai-exact-response-cache.md).
 
 ## Configuration and use
 
@@ -270,34 +491,12 @@ names and prefixes (including Bearer); query credentials and unauthenticated loc
 services are also available. Generated content-type, accept and credential headers
 replace conflicting profile headers case-insensitively.
 
-Register another Chat-compatible service as a Spring bean without changing Engine,
-Protocol or Transport. For example:
-
-```java
-@Bean
-public AiProxyProvider tenantProvider() {
-    ObjectNode defaults = JsonNodeFactory.instance.objectNode();
-    defaults.put("temperature", 0.7);
-    OpenAiProviderOptions options = new OpenAiProviderOptions(
-            "/generate", OpenAiProviderOptions.Authentication.HEADER, "api-key", "",
-            Map.of("X-Tenant", "tenant-a"), Map.of("api-version", "2026-01"),
-            Map.of("client-alias", "upstream-model"), defaults,
-            AiProviderCapabilities.chat(), null)
-            .withRequestTransformer(OpenAiChat.NAME, (payload, context) -> {
-                JsonNode tokens = payload.remove("max_completion_tokens");
-                if (Objects.nonNull(tokens)) {
-                    payload.set("max_tokens", tokens);
-                }
-                return payload;
-            });
-    return new OpenAiCompatible("tenant-provider", options);
-}
-```
-
-Set the selector's `provider` to `tenant-provider`, its `baseUrl` to the service base
-URL and its `apiKey` to the credential. The profile also works with a collection-based
-`AiProxyProviderFactory` without Spring. Existing custom implementations keep their
-interface contract and the `OpenAi(ProviderProfile)` constructor remains available.
+Register another Chat-compatible service as a Spring bean using the built-in
+DeepSeek profile and registration as the reference described above. Set the
+selector's `provider` to the registered identifier, its `baseUrl` to the service
+base URL and its `apiKey` to the credential. The profile also works with a collection-based
+`AiProxyProviderFactory` without Spring. The `OpenAi(ProviderProfile)` constructor
+remains available; custom Provider implementations follow the migration contract above.
 
 Model precedence is configured routed model, then client model, then profile default.
 Alias mapping applies to the selected model. Defaults fill only absent fields; explicit
@@ -309,7 +508,8 @@ are copied and per-request changes do not mutate the registered profile. Profile
 representations omit headers, query values and body defaults.
 
 Provider response differences remain in the request-bound Connect response adapter or
-the existing `AiProxyProvider.adaptResponse` hook. DeepSeek Chat response fields, including
+the `PreparedAiRequest.responseAdapter()` returned by `AiProxyProvider.prepareRequest`.
+DeepSeek Chat response fields, including
 `reasoning_content` and vendor usage fields, remain passthrough for Chat clients; Connect
 converts reasoning and usage for Responses clients. Providers do not open connections,
 configure pools/timeouts, write client responses, or implement retry/fallback policy.
@@ -347,8 +547,65 @@ configure pools/timeouts, write client responses, or implement retry/fallback po
 - Usage conversion is not billing. Provider charges and gateway quotas must not
   be inferred from synthetic or missing usage values.
 
-No database/configuration migration is required. Existing Chat routes need no
+Existing conversion routes require no selector-data migration. Fresh-install and
+upgrade SQL provide the two optional passthrough form fields. Existing Chat routes need no
 change except for OpenAI token-field normalization described above. Responses routes
 opt in through the selector handle; DeepSeek routes should review the capability and
 dialect validation. Roll back by reverting the
 integration commit and restoring any opt-in selectors to `openai-chat`.
+
+## Managed outbound credentials
+
+An OpenAI selector can opt into a versioned credential mounted on its gateway.
+For example, mount the trusted credential directory and configure
+`shenyu.plugins.ai.proxy.credential-directory=/run/secrets/shenyu-ai`.
+The process needs read access to the mount. An application can supply its own
+single `OutboundCredentialProvider` bean instead. The default configuration
+starts no credential worker and ordinary inline keys continue to work.
+
+For a selector with ID `orders-chat` in namespace `tenant-a`, put these fields
+in the trusted selector handle (alongside its ordinary model/protocol fields):
+
+```json
+{
+  "provider": "OpenAI",
+  "baseUrl": "https://models.example/v1",
+  "model": "orders-chat",
+  "credentialRef": "orders/account",
+  "credentialVersion": "v1"
+}
+```
+
+Mount `orders/account/v1.json` with the following shape. Supply the actual key
+through the deployment's secret management:
+
+```json
+{
+  "name": "orders-chat",
+  "namespaceId": "tenant-a",
+  "endpoint": "https://models.example/v1",
+  "provider": "openai",
+  "credentialRef": "orders/account",
+  "credentialVersion": "v1",
+  "apiKey": "<deployment-provided key>"
+}
+```
+
+Use the actual namespace and selector IDs generated by Admin. A missing source,
+an incomplete reference, a selector-local inline key, an unsupported provider,
+or inbound proxy-key mode on the same managed selector prevents forwarding with
+the managed credential. The protocol adapter retains its existing authentication
+placement. Existing proxy-key mappings and managed MCP bearer files keep their
+own formats.
+
+For rotation, mount the independently bound `v2.json` first, then update
+`credentialVersion` to `v2` on the selector. Preparation runs on a bounded
+gateway worker. A version is immutable: use a new version to reload changed
+contents. Requests already admitted retain their version. While preparing or
+after a failed rotation, the previous version remains eligible only for the
+same namespace, selector, provider, endpoint and reference. A change to any of
+those security boundaries fails closed until a matching document is ready.
+Remove or disable the selector to stop new admissions immediately; previously
+admitted operations retain their credential through termination. Switching
+credential references retires the previous reference even when the new source
+is unavailable. Changes reach each gateway through its normal data-sync channel.

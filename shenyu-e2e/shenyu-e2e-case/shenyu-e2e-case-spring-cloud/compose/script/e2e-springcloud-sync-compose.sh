@@ -21,7 +21,7 @@ source "$(dirname "$0")/../../../../../.github/scripts/select-e2e-sync.sh"
 
 # init kubernetes for mysql
 SHENYU_TESTCASE_DIR=$(dirname "$(dirname "$(dirname "$(dirname "$0")")")")
-bash "${SHENYU_TESTCASE_DIR}"/k8s/script/storage/storage_init_mysql.sh
+bash "${SHENYU_TESTCASE_DIR}"/k8s/script/storage/storage_init_mysql.sh || exit $?
 
 # Merge the verified external provider into the existing MySQL driver mount.
 python3 .github/scripts/external-eureka-runtime.py install \
@@ -43,7 +43,7 @@ for sync in "${SYNC_ARRAY[@]}"; do
   docker compose -f "$SYNC_COMPOSE_FILE" up -d --quiet-pull shenyu-bootstrap || exit 1
   sh "$SHENYU_TESTCASE_DIR"/k8s/script/healthcheck.sh http://localhost:31195/actuator/health || exit 1
   docker compose -f "${PRGDIR}"/shenyu-examples-springcloud-compose.yml up -d --quiet-pull || exit 1
-  sh "$SHENYU_TESTCASE_DIR"/k8s/script/healthcheck.sh http://localhost:30884/actuator/health || exit 1
+  sh "$SHENYU_TESTCASE_DIR"/k8s/script/healthcheck.sh http://localhost:30884/springcloud/actuator/health || exit 1
   docker ps -a
 
   registered=false
@@ -77,7 +77,7 @@ for sync in "${SYNC_ARRAY[@]}"; do
     docker compose -f "$SYNC_COMPOSE_FILE" logs shenyu-bootstrap
     echo "shenyu-examples-springcloud log:"
     echo "------------------"
-    docker compose -f "${PRGDIR}"/shenyu-examples-springcloud-compose.yml logs shenyu-examples-springcloud
+    docker compose -f "${PRGDIR}"/shenyu-examples-springcloud-compose.yml logs shenyu-examples-springcloud-fixture
     exit 1
   fi
   docker compose -f "$SYNC_COMPOSE_FILE" down

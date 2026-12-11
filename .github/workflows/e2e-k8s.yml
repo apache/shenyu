@@ -90,7 +90,7 @@ jobs:
         run: |
           matrix=$(jq -c '{include: [.include[] |
             if ((.script | endswith("-sync-compose")) or .script == "e2e-logging-rocketmq-compose") then
-              . as $entry | ["websocket", "http", "zookeeper"][] | $entry + {sync: .}
+              . as $entry | ["websocket", "http", "zookeeper", "etcd"][] | $entry + {sync: .}
             else . + {sync: ""} end]}' <<< "$E2E_MATRIX")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
@@ -326,6 +326,7 @@ jobs:
           echo 'MAVEN_USER_HOME=/tmp/shenyu-e2e-maven/maven-user-home' >> "$GITHUB_ENV"
 
       - name: Build examples with Maven
+        if: matrix.example_projects != ''
         shell: bash
         env:
           EXAMPLE_PROJECTS: ${{ matrix.example_projects }}
