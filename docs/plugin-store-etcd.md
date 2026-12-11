@@ -126,11 +126,22 @@ uses the real Admin API and gateway HTTP traffic with externally supplied JARs.
 
 ## Core protocol tests after cutover
 
-The core Compose and Kubernetes fixtures still exercise the etcd sync channel.
-The etcd cases require an Admin image containing the external listener and a
-gateway image containing the external sync starter, each with its runtime
-dependencies. The default core images omit these extensions. Supply the
-extension-enabled images for these cases before switching the distribution.
+The core images omit the external extensions. For the six etcd Compose cases,
+the E2E workflow builds a pinned plugin-store revision against the current core
+version. It stages the Admin listener and gateway sync starter separately,
+reusing dependencies already present in each host. Only etcd jobs download
+the runtime. Both Compose fixtures mount the role-specific JARs read-only
+under `ext-lib`. The Admin MySQL driver is mounted separately.
+
+For a local run, build the core images and install the corresponding Maven
+artifacts. Check out the plugin-store revision pinned in
+`.github/workflows/e2e-k8s.yml` under `target/etcd-store` and run the
+“Resolve the etcd runtime” step from the repository root with a fresh
+`target/etcd-runtime` directory. Copy its `admin` and `bootstrap` directories
+into an empty `/tmp/shenyu-e2e/etcd/` before starting the Compose scripts
+with `SHENYU_E2E_SYNC=etcd`. Kubernetes deployments still need to supply
+the external extensions independently. These sync tests do not exercise
+the external registry provider.
 
 Keep WebSocket sync disabled on both sides. Admin sets
 `shenyu.sync.websocket.enabled=false` and the gateway overrides
