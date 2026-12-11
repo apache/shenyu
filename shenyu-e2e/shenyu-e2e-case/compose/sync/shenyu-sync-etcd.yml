@@ -84,7 +84,8 @@ services:
       - shenyu.sync.websocket.enabled=false
       - shenyu.jwt.secretKey=shenyu-e2e-jwt-secret-key-2024
     volumes:
-      - /tmp/shenyu-e2e/mysql/driver:/opt/shenyu-admin/ext-lib
+      - /tmp/shenyu-e2e/mysql/driver/mysql-connector.jar:/opt/shenyu-admin/lib/mysql-connector.jar:ro
+      - /tmp/shenyu-e2e/etcd/admin:/opt/shenyu-admin/ext-lib:ro
     healthcheck:
       test: [ "CMD-SHELL", "wget -q -O - http://shenyu-admin:9095/actuator/health | grep UP || exit 1" ]
       interval: 10s
@@ -103,6 +104,8 @@ services:
   shenyu-bootstrap:
     image: apache/shenyu-bootstrap:latest
     container_name: shenyu-bootstrap
+    volumes:
+      - /tmp/shenyu-e2e/etcd/bootstrap:/opt/shenyu-bootstrap/ext-lib:ro
     ports:
       - "31195:9195"
     environment:
@@ -110,6 +113,8 @@ services:
       - shenyu.sync.etcd.url=http://shenyu-etcd:2379
       # Override the inherited URL. The WebSocket starter's @ConditionalOnProperty skips the bean for the literal "false".
       - shenyu.sync.websocket.urls=false
+      # Keep the plugin scanner separate from the sync starter and its library dependencies.
+      - shenyu.extPlugin.path=/opt/shenyu-bootstrap/plugin-ext
     healthcheck:
       test: [ "CMD-SHELL", "wget -q -O - http://shenyu-bootstrap:9195/actuator/health | grep UP || exit 1" ]
       interval: 10s
