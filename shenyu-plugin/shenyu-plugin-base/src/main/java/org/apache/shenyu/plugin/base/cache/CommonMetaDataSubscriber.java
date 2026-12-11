@@ -59,7 +59,9 @@ public class CommonMetaDataSubscriber implements MetaDataSubscriber {
 
     @Override
     public void unSubscribe(final MetaData metaData) {
-        Optional.ofNullable(handlerMap.get(metaData.getRpcType()))
+        // Path-only and ID-only deletes go to the metadata cache without an RPC handler.
+        Optional.ofNullable(metaData.getRpcType())
+                .map(handlerMap::get)
                 .ifPresent(handler -> {
                     LOG.info("unSubscribe metaData: {}", JsonUtils.toJson(metaData));
                     handler.remove(metaData);

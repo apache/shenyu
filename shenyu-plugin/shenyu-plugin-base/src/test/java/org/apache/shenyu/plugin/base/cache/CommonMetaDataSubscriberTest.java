@@ -56,6 +56,21 @@ class CommonMetaDataSubscriberTest {
     }
 
     @Test
+    void testPartialDeleteAllowsTheNextMetadataEvent() {
+        MetaDataHandler grpc = handler("grpc");
+        CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(grpc));
+        clearInvocations(grpc);
+
+        subscriber.unSubscribe(MetaData.builder().path("/old").build());
+        subscriber.unSubscribe(MetaData.builder().id("removed").build());
+        verifyNoInteractions(grpc);
+
+        MetaData next = MetaData.builder().rpcType("grpc").path("/echo").build();
+        subscriber.onSubscribe(next);
+        verify(grpc).handle(next);
+    }
+
+    @Test
     void testUnregisteredRpcTypeDoesNotInvokeAnyHandler() {
         MetaDataHandler grpc = handler("grpc");
         CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(grpc));
