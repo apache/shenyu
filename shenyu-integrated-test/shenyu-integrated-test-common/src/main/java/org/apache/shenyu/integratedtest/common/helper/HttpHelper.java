@@ -189,14 +189,27 @@ public final class HttpHelper {
      * @throws IOException IO exception
      */
     public <S> S postGateway(final String path, final RequestBody requestBody, final Class<S> respType) throws IOException {
-        Request.Builder requestBuilder = new Request.Builder().post(requestBody).url(gatewayEndpoint + path).addHeader(Constants.LOCAL_KEY, localKey);
-        Response response = client.newCall(requestBuilder.build()).execute();
-        String respBody = Objects.requireNonNull(response.body()).string();
-        try {
-            return GSON.fromJson(respBody, respType);
-        } catch (Exception e) {
-            return (S) respBody;
+        try (Response response = postGatewayForResponse(path, requestBody)) {
+            String respBody = Objects.requireNonNull(response.body()).string();
+            try {
+                return GSON.fromJson(respBody, respType);
+            } catch (Exception e) {
+                return (S) respBody;
+            }
         }
+    }
+
+    /**
+     * Post a request body to the gateway. The caller must close the response.
+     *
+     * @param path gateway path
+     * @param requestBody request body
+     * @return gateway response
+     * @throws IOException on request failure
+     */
+    public Response postGatewayForResponse(final String path, final RequestBody requestBody) throws IOException {
+        Request request = new Request.Builder().post(requestBody).url(gatewayEndpoint + path).addHeader(Constants.LOCAL_KEY, localKey).build();
+        return client.newCall(request).execute();
     }
 
     private <Q> String post(final String path, final Map<String, Object> headers, final Q req) throws IOException {
