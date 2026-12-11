@@ -76,6 +76,11 @@ shenyu:
       zombieCheckTimes: 5
       scheduledTime: 10
       nacosNameSpace: ShenyuRegisterCenter
+    divide:
+      # Defaults applied only when automatic client registration creates a new Divide rule.
+      # Existing rules and explicitly edited rules are never changed by these values.
+      retry: 3
+      timeout: 3000
   sync:
     websocket:
       enabled: true

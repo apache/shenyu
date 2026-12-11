@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.service.register;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.admin.config.properties.DivideRegistrationProperties;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
 import org.apache.shenyu.admin.mapper.PluginMapper;
@@ -28,10 +29,13 @@ import org.apache.shenyu.admin.model.event.instance.InstanceInfoReportEvent;
 import org.apache.shenyu.admin.model.vo.NamespacePluginVO;
 import org.apache.shenyu.admin.service.DiscoveryService;
 import org.apache.shenyu.admin.service.DiscoveryUpstreamService;
+import org.apache.shenyu.admin.service.MetaDataService;
+import org.apache.shenyu.admin.service.RuleService;
 import org.apache.shenyu.admin.service.SelectorService;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.service.impl.MetaDataServiceImpl;
 import org.apache.shenyu.admin.service.impl.UpstreamCheckService;
+import org.apache.shenyu.admin.service.manager.RegisterApiDocService;
 import org.apache.shenyu.admin.service.publish.InstanceInfoReportEventPublisher;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.Constants;
@@ -59,6 +63,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.integration.support.locks.LockRegistry;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.reflect.Method;
@@ -120,6 +127,9 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
     @Mock
     private RegistrationFencingGuard registrationFencingGuard;
 
+    @Mock
+    private DivideRegistrationProperties divideRegistrationProperties;
+
     @BeforeEach
     public void setUp() {
     }
@@ -137,7 +147,55 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
     
     @Test
     public void testRuleHandler() {
-        assertEquals(new DivideRuleHandle().toJson(), shenyuClientRegisterDivideService.ruleHandler());
+        DivideRegistrationProperties properties = new DivideRegistrationProperties();
+        ReflectionTestUtils.setField(shenyuClientRegisterDivideService, "divideRegistrationProperties", properties);
+        DivideRuleHandle expected = DivideRuleHandle.newInstance();
+        expected.setRetry(properties.getRetry());
+        expected.setTimeout(properties.getTimeout());
+        assertEquals(expected.toJson(), shenyuClientRegisterDivideService.ruleHandler());
+    }
+
+    @Test
+    public void testSpringInjectionProvidesDefaultRuleHandler() {
+        AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+        context.registerBean("mockSelectorService", SelectorService.class, () -> selectorService);
+        context.registerBean("mockMetaDataService", MetaDataService.class, () -> metaDataService);
+        context.registerBean("mockUpstreamCheckService", UpstreamCheckService.class, () -> upstreamCheckService);
+        context.registerBean("mockDiscoveryService", DiscoveryService.class, () -> discoveryService);
+        context.registerBean("mockDiscoveryUpstreamService", DiscoveryUpstreamService.class, () -> discoveryUpstreamService);
+        context.registerBean("mockPluginMapper", PluginMapper.class, () -> pluginMapper);
+        context.registerBean("mockNamespacePluginRelMapper", NamespacePluginRelMapper.class, () -> namespacePluginRelMapper);
+        context.registerBean("mockInstanceInfoReportEventPublisher", InstanceInfoReportEventPublisher.class, () -> publisher);
+        context.registerBean("mockRegistrationFencingGuard", RegistrationFencingGuard.class, () -> registrationFencingGuard);
+        context.registerBean("mockApplicationEventPublisher", ApplicationEventPublisher.class, () -> eventPublisher);
+        context.registerBean("mockRuleService", RuleService.class, () -> mock(RuleService.class));
+        context.registerBean("mockRegisterApiDocService", RegisterApiDocService.class, () -> mock(RegisterApiDocService.class));
+        context.registerBean("mockLockRegistry", LockRegistry.class, () -> mock(LockRegistry.class));
+        context.registerBean("mockTransactionManager", PlatformTransactionManager.class, () -> mock(PlatformTransactionManager.class));
+        context.register(DivideRegistrationProperties.class, ShenyuClientRegisterDivideServiceImpl.class);
+        context.refresh();
+        try {
+            ShenyuClientRegisterDivideServiceImpl service = context.getBean(ShenyuClientRegisterDivideServiceImpl.class);
+            DivideRegistrationProperties properties = context.getBean(DivideRegistrationProperties.class);
+            DivideRuleHandle expected = DivideRuleHandle.newInstance();
+            expected.setRetry(properties.getRetry());
+            expected.setTimeout(properties.getTimeout());
+            assertEquals(expected.toJson(), service.ruleHandler());
+        } finally {
+            context.close();
+        }
+    }
+
+    @Test
+    public void testRuleHandlerWithRegistrationOverrides() {
+        DivideRegistrationProperties properties = new DivideRegistrationProperties();
+        properties.setRetry(5);
+        properties.setTimeout(8000L);
+        ReflectionTestUtils.setField(shenyuClientRegisterDivideService, "divideRegistrationProperties", properties);
+        DivideRuleHandle expected = DivideRuleHandle.newInstance();
+        expected.setRetry(5);
+        expected.setTimeout(8000L);
+        assertEquals(expected.toJson(), shenyuClientRegisterDivideService.ruleHandler());
     }
     
     @Test
