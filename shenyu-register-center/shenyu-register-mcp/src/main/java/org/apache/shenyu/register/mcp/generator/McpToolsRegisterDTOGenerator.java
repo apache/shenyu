@@ -63,7 +63,7 @@ public class McpToolsRegisterDTOGenerator {
     public static JsonArray parameterFormatting(final JsonArray parameters) {
         JsonArray formattedParameters = new JsonArray();
         for (JsonElement parameter : parameters) {
-            JsonObject paramObj = parameter.getAsJsonObject();
+            JsonObject paramObj = parameter.getAsJsonObject().deepCopy();
 
             // a Swagger 2.0 parameter may legally be a $ref with no inline name;
             // drop it instead of dereferencing a null name
