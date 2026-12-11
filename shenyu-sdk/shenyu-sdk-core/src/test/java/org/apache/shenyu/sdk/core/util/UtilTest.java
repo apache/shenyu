@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.sdk.core.util;
 
+import java.lang.reflect.Method;
 import java.util.Objects;
 import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -126,6 +127,56 @@ class UtilTest {
             Arguments.of(false, "Error message", new Object[]{}, IllegalStateException.class.getName()),
             Arguments.of(false, "Error message: %s", new Object[]{"Invalid input"}, IllegalStateException.class.getName())
         );
+    }
+
+    @ParameterizedTest
+    @MethodSource("methodProvider")
+    @SuppressWarnings("deprecation")
+    void testIsDefault(final Method method, final boolean expectedResult) {
+        boolean actualResult = Util.isDefault(method);
+        assertEquals(expectedResult, actualResult);
+    }
+
+    private static Stream<Object[]> methodProvider() {
+        return Stream.of(
+            new Object[]{getPublicNonAbstractMethod(), false},
+            new Object[]{getPublicStaticMethod(), false},
+            new Object[]{getDefaultMethod(), true}
+        );
+    }
+
+    private static Method getPublicNonAbstractMethod() {
+        try {
+            return MockInterface.class.getMethod("publicNonAbstractMethod");
+        } catch (NoSuchMethodException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static Method getPublicStaticMethod() {
+        try {
+            return MockInterface.class.getMethod("publicStaticMethod");
+        } catch (NoSuchMethodException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static Method getDefaultMethod() {
+        try {
+            return MockInterface.class.getMethod("defaultMethod");
+        } catch (NoSuchMethodException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    public interface MockInterface {
+        void publicNonAbstractMethod();
+
+        default void defaultMethod() {
+        }
+
+        static void publicStaticMethod() {
+        }
     }
 
 }
