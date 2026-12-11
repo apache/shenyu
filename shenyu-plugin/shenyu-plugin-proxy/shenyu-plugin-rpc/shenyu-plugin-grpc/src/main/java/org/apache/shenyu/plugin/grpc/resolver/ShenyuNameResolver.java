@@ -52,6 +52,8 @@ public class ShenyuNameResolver extends NameResolver implements Consumer<Object>
 
     private boolean resolving;
 
+    private boolean pendingUpstreamUpdate;
+
     private Listener2 listener;
 
     private Executor executor;
@@ -88,7 +90,12 @@ public class ShenyuNameResolver extends NameResolver implements Consumer<Object>
     @Override
     public void accept(final Object o) {
         syncContext.execute(() -> {
-            if (Objects.nonNull(this.listener)) {
+            if (Objects.isNull(this.listener)) {
+                return;
+            }
+            if (this.resolving) {
+                this.pendingUpstreamUpdate = true;
+            } else {
                 resolve();
             }
         });
@@ -117,6 +124,7 @@ public class ShenyuNameResolver extends NameResolver implements Consumer<Object>
     @Override
     public void shutdown() {
         this.listener = null;
+        this.pendingUpstreamUpdate = false;
         ApplicationConfigCache.getInstance().unwatch(appName, this);
         if (Objects.nonNull(this.executor)) {
             this.executor = SharedResourceHolder.release(this.executorResource, this.executor);
@@ -150,6 +158,10 @@ public class ShenyuNameResolver extends NameResolver implements Consumer<Object>
                     final List<GrpcUpstream> newInstanceList = resultContainer.get();
                     if (Objects.nonNull(newInstanceList) && Objects.nonNull(ShenyuNameResolver.this.listener)) {
                         ShenyuNameResolver.this.instanceList = newInstanceList;
+                    }
+                    if (ShenyuNameResolver.this.pendingUpstreamUpdate) {
+                        ShenyuNameResolver.this.pendingUpstreamUpdate = false;
+                        ShenyuNameResolver.this.resolve();
                     }
                 });
             }

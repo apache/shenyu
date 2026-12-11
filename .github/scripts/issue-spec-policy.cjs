@@ -20,7 +20,7 @@ const {join} = require('node:path');
 const {promisify} = require('node:util');
 
 const TOOL_REVISION = 'ab3e3944b052cc353ab4983c4a8a09e5e09fc2dc';
-const POLICY_MODE = 'observe';
+const POLICY_MODE = 'enforce';
 const CHECK_NAME = 'issue-spec-policy';
 const BASE_BRANCH = 'master';
 const PHASES = ['proposal', 'design', 'implement'];
@@ -173,8 +173,21 @@ async function hasMaintainerClassification(github, repo, pr) {
 
 async function discover({github, context, core}) {
     let numbers = [];
-    if (context.payload.pull_request) numbers = [context.payload.pull_request.number];
-    else if (context.eventName === 'workflow_dispatch') {
+    if (context.eventName === 'workflow_run') {
+        const run = context.payload.workflow_run;
+        if (run.event === 'pull_request' && run.path === '.github/workflows/issue-spec-pr-update.yml') {
+            // GitHub can omit pull_requests for fork runs. Resolve only the live PR
+            // for this exact head; a delayed run must not select a newer revision.
+            const source = run.head_repository;
+            if (!Number.isSafeInteger(source?.id) || !source.owner?.login || !run.head_branch || !/^[a-f0-9]{40}$/.test(run.head_sha)) {
+                throw new Error('Missing workflow run head identity.');
+            }
+            const pulls = await listAll(github.rest.pulls.list, {...context.repo, state: 'open', base: BASE_BRANCH,
+                head: source.owner.login + ':' + run.head_branch}, 20);
+            numbers = pulls.filter(pr => pr.head.repo?.id === source.id
+                && pr.head.ref === run.head_branch && pr.head.sha === run.head_sha).map(pr => pr.number);
+        }
+    } else if (context.eventName === 'workflow_dispatch') {
         const number = Number(context.payload.inputs?.pull_request);
         if (!Number.isSafeInteger(number) || number <= 0) throw new Error('A positive pull_request number is required.');
         numbers = [number];
@@ -209,11 +222,12 @@ async function prepare({github, context, core, directory, number, mode = POLICY_
         core.info('No policy evaluation for a closed PR or another target branch.');
         return;
     }
+    const metadata = parseMetadata(pr.body, context.repo);
+    const state = {number, mode, pr: prIdentity(pr), metadata, findings: [...metadata.findings], incomplete: false};
     const {data: check} = await github.rest.checks.create({...context.repo, name: CHECK_NAME, head_sha: pr.head.sha,
         status: 'in_progress', external_id: 'issue-spec-pr-' + number,
         output: {title: 'Reading IssueSpec policy inputs', summary: 'Mode: ' + mode + '. This check does not approve or merge a PR.'}});
-    const metadata = parseMetadata(pr.body, context.repo);
-    const state = {number, checkId: check.id, mode, pr: prIdentity(pr), metadata, findings: [...metadata.findings], incomplete: false};
+    state.checkId = check.id;
     try {
         if (pr.changed_files >= 3000) throw new Error('The PR reaches GitHub file-list bounds; classify it manually after splitting the change.');
         const files = await listAll(github.rest.pulls.listFiles, {...context.repo, pull_number: number}, 30);
@@ -327,7 +341,7 @@ async function finish({github, context, core, directory, number, binary, tool = 
     ].join('\n');
     await github.rest.checks.update({...context.repo, check_run_id: state.checkId, status: 'completed',
         conclusion, output: {title, summary}});
-    await core.summary.addHeading('IssueSpec policy #' + number).addRaw(summary).write();
+    await core.summary.addHeading('IssueSpec policy #' + number + ' — ' + title).addRaw(summary).write();
     return {conclusion, findings: state.findings, incomplete: state.incomplete};
 }
 

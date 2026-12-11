@@ -28,9 +28,9 @@ import java.util.Map;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
 import org.apache.shenyu.sdk.spring.factory.AnnotatedParameterProcessor;
-import org.junit.Assert;
 import org.junit.jupiter.api.AfterEach;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -77,7 +77,7 @@ public class CookieValueParameterProcessorTest {
     public void processArgumentNullTest() {
         final CookieValue cookie = spy(CookieValue.class);
         when(cookie.value()).thenReturn("");
-        Assert.assertThrows(IllegalStateException.class, () -> processor.processArgument(request, cookie, ""));
+        assertThrows(IllegalStateException.class, () -> processor.processArgument(request, cookie, ""));
     }
 
     @Test

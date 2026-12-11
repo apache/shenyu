@@ -64,6 +64,16 @@ public class GeneratorFactoryTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"\n", "\r\n"})
+    public void testRenderArrayWithMultilineJsonItem(final String lineEnding) {
+        String template = String.join(lineEnding, "{\"items\":${array|{", "  \"value\":${expression|1+2}", "}|2}}");
+
+        String content = GeneratorFactory.dealRule(template, null);
+
+        assertThat(JsonUtils.toJsonNode(content), is(JsonUtils.toJsonNode("{\"items\":[{\"value\":3},{\"value\":3}]}")));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"${expression|(sdxc}", "${wrong_rule|123}"})
     public void testDealRuleWithWrongContent(final String content) {
         String dealedContent = GeneratorFactory.dealRule(content, null);
