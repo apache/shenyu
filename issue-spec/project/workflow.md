@@ -5,6 +5,30 @@ The `issue-spec-policy` check reports success for a validated plan and failure
 for missing evidence or policy findings. Branch protection controls whether
 GitHub requires that check for merge.
 
+## Linked maintainer-accepted issue
+
+Every non-exempt pull request targeting `master` must reference at least one open
+issue in this repository (via `Fixes #123`, `Closes #123`, `Resolves #123`,
+`Related to #123`, `Ref #123`, or `[ISSUE #123]` in the PR title) carrying the
+maintainer-applied `status: accepted` label.
+
+- Maintainers with `triage`, `write`, `maintain` or `admin` permission can
+  confirm an open issue via the GitHub UI or by commenting `/accept` (or
+  `/confirm`) on the issue, and revoke confirmation with `/unaccept` (or
+  `/unconfirm`). These commands dispatch `issue-spec-policy` for open PRs
+  referencing that issue.
+- `full`-mode PRs with a confirmed SPEC, automated dependency bots
+  (`dependabot[bot]`, `renovate[bot]`), and PRs carrying `issuespec:exempt` are
+  exempt from the `status: accepted` check.
+- Soft-landing triage labels are managed automatically by an isolated `triage`
+  job in `issue-spec-policy.yml` alongside a single updatable reminder comment:
+  - `status: needs-issue`: missing/unparseable issue reference, or linked only
+    to closed/rejected (`status: invalid`, `status: wontfix`, `type: duplicate`)
+    issues. During Stage 1 observation, `.github/workflows/close-needs-issue.yml`
+    runs daily in `dry_run: true` mode (7-day threshold, respecting `hold`).
+  - `status: awaiting-issue-confirmation`: linked to a valid open issue that
+    does not yet carry `status: accepted` (never fast-closed by the 7-day sweep).
+
 ## Choose the scope
 
 Use **full** for new capabilities or changes to public SPI, configuration
@@ -22,14 +46,22 @@ planning until a maintainer classifies a behavior-preserving change.
 
 A maintainer with current write, maintain or admin permission may post a PR
 comment containing `IssueSpec-Classification: lightweight <40-character-head-SHA>`
-to classify such a change. The newest authorized comment for that exact head
-wins; `IssueSpec-Classification: full <SHA>` revokes the exception. A new commit
-needs renewed classification. Editing/deleting these comments triggers another
-check, and missing history or permission evidence grants no exception.
+to classify such a change, or comment `/classify lightweight` to apply the
+protected `issuespec:lightweight` label on non-high-risk diffs. The newest
+authorized comment for that exact head wins; `IssueSpec-Classification: full <SHA>`
+or `/classify full` (which applies `issuespec:required`) revokes the exception.
+While `issuespec:lightweight` persists across follow-up review commits on
+ordinary code paths, any diff touching high-risk paths (`.github/`, `actions/`,
+`.asf.yaml`, `pom.xml`, `db/`, `shenyu-spi/`, shared `common/dto/`, `issue-spec/`,
+or agent instruction files) requires full planning or an exact-head
+`IssueSpec-Classification: lightweight <SHA>` comment; stale
+`issuespec:lightweight` labels are automatically removed when a PR expands into
+those paths. Editing/deleting classification comments triggers another check, and
+missing history or permission evidence grants no exception.
 The PR still needs a substantive reason and validation description.
-The maintainer-managed `issuespec:required` label takes precedence.
-CI never creates labels or edits issues. A new feature cannot qualify merely
-by being small. Classification is scoped planning advice, not review approval.
+The maintainer-managed `issuespec:required` label always takes precedence.
+A new feature cannot qualify merely by being small. Classification is scoped
+planning advice, not review approval.
 
 The path classifier is conservative routing, not a semantic proof. Reviewers
 check whether documentation or tests actually change a public contract and
@@ -144,6 +176,9 @@ Local checks:
 
 ~~~bash
 node --test .github/scripts/issue-spec-policy-test.mjs
+node --test .github/scripts/pr-comment-commands-test.mjs
+node --test .github/scripts/issue-confirm-commands-test.mjs
+node --test .github/scripts/close-needs-issue-test.mjs
 node --test .github/scripts/test-ci-workflows.mjs
 issue-spec workflow validate --repo apache/shenyu --json
 ~~~

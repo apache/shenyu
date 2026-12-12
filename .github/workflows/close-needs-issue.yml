@@ -1,0 +1,68 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Close Stale Needs-Issue PRs
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Report stale needs-issue PRs without closing them
+        required: false
+        type: boolean
+        default: true
+      stale_days:
+        description: Days without updates while carrying status: needs-issue before closing
+        required: false
+        type: string
+        default: '7'
+
+permissions: {}
+
+jobs:
+  close-stale:
+    if: github.repository == 'apache/shenyu'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    concurrency:
+      group: close-stale-needs-issue
+      cancel-in-progress: false
+    steps:
+      - name: Check out default branch sweep script
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Sweep stale needs-issue pull requests
+        uses: actions/github-script@v7
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.dry_run) || 'true' }}
+          STALE_DAYS: ${{ github.event_name == 'workflow_dispatch' && inputs.stale_days || '7' }}
+        with:
+          script: |
+            const {run} = require('./.github/scripts/close-needs-issue.cjs');
+            await run({
+              github,
+              context,
+              core,
+              dryRun: process.env.DRY_RUN,
+              staleDays: process.env.STALE_DAYS,
+            });

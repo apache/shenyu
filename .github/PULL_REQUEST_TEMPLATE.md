@@ -1,4 +1,6 @@
-<!-- Describe your PR here; e.g. Fixes #issueNo -->
+<!-- Link an open maintainer-accepted (`status: accepted`) issue below.
+     Use Fixes #NUMBER only when the issue is fully resolved; use Related to #NUMBER for partial work. -->
+Related to #NUMBER
 
 ## Problem and change
 

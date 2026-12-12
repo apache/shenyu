@@ -57,6 +57,7 @@ function fixture(body, options = {}) {
             createReview: endpoint('lgtm', {state: 'APPROVED'}),
             dismissReview: endpoint('unlgtm', {}),
             listReviews: () => {},
+            listFiles: () => {},
         },
         issues: {
             createComment: endpoint('cc', {}),
@@ -73,12 +74,21 @@ function fixture(body, options = {}) {
             listWorkflowRunsForRepo: () => {},
             getWorkflowRun: endpoint('get-run', {}),
             reRunWorkflowFailedJobs: endpoint('retest', {}),
+            createWorkflowDispatch: endpoint('dispatch', {}),
         },
     }};
     github.paginate = async (method, args) => {
-        calls.push({name: method === github.rest.pulls.listReviews ? 'list-reviews' : 'list-runs', args});
+        const name = method === github.rest.pulls.listReviews
+            ? 'list-reviews'
+            : method === github.rest.pulls.listFiles
+                ? 'list-files'
+                : 'list-runs';
+        calls.push({name, args});
         if (options.fail === 'paginate') {
             throw new Error('API unavailable');
+        }
+        if (name === 'list-files') {
+            return options.files ?? [{filename: 'shenyu-plugin/Example.java'}];
         }
         return options.reviews ?? [];
     };
@@ -188,6 +198,34 @@ test('ignores edits and ordinary issues', async () => {
         await f.run();
         assert.deepEqual(f.calls, []);
     }
+});
+
+test('/classify requires write+ permission, guards high-risk paths, and dispatches policy refresh', async () => {
+    const unauthorized = fixture('/classify lightweight', {permission: 'triage', user: 'author'});
+    await unauthorized.run(['classify']);
+    assert.deepEqual(unauthorized.calls.map(call => call.name), ['get', 'permission']);
+
+    const light = fixture('/classify lightweight', {
+        permission: 'write',
+        files: [{filename: 'shenyu-plugin/shenyu-plugin-proxy/src/main/java/Fix.java'}],
+    });
+    await light.run(['classify']);
+    assert.deepEqual(light.calls.map(call => call.name), ['get', 'permission', 'list-files', 'unhold', 'hold', 'dispatch', 'reaction']);
+    assert.deepEqual(light.calls[4].args.labels, ['issuespec:lightweight']);
+    assert.equal(light.calls[5].args.inputs.pull_request, '42');
+
+    const highRisk = fixture('/classify lightweight', {
+        permission: 'write',
+        files: [{filename: '.github/workflows/ci.yml'}],
+    });
+    await highRisk.run(['classify']);
+    assert.deepEqual(highRisk.calls.map(call => call.name), ['get', 'permission', 'list-files', 'cc']);
+    assert.match(highRisk.calls[3].args.body, /IssueSpec-Classification: lightweight/);
+
+    const fullMode = fixture('/classify full', {permission: 'maintain'});
+    await fullMode.run(['classify']);
+    assert.deepEqual(fullMode.calls.map(call => call.name), ['get', 'permission', 'unhold', 'hold', 'dispatch', 'reaction']);
+    assert.deepEqual(fullMode.calls[3].args.labels, ['issuespec:required']);
 });
 
 const READ_PERMISSION_RESPONSE = {

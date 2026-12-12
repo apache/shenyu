@@ -25,6 +25,7 @@ const policy = require('./issue-spec-policy.cjs');
 const repo = {owner: 'apache', repo: 'shenyu'};
 const root = new URL('../../', import.meta.url);
 const light = [
+    'Fixes #201',
     'IssueSpec-Mode: lightweight',
     'IssueSpec-Reason: Correct a broken documentation link.',
     'IssueSpec-Validation: Checked the target heading and relative link.',
@@ -52,8 +53,12 @@ function fixture(t, options = {}) {
         calls: [], outputs: {}, summaries: [], directory,
         files: options.files ?? [{filename: 'README.md'}],
         comments: {42: options.classification ? [{id: 10, user: {login: 'maintainer'}, body: 'IssueSpec-Classification: lightweight ' + 'a'.repeat(40)}] : [], 101: [], 102: [], 103: []},
-        phases: Object.fromEntries(['proposal', 'design', 'implement'].map((phase, index) =>
-            [101 + index, {number: 101 + index, body: phaseBody(phase), state: 'open'}])),
+        phases: {
+            ...Object.fromEntries(['proposal', 'design', 'implement'].map((phase, index) =>
+                [101 + index, {number: 101 + index, body: phaseBody(phase), state: 'open', labels: []}])),
+            201: {number: 201, state: 'open', user: {login: 'reporter'}, labels: [{name: 'status: accepted'}], body: 'Confirmed issue.'},
+            ...(options.issues ?? {}),
+        },
         permission: options.permission ?? 'write',
         status: {ok: true, relationships: {edges: [{kind: 'task-covers-spec', owner: {id: 'TASK-102001'}, target: {id: 'SPEC-101001'}}]}},
         artifacts: {
@@ -63,7 +68,8 @@ function fixture(t, options = {}) {
         },
     };
     f.pr = {
-        number: 42, state: 'open', body: options.body ?? light,
+        number: 42, state: 'open', title: options.title ?? 'Fix documentation link', body: options.body ?? light,
+        user: {login: options.author ?? 'contributor'},
         head: {sha: 'a'.repeat(40), repo: {full_name: 'contributor/shenyu'}},
         base: {sha: 'b'.repeat(40), ref: 'master'},
         labels: (options.labels ?? []).map(name => ({name})),
@@ -72,7 +78,9 @@ function fixture(t, options = {}) {
     const api = (name, result) => async args => {
         f.calls.push({name, args: structuredClone(args)});
         if (f.fail === name) throw Object.assign(new Error('API unavailable'), {status: 503});
-        return {data: structuredClone(typeof result === 'function' ? result(args) : result)};
+        const value = typeof result === 'function' ? result(args) : result;
+        if (value === undefined && name === 'issue') throw Object.assign(new Error('Not Found'), {status: 404});
+        return {data: structuredClone(value)};
     };
     const page = (items, args) => items.slice((args.page - 1) * 100, args.page * 100);
     f.github = {rest: {
@@ -83,7 +91,11 @@ function fixture(t, options = {}) {
         },
         issues: {
             get: api('issue', args => f.phases[args.issue_number]),
-            listComments: api('comments', args => page(f.comments[args.issue_number], args)),
+            listComments: api('comments', args => page(f.comments[args.issue_number] ?? [], args)),
+            addLabels: api('add-labels', []),
+            removeLabel: api('remove-label', {}),
+            createComment: api('create-comment', {id: 999}),
+            updateComment: api('update-comment', {id: 999}),
         },
         repos: {getCollaboratorPermissionLevel: api('permission', () => ({permission: f.permission}))},
         checks: {create: api('create-check', {id: 1234}), update: api('update-check', {})},
@@ -111,6 +123,7 @@ function fixture(t, options = {}) {
     f.prepare = mode => policy.prepare({...args(), mode});
     f.finish = () => policy.finish({...args(), binary: '/trusted/issue-spec', tool: f.tool});
     f.run = async mode => { await f.prepare(mode); return f.finish(); };
+    f.syncTriage = () => policy.syncTriage({github: f.github, context: f.context, core: f.core, number: 42});
     return f;
 }
 
@@ -420,16 +433,143 @@ test('classification comment creation, editing and deletion rerun only the affec
     assert.equal(f.calls.length, 0);
 });
 
+test('extracts same-repository linked issues from PR title and visible body lines only', () => {
+    assert.deepEqual(policy.extractLinkedIssues({
+        title: '[ISSUE #201] Fix routing',
+        body: [
+            '<!-- Fixes #999 -->',
+            '```',
+            'Fixes #998',
+            '```',
+            'Related to #202, https://github.com/apache/shenyu/issues/203 and apache/shenyu#204.',
+            'Fixes other/repo#500 https://github.com/apache/other/issues/501 https://github.com/apache/shenyu/pull/502',
+            'Fixes https://github.com/apache/shenyu/issues/503#issuecomment-1',
+            'Fixes #NUMBER',
+        ].join('\n'),
+    }, repo), [201, 202, 203, 204]);
+});
+
+test('confirmed-issue gate enforces open status: accepted issues and supports exemptions', async t => {
+    const missing = fixture(t, {body: light.replace('Fixes #201\n', '')});
+    assert.equal((await missing.run()).conclusion, 'failure');
+    assert.match(missing.summaries[0], /Link a maintainer-accepted issue/);
+
+    const awaiting = fixture(t, {issues: {201: {number: 201, state: 'open', labels: []}}});
+    assert.equal((await awaiting.run()).conclusion, 'failure');
+    assert.match(awaiting.summaries[0], /status: accepted/);
+
+    const rejected = fixture(t, {issues: {201: {number: 201, state: 'open', labels: [{name: 'status: wontfix'}]}}});
+    assert.equal((await rejected.run()).conclusion, 'failure');
+    assert.match(rejected.summaries[0], /rejected issue #201/);
+
+    const closed = fixture(t, {issues: {201: {number: 201, state: 'closed', labels: [{name: 'status: accepted'}]}}});
+    assert.equal((await closed.run()).conclusion, 'failure');
+    assert.match(closed.summaries[0], /closed issue #201/);
+
+    const prRef = fixture(t, {issues: {201: {number: 201, state: 'open', pull_request: {}, labels: [{name: 'status: accepted'}]}}});
+    assert.equal((await prRef.run()).conclusion, 'failure');
+    assert.match(prRef.summaries[0], /pull request reference #201/);
+
+    const selfAuthored = fixture(t, {author: 'reporter'});
+    assert.equal((await selfAuthored.run()).conclusion, 'success');
+    assert.match(selfAuthored.summaries[0], /opened by the PR author/);
+
+    const dependabot = fixture(t, {author: 'dependabot[bot]', body: light.replace('Fixes #201\n', ''), files: [{filename: 'pom.xml'}]});
+    assert.equal((await dependabot.run()).conclusion, 'success');
+
+    const exempt = fixture(t, {labels: ['issuespec:exempt'], body: light.replace('Fixes #201\n', ''), files: [{filename: 'pom.xml'}]});
+    assert.equal((await exempt.run()).conclusion, 'success');
+});
+
+test('issuespec:lightweight persists across non-high-risk commits but rejects high-risk paths and revocations', async t => {
+    const allowed = fixture(t, {
+        labels: ['issuespec:lightweight'],
+        files: [{filename: 'shenyu-plugin/shenyu-plugin-proxy/src/main/java/Example.java'}],
+    });
+    assert.equal((await allowed.run()).conclusion, 'success');
+
+    const highRisk = fixture(t, {
+        labels: ['issuespec:lightweight'],
+        files: [{filename: 'shenyu-spi/src/main/java/Spi.java'}],
+    });
+    assert.equal((await highRisk.run()).conclusion, 'failure');
+    assert.match(highRisk.summaries[0], /high-risk paths/);
+
+    const revoked = fixture(t, {
+        labels: ['issuespec:lightweight'],
+        files: [{filename: 'shenyu-plugin/shenyu-plugin-proxy/src/main/java/Example.java'}],
+    });
+    revoked.comments[42].push({id: 12, user: {login: 'maintainer'}, body: 'IssueSpec-Classification: full ' + revoked.pr.head.sha});
+    assert.equal((await revoked.run()).conclusion, 'failure');
+});
+
+test('issue label and state events discover linked open PRs without scanning on unrelated labels', async t => {
+    const f = fixture(t);
+    f.context.eventName = 'issues';
+    f.context.payload = {action: 'labeled', label: {name: 'status: accepted'}, issue: {number: 201, body: 'Bug'}};
+    assert.deepEqual(await policy.discover(f), [42]);
+
+    f.calls.length = 0;
+    f.context.payload = {action: 'labeled', label: {name: 'area/plugin'}, issue: {number: 201, body: 'Bug'}};
+    assert.deepEqual(await policy.discover(f), []);
+    assert.equal(f.calls.length, 0);
+});
+
+test('syncTriage manages soft-landing labels and one updatable reminder comment', async t => {
+    const missing = fixture(t, {body: light.replace('Fixes #201\n', '')});
+    const res1 = await missing.syncTriage();
+    assert.equal(res1.issueStatus, 'needs-issue');
+    assert.equal(res1.commentAction, 'created');
+    assert.deepEqual(missing.calls.find(call => call.name === 'add-labels').args.labels, ['status: needs-issue']);
+
+    const awaiting = fixture(t, {
+        labels: ['status: needs-issue'],
+        issues: {201: {number: 201, state: 'open', labels: []}},
+    });
+    awaiting.comments[42] = [{id: 77, body: policy.REMINDER_MARKER + '\nold'}];
+    const res2 = await awaiting.syncTriage();
+    assert.equal(res2.issueStatus, 'awaiting-confirmation');
+    assert.equal(res2.commentAction, 'updated');
+    assert.equal(awaiting.calls.find(call => call.name === 'remove-label').args.name, 'status: needs-issue');
+    assert.deepEqual(awaiting.calls.find(call => call.name === 'add-labels').args.labels, ['status: awaiting-issue-confirmation']);
+    assert.equal(awaiting.calls.find(call => call.name === 'update-comment').args.comment_id, 77);
+
+    const resolved = fixture(t, {labels: ['status: awaiting-issue-confirmation']});
+    resolved.comments[42] = [{id: 77, body: policy.REMINDER_MARKER + '\nold'}];
+    const res3 = await resolved.syncTriage();
+    assert.equal(res3.issueStatus, 'accepted');
+    assert.equal(res3.commentAction, 'resolved');
+    assert.equal(resolved.calls.find(call => call.name === 'remove-label').args.name, 'status: awaiting-issue-confirmation');
+
+    const clean = fixture(t);
+    const res4 = await clean.syncTriage();
+    assert.equal(res4.commentAction, 'none');
+    assert.equal(clean.calls.filter(call => call.name === 'create-comment').length, 0);
+
+    const staleLightweight = fixture(t, {
+        labels: ['issuespec:lightweight'],
+        files: [{filename: '.github/workflows/ci.yml'}],
+    });
+    const res5 = await staleLightweight.syncTriage();
+    assert.equal(res5.removedStaleLightweight, true);
+    assert.equal(staleLightweight.calls.find(call => call.name === 'remove-label').args.name, 'issuespec:lightweight');
+});
+
 test('repository rollout retains required checks and tests the checker in unprivileged CI', () => {
     const workflow = readFileSync(new URL('.github/workflows/issue-spec-policy.yml', root), 'utf8');
+    const policySection = workflow.slice(workflow.indexOf('  policy:'), workflow.indexOf('  triage:'));
+    const triageSection = workflow.slice(workflow.indexOf('  triage:'));
     assert.match(workflow, /^  workflow_run:$/m);
     assert.doesNotMatch(workflow, /pull_request_target:/);
+    assert.match(workflow, /types: \[edited, deleted, closed, reopened, labeled, unlabeled\]/);
     assert.match(workflow, /types: \[created, edited, deleted\]/);
     assert.match(workflow, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
     assert.doesNotMatch(workflow, /pull_request\.head|pull_request\.base|secrets\./);
     assert.match(workflow, /persist-credentials: false/);
-    assert.match(workflow, /checks: write/);
-    assert.doesNotMatch(workflow, /contents: write|issues: write|pull-requests: write/);
+    assert.match(policySection, /checks: write/);
+    assert.doesNotMatch(policySection, /contents: write|issues: write|pull-requests: write/);
+    assert.match(triageSection, /issues: write/);
+    assert.doesNotMatch(triageSection, /checks: write|contents: write|pull-requests: write/);
     assert.match(workflow, /if: always\(\) && steps\.prepare\.outputs\.prepared == 'true'/);
     assert.match(readFileSync(new URL('.github/workflows/ci.yml', root), 'utf8'), /node --test \.github\/scripts\/issue-spec-policy-test\.mjs/);
     assert.doesNotMatch(readFileSync(new URL('.asf.yaml', root), 'utf8'), /- issue-spec-policy/);
