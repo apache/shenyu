@@ -32,12 +32,14 @@ import org.springframework.http.HttpMethod;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.FluxSink;
 import reactor.core.publisher.Mono;
-import reactor.core.publisher.Sinks;
 
 import java.time.Duration;
 import java.util.Objects;
-import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Bounded asynchronous shadow dispatcher for one rule.
@@ -63,7 +65,9 @@ public final class ShadowDispatcher implements AutoCloseable {
 
     private final ShadowReporter reporter;
 
-    private final Sinks.Many<ShadowCall> sink;
+    private final FluxSink<ShadowCall> sink;
+
+    private final Semaphore capacity;
 
     private final Disposable subscription;
 
@@ -73,11 +77,15 @@ public final class ShadowDispatcher implements AutoCloseable {
         this.handle = Objects.requireNonNull(handle);
         this.ruleKey = Objects.requireNonNull(ruleKey);
         this.reporter = Objects.requireNonNull(reporter);
-        this.sink = Sinks.many().unicast()
-                .onBackpressureBuffer(new ArrayBlockingQueue<>(Math.max(handle.getQueueCapacity(), MIN_CAPACITY)));
-        this.subscription = sink.asFlux()
-                .flatMap(this::mirror, Math.max(handle.getMaxConcurrent(), MIN_CAPACITY))
+        int concurrency = Math.max(handle.getMaxConcurrent(), MIN_CAPACITY);
+        // Bound both queued and active calls before the multi-producer sink can buffer them.
+        long limit = (long) concurrency + Math.max(handle.getQueueCapacity(), 0);
+        this.capacity = new Semaphore((int) Math.min(limit, Integer.MAX_VALUE));
+        AtomicReference<FluxSink<ShadowCall>> emitter = new AtomicReference<>();
+        this.subscription = Flux.<ShadowCall>create(emitter::set)
+                .flatMap(call -> mirror(call).doOnTerminate(capacity::release), concurrency)
                 .subscribe(ignored -> { }, error -> LOG.warn("shadow dispatcher terminated", error));
+        this.sink = Objects.requireNonNull(emitter.get());
     }
 
     /**
@@ -88,12 +96,17 @@ public final class ShadowDispatcher implements AutoCloseable {
      * @return true when the call was queued, false when the queue is full
      */
     public boolean dispatch(final ShadowTask task, final ShadowObservation primary) {
-        return sink.tryEmitNext(new ShadowCall(task, primary)).isSuccess();
+        // Concurrent Netty workers can submit even while another worker is starting a call.
+        ShadowCall call = new ShadowCall(task, primary);
+        if (sink.isCancelled() || !capacity.tryAcquire()) {
+            return false;
+        }
+        sink.next(call);
+        return true;
     }
 
     @Override
     public void close() {
-        sink.tryEmitComplete();
         subscription.dispose();
     }
 
