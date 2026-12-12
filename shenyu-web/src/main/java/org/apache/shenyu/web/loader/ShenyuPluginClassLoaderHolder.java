@@ -79,7 +79,7 @@ public final class ShenyuPluginClassLoaderHolder {
             activation.accept(candidate);
             if (Objects.nonNull(previous)) {
                 deactivation.accept(previous);
-                previous.close();
+                previous.retire();
             }
             pluginCache.put(jarKey, candidate);
         } catch (RuntimeException ex) {
@@ -143,7 +143,7 @@ public final class ShenyuPluginClassLoaderHolder {
             if (Objects.nonNull(classLoader)) {
                 Set<String> pluginNames = classLoader.getLoadedPluginNames();
                 deactivation.accept(classLoader);
-                classLoader.close();
+                classLoader.retire();
                 return pluginNames;
             }
         } finally {

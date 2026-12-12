@@ -24,7 +24,7 @@ schema, node and condition semantics, structural restrictions, graph limits, plu
 and wrapper-scope classes, the dual-executor boundary, and explicit decisions for the hard cases.
 The companion compatibility audit lives in [plugin-graph-compatibility-audit.md](./plugin-graph-compatibility-audit.md).
 
-The corrections for #8010, #8011, #8013, #8014, #8015 and #8018 below are **proposed
+The corrections for #8009, #8010, #8011, #8013, #8014, #8015 and #8018 below are **proposed
 contract requirements**, not evidence that a GRAPH compiler or executor exists. Their runtime
 acceptance tests remain part of the owning implementation tasks.
 
@@ -403,6 +403,34 @@ graph publication/validation state.
 - Publication alone never changes executor mode; receiving/publishing a graph never switches a LEGACY
   deployment to GRAPH.
 
+### 14.1 Shared plugin catalog and lifecycle boundary (#8009)
+
+Separate LEGACY and GRAPH executors must share one authoritative installed-plugin catalog
+(`org.apache.shenyu.web.handler.ShenyuPluginCatalog`) rather than maintaining divergent plugin lists
+or duplicating `PluginDataHandler` ownership:
+
+- **Compatibility facade:** `ShenyuWebHandler` remains the Spring `WebHandler` / `PluginHandlerEvent`
+  facade for LEGACY execution and keeps `DefaultShenyuPluginChain` cursor semantics untouched, while
+  delegating installed/enabled state and lifecycle notifications (`PluginLifecycleEvent`) to
+  `ShenyuPluginCatalog`.
+- **Replacement, handler and revalidation ordering:** extension updates apply in a fixed order:
+  1. Validate and install/replace plugin instances in `ShenyuPluginCatalog` (if sorting or activation
+     fails, catalog state is untouched and previous handlers remain active).
+  2. Reconcile extension `PluginDataHandler` registrations in `CommonPluginDataSubscriber` (removing
+     stale handlers for plugins without replacement handlers, then installing new handlers).
+  3. Emit `HANDLERS_RECONCILED` through `ShenyuPluginCatalog` so secondary executors revalidate
+     against both the updated plugin instances and reconciled handlers.
+  4. Secondary listener/revalidation failures are isolated so a GRAPH compile failure never breaks
+     LEGACY catalog mutations or unrelated LEGACY traffic.
+- **Immutable topology vs live business caches:** pinning a plugin snapshot or compiled graph plan
+  pins plugin references and topology only; selector, rule, and plugin business data in
+  `BaseDataCache` and `PluginDataHandler` remain live and are never advertised as frozen snapshots.
+- **Mandatory dependency invalidation and in-flight retirement:** disabling or removing a required
+  plugin immediately fails closed for new GRAPH requests (`areRequiredPluginsAvailable`), while
+  in-flight requests hold `PluginExecutionLease` references on any participating
+  `ShenyuPluginClassLoader`. Displaced extension loaders retire via `ShenyuPluginClassLoader#retire()`
+  and defer bean/SPI cleanup (`close()`) until the final active lease releases.
+
 ## 15. Unsupported-plugin behavior
 
 A plugin that the audit marks as **graph-incompatible** for Phase 1 (e.g. one that mutates the shared
@@ -521,6 +549,7 @@ SPI/factory. The `sign` node's required flag is only an availability dependency 
 
 | Issue | Contract correction | Implementation evidence still required |
 |-------|---------------------|----------------------------------------|
+| #8009 | §14.1 | Shared `ShenyuPluginCatalog` lifecycle boundary, extension handler reconciliation, in-flight `ShenyuPluginClassLoader` retirement leases, and isolated listener failure tests in `shenyu-web`; full GRAPH plan revalidation tests remain with #7999. |
 | #8010 | §9 and complete HTTP examples | Test upstream forwarding, cache hit/miss/coalescing, missing URI/result and duplicate call/write rejection. |
 | #8011 | §6 and same-protocol CHOICE | HTTP/RPC skip and metadata cases, real SPI resolution and valid branch selection. |
 | #8013 | §9 and audit §4.2 | Actual protected region, downstream failures, fallback and cleanup/cancellation. |
