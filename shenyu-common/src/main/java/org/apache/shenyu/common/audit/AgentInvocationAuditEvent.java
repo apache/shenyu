@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.common.audit;
 
+import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.apache.shenyu.common.metrics.AiUsage;
 import org.apache.shenyu.common.metrics.AiUsageSummary;
 
@@ -83,6 +84,8 @@ public final class AgentInvocationAuditEvent {
 
     private final AiUsageSummary usageTotals;
 
+    private final AiFallbackFacts fallbackFacts;
+
     private final Instant timestamp;
 
     private AgentInvocationAuditEvent(final Builder builder) {
@@ -116,6 +119,7 @@ public final class AgentInvocationAuditEvent {
         resolvedModel = nullableText(builder.resolvedModel, "resolvedModel");
         usage = builder.usage;
         usageTotals = builder.usageTotals;
+        fallbackFacts = builder.fallbackFacts;
     }
 
     public static Builder logical() {
@@ -230,6 +234,10 @@ public final class AgentInvocationAuditEvent {
         return Optional.ofNullable(usageTotals);
     }
 
+    public Optional<AiFallbackFacts> getFallbackFacts() {
+        return Optional.ofNullable(fallbackFacts);
+    }
+
     public Instant getTimestamp() {
         return timestamp;
     }
@@ -309,6 +317,8 @@ public final class AgentInvocationAuditEvent {
         private AiUsage usage;
 
         private AiUsageSummary usageTotals;
+
+        private AiFallbackFacts fallbackFacts;
 
         private Builder(final RecordType recordType) {
             this.recordType = recordType;
@@ -431,6 +441,11 @@ public final class AgentInvocationAuditEvent {
 
         public Builder usageTotals(final AiUsageSummary value) {
             usageTotals = value;
+            return this;
+        }
+
+        public Builder fallbackFacts(final AiFallbackFacts value) {
+            fallbackFacts = value;
             return this;
         }
 

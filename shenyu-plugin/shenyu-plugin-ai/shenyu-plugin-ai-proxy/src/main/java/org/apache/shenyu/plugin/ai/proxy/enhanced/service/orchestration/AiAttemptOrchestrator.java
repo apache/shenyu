@@ -19,6 +19,8 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration;
 
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOutcome.Decision;
 
+import org.apache.shenyu.common.metrics.AiBoundedText;
+import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.common.metrics.AiStreamCompletion;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
@@ -87,7 +89,7 @@ public final class AiAttemptOrchestrator {
         Optional<AiAttemptPlan.FallbackPlan> fallbackPlan = fallback.map(config -> new AiAttemptPlan.FallbackPlan(
                 config, exchangePlanner.providerDeclaredReplaySafe(config, primary.operation())));
         return attempt(new AiAttemptPlan(execution, primary, fallbackPlan,
-                new AiAttemptPlan.RetryBudget(maxRetries, maxRetries), AiProxyAttemptEvent.Phase.PRIMARY));
+                new AiAttemptPlan.RetryBudget(maxRetries, maxRetries), AiProxyAttemptEvent.Phase.PRIMARY, null));
     }
 
     private Mono<Void> attempt(final AiAttemptPlan plan) {
@@ -99,7 +101,7 @@ public final class AiAttemptOrchestrator {
             return Mono.error(new AiProxyException(AiProxyException.Kind.TRANSPORT,
                     "AI proxy request deadline exceeded before attempt", null));
         }
-        return attemptExecutor.execute(execution.lifecycle(), plan.prepared(), currentAttempt, plan.phase(),
+        return attemptExecutor.execute(execution.lifecycle(), plan, currentAttempt,
                         (response, observation) -> handleResponse(response, plan, currentAttempt, observation))
                 .onErrorResume(error -> classifyFailure(error, plan, currentAttempt))
                 .flatMap(outcome -> applyOutcome(outcome, plan, currentAttempt));
@@ -291,18 +293,57 @@ public final class AiAttemptOrchestrator {
             plan.execution().request().activeUpstream().select(fallbackConfig);
             AiPreparedExchange fallbackExchange = exchangePlanner.prepare(
                     plan.execution().request().payload().body(), fallbackConfig);
-            return attempt(plan.forFallback(fallbackExchange));
+            return attempt(plan.forFallback(fallbackExchange, fallbackFacts(error, plan.prepared(), fallbackExchange)));
         });
     }
 
+    /**
+     * The facts of the fallback transition the next attempt starts. They are built only once the
+     * fallback target has been prepared, so a suppressed or prepared-but-not-started fallback
+     * leaves them absent.
+     *
+     * @param error failure that triggered the fallback
+     * @param failed prepared exchange of the attempt that failed
+     * @param fallback prepared exchange of the fallback attempt
+     * @return facts of the transition
+     */
+    private static AiFallbackFacts fallbackFacts(final Throwable error, final AiPreparedExchange failed,
+                                                 final AiPreparedExchange fallback) {
+        return new AiFallbackFacts(failed.providerName(), observedModel(failed.selectedModel()),
+                fallback.providerName(), observedModel(fallback.selectedModel()), sharedFallbackReason(error));
+    }
+
+    /**
+     * Map the plugin's fallback classification onto the shared, bounded reason.
+     *
+     * @param error failure that triggered the fallback
+     * @return bounded shared reason
+     */
+    private static AiFallbackFacts.Reason sharedFallbackReason(final Throwable error) {
+        return AiFallbackFacts.Reason.classify(error instanceof AiTransportException,
+                error instanceof AiUpstreamStatusException statusFailure && statusFailure.credentialFailure());
+    }
+
+    /**
+     * Keep only bounded model text; an unusable model stays absent rather than fabricated.
+     *
+     * @param model model text
+     * @return bounded model, or null
+     */
+    private static String observedModel(final String model) {
+        return AiBoundedText.observedModel(model);
+    }
+
     private static AiProxyAttemptEvent.Reason fallbackReason(final Throwable error) {
-        if (error instanceof AiTransportException) {
-            return AiProxyAttemptEvent.Reason.FALLBACK_TRANSPORT;
+        final AiFallbackFacts.Reason shared = sharedFallbackReason(error);
+        switch (shared) {
+            case UPSTREAM_TRANSPORT:
+                return AiProxyAttemptEvent.Reason.FALLBACK_TRANSPORT;
+            case CREDENTIAL_FAILURE:
+                return AiProxyAttemptEvent.Reason.FALLBACK_CREDENTIAL;
+            default:
+                return AiProxyAttemptEvent.Reason.FALLBACK_STATUS;
         }
-        if (error instanceof AiUpstreamStatusException statusFailure && statusFailure.credentialFailure()) {
-            return AiProxyAttemptEvent.Reason.FALLBACK_CREDENTIAL;
-        }
-        return AiProxyAttemptEvent.Reason.FALLBACK_STATUS;
     }
 
     private static boolean fallbackProviderDeclaredReplaySafe(final AiAttemptPlan plan) {

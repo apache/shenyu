@@ -22,6 +22,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Default diagnostic sink. A deployment can replace it without changing agent traffic boundaries.
@@ -35,15 +36,56 @@ public interface AgentInvocationAuditConsumer {
 
     private static void log(final List<AgentInvocationAuditEvent> events) {
         Logger logger = LoggerFactory.getLogger("org.apache.shenyu.agent.invocation.audit");
-        events.forEach(event -> logger.info("schema={} type={} request={} tenant={} subject={} apiKeyId={} selector={} rule={} "
-                        + "configuration={} policy={} target={} decision={} outcome={} reason={} status={} attempt={} elapsedMs={} "
-                        + "provider={} clientProtocol={} targetProtocol={} requestedModel={} resolvedModel={} usage={} usageTotals={} timestamp={}",
+        events.forEach(event -> logger.info(render(event)));
+    }
+
+    /**
+     * Render one record as the diagnostic line.
+     *
+     * @param event the audited record
+     * @return the rendered line
+     */
+    static String render(final AgentInvocationAuditEvent event) {
+        return base(event) + fallback(event) + " timestamp=" + event.getTimestamp();
+    }
+
+    /**
+     * The fields every record carries.
+     *
+     * @param event the audited record
+     * @return the leading part of the line
+     */
+    private static String base(final AgentInvocationAuditEvent event) {
+        return String.format("schema=%s type=%s request=%s tenant=%s subject=%s apiKeyId=%s selector=%s rule=%s "
+                        + "configuration=%s policy=%s target=%s decision=%s outcome=%s reason=%s status=%s attempt=%s elapsedMs=%s "
+                        + "provider=%s clientProtocol=%s targetProtocol=%s requestedModel=%s resolvedModel=%s usage=%s usageTotals=%s",
                 event.getSchemaVersion(), event.getRecordType(), event.getRequestId(), event.getTenant().orElse(null),
                 event.getSubject().orElse(null), event.getApiKeyId().orElse(null), event.getSelectorId().orElse(null),
                 event.getRuleId().orElse(null), event.getConfigurationVersion(), event.getPolicyVersion(), event.getTarget().orElse(null),
                 event.getDecision(), event.getOutcome(), event.getReason(), event.getHttpStatus().orElse(null), event.getAttempt().orElse(null),
                 event.getElapsedMillis(), event.getProvider().orElse(null), event.getClientProtocol().orElse(null),
                 event.getTargetProtocol().orElse(null), event.getRequestedModel().orElse(null), event.getResolvedModel().orElse(null),
-                event.getUsage().orElse(null), event.getUsageTotals().orElse(null), event.getTimestamp()));
+                event.getUsage().orElse(null), event.getUsageTotals().orElse(null));
+    }
+
+    /**
+     * The fallback facts of the record, or an empty part when the record carries none.
+     *
+     * <p>The facts are only appended when the record carries them, so a record without a
+     * fallback does not report the fallback fields as absent values.</p>
+     *
+     * @param event the audited record
+     * @return the fallback part of the line, or an empty string
+     */
+    private static String fallback(final AgentInvocationAuditEvent event) {
+        return event.getFallbackFacts().map(facts -> String.format(
+                " fallbackFromProvider=%s%s fallbackToProvider=%s%s fallbackReason=%s",
+                facts.fromProvider(), optionalField("fallbackFromModel", facts.fromModel()),
+                facts.toProvider(), optionalField("fallbackToModel", facts.toModel()), facts.reason().name()))
+                .orElse("");
+    }
+
+    private static String optionalField(final String name, final String value) {
+        return Objects.isNull(value) ? "" : " " + name + "=" + value;
     }
 }

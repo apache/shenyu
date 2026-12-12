@@ -21,9 +21,13 @@ import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiCallOutcome;
+import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.common.metrics.AiAttemptRoute;
 import org.apache.shenyu.common.metrics.AiUsage;
+import org.apache.shenyu.common.metrics.AgentMcpCallObserver;
+import org.apache.shenyu.common.metrics.AgentMcpTerminalEvent;
+import org.apache.shenyu.common.metrics.AgentMcpTerminalObserver;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -55,6 +59,8 @@ class AgentInvocationAuditBridgeTest {
         primary.finish(SignalType.ON_ERROR, AiCallOutcome.ERROR);
         AiRequestObservation.Attempt fallback = observation.startAttempt(observation.getContext().withTarget("fallback", "chat", null),
                 AiAttemptEvent.Kind.FALLBACK, "openai", "chat", false);
+        fallback.fallbackFacts(new AiFallbackFacts("openai", "upstream-model", "anthropic", "claude-model",
+                AiFallbackFacts.Reason.UPSTREAM_STATUS));
         fallback.status(200);
         fallback.finish(SignalType.ON_COMPLETE, null);
         observation.finish(SignalType.ON_COMPLETE, 200);
@@ -76,6 +82,17 @@ class AgentInvocationAuditBridgeTest {
         assertEquals("upstream-model", records.get(0).getResolvedModel().orElseThrow());
         assertEquals(3L, records.get(0).getUsage().orElseThrow().promptTokens());
         assertEquals(1, records.get(2).getUsageTotals().orElseThrow().reportedAttemptCount());
+        // The attempt that failed was published before the fallback decision, so it carries no facts.
+        assertTrue(records.get(0).getFallbackFacts().isEmpty());
+        // The attempt that started the fallback carries the transition facts.
+        final AiFallbackFacts facts = records.get(1).getFallbackFacts().orElseThrow();
+        assertEquals("openai", facts.fromProvider());
+        assertEquals("upstream-model", facts.fromModel());
+        assertEquals("anthropic", facts.toProvider());
+        assertEquals("claude-model", facts.toModel());
+        assertEquals(AiFallbackFacts.Reason.UPSTREAM_STATUS, facts.reason());
+        // The logical record describes the request, not one transition.
+        assertTrue(records.get(2).getFallbackFacts().isEmpty());
     }
 
     @Test
@@ -110,6 +127,18 @@ class AgentInvocationAuditBridgeTest {
         }), context("one"));
         observation.finish(SignalType.ON_COMPLETE, 200);
         assertEquals(1, delivered.get());
+    }
+
+    @Test
+    void theMcpPathCarriesNoFallbackFacts() {
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentMcpTerminalObserver observer = AgentInvocationAuditBridge.mcp(null, records::add);
+        AgentRequestContext context = new AgentRequestContext("mcp-request", "mcp", "selector", "rule")
+                .withConfigurationVersion(7);
+        observer.record(new AgentMcpTerminalEvent(context, AgentMcpCallObserver.Outcome.SUCCESS, 12L, 200));
+        observer.recordAttempt(new AgentMcpTerminalEvent(context, AgentMcpCallObserver.Outcome.SUCCESS, 12L, 200));
+        assertEquals(2, records.size());
+        assertTrue(records.stream().allMatch(event -> event.getFallbackFacts().isEmpty()));
     }
 
     private AgentRequestContext context(final String id) {
