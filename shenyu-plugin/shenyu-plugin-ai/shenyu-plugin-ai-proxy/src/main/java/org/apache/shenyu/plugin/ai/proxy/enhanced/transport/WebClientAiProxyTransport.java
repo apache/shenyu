@@ -37,14 +37,18 @@ import reactor.netty.http.client.PrematureCloseException;
 
 import javax.net.ssl.SSLException;
 import java.io.IOException;
+import java.net.URI;
 import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
 
 /**
  * AI transport implemented with Spring WebClient.
@@ -53,6 +57,25 @@ public final class WebClientAiProxyTransport implements AiProxyTransport {
 
     private static final String POOL_ACQUIRE_TIMEOUT_EXCEPTION_NAME =
             "reactor.netty.internal.shaded.reactor.pool.PoolAcquireTimeoutException";
+
+    private static final int HTTP_ERROR_STATUS_THRESHOLD = 400;
+
+    /**
+     * A method this transport can send is an HTTP token, so a method carrying a space or a
+     * control character is refused before the attempt is registered.
+     */
+    private static final Pattern HTTP_METHOD_TOKEN = Pattern.compile("[A-Za-z0-9!#$%&'*+.^_`|~-]+");
+
+    /**
+     * The destination schemes this transport can send. A request to another scheme is
+     * refused before the attempt is registered.
+     */
+    private static final Set<String> SUPPORTED_SCHEMES = Set.of("http", "https");
+
+    /**
+     * The highest port a destination may name. A port above it cannot be connected to.
+     */
+    private static final int MAX_PORT = 65535;
 
     private static final boolean OTEL_AVAILABLE = ClassUtils.isPresent(
             "io.opentelemetry.api.trace.Span", WebClientAiProxyTransport.class.getClassLoader());
@@ -114,11 +137,115 @@ public final class WebClientAiProxyTransport implements AiProxyTransport {
     }
 
     @Override
+    public void precheck(final AiUpstreamRequest request) {
+        verifyRequestPresent(request);
+        // Preserve the 413 when the method or destination is also invalid.
+        if (exceedsMaxRequestBytes(request)) {
+            throw requestTooLarge();
+        }
+        verifySendable(request);
+    }
+
+    private static void verifyRequestPresent(final AiUpstreamRequest request) {
+        if (Objects.isNull(request)) {
+            throw new AiProxyException(AiProxyException.Kind.LOCAL_REQUEST_REJECTION, "AI upstream request must not be null", null);
+        }
+    }
+
+    /**
+     * Verify that the request can be sent as declared.
+     *
+     * <p>A method or a destination this transport cannot send is knowable without
+     * contacting the upstream, so it is refused here rather than after the attempt has
+     * been registered. The same check guards every path that sends a request, so a
+     * request cannot be sent through one path and refused through another.</p>
+     *
+     * <p>A refusal of the request itself keeps the status the gateway reported for it
+     * before the refusal became knowable, and a refusal of the destination keeps the
+     * status the gateway reported for that destination. The two differ because the
+     * gateway could not build a request at all in the first case, and could not reach
+     * the destination in the second.</p>
+     *
+     * @param request the request to send
+     */
+    private static void verifySendable(final AiUpstreamRequest request) {
+        verifyMethod(request.getMethod());
+        verifyUri(request.getUri());
+    }
+
+    /**
+     * Verify that the request declares a method this transport can send.
+     *
+     * <p>A method the transport cannot send is refused here, before the attempt is
+     * registered, because it is knowable without contacting the upstream. An HTTP method
+     * is a token, so a method carrying a space or a control character cannot form a
+     * request line and is refused. A method that is a valid token but unknown to the
+     * upstream is still sent: the upstream answers such a method, and that answer is an
+     * upstream fact rather than a local refusal.</p>
+     *
+     * <p>A request that declares no method at all is a request the gateway could not
+     * build, and keeps the internal error status the gateway reported for such a request.
+     * A method that is present but unusable is a malformed address the gateway had to
+     * send, and keeps the bad gateway status the gateway reported for a destination it
+     * could not reach.</p>
+     *
+     * @param method the declared HTTP method
+     */
+    private static void verifyMethod(final String method) {
+        if (Objects.isNull(method)) {
+            throw new AiProxyException(AiProxyException.Kind.LOCAL_REQUEST_REJECTION, "AI upstream request must declare an HTTP method", null);
+        }
+        if (method.isBlank() || !HTTP_METHOD_TOKEN.matcher(method).matches()) {
+            throw new AiProxyException(AiProxyException.Kind.LOCAL_DESTINATION_REJECTION, "AI upstream request declares an unknown HTTP method", null);
+        }
+    }
+
+    /**
+     * Verify that the request declares a destination this transport can send.
+     *
+     * <p>A destination without a host, with a scheme this transport does not speak or
+     * with a port outside the transport port range is refused here, because it is
+     * knowable without contacting the upstream.</p>
+     *
+     * @param uri the declared destination
+     */
+    private static void verifyUri(final URI uri) {
+        if (Objects.isNull(uri) || !uri.isAbsolute()) {
+            throw new AiProxyException(AiProxyException.Kind.LOCAL_DESTINATION_REJECTION, "AI upstream request must declare an absolute destination", null);
+        }
+        if (Objects.isNull(uri.getHost()) || uri.getHost().isBlank()) {
+            throw new AiProxyException(AiProxyException.Kind.LOCAL_DESTINATION_REJECTION, "AI upstream request must declare a destination host", null);
+        }
+        if (!SUPPORTED_SCHEMES.contains(Objects.toString(uri.getScheme(), "").toLowerCase(Locale.ROOT))) {
+            throw new AiProxyException(AiProxyException.Kind.LOCAL_DESTINATION_REJECTION, "AI upstream request must declare an HTTP destination", null);
+        }
+        verifyPort(uri.getPort());
+    }
+
+    /**
+     * Verify that the destination names a port the transport can connect to.
+     *
+     * <p>A port outside the port range is refused here, because the connection would fail
+     * before the request reached the upstream. A port the transport can connect to but
+     * nothing listens on is a connection failure that happens after the attempt started,
+     * and it stays an attempt.</p>
+     *
+     * @param port the declared port, or a negative value when the destination names none
+     */
+    private static void verifyPort(final int port) {
+        if (port < 0) {
+            return;
+        }
+        if (port == 0 || port > MAX_PORT) {
+            throw new AiProxyException(AiProxyException.Kind.LOCAL_DESTINATION_REJECTION, "AI upstream request must declare a reachable destination port", null);
+        }
+    }
+
+    @Override
     public Mono<AiUpstreamResponse> execute(final AiUpstreamRequest request) {
         return Mono.deferContextual(context -> {
-            if (exceedsMaxRequestBytes(request)) {
-                return Mono.error(requestTooLarge());
-            }
+            // Keep the same rejection order, with errors delivered through the publisher.
+            precheck(request);
             final Map<String, String> trace = OTEL_AVAILABLE ? AiOutboundTraceContext.headers(context) : Map.of();
             final WebClient.RequestBodySpec spec = prepare(webClient, request).headers(headers -> {
                 headers.remove("traceparent");
@@ -137,6 +264,11 @@ public final class WebClientAiProxyTransport implements AiProxyTransport {
         if (Objects.isNull(streamingClient)) {
             return AiProxyTransport.super.prepareStreaming(request, body);
         }
+        verifyRequestPresent(request);
+        // Check the declared length before the attempt is registered, and before the method
+        // and the destination, so that a request that is both too large and unsendable keeps
+        // the size status the gateway reported for it.
+        // Failures detected after subscription are reported on the upload publisher.
         final long limit = maxRequestBytes > 0 ? Math.min(AiProxyBodies.MAX_BODY_BYTES, maxRequestBytes) : AiProxyBodies.MAX_BODY_BYTES;
         final HttpHeaders headers = new HttpHeaders();
         request.getHeaders().forEach(headers::put);
@@ -144,6 +276,7 @@ public final class WebClientAiProxyTransport implements AiProxyTransport {
         if (length > limit) {
             throw requestTooLarge();
         }
+        verifySendable(request);
         final AtomicBoolean sent = new AtomicBoolean();
         return Mono.defer(() -> {
             if (!sent.compareAndSet(false, true)) {
@@ -181,7 +314,7 @@ public final class WebClientAiProxyTransport implements AiProxyTransport {
     private Mono<AiUpstreamResponse> exchange(final WebClient.RequestHeadersSpec<?> headersSpec) {
         return headersSpec
                 .retrieve()
-                .onRawStatus(status -> status >= 400, response -> Mono.empty())
+                .onRawStatus(status -> status >= HTTP_ERROR_STATUS_THRESHOLD, response -> Mono.empty())
                 .toEntityFlux(DataBuffer.class)
                 .timeout(
                         responseHeaderTimeout,
