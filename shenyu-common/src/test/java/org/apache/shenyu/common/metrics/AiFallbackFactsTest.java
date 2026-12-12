@@ -31,6 +31,30 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AiFallbackFactsTest {
 
     @Test
+    void classifiesATransportFailureAsATransitionOfTheTransport() {
+        assertEquals(AiFallbackFacts.Reason.UPSTREAM_TRANSPORT,
+                AiFallbackFacts.Reason.classify(true, false));
+    }
+
+    @Test
+    void classifiesARejectedCredentialAsACredentialTransition() {
+        assertEquals(AiFallbackFacts.Reason.CREDENTIAL_FAILURE,
+                AiFallbackFacts.Reason.classify(false, true));
+    }
+
+    @Test
+    void classifiesAnUpstreamStatusAsAStatusTransition() {
+        assertEquals(AiFallbackFacts.Reason.UPSTREAM_STATUS,
+                AiFallbackFacts.Reason.classify(false, false));
+    }
+
+    @Test
+    void aTransportFailureWinsOverACredentialFailure() {
+        assertEquals(AiFallbackFacts.Reason.UPSTREAM_TRANSPORT,
+                AiFallbackFacts.Reason.classify(true, true));
+    }
+
+    @Test
     void keepsBothTargetsAndTheBoundedReason() {
         final AiFallbackFacts facts = new AiFallbackFacts("openai", "gpt-a", "anthropic", "claude-b",
                 AiFallbackFacts.Reason.UPSTREAM_STATUS);

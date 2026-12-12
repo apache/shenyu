@@ -57,6 +57,31 @@ public record AiAttemptEvent(AgentRequestContext context, int attemptNumber, Kin
     }
 
     /**
+     * Preserve the previous canonical constructor for callers that were compiled against it.
+     *
+     * <p>The canonical constructor of this record grew a component, so a client that was
+     * compiled against the previous signature would fail to link against it. This overload keeps
+     * that signature alive and reports no fallback facts.</p>
+     *
+     * @param context trusted request
+     * @param attemptNumber attempt sequence
+     * @param kind selection phase
+     * @param route resolved route
+     * @param streaming selected mode
+     * @param outcome outcome
+     * @param httpStatus received status
+     * @param elapsedMillis elapsed time
+     * @param usage observed usage
+     * @param completion independent stream completion evidence
+     */
+    public AiAttemptEvent(final AgentRequestContext context, final int attemptNumber, final Kind kind,
+                          final AiAttemptRoute route, final boolean streaming,
+                          final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis, final AiUsage usage,
+                          final AiStreamCompletion completion) {
+        this(context, attemptNumber, kind, route, streaming, outcome, httpStatus, elapsedMillis, usage, completion, null);
+    }
+
+    /**
      * Preserve the original attempt contract without inventing its unknown native protocol.
      * @param context trusted request
      * @param attemptNumber attempt sequence

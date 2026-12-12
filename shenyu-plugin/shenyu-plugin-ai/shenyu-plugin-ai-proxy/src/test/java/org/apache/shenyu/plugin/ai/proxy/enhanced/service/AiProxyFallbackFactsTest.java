@@ -23,6 +23,7 @@ import org.apache.shenyu.common.metrics.AiCallOutcome;
 import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.apache.shenyu.common.metrics.AiTerminalEvent;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
@@ -139,21 +140,34 @@ class AiProxyFallbackFactsTest {
     void aFailedFallbackPreparationCreatesNoFallbackAttempt() throws InterruptedException {
         final Sink sink = new Sink();
         final AtomicInteger calls = new AtomicInteger();
+        // Every upstream call fails, so the request reaches the fallback and fails there.
         final AiProxyEngine engine = engine(request -> {
             calls.incrementAndGet();
-            return Mono.just(response(calls.incrementAndGet() <= FAILURES_BEFORE_FALLBACK ? 503 : 200,
-                    Flux.just(bytes("{}"))));
+            return Mono.just(response(503, Flux.just(bytes("{}"))));
         }, sink);
-        final AiCommonConfig unsupported = config("fallback-model");
-        unsupported.setProvider("unsupported-provider");
-        StepVerifier.create(engine.execute(BODY, config("primary-model"), Optional.of(unsupported),
+        final AiCommonConfig invalidFallback = config("fallback-model");
+        invalidFallback.setMaxTokens(0);
+        StepVerifier.create(engine.execute(BODY, config("primary-model"), Optional.of(invalidFallback),
                         result -> result.getBody().then()))
-                .expectError()
+                .expectErrorSatisfies(this::assertFallbackPreparationFailure)
                 .verify();
         assertTrue(sink.finished.await(5, TimeUnit.SECONDS));
         // The fallback target could not be prepared, so no fallback attempt and no facts exist.
+        // The attempts that ran before the fallback was prepared are still reported, so an
+        // unusable fallback target does not hide the upstream attempts that really happened.
+        assertEquals(FAILURES_BEFORE_FALLBACK, calls.get());
+        assertEquals(FAILURES_BEFORE_FALLBACK, sink.attempts.size());
+        assertEquals(AiAttemptEvent.Kind.PRIMARY, sink.attempts.get(0).kind());
+        assertEquals(AiAttemptEvent.Kind.RETRY, sink.attempts.get(1).kind());
         assertTrue(sink.attempts.stream().noneMatch(attempt -> attempt.kind() == AiAttemptEvent.Kind.FALLBACK));
         assertTrue(sink.attempts.stream().allMatch(attempt -> Objects.isNull(attempt.fallbackFacts())));
+    }
+
+    private void assertFallbackPreparationFailure(final Throwable error) {
+        assertTrue(error instanceof AiProxyException);
+        assertEquals(AiProxyException.Kind.PROVIDER, ((AiProxyException) error).getKind());
+        assertEquals("Invalid AI provider configuration", error.getMessage());
+        assertEquals("maxTokens.nonPositive", error.getCause().getMessage());
     }
 
     @Test

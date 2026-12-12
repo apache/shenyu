@@ -320,13 +320,8 @@ public final class AiAttemptOrchestrator {
      * @return bounded shared reason
      */
     private static AiFallbackFacts.Reason sharedFallbackReason(final Throwable error) {
-        if (error instanceof AiTransportException) {
-            return AiFallbackFacts.Reason.UPSTREAM_TRANSPORT;
-        }
-        if (error instanceof AiUpstreamStatusException statusFailure && statusFailure.credentialFailure()) {
-            return AiFallbackFacts.Reason.CREDENTIAL_FAILURE;
-        }
-        return AiFallbackFacts.Reason.UPSTREAM_STATUS;
+        return AiFallbackFacts.Reason.classify(error instanceof AiTransportException,
+                error instanceof AiUpstreamStatusException statusFailure && statusFailure.credentialFailure());
     }
 
     /**
@@ -340,13 +335,15 @@ public final class AiAttemptOrchestrator {
     }
 
     private static AiProxyAttemptEvent.Reason fallbackReason(final Throwable error) {
-        if (error instanceof AiTransportException) {
-            return AiProxyAttemptEvent.Reason.FALLBACK_TRANSPORT;
+        final AiFallbackFacts.Reason shared = sharedFallbackReason(error);
+        switch (shared) {
+            case UPSTREAM_TRANSPORT:
+                return AiProxyAttemptEvent.Reason.FALLBACK_TRANSPORT;
+            case CREDENTIAL_FAILURE:
+                return AiProxyAttemptEvent.Reason.FALLBACK_CREDENTIAL;
+            default:
+                return AiProxyAttemptEvent.Reason.FALLBACK_STATUS;
         }
-        if (error instanceof AiUpstreamStatusException statusFailure && statusFailure.credentialFailure()) {
-            return AiProxyAttemptEvent.Reason.FALLBACK_CREDENTIAL;
-        }
-        return AiProxyAttemptEvent.Reason.FALLBACK_STATUS;
     }
 
     private static boolean fallbackProviderDeclaredReplaySafe(final AiAttemptPlan plan) {
