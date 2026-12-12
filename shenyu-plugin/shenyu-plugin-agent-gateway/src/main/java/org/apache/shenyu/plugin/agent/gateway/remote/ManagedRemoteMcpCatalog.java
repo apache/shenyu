@@ -356,7 +356,8 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     private void scheduleNext(final ControlUpdate update, final AgentGatewayAggregationConfig config, final Duration delay) {
         cancelNextRefresh();
-        if (!config.servers().isEmpty() && lifecycle.diagnosticsState().cleanupFailures().isEmpty()) {
+        // Cleanup diagnostics include historical failures. The lifecycle enforces the live quarantine limit.
+        if (!config.servers().isEmpty()) {
             nextRefreshAt = timer.now(TimeUnit.MILLISECONDS) + delay.toMillis();
             ControlUpdate scheduled = new ControlUpdate(update.sequence(), update.source());
             nextRefresh = timer.schedule(() -> enqueueScheduled(scheduled), delay.toMillis(), TimeUnit.MILLISECONDS);

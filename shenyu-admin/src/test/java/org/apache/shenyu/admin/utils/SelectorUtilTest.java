@@ -27,8 +27,8 @@ import org.apache.shenyu.common.enums.OperatorEnum;
 import org.apache.shenyu.common.enums.ParamTypeEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.SelectorTypeEnum;
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
@@ -46,13 +46,13 @@ public class SelectorUtilTest {
 
         List<DivideUpstream> result = SelectorUtil.buildDivideUpstream(selectorDO, PluginEnum.DIVIDE.getName());
 
-        Assert.assertNotNull(result);
-        Assert.assertEquals(1, result.size());
-        Assert.assertEquals("localhost", result.get(0).getUpstreamHost());
-        Assert.assertEquals("http", result.get(0).getProtocol());
-        Assert.assertEquals("http://localhost:8080", result.get(0).getUpstreamUrl());
-        Assert.assertEquals(50, result.get(0).getWeight());
-        Assert.assertEquals(100, result.get(0).getWarmup());
+        Assertions.assertNotNull(result);
+        Assertions.assertEquals(1, result.size());
+        Assertions.assertEquals("localhost", result.get(0).getUpstreamHost());
+        Assertions.assertEquals("http", result.get(0).getProtocol());
+        Assertions.assertEquals("http://localhost:8080", result.get(0).getUpstreamUrl());
+        Assertions.assertEquals(50, result.get(0).getWeight());
+        Assertions.assertEquals(100, result.get(0).getWarmup());
     }
 
     @Test
@@ -63,8 +63,8 @@ public class SelectorUtilTest {
 
         List<DivideUpstream> result = SelectorUtil.buildDivideUpstream(selectorDO, PluginEnum.DIVIDE.getName());
 
-        Assert.assertNotNull(result);
-        Assert.assertTrue(result.isEmpty());
+        Assertions.assertNotNull(result);
+        Assertions.assertTrue(result.isEmpty());
     }
 
     @Test
@@ -75,8 +75,8 @@ public class SelectorUtilTest {
 
         List<DivideUpstream> result = SelectorUtil.buildDivideUpstream(selectorDO, PluginEnum.DIVIDE.getName());
 
-        Assert.assertNotNull(result);
-        Assert.assertTrue(result.isEmpty());
+        Assertions.assertNotNull(result);
+        Assertions.assertTrue(result.isEmpty());
     }
 
     @Test
@@ -87,14 +87,15 @@ public class SelectorUtilTest {
 
         List<DivideUpstream> result = SelectorUtil.buildDivideUpstream(selectorDO, "other-plugin");
 
-        Assert.assertNotNull(result);
-        Assert.assertTrue(result.isEmpty());
+        Assertions.assertNotNull(result);
+        Assertions.assertTrue(result.isEmpty());
     }
 
-    @Test(expected = NullPointerException.class)
+    @Test
     public void testBuildDivideUpstreamWithNullSelectorDO() {
         // Test case: selectorDO is null - should throw NullPointerException
-        SelectorUtil.buildDivideUpstream(null, PluginEnum.DIVIDE.getName());
+        Assertions.assertThrows(NullPointerException.class,
+                () -> SelectorUtil.buildDivideUpstream(null, PluginEnum.DIVIDE.getName()));
     }
 
     @Test
@@ -105,8 +106,8 @@ public class SelectorUtilTest {
 
         List<DivideUpstream> result = SelectorUtil.buildDivideUpstream(selectorDO, null);
 
-        Assert.assertNotNull(result);
-        Assert.assertTrue(result.isEmpty());
+        Assertions.assertNotNull(result);
+        Assertions.assertTrue(result.isEmpty());
     }
 
     @Test
@@ -119,10 +120,10 @@ public class SelectorUtilTest {
 
         List<DivideUpstream> result = SelectorUtil.buildDivideUpstream(selectorDO, PluginEnum.DIVIDE.getName());
 
-        Assert.assertNotNull(result);
-        Assert.assertEquals(2, result.size());
-        Assert.assertEquals("host1", result.get(0).getUpstreamHost());
-        Assert.assertEquals("host2", result.get(1).getUpstreamHost());
+        Assertions.assertNotNull(result);
+        Assertions.assertEquals(2, result.size());
+        Assertions.assertEquals("host1", result.get(0).getUpstreamHost());
+        Assertions.assertEquals("host2", result.get(1).getUpstreamHost());
     }
 
     @Test
@@ -133,25 +134,25 @@ public class SelectorUtilTest {
 
         SelectorDTO result = SelectorUtil.buildSelectorDTO(contextPath, pluginId);
 
-        Assert.assertNotNull(result);
-        Assert.assertEquals(contextPath, result.getName());
-        Assert.assertEquals(pluginId, result.getPluginId());
-        Assert.assertEquals(Long.valueOf(SelectorTypeEnum.CUSTOM_FLOW.getCode()), Long.valueOf(result.getType()));
-        Assert.assertEquals(Long.valueOf(MatchModeEnum.AND.getCode()), Long.valueOf(result.getMatchMode()));
-        Assert.assertTrue(result.getEnabled());
-        Assert.assertTrue(result.getLogged());
-        Assert.assertTrue(result.getContinued());
-        Assert.assertFalse(result.getMatchRestful());
-        Assert.assertEquals(Long.valueOf(1), Long.valueOf(result.getSort()));
+        Assertions.assertNotNull(result);
+        Assertions.assertEquals(contextPath, result.getName());
+        Assertions.assertEquals(pluginId, result.getPluginId());
+        Assertions.assertEquals(Long.valueOf(SelectorTypeEnum.CUSTOM_FLOW.getCode()), Long.valueOf(result.getType()));
+        Assertions.assertEquals(Long.valueOf(MatchModeEnum.AND.getCode()), Long.valueOf(result.getMatchMode()));
+        Assertions.assertTrue(result.getEnabled());
+        Assertions.assertTrue(result.getLogged());
+        Assertions.assertTrue(result.getContinued());
+        Assertions.assertFalse(result.getMatchRestful());
+        Assertions.assertEquals(Long.valueOf(1), Long.valueOf(result.getSort()));
 
         // Check selector conditions
-        Assert.assertNotNull(result.getSelectorConditions());
-        Assert.assertEquals(1, result.getSelectorConditions().size());
+        Assertions.assertNotNull(result.getSelectorConditions());
+        Assertions.assertEquals(1, result.getSelectorConditions().size());
         SelectorConditionDTO condition = result.getSelectorConditions().get(0);
-        Assert.assertEquals(ParamTypeEnum.URI.getName(), condition.getParamType());
-        Assert.assertEquals("/", condition.getParamName());
-        Assert.assertEquals(OperatorEnum.STARTS_WITH.getAlias(), condition.getOperator());
-        Assert.assertEquals(contextPath + Constants.PATH_SEPARATOR, condition.getParamValue());
+        Assertions.assertEquals(ParamTypeEnum.URI.getName(), condition.getParamType());
+        Assertions.assertEquals("/", condition.getParamName());
+        Assertions.assertEquals(OperatorEnum.STARTS_WITH.getAlias(), condition.getOperator());
+        Assertions.assertEquals(contextPath + Constants.PATH_SEPARATOR, condition.getParamValue());
     }
 
     @Test
@@ -159,10 +160,10 @@ public class SelectorUtilTest {
         // Test with null inputs
         SelectorDTO result = SelectorUtil.buildSelectorDTO(null, null);
 
-        Assert.assertNotNull(result);
-        Assert.assertNull(result.getName());
-        Assert.assertNull(result.getPluginId());
-        Assert.assertNotNull(result.getSelectorConditions());
+        Assertions.assertNotNull(result);
+        Assertions.assertNull(result.getName());
+        Assertions.assertNull(result.getPluginId());
+        Assertions.assertNotNull(result.getSelectorConditions());
     }
 
     @Test
@@ -170,12 +171,12 @@ public class SelectorUtilTest {
         // Test with empty inputs
         SelectorDTO result = SelectorUtil.buildSelectorDTO("", "");
 
-        Assert.assertNotNull(result);
-        Assert.assertEquals("", result.getName());
-        Assert.assertEquals("", result.getPluginId());
-        Assert.assertNotNull(result.getSelectorConditions());
-        Assert.assertEquals(1, result.getSelectorConditions().size());
-        Assert.assertEquals(Constants.PATH_SEPARATOR, result.getSelectorConditions().get(0).getParamValue());
+        Assertions.assertNotNull(result);
+        Assertions.assertEquals("", result.getName());
+        Assertions.assertEquals("", result.getPluginId());
+        Assertions.assertNotNull(result.getSelectorConditions());
+        Assertions.assertEquals(1, result.getSelectorConditions().size());
+        Assertions.assertEquals(Constants.PATH_SEPARATOR, result.getSelectorConditions().get(0).getParamValue());
     }
 
     @Test
@@ -185,15 +186,15 @@ public class SelectorUtilTest {
 
         SelectorDTO result = SelectorUtil.buildDefaultSelectorDTO(name);
 
-        Assert.assertNotNull(result);
-        Assert.assertEquals(name, result.getName());
-        Assert.assertEquals(Long.valueOf(SelectorTypeEnum.CUSTOM_FLOW.getCode()), Long.valueOf(result.getType()));
-        Assert.assertEquals(Long.valueOf(MatchModeEnum.AND.getCode()), Long.valueOf(result.getMatchMode()));
-        Assert.assertTrue(result.getEnabled());
-        Assert.assertTrue(result.getLogged());
-        Assert.assertTrue(result.getContinued());
-        Assert.assertFalse(result.getMatchRestful());
-        Assert.assertEquals(Long.valueOf(1), Long.valueOf(result.getSort()));
+        Assertions.assertNotNull(result);
+        Assertions.assertEquals(name, result.getName());
+        Assertions.assertEquals(Long.valueOf(SelectorTypeEnum.CUSTOM_FLOW.getCode()), Long.valueOf(result.getType()));
+        Assertions.assertEquals(Long.valueOf(MatchModeEnum.AND.getCode()), Long.valueOf(result.getMatchMode()));
+        Assertions.assertTrue(result.getEnabled());
+        Assertions.assertTrue(result.getLogged());
+        Assertions.assertTrue(result.getContinued());
+        Assertions.assertFalse(result.getMatchRestful());
+        Assertions.assertEquals(Long.valueOf(1), Long.valueOf(result.getSort()));
     }
 
     @Test
@@ -201,15 +202,15 @@ public class SelectorUtilTest {
         // Test with null name
         SelectorDTO result = SelectorUtil.buildDefaultSelectorDTO(null);
 
-        Assert.assertNotNull(result);
-        Assert.assertNull(result.getName());
-        Assert.assertEquals(Long.valueOf(SelectorTypeEnum.CUSTOM_FLOW.getCode()), Long.valueOf(result.getType()));
-        Assert.assertEquals(Long.valueOf(MatchModeEnum.AND.getCode()), Long.valueOf(result.getMatchMode()));
-        Assert.assertTrue(result.getEnabled());
-        Assert.assertTrue(result.getLogged());
-        Assert.assertTrue(result.getContinued());
-        Assert.assertFalse(result.getMatchRestful());
-        Assert.assertEquals(Long.valueOf(1), Long.valueOf(result.getSort()));
+        Assertions.assertNotNull(result);
+        Assertions.assertNull(result.getName());
+        Assertions.assertEquals(Long.valueOf(SelectorTypeEnum.CUSTOM_FLOW.getCode()), Long.valueOf(result.getType()));
+        Assertions.assertEquals(Long.valueOf(MatchModeEnum.AND.getCode()), Long.valueOf(result.getMatchMode()));
+        Assertions.assertTrue(result.getEnabled());
+        Assertions.assertTrue(result.getLogged());
+        Assertions.assertTrue(result.getContinued());
+        Assertions.assertFalse(result.getMatchRestful());
+        Assertions.assertEquals(Long.valueOf(1), Long.valueOf(result.getSort()));
     }
 
     @Test
@@ -217,15 +218,15 @@ public class SelectorUtilTest {
         // Test with empty name
         SelectorDTO result = SelectorUtil.buildDefaultSelectorDTO("");
 
-        Assert.assertNotNull(result);
-        Assert.assertEquals("", result.getName());
-        Assert.assertEquals(Long.valueOf(SelectorTypeEnum.CUSTOM_FLOW.getCode()), Long.valueOf(result.getType()));
-        Assert.assertEquals(Long.valueOf(MatchModeEnum.AND.getCode()), Long.valueOf(result.getMatchMode()));
-        Assert.assertTrue(result.getEnabled());
-        Assert.assertTrue(result.getLogged());
-        Assert.assertTrue(result.getContinued());
-        Assert.assertFalse(result.getMatchRestful());
-        Assert.assertEquals(Long.valueOf(1), Long.valueOf(result.getSort()));
+        Assertions.assertNotNull(result);
+        Assertions.assertEquals("", result.getName());
+        Assertions.assertEquals(Long.valueOf(SelectorTypeEnum.CUSTOM_FLOW.getCode()), Long.valueOf(result.getType()));
+        Assertions.assertEquals(Long.valueOf(MatchModeEnum.AND.getCode()), Long.valueOf(result.getMatchMode()));
+        Assertions.assertTrue(result.getEnabled());
+        Assertions.assertTrue(result.getLogged());
+        Assertions.assertTrue(result.getContinued());
+        Assertions.assertFalse(result.getMatchRestful());
+        Assertions.assertEquals(Long.valueOf(1), Long.valueOf(result.getSort()));
     }
 
     @Test
@@ -235,13 +236,13 @@ public class SelectorUtilTest {
 
         List<SelectorConditionDTO> result = SelectorUtil.buildDefaultSelectorConditionDTO(contextPath);
 
-        Assert.assertNotNull(result);
-        Assert.assertEquals(1, result.size());
+        Assertions.assertNotNull(result);
+        Assertions.assertEquals(1, result.size());
         SelectorConditionDTO condition = result.get(0);
-        Assert.assertEquals(ParamTypeEnum.URI.getName(), condition.getParamType());
-        Assert.assertEquals("/", condition.getParamName());
-        Assert.assertEquals(OperatorEnum.STARTS_WITH.getAlias(), condition.getOperator());
-        Assert.assertEquals(contextPath + Constants.PATH_SEPARATOR, condition.getParamValue());
+        Assertions.assertEquals(ParamTypeEnum.URI.getName(), condition.getParamType());
+        Assertions.assertEquals("/", condition.getParamName());
+        Assertions.assertEquals(OperatorEnum.STARTS_WITH.getAlias(), condition.getOperator());
+        Assertions.assertEquals(contextPath + Constants.PATH_SEPARATOR, condition.getParamValue());
     }
 
     @Test
@@ -249,14 +250,14 @@ public class SelectorUtilTest {
         // Test with null context path - will concatenate with PATH_SEPARATOR
         List<SelectorConditionDTO> result = SelectorUtil.buildDefaultSelectorConditionDTO(null);
 
-        Assert.assertNotNull(result);
-        Assert.assertEquals(1, result.size());
+        Assertions.assertNotNull(result);
+        Assertions.assertEquals(1, result.size());
         SelectorConditionDTO condition = result.get(0);
-        Assert.assertEquals(ParamTypeEnum.URI.getName(), condition.getParamType());
-        Assert.assertEquals("/", condition.getParamName());
-        Assert.assertEquals(OperatorEnum.STARTS_WITH.getAlias(), condition.getOperator());
+        Assertions.assertEquals(ParamTypeEnum.URI.getName(), condition.getParamType());
+        Assertions.assertEquals("/", condition.getParamName());
+        Assertions.assertEquals(OperatorEnum.STARTS_WITH.getAlias(), condition.getOperator());
         // null + PATH_SEPARATOR results in "null/"
-        Assert.assertEquals("null" + Constants.PATH_SEPARATOR, condition.getParamValue());
+        Assertions.assertEquals("null" + Constants.PATH_SEPARATOR, condition.getParamValue());
     }
 
     @Test
@@ -264,13 +265,13 @@ public class SelectorUtilTest {
         // Test with empty context path
         List<SelectorConditionDTO> result = SelectorUtil.buildDefaultSelectorConditionDTO("");
 
-        Assert.assertNotNull(result);
-        Assert.assertEquals(1, result.size());
+        Assertions.assertNotNull(result);
+        Assertions.assertEquals(1, result.size());
         SelectorConditionDTO condition = result.get(0);
-        Assert.assertEquals(ParamTypeEnum.URI.getName(), condition.getParamType());
-        Assert.assertEquals("/", condition.getParamName());
-        Assert.assertEquals(OperatorEnum.STARTS_WITH.getAlias(), condition.getOperator());
-        Assert.assertEquals(Constants.PATH_SEPARATOR, condition.getParamValue());
+        Assertions.assertEquals(ParamTypeEnum.URI.getName(), condition.getParamType());
+        Assertions.assertEquals("/", condition.getParamName());
+        Assertions.assertEquals(OperatorEnum.STARTS_WITH.getAlias(), condition.getOperator());
+        Assertions.assertEquals(Constants.PATH_SEPARATOR, condition.getParamValue());
     }
 
     @Test
@@ -279,7 +280,7 @@ public class SelectorUtilTest {
         SelectorDO selectorDO = new SelectorDO();
         selectorDO.setHandle("invalid json");
 
-        Assert.assertThrows(RuntimeException.class,
+        Assertions.assertThrows(RuntimeException.class,
                 () -> SelectorUtil.buildDivideUpstream(selectorDO, PluginEnum.DIVIDE.getName()));
     }
 }

@@ -316,6 +316,27 @@ class ManagedRemoteMcpCatalogRefreshTest {
     }
 
     @Test
+    void quarantinedEndpointDoesNotStopFutureDirectoryRefreshes() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            VirtualTimeScheduler timer = VirtualTimeScheduler.create();
+            fixture.sessionCounter.set(0);
+            try (ManagedRemoteMcpCatalog catalog = catalog(fixture.endpoint, timer,
+                    target -> new RemoteServerBinding.Credential(target, "fixed-test-token"))) {
+                catalog.reload(config(fixture.endpoint, "v1")).block(WAIT);
+                fixture.failedDeletes.set(2);
+                timer.advanceTimeBy(Duration.ofSeconds(60));
+                await(() -> !catalog.diagnosticsState().lifecycle().cleanupFailures().isEmpty());
+                await(() -> catalog.refreshTiming().nextRefreshAt() == 120000L);
+                fixture.tool.set("replacement");
+                timer.advanceTimeBy(Duration.ofSeconds(60));
+                await(() -> catalog.refreshTiming().nextRefreshAt() == 180000L);
+                assertEquals(Set.of("orders.replacement"), definitions(catalog));
+                assertEquals(3, fixture.sessionCounter.get());
+            }
+        }
+    }
+
+    @Test
     void credentialRecoveryResolvesRotatedCredentialAfterCooldown() throws Exception {
         try (Fixture fixture = new Fixture()) {
             VirtualTimeScheduler timer = VirtualTimeScheduler.create();
@@ -602,6 +623,10 @@ class ManagedRemoteMcpCatalogRefreshTest {
 
         private final AtomicInteger status = new AtomicInteger(200);
 
+        private final AtomicInteger sessionCounter = new AtomicInteger(-1);
+
+        private final AtomicInteger failedDeletes = new AtomicInteger();
+
         private final AtomicReference<String> tool = new AtomicReference<>("lookup");
 
         private final AtomicReference<String> resource = new AtomicReference<>("status");
@@ -622,7 +647,7 @@ class ManagedRemoteMcpCatalogRefreshTest {
             server.createContext("/mcp", exchange -> {
                 try {
                     if ("DELETE".equals(exchange.getRequestMethod())) {
-                        exchange.sendResponseHeaders(204, -1);
+                        exchange.sendResponseHeaders(failedDeletes.getAndUpdate(count -> Math.max(0, count - 1)) > 0 ? 503 : 204, -1);
                         return;
                     }
                     if (status.get() != 200 || !authorization.get().equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
@@ -636,6 +661,9 @@ class ManagedRemoteMcpCatalogRefreshTest {
                     }
                     var result = json.createObjectNode();
                     if ("initialize".equals(request.path("method").asText())) {
+                        if (sessionCounter.get() >= 0) {
+                            exchange.getResponseHeaders().set("MCP-Session-Id", "refresh-" + sessionCounter.incrementAndGet());
+                        }
                         result.put("protocolVersion", "2025-06-18");
                         var capabilities = result.putObject("capabilities");
                         capabilities.putObject("tools");
