@@ -61,7 +61,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Regression coverage for the retry count of a request the transport refuses before any
+ * Regression coverage for a request the transport refuses before any
  * upstream attempt starts, and for the contrast case that really did reach the upstream.
  */
 class AiProxyLocalRefusalTest {
@@ -113,6 +113,11 @@ class AiProxyLocalRefusalTest {
                 .verifyComplete();
 
         assertEquals(1, upstreamCalls.get(), "the upstream must be contacted");
+        // A request that reached the upstream is the contrast case of a refusal: it produced
+        // exactly one attempt, and that attempt is the first one.
+        final AgentInvocationAuditEvent attempt = singleAttempt(audits);
+        assertEquals(Optional.of(1), attempt.getAttempt(), "the only attempt is the first one");
+        assertEquals("SUCCESS", attempt.getOutcome(), "the only attempt reached the upstream successfully");
         logicalRecord(audits);
     }
 
@@ -151,6 +156,10 @@ class AiProxyLocalRefusalTest {
                 .verifyComplete();
 
         assertEquals(1, upstreamCalls.get(), "the upstream must be contacted");
+        // The request was sent, so it is an attempt, exactly like a request with headers.
+        final AgentInvocationAuditEvent attempt = singleAttempt(audits);
+        assertEquals(Optional.of(1), attempt.getAttempt(), "the only attempt is the first one");
+        assertEquals("SUCCESS", attempt.getOutcome(), "the only attempt reached the upstream successfully");
         logicalRecord(audits);
     }
 
@@ -299,6 +308,16 @@ class AiProxyLocalRefusalTest {
         logicalRecord(audits);
         assertTrue(audits.stream().noneMatch(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.ATTEMPT),
                 "a request that never reached the upstream must not produce an attempt record");
+    }
+
+    private AgentInvocationAuditEvent singleAttempt(final List<AgentInvocationAuditEvent> audits) {
+        // The logical audit record is delivered after the call settles, so wait for it.
+        logicalRecord(audits);
+        final List<AgentInvocationAuditEvent> attempts = audits.stream()
+                .filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.ATTEMPT)
+                .toList();
+        assertEquals(1, attempts.size(), "exactly one attempt record is expected, but was: " + attempts);
+        return attempts.get(0);
     }
 
     private AgentInvocationAuditEvent logicalRecord(final List<AgentInvocationAuditEvent> audits) {
