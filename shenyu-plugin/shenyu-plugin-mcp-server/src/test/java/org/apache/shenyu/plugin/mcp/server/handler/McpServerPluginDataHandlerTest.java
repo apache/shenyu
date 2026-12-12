@@ -32,6 +32,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -616,6 +618,104 @@ class McpServerPluginDataHandlerTest {
         assertEquals(List.of(replacement), BaseDataCache.getInstance().obtainRuleData("selector-a"));
         assertNull(McpServerPluginDataHandler.CACHED_TOOL.get().obtainHandle(CacheKeyUtils.INST.getKey(stale)));
         assertNotNull(McpServerPluginDataHandler.CACHED_TOOL.get().obtainHandle(CacheKeyUtils.INST.getKey(replacement)));
+    }
+
+    @Test
+    void retriedDeleteWithOnlyRuleIdUsesTheOriginalRegistration() {
+        dataHandler.handlerSelector(selectorAt("/a/**", "selector-a"));
+        dataHandler.handlerSelector(selectorAt("/b/**", "selector-b"));
+        CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(
+                List.of(dataHandler), new SelectorMatchCache(), new RuleMatchCache());
+        RuleData original = toolRule("selector-a");
+        subscriber.onRuleSubscribe(original);
+        RuleData deletion = RuleData.builder().id(original.getId()).selectorId(original.getSelectorId())
+                .pluginName(original.getPluginName()).build();
+        doThrow(new IllegalStateException("removal failed")).doNothing()
+                .when(shenyuMcpServerManager).removeTool("/a", "moved-tool");
+
+        subscriber.unRuleSubscribe(deletion);
+        assertNotNull(McpServerPluginDataHandler.CACHED_TOOL.get().obtainHandle(CacheKeyUtils.INST.getKey(original)));
+
+        RuleData independent = toolRule("selector-b");
+        independent.setId("independent-rule");
+        subscriber.onRuleSubscribe(independent);
+        verify(shenyuMcpServerManager).addTool(eq("/b"), eq("moved-tool"), any(), any(), anyString());
+
+        subscriber.unRuleSubscribe(deletion);
+        verify(shenyuMcpServerManager, times(2)).removeTool("/a", "moved-tool");
+        assertNull(McpServerPluginDataHandler.CACHED_TOOL.get().obtainHandle(CacheKeyUtils.INST.getKey(original)));
+        assertNotNull(McpServerPluginDataHandler.CACHED_TOOL.get().obtainHandle(CacheKeyUtils.INST.getKey(independent)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"/b, /message", "/a, /rpc"})
+    void failedRuleRemovalDoesNotReplayDeletedToolAfterSelectorMoves(final String path, final String messageEndpoint) {
+        dataHandler.handlerSelector(selectorAt("/a/**", "selector-a"));
+        CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(
+                List.of(dataHandler), new SelectorMatchCache(), new RuleMatchCache());
+        RuleData original = toolRule("selector-a");
+        subscriber.onRuleSubscribe(original);
+        verify(shenyuMcpServerManager).addTool(eq("/a"), eq("moved-tool"), any(), any(), anyString());
+        RuleData deletion = RuleData.builder().id(original.getId()).selectorId(original.getSelectorId())
+                .pluginName(original.getPluginName()).build();
+        doThrow(new IllegalStateException("removal failed")).doNothing()
+                .when(shenyuMcpServerManager).removeTool("/a", "moved-tool");
+
+        subscriber.unRuleSubscribe(deletion);
+        assertNotNull(McpServerPluginDataHandler.CACHED_TOOL.get().obtainHandle(CacheKeyUtils.INST.getKey(original)));
+        SelectorData moved = selectorAt(path + "/**", "selector-a");
+        moved.setHandle("{\"messageEndpoint\":\"" + messageEndpoint + "\"}");
+        dataHandler.handlerSelector(moved);
+
+        verify(shenyuMcpServerManager).getOrCreateMcpServerTransport(path, messageEndpoint);
+        verify(shenyuMcpServerManager, times(1)).addTool(anyString(), eq("moved-tool"), any(), any(), anyString());
+        verify(shenyuMcpServerManager, times(1)).removeTool("/a", "moved-tool");
+
+        subscriber.unRuleSubscribe(deletion);
+
+        verify(shenyuMcpServerManager, times(2)).removeTool("/a", "moved-tool");
+        assertNull(McpServerPluginDataHandler.CACHED_TOOL.get().obtainHandle(CacheKeyUtils.INST.getKey(original)));
+    }
+
+    @Test
+    void retriedDisableKeepsThePreviousRegistrationUntilRemovalSucceeds() {
+        dataHandler.handlerSelector(selectorAt("/a/**", "selector-a"));
+        RuleData original = toolRule("selector-a");
+        dataHandler.handlerRule(original);
+        RuleData disabled = toolRule("selector-a");
+        disabled.setEnabled(false);
+        doThrow(new IllegalStateException("removal failed")).doNothing()
+                .when(shenyuMcpServerManager).removeTool("/a", "moved-tool");
+
+        assertThrows(IllegalStateException.class, () -> dataHandler.handlerRule(disabled));
+        assertNotNull(McpServerPluginDataHandler.CACHED_TOOL.get().obtainHandle(CacheKeyUtils.INST.getKey(original)));
+
+        dataHandler.handlerRule(disabled);
+        verify(shenyuMcpServerManager, times(2)).removeTool("/a", "moved-tool");
+        assertNull(McpServerPluginDataHandler.CACHED_TOOL.get().obtainHandle(CacheKeyUtils.INST.getKey(original)));
+    }
+
+    @Test
+    void retryingAMoveRegistersTheReplacementOnlyAfterRemovingTheOriginal() {
+        dataHandler.handlerSelector(selectorAt("/a/**", "selector-a"));
+        dataHandler.handlerSelector(selectorAt("/b/**", "selector-b"));
+        RuleData original = toolRule("selector-a");
+        dataHandler.handlerRule(original);
+        RuleData moved = toolRule("selector-b");
+        moved.setHandle("{\"name\":\"renamed-tool\",\"parameters\":[]}");
+        doThrow(new IllegalStateException("removal failed")).doNothing()
+                .when(shenyuMcpServerManager).removeTool("/a", "moved-tool");
+
+        assertThrows(IllegalStateException.class, () -> dataHandler.handlerRule(moved));
+        verify(shenyuMcpServerManager, never()).addTool(eq("/b"), eq("renamed-tool"), any(), any(), anyString());
+        assertNotNull(McpServerPluginDataHandler.CACHED_TOOL.get().obtainHandle(CacheKeyUtils.INST.getKey(original)));
+        assertNull(McpServerPluginDataHandler.CACHED_TOOL.get().obtainHandle(CacheKeyUtils.INST.getKey(moved)));
+
+        dataHandler.handlerRule(moved);
+        verify(shenyuMcpServerManager, times(2)).removeTool("/a", "moved-tool");
+        verify(shenyuMcpServerManager).addTool(eq("/b"), eq("renamed-tool"), any(), any(), anyString());
+        assertNull(McpServerPluginDataHandler.CACHED_TOOL.get().obtainHandle(CacheKeyUtils.INST.getKey(original)));
+        assertEquals("renamed-tool", McpServerPluginDataHandler.CACHED_TOOL.get().obtainHandle(CacheKeyUtils.INST.getKey(moved)).getName());
     }
 
     private SelectorData selectorAt(final String uriPattern, final String selectorId) {

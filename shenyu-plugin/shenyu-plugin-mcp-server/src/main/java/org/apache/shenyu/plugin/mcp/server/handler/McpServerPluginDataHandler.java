@@ -170,7 +170,6 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
             RuleData previous = rules.get(ruleData.getId());
             RuleData snapshot = RuleData.builder().id(ruleData.getId()).selectorId(ruleData.getSelectorId())
                     .name(ruleData.getName()).enabled(ruleData.getEnabled()).handle(ruleData.getHandle()).build();
-            rules.put(snapshot.getId(), snapshot);
             // an enabled -> disabled update arrives here, not through removeRule, so the tool
             // registered while the rule was enabled has to be revoked explicitly
             if (isRegistered(previous) && Boolean.FALSE.equals(snapshot.getEnabled())) {
@@ -178,6 +177,7 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
                 MetaDataCache.getInstance().clean();
             }
             registerTool(snapshot);
+            rules.put(snapshot.getId(), snapshot);
             return;
         }
         registerTool(ruleData);
@@ -193,11 +193,6 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
         }
         Optional.ofNullable(ruleData.getHandle()).ifPresent(s -> {
             ShenyuMcpServerTool mcpServerTool = GsonUtils.getInstance().fromJson(s, ShenyuMcpServerTool.class);
-            CACHED_TOOL.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), mcpServerTool);
-            // the update is also need to clean, but there is no way to
-            // distinguish between crate and update, so it is always clean
-            MetaDataCache.getInstance().clean();
-
             List<McpServerToolParameter> parameters = mcpServerTool.getParameters();
 
             // Create JSON schema from parameters
@@ -212,6 +207,9 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
                         inputSchema);
                 trackRegistration(ruleData, server.getPath(), toolName);
             }
+            CACHED_TOOL.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), mcpServerTool);
+            // An update can change the metadata used by the tool.
+            MetaDataCache.getInstance().clean();
         });
     }
 
@@ -230,7 +228,7 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
         }
         ToolRegistration applied = registrations.get(ruleId);
         if (Objects.nonNull(applied) && !applied.hasIdentity(serverPath, toolName)) {
-            shenyuMcpServerManager.removeTool(applied.getServerPath(), applied.getToolName());
+            removeTrackedRegistration(ruleId);
         }
     }
 
@@ -241,14 +239,15 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
     }
 
     private boolean removeTrackedRegistration(final String ruleId) {
-        ToolRegistration applied = Objects.isNull(ruleId) ? null : registrations.remove(ruleId);
+        ToolRegistration applied = Objects.isNull(ruleId) ? null : registrations.get(ruleId);
         if (Objects.isNull(applied)) {
             return false;
         }
-        CACHED_TOOL.get().removeHandle(CacheKeyUtils.INST.getKey(applied.getSelectorId(), ruleId));
         if (StringUtils.isNotBlank(applied.getToolName())) {
             shenyuMcpServerManager.removeTool(applied.getServerPath(), applied.getToolName());
         }
+        registrations.remove(ruleId);
+        CACHED_TOOL.get().removeHandle(CacheKeyUtils.INST.getKey(applied.getSelectorId(), ruleId));
         return true;
     }
 
@@ -268,12 +267,12 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
             return;
         }
         Optional.ofNullable(ruleData.getHandle()).ifPresent(s -> {
-            CACHED_TOOL.get().removeHandle(CacheKeyUtils.INST.getKey(ruleData));
             ShenyuMcpServerTool mcpServerTool = GsonUtils.getInstance().fromJson(s, ShenyuMcpServerTool.class);
             ShenyuMcpServer server = CACHED_SERVER.get().obtainHandle(ruleData.getSelectorId());
             if (Objects.nonNull(server) && StringUtils.isNotBlank(server.getPath())) {
                 shenyuMcpServerManager.removeTool(server.getPath(), effectiveToolName(ruleData, mcpServerTool));
             }
+            CACHED_TOOL.get().removeHandle(CacheKeyUtils.INST.getKey(ruleData));
         });
     }
 
@@ -282,6 +281,7 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
         if (Objects.isNull(ruleData)) {
             return;
         }
+        // Stop selector replay on delete even if unregistering the applied registration fails.
         if (Objects.nonNull(ruleData.getId())) {
             rules.remove(ruleData.getId());
         }
