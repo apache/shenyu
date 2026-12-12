@@ -41,6 +41,7 @@ import reactor.core.publisher.Mono;
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -63,27 +64,38 @@ public class Resilience4JPlugin extends AbstractShenyuPlugin {
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
         final ShenyuContext shenyuContext = exchange.getAttribute(Constants.CONTEXT);
         Objects.requireNonNull(shenyuContext);
-        Resilience4JHandle resilience4JHandle = Resilience4JHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(rule));
-        if (Objects.isNull(resilience4JHandle)) {
-            return chain.execute(exchange);
-        }
-        resilience4JHandle.checkData(resilience4JHandle);
-        if (resilience4JHandle.getCircuitEnable() == 1) {
-            return combined(exchange, chain, rule);
-        }
-        return rateLimiter(exchange, chain, rule);
+        String key = CacheKeyUtils.INST.getKey(rule);
+        Mono<Void> upstream = chain.execute(exchange);
+        // the executors register the limiter and breaker of the key while they assemble the Mono. Doing that inside
+        // computeIfPresent makes it atomic with Resilience4JHandler, which evicts and replaces handles of the same key
+        // through compute: a request registers entries only for the current handle, never for one removed or replaced
+        // in between, and an eviction after the registration resets what was registered
+        AtomicReference<Mono<Void>> protectedUpstream = new AtomicReference<>();
+        Resilience4JHandler.CACHED_HANDLE.get().getAllCache().computeIfPresent(key, (cachedKey, handle) -> {
+            protectedUpstream.set(protect(exchange, upstream, cachedKey, handle));
+            return handle;
+        });
+        return Objects.isNull(protectedUpstream.get()) ? upstream : protectedUpstream.get();
     }
 
-    private Mono<Void> rateLimiter(final ServerWebExchange exchange, final ShenyuPluginChain chain, final RuleData rule) {
+    private Mono<Void> protect(final ServerWebExchange exchange, final Mono<Void> upstream, final String key, final Resilience4JHandle handle) {
+        // build from the cached handle: the default rule of a non-continued selector carries no handle JSON
+        Resilience4JConf conf = Resilience4JBuilder.build(key, handle);
+        if (handle.getCircuitEnable() == 1) {
+            return combined(exchange, upstream, conf);
+        }
+        return rateLimiter(exchange, upstream, conf);
+    }
+
+    private Mono<Void> rateLimiter(final ServerWebExchange exchange, final Mono<Void> upstream, final Resilience4JConf conf) {
         return ratelimiterExecutor.run(
-                chain.execute(exchange), fallback(ratelimiterExecutor, exchange, null), Resilience4JBuilder.build(rule))
+                upstream, fallback(ratelimiterExecutor, exchange, null), conf)
                 .onErrorResume(throwable -> ratelimiterExecutor.withoutFallback(exchange, throwable));
     }
 
-    private Mono<Void> combined(final ServerWebExchange exchange, final ShenyuPluginChain chain, final RuleData rule) {
-        Resilience4JConf conf = Resilience4JBuilder.build(rule);
+    private Mono<Void> combined(final ServerWebExchange exchange, final Mono<Void> upstream, final Resilience4JConf conf) {
         return combinedExecutor.run(
-                chain.execute(exchange).doOnSuccess(v -> {
+                upstream.doOnSuccess(v -> {
                     HttpStatusCode status = exchange.getResponse().getStatusCode();
                     if (Objects.isNull(status) || !status.is2xxSuccessful()) {
                         exchange.getResponse().setStatusCode(null);
