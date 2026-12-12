@@ -96,13 +96,6 @@ class UtilTest {
         }
     }
 
-    @ParameterizedTest
-    @MethodSource("methodProvider")
-    void testIsDefault(final Method method, final boolean expectedResult) {
-        boolean actualResult = Util.isDefault(method);
-        assertEquals(expectedResult, actualResult);
-    }
-
     private static Stream<Object[]> argumentProvider() {
         return Stream.of(
             new Object[]{true, "Error message", new Object[]{}, null},
@@ -134,6 +127,14 @@ class UtilTest {
             Arguments.of(false, "Error message", new Object[]{}, IllegalStateException.class.getName()),
             Arguments.of(false, "Error message: %s", new Object[]{"Invalid input"}, IllegalStateException.class.getName())
         );
+    }
+
+    @ParameterizedTest
+    @MethodSource("methodProvider")
+    @SuppressWarnings("deprecation")
+    void testIsDefault(final Method method, final boolean expectedResult) {
+        boolean actualResult = Util.isDefault(method);
+        assertEquals(expectedResult, actualResult);
     }
 
     private static Stream<Object[]> methodProvider() {
@@ -176,7 +177,6 @@ class UtilTest {
 
         static void publicStaticMethod() {
         }
-
     }
 
 }
