@@ -45,6 +45,14 @@ public final class AiRequestObservation {
 
     private int attempts;
 
+    /**
+     * Retries that actually started. Counted when an attempt is accepted, so a
+     * suppressed, blocked or cancelled decision never contributes. It stays null
+     * until the first attempt starts, so a request that never reached an
+     * observable execution path reports no count rather than a count of zero.
+     */
+    private Integer retryCount;
+
     private AiUsage usage = AiUsage.UNKNOWN;
 
     private AiUsageSummary usageTotals = AiUsageSummary.EMPTY;
@@ -184,6 +192,14 @@ public final class AiRequestObservation {
         downstreamDisconnected = false;
         downstreamWriteFailed = false;
         active = new Attempt(this, context, ++attempts, kind, route, streaming);
+        // The first attempt marks the request as observably executed: from here on a
+        // zero retry count is a real fact rather than an absence.
+        if (Objects.isNull(retryCount)) {
+            retryCount = 0;
+        }
+        if (kind == AiAttemptEvent.Kind.RETRY) {
+            retryCount++;
+        }
         usage = AiUsage.UNKNOWN;
         completion = AiStreamCompletion.NOT_INSPECTED;
         return active;
@@ -206,7 +222,8 @@ public final class AiRequestObservation {
             attemptEvent = Objects.isNull(active) ? null : active.freeze(signal, terminalOutcome(active.status, error));
             final AiCallOutcome outcome = interrupted(signal, Objects.nonNull(error), httpStatus)
                     ? AiCallOutcome.CANCELLED : terminalOutcome(httpStatus, error);
-            terminalEvent = new AiTerminalEvent(context, outcome, httpStatus, elapsed(started), attempts, usage, usageTotals, completion);
+            terminalEvent = new AiTerminalEvent(context, outcome, httpStatus, elapsed(started), attempts, usage, usageTotals, completion,
+                    retryCount);
         }
         recordAttempt(attemptEvent);
         AgentRuntimeMetrics.safely(() -> metrics.finished(AgentRuntimeMetrics.Traffic.LLM,

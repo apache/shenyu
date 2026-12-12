@@ -23,8 +23,6 @@ import org.apache.shenyu.common.metrics.AgentMcpTerminalObserver;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiTerminalEvent;
-import org.apache.shenyu.common.metrics.AiUsage;
-import org.apache.shenyu.common.metrics.AiUsageSummary;
 
 import java.util.Objects;
 
@@ -47,8 +45,9 @@ public final class AgentInvocationAuditBridge {
         return new AiCallObserver() {
             @Override
             public void record(final AiTerminalEvent event) {
-                safely(() -> emit(audit, event.context(), event.outcome().name(), event.httpStatus(), event.elapsedMillis(),
-                        null, null, null, null, null, null, event.usage(), event.usageTotals()));
+                safely(() -> emit(audit, event.context(), event.outcome().name(), event.httpStatus(), AgentInvocationAuditEvent.logical()
+                        .httpStatus(event.httpStatus()).elapsedMillis(event.elapsedMillis())
+                        .usage(event.usage()).usageTotals(event.usageTotals()).retryCount(event.retryCount())));
                 if (Objects.nonNull(existing)) {
                     safely(() -> existing.record(event));
                 }
@@ -56,9 +55,10 @@ public final class AgentInvocationAuditBridge {
 
             @Override
             public void recordAttempt(final AiAttemptEvent event) {
-                safely(() -> emit(audit, event.context(), event.outcome().name(), event.httpStatus(), event.elapsedMillis(),
-                        event.attemptNumber(), event.provider(), event.clientProtocol(), event.targetProtocol(),
-                        event.requestedModel(), event.resolvedModel(), event.usage(), null));
+                safely(() -> emit(audit, event.context(), event.outcome().name(), event.httpStatus(), AgentInvocationAuditEvent.attempt(event.attemptNumber())
+                        .httpStatus(event.httpStatus()).elapsedMillis(event.elapsedMillis())
+                        .provider(event.provider()).clientProtocol(event.clientProtocol()).targetProtocol(event.targetProtocol())
+                        .requestedModel(event.requestedModel()).resolvedModel(event.resolvedModel()).usage(event.usage())));
                 if (Objects.nonNull(existing)) {
                     safely(() -> existing.recordAttempt(event));
                 }
@@ -79,8 +79,8 @@ public final class AgentInvocationAuditBridge {
         return new AgentMcpTerminalObserver() {
             @Override
             public void record(final AgentMcpTerminalEvent event) {
-                safely(() -> emit(audit, event.getContext(), event.getOutcome().name(), event.getHttpStatus(), event.getElapsedMillis(),
-                        null, null, null, null, null, null, null, null));
+                safely(() -> emit(audit, event.getContext(), event.getOutcome().name(), event.getHttpStatus(), AgentInvocationAuditEvent.logical()
+                        .httpStatus(event.getHttpStatus()).elapsedMillis(event.getElapsedMillis())));
                 if (Objects.nonNull(existing)) {
                     safely(() -> existing.record(event));
                 }
@@ -88,8 +88,8 @@ public final class AgentInvocationAuditBridge {
 
             @Override
             public void recordAttempt(final AgentMcpTerminalEvent event) {
-                safely(() -> emit(audit, event.getContext(), event.getOutcome().name(), event.getHttpStatus(), event.getElapsedMillis(),
-                        1, null, null, null, null, null, null, null));
+                safely(() -> emit(audit, event.getContext(), event.getOutcome().name(), event.getHttpStatus(), AgentInvocationAuditEvent.attempt(1)
+                        .httpStatus(event.getHttpStatus()).elapsedMillis(event.getElapsedMillis())));
                 if (Objects.nonNull(existing)) {
                     safely(() -> existing.recordAttempt(event));
                 }
@@ -97,11 +97,18 @@ public final class AgentInvocationAuditBridge {
         };
     }
 
-    private static void emit(final AgentInvocationAuditObserver sink, final AgentRequestContext context, final String outcome,
-                             final Integer status, final long elapsed, final Integer attempt, final String provider,
-                             final String clientProtocol, final String targetProtocol, final String requestedModel,
-                             final String resolvedModel, final AiUsage usage, final AiUsageSummary usageTotals) {
-        AgentInvocationAuditEvent.Builder builder = Objects.isNull(attempt) ? AgentInvocationAuditEvent.logical() : AgentInvocationAuditEvent.attempt(attempt);
+    /**
+     * Complete the audit record with the facts every record type shares. The caller supplies the
+     * record type and the facts that differ between a logical request and one actual attempt.
+     *
+     * @param sink audit sink
+     * @param context trusted request snapshot
+     * @param outcome raw semantic outcome name
+     * @param status received status, nullable before headers
+     * @param builder record builder prepared by the caller
+     */
+    private static void emit(final AgentInvocationAuditObserver sink, final AgentRequestContext context,
+                             final String outcome, final Integer status, final AgentInvocationAuditEvent.Builder builder) {
         sink.record(builder.requestId(context.getRequestId()).tenant(context.getTenant()).subject(context.getSubject()).apiKeyId(context.getApiKeyId())
                 .selectorId(context.getSelectorId()).ruleId(context.getRuleId()).target(auditTarget(context.getTarget()))
                 .configurationVersion(Objects.isNull(context.getConfigurationVersion()) ? "unknown" : context.getConfigurationVersion().toString())
@@ -111,9 +118,7 @@ public final class AgentInvocationAuditBridge {
                 .outcome("ERROR".equals(outcome) ? "SERVER_ERROR" : outcome)
                 .reason("CANCELLED".equals(outcome) ? "DOWNSTREAM_CANCELLED" : "TIMEOUT".equals(outcome) ? "DEADLINE_EXCEEDED"
                         : "TOOL_ERROR".equals(outcome) ? "TOOL_REPORTED_ERROR" : Objects.isNull(status) ? "NO_RESPONSE" : "HTTP_" + status)
-                .httpStatus(status).elapsedMillis(elapsed).provider(provider).clientProtocol(clientProtocol)
-                .targetProtocol(targetProtocol).requestedModel(requestedModel).resolvedModel(resolvedModel)
-                .usage(usage).usageTotals(usageTotals).build());
+                .build());
     }
 
     private static String auditTarget(final String value) {

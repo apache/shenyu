@@ -38,8 +38,7 @@ public interface AiProxyTransport {
     Mono<AiUpstreamResponse> execute(AiUpstreamRequest request);
 
     /**
-     * Prepare a one-shot upload. Validate local prerequisites before returning a cold publisher
-     * that starts the upstream attempt on subscription.
+     * Prepare a one-shot upload and return a cold publisher that starts it on subscription.
      *
      * @param request destination, method and end-to-end headers
      * @param body original upload

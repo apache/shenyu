@@ -4,9 +4,17 @@ Agent Gateway and AI Proxy can emit metadata-only invocation audit events when `
 
 ## Record contract
 
-Logical and attempt events have schema version `1`, a logical request id, selector/rule ids, configuration version, policy version, target, decision, bounded outcome/reason, optional HTTP status, and timestamp. Logical records are terminal results; attempt records are separately numbered and correlated by the same request id.
+Logical and attempt events have schema version `2`, a logical request id, selector/rule ids, configuration version, policy version, target, decision, bounded outcome/reason, optional HTTP status, and timestamp. Logical records are terminal results; attempt records are separately numbered and correlated by the same request id.
 
-Schema version `3` adds non-terminal `GOVERNANCE` observations; version 2 is reserved for the separate usage-enrichment contract. Their outcome is a policy result (`ALLOW`, `WOULD_DENY`, `DENY`), not execution success or failure. They share the request id for correlation but must not be counted as logical calls, attempts, or billable usage. Existing version-1 terminal records and their single owner remain unchanged. Consumers that do not support version 3 must skip these records rather than treating every non-attempt as a terminal result.
+Schema version `2` adds the usage enrichment fields to the version-1 terminal records, and the optional `retryCount` of a logical record. Schema version `3` adds non-terminal `GOVERNANCE` observations. Their outcome is a policy result (`ALLOW`, `WOULD_DENY`, `DENY`), not execution success or failure. They share the request id for correlation but must not be counted as logical calls, attempts, or billable usage. Existing version-1 terminal records and their single owner remain unchanged. Consumers that do not support version 3 must skip these records rather than treating every non-attempt as a terminal result.
+
+An AI logical record may carry an optional `retryCount`: the number of retries that were registered as attempts for that request. It excludes primary and fallback attempts, as well as retries blocked or cancelled before registration. Once an attempt is registered, the count is observed even if no request reaches the upstream. When an attempt was registered and no retry started, the count is zero.
+
+### Reading an absent `retryCount`
+
+`retryCount` applies only to AI logical records. Attempt records, governance observations and MCP logical records never carry it.
+
+The field was added without changing schema version `2`. In an AI logical record, its absence can mean the producer predates the field or the request ended before registering any attempt. Consumers should treat absence as unknown. Only an explicit `retryCount=0` means that an attempt was registered and no retries started. The default log sink omits an absent count and prints an explicit zero as `retryCount=0`.
 
 Trusted tenant and subject are included when a server-side identity adapter resolves them. No prompt, arguments, response body, credential, raw API key, header map, or trace id is stored. W3C trace ids are correlation-only when used by tracing, never identity.
 
