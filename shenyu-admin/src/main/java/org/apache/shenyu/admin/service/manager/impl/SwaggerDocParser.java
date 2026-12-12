@@ -62,6 +62,9 @@ public class SwaggerDocParser implements DocParser {
 
     private static final Set<String> SCALAR_PARAMETER_TYPES = Set.of("boolean", "integer", "number", "string");
 
+    // Schema names on the reference path currently being expanded, so mutually recursive $refs terminate.
+    private final ThreadLocal<Set<String>> ancestorRefs = ThreadLocal.withInitial(HashSet::new);
+
     /**
      * parseJson.
      *
@@ -311,29 +314,41 @@ public class SwaggerDocParser implements DocParser {
         if (Objects.isNull(properties)) {
             return docParameterList;
         }
-        
-        Set<String> fieldNames = properties.keySet();
-        for (String fieldName : fieldNames) {
-            JsonObject fieldInfo = properties.getAsJsonObject(fieldName);
-            DocParameter docParameter = GsonUtils.getInstance().fromJson(fieldInfo, DocParameter.class);
-            docParameter.setName(fieldName);
-            docParameter.setRequired(requiredFieldList.contains(fieldName));
+        final Set<String> path = this.ancestorRefs.get();
+        final boolean addedToPath = path.add(ref);
+        try {
+            Set<String> fieldNames = properties.keySet();
+            for (String fieldName : fieldNames) {
+                JsonObject fieldInfo = properties.getAsJsonObject(fieldName);
+                DocParameter docParameter = GsonUtils.getInstance().fromJson(fieldInfo, DocParameter.class);
+                docParameter.setName(fieldName);
+                docParameter.setRequired(requiredFieldList.contains(fieldName));
 
-            JsonObject prop = properties.getAsJsonObject(fieldName);
-            if (Objects.nonNull(prop)) {
-                docParameter.setMaxLength(Objects.isNull(prop.get(SCHEMA_MAX_LENGTH)) ? "-" : prop.get(SCHEMA_MAX_LENGTH).getAsString());
-                if (Objects.nonNull(prop.get("required"))) {
-                    docParameter.setRequired(Boolean.parseBoolean(prop.get("required").getAsString()));
+                JsonObject prop = properties.getAsJsonObject(fieldName);
+                if (Objects.nonNull(prop)) {
+                    docParameter.setMaxLength(Objects.isNull(prop.get(SCHEMA_MAX_LENGTH)) ? "-" : prop.get(SCHEMA_MAX_LENGTH).getAsString());
+                    if (Objects.nonNull(prop.get("required"))) {
+                        docParameter.setRequired(Boolean.parseBoolean(prop.get("required").getAsString()));
+                    }
+                }
+
+                docParameterList.add(docParameter);
+                RefInfo refInfo = this.getRefInfo(fieldInfo, version);
+                if (Objects.nonNull(refInfo) && doSubRef) {
+                    String subRef = refInfo.ref;
+                    // Stop expanding a schema that is already on the current reference path, so a cycle
+                    // such as A -> B -> A terminates the way a direct self reference A -> A already does.
+                    boolean nextDoRef = !path.contains(subRef);
+                    List<DocParameter> refs = buildDocParameters(subRef, docRoot, nextDoRef, version);
+                    docParameter.setRefs(refs);
                 }
             }
-
-            docParameterList.add(docParameter);
-            RefInfo refInfo = this.getRefInfo(fieldInfo, version);
-            if (Objects.nonNull(refInfo) && doSubRef) {
-                String subRef = refInfo.ref;
-                boolean nextDoRef = !Objects.equals(ref, subRef);
-                List<DocParameter> refs = buildDocParameters(subRef, docRoot, nextDoRef, version);
-                docParameter.setRefs(refs);
+        } finally {
+            if (addedToPath) {
+                path.remove(ref);
+            }
+            if (path.isEmpty()) {
+                this.ancestorRefs.remove();
             }
         }
         return docParameterList;
