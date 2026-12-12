@@ -21,16 +21,23 @@ on:
   issue_comment:
     types:
       - created
-      - edited
 
 jobs:
   execute:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
+      contents: read
       issues: write
       pull-requests: write
+    concurrency:
+      group: issue-manager-${{ github.event.issue.number }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
       - name: Run issue manager script
         run: |
           echo "Running issue manager script"

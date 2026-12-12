@@ -67,13 +67,17 @@ read_event() {
   jq -r "$1" "${GITHUB_EVENT_PATH}"
 }
 
-COMMENT_BODY=$(read_event '.comment.body')
+COMMENT_BODY=$(read_event '.comment.body // ""')
 ISSUE_NUMBER=$(read_event '.issue.number')
-COMMENT_USER=$(read_event '.comment.user.login')
+ISSUE_AUTHOR=$(read_event '.issue.user.login // ""')
+COMMENT_USER=$(read_event '.comment.user.login // ""')
 IS_PULL_REQUEST=$(read_event '.issue.pull_request != null')
 
 OWNER=$(echo "${GITHUB_REPOSITORY}" | cut -d/ -f1)
 REPO=$(echo "${GITHUB_REPOSITORY}" | cut -d/ -f2)
+
+COMMENTER_PERMISSION=""
+PERMISSION_CHECKED=false
 
 auth_header() {
   echo "Authorization: token ${GITHUB_TOKEN}"
@@ -82,11 +86,84 @@ auth_header() {
 api() {
   local method=$1 path=$2 data=${3:-}
   if [ -n "${data}" ]; then
-    curl -sS -X "${method}" -H "$(auth_header)" -H "Accept: application/vnd.github+json" \
+    curl -fsS -X "${method}" -H "$(auth_header)" -H "Accept: application/vnd.github+json" \
       -H "Content-Type: application/json" --data "${data}" "${GITHUB_API}${path}"
   else
-    curl -sS -X "${method}" -H "$(auth_header)" -H "Accept: application/vnd.github+json" "${GITHUB_API}${path}"
+    curl -fsS -X "${method}" -H "$(auth_header)" -H "Accept: application/vnd.github+json" "${GITHUB_API}${path}"
   fi
+}
+
+trim() {
+  printf "%s" "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
+to_lower() {
+  printf "%s" "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+load_commenter_permission() {
+  if [ "$PERMISSION_CHECKED" = true ]; then
+    return 0
+  fi
+  PERMISSION_CHECKED=true
+  COMMENTER_PERMISSION="none"
+  if [ -z "${COMMENT_USER}" ]; then
+    return 0
+  fi
+  local encoded_user response perm
+  encoded_user=$(printf "%s" "${COMMENT_USER}" | jq -s -R -r @uri)
+  response=$(api GET "/repos/${OWNER}/${REPO}/collaborators/${encoded_user}/permission" 2>/dev/null || true)
+  perm=$(printf "%s" "${response}" | jq -r '.permission // "none"' 2>/dev/null || echo "none")
+  case "$perm" in
+    admin|maintain|write|triage|read) COMMENTER_PERMISSION="$perm" ;;
+    *) COMMENTER_PERMISSION="none" ;;
+  esac
+}
+
+has_triage_permission() {
+  load_commenter_permission
+  case "${COMMENTER_PERMISSION}" in
+    triage|write|maintain|admin) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+has_write_permission() {
+  load_commenter_permission
+  case "${COMMENTER_PERMISSION}" in
+    write|maintain|admin) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_issue_author() {
+  if [ -z "${ISSUE_AUTHOR}" ] || [ -z "${COMMENT_USER}" ]; then
+    return 1
+  fi
+  [ "$(to_lower "${ISSUE_AUTHOR}")" = "$(to_lower "${COMMENT_USER}")" ]
+}
+
+is_protected_label() {
+  local lower
+  lower=$(to_lower "$(trim "$1")")
+  if [[ "$lower" =~ ^(status|issuespec|policy)[[:space:]]*: ]] \
+    || [[ "$lower" == issue-spec/* ]] \
+    || [[ "$lower" == triage/* ]] \
+    || [[ "$lower" == "needs-issue" ]] \
+    || [[ "$lower" == "issue:exempt" ]]; then
+    return 0
+  fi
+  return 1
+}
+
+validate_usernames() {
+  local u
+  for u in "$@"; do
+    if [[ ! "$u" =~ ^@?[a-zA-Z0-9-]+$ ]]; then
+      return 1
+    fi
+  done
+  return 0
 }
 
 users_json_from_bash_array() {
@@ -100,11 +177,19 @@ users_json_from_bash_array() {
 
 add_label() {
   local label=$1
+  if is_protected_label "$label"; then
+    echo "Refusing to add protected governance label: $label" >&2
+    return 0
+  fi
   api POST "/repos/${OWNER}/${REPO}/issues/${ISSUE_NUMBER}/labels" "$(jq -nc --arg l "$label" '{labels:[$l]}')" >/dev/null || true
 }
 
 remove_label() {
   local label=$1
+  if is_protected_label "$label"; then
+    echo "Refusing to remove protected governance label: $label" >&2
+    return 0
+  fi
   encoded=$(printf "%s" "$label" | jq -s -R -r @uri)
   api DELETE "/repos/${OWNER}/${REPO}/issues/${ISSUE_NUMBER}/labels/${encoded}" >/dev/null || true
 }
@@ -156,123 +241,208 @@ normalize_user() {
   echo "${u#@}"
 }
 
+all_targets_are_commenter() {
+  local commenter_lower target
+  commenter_lower=$(to_lower "${COMMENT_USER}")
+  if [ -z "${commenter_lower}" ]; then
+    return 1
+  fi
+  for target in "$@"; do
+    if [ "$(to_lower "$target")" != "${commenter_lower}" ]; then
+      return 1
+    fi
+  done
+  return 0
+}
+
 process_command() {
-  local line="$1"
-  line="$(echo "$line" | sed -e 's/^\s*//' -e 's/\s*$//')"
+  local line
+  line="$(trim "$1")"
   # Do not replay PR commands owned by the dedicated created-comment workflows.
   if [ "$IS_PULL_REQUEST" = true ]; then
     case "$line" in
-      \/assign*|\/unassign*|\/close|\/reopen|\/lgtm|\/unlgtm|\/cc*|\/uncc*|\/hold|\/unhold|\/retest) return ;;
+      \/assign|\/assign[[:space:]]*|\/unassign|\/unassign[[:space:]]*|\/close|\/reopen|\/lgtm|\/unlgtm|\/cc|\/cc[[:space:]]*|\/uncc|\/uncc[[:space:]]*|\/hold|\/unhold|\/retest|\/classify|\/classify[[:space:]]*)
+        return
+        ;;
     esac
   fi
   case "$line" in
-    \/assign*)
-      args="${line#\/assign}"
-      args="$(echo "$args" | sed -e 's/^\s*//' -e 's/\s*$//')"
+    \/accept|\/accept[[:space:]]*|\/unaccept|\/unaccept[[:space:]]*|\/confirm|\/confirm[[:space:]]*|\/unconfirm|\/unconfirm[[:space:]]*|\/classify|\/classify[[:space:]]*|\/triage|\/triage[[:space:]]*)
+      return
+      ;;
+    \/assign|\/assign[[:space:]]*)
+      args="$(trim "${line#\/assign}")"
       if [ -z "$args" ]; then
-        # If no users specified, assign to the commenter
-        assign "$COMMENT_USER"
+        if [ -n "$COMMENT_USER" ]; then
+          assign "$COMMENT_USER"
+        fi
       else
         read -ra users <<<"$args"
+        if ! validate_usernames "${users[@]}"; then
+          echo "Error: /assign requires valid GitHub usernames" >&2
+          return
+        fi
         for i in "${!users[@]}"; do
           users[$i]=$(normalize_user "${users[$i]}")
         done
-        assign "${users[@]}"
+        if all_targets_are_commenter "${users[@]}" || has_triage_permission; then
+          assign "${users[@]}"
+        else
+          echo "Unauthorized /assign for other users by ${COMMENT_USER}; ignoring." >&2
+        fi
       fi
       ;;
-    \/unassign*)
-      args="${line#\/unassign}"
-      args="$(echo "$args" | sed -e 's/^\s*//' -e 's/\s*$//')"
+    \/unassign|\/unassign[[:space:]]*)
+      args="$(trim "${line#\/unassign}")"
       if [ -z "$args" ]; then
-        # If no users specified, unassign the commenter
-        unassign "$COMMENT_USER"
+        if [ -n "$COMMENT_USER" ]; then
+          unassign "$COMMENT_USER"
+        fi
       else
         read -ra users <<<"$args"
+        if ! validate_usernames "${users[@]}"; then
+          echo "Error: /unassign requires valid GitHub usernames" >&2
+          return
+        fi
         for i in "${!users[@]}"; do
           users[$i]=$(normalize_user "${users[$i]}")
         done
-        unassign "${users[@]}"
+        if all_targets_are_commenter "${users[@]}" || has_triage_permission; then
+          unassign "${users[@]}"
+        else
+          echo "Unauthorized /unassign for other users by ${COMMENT_USER}; ignoring." >&2
+        fi
       fi
       ;;
     \/lgtm)
-      add_label "lgtm"
+      if has_triage_permission; then
+        add_label "lgtm"
+      else
+        echo "Unauthorized /lgtm by ${COMMENT_USER}; ignoring." >&2
+      fi
       ;;
     \/unlgtm)
-      remove_label "lgtm"
+      if has_triage_permission; then
+        remove_label "lgtm"
+      else
+        echo "Unauthorized /unlgtm by ${COMMENT_USER}; ignoring." >&2
+      fi
       ;;
     \/approve)
-      add_label "approved"
+      if has_write_permission; then
+        add_label "approved"
+      else
+        echo "Unauthorized /approve by ${COMMENT_USER}; ignoring." >&2
+      fi
       ;;
-    \/area*)
-      lbl="${line#\/area}"
-      lbl="$(echo "$lbl" | sed -e 's/^\s*//' -e 's/\s*$//')"
-      if [ -n "$lbl" ]; then
+    \/area|\/area[[:space:]]*)
+      lbl="$(trim "${line#\/area}")"
+      if [ -z "$lbl" ]; then
+        echo "Error: /area requires an area name (e.g., /area plugin)" >&2
+      elif has_triage_permission; then
         add_label "area/$lbl"
       else
-        echo "Error: /area requires an area name (e.g., /area plugin)" >&2
+        echo "Unauthorized /area by ${COMMENT_USER}; ignoring." >&2
       fi
       ;;
-    \/priority*)
-      lbl="${line#\/priority}"
-      lbl="$(echo "$lbl" | sed -e 's/^\s*//' -e 's/\s*$//')"
-      if [ -n "$lbl" ]; then
+    \/priority|\/priority[[:space:]]*)
+      lbl="$(trim "${line#\/priority}")"
+      if [ -z "$lbl" ]; then
+        echo "Error: /priority requires a priority level (e.g., /priority high)" >&2
+      elif has_triage_permission; then
         add_label "priority/$lbl"
       else
-        echo "Error: /priority requires a priority level (e.g., /priority high)" >&2
+        echo "Unauthorized /priority by ${COMMENT_USER}; ignoring." >&2
       fi
       ;;
-    \/remove*)
-      lbl="${line#\/remove}"
-      lbl="$(echo "$lbl" | sed -e 's/^\s*//' -e 's/\s*$//')"
-      if [ -n "$lbl" ]; then
+    \/remove|\/remove[[:space:]]*)
+      lbl="$(trim "${line#\/remove}")"
+      if [ -z "$lbl" ]; then
+        echo "Error: /remove requires a label name (e.g., /remove bug)" >&2
+      elif is_protected_label "$lbl"; then
+        echo "Refusing to remove protected governance label: $lbl" >&2
+      elif has_triage_permission; then
         remove_label "$lbl"
       else
-        echo "Error: /remove requires a label name (e.g., /remove bug)" >&2
+        echo "Unauthorized /remove by ${COMMENT_USER}; ignoring." >&2
       fi
       ;;
     \/close)
-      close_issue
+      if is_issue_author || has_triage_permission; then
+        close_issue
+      else
+        echo "Unauthorized /close by ${COMMENT_USER}; ignoring." >&2
+      fi
       ;;
     \/reopen)
-      reopen_issue
+      if is_issue_author || has_triage_permission; then
+        reopen_issue
+      else
+        echo "Unauthorized /reopen by ${COMMENT_USER}; ignoring." >&2
+      fi
       ;;
     \/lock)
-      lock_issue
+      if has_write_permission; then
+        lock_issue
+      else
+        echo "Unauthorized /lock by ${COMMENT_USER}; ignoring." >&2
+      fi
       ;;
     \/unlock)
-      unlock_issue
+      if has_write_permission; then
+        unlock_issue
+      else
+        echo "Unauthorized /unlock by ${COMMENT_USER}; ignoring." >&2
+      fi
       ;;
-    \/milestone*)
-      ms="${line#\/milestone}"
-      ms="$(echo "$ms" | sed -e 's/^\s*//' -e 's/\s*$//')"
-      if [ -n "$ms" ] && [[ "$ms" =~ ^[0-9]+$ ]]; then
+    \/milestone|\/milestone[[:space:]]*)
+      ms="$(trim "${line#\/milestone}")"
+      if [ -z "$ms" ] || [[ ! "$ms" =~ ^[0-9]+$ ]]; then
+        echo "Error: /milestone requires a valid milestone number (e.g., /milestone 5)" >&2
+      elif has_triage_permission; then
         set_milestone "$ms"
       else
-        echo "Error: /milestone requires a valid milestone number (e.g., /milestone 5)" >&2
+        echo "Unauthorized /milestone by ${COMMENT_USER}; ignoring." >&2
       fi
       ;;
     \/hold)
-      add_label "hold"
-      ;;
-    \/unhold)
-      remove_label "hold"
-      ;;
-    \/cc*)
-      users_str="${line#\/cc}"
-      users_str="$(echo "$users_str" | sed -e 's/^\s*//' -e 's/\s*$//')"
-      if [ -n "$users_str" ]; then
-        comment "cc: $users_str"
+      if has_triage_permission; then
+        add_label "hold"
       else
-        echo "Warning: /cc requires usernames (e.g., /cc @user1 @user2)" >&2
+        echo "Unauthorized /hold by ${COMMENT_USER}; ignoring." >&2
       fi
       ;;
-    \/uncc*)
-      users_str="${line#\/uncc}"
-      users_str="$(echo "$users_str" | sed -e 's/^\s*//' -e 's/\s*$//')"
-      if [ -n "$users_str" ]; then
-        comment "uncc: $users_str"
+    \/unhold)
+      if has_triage_permission; then
+        remove_label "hold"
       else
+        echo "Unauthorized /unhold by ${COMMENT_USER}; ignoring." >&2
+      fi
+      ;;
+    \/cc|\/cc[[:space:]]*)
+      users_str="$(trim "${line#\/cc}")"
+      if [ -z "$users_str" ]; then
+        echo "Warning: /cc requires usernames (e.g., /cc @user1 @user2)" >&2
+      else
+        read -ra users <<<"$users_str"
+        if validate_usernames "${users[@]}"; then
+          comment "cc: $users_str"
+        else
+          echo "Error: /cc requires valid GitHub usernames" >&2
+        fi
+      fi
+      ;;
+    \/uncc|\/uncc[[:space:]]*)
+      users_str="$(trim "${line#\/uncc}")"
+      if [ -z "$users_str" ]; then
         echo "Warning: /uncc requires usernames (e.g., /uncc @user1 @user2)" >&2
+      else
+        read -ra users <<<"$users_str"
+        if validate_usernames "${users[@]}"; then
+          comment "uncc: $users_str"
+        else
+          echo "Error: /uncc requires valid GitHub usernames" >&2
+        fi
       fi
       ;;
     *)
@@ -282,10 +452,24 @@ process_command() {
 }
 
 main() {
-  while IFS= read -r line; do
-    if [[ "$line" =~ ^/ ]]; then
-      echo "Processing command: $line"
-      process_command "$line"
+  local in_code_block=false line trimmed
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    trimmed="$(trim "$line")"
+    if [[ "$trimmed" =~ ^(\`\`\`|~~~) ]]; then
+      if [ "$in_code_block" = true ]; then
+        in_code_block=false
+      else
+        in_code_block=true
+      fi
+      continue
+    fi
+    if [ "$in_code_block" = true ]; then
+      continue
+    fi
+    if [[ "$trimmed" =~ ^/ ]]; then
+      echo "Processing command: $trimmed"
+      process_command "$trimmed"
     fi
   done <<<"$COMMENT_BODY"
 }
