@@ -24,12 +24,20 @@ import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
 import org.apache.shenyu.plugin.api.result.ShenyuResultWrap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.InvalidMediaTypeException;
 import org.springframework.http.MediaType;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * The type Shenyu result utils.
@@ -41,12 +49,21 @@ public final class WebFluxResultUtils {
      */
     private static final Logger LOG = LoggerFactory.getLogger(WebFluxResultUtils.class);
 
+    // Match charset parameters outside quoted values when Spring cannot resolve the declared charset.
+    private static final Pattern CHARSET_PARAMETER = Pattern.compile("(?i)(;\\s*charset\\s*=\\s*)(\"[^\"]*\"|[^;\"]*)(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)");
+
     private WebFluxResultUtils() {
     }
 
     /**
      * Response result.
      * An existing response content type takes precedence over the result's default.
+     * Set the response content type before calling this method and do not change it afterward.
+     * Text responses use the declared charset when it can encode the entire result without loss.
+     * Missing, unsupported or unsuitable charsets fall back to UTF-8 with a matching content type.
+     * Other responses, including JSON, use UTF-8 with a matching charset parameter.
+     * Pre-encoded byte arrays and their existing content types are written unchanged.
+     * Malformed Unicode that cannot be encoded as UTF-8 produces a reactive error.
      *
      * @param exchange the exchange
      * @param result   the result
@@ -58,7 +75,7 @@ public final class WebFluxResultUtils {
         }
         final ShenyuResult<?> shenyuResult = ShenyuResultWrap.shenyuResult();
         Object resultData = shenyuResult.format(exchange, result);
-        if (Objects.isNull(exchange.getResponse().getHeaders().getContentType())) {
+        if (Objects.isNull(exchange.getResponse().getHeaders().getFirst(HttpHeaders.CONTENT_TYPE))) {
             // basic data use text/plain
             MediaType mediaType = MediaType.TEXT_PLAIN;
             if (!ObjectTypeUtils.isBasicType(result)) {
@@ -68,11 +85,50 @@ public final class WebFluxResultUtils {
         }
         final Object responseData = shenyuResult.result(exchange, resultData);
         Objects.requireNonNull(responseData);
-        final byte[] bytes = (responseData instanceof byte[])
-                ? (byte[]) responseData : responseData.toString().getBytes(StandardCharsets.UTF_8);
+        final byte[] bytes;
+        try {
+            bytes = responseData instanceof byte[] ? (byte[]) responseData
+                    : encodeResponse(exchange.getResponse().getHeaders(), responseData.toString());
+        } catch (CharacterCodingException ex) {
+            return Mono.error(ex);
+        }
         return exchange.getResponse().writeWith(Mono.just(exchange.getResponse()
                 .bufferFactory().wrap(bytes))
                 .doOnNext(data -> exchange.getResponse().getHeaders().setContentLength(data.readableByteCount())));
+    }
+
+    private static byte[] encodeResponse(final HttpHeaders headers, final String body) throws CharacterCodingException {
+        MediaType contentType = resolveContentType(headers);
+        // Only text responses honor a declared charset; networked JSON must remain UTF-8 (RFC 8259).
+        Charset charset = Optional.ofNullable(contentType)
+                .filter(mediaType -> MediaType.TEXT_PLAIN.getType().equalsIgnoreCase(mediaType.getType()))
+                .map(MediaType::getCharset).orElse(StandardCharsets.UTF_8);
+        ByteBuffer encoded;
+        try {
+            // CharsetEncoder reports unmappable and malformed input instead of silently replacing it.
+            encoded = charset.newEncoder().encode(CharBuffer.wrap(body));
+        } catch (CharacterCodingException | UnsupportedOperationException ex) {
+            charset = StandardCharsets.UTF_8;
+            encoded = charset.newEncoder().encode(CharBuffer.wrap(body));
+        }
+        if (Objects.nonNull(contentType) && !charset.equals(contentType.getCharset())) {
+            headers.setContentType(new MediaType(contentType, charset));
+        }
+        byte[] bytes = new byte[encoded.remaining()];
+        encoded.get(bytes);
+        return bytes;
+    }
+
+    private static MediaType resolveContentType(final HttpHeaders headers) {
+        try {
+            return headers.getContentType();
+        } catch (InvalidMediaTypeException ex) {
+            // Repair only charset values; Spring still validates the media type and all other parameters.
+            String value = headers.getFirst(HttpHeaders.CONTENT_TYPE);
+            MediaType contentType = MediaType.parseMediaType(CHARSET_PARAMETER.matcher(value).replaceAll("$1UTF-8"));
+            headers.setContentType(contentType);
+            return contentType;
+        }
     }
 
     /**
