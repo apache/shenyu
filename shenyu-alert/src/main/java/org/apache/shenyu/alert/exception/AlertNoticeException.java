@@ -27,4 +27,8 @@ public class AlertNoticeException extends RuntimeException {
     public AlertNoticeException(final String message) {
         super(message);
     }
+
+    public AlertNoticeException(final String message, final Throwable cause) {
+        super(message, cause);
+    }
 }

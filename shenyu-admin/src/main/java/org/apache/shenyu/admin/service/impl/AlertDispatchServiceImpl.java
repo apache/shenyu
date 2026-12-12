@@ -146,7 +146,7 @@ public class AlertDispatchServiceImpl implements AlertDispatchService, Disposabl
                 try {
                     sendNoticeMsg(receiver, alert);
                 } catch (AlertNoticeException e) {
-                    log.warn("DispatchTask sendNoticeMsg error, message: {}", e.getMessage());
+                    log.warn("DispatchTask sendNoticeMsg error", e);
                 }
             }
         }
