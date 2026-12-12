@@ -43,5 +43,12 @@
             <artifactId>sentinel-spring-webflux-adapter</artifactId>
             <version>${sentinel.version}</version>
         </dependency>
+
+        <dependency>
+            <groupId>org.apache.shenyu</groupId>
+            <artifactId>shenyu-plugin-metrics</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 </project>

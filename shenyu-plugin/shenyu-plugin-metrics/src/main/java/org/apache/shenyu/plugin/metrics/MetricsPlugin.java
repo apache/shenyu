@@ -79,7 +79,8 @@ public class MetricsPlugin implements ShenyuPlugin {
             MetricsReporter.counterIncrement(LabelNames.AGENT_MCP_CALLS_TOTAL, labels);
             MetricsReporter.recordTime(LabelNames.AGENT_MCP_CALL_LATENCY, labels, millis);
         });
-        exchange.getAttributes().put(Constants.METRICS_SENTINEL, (Consumer<HttpStatus>) status -> {
+        // Sentinel passes the raw response status, which can be a code without an HttpStatus constant such as 499 or 520.
+        exchange.getAttributes().put(Constants.METRICS_SENTINEL, (Consumer<HttpStatusCode>) status -> {
             if (Objects.equals(HttpStatus.TOO_MANY_REQUESTS, status)) {
                 MetricsReporter.counterIncrement(LabelNames.SENTINEL_REQUEST_RESTRICT_TOTAL);
             } else if (Objects.equals(HttpStatus.INTERNAL_SERVER_ERROR, status)) {

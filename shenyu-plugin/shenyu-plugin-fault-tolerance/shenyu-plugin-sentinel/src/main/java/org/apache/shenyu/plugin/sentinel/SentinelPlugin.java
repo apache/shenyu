@@ -61,7 +61,7 @@ public class SentinelPlugin extends AbstractShenyuPlugin {
             return chain.execute(exchange);
         }
         sentinelHandle.checkData();
-        exchange.getAttributes().put(Constants.WATCHER_HTTP_STATUS, (Consumer<HttpStatus>) status -> {
+        exchange.getAttributes().put(Constants.WATCHER_HTTP_STATUS, (Consumer<HttpStatusCode>) status -> {
             if (Objects.isNull(status) || !status.is2xxSuccessful()) {
                 throw new SentinelFallbackException(Objects.isNull(status) ? HttpStatus.INTERNAL_SERVER_ERROR : status);
             }
@@ -86,7 +86,21 @@ public class SentinelPlugin extends AbstractShenyuPlugin {
 
     public static class SentinelFallbackException extends HttpStatusCodeException {
 
+        /**
+         * Kept so that code compiled against the previous signature still links.
+         *
+         * @param statusCode the status code
+         */
         public SentinelFallbackException(final HttpStatus statusCode) {
+            this((HttpStatusCode) statusCode);
+        }
+
+        /**
+         * Accepts any status code, including those without an {@link HttpStatus} constant.
+         *
+         * @param statusCode the status code
+         */
+        public SentinelFallbackException(final HttpStatusCode statusCode) {
             super(statusCode);
         }
     }
