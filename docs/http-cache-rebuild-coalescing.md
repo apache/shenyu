@@ -220,3 +220,7 @@ business-request p99 and errors. Require a query/allocation benefit larger than 
 variation while meeting the chosen convergence budget; leave the window at zero for
 sparse updates. See the repository's [integration test setup](../shenyu-integrated-test/README.md)
 and [benchmark contract](https://github.com/apache/shenyu/issues/7650).
+
+## Reproduce the HTTP workload
+
+The [end-to-end Docker benchmark](performance/http-gateway.md#http-cache-rebuilds-7839) compares SQL calls, routing convergence and business P99 at 0 ms and 10 ms.
