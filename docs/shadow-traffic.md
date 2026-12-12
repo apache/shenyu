@@ -153,3 +153,7 @@ The module tests cover:
 Not covered here: live-cluster measurement of the primary path (#7650), response
 decompression limits (the platform HTTP client applies its own bounds) and an
 official integration/e2e suite run. Those remain follow-ups.
+
+## Reproduce the HTTP workload
+
+Use the [Docker shadow comparison](performance/http-gateway.md#shadow-traffic-7933) to measure primary latency and verify delivery under healthy, slow and failing targets.
