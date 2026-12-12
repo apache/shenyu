@@ -69,7 +69,7 @@ public class PluginDataRefresh extends AbstractDataRefresh<PluginData> {
 
     @Override
     protected void refresh(final List<PluginData> data) {
-        pluginDataSubscriber.refreshPluginDataAll();
+        pluginDataSubscriber.refreshPluginDataAll(data);
         if (CollectionUtils.isEmpty(data)) {
             LOG.info("clear all plugin data cache");
             return;

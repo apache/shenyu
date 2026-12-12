@@ -135,6 +135,8 @@ public final class Upstream {
      */
     private volatile boolean ready = true;
     
+    private transient volatile ReadinessMembership readinessMembership;
+
     private volatile Map<String, String> labels = Collections.emptyMap();
 
     private volatile Map<String, String> metadata = new ConcurrentHashMap<>();
@@ -528,6 +530,22 @@ public final class Upstream {
     }
     
     /**
+     * Get membership independently of the mutable legacy health status.
+     * @return currently applied declaration provenance or null
+     */
+    public ReadinessMembership getReadinessMembership() {
+        return readinessMembership;
+    }
+
+    /**
+     * Retain an online discovery declaration independently of mutable local TCP health.
+     * @param membership source membership or null when offline or not advertised
+     */
+    public void setReadinessMembership(final ReadinessMembership membership) {
+        readinessMembership = membership;
+    }
+
+    /**
      * Gets metadata.
      *
      * @return the metadata
@@ -698,6 +716,10 @@ public final class Upstream {
                 + '}';
     }
     
+    /** Discovery provenance of an online Divide member advertising a capability. */
+    public record ReadinessMembership(String namespace, String handlerId, String memberId) {
+    }
+
     /**
      * Immutable selector-scoped domain cache entry.
      */

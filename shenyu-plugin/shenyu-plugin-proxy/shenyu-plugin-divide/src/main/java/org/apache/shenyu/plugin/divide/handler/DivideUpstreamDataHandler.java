@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.divide.handler;
 
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
+import org.apache.shenyu.common.dto.convert.rule.impl.ReadinessProbePolicy;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
@@ -59,12 +60,25 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
         // A selector may serve both Canary and legacy rules; retain both pools for per-request selection.
         String selector = discoverySyncData.getSelectorId();
         List<Upstream> endpoints = convertUpstreamList(discoverySyncData.getUpstreamDataList());
+        attachReadinessMembership(discoverySyncData, endpoints);
         if (Objects.isNull(evidence)) {
             submitUpstreamData(selector, endpoints);
         } else {
             evidence.apply(discoverySyncData.getNamespaceId(), selector, endpoints, () -> submitUpstreamData(selector, endpoints));
         }
-        afterSubmitUpstreamData(discoverySyncData.getSelectorId());
+        afterSubmitUpstreamData(selector);
+    }
+
+    private void attachReadinessMembership(final DiscoverySyncData discoverySyncData, final List<Upstream> endpoints) {
+        for (int index = 0; index < endpoints.size(); index++) {
+            Upstream up = endpoints.get(index);
+            DiscoveryUpstreamData row = discoverySyncData.getUpstreamDataList().get(index);
+            boolean sameNamespace = Objects.isNull(row.getNamespaceId()) || Objects.equals(row.getNamespaceId(), discoverySyncData.getNamespaceId());
+            if (up.isStatus() && sameNamespace && up.getMetadata().containsKey(ReadinessProbePolicy.CAPABILITY)) {
+                String handlerId = Objects.requireNonNullElse(row.getDiscoveryHandlerId(), Objects.toString(discoverySyncData.getDiscoveryHandlerId(), ""));
+                up.setReadinessMembership(new Upstream.ReadinessMembership(discoverySyncData.getNamespaceId(), handlerId, row.getId()));
+            }
+        }
     }
 
     @Override

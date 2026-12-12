@@ -65,9 +65,11 @@ import java.util.stream.Collectors;
 public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
     private static final Logger LOG = LoggerFactory.getLogger(DefaultRetryStrategy.class);
 
+    private static final Duration CURRENT_MAX_BACKOFF = Duration.ofSeconds(20L);
+
     // RetryBackoffSpec is copy-on-write; request-specific limits and callbacks are derived below.
     private static final RetryBackoffSpec CURRENT_RETRY_TEMPLATE = Retry.backoff(1, Duration.ofMillis(20L))
-            .maxBackoff(Duration.ofSeconds(20L))
+            .maxBackoff(CURRENT_MAX_BACKOFF)
             .transientErrors(true)
             .jitter(0.5d)
             .filter(DefaultRetryStrategy::isRetryable);
@@ -90,7 +92,8 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
                         }
                         throw new ShenyuTimeoutException("Request timeout, the maximum number of retry times has been exceeded");
                     });
-            return RetryTimeoutUtils.limitSequence(clientResponse.retryWhen(retryBackoffSpec), exchange, duration, retryTimes, Duration.ofSeconds(20))
+            Mono<R> attempt = RetryTimeoutUtils.checkCurrentReadiness(clientResponse, exchange);
+            return RetryTimeoutUtils.limitSequence(attempt.retryWhen(retryBackoffSpec), exchange, duration, retryTimes, CURRENT_MAX_BACKOFF)
                     .onErrorMap(ShenyuTimeoutException.class, th -> new ResponseStatusException(HttpStatus.REQUEST_TIMEOUT, th.getMessage(), th))
                     .onErrorMap(java.util.concurrent.TimeoutException.class, th -> new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, th.getMessage(), th));
         }

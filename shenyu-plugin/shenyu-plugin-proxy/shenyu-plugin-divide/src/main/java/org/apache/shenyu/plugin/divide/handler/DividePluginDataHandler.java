@@ -19,11 +19,13 @@ package org.apache.shenyu.plugin.divide.handler;
 
 import com.google.common.collect.ForwardingMap;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.canary.CanaryConfig;
 import org.apache.shenyu.common.dto.convert.rule.canary.CanaryConfigValidator;
 import org.apache.shenyu.common.dto.convert.rule.impl.DivideRuleHandle;
+import org.apache.shenyu.common.dto.convert.rule.impl.ReadinessProbePolicy;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.plugin.base.cache.CommonHandleCache;
@@ -48,7 +50,7 @@ import java.util.function.Supplier;
 /**
  * The type Divide plugin data handler.
  */
-public class DividePluginDataHandler implements PluginDataHandler {
+public class DividePluginDataHandler implements PluginDataHandler, AutoCloseable {
     
     public static final Supplier<CommonHandleCache<String, DivideRuleHandle>> CACHED_HANDLE = new BeanHolder<>(CommonHandleCache::new);
     
@@ -88,6 +90,22 @@ public class DividePluginDataHandler implements PluginDataHandler {
             return synced.context;
         }
         return new UpstreamRoutingContext(selectorId, labels);
+    }
+
+    @Override
+    public void handlerPlugin(final PluginData pluginData) {
+        UpstreamCacheManager.getInstance().configureReadiness(pluginData.getNamespaceId(), Boolean.TRUE.equals(pluginData.getEnabled())
+                ? ReadinessProbePolicy.parse(pluginData.getConfig()) : Map.of());
+    }
+
+    @Override
+    public void removePlugin(final PluginData pluginData) {
+        close();
+    }
+
+    @Override
+    public void close() {
+        UpstreamCacheManager.getInstance().configureReadiness(null, Map.of());
     }
 
     @Override

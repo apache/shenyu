@@ -221,7 +221,7 @@ public final class DivideEligibilityEvidence {
                 complete = false;
                 continue;
             }
-            List<Upstream> pool = UpstreamCacheManager.getInstance().findAllUpstreamListBySelectorId(sample.selector());
+            List<Upstream> pool = UpstreamCacheManager.getInstance().getHealthySnapshot(sample.selector());
             PoolScan scan = PoolScan.inspect(pool, interrupted);
             if (!emitMembers(sample, scan, interrupted, accept)) {
                 return false;
