@@ -165,6 +165,15 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
     public List<ShenyuPlugin> getPlugins() {
         return plugins;
     }
+
+    /**
+     * Gets an immutable snapshot of all installed plugins regardless of enablement.
+     *
+     * @return installed plugins
+     */
+    public synchronized List<ShenyuPlugin> getInstalledPlugins() {
+        return List.copyOf(sourcePlugins);
+    }
     
     /**
      * Put ext plugins.
