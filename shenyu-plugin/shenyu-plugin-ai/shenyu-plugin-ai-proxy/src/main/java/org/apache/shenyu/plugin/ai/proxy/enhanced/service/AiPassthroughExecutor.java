@@ -80,7 +80,7 @@ final class AiPassthroughExecutor {
         this.aiProxyTransport = transport;
         this.retryProperties = retryProperties;
         this.retrySettings = retrySettings;
-        this.tracer = AiAttemptTracer.orNoop(tracer);
+        this.tracer = AiAttemptTracer.safe(tracer);
     }
 
     Mono<Void> forwardNative(final AiUpstreamRequest request, final Flux<DataBuffer> upload, final String protocol,
@@ -116,8 +116,7 @@ final class AiPassthroughExecutor {
         }
         Mono<AiUpstreamResponse> prepared = aiProxyTransport.prepareStreaming(call.request(), upload);
         AiRequestObservation.Attempt attempt = call.startAttempt(retries);
-        // The span covers the whole upstream exchange, so it starts with the attempt and ends
-        // where the attempt ends: when the upstream body was consumed.
+        // The span and the shared attempt end together, including response writer completion.
         AiAttemptTracer.Trace trace = tracer.start(new AiAttemptIdentity(call.observation().getContext(), attempt.number(),
                 attempt.kind(), attempt.route(), false), view);
         return prepared.flatMap(response -> {

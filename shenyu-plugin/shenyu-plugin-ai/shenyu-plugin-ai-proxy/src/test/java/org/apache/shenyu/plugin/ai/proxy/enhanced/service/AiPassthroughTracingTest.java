@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.core.io.buffer.DataBuffer;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import reactor.test.StepVerifier;
 import reactor.util.context.ContextView;
 
@@ -67,6 +68,28 @@ class AiPassthroughTracingTest {
         assertEquals(AiCallOutcome.RATE_LIMITED, tracer.finished.get(0).outcome,
                 "a rate limited native attempt must not be reported as a successful span");
         assertEquals(429, tracer.finished.get(0).httpStatus);
+    }
+
+    @Test
+    void aNativeSpanStaysOpenUntilTheResponseWriterCompletes() {
+        final RecordingTracer tracer = new RecordingTracer();
+        final AiPassthroughExecutor executor = new AiPassthroughExecutor(transport(200), retryProperties(),
+                new AiRetrySettings(retryProperties()), tracer);
+        final Sinks.Empty<Void> bodyConsumed = Sinks.empty();
+        final Sinks.Empty<Void> writerDone = Sinks.empty();
+        final Mono<Void> exchange = executor.forwardNative(request(), Flux.empty(), "openai-chat", observation(),
+                response -> response.getBody().then(Mono.fromRunnable(bodyConsumed::tryEmitEmpty)).then(writerDone.asMono()));
+
+        StepVerifier.create(exchange.and(bodyConsumed.asMono()))
+                .then(() -> {
+                    assertEquals(Sinks.EmitResult.FAIL_TERMINATED, bodyConsumed.tryEmitEmpty());
+                    assertEquals(1, tracer.started.size());
+                    assertEquals(0, tracer.finished.size());
+                    assertEquals(Sinks.EmitResult.OK, writerDone.tryEmitEmpty());
+                })
+                .verifyComplete();
+        assertEquals(1, tracer.finished.size());
+        assertEquals(AiCallOutcome.SUCCESS, tracer.finished.get(0).outcome);
     }
 
     @Test

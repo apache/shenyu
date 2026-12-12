@@ -50,7 +50,7 @@ public final class AiAttemptExecutor {
 
     public AiAttemptExecutor(final AiProxyTransport transport, final AiAttemptTracer tracer) {
         this.transport = Objects.requireNonNull(transport, "transport must not be null");
-        this.tracer = AiAttemptTracer.orNoop(tracer);
+        this.tracer = AiAttemptTracer.safe(tracer);
     }
 
     public Mono<AiAttemptOutcome> execute(final AiExecutionState.AttemptLifecycle lifecycle,
@@ -68,7 +68,17 @@ public final class AiAttemptExecutor {
             // where the attempt ends: when the upstream body was consumed.
             AiAttemptTracer.Trace trace = tracer.start(new AiAttemptIdentity(target, observation.number(),
                     observation.kind(), observation.route(), prepared.stream()), view);
-            return transport.execute(prepared.request())
+            // The transport may fail before it returns a publisher. Such a failure is turned
+            // into an error signal here, so it is reported as a failed attempt and ends the
+            // trace, exactly like a failure of the returned publisher.
+            Mono<AiUpstreamResponse> upstream;
+            try {
+                upstream = transport.execute(prepared.request());
+            } catch (RuntimeException failure) {
+                // the failure enters the same chain, so the attempt and the trace end with it
+                upstream = Mono.error(failure);
+            }
+            return upstream
                     .flatMap(response -> handleResponse(response, prepared, observation, responseHandler))
                     .timeout(lifecycle.requestDeadline().remainingTimeout(),
                             Mono.error(lifecycle.requestDeadline().timeoutException()))

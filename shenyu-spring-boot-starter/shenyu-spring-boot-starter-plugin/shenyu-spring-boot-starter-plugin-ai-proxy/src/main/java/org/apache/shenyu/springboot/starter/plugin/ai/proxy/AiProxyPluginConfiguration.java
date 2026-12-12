@@ -67,6 +67,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.web.reactive.function.client.WebClient;
 
@@ -83,6 +84,11 @@ import java.util.Objects;
         havingValue = "true",
         matchIfMissing = true)
 public class AiProxyPluginConfiguration {
+
+    /**
+     * The property that opts the AI Proxy attempt tracing in.
+     */
+    private static final String TRACING_ENABLED_PROPERTY = "shenyu.plugins.ai.proxy.tracing.enabled";
 
     /**
      * Bind the explicit Chat SSE completion policy; compatibility remains the default.
@@ -195,6 +201,7 @@ public class AiProxyPluginConfiguration {
      * @param attemptListener        optional attempt listener
      * @param responseCache          optional exact response cache
      * @param tracers               optional attempt tracer
+     * @param environment            environment carrying the tracing opt-in
      * @return the AI proxy engine
      */
     @Bean
@@ -206,7 +213,8 @@ public class AiProxyPluginConfiguration {
                                        final AiProxyRetryProperties retryProperties,
                                        final ObjectProvider<AiProxyAttemptListener> attemptListener,
                                        final ObjectProvider<AiExactResponseCache> responseCache,
-                                       final ObjectProvider<AiAttemptTracer> tracers) {
+                                       final ObjectProvider<AiAttemptTracer> tracers,
+                                       final Environment environment) {
         return AiProxyEngine.builder(aiProxyProtocolFactory, aiProxyProviderFactory,
                         aiProtocolRouteResolver, aiProxyTransport)
                 .retryProperties(retryProperties)
@@ -214,8 +222,31 @@ public class AiProxyPluginConfiguration {
                 .attemptListener(attemptListener.getIfAvailable(() -> event -> {
                 }))
                 .responseCache(responseCache.getIfAvailable())
-                .tracer(tracers.getIfAvailable())
+                .tracer(tracer(tracers, environment))
                 .build();
+    }
+
+    /**
+     * Resolve the attempt tracer, refusing an enabled tracing without a tracer.
+     *
+     * <p>The check lives here and not in the tracing configuration, because that configuration is
+     * skipped when the optional OpenTelemetry API is absent. Without the check an enabled
+     * tracing would silently produce no span instead of reporting the missing tracer.</p>
+     *
+     * @param provider the available tracers
+     * @param environment the environment carrying the tracing opt-in
+     * @return the tracer, or null when tracing is not enabled
+     */
+    private AiAttemptTracer tracer(final ObjectProvider<AiAttemptTracer> provider, final Environment environment) {
+        final AiAttemptTracer tracer = provider.getIfAvailable();
+        if (Objects.nonNull(tracer)) {
+            return tracer;
+        }
+        if (environment.getProperty(TRACING_ENABLED_PROPERTY, Boolean.class, Boolean.FALSE)) {
+            throw new IllegalStateException("Enabled AI proxy tracing requires application OpenTelemetry, "
+                    + "tracingTracer, or a custom AiAttemptTracer");
+        }
+        return null;
     }
 
     private AiCallObserver observer(final ObjectProvider<AiCallObserver> provider) {
@@ -471,7 +502,7 @@ public class AiProxyPluginConfiguration {
      */
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnClass(OpenTelemetry.class)
-    @ConditionalOnProperty(value = "shenyu.plugins.ai.proxy.tracing.enabled", havingValue = "true")
+    @ConditionalOnProperty(value = TRACING_ENABLED_PROPERTY, havingValue = "true")
     static class TracingConfiguration {
 
         /**

@@ -59,10 +59,10 @@ several spans, each with its own attempt number.
 The span MUST start when the attempt starts, that is, when the upstream request
 is handed to the transport.
 
-The span MUST end when the upstream body was consumed, completed, failed or
-was cancelled. It MUST NOT end when the upstream response headers arrived,
-because the body is part of the upstream exchange and a span that ended at the
-headers would hide the body duration.
+The span MUST end when the shared attempt record ends, including any wait for
+the response writer that is part of that attempt. Receiving upstream response
+headers alone MUST NOT end the span, because the body is part of the upstream
+exchange.
 
 A cancelled attempt MUST end its span. The span of a cancelled attempt MUST
 carry the cancelled outcome, and MUST NOT be reported as a successful attempt.
@@ -70,17 +70,15 @@ carry the cancelled outcome, and MUST NOT be reported as a successful attempt.
 The span and the shared attempt record therefore end at the same point, and a
 span that ended earlier than its attempt record would be a contradiction.
 
-### Requirement: The span is a child of the gateway server span
+### Requirement: The span joins the gateway trace when a valid parent is available
 
-The span MUST be a child of the gateway server span of the request that caused
-the attempt, taken from the explicitly propagated trace context. It MUST NOT
-start a new trace.
+When the explicitly propagated trace context contains a valid gateway server
+span, the attempt span MUST be a child of it.
 
 Only the parent span identity MUST be carried over. Baggage and unrelated
 application data MUST NOT reach the attempt span.
 
-When the deployment propagates no parent, the span MUST start from the root
-context rather than fail.
+When no valid parent is propagated, the attempt MUST start a root span.
 
 ### Requirement: The span carries bounded attempt facts
 

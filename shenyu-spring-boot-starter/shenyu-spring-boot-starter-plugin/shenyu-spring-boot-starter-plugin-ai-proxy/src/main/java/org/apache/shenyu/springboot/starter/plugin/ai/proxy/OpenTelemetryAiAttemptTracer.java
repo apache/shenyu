@@ -36,9 +36,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Bounded {@code llm.call} spans using explicitly propagated Reactor context, without
  * thread-local scopes.
  *
- * <p>Each span is a child of the gateway server span, so an attempt joins the trace of the
- * request that caused it instead of starting a new one. Only the parent span identity is
- * carried over: baggage and unrelated application data never reach the attempt span.</p>
+ * <p>Each span is a child of the gateway server span when one was propagated, so an attempt
+ * joins the trace of the request that caused it. When no trace context was propagated the
+ * span is rooted at the OpenTelemetry root context and starts a new trace. Only the parent
+ * span identity is carried over: baggage and unrelated application data never reach the
+ * attempt span.</p>
  *
  * <p>Every attribute is bounded and carries no prompt, no response content, no credential and
  * no raw user identifier. A value the gateway did not observe is left out rather than reported

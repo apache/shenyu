@@ -171,6 +171,59 @@ class AiAttemptTracingTest {
         assertEquals(500, tracer.finished.get(0).httpStatus);
     }
 
+    @Test
+    void aTracerThatThrowsWhileStartingDoesNotFailTheAttempt() {
+        List<AiAttemptEvent> attempts = new ArrayList<>();
+        AiAttemptTracer broken = (identity, parentContext) -> {
+            throw new IllegalStateException("tracer is broken");
+        };
+
+        StepVerifier.create(executor(broken).execute(lifecycle(attempts), prepared(), 0, AiProxyAttemptEvent.Phase.PRIMARY,
+                        (response, observation) -> Mono.just(new AiAttemptOutcome.Completed())))
+                .expectNext(new AiAttemptOutcome.Completed())
+                .verifyComplete();
+
+        assertEquals(1, attempts.size());
+        assertEquals(AiCallOutcome.SUCCESS, attempts.get(0).outcome(),
+                "a broken tracer must not replace the outcome of the attempt");
+    }
+
+    @Test
+    void aTracerThatThrowsWhileFinishingDoesNotFailTheAttempt() {
+        List<AiAttemptEvent> attempts = new ArrayList<>();
+        AiAttemptTracer broken = (identity, parentContext) -> (outcome, httpStatus) -> {
+            throw new IllegalStateException("tracer is broken");
+        };
+
+        StepVerifier.create(executor(broken).execute(lifecycle(attempts), prepared(), 0, AiProxyAttemptEvent.Phase.PRIMARY,
+                        (response, observation) -> Mono.just(new AiAttemptOutcome.Completed())))
+                .expectNext(new AiAttemptOutcome.Completed())
+                .verifyComplete();
+
+        assertEquals(1, attempts.size());
+        assertEquals(AiCallOutcome.SUCCESS, attempts.get(0).outcome(),
+                "a broken tracer must not replace the outcome of the attempt");
+    }
+
+    @Test
+    void aTransportThatThrowsSynchronouslyStillEndsTheTrace() {
+        RecordingTracer tracer = new RecordingTracer();
+        IllegalStateException failure = new IllegalStateException("transport refused");
+        AiProxyTransport transport = request -> {
+            throw failure;
+        };
+
+        StepVerifier.create(new AiAttemptExecutor(transport, tracer).execute(lifecycle(), prepared(), 0,
+                        AiProxyAttemptEvent.Phase.PRIMARY, (response, observation) -> Mono.empty()))
+                .expectErrorMatches(error -> error == failure)
+                .verify();
+
+        assertEquals(1, tracer.started.size());
+        assertEquals(1, tracer.finished.size(),
+                "a trace that was started must always be ended");
+        assertEquals(AiCallOutcome.ERROR, tracer.finished.get(0).outcome);
+    }
+
     private static AiAttemptExecutor executor(final AiAttemptTracer tracer) {
         return executor(tracer, 200);
     }

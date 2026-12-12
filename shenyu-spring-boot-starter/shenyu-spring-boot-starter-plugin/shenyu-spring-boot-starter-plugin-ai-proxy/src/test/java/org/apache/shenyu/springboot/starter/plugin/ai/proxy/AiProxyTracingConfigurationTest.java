@@ -23,6 +23,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptT
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
+import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -74,6 +75,25 @@ class AiProxyTracingConfigurationTest {
     void aCustomTracerWinsOverTheBuiltInOne() {
         AiAttemptTracer custom = AiAttemptTracer.noop();
         contextRunner.withPropertyValues("shenyu.plugins.ai.proxy.tracing.enabled=true")
+                .withBean(AiAttemptTracer.class, () -> custom)
+                .run(context -> {
+                    assertThat(context).hasNotFailed().hasSingleBean(AiAttemptTracer.class);
+                    assertThat(context.getBean(AiAttemptTracer.class)).isSameAs(custom);
+                });
+    }
+
+    @Test
+    void theEnabledTracingFailsWithoutATracerWhenTheOptionalApiIsAbsent() {
+        contextRunner.withPropertyValues("shenyu.plugins.ai.proxy.tracing.enabled=true")
+                .withClassLoader(new FilteredClassLoader("io.opentelemetry"))
+                .run(context -> assertThat(context).hasFailed());
+    }
+
+    @Test
+    void theEnabledTracingWorksWithACustomTracerWhenTheOptionalApiIsAbsent() {
+        AiAttemptTracer custom = AiAttemptTracer.noop();
+        contextRunner.withPropertyValues("shenyu.plugins.ai.proxy.tracing.enabled=true")
+                .withClassLoader(new FilteredClassLoader("io.opentelemetry"))
                 .withBean(AiAttemptTracer.class, () -> custom)
                 .run(context -> {
                     assertThat(context).hasNotFailed().hasSingleBean(AiAttemptTracer.class);

@@ -21,6 +21,7 @@ import org.apache.shenyu.common.metrics.AiCallOutcome;
 import reactor.util.context.ContextView;
 
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Optional tracing bridge; one span per actually started upstream attempt.
@@ -69,6 +70,44 @@ public interface AiAttemptTracer {
      */
     static AiAttemptTracer orNoop(final AiAttemptTracer tracer) {
         return Objects.isNull(tracer) ? noop() : tracer;
+    }
+
+    /**
+     * Isolate a deployment-supplied tracer from the business request.
+     *
+     * <p>Tracing is an optional observation and must never change the result of a request. A
+     * tracer that throws while starting is replaced by an inert trace, so the attempt still
+     * runs; a tracer that throws while finishing is ignored, so a successful attempt is not
+     * reported as failed. Ending a trace twice is ignored, so the first outcome wins.</p>
+     *
+     * @param tracer the supplied tracer, or null
+     * @return a tracer whose callbacks cannot fail
+     */
+    static AiAttemptTracer safe(final AiAttemptTracer tracer) {
+        AiAttemptTracer guarded = orNoop(tracer);
+        return (identity, parentContext) -> {
+            final Trace trace;
+            try {
+                trace = guarded.start(identity, parentContext);
+            } catch (RuntimeException ignored) {
+                return (outcome, httpStatus) -> {
+                };
+            }
+            if (Objects.isNull(trace)) {
+                return (outcome, httpStatus) -> {
+                };
+            }
+            final AtomicBoolean ended = new AtomicBoolean();
+            return (outcome, httpStatus) -> {
+                if (ended.compareAndSet(false, true)) {
+                    try {
+                        trace.finish(outcome, httpStatus);
+                    } catch (RuntimeException ignored) {
+                        // the observation must not replace the outcome of the attempt
+                    }
+                }
+            };
+        };
     }
 
     /**

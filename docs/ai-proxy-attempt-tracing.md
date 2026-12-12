@@ -39,7 +39,7 @@ One span per upstream attempt that the AI Proxy actually started.
 | --- | --- |
 | Name | `llm.call` |
 | Kind | `CLIENT` |
-| Parent | the gateway server span of the request, from the explicitly propagated trace context |
+| Parent | the gateway server span from the explicitly propagated trace context, when valid; otherwise the attempt starts a root span |
 
 Only the parent span identity is carried over. Baggage and unrelated
 application data never reach the attempt span.
@@ -49,10 +49,9 @@ application data never reach the attempt span.
 The span starts when the attempt starts, that is, when the upstream request is
 handed to the transport.
 
-The span ends when the upstream body was consumed, completed, failed or was
-cancelled. It does **not** end when the upstream response headers arrived: the
-body is part of the upstream exchange, and a span that ended at the headers
-would hide the body duration.
+The span ends with the shared attempt record. Receiving upstream headers does
+not end it: the response body is part of the exchange. When the attempt waits
+for the response writer, the span also includes that wait.
 
 A cancelled attempt ends its span with the cancelled outcome, so a span is
 never reported as a successful attempt that happened to be abandoned.

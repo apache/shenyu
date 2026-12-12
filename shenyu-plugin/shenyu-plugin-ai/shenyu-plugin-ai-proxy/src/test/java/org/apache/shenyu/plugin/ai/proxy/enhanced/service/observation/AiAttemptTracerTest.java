@@ -28,6 +28,7 @@ import reactor.util.context.ContextView;
 import java.util.ArrayList;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -96,6 +97,52 @@ class AiAttemptTracerTest {
 
         assertEquals(1, tracer.finished.size());
         assertNull(tracer.finished.get(0).httpStatus);
+    }
+
+    @Test
+    void aTracerThatThrowsWhileStartingIsReplacedByAnInertTrace() {
+        AiAttemptTracer guarded = AiAttemptTracer.safe((identity, parentContext) -> {
+            throw new IllegalStateException("tracer is broken");
+        });
+
+        AiAttemptTracer.Trace trace = guarded.start(identity(1, AiAttemptEvent.Kind.PRIMARY, false), Context.empty());
+
+        assertNotNull(trace);
+        trace.finish(AiCallOutcome.SUCCESS, 200);
+    }
+
+    @Test
+    void aTracerThatThrowsWhileFinishingDoesNotReplaceTheOutcome() {
+        AiAttemptTracer guarded = AiAttemptTracer.safe((identity, parentContext) -> (outcome, httpStatus) -> {
+            throw new IllegalStateException("tracer is broken");
+        });
+
+        AiAttemptTracer.Trace trace = guarded.start(identity(1, AiAttemptEvent.Kind.PRIMARY, false), Context.empty());
+
+        assertDoesNotThrow(() -> trace.finish(AiCallOutcome.SUCCESS, 200));
+    }
+
+    @Test
+    void aTraceEndsOnlyOnceAndKeepsTheFirstOutcome() {
+        RecordingTracer tracer = new RecordingTracer();
+        AiAttemptTracer guarded = AiAttemptTracer.safe(tracer);
+        AiAttemptTracer.Trace trace = guarded.start(identity(1, AiAttemptEvent.Kind.PRIMARY, false), Context.empty());
+
+        trace.finish(AiCallOutcome.SUCCESS, 200);
+        trace.finish(AiCallOutcome.ERROR, 500);
+
+        assertEquals(1, tracer.finished.size());
+        assertEquals(AiCallOutcome.SUCCESS, tracer.finished.get(0).outcome);
+    }
+
+    @Test
+    void aTracerThatReturnsNoTraceIsTolerated() {
+        AiAttemptTracer guarded = AiAttemptTracer.safe((identity, parentContext) -> null);
+
+        AiAttemptTracer.Trace trace = guarded.start(identity(1, AiAttemptEvent.Kind.PRIMARY, false), Context.empty());
+
+        assertNotNull(trace);
+        assertDoesNotThrow(() -> trace.finish(AiCallOutcome.SUCCESS, 200));
     }
 
     private static AiAttemptIdentity identity(final int attemptNumber, final AiAttemptEvent.Kind kind, final boolean streaming) {
