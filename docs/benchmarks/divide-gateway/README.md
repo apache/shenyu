@@ -52,6 +52,33 @@ Profiling runs also dump each gateway's JFR recording before stopping only the
 processes started by the script. No externally running service is stopped.
 The harness binds only to loopback and uses automatically assigned ports.
 
+## Matching cache comparison
+
+Build the gateway and generate the classpath as above. If offline Maven cannot
+resolve the dependency plugin prefix, use the pinned goal:
+
+```powershell
+./mvnw.cmd -o -Pdivide-gateway-benchmark -pl :shenyu-plugin-divide org.apache.maven.plugins:maven-dependency-plugin:3.6.1:build-classpath '-Dmdep.outputFile=target/gateway-classpath.txt'
+./docs/benchmarks/divide-gateway/run-matching.ps1 -Sizes 100 -Samples 1 -Requests 200 -Rate 100
+./docs/benchmarks/divide-gateway/run-matching.ps1
+```
+
+The fixture keeps one loopback upstream and one custom-flow selector. It
+generates 100, 1,000 and 10,000 exact-path and header rules using deterministic
+IDs, alternates requests with and without a tenant header on the same path,
+and checks the selected rule and response body for every warmup and measured
+request. At each size only the selector/rule cache setting changes between
+paired runs. Alternating cache order reduces systematic process-start bias.
+The direct-upstream control uses the same target rate and response size.
+
+Raw per-request CSV, per-run JSON, process logs and the summary CSV are saved
+under the Divide module's `target/matching-<timestamp>/` directory. The
+summary includes successful throughput, response and scheduled P99, errors,
+gateway process CPU and estimated gateway allocation per request. The latter
+is a JVM thread-allocation-counter delta, and includes gateway work beyond
+route matching. This short comparison is a smoke baseline at a fixed offered
+rate. Capacity conclusions require longer runs, profiling and a rate sweep.
+
 ## Controlled configuration
 
 - 1, 10 and 128 upstream addresses; healthy, alternating blocked/healthy and
