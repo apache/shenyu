@@ -18,10 +18,12 @@
 package org.apache.shenyu.loadbalancer.cache;
 
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestReporter;
 import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
@@ -29,19 +31,22 @@ import java.lang.reflect.Field;
 import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.core.Is.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -373,46 +378,87 @@ public class UpstreamCheckTaskTest {
     }
 
     @Test
-    @Timeout(10)
-    public void testConfigurationUpdateWaitsForHealthCheck() throws Exception {
-        UpstreamCheckTask task = new UpstreamCheckTask(50000);
-        ExecutorService checks = Executors.newSingleThreadExecutor();
-        ExecutorService updates = Executors.newFixedThreadPool(2);
-        CountDownLatch releaseCheck = new CountDownLatch(1);
-        CountDownLatch updateStarted = new CountDownLatch(1);
-        Field executor = UpstreamCheckTask.class.getDeclaredField("executor");
-        executor.setAccessible(true);
-        executor.set(task, checks);
-        Upstream removed = Upstream.builder().protocol("http://").url("removed:8080").healthCheckEnabled(false).build();
-        task.putToMap(task.getUnhealthyUpstream(), "selector", removed);
-        try {
-            // Hold the worker so healthCheck waits for its result while owning the lock.
-            checks.submit(() -> {
-                releaseCheck.await();
-                return null;
+    @Timeout(20)
+    public void configurationUpdateDoesNotWaitForPendingProbe(final TestReporter reporter) throws Exception {
+        final String other = "unrelated-selector";
+        try (PendingProbe fixture = new PendingProbe()) {
+            fixture.probeDuring(() -> {
+                final long start = System.nanoTime();
+                fixture.manager.submit(other, List.of(failingEndpoint()));
+                fixture.manager.removeByKey(other);
+                reporter.publishEntry("unrelated submit and removal (us)", Long.toString(TimeUnit.NANOSECONDS.toMicros(System.nanoTime() - start)));
             });
-            final Future<?> healthCheck = updates.submit(task);
-            Awaitility.await().atMost(3, TimeUnit.SECONDS).untilTrue(task.getCheckStarted());
-            Future<?> configurationUpdate = updates.submit(() -> {
-                updateStarted.countDown();
-                task.withLock(() -> {
-                    task.getHealthyUpstream().remove("selector");
-                    task.getUnhealthyUpstream().remove("selector");
-                });
-            });
-            assertTrue(updateStarted.await(3, TimeUnit.SECONDS));
-            assertThrows(TimeoutException.class, () -> configurationUpdate.get(100, TimeUnit.MILLISECONDS));
-
-            releaseCheck.countDown();
-            healthCheck.get(3, TimeUnit.SECONDS);
-            configurationUpdate.get(3, TimeUnit.SECONDS);
-            assertFalse(task.getHealthyUpstream().containsKey("selector"));
-            assertFalse(task.getUnhealthyUpstream().containsKey("selector"));
-        } finally {
-            releaseCheck.countDown();
-            updates.shutdownNow();
-            checks.shutdownNow();
+            assertNull(fixture.manager.findAllUpstreamListBySelectorId(other));
+            assertEquals(List.of(fixture.upstream), fixture.task.getUnhealthyUpstream().get(PendingProbe.SELECTOR));
         }
+    }
+
+    @Test
+    @Timeout(20)
+    public void lateProbeResultDoesNotReintroduceRemovedUpstream() throws Exception {
+        try (PendingProbe fixture = new PendingProbe()) {
+            fixture.probeDuring(() -> fixture.manager.removeByKey(PendingProbe.SELECTOR));
+            assertNull(fixture.manager.findAllUpstreamListBySelectorId(PendingProbe.SELECTOR));
+            assertNull(fixture.task.getUnhealthyUpstream().get(PendingProbe.SELECTOR));
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    public void lateProbeResultDoesNotOverrideReplacement() throws Exception {
+        try (PendingProbe fixture = new PendingProbe()) {
+            final Upstream replacement = failingEndpoint();
+            fixture.probeDuring(() -> {
+                fixture.manager.removeByKey(PendingProbe.SELECTOR);
+                fixture.manager.submit(PendingProbe.SELECTOR, List.of(replacement));
+            });
+            assertSame(replacement, fixture.manager.findAllUpstreamListBySelectorId(PendingProbe.SELECTOR).get(0));
+            assertNull(fixture.task.getUnhealthyUpstream().get(PendingProbe.SELECTOR));
+            assertTrue(fixture.upstream.isHealthy());
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    public void disablingHealthCheckFencesPendingFailure() throws Exception {
+        try (PendingProbe fixture = new PendingProbe()) {
+            final Upstream disabled = failingEndpoint();
+            disabled.setHealthCheckEnabled(false);
+            fixture.probeDuring(() -> fixture.manager.submit(PendingProbe.SELECTOR, List.of(disabled)));
+            assertSame(fixture.upstream, fixture.manager.findAllUpstreamListBySelectorId(PendingProbe.SELECTOR).get(0));
+            assertFalse(fixture.upstream.isHealthCheckEnabled());
+            assertTrue(fixture.upstream.isHealthy());
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    public void readinessAloneFencesPendingFailure() throws Exception {
+        try (PendingProbe fixture = new PendingProbe()) {
+            // Keep membership fixed: removing the endpoint as submit normally does would mask a missing ready bit.
+            fixture.probeDuring(() -> fixture.task.withLock(() -> fixture.upstream.setReady(false)));
+            assertTrue(fixture.upstream.isHealthy());
+            assertEquals(0L, fixture.upstream.getLastUnhealthyTimestamp());
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    public void unchangedReapplicationDoesNotFencePendingProbe() throws Exception {
+        try (PendingProbe fixture = new PendingProbe()) {
+            final Upstream draining = Upstream.builder().url("draining").draining(true).build();
+            fixture.manager.submit(PendingProbe.SELECTOR, List.of(fixture.upstream, draining));
+            fixture.probeDuring(() -> fixture.manager.submit(PendingProbe.SELECTOR, List.of(failingEndpoint(), draining)));
+            assertEquals(List.of(fixture.upstream), fixture.task.getUnhealthyUpstream().get(PendingProbe.SELECTOR));
+            assertTrue(fixture.manager.findAllUpstreamListBySelectorId(PendingProbe.SELECTOR).isEmpty());
+        }
+    }
+
+    private static Upstream failingEndpoint() {
+        // checkUrl("") returns false before resolving a hostname or opening a socket.
+        final Upstream upstream = Upstream.builder().protocol("http://").url("").build();
+        upstream.setHealthy(true);
+        return upstream;
     }
 
     /**
@@ -568,16 +614,12 @@ public class UpstreamCheckTaskTest {
         final UpstreamCheckTask task = new UpstreamCheckTask(50000);
         final Field futuresField = UpstreamCheckTask.class.getDeclaredField("futures");
         futuresField.setAccessible(true);
-        final List<CompletableFuture<UpstreamWithSelectorId>> futures =
-                (List<CompletableFuture<UpstreamWithSelectorId>>) futuresField.get(task);
+        final List<CompletableFuture<?>> futures = (List<CompletableFuture<?>>) futuresField.get(task);
+        futures.add(CompletableFuture.failedFuture(new IllegalStateException("probe setup failed")));
 
         final String selectorId = "future-skip";
         final Upstream recovered = Upstream.builder().url("").healthCheckEnabled(false).build();
-        recovered.setHealthy(true);
-        futures.add(CompletableFuture.supplyAsync(() -> {
-            throw new IllegalStateException("probe setup failed");
-        }));
-        futures.add(CompletableFuture.completedFuture(new UpstreamWithSelectorId(selectorId, recovered)));
+        task.putToMap(task.getUnhealthyUpstream(), selectorId, recovered);
 
         task.run();
 
@@ -645,5 +687,51 @@ public class UpstreamCheckTaskTest {
         assertTrue(task.getTotalRounds() > firstRounds, "round counter must advance across runs");
         assertTrue(task.getLastRoundSubmittedChecks() == 0,
                 "second round must not carry over submitted count from the first round");
+    }
+
+    private static final class PendingProbe implements AutoCloseable {
+
+        private static final String SELECTOR = "pending-probe-selector";
+
+        private final UpstreamCacheManager manager;
+
+        private final UpstreamCheckTask task;
+
+        private final Upstream upstream = failingEndpoint();
+
+        private final BlockingQueue<Runnable> probes = new LinkedBlockingQueue<>();
+
+        private final ExecutorService threads = Executors.newFixedThreadPool(2);
+
+        private PendingProbe() throws ReflectiveOperationException {
+            final ShenyuConfig.UpstreamCheck config = new ShenyuConfig.UpstreamCheck();
+            config.setEnabled(true);
+            manager = new UpstreamCacheManager(config);
+            final Field taskField = UpstreamCacheManager.class.getDeclaredField("task");
+            taskField.setAccessible(true);
+            task = (UpstreamCheckTask) taskField.get(manager);
+            final Field executor = UpstreamCheckTask.class.getDeclaredField("executor");
+            executor.setAccessible(true);
+            executor.set(task, (Executor) probes::add);
+            manager.submit(SELECTOR, List.of(upstream));
+        }
+
+        private void probeDuring(final Runnable update) throws Exception {
+            final Future<?> round = threads.submit(task);
+            final Runnable probe = probes.poll(5, TimeUnit.SECONDS);
+            assertNotNull(probe, "the round must submit its probe before the update");
+            try {
+                threads.submit(update).get(5, TimeUnit.SECONDS);
+            } finally {
+                probe.run();
+                round.get(5, TimeUnit.SECONDS);
+            }
+        }
+
+        @Override
+        public void close() {
+            threads.shutdownNow();
+            manager.removeByKey(SELECTOR);
+        }
     }
 }

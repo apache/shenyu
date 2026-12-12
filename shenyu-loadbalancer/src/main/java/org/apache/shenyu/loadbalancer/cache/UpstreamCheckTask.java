@@ -17,7 +17,6 @@
 
 package org.apache.shenyu.loadbalancer.cache;
 
-import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.shenyu.common.concurrent.ShenyuThreadFactory;
@@ -28,6 +27,8 @@ import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -37,7 +38,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
@@ -55,6 +56,8 @@ public final class UpstreamCheckTask implements Runnable {
      * logger.
      */
     private static final Logger LOG = LoggerFactory.getLogger(UpstreamCheckTask.class);
+
+    private static final int FINGERPRINT_MULTIPLIER = 31;
 
     private final Map<String, List<Upstream>> healthyUpstream = Maps.newConcurrentMap();
 
@@ -78,11 +81,12 @@ public final class UpstreamCheckTask implements Runnable {
 
     private final AtomicBoolean checkStarted = new AtomicBoolean(false);
 
-    private final List<CompletableFuture<UpstreamWithSelectorId>> futures = Lists.newArrayList();
+    // Only the thread that acquired checkStarted can submit or await this round's futures.
+    private final List<CompletableFuture<ProbeResult>> futures = new ArrayList<>();
 
     private final int checkInterval;
 
-    private ExecutorService executor;
+    private Executor executor;
 
     private int poolSize;
 
@@ -205,35 +209,28 @@ public final class UpstreamCheckTask implements Runnable {
         int submitted = 0;
         int pendingAtWait = 0;
         try {
-            /*
-             * If there is no synchronized. when check is done and all upstream check result is in the futures list.
-             * In the same time, triggerRemoveAll() called before waitFinish(), there will be dirty data stay in map.
-             */
-            synchronized (lock) {
-                if (tryStartHealthCheck()) {
-                    updateDepth++;
-                    try {
-                        submitted = doHealthCheck(maxEndpointLatencyMillis);
-                        pendingAtWait = countPendingFutures();
-                        waitFinish();
-                    } finally {
-                        // An aborted round must not leak futures into the next round.
-                        futures.clear();
-                        finishUpdate();
-                    }
+            if (tryStartHealthCheck()) {
+                try {
+                    submitted = doHealthCheck(maxEndpointLatencyMillis);
+                    pendingAtWait = countPendingFutures();
+                    // Wait outside the publication lock. The batch applies only results whose
+                    // selector configuration fingerprint still matches the probe snapshot.
+                    applyResults(waitFinish());
+                } finally {
+                    futures.clear();
+                    finishHealthCheck();
                 }
             }
         } catch (Exception e) {
             LOG.error("[Health Check] Meet problem: ", e);
         } finally {
-            finishHealthCheck();
             recordRoundMetrics(startNanos, submitted, pendingAtWait, maxEndpointLatencyMillis.get());
         }
     }
 
     private int countPendingFutures() {
         int pending = 0;
-        for (CompletableFuture<UpstreamWithSelectorId> future : futures) {
+        for (CompletableFuture<ProbeResult> future : futures) {
             if (!future.isDone()) {
                 pending++;
             }
@@ -295,97 +292,86 @@ public final class UpstreamCheckTask implements Runnable {
     }
 
     private int doHealthCheck(final AtomicLong maxEndpointLatencyMillis) {
-        return check(healthyUpstream, maxEndpointLatencyMillis) + check(unhealthyUpstream, maxEndpointLatencyMillis);
+        final List<ProbeTarget> targets = captureSnapshot();
+        for (ProbeTarget target : targets) {
+            futures.add(submitCheck(target, maxEndpointLatencyMillis));
+        }
+        return targets.size();
     }
 
-    private int check(final Map<String, List<Upstream>> map, final AtomicLong maxEndpointLatencyMillis) {
-        int submitted = 0;
-        for (Map.Entry<String, List<Upstream>> entry : map.entrySet()) {
-            String key = entry.getKey();
-            List<Upstream> value = entry.getValue();
-            for (Upstream upstream : value) {
-                futures.add(submitCheck(key, upstream, maxEndpointLatencyMillis));
-                submitted++;
+    private List<ProbeTarget> captureSnapshot() {
+        synchronized (lock) {
+            final List<ProbeTarget> targets = new ArrayList<>();
+            final Set<String> selectors = new HashSet<>(healthyUpstream.keySet());
+            selectors.addAll(unhealthyUpstream.keySet());
+            for (String selectorId : selectors) {
+                final long fingerprint = fingerprintOf(selectorId);
+                appendTargets(targets, selectorId, fingerprint, healthyUpstream.getOrDefault(selectorId, List.of()));
+                appendTargets(targets, selectorId, fingerprint, unhealthyUpstream.getOrDefault(selectorId, List.of()));
             }
+            return targets;
         }
-        return submitted;
     }
 
-    private UpstreamWithSelectorId check(final String selectorId, final Upstream upstream,
-                                         final AtomicLong maxEndpointLatencyMillis) {
-        if (!upstream.isHealthCheckEnabled()) {
-            if (!upstream.isHealthy()) {
-                upstream.setHealthy(true);
-                upstream.setLastHealthTimestamp(System.currentTimeMillis());
-            }
-            return new UpstreamWithSelectorId(selectorId, upstream);
+    private void appendTargets(final List<ProbeTarget> targets, final String selectorId, final long fingerprint, final List<Upstream> pool) {
+        for (Upstream upstream : pool) {
+            targets.add(new ProbeTarget(selectorId, fingerprint, upstream, upstream.getUrl(), upstream.isHealthCheckEnabled()));
         }
+    }
+
+    private long fingerprintOf(final String selectorId) {
+        return FINGERPRINT_MULTIPLIER * poolFingerprint(healthyUpstream.getOrDefault(selectorId, List.of()))
+                + poolFingerprint(unhealthyUpstream.getOrDefault(selectorId, List.of()));
+    }
+
+    private long poolFingerprint(final List<Upstream> pool) {
+        long fingerprint = 1L;
+        for (Upstream upstream : pool) {
+            fingerprint = FINGERPRINT_MULTIPLIER * fingerprint + configHashOf(upstream);
+        }
+        return fingerprint;
+    }
+
+    private long configHashOf(final Upstream upstream) {
+        // Include the instance as well as its logical identity: a replacement may have the same address.
+        // Exclude measured health, timestamps, request/latency counters and derived caches; none is a configuration change.
+        long hash = System.identityHashCode(upstream);
+        hash = FINGERPRINT_MULTIPLIER * hash + upstream.hashCode();
+        hash = FINGERPRINT_MULTIPLIER * hash + Boolean.hashCode(upstream.isHealthCheckEnabled());
+        hash = FINGERPRINT_MULTIPLIER * hash + upstream.getWeight();
+        hash = FINGERPRINT_MULTIPLIER * hash + upstream.getWarmup();
+        hash = FINGERPRINT_MULTIPLIER * hash + Boolean.hashCode(upstream.isStatus());
+        hash = FINGERPRINT_MULTIPLIER * hash + Boolean.hashCode(upstream.isGray());
+        hash = FINGERPRINT_MULTIPLIER * hash + Boolean.hashCode(upstream.isDraining());
+        hash = FINGERPRINT_MULTIPLIER * hash + Boolean.hashCode(upstream.isReady());
+        hash = FINGERPRINT_MULTIPLIER * hash + Objects.hashCode(upstream.getMetadata());
+        return FINGERPRINT_MULTIPLIER * hash + Objects.hashCode(upstream.getLabels());
+    }
+
+    private ProbeResult probe(final ProbeTarget target, final AtomicLong maxEndpointLatencyMillis) {
         final long probeStart = System.nanoTime();
         boolean pass;
         try {
-            pass = UpstreamCheckUtils.checkUrl(upstream.getUrl(), checkTimeout);
+            pass = UpstreamCheckUtils.checkUrl(target.url(), checkTimeout);
         } catch (RuntimeException e) {
-            // An unparsable upstream URL throws from the probe instead of returning false. Treat it
-            // as a failed probe so this endpoint can still leave the healthy pool; otherwise it would
-            // keep being selected while never producing a result.
-            LOG.error("[Health Check] Selector [{}] upstream {} could not be probed.",
-                    selectorId, upstream.getUrl(), e);
+            // A malformed endpoint is an unsuccessful probe, not an unsuccessful round.
+            LOG.error("[Health Check] Selector [{}] upstream {} could not be probed.", target.selectorId(), target.url(), e);
             pass = false;
         } finally {
             final long latencyMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - probeStart);
             maxEndpointLatencyMillis.accumulateAndGet(latencyMillis, Math::max);
             totalEndpointLatencyMillis.addAndGet(latencyMillis);
         }
-        if (pass) {
-            if (upstream.isHealthy()) {
-                upstream.setLastHealthTimestamp(System.currentTimeMillis());
-            } else {
-                long now = System.currentTimeMillis();
-                long interval = now - upstream.getLastUnhealthyTimestamp();
-                if (interval >= (long) checkInterval * healthyThreshold) {
-                    upstream.setHealthy(true);
-                    upstream.setLastHealthTimestamp(now);
-                    LOG.info("[Health Check] Selector [{}] upstream {} health check passed, server is back online.",
-                            selectorId, upstream.getUrl());
-                }
-            }
-        } else {
-            if (!upstream.isHealthy()) {
-                upstream.setLastUnhealthyTimestamp(System.currentTimeMillis());
-            } else {
-                long now = System.currentTimeMillis();
-                long interval = now - upstream.getLastHealthTimestamp();
-                if (interval >= (long) checkInterval * unhealthyThreshold) {
-                    upstream.setHealthy(false);
-                    upstream.setLastUnhealthyTimestamp(now);
-                    LOG.info("[Health Check] Selector [{}] upstream {} health check failed, server is offline.",
-                            selectorId, upstream.getUrl());
-                }
-            }
-        }
-        return new UpstreamWithSelectorId(selectorId, upstream);
+        return new ProbeResult(target, pass, System.currentTimeMillis());
     }
 
-    /**
-     * Submit one probe so that its failure stays contained in its own future.
-     *
-     * <p>An exceptional probe completes with a {@code null} result instead of an exception, so the
-     * round can still apply every other probe result and can always clear its bookkeeping.
-     * Ordinary unsuccessful probes are unaffected: they return {@code false} from the URL check
-     * rather than throwing.
-     *
-     * @param selectorId selectorId
-     * @param upstream upstream to probe
-     * @param maxEndpointLatencyMillis per-round latency accumulator
-     * @return the probe future, never completing exceptionally
-     */
-    private CompletableFuture<UpstreamWithSelectorId> submitCheck(final String selectorId, final Upstream upstream,
-                                                                  final AtomicLong maxEndpointLatencyMillis) {
-        return CompletableFuture
-                .supplyAsync(() -> check(selectorId, upstream, maxEndpointLatencyMillis), executor)
+    private CompletableFuture<ProbeResult> submitCheck(final ProbeTarget target, final AtomicLong maxEndpointLatencyMillis) {
+        if (!target.checkEnabled()) {
+            return CompletableFuture.completedFuture(new ProbeResult(target, true, System.currentTimeMillis()));
+        }
+        return CompletableFuture.supplyAsync(() -> probe(target, maxEndpointLatencyMillis), executor)
                 .exceptionally(ex -> {
-                    LOG.error("[Health Check] Selector [{}] upstream {} health check failed to complete.",
-                            selectorId, upstream.getUrl(), ex);
+                    LOG.error("[Health Check] Selector [{}] upstream {} health check failed to complete.", target.selectorId(), target.url(), ex);
                     return null;
                 });
     }
@@ -395,40 +381,110 @@ public final class UpstreamCheckTask implements Runnable {
     }
 
     /**
-     * Apply the results of the current round.
+     * Await the results of the current round without holding the lock.
      *
-     * <p>Each future is awaited on its own, so one failed or cancelled probe no longer hides the
+     * <p>Each future is awaited on its own, so one failed or cancelled probe does not hide the
      * results of the others, and the caller always clears the round bookkeeping afterwards.
+     *
+     * @return the completed probe results, in submission order
      */
-    private void waitFinish() {
-        for (CompletableFuture<UpstreamWithSelectorId> future : futures) {
-            final UpstreamWithSelectorId entity;
-            try {
-                entity = future.get();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+    private List<ProbeResult> waitFinish() {
+        final List<ProbeResult> results = new ArrayList<>(futures.size());
+        for (CompletableFuture<ProbeResult> future : futures) {
+            final ProbeResult result = await(future);
+            if (Objects.nonNull(result)) {
+                results.add(result);
+            } else if (Thread.currentThread().isInterrupted()) {
                 LOG.warn("[Health Check] Interrupted while awaiting probe results, abandoning this round.");
-                return;
-            } catch (CancellationException | ExecutionException e) {
-                // Probes complete with null instead of exceptionally, so this only covers a future
-                // that was cancelled or rejected before running. Skip it and keep applying the rest.
-                LOG.error("[Health Check] A probe did not complete, skipping its result for this round.", e);
-                continue;
+                break;
             }
-            if (Objects.nonNull(entity)) {
-                putEntityToMap(entity);
-            }
+        }
+        return results;
+    }
+
+    private ProbeResult await(final CompletableFuture<ProbeResult> future) {
+        try {
+            return future.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (CancellationException | ExecutionException e) {
+            // Probes complete with null instead of exceptionally, so this only covers a future
+            // that was cancelled or rejected before running. Skip it and keep applying the rest.
+            LOG.error("[Health Check] A probe did not complete, skipping its result for this round.", e);
+            return null;
         }
     }
 
-    private void putEntityToMap(final UpstreamWithSelectorId entity) {
-        Upstream upstream = entity.getUpstream();
+    /**
+     * Apply the results of a round under the lock, dropping the ones whose selector configuration
+     * changed while they were in flight.
+     *
+     * <p>A configuration update reconciles the pools itself, based on the state it found, so
+     * applying a result captured before that update could reintroduce a removed or drained target,
+     * undo a replacement, or override a {@code healthCheckEnabled} change. Such results are
+     * discarded and the next round probes the new configuration.
+     *
+     * <p>The current fingerprint of a selector is read once, before its first result is applied:
+     * applying a result moves endpoints between pools, which changes the fingerprint but not the
+     * configuration the round is being compared against. Holding the lock here is bounded by the
+     * number of results — no network work happens inside it.
+     *
+     * @param results the completed probe results
+     */
+    private void applyResults(final List<ProbeResult> results) {
+        if (results.isEmpty()) {
+            return;
+        }
+        withBatch(() -> {
+            final Map<String, Long> fingerprints = new HashMap<>();
+            for (ProbeResult result : results) {
+                final ProbeTarget target = result.target();
+                final long current = fingerprints.computeIfAbsent(target.selectorId(), this::fingerprintOf);
+                if (current != target.fingerprint()) {
+                    LOG.debug("[Health Check] Selector [{}] changed while its probe was in flight, "
+                            + "discarding the result for {}.", target.selectorId(), target.url());
+                    continue;
+                }
+                applyResult(result);
+            }
+        });
+    }
+
+    private void applyResult(final ProbeResult result) {
+        final ProbeTarget target = result.target();
+        final Upstream upstream = target.upstream();
+        final long observedAt = result.observedAtMillis();
+        if (!target.checkEnabled()) {
+            if (!upstream.isHealthy()) {
+                upstream.setHealthy(true);
+                upstream.setLastHealthTimestamp(observedAt);
+            }
+        } else if (result.passed()) {
+            if (upstream.isHealthy()) {
+                upstream.setLastHealthTimestamp(observedAt);
+            } else if (observedAt - upstream.getLastUnhealthyTimestamp() >= (long) checkInterval * healthyThreshold) {
+                upstream.setHealthy(true);
+                upstream.setLastHealthTimestamp(observedAt);
+                LOG.info("[Health Check] Selector [{}] upstream {} health check passed, server is back online.", target.selectorId(), target.url());
+            }
+        } else if (!upstream.isHealthy()) {
+            upstream.setLastUnhealthyTimestamp(observedAt);
+        } else if (observedAt - upstream.getLastHealthTimestamp() >= (long) checkInterval * unhealthyThreshold) {
+            upstream.setHealthy(false);
+            upstream.setLastUnhealthyTimestamp(observedAt);
+            LOG.info("[Health Check] Selector [{}] upstream {} health check failed, server is offline.", target.selectorId(), target.url());
+        }
+        putEntityToMap(target.selectorId(), upstream);
+    }
+
+    private void putEntityToMap(final String selectorId, final Upstream upstream) {
         if (upstream.isHealthy()) {
-            putToMap(healthyUpstream, entity.getSelectorId(), upstream);
-            removeFromMap(unhealthyUpstream, entity.getSelectorId(), upstream);
+            putToMap(healthyUpstream, selectorId, upstream);
+            removeFromMap(unhealthyUpstream, selectorId, upstream);
         } else {
-            putToMap(unhealthyUpstream, entity.getSelectorId(), upstream);
-            removeFromMap(healthyUpstream, entity.getSelectorId(), upstream);
+            putToMap(unhealthyUpstream, selectorId, upstream);
+            removeFromMap(healthyUpstream, selectorId, upstream);
         }
     }
 
@@ -493,9 +549,12 @@ public final class UpstreamCheckTask implements Runnable {
             }
         });
     }
-    
+
     /**
      * Run a configuration update atomically with respect to health checks.
+     *
+     * <p>The lock is only held for the update itself: a health round no longer holds it while
+     * waiting for probes, so this call does not wait for network I/O (#8139).
      *
      * @param action configuration update
      */
@@ -644,7 +703,7 @@ public final class UpstreamCheckTask implements Runnable {
 
     /**
      * Duration of the most recent health-check round in milliseconds, measured with
-     * {@link System#nanoTime()} around the whole synchronized section (submit + wait).
+     * {@link System#nanoTime()} around the whole round (snapshot, submit, wait and apply).
      * Zero until the first round completes.
      *
      * <p>Note: a round that could not start (because another was still in flight) is still recorded,
@@ -735,5 +794,12 @@ public final class UpstreamCheckTask implements Runnable {
      */
     public long getTotalEndpointLatencyMillis() {
         return totalEndpointLatencyMillis.get();
+    }
+
+    // Capture the worker's inputs under the same lock as the fingerprint. Only the publisher needs the live upstream.
+    private record ProbeTarget(String selectorId, long fingerprint, Upstream upstream, String url, boolean checkEnabled) {
+    }
+
+    private record ProbeResult(ProbeTarget target, boolean passed, long observedAtMillis) {
     }
 }
