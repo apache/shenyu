@@ -22,12 +22,14 @@ import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.service.impl.AppAuthServiceImpl;
 import org.apache.shenyu.admin.service.impl.AppAuthMySqlFixture;
 import org.apache.shenyu.admin.service.impl.AppAuthTransactionService;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.mapper.AppAuthMapper;
 import org.apache.shenyu.admin.mapper.AuthParamMapper;
 import org.apache.shenyu.admin.mapper.AuthPathMapper;
 import org.apache.shenyu.admin.mapper.AppAuthRequestMapper;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
+import org.mockito.Mockito;
 import org.mybatis.spring.SqlSessionFactoryBean;
 import org.mybatis.spring.mapper.MapperFactoryBean;
 import org.springframework.context.ApplicationEventPublisher;
@@ -228,7 +230,8 @@ public final class AppAuthTestSupport {
                     PUBLISHED_EVENTS.add(event);
                 }
             };
-            return new AppAuthServiceImpl(appAuthMapper, recorder, authParamMapper, authPathMapper, requestMapper);
+            return new AppAuthServiceImpl(appAuthMapper, recorder, authParamMapper, authPathMapper, requestMapper,
+                    Mockito.mock(NamespacePermissionResolver.class));
         }
 
         @Bean

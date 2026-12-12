@@ -31,7 +31,9 @@ import org.springframework.stereotype.Service;
 
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -111,6 +113,47 @@ public class NamespacePermissionResolver {
         if (!hasPermission(namespaceId, permission)) {
             throw new UnauthorizedException("Subject does not have permission [" + permission + "] in namespace [" + namespaceId + "]");
         }
+    }
+
+    /**
+     * Require the current user to hold the permission in every namespace the objects of one call belong to.
+     *
+     * <p>The grant of a global role covers every namespace, so it is looked at first, and each distinct
+     * namespace is then resolved once. No namespace, or a blank one, stands for an object that could not
+     * be resolved, which only the grant of a global role covers.
+     *
+     * @param namespaceIds namespace ids of the objects of the call
+     * @param permission permission
+     * @throws UnauthorizedException if the user does not hold the permission in one of the namespaces
+     */
+    public void requirePermission(final Collection<String> namespaceIds, final String permission) {
+        if (SessionUtil.isAdmin()) {
+            return;
+        }
+        final String userName = SessionUtil.visitorName();
+        if (implies(permissionService.getAuthPermByUserName(userName), permission)) {
+            return;
+        }
+        final Set<String> distinctNamespaceIds = new HashSet<>(namespaceIds);
+        final boolean permitted = !distinctNamespaceIds.isEmpty() && distinctNamespaceIds.stream()
+                .allMatch(namespaceId -> StringUtils.isNotBlank(namespaceId) && implies(getNamespacePermissions(userName, namespaceId), permission));
+        if (!permitted) {
+            throw new UnauthorizedException("Subject does not have permission [" + permission + "] in namespaces " + distinctNamespaceIds);
+        }
+    }
+
+    /**
+     * The namespace a stored object belongs to, for a permission check on it.
+     *
+     * <p>An object that does not exist has none, which leaves only the grant of a global role to permit the request.
+     *
+     * @param <T> the type of the stored object
+     * @param stored the stored object, or none if it does not exist
+     * @param namespaceOf reads the namespace of the stored object
+     * @return the namespace id, or none for an object that does not exist
+     */
+    public static <T> String persistedNamespaceOf(final T stored, final Function<? super T, String> namespaceOf) {
+        return Objects.isNull(stored) ? null : namespaceOf.apply(stored);
     }
 
     private Set<String> getNamespacePermissions(final String userName, final String namespaceId) {

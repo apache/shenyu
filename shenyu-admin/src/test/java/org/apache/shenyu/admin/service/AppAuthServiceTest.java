@@ -43,6 +43,7 @@ import org.apache.shenyu.admin.model.vo.AppAuthListVO;
 import org.apache.shenyu.admin.model.vo.AppAuthVO;
 import org.apache.shenyu.admin.model.vo.AuthPathVO;
 import org.apache.shenyu.admin.service.impl.AppAuthServiceImpl;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.AppAuthData;
@@ -116,6 +117,9 @@ public final class AppAuthServiceTest {
     @Mock
     private AppAuthRequestMapper appAuthRequestMapper;
 
+    @Mock
+    private NamespacePermissionResolver namespacePermissionResolver;
+
     private final AppAuthDO appAuthDO = buildAppAuthDO();
 
     @Test
@@ -182,6 +186,7 @@ public final class AppAuthServiceTest {
         secondPath.setAppName("secondAppName");
         secondPath.setPath("/second");
         appAuthDTO.setAuthPathList(List.of(firstPath, secondPath));
+        given(appAuthMapper.selectById(appAuthDTO.getId())).willReturn(appAuthDO);
         ShenyuAdminResult successResult = this.appAuthService.updateDetail(appAuthDTO);
         assertEquals(CommonErrorCode.SUCCESSFUL, successResult.getCode().intValue());
         verify(authPathMapper).batchSave(argThat(paths -> paths.size() == 2
@@ -189,6 +194,21 @@ public final class AppAuthServiceTest {
                 && "secondAppName".equals(paths.get(1).getAppName())));
         verify(appAuthMapper).updateSelective(any(AppAuthDO.class));
         verify(appAuthMapper, never()).update(any(AppAuthDO.class));
+    }
+
+    @Test
+    public void testUpdateDetailRejectsUnknownId() {
+        AppAuthDTO appAuthDTO = buildAppAuthDTO("unknown-id");
+        appAuthDTO.setAuthParamList(Collections.singletonList(buildAuthParamDTO()));
+        appAuthDTO.setAuthPathList(Collections.singletonList(buildAuthPathDTO()));
+
+        ShenyuAdminResult result = this.appAuthService.updateDetail(appAuthDTO);
+
+        assertEquals(AdminConstants.ID_NOT_EXIST, result.getMessage());
+        verify(appAuthMapper, never()).updateSelective(any());
+        verify(authParamMapper, never()).batchSave(any());
+        verify(authPathMapper, never()).batchSave(any());
+        verify(eventPublisher, never()).publishEvent(any());
     }
 
     @Test
@@ -732,9 +752,7 @@ public final class AppAuthServiceTest {
         AuthPathWarpDTO update = new AuthPathWarpDTO();
         update.setId(appAuthDO.getId());
         update.setAuthPathDTOList(requested);
-        if ("path".equals(endpoint)) {
-            given(appAuthMapper.selectById(appAuthDO.getId())).willReturn(appAuthDO);
-        }
+        given(appAuthMapper.selectById(appAuthDO.getId())).willReturn(appAuthDO);
         given(authPathMapper.findByAuthId(appAuthDO.getId())).willAnswer(invocation -> new ArrayList<>(stored));
         doAnswer(invocation -> {
             stored.clear();

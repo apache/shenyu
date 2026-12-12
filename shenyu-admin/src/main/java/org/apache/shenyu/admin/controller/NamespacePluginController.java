@@ -35,13 +35,11 @@ import org.apache.shenyu.admin.model.query.NamespacePluginQueryCondition;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
 import org.apache.shenyu.admin.model.vo.NamespacePluginVO;
 import org.apache.shenyu.admin.service.NamespacePluginService;
+import org.apache.shenyu.admin.service.NamespacePluginSyncService;
 import org.apache.shenyu.admin.service.PageService;
-import org.apache.shenyu.admin.service.SyncDataService;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.admin.validation.annotation.Existed;
 import org.apache.shenyu.common.dto.PluginData;
-import org.apache.shenyu.common.enums.DataEventTypeEnum;
-import org.apache.shiro.authz.annotation.RequiresPermissions;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -60,11 +58,11 @@ public class NamespacePluginController implements PagedController<NamespacePlugi
 
     private final NamespacePluginService namespacePluginService;
 
-    private final SyncDataService syncDataService;
+    private final NamespacePluginSyncService namespacePluginSyncService;
 
-    public NamespacePluginController(final NamespacePluginService namespacePluginService, final SyncDataService syncDataService) {
+    public NamespacePluginController(final NamespacePluginService namespacePluginService, final NamespacePluginSyncService namespacePluginSyncService) {
         this.namespacePluginService = namespacePluginService;
-        this.syncDataService = syncDataService;
+        this.namespacePluginSyncService = namespacePluginSyncService;
     }
 
     /**
@@ -109,10 +107,9 @@ public class NamespacePluginController implements PagedController<NamespacePlugi
      * @return {@linkplain ShenyuAdminResult}
      */
     @GetMapping("/{id}")
-    @RequiresPermissions("system:plugin:edit")
     public ShenyuAdminResult detailNamespacePlugin(@Existed(message = "namespace plugin relation is not exist", provider = NamespacePluginRelMapper.class)
                                                    @PathVariable("id") final String id) {
-        NamespacePluginVO namespacePluginVO = namespacePluginService.findById(id);
+        NamespacePluginVO namespacePluginVO = namespacePluginService.findDetailById(id);
         return ShenyuAdminResult.success(ShenyuResultMessage.DETAIL_SUCCESS, namespacePluginVO);
     }
 
@@ -124,7 +121,6 @@ public class NamespacePluginController implements PagedController<NamespacePlugi
      * @return {@linkplain ShenyuAdminResult}
      */
     @PutMapping("/{id}")
-    @RequiresPermissions("system:plugin:edit")
     public ShenyuAdminResult updatePlugin(@Existed(message = "namespace plugin relation is not exist", provider = NamespacePluginRelMapper.class)
                                           @PathVariable("id") final String id,
                                           @Valid @RequestBody final NamespacePluginDTO namespacePluginDTO) {
@@ -140,7 +136,6 @@ public class NamespacePluginController implements PagedController<NamespacePlugi
      * @return {@linkplain ShenyuAdminResult}
      */
     @PostMapping("/{namespaceId}/{pluginId}")
-    @RequiresPermissions("system:plugin:edit")
     public ShenyuAdminResult generateNamespacePlugin(@Existed(message = "namespace is not exist", provider = NamespaceMapper.class)
                                           @PathVariable("namespaceId") final String namespaceId,
                                        @Existed(message = "plugin is not exist", provider = PluginMapper.class)
@@ -157,7 +152,6 @@ public class NamespacePluginController implements PagedController<NamespacePlugi
      * @return {@linkplain ShenyuAdminResult}
      */
     @DeleteMapping("/batch")
-    @RequiresPermissions("system:plugin:delete")
     public ShenyuAdminResult deleteNamespacePlugin(@Valid @RequestBody final BatchNamespaceCommonDTO batchNamespaceCommonDTO) {
         final String result = namespacePluginService.delete(batchNamespaceCommonDTO.getIds(), batchNamespaceCommonDTO.getNamespaceId());
         if (StringUtils.isNoneBlank(result)) {
@@ -173,7 +167,6 @@ public class NamespacePluginController implements PagedController<NamespacePlugi
      * @return the mono
      */
     @PostMapping("/enabled")
-    @RequiresPermissions("system:plugin:disable")
     public ShenyuAdminResult enabled(@Valid @RequestBody final BatchCommonDTO batchCommonDTO) {
         final String result = namespacePluginService.enabled(batchCommonDTO.getIds(), batchCommonDTO.getEnabled(), batchCommonDTO.getNamespaceId());
         if (StringUtils.isNoneBlank(result)) {
@@ -189,7 +182,6 @@ public class NamespacePluginController implements PagedController<NamespacePlugi
      * @return the mono
      */
     @PostMapping("/enabledByNamespace")
-    @RequiresPermissions("system:plugin:disable")
     public ShenyuAdminResult enabledByNamespace(@Valid @RequestBody final BatchCommonDTO batchCommonDTO) {
         final String result = namespacePluginService.enabled(batchCommonDTO.getNamespaceId(), batchCommonDTO.getIds(), batchCommonDTO.getEnabled());
         if (StringUtils.isNoneBlank(result)) {
@@ -205,9 +197,8 @@ public class NamespacePluginController implements PagedController<NamespacePlugi
      * @return {@linkplain ShenyuAdminResult}
      */
     @PostMapping("/syncPluginAll")
-    @RequiresPermissions("system:plugin:modify")
     public ShenyuAdminResult syncPluginAll(@Valid @RequestBody final NamespaceSyncDTO namespaceSyncDTO) {
-        boolean success = syncDataService.syncAllByNamespaceId(DataEventTypeEnum.REFRESH, namespaceSyncDTO.getNamespaceId());
+        boolean success = namespacePluginSyncService.syncAll(namespaceSyncDTO.getNamespaceId());
         if (success) {
             return ShenyuAdminResult.success(ShenyuResultMessage.SYNC_SUCCESS);
         } else {
@@ -222,9 +213,8 @@ public class NamespacePluginController implements PagedController<NamespacePlugi
      * @return {@linkplain ShenyuAdminResult}
      */
     @PutMapping("/syncPluginData")
-    @RequiresPermissions("system:plugin:modify")
     public ShenyuAdminResult syncPluginData(@RequestParam("id") final String id) {
-        return ShenyuAdminResult.success(syncDataService.syncPluginData(id) ? ShenyuResultMessage.SYNC_SUCCESS : ShenyuResultMessage.SYNC_FAIL);
+        return ShenyuAdminResult.success(namespacePluginSyncService.syncPluginData(id) ? ShenyuResultMessage.SYNC_SUCCESS : ShenyuResultMessage.SYNC_FAIL);
     }
 
     /**

@@ -21,6 +21,7 @@ import com.github.pagehelper.Page;
 import com.github.pagehelper.page.PageMethod;
 import org.apache.shenyu.admin.model.page.CommonPager;
 import org.apache.shenyu.admin.model.page.PageParameter;
+import org.apache.shenyu.admin.model.page.PageResultUtils;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.ReflectUtils;
 import org.aspectj.lang.ProceedingJoinPoint;
@@ -82,11 +83,6 @@ public class PageableAspect {
      * @return PageParameter. page parameter
      */
     public PageParameter convert(final Page<?> pageInfo, final PageParameter pageParameter) {
-        pageParameter.setCurrentPage(pageInfo.getPageNum());
-        pageParameter.setPageSize(pageInfo.getPageSize());
-        pageParameter.setTotalPage(pageInfo.getPages());
-        pageParameter.setTotalCount((int) pageInfo.getTotal());
-        pageParameter.setOffset((int) pageInfo.getStartRow());
-        return pageParameter;
+        return PageResultUtils.convert(pageInfo, pageParameter);
     }
 }

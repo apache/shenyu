@@ -85,7 +85,6 @@ public class ConfigsExportImportController {
      * @return ZIP archive
      */
     @PostMapping("/exportBySelectors")
-    @RequiresPermissions("system:manager:exportConfig")
     public ResponseEntity<byte[]> exportConfigsBySelectors(@Valid @RequestBody final SelectorExportDTO request, final HttpServletResponse response) {
         byte[] archive = selectiveConfigsExportService.export(request);
         HttpHeaders headers = new HttpHeaders();
