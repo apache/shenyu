@@ -28,8 +28,8 @@ Related AI Proxy orchestration and extension contract planning artifacts:
 - Proposal: https://github.com/apache/shenyu/issues/8465
 - Design: https://github.com/apache/shenyu/issues/8466
 - Implement: https://github.com/apache/shenyu/issues/8467
-- SPEC: `SPEC-8465001`
-- TASK: `TASK-8466001`
+- SPEC: `SPEC-8465005`
+- TASK: `TASK-8466005`
 
 Those artifacts define the orchestration contract: how a request is planned, how
 attempts execute and how retry, fallback and commitment behave. They do not
@@ -40,7 +40,7 @@ of its own.
 
 ## Requirements
 
-### Requirement: The shared attempt lifecycle reports the fallback transition
+### Requirement: Report facts of an actually started fallback transition
 
 The shared AI attempt lifecycle MUST report, on the attempt that carries the
 fallback kind, the trusted target the request came from, the trusted target it
@@ -54,7 +54,7 @@ The facts MUST be reported on the attempt that was actually started as the
 fallback. A fallback target that was configured or proposed but never started
 MUST NOT be reported as a transition, and MUST NOT produce an attempt record.
 
-### Requirement: The failed attempt reports no transition
+**The failed attempt reports no transition**
 
 The attempt that failed and caused the fallback MUST NOT report the transition.
 
@@ -64,7 +64,7 @@ the transition there would either invent a target or report a partial one. The
 failed attempt therefore carries no fallback facts, and the attempt that
 actually started the fallback carries the whole transition.
 
-### Requirement: The logical request reports no transition
+**The logical request reports no transition**
 
 The logical request MUST NOT report the fallback transition.
 
@@ -77,14 +77,13 @@ fallback happened and why.
 The logical request MUST therefore leave the fallback facts absent, also when
 no fallback happened.
 
-### Requirement: Unknown values stay absent
+**Unknown values stay absent**
 
 The shared contracts MUST leave a fallback fact absent when it was not
 observed. A missing fact MUST NOT be reported as a zero, an empty string or a
 placeholder, and the audit sink MUST omit the field from its output rather
 than printing a default.
 
-## Scenarios
 
 #### Scenario: A fallback happens after an upstream status failure
 
@@ -94,7 +93,7 @@ than printing a default.
 - **AND** the fallback attempt reports the fallback target as the fallback destination
 - **AND** the fallback attempt reports the status classification as the reason
 - **AND** the failed attempt reports no fallback facts, because it did not start the fallback
-- **AND** the logical record reports the same transition
+- **AND** the logical record leaves the fallback facts absent
 
 #### Scenario: A fallback happens after a transport failure
 
@@ -156,3 +155,6 @@ than printing a default.
 - The final status field, which reports the logical semantic outcome
 - The attempt timing boundaries, which report the first byte and the first content output
 - Any metric label for these fields, which would need a bounded label dictionary
+
+Source SPEC comments:
+- https://github.com/apache/shenyu/issues/8465#issuecomment-7648528087
