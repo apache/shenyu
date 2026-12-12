@@ -22,6 +22,8 @@ import com.google.common.reflect.TypeToken;
 import org.apache.shenyu.common.config.ShenyuConfig.RuleMatchCache;
 import org.apache.shenyu.common.config.ShenyuConfig.SelectorMatchCache;
 import org.apache.shenyu.common.dto.ConditionData;
+import org.apache.shenyu.common.dto.DiscoverySyncData;
+import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -45,7 +47,9 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -59,6 +63,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -77,6 +82,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 public final class LocalPluginControllerTest {
+
+    private static final long UPSTREAM_TIMESTAMP = 1_700_000_000_000L;
 
     private PluginDataSubscriber subscriber;
 
@@ -332,6 +339,48 @@ public final class LocalPluginControllerTest {
                 .andReturn()
                 .getAsyncResult();
         assertThat(resultErr).isEqualTo("Error: please add pluginName!");
+    }
+
+    @Test
+    public void testSaveSelectorReportsAnUpstreamWithoutTimestampAtTheCurrentTime() throws Exception {
+        DiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber = mock(DiscoveryUpstreamDataSubscriber.class);
+        long before = System.currentTimeMillis();
+
+        saveSelectorWithUpstream(discoveryUpstreamDataSubscriber, DivideUpstream.builder().upstreamUrl("127.0.0.1:8089").weight(50).build());
+
+        DiscoveryUpstreamData upstreamData = reportedUpstream(discoveryUpstreamDataSubscriber);
+        assertThat(upstreamData.getDateCreated().getTime()).isBetween(before, System.currentTimeMillis());
+        assertThat(upstreamData.getDateUpdated().getTime()).isBetween(before, System.currentTimeMillis());
+    }
+
+    @Test
+    public void testSaveSelectorReportsAnUpstreamWithItsOwnTimestamp() throws Exception {
+        DiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber = mock(DiscoveryUpstreamDataSubscriber.class);
+
+        saveSelectorWithUpstream(discoveryUpstreamDataSubscriber,
+                DivideUpstream.builder().upstreamUrl("127.0.0.1:8089").weight(50).timestamp(UPSTREAM_TIMESTAMP).build());
+
+        DiscoveryUpstreamData upstreamData = reportedUpstream(discoveryUpstreamDataSubscriber);
+        assertThat(upstreamData.getDateCreated()).isEqualTo(new Timestamp(UPSTREAM_TIMESTAMP));
+        assertThat(upstreamData.getDateUpdated()).isEqualTo(new Timestamp(UPSTREAM_TIMESTAMP));
+    }
+
+    private void saveSelectorWithUpstream(final DiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber,
+                                          final DivideUpstream upstream) throws Exception {
+        SelectorData selectorData = new SelectorData();
+        selectorData.setPluginName("testSaveSelectorUpstreamTime");
+        selectorData.setHandle(GsonUtils.getInstance().toJson(Collections.singletonList(upstream)));
+        MockMvcBuilders.standaloneSetup(new LocalPluginController(subscriber, discoveryUpstreamDataSubscriber)).build()
+                .perform(MockMvcRequestBuilders.post("/shenyu/plugin/selector/saveOrUpdate")
+                        .content(GsonUtils.getGson().toJson(selectorData))
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk());
+    }
+
+    private DiscoveryUpstreamData reportedUpstream(final DiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber) {
+        ArgumentCaptor<DiscoverySyncData> captor = ArgumentCaptor.forClass(DiscoverySyncData.class);
+        Mockito.verify(discoveryUpstreamDataSubscriber).onSubscribe(captor.capture());
+        return captor.getValue().getUpstreamDataList().get(0);
     }
 
     @Test
