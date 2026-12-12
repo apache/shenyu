@@ -114,6 +114,11 @@ public final class AgentGovernanceDecision {
             }
             return Result.ALLOW;
         }
+        if (candidate == Result.ALLOW && reason == Reason.POLICY_ERROR) {
+            // A fail-open adapter explicitly reports an unavailable policy backend while
+            // allowing traffic. It is not an unexplained allow-after-deny.
+            return Result.ALLOW;
+        }
         if (candidate == Result.ALLOW) {
             throw new IllegalArgumentException("deny reason cannot produce ALLOW result");
         }
@@ -130,11 +135,7 @@ public final class AgentGovernanceDecision {
     }
 
     private static String boundedText(final String value, final String name) {
-        if (Objects.isNull(value) || value.isBlank() || value.length() > 128
-                || !value.equals(value.strip()) || value.chars().anyMatch(Character::isISOControl)) {
-            throw new IllegalArgumentException(name + " must be bounded nonblank text");
-        }
-        return value;
+        return AgentGovernanceText.require(value, name, 128);
     }
 
     public enum Consumer {
