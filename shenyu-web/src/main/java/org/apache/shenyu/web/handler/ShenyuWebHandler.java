@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.web.handler;
 
+import io.micrometer.core.instrument.FunctionCounter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.binder.MeterBinder;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.config.ShenyuConfig;
@@ -26,11 +29,13 @@ import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.PluginHandlerEventEnum;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.api.utils.TraceIdUtils;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.plugin.base.cache.PluginHandlerEvent;
 import org.apache.shenyu.plugin.base.utils.ResponseCachePolicy;
+import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -51,13 +56,14 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
 /**
  * This is web handler request starter.
  */
-public final class ShenyuWebHandler implements WebHandler, ApplicationListener<PluginHandlerEvent> {
+public final class ShenyuWebHandler implements WebHandler, MeterBinder, ApplicationListener<PluginHandlerEvent> {
 
     private static final Logger LOG = LoggerFactory.getLogger(ShenyuWebHandler.class);
 
@@ -74,6 +80,10 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
     private final ShenyuLoaderService shenyuLoaderService;
 
     private final boolean scheduled;
+
+    private final ShenyuConfig.HttpRequestBudget httpRequestBudget;
+
+    private final LongAdder budgetExpirations = new LongAdder();
 
     private final Set<String> cacheBypassWarnings = ConcurrentHashMap.newKeySet();
 
@@ -92,6 +102,7 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
         this.shenyuLoaderService = shenyuLoaderService;
         ShenyuConfig.Scheduler config = shenyuConfig.getScheduler();
         this.scheduled = config.getEnabled();
+        this.httpRequestBudget = shenyuConfig.getHttpRequestBudget();
         if (scheduled) {
             if (Objects.equals(config.getType(), "fixed")) {
                 this.scheduler = Schedulers.newParallel("shenyu-work-threads", config.getThreads());
@@ -153,10 +164,35 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
             if (scheduled) {
                 execute = execute.subscribeOn(scheduler);
             }
-            return execute.doFinally(signalType -> after(exchange));
+            return limitAtAdmission(exchange, execute).doFinally(signalType -> after(exchange));
         });
     }
     
+    private Mono<Void> limitAtAdmission(final ServerWebExchange exchange, final Mono<Void> request) {
+        if (Objects.isNull(httpRequestBudget) || httpRequestBudget.getTimeoutMillis() == 0
+                || !httpRequestBudget.getPaths().contains(exchange.getRequest().getURI().getRawPath())) {
+            return request;
+        }
+        SharedHttpRequestDeadline deadline = new SharedHttpRequestDeadline(exchange, httpRequestBudget.getTimeoutMillis());
+        HttpRouteResponseHeaders headers = new HttpRouteResponseHeaders();
+        exchange.getAttributes().put(HttpRouteResponseHeaders.ATTRIBUTE, headers);
+        exchange.getAttributes().put(SharedHttpRequestDeadline.ATTRIBUTE, deadline);
+        return deadline.limit(request).doOnError(SharedHttpRequestDeadline.Expired.class, error -> {
+            budgetExpirations.increment();
+            exchange.getAttributeOrDefault(HttpRouteResponseHeaders.ATTRIBUTE, headers).restore(exchange);
+        }).doFinally(signal -> {
+            if (exchange.getAttributes().remove(SharedHttpRequestDeadline.ATTRIBUTE, deadline)) {
+                exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE);
+            }
+        });
+    }
+
+    @Override
+    public void bindTo(@NonNull final MeterRegistry registry) {
+        FunctionCounter.builder("shenyu.shared.http.budget.exhausted", budgetExpirations, LongAdder::sum)
+                .description("Requests that exhausted the shared HTTP time budget").register(registry);
+    }
+
     /**
      * Gets plugins.
      *

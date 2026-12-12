@@ -28,6 +28,7 @@ import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.RequestUrlUtils;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.LoadbalancerUtils;
+import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.apache.shenyu.plugin.base.utils.UpstreamAttemptOwner;
 import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.apache.shenyu.plugin.httpclient.exception.ShenyuTimeoutException;
@@ -199,6 +200,10 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             // selecting and reserving the next one. The release is idempotent with the failure
             // callback that may run just after this method starts (#8158).
             owner.releaseCurrent();
+        }
+        SharedHttpRequestDeadline shared = exchange.getAttribute(SharedHttpRequestDeadline.ATTRIBUTE);
+        if (Objects.nonNull(shared) && shared.expired()) {
+            return Mono.error(new SharedHttpRequestDeadline.Expired());
         }
         final String selectorId = exchange.getAttribute(Constants.DIVIDE_SELECTOR_ID);
         final String loadBalance = exchange.getAttribute(Constants.LOAD_BALANCE);
