@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS `selector` (
   `match_mode` int(2) NOT NULL COMMENT 'matching mode (0 and 1 or)',
   `selector_type` int(4) NOT NULL COMMENT 'type (0, full flow, 1 custom flow)',
   `sort_code` int(4) NOT NULL COMMENT 'sort',
-  `handle` varchar(1024) DEFAULT NULL COMMENT 'processing logic (here for different plug-ins, there will be different fields to identify different processes, all data in JSON format is stored)',
+  `handle` varchar(4000) DEFAULT NULL COMMENT 'processing logic (here for different plug-ins, there will be different fields to identify different processes, all data in JSON format is stored)',
   `enabled` tinyint(4) NOT NULL COMMENT 'whether to open',
   `logged` tinyint(4) NOT NULL COMMENT 'whether to print the log',
   `continued` tinyint(4) NOT NULL COMMENT 'whether to continue execution',

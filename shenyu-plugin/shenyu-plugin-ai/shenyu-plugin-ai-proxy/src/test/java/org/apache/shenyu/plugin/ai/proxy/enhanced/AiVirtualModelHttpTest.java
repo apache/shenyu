@@ -1,0 +1,528 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.shenyu.plugin.ai.proxy.enhanced;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
+import org.apache.shenyu.common.config.ShenyuConfig.RuleMatchCache;
+import org.apache.shenyu.common.config.ShenyuConfig.SelectorMatchCache;
+import org.apache.shenyu.common.dto.AgentRequestContext;
+import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.dto.RuleData;
+import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.dto.convert.rule.AiModelRoutingPolicy;
+import org.apache.shenyu.common.metrics.AiAttemptEvent;
+import org.apache.shenyu.common.metrics.AiCallObserver;
+import org.apache.shenyu.common.metrics.AiTerminalEvent;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiModelTargetCredentials;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiResponses;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactory;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAi;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiCompatible;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.WebClientAiProxyTransport;
+import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.api.credential.OutboundCredentialTarget;
+import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
+import org.apache.shenyu.plugin.base.credential.MountedOutboundCredentialProvider;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
+import reactor.netty.DisposableServer;
+import reactor.netty.http.server.HttpServer;
+import reactor.test.StepVerifier;
+
+import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyTestUtils.protocolRouteResolver;
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+
+class AiVirtualModelHttpTest {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private static final Duration TIMEOUT = Duration.ofSeconds(8);
+
+    private static final String ALIAS = "assistant";
+
+    private static final String CHAT = "{\"model\":\"assistant\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}";
+
+    private static final String RESPONSE = "{\"id\":\"answer\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},"
+            + "\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1,\"total_tokens\":3}}";
+
+    private static final Set<String> TEXT = Set.of("TEXT_INPUT", "TEXT_OUTPUT", "STREAMING");
+
+    @TempDir
+    private Path mount;
+
+    private final List<String> calls = new CopyOnWriteArrayList<>();
+
+    private final List<AiAttemptEvent> attempts = new CopyOnWriteArrayList<>();
+
+    private final List<AiTerminalEvent> terminals = new CopyOnWriteArrayList<>();
+
+    private final AtomicBoolean firstThrottled = new AtomicBoolean();
+
+    private final AtomicBoolean firstUnavailableOnce = new AtomicBoolean();
+
+    private final AtomicBoolean openStream = new AtomicBoolean();
+
+    private final AtomicBoolean holdStatus = new AtomicBoolean();
+
+    private final Sinks.Empty<Void> statusRequested = Sinks.empty();
+
+    private final Sinks.Empty<Void> sendStatus = Sinks.empty();
+
+    private final Sinks.Empty<Void> breakStream = Sinks.empty();
+
+    private long cooldownMillis = 60000;
+
+    private final Sinks.Empty<Void> upstreamClosed = Sinks.empty();
+
+    private final Sinks.Empty<Void> firstBodyWritten = Sinks.empty();
+
+    private DisposableServer first;
+
+    private DisposableServer second;
+
+    private SelectorData selector;
+
+    private AiSelectorCredentials credentials;
+
+    private AiProxyPluginHandler handler;
+
+    private CommonPluginDataSubscriber sync;
+
+    private AiProxyPlugin plugin;
+
+    @BeforeEach
+    void setUp() throws IOException {
+        first = vendor("a");
+        second = vendor("b");
+        credentials = new AiSelectorCredentials(new MountedOutboundCredentialProvider(mount));
+        AiProxyProviderFactory providers = new AiProxyProviderFactory(List.of(new OpenAi(), new OpenAiCompatible("DeepSeek")));
+        AiProxyProtocolFactory protocols = new AiProxyProtocolFactory(List.of(new OpenAiChat(), new OpenAiResponses()));
+        handler = new AiProxyPluginHandler(providers, protocols, credentials);
+        sync = new CommonPluginDataSubscriber(List.of(handler), new SelectorMatchCache(), new RuleMatchCache());
+        AiCallObserver observer = new AiCallObserver() {
+            @Override
+            public void record(final AiTerminalEvent event) {
+                terminals.add(event);
+            }
+
+            @Override
+            public void recordAttempt(final AiAttemptEvent event) {
+                attempts.add(event);
+            }
+        };
+        AiProxyEngine engine = AiProxyEngine.builder(protocols, providers, protocolRouteResolver(), new WebClientAiProxyTransport(WebClient.builder().build()))
+                .retryProperties(new AiProxyRetryProperties(3, 1, Duration.ZERO)).observer(observer).build();
+        plugin = new AiProxyPlugin(new AiProxyConfigService(handler), engine, handler, observer);
+        selector = new SelectorData();
+        selector.setId("model-router");
+        selector.setNamespaceId("orders");
+        selector.setPluginName(handler.pluginNamed());
+        selector.setEnabled(true);
+        selector.setSort(1);
+        writeCredential("a", "openai", first);
+        writeCredential("b", "deepseek", second);
+    }
+
+    @AfterEach
+    void tearDown() {
+        credentials.close();
+        first.disposeNow(TIMEOUT);
+        second.disposeNow(TIMEOUT);
+    }
+
+    @Test
+    void realThrottlingFallsBackWithSeparateCredentialsAndActualAttemptObservations() throws IOException {
+        publish(1, true, Map.of("a", 1, "b", 1));
+        firstThrottled.set(true);
+        assertEquals(200, status(CHAT, "alpha"));
+        assertEquals(List.of("a:/v1/chat/completions:a-model:Bearer a-key", "b:/chat/completions:b-model:Bearer b-key"), calls);
+        assertEquals(List.of(AiAttemptEvent.Kind.PRIMARY, AiAttemptEvent.Kind.FALLBACK), attempts.stream().map(AiAttemptEvent::kind).toList());
+        assertEquals(List.of("a-model", "b-model"), attempts.stream().map(e -> e.context().getTarget()).toList());
+        assertEquals(List.of(ALIAS, ALIAS), attempts.stream().map(AiAttemptEvent::requestedModel).toList());
+        assertEquals(List.of("a-model", "b-model"), attempts.stream().map(AiAttemptEvent::resolvedModel).toList());
+        assertEquals(List.of("a", "b"), attempts.stream().map(e -> e.context().getModelRoute().targetId()).toList());
+        assertEquals(ALIAS, terminals.get(0).context().getModelRoute().alias());
+        assertEquals(1L, terminals.get(0).context().getModelRoute().revision());
+        assertEquals(3, attempts.get(1).usage().totalTokens());
+        firstThrottled.set(false);
+        assertEquals(200, status(CHAT, "alpha"));
+        assertTrue(calls.get(2).startsWith("b:"));
+        assertEquals(200, status(CHAT, "beta"));
+        assertTrue(calls.get(3).startsWith("a:"));
+    }
+
+    @Test
+    void concurrentTenantsKeepTheirOwnWeightedPopulationAndMountedCredentials() throws IOException {
+        publish(1, true, Map.of("a", 3, "b", 1));
+        Flux.range(0, 40).flatMap(index -> {
+            MockServerWebExchange exchange = request(CHAT);
+            return execute(exchange, index < 24 ? "alpha" : "beta")
+                    .then(Mono.fromRunnable(() -> assertEquals(200, exchange.getResponse().getStatusCode().value())));
+        }, 8).then().block(TIMEOUT);
+        assertEquals(40, calls.size());
+        assertEquals(34L, calls.stream().filter("a:/v1/chat/completions:a-model:Bearer a-key"::equals).count());
+        assertEquals(6L, calls.stream().filter("b:/chat/completions:b-model:Bearer b-key"::equals).count());
+        assertEquals(6L, attempts.stream().filter(event -> "b".equals(event.context().getModelRoute().targetId())
+                && "alpha".equals(event.context().getTenant())).count());
+        assertEquals(16L, attempts.stream().filter(event -> "a".equals(event.context().getModelRoute().targetId())
+                && "beta".equals(event.context().getTenant())).count());
+    }
+
+    @Test
+    void routingRevisionDoesNotFreezeIndependentProxyKeyAdmission() throws IOException {
+        publish(1, true, Map.of("a", 1, "b", 1));
+        AiModelTargetCredentials prior = handler.routing(selector, handler.scopedHandle(selector)).retain();
+        try {
+            selector.setHandle(JSON.writeValueAsString(Map.of("modelRouting", prior.policy(), "proxyEnabled", "true")));
+            sync.onSelectorSubscribe(selector);
+            assertEquals(401, status(CHAT, "alpha"));
+            assertFalse(prior.permits("alpha", ALIAS, "a"));
+            assertTrue(calls.isEmpty());
+        } finally {
+            prior.release();
+        }
+    }
+
+    @Test
+    void enrolledSelectorRetainsTenantAdmissionOnPassthroughUpdateAndRejectsMixedModes() throws IOException {
+        publish(1, true, Map.of("a", 1));
+        final AiModelRoutingPolicy policy = handler.scopedHandle(selector).getModelRouting();
+        String baseUrl = "http://127.0.0.1:" + first.port();
+        selector.setHandle(JSON.writeValueAsString(Map.of("mode", "passthrough", "baseUrl", baseUrl)));
+        sync.onSelectorSubscribe(selector);
+        assertEquals(403, status(CHAT, null));
+        assertTrue(calls.isEmpty());
+        selector.setHandle(JSON.writeValueAsString(Map.of("modelRouting", policy, "mode", "passthrough", "baseUrl", baseUrl)));
+        sync.onSelectorSubscribe(selector);
+        assertEquals(503, status(CHAT, "alpha"));
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test
+    void anEnrolledSelectorCannotFallBackToLegacyWhenCredentialSupportIsMissing() throws IOException {
+        publish(1, true, Map.of("a", 1));
+        AiProxyPluginHandler withoutCredentials = new AiProxyPluginHandler();
+        withoutCredentials.handlerSelector(selector);
+        assertThrows(AiProxyException.class, () -> withoutCredentials.scopedHandle(selector));
+        selector.setHandle("{}");
+        withoutCredentials.handlerSelector(selector);
+        assertThrows(AiProxyException.class, () -> withoutCredentials.scopedHandle(selector));
+        withoutCredentials.removeSelector(selector);
+        withoutCredentials.handlerSelector(selector);
+        assertNull(withoutCredentials.scopedHandle(selector));
+    }
+
+    @Test
+    void registeredPromptMustMatchTenantNamespaceAndRealModelOnEveryAttempt() throws IOException {
+        publish(1, true, Map.of("a", 3, "b", 1));
+        assertEquals(403, promptStatus("other-namespace", "alpha", Set.of("a-model")));
+        assertEquals(403, promptStatus("orders", "beta", Set.of("a-model")));
+        assertEquals(400, promptStatus("orders", "alpha", Set.of(ALIAS)));
+        assertEquals(400, promptStatus("orders", "alpha", Set.of()));
+        assertTrue(calls.isEmpty());
+        assertEquals(200, promptStatus("orders", "alpha", Set.of("b-model")));
+        firstThrottled.set(true);
+        assertEquals(429, promptStatus("orders", "alpha", Set.of("a-model")));
+        assertEquals(List.of("b:/chat/completions:b-model:Bearer b-key", "a:/v1/chat/completions:a-model:Bearer a-key"), calls);
+    }
+
+    private int promptStatus(final String namespace, final String tenant, final Set<String> compatible) {
+        MockServerWebExchange exchange = request(CHAT);
+        AiPromptRequestFacts.Revision manifest = new AiPromptRequestFacts.Revision("summary", "v1", "digest", "model-family", Map.of());
+        exchange.getAttributes().put(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE, new AiPromptRequestFacts(namespace, tenant, manifest, compatible, 1));
+        execute(exchange, "alpha").block(TIMEOUT);
+        return exchange.getResponse().getStatusCode().value();
+    }
+
+    @Test
+    void ordinaryRetryKeepsTheAuthorizedTargetCredentialAndActualAttemptAttribution() throws IOException {
+        publish(1, true, Map.of("a", 1, "b", 1));
+        firstUnavailableOnce.set(true);
+        assertEquals(200, status(CHAT, "alpha"));
+        assertEquals(List.of("a:/v1/chat/completions:a-model:Bearer a-key", "a:/v1/chat/completions:a-model:Bearer a-key"), calls);
+        assertEquals(List.of(AiAttemptEvent.Kind.PRIMARY, AiAttemptEvent.Kind.RETRY), attempts.stream().map(AiAttemptEvent::kind).toList());
+        assertTrue(attempts.stream().allMatch(event -> "a".equals(event.context().getModelRoute().targetId())));
+    }
+
+    @Test
+    void mountedProviderMustVerifyItsOwnProviderAndEndpoint() {
+        MountedOutboundCredentialProvider source = new MountedOutboundCredentialProvider(mount);
+        URI endpoint = URI.create("http://127.0.0.1:" + second.port());
+        OutboundCredentialTarget wrongProvider = new OutboundCredentialTarget(OutboundCredentialTarget.Capability.AI_OPENAI,
+                "orders", "model-router", endpoint, "b", "v1");
+        OutboundCredentialTarget wrongEndpoint = new OutboundCredentialTarget(OutboundCredentialTarget.Capability.AI_DEEPSEEK,
+                "orders", "model-router", URI.create("http://127.0.0.1:" + first.port()), "b", "v1");
+        assertEquals("Service credential resolution failed", assertThrows(SecurityException.class, () -> source.prepare(wrongProvider)).getMessage());
+        assertEquals("Service credential resolution failed", assertThrows(SecurityException.class, () -> source.prepare(wrongEndpoint)).getMessage());
+    }
+
+    @Test
+    void inheritedBodyPatchCannotReplaceTheAuthorizedProviderModel() throws IOException {
+        PluginData pluginData = new PluginData();
+        pluginData.setEnabled(true);
+        pluginData.setNamespaceId("orders");
+        pluginData.setConfig(JSON.writeValueAsString(Map.of("requestBodyOverrides", Map.of("openai-chat", Map.of("model", "other")),
+                "requestBodyForceOverride", true)));
+        handler.handlerPlugin(pluginData);
+        publish(1, true, Map.of("a", 1, "b", 1));
+        assertEquals(503, status(CHAT, "alpha"));
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test
+    void missingOrSpoofedTenantAndRawFallbackNeverReachEitherUpstream() throws IOException {
+        publish(1, true, Map.of("a", 1, "b", 1));
+        assertEquals(403, status(CHAT, null));
+        assertEquals(403, status(CHAT, "intruder"));
+        assertEquals(400, status(CHAT.replace("\"model\"", "\"fallbackConfig\":{\"target\":\"b\"},\"model\""), "alpha"));
+        assertEquals(400, status(CHAT.replace("\"model\":", "\"model\":\"other\",\"model\":"), "alpha"));
+        assertTrue(calls.isEmpty());
+        assertTrue(attempts.isEmpty());
+    }
+
+    @Test
+    void retiredPolicyKeepsUnchangedGrantsButRevocationAndRegrantDoNotReviveAnOldCall() throws IOException {
+        publish(1, true, Map.of("a", 1, "b", 1));
+        AiModelTargetCredentials captured = handler.routing(selector, handler.scopedHandle(selector)).retain();
+        try {
+            cooldownMillis++;
+            publish(2, true, Map.of("a", 2, "b", 1));
+            assertTrue(captured.permits("alpha", ALIAS, "b"));
+            publish(3, false, Map.of("a", 2, "b", 1));
+            assertFalse(captured.permits("alpha", ALIAS, "b"));
+            publish(4, true, Map.of("a", 1, "b", 1));
+            assertFalse(captured.permits("alpha", ALIAS, "b"));
+            assertTrue(captured.permits("alpha", ALIAS, "a"));
+            assertEquals(200, status(CHAT, "alpha"));
+        } finally {
+            captured.release();
+        }
+    }
+
+    @Test
+    void cancellingAfterTheFirstSseEventClosesTheOwningVendorWithoutFallback() throws IOException {
+        publish(1, true, Map.of("a", 1, "b", 1));
+        openStream.set(true);
+        MockServerWebExchange exchange = request(CHAT.replace("\"messages\"", "\"stream\":true,\"messages\""));
+        exchange.getResponse().setWriteHandler(body -> body.doOnNext(buffer -> {
+            firstBodyWritten.tryEmitEmpty();
+            DataBufferUtils.release(buffer);
+        }).then());
+        Disposable call = execute(exchange, "alpha").subscribe();
+        try {
+            firstBodyWritten.asMono().block(TIMEOUT);
+        } finally {
+            call.dispose();
+        }
+        upstreamClosed.asMono().block(TIMEOUT);
+        await().atMost(TIMEOUT).untilAsserted(() -> assertEquals(1, attempts.size()));
+        assertEquals(1, calls.size());
+        assertEquals("CANCELLED", attempts.get(0).outcome().name());
+        assertTrue(calls.get(0).startsWith("a:"));
+    }
+
+    @Test
+    void exhaustedPoolMakesNoAttemptUntilTheRealUpstreamCooldownExpires() throws IOException {
+        cooldownMillis = 700;
+        publish(1, true, Map.of("a", 1));
+        firstThrottled.set(true);
+        assertEquals(429, status(CHAT, "alpha"));
+        firstThrottled.set(false);
+        assertEquals(503, status(CHAT, "alpha"));
+        assertEquals(1, calls.size());
+        await().atMost(TIMEOUT).until(() -> status(CHAT, "alpha") == 200);
+        assertEquals(2, calls.size());
+        assertEquals(List.of("a-model", "a-model"), attempts.stream().map(e -> e.context().getTarget()).toList());
+    }
+
+    @Test
+    void delayedFailureCannotFallBackToARevokedTarget() throws Exception {
+        publish(1, true, Map.of("a", 1, "b", 1));
+        firstThrottled.set(true);
+        holdStatus.set(true);
+        MockServerWebExchange exchange = request(CHAT);
+        CompletableFuture<Void> inFlight = execute(exchange, "alpha").toFuture();
+        try {
+            statusRequested.asMono().block(TIMEOUT);
+            publish(2, false, Map.of("a", 1, "b", 1));
+            sendStatus.tryEmitEmpty();
+            inFlight.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            assertEquals(429, exchange.getResponse().getStatusCode().value());
+            assertEquals(1, calls.size());
+            assertEquals(1, attempts.size());
+            assertEquals(1L, attempts.get(0).context().getModelRoute().revision());
+        } finally {
+            inFlight.cancel(true);
+        }
+    }
+
+    @Test
+    void delayedThrottleOnAnExistingTargetCarriesIntoItsPublishedReplacement() throws Exception {
+        publish(1, true, Map.of("a", 1));
+        firstThrottled.set(true);
+        holdStatus.set(true);
+        MockServerWebExchange exchange = request(CHAT);
+        CompletableFuture<Void> call = execute(exchange, "alpha").toFuture();
+        try {
+            statusRequested.asMono().block(TIMEOUT);
+            publish(2, true, Map.of("a", 2));
+            sendStatus.tryEmitEmpty();
+            call.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            assertEquals(429, exchange.getResponse().getStatusCode().value());
+            firstThrottled.set(false);
+            assertEquals(503, status(CHAT, "alpha"));
+            assertEquals(200, status(CHAT, "beta"));
+            assertEquals(2, calls.size());
+        } finally {
+            call.cancel(true);
+        }
+    }
+
+    @Test
+    void failureAfterTheFirstSseBytesNeverAppendsAnotherTargetsOutput() throws IOException {
+        publish(1, true, Map.of("a", 1, "b", 1));
+        openStream.set(true);
+        MockServerWebExchange exchange = request(CHAT.replace("\"messages\"", "\"stream\":true,\"messages\""));
+        List<String> delivered = new CopyOnWriteArrayList<>();
+        exchange.getResponse().setWriteHandler(body -> body.doOnNext(buffer -> {
+            delivered.add(buffer.toString(StandardCharsets.UTF_8));
+            DataBufferUtils.release(buffer);
+            firstBodyWritten.tryEmitEmpty();
+        }).then());
+        StepVerifier.create(execute(exchange, "alpha"))
+                .then(() -> firstBodyWritten.asMono().block(TIMEOUT))
+                .then(() -> breakStream.tryEmitEmpty())
+                .expectError()
+                .verify(TIMEOUT);
+        assertTrue(String.join("", delivered).contains("first"));
+        assertEquals(1, calls.size());
+        assertEquals(1, attempts.size());
+        assertEquals("a", attempts.get(0).context().getModelRoute().targetId());
+    }
+
+    private void publish(final long revision, final boolean secondEnabled, final Map<String, Integer> members) throws IOException {
+        AiModelRoutingPolicy policy = new AiModelRoutingPolicy(revision, Map.of("a", target("a", "openai", first, true),
+                "b", target("b", "deepseek", second, secondEnabled)), Map.of("alpha", Map.of(ALIAS, members), "beta", Map.of(ALIAS, Map.of("a", 1))));
+        selector.setHandle(JSON.writeValueAsString(Map.of("modelRouting", policy)));
+        sync.onSelectorSubscribe(selector);
+        await().atMost(TIMEOUT).ignoreExceptions().untilAsserted(() ->
+                assertEquals(revision, handler.routing(selector, handler.scopedHandle(selector)).policy().revision()));
+    }
+
+    private AiModelRoutingPolicy.Target target(final String id, final String provider, final DisposableServer server, final boolean enabled) {
+        return new AiModelRoutingPolicy.Target(provider, "http://127.0.0.1:" + server.port(), id + "-model", id, "v1",
+                enabled, cooldownMillis, Set.of(OpenAiChat.NAME), TEXT);
+    }
+
+    private void writeCredential(final String id, final String provider, final DisposableServer server) throws IOException {
+        Path directory = Files.createDirectory(mount.resolve(id));
+        Files.write(directory.resolve("v1.json"), JSON.writeValueAsBytes(Map.of("name", "model-router", "namespaceId", "orders", "provider", provider,
+                "endpoint", "http://127.0.0.1:" + server.port(), "credentialRef", id, "credentialVersion", "v1", "apiKey", id + "-key")));
+    }
+
+    private DisposableServer vendor(final String id) {
+        return HttpServer.create().host("127.0.0.1").port(0).handle((request, response) -> request.receive().aggregate().asString().flatMap(body -> {
+            String model = parseModel(body);
+            calls.add(id + ":" + request.uri() + ":" + model + ":" + request.requestHeaders().get("Authorization"));
+            if ("a".equals(id) && firstUnavailableOnce.compareAndSet(true, false)) {
+                return response.status(503).header("Content-Type", "application/json").sendString(Mono.just("{}")).then();
+            }
+            if ("a".equals(id) && firstThrottled.get()) {
+                statusRequested.tryEmitEmpty();
+                Mono<Void> release = holdStatus.get() ? sendStatus.asMono() : Mono.empty();
+                return release.then(Mono.defer(() -> response.status(429).header("Content-Type", "application/json").sendString(Mono.just("{}")).then()));
+            }
+            if (openStream.get()) {
+                response.withConnection(connection -> connection.onDispose(() -> upstreamClosed.tryEmitEmpty()));
+                String event = "data: {\"id\":\"one\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"first\"}}]}\n\n";
+                Flux<String> chunks = Flux.just(event).concatWith(breakStream.asMono().then(Mono.error(new IllegalStateException("vendor closed"))));
+                return response.header("Content-Type", "text/event-stream").sendString(chunks).then();
+            }
+            return response.header("Content-Type", "application/json").sendString(Mono.just(RESPONSE)).then();
+        })).bindNow(TIMEOUT);
+    }
+
+    private String parseModel(final String body) {
+        try {
+            JsonNode payload = JSON.readTree(body);
+            return payload.path("model").asText();
+        } catch (IOException error) {
+            throw new AssertionError(error);
+        }
+    }
+
+    private int status(final String body, final String tenant) {
+        MockServerWebExchange exchange = request(body);
+        execute(exchange, tenant).block(TIMEOUT);
+        return exchange.getResponse().getStatusCode().value();
+    }
+
+    private MockServerWebExchange request(final String body) {
+        return MockServerWebExchange.from(MockServerHttpRequest.post("/models").header("X-Tenant-Id", "alpha").body(body));
+    }
+
+    private Mono<Void> execute(final MockServerWebExchange exchange, final String tenant) {
+        Mono<Void> call = plugin.doExecute(exchange, mock(ShenyuPluginChain.class), selector, new RuleData());
+        if (Objects.isNull(tenant)) {
+            return call;
+        }
+        AgentRequestContext trusted = new AgentRequestContext("request-id", "llm", selector.getId(), "rule").withIdentity(tenant, "subject");
+        return call.contextWrite(context -> context.put(AgentRequestContext.REACTOR_KEY, trusted));
+    }
+}

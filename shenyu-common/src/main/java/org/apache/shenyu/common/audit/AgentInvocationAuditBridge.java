@@ -103,7 +103,7 @@ public final class AgentInvocationAuditBridge {
                              final String resolvedModel, final AiUsage usage, final AiUsageSummary usageTotals) {
         AgentInvocationAuditEvent.Builder builder = Objects.isNull(attempt) ? AgentInvocationAuditEvent.logical() : AgentInvocationAuditEvent.attempt(attempt);
         sink.record(builder.requestId(context.getRequestId()).tenant(context.getTenant()).subject(context.getSubject()).apiKeyId(context.getApiKeyId())
-                .selectorId(context.getSelectorId()).ruleId(context.getRuleId()).target(auditTarget(context.getTarget()))
+                .selectorId(context.getSelectorId()).ruleId(context.getRuleId()).target(auditTarget(context.getTarget())).modelRoute(auditRoute(context.getModelRoute()))
                 .configurationVersion(Objects.isNull(context.getConfigurationVersion()) ? "unknown" : context.getConfigurationVersion().toString())
                 .policyVersion("mcp".equals(context.getTrafficType()) ? "tool-grant-intersection-v1" : "agent-ai-admission-v1")
                 .decision("REJECTED".equals(outcome) || "RATE_LIMITED".equals(outcome)
@@ -114,6 +114,13 @@ public final class AgentInvocationAuditBridge {
                 .httpStatus(status).elapsedMillis(elapsed).provider(provider).clientProtocol(clientProtocol)
                 .targetProtocol(targetProtocol).requestedModel(requestedModel).resolvedModel(resolvedModel)
                 .usage(usage).usageTotals(usageTotals).build());
+    }
+
+    private static AgentRequestContext.ModelRoute auditRoute(final AgentRequestContext.ModelRoute route) {
+        if (Objects.isNull(route) || route.revision() <= 0) {
+            return null;
+        }
+        return Objects.nonNull(auditTarget(route.alias())) && Objects.nonNull(auditTarget(route.targetId())) ? route : null;
     }
 
     private static String auditTarget(final String value) {

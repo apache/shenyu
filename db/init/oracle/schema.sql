@@ -123,7 +123,7 @@ create table selector
     match_mode   NUMBER(10) not null,
     selector_type NUMBER(10) not null,
     sort_code    NUMBER(10) not null,
-    handle       VARCHAR2(1024),
+    handle       VARCHAR2(4000 BYTE),
     enabled      NUMBER(3) not null,
     logged        NUMBER(3) not null,
     continued    NUMBER(3) not null,

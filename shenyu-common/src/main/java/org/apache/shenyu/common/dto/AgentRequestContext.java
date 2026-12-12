@@ -53,7 +53,7 @@ public final class AgentRequestContext {
 
     private final String sessionId;
 
-    private final String apiKeyId;
+    private final Attribution attribution;
 
     public AgentRequestContext(final String requestId, final String trafficType, final String selectorId, final String ruleId) {
         this(requestId, trafficType, selectorId, ruleId, null, null, null, null, null, null, null);
@@ -62,12 +62,12 @@ public final class AgentRequestContext {
     public AgentRequestContext(final String requestId, final String trafficType, final String selectorId, final String ruleId,
                                final Long configurationVersion, final String tenant, final String subject, final String target,
                                final String operation, final String protocolVersion, final String sessionId) {
-        this(requestId, trafficType, selectorId, ruleId, configurationVersion, tenant, subject, target, operation, protocolVersion, sessionId, null);
+        this(requestId, trafficType, selectorId, ruleId, configurationVersion, tenant, subject, target, operation, protocolVersion, sessionId, Attribution.EMPTY);
     }
 
     private AgentRequestContext(final String requestId, final String trafficType, final String selectorId, final String ruleId,
                                 final Long configurationVersion, final String tenant, final String subject, final String target,
-                                final String operation, final String protocolVersion, final String sessionId, final String apiKeyId) {
+                                final String operation, final String protocolVersion, final String sessionId, final Attribution attribution) {
         this.requestId = Objects.requireNonNull(requestId, "requestId");
         this.trafficType = Objects.requireNonNull(trafficType, "trafficType");
         this.selectorId = selectorId;
@@ -79,30 +79,50 @@ public final class AgentRequestContext {
         this.operation = operation;
         this.protocolVersion = protocolVersion;
         this.sessionId = sessionId;
-        this.apiKeyId = apiKeyId;
+        this.attribution = attribution;
     }
 
     public AgentRequestContext withIdentity(final String trustedTenant, final String trustedSubject) {
         return new AgentRequestContext(requestId, trafficType, selectorId, ruleId, configurationVersion, trustedTenant, trustedSubject,
-                target, operation, protocolVersion, sessionId, apiKeyId);
+                target, operation, protocolVersion, sessionId, attribution);
     }
 
     public AgentRequestContext withTarget(final String resolvedTarget, final String resolvedOperation, final String resolvedProtocolVersion) {
         return new AgentRequestContext(requestId, trafficType, selectorId, ruleId, configurationVersion, tenant, subject,
-                resolvedTarget, resolvedOperation, resolvedProtocolVersion, sessionId, apiKeyId);
+                resolvedTarget, resolvedOperation, resolvedProtocolVersion, sessionId, attribution);
     }
 
     public AgentRequestContext withConfigurationVersion(final long version) {
-        return new AgentRequestContext(requestId, trafficType, selectorId, ruleId, version, tenant, subject, target, operation, protocolVersion, sessionId, apiKeyId);
+        return new AgentRequestContext(requestId, trafficType, selectorId, ruleId, version, tenant, subject, target, operation, protocolVersion, sessionId, attribution);
     }
 
     public AgentRequestContext withApiKeyId(final String internalId) {
         return new AgentRequestContext(requestId, trafficType, selectorId, ruleId, configurationVersion, tenant, subject,
-                target, operation, protocolVersion, sessionId, internalId);
+                target, operation, protocolVersion, sessionId, new Attribution(internalId, attribution.modelRoute()));
+    }
+
+    /**
+     * Preserve the operator-owned virtual model identity independently of the attempted provider model.
+     * @param alias logical model
+     * @param targetId selected configured pool member
+     * @param revision admitted policy revision
+     * @return enriched event context
+     */
+    public AgentRequestContext withModelRoute(final String alias, final String targetId, final long revision) {
+        return new AgentRequestContext(requestId, trafficType, selectorId, ruleId, configurationVersion, tenant, subject,
+                target, operation, protocolVersion, sessionId, new Attribution(attribution.apiKeyId(), new ModelRoute(alias, targetId, revision)));
+    }
+
+    /**
+     * Get the admitted model route.
+     * @return virtual-model route for an admitted attempt or null for legacy routes
+     */
+    public ModelRoute getModelRoute() {
+        return attribution.modelRoute();
     }
 
     public String getApiKeyId() {
-        return apiKeyId;
+        return attribution.apiKeyId();
     }
 
     public String getRequestId() {
@@ -147,5 +167,17 @@ public final class AgentRequestContext {
 
     public String getSessionId() {
         return sessionId;
+    }
+
+    /**
+     * Metadata for a specific upstream selection, suitable for events but not unrestricted metric labels.
+     * @param alias logical model
+     * @param targetId configured target identifier
+     * @param revision immutable policy revision
+     */
+    public record ModelRoute(String alias, String targetId, long revision) { }
+
+    private record Attribution(String apiKeyId, ModelRoute modelRoute) {
+        private static final Attribution EMPTY = new Attribution(null, null);
     }
 }
