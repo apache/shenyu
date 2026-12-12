@@ -69,6 +69,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyTestUtils.protocolRouteResolver;
 
@@ -98,6 +99,7 @@ class AiProxyDownstreamDisconnectHttpTest {
         try (Probe probe = new Probe(Flux.never())) {
             probe.disconnectBeforeFirstChunk();
             assertInterrupted(probe);
+            assertNull(probe.terminal().downstreamFlushMillis());
         }
     }
 
@@ -106,6 +108,7 @@ class AiProxyDownstreamDisconnectHttpTest {
         try (Probe probe = new Probe(Flux.just(FIRST_CHUNK).concatWith(Flux.never()))) {
             probe.disconnectAfterFirstChunk();
             assertInterrupted(probe);
+            assertNotNull(probe.terminal().downstreamFlushMillis());
         }
     }
 

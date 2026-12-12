@@ -31,9 +31,13 @@ import org.apache.shenyu.common.dto.AgentRequestContext;
  * @param usage last attempt's explicit snapshot, or unknown
  * @param usageTotals explicit cross-attempt totals and coverage counts
  * @param completion last attempt's independent completion evidence; SUCCESS alone is not model success
+ * @param downstreamFlushMillis elapsed time until the response bytes were handed to the downstream write path;
+ *                                null when the response was never handed over
  */
 public record AiTerminalEvent(AgentRequestContext context, AiCallOutcome outcome, Integer httpStatus,
-                              long elapsedMillis, int attemptCount, AiUsage usage, AiUsageSummary usageTotals, AiStreamCompletion completion) {
+                              long elapsedMillis, int attemptCount, AiUsage usage, AiUsageSummary usageTotals, AiStreamCompletion completion,
+                              Long downstreamFlushMillis) {
+
 
     /**
      * Preserve the original terminal constructor, keeping unavailable per-attempt totals unknown.
@@ -47,7 +51,7 @@ public record AiTerminalEvent(AgentRequestContext context, AiCallOutcome outcome
     public AiTerminalEvent(final AgentRequestContext context, final AiCallOutcome outcome, final Integer httpStatus,
                            final long elapsedMillis, final int attemptCount, final AiUsage usage) {
         this(context, outcome, httpStatus, elapsedMillis, attemptCount, usage,
-                new AiUsageSummary(attemptCount, 0, attemptCount, null, null, null, null, 0, 0, 0, 0, 0, false), AiStreamCompletion.NOT_INSPECTED);
+                new AiUsageSummary(attemptCount, 0, attemptCount, null, null, null, null, 0, 0, 0, 0, 0, false), AiStreamCompletion.NOT_INSPECTED, null);
     }
 
     /**
@@ -63,7 +67,7 @@ public record AiTerminalEvent(AgentRequestContext context, AiCallOutcome outcome
     public AiTerminalEvent(final AgentRequestContext context, final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis,
                            final int attemptCount, final AiUsage usage, final AiStreamCompletion completion) {
         this(context, outcome, httpStatus, elapsedMillis, attemptCount, usage,
-                new AiUsageSummary(attemptCount, 0, attemptCount, null, null, null, null, 0, 0, 0, 0, 0, false), completion);
+                new AiUsageSummary(attemptCount, 0, attemptCount, null, null, null, null, 0, 0, 0, 0, 0, false), completion, null);
     }
 
     /**
@@ -78,6 +82,22 @@ public record AiTerminalEvent(AgentRequestContext context, AiCallOutcome outcome
      */
     public AiTerminalEvent(final AgentRequestContext context, final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis,
                            final int attemptCount, final AiUsage usage, final AiUsageSummary usageTotals) {
-        this(context, outcome, httpStatus, elapsedMillis, attemptCount, usage, usageTotals, AiStreamCompletion.NOT_INSPECTED);
+        this(context, outcome, httpStatus, elapsedMillis, attemptCount, usage, usageTotals, AiStreamCompletion.NOT_INSPECTED, null);
+    }
+
+    /**
+     * Preserve completion-aware callers without inventing cross-attempt totals.
+     * @param context request identity
+     * @param outcome transport/HTTP outcome
+     * @param httpStatus downstream status
+     * @param elapsedMillis duration
+     * @param attemptCount actual attempts
+     * @param usage last explicit usage
+     * @param usageTotals cross-attempt coverage and totals
+     * @param completion observed stream evidence
+     */
+    public AiTerminalEvent(final AgentRequestContext context, final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis,
+                           final int attemptCount, final AiUsage usage, final AiUsageSummary usageTotals, final AiStreamCompletion completion) {
+        this(context, outcome, httpStatus, elapsedMillis, attemptCount, usage, usageTotals, completion, null);
     }
 }
