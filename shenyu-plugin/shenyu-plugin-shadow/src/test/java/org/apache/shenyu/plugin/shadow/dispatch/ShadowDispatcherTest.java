@@ -36,18 +36,24 @@ import org.junit.jupiter.api.Timeout;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.zip.GZIPOutputStream;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.containing;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
@@ -67,6 +73,10 @@ public final class ShadowDispatcherTest {
     private static final String PATH = "/api/orders";
 
     private static final String JSON_BODY = "{\"a\":1}";
+
+    private static final int BIG_BODY_BYTES = 64 * 1024;
+
+    private static final int TRUNCATED_BOUND_BYTES = 64;
 
     private static final int SLOW_DELAY_MILLIS = 30_000;
 
@@ -124,6 +134,47 @@ public final class ShadowDispatcherTest {
             assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
             awaitReport(reporter);
             assertEquals(ShadowOutcome.MISMATCH, reporter.snapshot().get(0).outcome());
+        } finally {
+            dispatcher.close();
+        }
+    }
+
+    @Test
+    public void testComparesDecompressedShadowResponse() {
+        // The shadow target answers gzip-encoded JSON; a match is only possible when
+        // the client decodes the response before comparing it with the primary body.
+        server.stubFor(get(urlEqualTo(PATH)).willReturn(
+                gzipResponse(200, JSON_BODY.getBytes(StandardCharsets.UTF_8))));
+        RecordingReporter reporter = new RecordingReporter();
+        ShadowDispatcher dispatcher = dispatcher(handle(), reporter);
+        try {
+            assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            awaitReport(reporter);
+            assertEquals(ShadowOutcome.MATCH, reporter.snapshot().get(0).outcome());
+            server.verify(getRequestedFor(urlEqualTo(PATH))
+                    .withHeader("Accept-Encoding", containing("gzip")));
+        } finally {
+            dispatcher.close();
+        }
+    }
+
+    @Test
+    public void testBoundsDecompressedShadowResponse() {
+        // 64 KiB decompresses far past the 64-byte bound; the decoded copy must stop
+        // at the bound instead of holding the expanded body.
+        byte[] body = new byte[BIG_BODY_BYTES];
+        Arrays.fill(body, (byte) 'a');
+        ShadowHandle handle = handle();
+        handle.setMaxResponseBodyBytes(TRUNCATED_BOUND_BYTES);
+        server.stubFor(get(urlEqualTo(PATH)).willReturn(gzipResponse(200, body)));
+        RecordingReporter reporter = new RecordingReporter();
+        ShadowDispatcher dispatcher = dispatcher(handle, reporter);
+        try {
+            assertTrue(dispatcher.dispatch(task(), primary(200, new String(body, StandardCharsets.UTF_8))));
+            awaitReport(reporter);
+            Recording recording = reporter.snapshot().get(0);
+            assertEquals(ShadowOutcome.TRUNCATED, recording.outcome());
+            assertEquals(TRUNCATED_BOUND_BYTES, recording.shadowBodyLength());
         } finally {
             dispatcher.close();
         }
@@ -258,6 +309,23 @@ public final class ShadowDispatcherTest {
         return aResponse().withStatus(status).withHeader("Content-Type", "application/json").withBody(body);
     }
 
+    private ResponseDefinitionBuilder gzipResponse(final int status, final byte[] body) {
+        return aResponse().withStatus(status)
+                .withHeader("Content-Type", "application/json")
+                .withHeader("Content-Encoding", "gzip")
+                .withBody(gzip(body));
+    }
+
+    private static byte[] gzip(final byte[] body) {
+        ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+        try (GZIPOutputStream stream = new GZIPOutputStream(compressed)) {
+            stream.write(body);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return compressed.toByteArray();
+    }
+
     private void awaitReport(final RecordingReporter reporter) {
         await().atMost(Duration.ofSeconds(10)).until(() -> reporter.size() == 1);
     }
@@ -288,7 +356,8 @@ public final class ShadowDispatcherTest {
                            final ShadowObservation primary, final ShadowObservation shadow) {
             // Outcome and pair land in one list element, so a size check cannot observe
             // half of a report.
-            recordings.add(new Recording(comparison.getOutcome(), key(primary) + "|" + key(shadow)));
+            recordings.add(new Recording(comparison.getOutcome(), key(primary) + "|" + key(shadow),
+                    shadow.getBody().length));
         }
 
         private static String key(final ShadowObservation observation) {
@@ -310,9 +379,12 @@ public final class ShadowDispatcherTest {
 
         private final String pair;
 
-        private Recording(final ShadowOutcome outcome, final String pair) {
+        private final int shadowBodyLength;
+
+        private Recording(final ShadowOutcome outcome, final String pair, final int shadowBodyLength) {
             this.outcome = outcome;
             this.pair = pair;
+            this.shadowBodyLength = shadowBodyLength;
         }
 
         private ShadowOutcome outcome() {
@@ -321,6 +393,10 @@ public final class ShadowDispatcherTest {
 
         private String pair() {
             return pair;
+        }
+
+        private int shadowBodyLength() {
+            return shadowBodyLength;
         }
     }
 
