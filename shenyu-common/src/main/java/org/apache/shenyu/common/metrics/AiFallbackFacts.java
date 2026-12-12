@@ -58,7 +58,28 @@ public record AiFallbackFacts(String fromProvider, String fromModel, String toPr
         /**
          * The upstream rejected the credential the attempt used.
          */
-        CREDENTIAL_FAILURE
+        CREDENTIAL_FAILURE;
+
+        /**
+         * Classify a failure that triggered a fallback.
+         *
+         * <p>This is the single classification of a fallback transition. Every consumer of the
+         * classification derives its own vocabulary from this one, so the branches cannot drift
+         * apart.</p>
+         *
+         * @param transportFailure whether the failure was a transport failure
+         * @param credentialFailure whether the failure was a rejected credential
+         * @return the bounded classification of the transition
+         */
+        public static Reason classify(final boolean transportFailure, final boolean credentialFailure) {
+            if (transportFailure) {
+                return UPSTREAM_TRANSPORT;
+            }
+            if (credentialFailure) {
+                return CREDENTIAL_FAILURE;
+            }
+            return UPSTREAM_STATUS;
+        }
     }
 
     /**

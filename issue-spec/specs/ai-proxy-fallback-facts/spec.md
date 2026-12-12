@@ -93,7 +93,7 @@ than printing a default.
 - **THEN** the fallback attempt reports the failed target as the fallback source
 - **AND** the fallback attempt reports the fallback target as the fallback destination
 - **AND** the fallback attempt reports the status classification as the reason
-- **AND** the failed attempt reports the status classification as the reason
+- **AND** the failed attempt reports no fallback facts, because it did not start the fallback
 - **AND** the logical record reports the same transition
 
 #### Scenario: A fallback happens after a transport failure
