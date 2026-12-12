@@ -26,11 +26,13 @@ import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.apache.shenyu.admin.config.DataBaseConfiguration;
 import org.apache.shenyu.admin.config.MapperConfig;
+import org.apache.shenyu.admin.model.entity.AlertReceiverDO;
 import org.apache.shenyu.admin.model.entity.AppAuthRequestDO;
 import org.apache.shenyu.admin.model.entity.SelectorDO;
 import org.apache.shenyu.admin.model.entity.TagDO;
 import org.apache.shenyu.admin.model.query.SelectorQuery;
 import org.apache.shenyu.admin.model.query.TagQuery;
+import org.apache.shenyu.alert.model.AlertReceiverDTO;
 import org.h2.tools.RunScript;
 import org.junit.jupiter.api.Test;
 import org.mybatis.spring.SqlSessionFactoryBean;
@@ -175,6 +177,7 @@ public class NativeMapperMatrixTest {
                 verifyTag(session);
                 verifySelector(session.getMapper(SelectorMapper.class));
                 verifyReservation(session.getMapper(AppAuthRequestMapper.class));
+                verifyAlertReceiver(session.getMapper(AlertReceiverMapper.class));
                 MapperDialectContract.verify(session, factory.getConfiguration().getDatabaseId());
             } catch (SQLException exception) {
                 throw new IllegalStateException(exception);
@@ -188,6 +191,7 @@ public class NativeMapperMatrixTest {
             query.setNamespaceId("matrix-a");
             assertEquals(0, session.getMapper(SelectorMapper.class).countByQuery(query));
             assertNull(session.getMapper(AppAuthRequestMapper.class).selectByKey("matrix-caller", "matrix-a", "matrix-request"));
+            assertNull(session.getMapper(AlertReceiverMapper.class).selectByPrimaryKey("matrix-receiver"));
         }
     }
 
@@ -279,6 +283,32 @@ public class NativeMapperMatrixTest {
         value.setDateCreated(TIMESTAMP);
         value.setDateUpdated(TIMESTAMP);
         return value;
+    }
+
+    private static void verifyAlertReceiver(final AlertReceiverMapper mapper) {
+        AlertReceiverDO receiver = new AlertReceiverDO();
+        receiver.setId("matrix-receiver");
+        receiver.setName("matrix-receiver");
+        receiver.setEnable(true);
+        receiver.setType((byte) 5);
+        receiver.setMatchAll(false);
+        receiver.setAccessToken("matrix-token");
+        receiver.setLevels(List.of((byte) 0, (byte) 1));
+        receiver.setLabels(Map.of("service", "order"));
+        receiver.setNamespaceId("matrix-a");
+        receiver.setDateCreated(TIMESTAMP);
+        receiver.setDateUpdated(TIMESTAMP);
+        assertEquals(1, mapper.insert(receiver));
+        // The dispatch queries must return the filters as stored under each profile's own type handler registration.
+        for (List<AlertReceiverDTO> receivers : List.of(mapper.selectByNamespaceId("matrix-a"), mapper.selectAll())) {
+            AlertReceiverDTO stored = receivers.stream().filter(row -> receiver.getId().equals(row.getId())).findFirst().orElseThrow();
+            assertEquals(receiver.getLevels(), stored.getLevels());
+            assertEquals(receiver.getLabels(), stored.getLabels());
+            assertEquals(Boolean.TRUE, stored.getEnable());
+            assertEquals(Boolean.FALSE, stored.getMatchAll());
+            assertEquals("matrix-a", stored.getNamespaceId());
+            assertEquals("matrix-token", stored.getAccessToken());
+        }
     }
 
     private static void verifyReservation(final AppAuthRequestMapper mapper) {

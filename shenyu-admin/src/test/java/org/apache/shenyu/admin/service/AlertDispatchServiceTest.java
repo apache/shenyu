@@ -374,6 +374,33 @@ public class AlertDispatchServiceTest {
     }
 
     @Test
+    void testReceiverMatchingSkipsNullLevel() throws InterruptedException {
+        final byte alertLevel = 1;
+        final AlarmContent alarmContent = createTestAlarmContent();
+        alarmContent.setLevel(alertLevel);
+
+        final AlertReceiverDTO nullLevelReceiver = createTestReceiver(WEBHOOK_TYPE, true, false);
+        nullLevelReceiver.setLevels(Arrays.asList((Byte) null, (byte) 2));
+
+        final AlertReceiverDTO matchingReceiver = createTestReceiver(EMAIL_TYPE, true, false);
+        matchingReceiver.setLevels(Arrays.asList((Byte) null, (byte) 1));
+
+        when(alertReceiverMapper.selectByNamespaceId(TEST_NAMESPACE_ID)).thenReturn(Arrays.asList(nullLevelReceiver, matchingReceiver));
+
+        final CountDownLatch latch = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            latch.countDown();
+            return null;
+        }).when(emailHandler).send(any(AlertReceiverDTO.class), any(AlarmContent.class));
+
+        alertDispatchService.dispatchAlert(alarmContent);
+
+        assertTrue(latch.await(5, TimeUnit.SECONDS));
+        verify(emailHandler, times(1)).send(eq(matchingReceiver), eq(alarmContent));
+        verify(webhookHandler, never()).send(any(), any());
+    }
+
+    @Test
     void testReceiverMatchingWithLabels() throws InterruptedException {
         final Map<String, String> alertLabels = new HashMap<>();
         alertLabels.put("service", "gateway");

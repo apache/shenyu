@@ -167,7 +167,7 @@ public class AlertDispatchServiceImpl implements AlertDispatchService, Disposabl
                         }
                     }
                     if (!CollectionUtils.isEmpty(item.getLevels())) {
-                        boolean levelMatch = item.getLevels().stream().anyMatch(level -> level == alert.getLevel());
+                        boolean levelMatch = item.getLevels().stream().anyMatch(level -> Objects.equals(level, alert.getLevel()));
                         if (!levelMatch) {
                             return false;
                         }
