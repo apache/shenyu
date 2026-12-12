@@ -492,23 +492,25 @@ class AgentMcpDispatcherTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"success", "error", "cancel", "deny", "fail-open", "backend-deny"})
+    @ValueSource(strings = {"success", "error", "cancel", "deny", "fail-open", "backend-deny", "shadow-outage"})
     void quotaDecisionIsNotALogicalTerminalInTheHttpAuditSink(final String scenario) {
         List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
         AtomicInteger calls = new AtomicInteger();
         boolean rejected = "deny".equals(scenario) || "backend-deny".equals(scenario);
         boolean backendFailure = "fail-open".equals(scenario) || "backend-deny".equals(scenario);
+        boolean shadowOutage = "shadow-outage".equals(scenario);
+        boolean successful = "success".equals(scenario) || shadowOutage;
         AgentMcpQuotaGovernor governor = new AgentMcpQuotaGovernor(
                 AgentMcpQuotaConfig.of(rejected || backendFailure ? AgentMcpQuotaConfig.Mode.ENFORCE : AgentMcpQuotaConfig.Mode.SHADOW,
                         2, Duration.ofSeconds(60), 2, Duration.ofSeconds(60), "fail-open".equals(scenario)),
-                backendFailure ? failingStore() : recordingStore(new AgentMcpQuotaStore.Admission(false, true, false, ""), new CopyOnWriteArrayList<>()),
+                backendFailure || shadowOutage ? failingStore() : recordingStore(new AgentMcpQuotaStore.Admission(false, true, false, ""), new CopyOnWriteArrayList<>()),
                 AgentRuntimeMetrics.NOOP, "test", records::add);
         AgentToolProvider tool = provider("order_status", input -> {
             calls.incrementAndGet();
             if ("cancel".equals(scenario)) {
                 return Mono.never();
             }
-            return "success".equals(scenario) ? Mono.just(new JsonObject()) : Mono.error(new IllegalStateException("fixture failure"));
+            return successful ? Mono.just(new JsonObject()) : Mono.error(new IllegalStateException("fixture failure"));
         });
         AgentMcpDispatcher dispatcher = new AgentMcpDispatcher(new AgentToolRegistry(List.of(tool)), "fixture", "1",
                 null, new AgentResourceRegistry(List.of()), AgentMcpResourceAdmission.NOOP, governor);
@@ -537,15 +539,18 @@ class AgentMcpDispatcherTest {
         assertEquals("GOVERNANCE", records.get(0).getRecordType().name());
         assertEquals(AgentInvocationAuditEvent.GOVERNANCE_SCHEMA_VERSION, records.get(0).getSchemaVersion());
         assertEquals(rejected ? "DENY" : backendFailure ? "ALLOW" : "WOULD_DENY", records.get(0).getOutcome());
+        if (shadowOutage) {
+            assertEquals("SHADOW_POLICY_ERROR", records.get(0).getReason());
+        }
         assertTrue(records.get(0).getHttpStatus().isEmpty());
         assertTrue(records.stream().allMatch(event -> "request".equals(event.getRequestId())));
         assertEquals(rejected ? 0 : 1, calls.get());
         assertEquals(rejected ? 0 : 1, records.stream().filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.ATTEMPT).count());
         assertEquals(AgentInvocationAuditEvent.SCHEMA_VERSION, terminal.get(0).getSchemaVersion());
-        assertEquals("success".equals(scenario) ? "SUCCESS" : "cancel".equals(scenario) ? "CANCELLED"
+        assertEquals(successful ? "SUCCESS" : "cancel".equals(scenario) ? "CANCELLED"
                 : "deny".equals(scenario) ? "REJECTED" : "SERVER_ERROR", terminal.get(0).getOutcome());
         if (!"cancel".equals(scenario)) {
-            assertEquals("success".equals(scenario) ? 200 : "deny".equals(scenario) ? 429
+            assertEquals(successful ? 200 : "deny".equals(scenario) ? 429
                     : "backend-deny".equals(scenario) ? 503 : 500, terminal.get(0).getHttpStatus().orElseThrow());
         }
     }

@@ -28,6 +28,7 @@ import org.apache.shenyu.common.dto.AgentGatewayHttpToolConfig;
 import org.apache.shenyu.common.governance.AgentGovernanceDecision;
 import org.apache.shenyu.plugin.agent.gateway.governance.AgentMcpQuotaException;
 import org.apache.shenyu.plugin.agent.gateway.governance.AgentMcpQuotaGovernor;
+import org.apache.shenyu.plugin.agent.gateway.remote.RemoteSessionExpiredException;
 import org.apache.shenyu.plugin.agent.gateway.resource.AgentResourceRegistry;
 import org.apache.shenyu.plugin.agent.gateway.tool.AgentHttpToolProvider;
 import org.apache.shenyu.plugin.agent.gateway.tool.AgentToolArgumentException;
@@ -191,12 +192,18 @@ public final class AgentMcpDispatcher {
                 return error;
             }
             if (error instanceof HttpTimeoutException) {
-                TimeoutException timeout = new TimeoutException("Upstream request timed out");
-                timeout.initCause(error);
-                return timeout;
+                return timeout("Upstream request timed out", error);
             }
             if (error instanceof AgentMcpProtocolException) {
                 return error;
+            }
+            if (hasRemoteSessionExpired(error)) {
+                AgentMcpProtocolException expired = "tools/call".equals(request.getMethod())
+                        ? failure(request, RemoteSessionExpiredException.HTTP_STATUS, RemoteSessionExpiredException.RPC_CODE, RemoteSessionExpiredException.MESSAGE)
+                        : failure(request, AgentMcpRemoteCatalog.CatalogUnavailableException.HTTP_STATUS,
+                                AgentMcpRemoteCatalog.CatalogUnavailableException.RPC_CODE, AgentMcpRemoteCatalog.CatalogUnavailableException.MESSAGE);
+                expired.initCause(error);
+                return expired;
             }
             if (error instanceof AgentMcpRemoteCatalog.CatalogUnavailableException) {
                 AgentMcpProtocolException failure = failure(request, AgentMcpRemoteCatalog.CatalogUnavailableException.HTTP_STATUS,
@@ -211,22 +218,42 @@ public final class AgentMcpDispatcher {
                 failure.initCause(error);
                 return failure;
             }
-            if (error instanceof AgentMcpQuotaException) {
-                AgentMcpQuotaException rejected = (AgentMcpQuotaException) error;
-                boolean unavailable = rejected.getDecision().getReason() == AgentGovernanceDecision.Reason.POLICY_ERROR;
-                boolean missingIdentity = rejected.getDecision().getReason() == AgentGovernanceDecision.Reason.AUTHENTICATION_REJECTED;
-                AgentMcpProtocolException failure = failure(request, unavailable ? 503 : missingIdentity ? 403 : 429, -32027,
-                        unavailable ? "MCP quota policy is unavailable"
-                                : missingIdentity ? "MCP quota requires tenant and subject identity"
-                                : rejected.getDecision().getReason() == AgentGovernanceDecision.Reason.MCP_CONCURRENCY_LIMIT
-                                ? "MCP concurrency quota exceeded" : "MCP invocation quota exceeded");
-                failure.initCause(error);
-                return failure;
+            if (error instanceof AgentMcpQuotaException rejected) {
+                return quotaFailure(request, rejected);
             }
             AgentMcpProtocolException failure = failure(request, 500, -32603, "Internal error");
             failure.initCause(error);
             return failure;
         });
+    }
+
+    private AgentMcpProtocolException quotaFailure(final AgentMcpRequest request, final AgentMcpQuotaException rejected) {
+        boolean unavailable = rejected.getDecision().getReason() == AgentGovernanceDecision.Reason.POLICY_ERROR;
+        boolean missingIdentity = rejected.getDecision().getReason() == AgentGovernanceDecision.Reason.AUTHENTICATION_REJECTED;
+        AgentMcpProtocolException failure = failure(request, unavailable ? 503 : missingIdentity ? 403 : 429, -32027,
+                unavailable ? "MCP quota policy is unavailable"
+                        : missingIdentity ? "MCP quota requires tenant and subject identity"
+                        : rejected.getDecision().getReason() == AgentGovernanceDecision.Reason.MCP_CONCURRENCY_LIMIT
+                        ? "MCP concurrency quota exceeded" : "MCP invocation quota exceeded");
+        failure.initCause(rejected);
+        return failure;
+    }
+
+    private static TimeoutException timeout(final String message, final Throwable cause) {
+        TimeoutException timeout = new TimeoutException(message);
+        timeout.initCause(cause);
+        return timeout;
+    }
+
+    private static boolean hasRemoteSessionExpired(final Throwable error) {
+        Throwable current = error;
+        while (Objects.nonNull(current)) {
+            if (current instanceof RemoteSessionExpiredException) {
+                return true;
+            }
+            current = current.getCause() == current ? null : current.getCause();
+        }
+        return false;
     }
 
     private Mono<ObjectNode> routeWithRemote(final AgentMcpRequest request, final AgentMcpExecutionContext context,

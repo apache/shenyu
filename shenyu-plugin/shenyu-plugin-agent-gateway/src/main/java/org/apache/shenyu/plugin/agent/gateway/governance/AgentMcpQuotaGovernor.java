@@ -33,7 +33,6 @@ import reactor.util.context.ContextView;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.Map;
 
 /** Applies one immutable MCP quota policy at the actual tool execution boundary. */
 public final class AgentMcpQuotaGovernor {
@@ -122,39 +121,30 @@ public final class AgentMcpQuotaGovernor {
                         report(rejected, selectedMetrics, requestContext);
                         return Mono.error(new AgentMcpQuotaException(rejected));
                     }
-                    if (Objects.nonNull(deadline) && deadline.isAfter(effectiveTime.plus(config.getLeaseTtl()))) {
-                        AgentGovernanceDecision rejected = AgentGovernanceDecision.builder(
-                                        AgentGovernanceDecision.Consumer.MCP_QUOTA, AgentGovernanceDecision.Mode.ENFORCE)
-                                .policyVersion(policyVersion).configurationVersion(configuration)
-                                .result(AgentGovernanceDecision.Result.DENY).reason(AgentGovernanceDecision.Reason.POLICY_ERROR)
-                                .correlationId(normalizedCorrelation).ledgerGeneration(ledgerGeneration).effectiveTime(effectiveTime).build();
-                        report(rejected, selectedMetrics, requestContext);
-                        return Mono.error(new AgentMcpQuotaException(rejected));
-                    }
-                    return store.admit(config, tenant, subject, normalizedCorrelation, effectiveTime)
-                            .map(admission -> Map.entry(admission, false))
-                            .onErrorResume(error -> policyUnavailable(error, selectedMetrics, requestContext,
-                                    normalizedCorrelation, configuration, effectiveTime))
-                            .flatMap(admission -> {
-                                boolean policyUnavailable = admission.getValue();
-                                AgentGovernanceDecision decision = decision(admission.getKey(), policyUnavailable,
-                                        normalizedCorrelation, configuration, effectiveTime);
-                                report(decision, selectedMetrics, requestContext);
-                                if (decision.getResult() == AgentGovernanceDecision.Result.WOULD_DENY) {
-                                    shadowLedger.observe(decision);
-                                }
-                                if (decision.deniesTraffic()) {
-                                    return Mono.error(new AgentMcpQuotaException(decision));
-                                }
-                                if (policyUnavailable) {
-                                    return execution;
-                                }
-                                return Mono.usingWhen(Mono.just(admission.getKey()),
-                                        ignored -> config.getMode() == AgentMcpQuotaConfig.Mode.ENFORCE ? execution.timeout(config.getLeaseTtl()) : execution,
-                                        ignored -> releaseOnce(tenant, subject, normalizedCorrelation, admission.getKey().lease()),
-                                        (ignored, error) -> releaseOnce(tenant, subject, normalizedCorrelation, admission.getKey().lease()),
-                                        ignored -> releaseOnce(tenant, subject, normalizedCorrelation, admission.getKey().lease()));
-                            });
+                    boolean shortLease = Objects.nonNull(deadline) && deadline.isAfter(effectiveTime.plus(config.getLeaseTtl()));
+                    Mono<AgentMcpQuotaStore.Admission> admission = shortLease ? Mono.empty()
+                            : Mono.defer(() -> store.admit(config, tenant, subject, normalizedCorrelation, effectiveTime));
+                    // Only admission failures belong to the policy. A tool error must never replay execution.
+                    return admission.materialize().flatMap(signal -> {
+                        AgentGovernanceDecision decision = signal.hasValue()
+                                ? decision(signal.get(), normalizedCorrelation, configuration, effectiveTime)
+                                : policyError(!shortLease && config.isFailOpen(), normalizedCorrelation, configuration, effectiveTime);
+                        report(decision, selectedMetrics, requestContext);
+                        if (decision.getResult() == AgentGovernanceDecision.Result.WOULD_DENY) {
+                            shadowLedger.observe(decision);
+                        }
+                        if (decision.deniesTraffic()) {
+                            return Mono.error(new AgentMcpQuotaException(decision, signal.getThrowable()));
+                        }
+                        if (!signal.hasValue()) {
+                            return execution;
+                        }
+                        return Mono.usingWhen(Mono.just(signal.get()),
+                                ignored -> config.getMode() == AgentMcpQuotaConfig.Mode.ENFORCE ? execution.timeout(config.getLeaseTtl()) : execution,
+                                grant -> releaseOnce(tenant, subject, normalizedCorrelation, grant.lease()),
+                                (grant, error) -> releaseOnce(tenant, subject, normalizedCorrelation, grant.lease()),
+                                grant -> releaseOnce(tenant, subject, normalizedCorrelation, grant.lease()));
+                    });
                 });
     }
 
@@ -178,29 +168,6 @@ public final class AgentMcpQuotaGovernor {
         return AgentGovernanceText.valid(value, 256);
     }
 
-    private Mono<Map.Entry<AgentMcpQuotaStore.Admission, Boolean>> policyUnavailable(final Throwable error,
-                                                                                     final AgentRuntimeMetrics selectedMetrics,
-                                                                                     final AgentRequestContext requestContext,
-                                                                                     final String correlationId,
-                                                                                     final String configurationVersion,
-                                                                                     final Instant effectiveTime) {
-        if (config.isFailOpen()) {
-            return Mono.just(Map.entry(new AgentMcpQuotaStore.Admission(true, false, false,
-                    UUID.randomUUID().toString()), true));
-        }
-        AgentGovernanceDecision decision = AgentGovernanceDecision.builder(
-                        AgentGovernanceDecision.Consumer.MCP_QUOTA, AgentGovernanceDecision.Mode.ENFORCE)
-                .policyVersion(policyVersion).configurationVersion("unknown")
-                .result(AgentGovernanceDecision.Result.DENY).reason(AgentGovernanceDecision.Reason.POLICY_ERROR)
-                .correlationId(correlationId).ledgerGeneration(ledgerGeneration)
-                .effectiveTime(effectiveTime).build();
-        AgentRuntimeMetrics.safely(() -> selectedMetrics.governanceDecision(decision));
-        if (Objects.nonNull(requestContext) && Objects.nonNull(audit)) {
-            AgentRuntimeMetrics.safely(() -> audit.record(AgentGovernanceAuditAdapter.toEvent(requestContext, decision)));
-        }
-        return Mono.error(new AgentMcpQuotaException(decision, error));
-    }
-
     private Mono<Boolean> releaseOnce(final String tenant, final String subject, final String correlationId, final String lease) {
         return store.release(config, tenant, subject, correlationId, lease)
                 .onErrorResume(error -> store.release(config, tenant, subject, correlationId, lease)
@@ -209,27 +176,27 @@ public final class AgentMcpQuotaGovernor {
                         .onErrorComplete());
     }
 
-    private AgentGovernanceDecision decision(final AgentMcpQuotaStore.Admission admission, final boolean policyUnavailable,
+    private AgentGovernanceDecision decision(final AgentMcpQuotaStore.Admission admission,
                                              final String correlationId, final String configurationVersion,
                                              final Instant effectiveTime) {
-        AgentGovernanceDecision.Reason reason = policyUnavailable ? AgentGovernanceDecision.Reason.POLICY_ERROR
-                : admission.invocationLimited()
+        AgentGovernanceDecision.Reason reason = admission.invocationLimited()
                 ? AgentGovernanceDecision.Reason.MCP_INVOCATION_LIMIT
                 : admission.concurrencyLimited() ? AgentGovernanceDecision.Reason.MCP_CONCURRENCY_LIMIT
                 : AgentGovernanceDecision.Reason.ALLOWED;
-        if (!policyUnavailable) {
-            return admission.allowed() ? router(configurationVersion).allow(correlationId, effectiveTime)
-                    : router(configurationVersion).deny(correlationId, effectiveTime, reason);
+        return admission.allowed() ? router(configurationVersion).allow(correlationId, effectiveTime)
+                : router(configurationVersion).deny(correlationId, effectiveTime, reason);
+    }
+
+    private AgentGovernanceDecision policyError(final boolean failOpen, final String correlationId,
+                                                final String configurationVersion, final Instant effectiveTime) {
+        if (!failOpen) {
+            return router(configurationVersion).deny(correlationId, effectiveTime, AgentGovernanceDecision.Reason.POLICY_ERROR);
         }
-        AgentGovernanceDecision.Result result = policyUnavailable && config.isFailOpen() ? AgentGovernanceDecision.Result.ALLOW
-                : admission.allowed() ? AgentGovernanceDecision.Result.ALLOW
-                : config.getMode() == AgentMcpQuotaConfig.Mode.SHADOW
-                ? AgentGovernanceDecision.Result.WOULD_DENY : AgentGovernanceDecision.Result.DENY;
         return AgentGovernanceDecision.builder(AgentGovernanceDecision.Consumer.MCP_QUOTA,
                         config.getMode() == AgentMcpQuotaConfig.Mode.SHADOW
                                 ? AgentGovernanceDecision.Mode.SHADOW : AgentGovernanceDecision.Mode.ENFORCE)
                 .policyVersion(policyVersion).configurationVersion(configurationVersion)
-                .result(result).reason(reason).correlationId(correlationId)
+                .result(AgentGovernanceDecision.Result.ALLOW).reason(AgentGovernanceDecision.Reason.POLICY_ERROR).correlationId(correlationId)
                 .ledgerGeneration(ledgerGeneration).effectiveTime(effectiveTime).build();
     }
 

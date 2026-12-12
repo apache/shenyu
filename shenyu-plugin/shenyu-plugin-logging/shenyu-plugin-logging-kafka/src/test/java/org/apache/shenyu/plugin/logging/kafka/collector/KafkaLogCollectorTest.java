@@ -25,7 +25,6 @@ import org.apache.shenyu.plugin.logging.common.entity.ShenyuRequestLog;
 import org.apache.shenyu.plugin.logging.kafka.cache.KafkaClientCache;
 import org.apache.shenyu.plugin.logging.kafka.client.KafkaLogCollectClient;
 import org.apache.shenyu.plugin.logging.kafka.config.KafkaLogCollectConfig;
-import org.junit.Assert;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -83,6 +82,6 @@ public class KafkaLogCollectorTest {
                 .fromJson(selectorData.getHandle(), KafkaLogCollectConfig.LogApiConfig.class);
         cache.initKafkaClient("1332017966661636096", logApiConfig);
         KafkaLogCollectClient logConsumeClient = new KafkaLogCollector().getLogConsumeClient("1332017966661636096");
-        Assert.assertEquals(KafkaLogCollectClient.class, logConsumeClient.getClass());
+        Assertions.assertEquals(KafkaLogCollectClient.class, logConsumeClient.getClass());
     }
 }

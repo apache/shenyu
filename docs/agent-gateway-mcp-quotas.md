@@ -89,18 +89,20 @@ have occurred.
 There is no lease renewal in this first policy. A lease carries one immutable
 expiry and cannot be resurrected. If a gateway disappears, its lease is ignored
 and removed after at most the configured `lease-ttl`, plus the documented
-key-expiration buffer. Tool deadlines longer than `lease-ttl` are rejected as
-policy errors before Redis admission. Set `lease-ttl` at least as high as the
-largest tool timeout; enforced execution is also bounded by the lease TTL.
+key-expiration buffer. Tool deadlines longer than `lease-ttl` skip Redis admission.
+Enforce rejects them even with fail-open enabled. Shadow records a would-deny
+policy error and continues under the existing tool deadline. Set `lease-ttl` at
+least as high as the largest tool timeout. Enforced execution is bounded by it.
 Local and remote capacity admission precede quota consumption, so overload
 rejection never consumes an invocation.
 
 ## Outages and observability
 
-Redis admission failure is explicit. `fail-open: false` rejects with a policy
-error (HTTP 503 / JSON-RPC `-32027`) rather than guessing that admission was
-granted. `fail-open: true` executes without a synthetic lease and records a
-policy-error decision; concurrency release is not attempted for that request.
+When Redis admission fails with `fail-open: false`, enforce rejects the call
+(HTTP 503 / JSON-RPC `-32027`) and shadow records a would-deny policy error
+without rejecting the call. With `fail-open: true` both modes record an allow
+with a policy error. No lease is fabricated or released in these cases.
+Authentication, authorization and resource admission remain mandatory.
 
 Allowed, would-deny, deny, and policy-error outcomes use the Agent governance
 decision contract. Metrics expose only bounded decision labels:

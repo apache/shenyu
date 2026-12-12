@@ -73,7 +73,7 @@ class DivideEligibilityBundleTest {
 
     @Test
     void bundleFollowsSuccessfulDiscoveryAndSelectorRemoval() {
-        runner.withPropertyValues("shenyu.diagnostics.enabled=true").run(context -> {
+        runner.withPropertyValues("shenyu.diagnostics.enabled=true", "shenyu.upstream-circuit-breaker.failure-threshold=1").run(context -> {
             DiagnosticBundleService bundles = context.getBean(DiagnosticBundleService.class);
             DivideUpstreamDataHandler handler = context.getBean(DivideUpstreamDataHandler.class);
             PluginDataHandler plugin = context.getBean("dividePluginDataHandler", PluginDataHandler.class);
@@ -81,11 +81,9 @@ class DivideEligibilityBundleTest {
             handler.handlerDiscoveryUpstreamData(data);
             Upstream member = UpstreamCacheManager.getInstance().findAllUpstreamListBySelectorId(SELECTOR).get(0);
             String key = UpstreamCircuitBreaker.buildKey(SELECTOR, member);
-            UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+            UpstreamCircuitBreaker breaker = context.getBean(UpstreamCircuitBreaker.class);
             try {
-                for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD; i++) {
-                    breaker.recordFailure(key);
-                }
+                breaker.recordFailure(key);
                 String text = entries(bundles).get(SECTION);
                 JsonObject row = JsonParser.parseString(text).getAsJsonArray().get(0).getAsJsonObject();
                 assertEquals("IN_POOL", row.get("poolMembership").getAsString());

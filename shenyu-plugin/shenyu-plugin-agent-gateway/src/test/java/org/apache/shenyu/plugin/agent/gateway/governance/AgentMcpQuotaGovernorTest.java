@@ -82,6 +82,36 @@ final class AgentMcpQuotaGovernorTest {
     }
 
     @Test
+    void shadowReportsUnavailableStoreWithoutBlockingExecution() {
+        verifyShadowPolicyError(null, 1);
+    }
+
+    @Test
+    void shadowReportsShortLeaseWithoutBlockingExecutionOrAdmitting() {
+        verifyShadowPolicyError(Instant.now().plusSeconds(3600), 0);
+    }
+
+    private void verifyShadowPolicyError(final Instant deadline, final int admissions) {
+        RecordingStore store = new RecordingStore(null);
+        store.fail = true;
+        AgentMcpQuotaGovernor governor = governor(AgentMcpQuotaConfig.Mode.SHADOW, store, false, true);
+        StepVerifier.create(governor.withQuota("tenant", "subject", "request-1", 1, deadline, Mono.just("value"))
+                .contextWrite(context -> context.put(AgentRequestContext.REACTOR_KEY,
+                        new AgentRequestContext("request-1", "mcp", "selector", "rule").withIdentity("tenant", "subject"))))
+                .expectNext("value")
+                .verifyComplete();
+        assertEquals(admissions, store.admissions);
+        assertEquals(0, store.releases);
+        assertEquals(1, decisions.size());
+        assertEquals(AgentGovernanceDecision.Result.WOULD_DENY, decisions.get(0).getResult());
+        assertEquals(AgentGovernanceDecision.Reason.POLICY_ERROR, decisions.get(0).getReason());
+        assertEquals(1, governor.shadowSnapshot().observedDenials());
+        assertEquals(1, audits.size());
+        assertEquals(AgentInvocationAuditEvent.Decision.ALLOWED, audits.get(0).getDecision());
+        assertEquals("SHADOW_POLICY_ERROR", audits.get(0).getReason());
+    }
+
+    @Test
     void failOpenPolicyErrorAllowsTrafficWithoutPretendingToOwnLease() {
         RecordingStore store = new RecordingStore(null);
         store.fail = true;
