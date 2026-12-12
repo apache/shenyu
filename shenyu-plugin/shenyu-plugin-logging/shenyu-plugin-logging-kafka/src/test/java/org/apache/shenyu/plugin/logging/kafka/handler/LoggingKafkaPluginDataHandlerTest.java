@@ -17,25 +17,45 @@
 
 package org.apache.shenyu.plugin.logging.kafka.handler;
 
+import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.plugin.logging.common.collector.AbstractLogCollector;
+import org.apache.shenyu.plugin.logging.common.collector.LogCollector;
+import org.apache.shenyu.plugin.logging.common.entity.ShenyuRequestLog;
 import org.apache.shenyu.plugin.logging.common.handler.AbstractLogPluginDataHandler;
+import org.apache.shenyu.plugin.logging.kafka.cache.KafkaClientCache;
 import org.apache.shenyu.plugin.logging.kafka.client.KafkaLogCollectClient;
+import org.apache.shenyu.plugin.logging.kafka.collector.KafkaLogCollector;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedConstruction;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+
+import static org.mockito.Mockito.mockConstruction;
 
 /**
  * The Test Case For LoggingKafkaPluginDataHandler.
  */
 public class LoggingKafkaPluginDataHandlerTest {
+
+    private static final long DRAIN_TIMEOUT_MILLIS = 5000L;
+
+    private static final long POLL_INTERVAL_MILLIS = 50L;
 
     private final SelectorData selectorData = new SelectorData();
 
@@ -75,6 +95,68 @@ public class LoggingKafkaPluginDataHandlerTest {
     public void testHandlerSelector() {
         loggingKafkaPluginDataHandler.handlerSelector(selectorData);
         Assertions.assertNotEquals(AbstractLogPluginDataHandler.getSelectApiConfigMap().toString(), "{}");
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"{}", "{\"topic\":\"test\", \"sampleRate\":\"1\"}"})
+    public void testHandlerSelectorWithClearedHandleDropsSelectorOverride(final String clearedHandle) {
+        loggingKafkaPluginDataHandler.handlerSelector(selectorData);
+        Assertions.assertNotNull(AbstractLogPluginDataHandler.getSelectApiConfigMap().get(selectorData.getId()));
+
+        selectorData.setHandle(clearedHandle);
+        loggingKafkaPluginDataHandler.handlerSelector(selectorData);
+
+        Assertions.assertNull(AbstractLogPluginDataHandler.getSelectApiConfigMap().get(selectorData.getId()));
+        Assertions.assertNull(KafkaClientCache.getInstance().getKafkaClient(selectorData.getId()));
+    }
+
+    @Test
+    public void testHandlerSelectorWithClearedHandleKeepsAdmittedLogsDrainable() throws Exception {
+        KafkaClientCache.getInstance().invalidateAll();
+        AbstractLogPluginDataHandler.getSelectApiConfigMap().clear();
+        try (MockedConstruction<KafkaProducer> construction = mockConstruction(KafkaProducer.class)) {
+            // the selector gets a client of its own, so the collector keeps a queue per selector
+            loggingKafkaPluginDataHandler.handlerSelector(selectorData);
+            Assertions.assertEquals(1, construction.constructed().size());
+        }
+        LogCollector<ShenyuRequestLog> collector = KafkaLogCollector.getInstance();
+        collector.start();
+        try {
+            ShenyuRequestLog requestLog = new ShenyuRequestLog();
+            requestLog.setSelectorId(selectorData.getId());
+            collector.collect(requestLog);
+            Assertions.assertNotNull(selectorQueue(selectorData.getId()));
+
+            selectorData.setHandle("");
+            loggingKafkaPluginDataHandler.handlerSelector(selectorData);
+
+            // the admitted log is still drained once the client of the last selector is gone
+            Assertions.assertTrue(awaitDrained(selectorData.getId()));
+        } finally {
+            collector.close();
+        }
+    }
+
+    private static boolean awaitDrained(final String selectorId) throws Exception {
+        long deadline = System.currentTimeMillis() + DRAIN_TIMEOUT_MILLIS;
+        while (System.currentTimeMillis() < deadline) {
+            BlockingQueue<ShenyuRequestLog> queue = selectorQueue(selectorId);
+            if (Objects.nonNull(queue) && queue.isEmpty()) {
+                return true;
+            }
+            TimeUnit.MILLISECONDS.sleep(POLL_INTERVAL_MILLIS);
+        }
+        return false;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static BlockingQueue<ShenyuRequestLog> selectorQueue(final String selectorId) throws Exception {
+        Field field = AbstractLogCollector.class.getDeclaredField("bufferQueueS");
+        field.setAccessible(true);
+        Map<String, BlockingQueue<ShenyuRequestLog>> bufferQueues =
+                (Map<String, BlockingQueue<ShenyuRequestLog>>) field.get(KafkaLogCollector.getInstance());
+        return bufferQueues.get(selectorId);
     }
 
     @Test
