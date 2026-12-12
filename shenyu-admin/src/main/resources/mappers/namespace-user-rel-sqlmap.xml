@@ -111,5 +111,12 @@
         </foreach>
     </insert>
 
-    
+    <delete id="deleteByNamespaceIdList">
+        DELETE
+          FROM namespace_user_rel
+         WHERE namespace_id IN
+        <foreach collection="namespaceIdList" index="index" item="namespaceId" open="(" separator="," close=")">
+            #{namespaceId, jdbcType=VARCHAR}
+        </foreach>
+    </delete>
 </mapper>

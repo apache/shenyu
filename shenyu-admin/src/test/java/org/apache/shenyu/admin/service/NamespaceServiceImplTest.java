@@ -31,6 +31,7 @@ import org.apache.shenyu.admin.model.custom.UserInfo;
 import org.apache.shenyu.admin.model.dto.NamespaceDTO;
 import org.apache.shenyu.admin.model.entity.DiscoveryDO;
 import org.apache.shenyu.admin.model.entity.NamespaceDO;
+import org.apache.shenyu.admin.model.event.namespace.NamespaceCreatedEvent;
 import org.apache.shenyu.admin.model.query.NamespaceQuery;
 import org.apache.shenyu.admin.model.vo.NamespaceVO;
 import org.apache.shenyu.admin.service.impl.NamespaceServiceImpl;
@@ -47,6 +48,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -62,6 +64,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -157,6 +160,7 @@ public final class NamespaceServiceImplTest {
         assertEquals("discovery exist under those namespace!", exception.getMessage());
         verify(namespaceMapper, never()).deleteByIds(anyList());
         verify(namespaceUserRoleMapper, never()).deleteByNamespaceIdList(anyList());
+        verify(namespaceUserService, never()).deleteByNamespaceIds(anyList());
     }
 
     @Test
@@ -188,7 +192,7 @@ public final class NamespaceServiceImplTest {
         verify(namespaceMapper).deleteByIds(ids);
         // the bindings are removed by namespace id, not by the primary keys of the namespaces
         verify(namespaceUserRoleMapper).deleteByNamespaceIdList(namespaceIds);
-        verifyNoInteractions(namespaceUserService);
+        verify(namespaceUserService).deleteByNamespaceIds(namespaceIds);
     }
 
     @Test
@@ -213,6 +217,7 @@ public final class NamespaceServiceImplTest {
 
         verify(namespaceMapper, never()).deleteByIds(anyList());
         verify(namespaceUserRoleMapper, never()).deleteByNamespaceIdList(anyList());
+        verify(namespaceUserService, never()).deleteByNamespaceIds(anyList());
     }
 
     @Test
@@ -255,6 +260,19 @@ public final class NamespaceServiceImplTest {
     }
 
     @Test
+    public void testCreateRemovesLeftoverMembershipsBeforePublishingTheEvent() {
+        loginAs("user-1");
+        List<String> namespaceIds = List.of("namespace-id");
+
+        assertNotNull(namespaceService.createOrUpdate(namespaceDTO(null, "namespace-id")));
+
+        InOrder inOrder = inOrder(namespaceUserRoleMapper, namespaceUserService, namespaceEventPublisher);
+        inOrder.verify(namespaceUserRoleMapper).deleteByNamespaceIdList(namespaceIds);
+        inOrder.verify(namespaceUserService).deleteByNamespaceIds(namespaceIds);
+        inOrder.verify(namespaceEventPublisher).publish(any(NamespaceCreatedEvent.class));
+    }
+
+    @Test
     public void testCreateRejectsExistingNamespaceId() {
         loginAs("user-1");
         when(namespaceMapper.selectByNamespaceId("namespace-id"))
@@ -264,7 +282,8 @@ public final class NamespaceServiceImplTest {
                 () -> namespaceService.createOrUpdate(namespaceDTO(null, "namespace-id")));
 
         verify(namespaceMapper, never()).insert(any());
-        verifyNoInteractions(namespaceEventPublisher);
+        // the memberships of the existing namespace must survive the rejected create
+        verifyNoInteractions(namespaceEventPublisher, namespaceUserService, namespaceUserRoleMapper);
     }
 
     @Test

@@ -44,4 +44,11 @@ public interface NamespaceUserService extends PageService<NamespaceUserQuery, Na
      */
     List<String> listNamespaceIdByUserId(String userId);
 
+    /**
+     * delete namespace user memberships for the given namespace ids.
+     *
+     * @param namespaceIds namespace id list.
+     */
+    void deleteByNamespaceIds(List<String> namespaceIds);
+
 }
