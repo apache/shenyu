@@ -10,8 +10,7 @@ This capability continues the request handling work tracked by
 https://github.com/apache/shenyu/issues/8125 , which asks the AI Proxy attempt
 lifecycle to report the attempts that actually started. It is specified after
 `ai-proxy-orchestration-contracts`, which established how attempts are planned,
-executed and committed, and after `ai-proxy-retry-count`, which established that
-a request that never started leaves the retry count absent.
+executed and committed.
 
 The issue requires that the declared provider attempt population be the
 population the reliability metrics measure. A request that the gateway refuses
@@ -58,8 +57,8 @@ than a local refusal.
 A refusal MUST be reported to the caller as an attempt outcome rather than as an
 error signal, so the retry classification never sees it.
 
-The refusal MUST NOT leave an attempt record behind, MUST NOT increment the
-retry count, and MUST NOT reach the fallback decision. A transport that
+The refusal MUST NOT leave an attempt record behind, MUST NOT be counted as a
+started attempt, and MUST NOT reach the fallback decision. A transport that
 reports a retryable failure kind MUST NOT be asked to send the same request
 again after a refusal.
 
@@ -68,14 +67,11 @@ provider attempt population the reliability metrics measure.
 
 ### Requirement: The refusal status distinguishes a request from a destination
 
-A refusal MUST report the status the gateway already reported for that kind of
-problem.
-
 A request the gateway could not build at all MUST be reported as an internal
-server error, because the fault is on the gateway side.
+server error, preserving the status for a missing method.
 
-A destination the gateway could not reach MUST be reported as a bad gateway,
-because the destination is where the upstream would have been.
+A refusal for an unusable method or destination MUST be reported as a bad
+gateway.
 
 A request that declares no HTTP method at all belongs to the first case. A
 method that is present but unusable belongs to the second case, because the
@@ -114,7 +110,7 @@ sent. Headers are optional for an upstream request.
 - **THEN** the gateway refuses the request before the attempt is registered
 - **AND** the refusal reports an internal server error
 - **AND** no attempt record is produced
-- **AND** the retry count stays absent
+- **AND** the request is not counted as a started attempt
 
 #### Scenario: A request with an unreachable destination is refused before any attempt
 
@@ -136,8 +132,8 @@ sent. Headers are optional for an upstream request.
 
 - **WHEN** a request is refused locally and a retry policy and a fallback are
   configured
-- **THEN** the transport is asked to send the request once
-- **AND** the retry count stays absent
+- **THEN** the request is rejected by the transport precheck without a send
+- **AND** the request is not counted as a started attempt
 - **AND** no fallback attempt starts
 
 #### Scenario: An oversized request keeps its own status
@@ -156,4 +152,4 @@ sent. Headers are optional for an upstream request.
 
 - **WHEN** a request reaches the upstream and does not retry
 - **THEN** the request produces one attempt record
-- **AND** the retry count reports zero
+- **AND** that attempt is the first attempt of the request

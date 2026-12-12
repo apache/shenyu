@@ -38,13 +38,13 @@ A request without headers is **sent** as well. Headers are optional for an upstr
 
 ## Why the two statuses differ
 
-A request the gateway could not build at all is a fault on the gateway side, so it is reported as an internal server error. A destination the gateway could not reach is where the upstream would have been, so it keeps the bad gateway status the gateway reports for an unreachable destination.
+A request with no method is still reported as an internal server error. A request with an unusable method or destination is now reported as a bad gateway, instead of the generic internal server error previously returned for these local failures.
 
 ## What a refusal leaves behind
 
-A refused request leaves no attempt record, does not increment the retry count, and does not reach the fallback decision. The refusal is reported to the caller as an attempt outcome rather than as an error signal, so the retry classification never sees it and the transport is not asked to send the same unsendable request again.
+A refused request leaves no attempt record, is not counted as a started attempt, and does not reach the fallback decision. The refusal is reported to the caller as an attempt outcome rather than as an error signal, so the retry classification never sees it and the transport is not asked to send the same unsendable request again.
 
-The practical consequence for monitoring: the provider attempt population measured by the AI Proxy attempt metric contains only the requests that actually reached a provider. A locally refused request is absent from it, and its retry count is absent rather than zero. A request that did reach the upstream and did not retry still reports zero.
+The AI Proxy attempt metric excludes local refusals. It still includes started attempts that failed before the gateway established a connection to the provider. A request that reached the upstream and did not retry produces exactly one attempt record, and that attempt is the first attempt of the request.
 
 ## Implementing a transport
 
