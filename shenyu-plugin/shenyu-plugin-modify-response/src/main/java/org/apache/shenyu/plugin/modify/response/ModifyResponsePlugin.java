@@ -34,8 +34,6 @@ import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.modify.response.handler.ModifyResponsePluginDataHandler;
 import org.reactivestreams.Publisher;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
@@ -46,18 +44,19 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.util.annotation.NonNull;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
  * ModifyResponse plugin.
  */
 public class ModifyResponsePlugin extends AbstractShenyuPlugin {
-
-    private static final Logger LOG = LoggerFactory.getLogger(ModifyResponsePlugin.class);
 
     @Override
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
@@ -97,24 +96,48 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
         @Override
         @NonNull
         public Mono<Void> writeWith(@NonNull final Publisher<? extends DataBuffer> body) {
+            // Header rules can replace the charset before the first upstream buffer arrives.
+            final String upstreamType = getHeaders().getFirst(HttpHeaders.CONTENT_TYPE);
             modifyResponseHeadersAndStatus();
             if (!hasBodyModifications()) {
                 return super.writeWith(body);
             }
-            final Mono<DataBuffer> dataBufferMono = DataBufferUtils.join(body);
-            return dataBufferMono.flatMap(dataBuffer -> {
-                byte[] bytes = new byte[dataBuffer.readableByteCount()];
-                dataBuffer.read(bytes);
-                DataBufferUtils.release(dataBuffer);
-                if (isJsonResponse()) {
-                    return WebFluxResultUtils.result(this.exchange, modifyBody(bytes));
+            return DataBufferUtils.join(body).flatMap(buffer -> {
+                byte[] bytes = new byte[buffer.readableByteCount()];
+                try {
+                    buffer.read(bytes);
+                } finally {
+                    DataBufferUtils.release(buffer);
                 }
-                byte[] modifiedBody = tryModifyBody(bytes);
-                if (Objects.isNull(modifiedBody)) {
-                    return super.writeWith(Mono.just(this.getDelegate().bufferFactory().wrap(bytes)));
-                }
-                return WebFluxResultUtils.result(this.exchange, modifiedBody);
+                return rewriteBody(bytes, upstreamType);
             });
+        }
+
+        private Mono<Void> rewriteBody(final byte[] bytes, final String upstreamType) {
+            final String modified;
+            try {
+                String input = inputCharset(upstreamType).newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+                modified = modifyBody(input);
+            } catch (Exception ex) {
+                if (isJsonResponse()) {
+                    return Mono.error(new ShenyuException("response modify failure. " + ex.getLocalizedMessage(), ex));
+                }
+                return super.writeWith(Mono.just(bufferFactory().wrap(bytes)));
+            }
+            Set<String> removed = ruleHandle.getRemoveHeaderKeys();
+            boolean inheritType = Objects.isNull(upstreamType)
+                    && (CollectionUtils.isEmpty(removed) || removed.stream().noneMatch(HttpHeaders.CONTENT_TYPE::equalsIgnoreCase));
+            return WebFluxResultUtils.rewrittenResult(exchange, modified, inheritType);
+        }
+
+        private Charset inputCharset(final String upstreamType) {
+            try {
+                return Optional.ofNullable(upstreamType).map(MediaType::parseMediaType)
+                        .map(MediaType::getCharset).orElse(StandardCharsets.UTF_8);
+            } catch (IllegalArgumentException ex) {
+                // A header rule may be repairing an unsupported or empty upstream charset.
+                return StandardCharsets.UTF_8;
+            }
         }
 
         @Override
@@ -178,21 +201,14 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
         }
 
         private boolean isJsonResponse() {
-            MediaType contentType = this.getHeaders().getContentType();
-            return Objects.isNull(contentType)
-                    || MediaType.APPLICATION_JSON.isCompatibleWith(contentType)
-                    || contentType.getSubtype().endsWith("+json");
-        }
-
-        private byte[] modifyBody(final byte[] responseBody) {
-            try {
-                String bodyStr = modifyBody(new String(responseBody, StandardCharsets.UTF_8));
-                LOG.info("the body string {}", bodyStr);
-                return bodyStr.getBytes(StandardCharsets.UTF_8);
-            } catch (Exception e) {
-                LOG.error("modify response error", e);
-                throw new ShenyuException(String.format("response modify failure. %s", e.getLocalizedMessage()));
+            String value = getHeaders().getFirst(HttpHeaders.CONTENT_TYPE);
+            if (Objects.isNull(value)) {
+                return true;
             }
+            // Charset errors must not hide a malformed JSON response.
+            MediaType contentType = MediaType.parseMediaType(value.split(";", 2)[0]);
+            return MediaType.APPLICATION_JSON.isCompatibleWith(contentType)
+                    || contentType.getSubtype().endsWith("+json");
         }
 
         private String modifyBody(final String jsonValue) {
@@ -207,17 +223,6 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
                 this.ruleHandle.getRemoveBodyKeys().forEach(context::delete);
             }
             return context.jsonString();
-        }
-
-        private byte[] tryModifyBody(final byte[] responseBody) {
-            try {
-                String bodyStr = modifyBody(new String(responseBody, StandardCharsets.UTF_8));
-                LOG.info("the body string {}", bodyStr);
-                return bodyStr.getBytes(StandardCharsets.UTF_8);
-            } catch (Exception e) {
-                LOG.debug("skip modify response body because response content type is not json", e);
-                return null;
-            }
         }
     }
 }
