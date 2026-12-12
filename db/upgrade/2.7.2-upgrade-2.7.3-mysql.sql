@@ -131,3 +131,26 @@ CREATE INDEX idx_namespace_user_role_user_ns ON `namespace_user_role` (user_id, 
 -- Optional Divide response-body idle interval in milliseconds.
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`, `date_created`, `date_updated`)
 VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}', '2026-11-24 00:00:00', '2026-11-24 00:00:00');
+
+-- Explicit publication of namespace-scoped Rewrite configuration.
+CREATE TABLE IF NOT EXISTS rewrite_revision_scope (
+    namespace_id VARCHAR(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    latest_revision BIGINT NOT NULL,
+    PRIMARY KEY (namespace_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS rewrite_revision (
+    namespace_id VARCHAR(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    revision BIGINT NOT NULL,
+    base_revision BIGINT NOT NULL,
+    digest VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    payload MEDIUMTEXT NOT NULL,
+    PRIMARY KEY (namespace_id, revision)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS rewrite_revision_target (
+    namespace_id VARCHAR(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    target_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    revision BIGINT NOT NULL,
+    PRIMARY KEY (namespace_id, target_id)
+) ENGINE=InnoDB;

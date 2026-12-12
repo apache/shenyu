@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.sync.data.websocket.client;
 
 import org.apache.shenyu.common.constant.RunningModeConstants;
+import org.apache.shenyu.common.dto.NamespaceConfigRevision;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -34,6 +35,7 @@ import org.apache.shenyu.plugin.sync.data.websocket.LegacyPluginDataSubscriber;
 import org.apache.shenyu.plugin.sync.data.websocket.handler.WebsocketDataHandler;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
+import org.apache.shenyu.sync.data.api.NamespaceRevisionSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.java_websocket.handshake.ServerHandshake;
 import org.junit.jupiter.api.Assertions;
@@ -126,6 +128,25 @@ public class ShenyuWebsocketClientTest {
         shenyuWebsocketClient.onOpen(serverHandshake);
         verify(shenyuWebsocketClient).send(DataEventTypeEnum.RUNNING_MODE.name());
         verify(shenyuWebsocketClient).send(DataEventTypeEnum.MYSELF.name());
+    }
+
+    @Test
+    void rejectedAssignmentDoesNotInvalidateTheIndependentInitialSync() throws Exception {
+        AtomicBoolean ready = new AtomicBoolean();
+        InitialSyncState state = new InitialSyncState(ready);
+        NamespaceRevisionSubscriber assignments = mock(NamespaceRevisionSubscriber.class);
+        setField(shenyuWebsocketClient, "initialSyncState", state);
+        setField(shenyuWebsocketClient, "revisionSubscriber", assignments);
+        setField(shenyuWebsocketClient, "revisionTarget", "blue");
+        doThrow(new IllegalArgumentException("invalid revision")).when(assignments).applyNamespaceRevision(any());
+        final String request = state.begin();
+        String event = NamespaceConfigRevision.EVENT_TYPE;
+        shenyuWebsocketClient.onMessage(GsonUtils.getInstance().toJson(Map.of("eventType", event, "target", "green")));
+        verify(assignments, never()).applyNamespaceRevision(any());
+        shenyuWebsocketClient.onMessage(GsonUtils.getInstance().toJson(Map.of("eventType", event, "target", "blue")));
+        verify(assignments).applyNamespaceRevision(any());
+        sendSyncFrame(shenyuWebsocketClient, request, 0, null);
+        assertTrue(ready.get());
     }
 
     @Test
