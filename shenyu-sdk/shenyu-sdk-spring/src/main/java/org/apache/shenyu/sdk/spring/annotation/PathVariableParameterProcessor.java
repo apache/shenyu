@@ -24,17 +24,35 @@ import org.apache.shenyu.sdk.core.common.RequestTemplate;
 import static org.apache.shenyu.sdk.core.util.Util.checkState;
 import org.apache.shenyu.sdk.spring.factory.AnnotatedParameterProcessor;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.util.UriUtils;
 
 import java.lang.annotation.Annotation;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * {@link PathVariable} parameter processor.
+ *
+ * <p>Encoding contract for path variable values, the same rule as OpenFeign 13.6 {@code UriUtils.encodeInternal}:
+ * <ul>
+ *     <li>every valid percent escape ({@code %} followed by two hex digits) is sent as written, so a value the caller
+ *     already encoded is not encoded twice;</li>
+ *     <li>all other text is percent-encoded once as a path, including a {@code %} that does not start a valid escape
+ *     ({@code 100%} is sent as {@code 100%25});</li>
+ *     <li>{@code /} is kept, as with OpenFeign's default {@code decodeSlash=true}, so a value containing {@code /} adds
+ *     path segments, while an encoded {@code %2F} stays inside one segment.</li>
+ * </ul>
+ * As a consequence a literal {@code %} followed by two hex digits cannot be sent as data: {@code 50%20off} reaches the
+ * server as {@code 50 off}. Pass {@code 50%2520off} to send the literal text. Query values are different:
+ * {@link RequestParamParameterProcessor} encodes every {@code %}.
  */
 public class PathVariableParameterProcessor implements AnnotatedParameterProcessor {
 
     private static final Class<PathVariable> ANNOTATION = PathVariable.class;
+
+    private static final Pattern PERCENT_ESCAPE = Pattern.compile("%[0-9A-Fa-f]{2}");
 
     @Override
     public Class<? extends Annotation> getAnnotationType() {
@@ -52,7 +70,8 @@ public class PathVariableParameterProcessor implements AnnotatedParameterProcess
             String varName = "{" + name + "}";
             String varNameRegex = "\\{" + name + "\\}";
             if (shenyuRequest.getUrl().contains(varName)) {
-                shenyuRequest.setUrl(RegExUtils.replaceAll(shenyuRequest.getUrl(), varNameRegex, Matcher.quoteReplacement(String.valueOf(arg))));
+                shenyuRequest.setUrl(RegExUtils.replaceAll(shenyuRequest.getUrl(), varNameRegex,
+                        Matcher.quoteReplacement(encodePathVariable(String.valueOf(arg)))));
             }
             return true;
         }
@@ -64,11 +83,24 @@ public class PathVariableParameterProcessor implements AnnotatedParameterProcess
                 String varName = "{" + key + "}";
                 String varNameRegex = "\\{" + key + "\\}";
                 if (url.contains(varName)) {
-                    url = RegExUtils.replaceAll(url, varNameRegex, Matcher.quoteReplacement((String) value));
+                    url = RegExUtils.replaceAll(url, varNameRegex,
+                            Matcher.quoteReplacement(encodePathVariable((String) value)));
                 }
             }
         }
         shenyuRequest.setUrl(url);
         return true;
+    }
+
+    private static String encodePathVariable(final String raw) {
+        // see the class javadoc: valid escapes pass through, the text between them is encoded as a path (keeping '/')
+        Matcher escape = PERCENT_ESCAPE.matcher(raw);
+        StringBuilder encoded = new StringBuilder(raw.length());
+        int start = 0;
+        while (escape.find()) {
+            encoded.append(UriUtils.encodePath(raw.substring(start, escape.start()), StandardCharsets.UTF_8)).append(escape.group());
+            start = escape.end();
+        }
+        return encoded.append(UriUtils.encodePath(raw.substring(start), StandardCharsets.UTF_8)).toString();
     }
 }
