@@ -30,6 +30,7 @@ import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
+import org.apache.shenyu.plugin.api.utils.RequestUrlUtils;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
@@ -119,6 +120,8 @@ public final class ContextPathPluginTest {
         "/api, /api, /v2/, /v2/",
         "/api/, /api, /v2, /v2/",
         "/api/orders, /api, /v2, /v2/orders",
+        "/api/orders, /api/, /v2, /v2/orders",
+        "/api/orders, /api/, /v2/, /v2/orders",
         "/api/a%2Fb, /api, /v2, /v2/a%2Fb",
         "/api/orders, , /v2, /v2/api/orders",
         "/api/orders, '', /v2, /v2/api/orders"
@@ -140,36 +143,74 @@ public final class ContextPathPluginTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    public void testExactContextPathWithPrefixAndMetadataRewrite(final boolean metadataExists) {
-        shenyuContext.setPath("/api");
+    @CsvSource({
+        "/api, /api, '', /rewritten, true",
+        "/api, /api, '', /rewritten, false",
+        "/api/orders, /api/, /orders, /rewritten, true",
+        "/api/orders, /api/, /orders, /rewritten/, true"
+    })
+    public void testContextPathWithPrefixAndMetadataRewrite(final String path, final String contextPath, final String suffix,
+                                                            final String rewriteContextPath, final boolean metadataExists) {
+        shenyuContext.setPath(path);
         MetaData original = new MetaData();
         MetaData rewritten = new MetaData();
         exchange.getAttributes().put(Constants.META_DATA, original);
         ContextMappingRuleHandle handle = new ContextMappingRuleHandle();
-        handle.setContextPath("/api");
+        handle.setContextPath(contextPath);
         handle.setAddPrefix("/v2");
-        handle.setRewriteContextPath("/rewritten");
+        handle.setRewriteContextPath(rewriteContextPath);
         when(ruleData.getId()).thenReturn("addPrefixWithMetadata");
         CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), handle);
         MetaDataCache cache = mock(MetaDataCache.class);
+        final String expectedMetadataPath = "/rewritten" + suffix;
         try (MockedStatic<MetaDataCache> mocked = mockStatic(MetaDataCache.class)) {
             mocked.when(MetaDataCache::getInstance).thenReturn(cache);
-            when(cache.obtain("/rewritten")).thenReturn(metadataExists ? rewritten : null);
+            when(cache.obtain(expectedMetadataPath)).thenReturn(metadataExists ? rewritten : null);
 
             contextPathPlugin.doExecute(exchange, chain, selectorData, ruleData).block();
 
-            assertEquals("/v2", shenyuContext.getRealUrl());
-            assertEquals("/rewritten", exchange.getAttribute(Constants.REWRITE_CONTEXT_PATH));
+            assertEquals("/v2" + suffix, shenyuContext.getRealUrl());
+            assertEquals(rewriteContextPath, exchange.getAttribute(Constants.REWRITE_CONTEXT_PATH));
             assertSame(original, exchange.getAttribute(Constants.OLD_CONTEXT_PATH_META_DATA));
             assertSame(metadataExists ? rewritten : original, exchange.getAttribute(Constants.META_DATA));
-            verify(cache).obtain("/rewritten");
+            verify(cache).obtain(expectedMetadataPath);
             verify(chain).execute(exchange);
         }
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/foo", "/api/order/longer"})
+    @CsvSource({
+        "/api, /api, ''",
+        "/api, /api/, /",
+        "/api, /api/users, /users",
+        "/api, /apiary/users, /apiary/users",
+        "/api, /apiv2/users, /apiv2/users",
+        "/api, /api%2Fusers, /api%2Fusers",
+        "/api/, /api/users, /users",
+        "/api/, /api/a%2Fb, /a%2Fb",
+        "/api/, /api/, ''",
+        "/api/, /api, /api",
+        "/api/, /apiary/users, /apiary/users",
+        "/, /users, /users",
+        "/, /, ''"
+    })
+    public void testContextPathBoundaryInUpstreamUri(final String contextPath, final String path, final String expectedPath) {
+        shenyuContext.setPath(path);
+        shenyuContext.setRealUrl(path);
+        ContextMappingRuleHandle handle = new ContextMappingRuleHandle();
+        handle.setContextPath(contextPath);
+        when(ruleData.getId()).thenReturn("contextPathBoundary");
+        CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), handle);
+
+        contextPathPlugin.doExecute(exchange, chain, selectorData, ruleData).block();
+
+        assertEquals(expectedPath, RequestUrlUtils.buildRequestUri(exchange, "http://127.0.0.1:8080").getRawPath());
+        assertEquals(expectedPath, shenyuContext.getRealUrl());
+        verify(chain).execute(exchange);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/foo", "/api/order/longer", "/ap"})
     public void testNonMatchingContextPathPreservesExchange(final String configuredPath) {
         shenyuContext.setPath("/api/order");
         shenyuContext.setRealUrl("/previous/order");
