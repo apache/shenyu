@@ -23,6 +23,7 @@ import io.prometheus.client.hotspot.DefaultExports;
 import io.prometheus.jmx.JmxCollector;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.config.ShenyuConfig.MetricsConfig;
+import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.plugin.metrics.spi.MetricsRegister;
 import org.apache.shenyu.plugin.metrics.spi.MetricsService;
 import org.apache.shenyu.spi.Join;
@@ -54,6 +55,7 @@ public final class PrometheusMetricsService implements MetricsService {
     
     @Override
     public void stop() {
+        GatewayRuntimeMetrics.setTrackingEnabled(false);
         Optional.ofNullable(server).ifPresent(server -> {
             server.close();
             registered.set(false);
@@ -104,6 +106,8 @@ public final class PrometheusMetricsService implements MetricsService {
         new LoggingQueueMetricsCollector().register();
         new AgentCatalogMetricsCollector().register();
         new AgentAdmissionMetricsCollector().register();
+        new GatewayAutoscalingMetricsCollector().register();
+        GatewayRuntimeMetrics.setTrackingEnabled(true);
         String jvmEnabled = String.valueOf(config.getProps().getProperty("jvm_enabled"));
         if (StringUtils.isNotEmpty(jvmEnabled)) {
             boolean enabled = Boolean.parseBoolean(jvmEnabled);

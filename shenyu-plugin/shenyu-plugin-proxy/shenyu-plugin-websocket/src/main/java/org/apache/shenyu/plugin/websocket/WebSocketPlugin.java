@@ -26,6 +26,7 @@ import org.apache.shenyu.common.dto.convert.rule.impl.WebSocketRuleHandle;
 import org.apache.shenyu.common.enums.LoadBalanceEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
+import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
@@ -57,6 +58,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -378,6 +380,22 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
         @NonNull
         @Override
         public Mono<Void> handle(@NonNull final WebSocketSession session) {
+            if (!GatewayRuntimeMetrics.isTrackingEnabled()) {
+                return proxySession(session);
+            }
+            return Mono.defer(() -> {
+                GatewayRuntimeMetrics.incrementWebSocketStreams();
+                AtomicBoolean released = new AtomicBoolean(false);
+                try {
+                    return proxySession(session).doFinally(signalType -> releaseStreamOnce(released));
+                } catch (Throwable throwable) {
+                    releaseStreamOnce(released);
+                    throw throwable;
+                }
+            });
+        }
+
+        private Mono<Void> proxySession(final WebSocketSession session) {
             // pass headers along so custom headers can be sent through
             return client.execute(url, this.headers, new WebSocketHandler() {
 
@@ -404,6 +422,12 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
                     return ShenyuWebSocketHandler.this.subProtocols;
                 }
             });
+        }
+
+        private void releaseStreamOnce(final AtomicBoolean released) {
+            if (released.compareAndSet(false, true)) {
+                GatewayRuntimeMetrics.decrementWebSocketStreams();
+            }
         }
     }
 }

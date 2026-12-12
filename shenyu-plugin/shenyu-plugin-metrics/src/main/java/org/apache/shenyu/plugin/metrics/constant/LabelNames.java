@@ -103,4 +103,10 @@ public final class LabelNames {
      * The constant HYSTRIX_REQUEST_CIRCUITBREAKER_TOTAL.
      */
     public static final String HYSTRIX_REQUEST_CIRCUITBREAKER_TOTAL = "shenyu_hystrix_request_circuitbreaker_total";
+
+    /** Active gateway requests currently executing in the web handler. */
+    public static final String GATEWAY_REQUESTS_INFLIGHT = "shenyu_gateway_requests_inflight";
+
+    /** Active long-lived gateway streams grouped by bounded protocol label (sse, websocket). */
+    public static final String GATEWAY_STREAMS_ACTIVE = "shenyu_gateway_streams_active";
 }

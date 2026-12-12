@@ -24,6 +24,7 @@ import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.PluginHandlerEventEnum;
+import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.utils.TraceIdUtils;
@@ -35,6 +36,8 @@ import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationListener;
+import org.springframework.http.InvalidMediaTypeException;
+import org.springframework.http.MediaType;
 import org.springframework.lang.NonNull;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebHandler;
@@ -144,17 +147,58 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
     @Override
     public Mono<Void> handle(@NonNull final ServerWebExchange exchange) {
         return Mono.defer(() -> {
-            before(exchange);
-            if (ResponseCachePolicy.requiresOrigin(exchange.getRequest())) {
-                // Preserve the original request's restrictions across downstream header and method rewrites.
-                exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
+            if (!GatewayRuntimeMetrics.isTrackingEnabled()) {
+                return executeChain(exchange).doFinally(signalType -> after(exchange));
             }
-            Mono<Void> execute = new DefaultShenyuPluginChain(plugins, this::warnCacheBypassOnce).execute(exchange);
-            if (scheduled) {
-                execute = execute.subscribeOn(scheduler);
+            GatewayRuntimeMetrics.incrementInFlightRequests();
+            RequestMetricState state = new RequestMetricState();
+            try {
+                registerSseTracking(exchange, state);
+                return executeChain(exchange).doFinally(signalType -> releaseRequestMetrics(exchange, state));
+            } catch (Throwable throwable) {
+                releaseRequestMetrics(exchange, state);
+                throw throwable;
             }
-            return execute.doFinally(signalType -> after(exchange));
         });
+    }
+
+    private Mono<Void> executeChain(final ServerWebExchange exchange) {
+        before(exchange);
+        if (ResponseCachePolicy.requiresOrigin(exchange.getRequest())) {
+            // Preserve the original request's restrictions across downstream header and method rewrites.
+            exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
+        }
+        Mono<Void> execute = new DefaultShenyuPluginChain(plugins, this::warnCacheBypassOnce).execute(exchange);
+        if (scheduled) {
+            execute = execute.subscribeOn(scheduler);
+        }
+        return execute;
+    }
+
+    private void registerSseTracking(final ServerWebExchange exchange, final RequestMetricState state) {
+        exchange.getResponse().beforeCommit(() -> {
+            MediaType contentType = resolveResponseContentType(exchange);
+            if (isSseMediaType(contentType)) {
+                state.markSseCommitted();
+            }
+            return Mono.empty();
+        });
+    }
+
+    private MediaType resolveResponseContentType(final ServerWebExchange exchange) {
+        try {
+            return exchange.getResponse().getHeaders().getContentType();
+        } catch (InvalidMediaTypeException ignored) {
+            return null;
+        }
+    }
+
+    private boolean isSseMediaType(final MediaType contentType) {
+        return Objects.nonNull(contentType) && MediaType.TEXT_EVENT_STREAM.includes(contentType);
+    }
+
+    private void releaseRequestMetrics(final ServerWebExchange exchange, final RequestMetricState state) {
+        state.release(exchange, this);
     }
     
     /**
@@ -420,6 +464,47 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
                 }
                 return Mono.empty();
             });
+        }
+    }
+
+    private static final class RequestMetricState {
+
+        private boolean released;
+
+        private boolean sseTracked;
+
+        private synchronized void markSseCommitted() {
+            if (!released && !sseTracked) {
+                sseTracked = true;
+                GatewayRuntimeMetrics.incrementSseStreams();
+            }
+        }
+
+        private void release(final ServerWebExchange exchange, final ShenyuWebHandler handler) {
+            boolean releaseInFlight = false;
+            boolean releaseSse = false;
+            synchronized (this) {
+                if (!released) {
+                    released = true;
+                    releaseInFlight = true;
+                    if (sseTracked) {
+                        sseTracked = false;
+                        releaseSse = true;
+                    }
+                }
+            }
+            if (releaseInFlight) {
+                try {
+                    handler.after(exchange);
+                } finally {
+                    GatewayRuntimeMetrics.decrementInFlightRequests();
+                    if (releaseSse) {
+                        GatewayRuntimeMetrics.decrementSseStreams();
+                    }
+                }
+            } else if (releaseSse) {
+                GatewayRuntimeMetrics.decrementSseStreams();
+            }
         }
     }
 }
