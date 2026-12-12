@@ -25,7 +25,10 @@ import org.mockito.InOrder;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 
@@ -47,6 +50,30 @@ class PluginDataSubscriberTest {
         order.verify(subscriber).onSubscribe(first);
         order.verify(subscriber).onSubscribe(second);
         order.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void defaultResourceRefreshKeepsLegacyClearAndRowDeliveryInOrder() {
+        PluginDataSubscriber subscriber = mock(PluginDataSubscriber.class, CALLS_REAL_METHODS);
+        PluginData row = PluginData.builder().name("cache").build();
+        List<PluginData> batch = List.of(row);
+
+        subscriber.preparePluginRefresh("default", batch);
+        assertTrue(subscriber.trySubscribePlugin(row));
+
+        InOrder order = inOrder(subscriber);
+        order.verify(subscriber).reconcilePluginResources("default", batch);
+        order.verify(subscriber).refreshPluginDataAll();
+        order.verify(subscriber).onSubscribe(row);
+        order.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void defaultResourceSubscriberPropagatesALegacyCallbackFailure() {
+        PluginDataSubscriber subscriber = mock(PluginDataSubscriber.class, CALLS_REAL_METHODS);
+        PluginData row = PluginData.builder().name("cache").build();
+        doThrow(new IllegalStateException("subscriber unavailable")).when(subscriber).onSubscribe(row);
+        assertThrows(IllegalStateException.class, () -> subscriber.trySubscribePlugin(row));
     }
 
     @Test

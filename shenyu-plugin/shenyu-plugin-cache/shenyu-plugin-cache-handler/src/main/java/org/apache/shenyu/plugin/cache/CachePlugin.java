@@ -26,6 +26,7 @@ import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
+import org.apache.shenyu.plugin.base.lifecycle.SharedResourcePool.Lease;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.base.utils.ResponseCachePolicy;
 import org.apache.shenyu.plugin.cache.cache.ApplicationConfigCache;
@@ -57,6 +58,16 @@ import java.util.concurrent.atomic.AtomicReference;
 public class CachePlugin extends AbstractShenyuPlugin {
 
     private static final Logger LOG = LoggerFactory.getLogger(CachePlugin.class);
+
+    private final CacheResourceLeases resourceLeases;
+
+    public CachePlugin() {
+        this(CacheResourceLeases.defaultInstance());
+    }
+
+    public CachePlugin(final CacheResourceLeases resourceLeases) {
+        this.resourceLeases = resourceLeases;
+    }
 
     @Override
     public Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain,
@@ -90,63 +101,48 @@ public class CachePlugin extends AbstractShenyuPlugin {
                                    final SelectorData selector, final CacheRuleHandle cacheRuleHandle, final String ruleId) {
         CacheUpstream cacheUpstream = GsonUtils.getInstance().fromJson(selector.getHandle(), CacheUpstream.class);
         final String responseKey = CacheUtils.responseKey(exchange, selector.getId(), ruleId);
-        ICache cache = getCache(selector.getId(), cacheUpstream);
-        if (Objects.nonNull(cache)) {
-            return cache.getData(responseKey)
-                    .map(CachedResponse::decode)
-                    .defaultIfEmpty(Optional.empty())
-                    .flatMap(dataFlg -> dataFlg
-                            .filter(cached -> cached.matches(exchange.getRequest()))
-                            .map(cached -> cached.writeTo(exchange.getResponse()))
-                            .orElseGet(() -> fillCache(exchange, chain, cacheRuleHandle, selector.getId(), responseKey)));
+        CacheRequest request = new CacheRequest(selector.getId(), responseKey, cacheRuleHandle, null);
+        String owner = resourceLeases.selectedOwner(cacheUpstream);
+        if (Objects.nonNull(owner)) {
+            return resourceLeases.use(owner, selector.getNamespaceId(),
+                    lease -> lookup(exchange, chain, request.withLease(lease), lease.resource().cache()), () -> chain.execute(exchange));
         }
-        return fillCache(exchange, chain, cacheRuleHandle, selector.getId(), responseKey);
+        return lookup(exchange, chain, request, getCache(selector.getId(), cacheUpstream));
     }
 
-    /**
-     * Fill a missing key, sharing one upstream call between the requests that miss on it at the same time.
-     *
-     * @param exchange the exchange
-     * @param chain the plugin chain
-     * @param cacheRuleHandle the matched rule handle
-     * @param selectorId the matched selector
-     * @param responseKey the response cache key
-     * @return the response completion
-     */
-    private Mono<Void> fillCache(final ServerWebExchange exchange, final ShenyuPluginChain chain,
-                                 final CacheRuleHandle cacheRuleHandle, final String selectorId, final String responseKey) {
-        final ResponseSingleFlight singleFlight = CacheUtils.getSingleFlight();
-        final Optional<ResponseSingleFlight.Fill> owned = singleFlight.lead(responseKey);
+    private Mono<Void> lookup(final ServerWebExchange exchange, final ShenyuPluginChain chain, final CacheRequest request, final ICache cache) {
+        if (Objects.isNull(cache)) {
+            return fillCache(exchange, chain, request);
+        }
+        return cache.getData(request.key())
+                .map(CachedResponse::decode)
+                .defaultIfEmpty(Optional.empty())
+                .flatMap(data -> data.filter(cached -> cached.matches(exchange.getRequest()))
+                        .map(cached -> cached.writeTo(exchange.getResponse()))
+                        .orElseGet(() -> fillCache(exchange, chain, request)));
+    }
+
+    private Mono<Void> fillCache(final ServerWebExchange exchange, final ShenyuPluginChain chain, final CacheRequest request) {
+        final ResponseSingleFlight singleFlight = request.singleFlight();
+        final Optional<ResponseSingleFlight.Fill> owned = singleFlight.lead(request.key());
         if (owned.isEmpty()) {
-            final Optional<Mono<Optional<byte[]>>> followed = singleFlight.follow(responseKey);
+            final Optional<Mono<Optional<byte[]>>> followed = singleFlight.follow(request.key());
             if (followed.isPresent()) {
                 return followed.get().flatMap(packet -> packet
                         .flatMap(CachedResponse::decode)
                         .filter(response -> response.matches(exchange.getRequest()))
                         .map(response -> response.writeTo(exchange.getResponse()))
-                        .orElseGet(() -> forward(exchange, chain, cacheRuleHandle, selectorId, responseKey)));
+                        .orElseGet(() -> forward(exchange, chain, request, null)));
             }
         }
         final ResponseSingleFlight.Fill fill = owned.orElse(null);
-        final Mono<Void> forward = forward(exchange, chain, cacheRuleHandle, selectorId, responseKey, fill);
-        if (Objects.isNull(fill)) {
-            return forward;
-        }
-        // Release the key on error and cancellation. A successful write has already published or released
-        // the fill, and releasing twice is a no-op.
-        return forward.doFinally(ignored -> fill.release());
+        final Mono<Void> forward = forward(exchange, chain, request, fill);
+        return Objects.isNull(fill) ? forward : forward.doFinally(ignored -> fill.release());
     }
 
     private Mono<Void> forward(final ServerWebExchange exchange, final ShenyuPluginChain chain,
-                               final CacheRuleHandle cacheRuleHandle, final String selectorId, final String responseKey) {
-        return forward(exchange, chain, cacheRuleHandle, selectorId, responseKey, null);
-    }
-
-    private Mono<Void> forward(final ServerWebExchange exchange, final ShenyuPluginChain chain,
-                               final CacheRuleHandle cacheRuleHandle, final String selectorId,
-                               final String responseKey, final ResponseSingleFlight.Fill fill) {
-        return chain.execute(exchange.mutate().response(
-                new CacheHttpResponse(exchange, cacheRuleHandle, selectorId, responseKey, fill)).build());
+                               final CacheRequest request, final ResponseSingleFlight.Fill fill) {
+        return chain.execute(exchange.mutate().response(new CacheHttpResponse(exchange, request, fill)).build());
     }
 
     /**
@@ -181,32 +177,47 @@ public class CachePlugin extends AbstractShenyuPlugin {
         return CachePluginDataHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(rule));
     }
 
+    private record CacheRequest(String selectorId, String key, CacheRuleHandle rule, Lease<CacheResourceLeases.Backend> lease) {
+
+        CacheRequest withLease(final Lease<CacheResourceLeases.Backend> selected) {
+            return new CacheRequest(selectorId, key, rule, selected);
+        }
+
+        ResponseSingleFlight singleFlight() {
+            return Objects.isNull(lease) ? CacheUtils.getSingleFlight() : lease.resource().singleFlight();
+        }
+
+        Mono<Boolean> store(final byte[] packet) {
+            if (Objects.nonNull(lease)) {
+                // Subscribe the child before the response releases its lease. Only the Redis work
+                // moves to the worker, so a queued fill is still charged to its original generation.
+                return lease.useChild(backend -> Mono.defer(() -> backend.cache().cacheData(key, packet, rule.getTimeoutSeconds()))
+                        .subscribeOn(Schedulers.boundedElastic())).singleOrEmpty();
+            }
+            ICache selector = ApplicationConfigCache.getInstance().get(selectorId);
+            ICache cache = Objects.isNull(selector) ? CacheUtils.getCache() : selector;
+            return Objects.isNull(cache) ? Mono.empty() : cache.cacheData(key, packet, rule.getTimeoutSeconds()).subscribeOn(Schedulers.boundedElastic());
+        }
+    }
+
     static class CacheHttpResponse extends ServerHttpResponseDecorator {
 
         private final ServerWebExchange exchange;
 
-        private final String selectorId;
-
-        private final String responseKey;
-
-        private final CacheRuleHandle cacheRuleHandle;
+        private final CacheRequest request;
 
         private final ResponseSingleFlight.Fill fill;
 
         CacheHttpResponse(final ServerWebExchange exchange,
                           final CacheRuleHandle cacheRuleHandle,
                           final String selectorId, final String responseKey) {
-            this(exchange, cacheRuleHandle, selectorId, responseKey, null);
+            this(exchange, new CacheRequest(selectorId, responseKey, cacheRuleHandle, null), null);
         }
 
-        CacheHttpResponse(final ServerWebExchange exchange,
-                          final CacheRuleHandle cacheRuleHandle,
-                          final String selectorId, final String responseKey, final ResponseSingleFlight.Fill fill) {
+        CacheHttpResponse(final ServerWebExchange exchange, final CacheRequest request, final ResponseSingleFlight.Fill fill) {
             super(exchange.getResponse());
             this.exchange = exchange;
-            this.responseKey = responseKey;
-            this.cacheRuleHandle = cacheRuleHandle;
-            this.selectorId = selectorId;
+            this.request = request;
             this.fill = fill;
         }
 
@@ -282,15 +293,9 @@ public class CachePlugin extends AbstractShenyuPlugin {
 
         private void storeCache(final byte[] packet) {
             try {
-                ICache selectorCache = ApplicationConfigCache.getInstance().get(selectorId);
-                ICache cache = Objects.isNull(selectorCache) ? CacheUtils.getCache() : selectorCache;
-                if (Objects.nonNull(cache)) {
-                    cache.cacheData(responseKey, packet, cacheRuleHandle.getTimeoutSeconds())
-                            .subscribeOn(Schedulers.boundedElastic())
-                            .subscribe(ignored -> { }, error -> LOG.warn("Failed to store response cache entry", error));
-                }
+                request.store(packet).subscribe(ignored -> { }, error -> LOG.warn("Failed to store response cache entry"));
             } catch (RuntimeException ex) {
-                LOG.warn("Failed to store response cache entry", ex);
+                LOG.warn("Failed to store response cache entry");
             }
         }
     }

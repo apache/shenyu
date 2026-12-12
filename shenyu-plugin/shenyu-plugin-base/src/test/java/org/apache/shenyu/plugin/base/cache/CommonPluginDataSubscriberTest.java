@@ -28,6 +28,8 @@ import org.apache.shenyu.common.enums.PluginHandlerEventEnum;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
+import org.apache.shenyu.plugin.base.lifecycle.ResourceIdentity;
+import org.apache.shenyu.plugin.base.lifecycle.SharedResourcePool;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,6 +42,9 @@ import org.mockito.quality.Strictness;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.ConfigurableApplicationContext;
 
+import reactor.core.publisher.Mono;
+
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -272,6 +277,44 @@ public final class CommonPluginDataSubscriberTest {
         assertEquals(replacement, baseDataCache.obtainPluginData("divide"));
         assertNull(baseDataCache.obtainPluginData("removed"));
         assertEquals(otherNamespace, baseDataCache.obtainPluginData("other"));
+    }
+
+    @Test
+    void onlyCompleteNamespaceSnapshotsNotifyAbsentResourceOwners() {
+        PluginData present = PluginData.builder().namespaceId("ns").name("divide").build();
+        commonPluginDataSubscriber.reconcilePluginResources("ns", List.of(present));
+        commonPluginDataSubscriber.reconcilePluginResources("ns", null);
+        commonPluginDataSubscriber.reconcilePluginResources(null, List.of());
+        commonPluginDataSubscriber.reconcilePluginResources("ns", List.of(PluginData.builder().name("other").build()));
+        commonPluginDataSubscriber.reconcilePluginResources("ns", List.of(PluginData.builder().name("other").namespaceId("foreign").build()));
+        commonPluginDataSubscriber.reconcilePluginResources("ns", List.of(PluginData.builder().namespaceId("ns").build()));
+        verify(handler, never()).onPluginSnapshotAbsent(any());
+        commonPluginDataSubscriber.reconcilePluginResources("ns", List.of(PluginData.builder().name("other").namespaceId("ns").build()));
+        commonPluginDataSubscriber.applyPluginDataSnapshot("ns", List.of());
+        verify(handler, times(2)).onPluginSnapshotAbsent("ns");
+        verify(handler, never()).removePlugin(any());
+    }
+
+    @Test
+    void aRejectedResourceKeepsItsUsableRowUntilTheSameCandidateSucceeds() {
+        final PluginData previous = PluginData.builder().name("divide").namespaceId("ns").config("A").build();
+        final PluginData next = PluginData.builder().name("divide").namespaceId("ns").config("B").build();
+        baseDataCache.cachePluginData(previous);
+        when(handler.retainsPluginDuringRefresh(next)).thenReturn(true);
+        SharedResourcePool<Object> pool = new SharedResourcePool<>(1, Duration.ofSeconds(1), resource -> Mono.empty());
+        ResourceIdentity identity = new ResourceIdentity("ns", "builder", "server", new ResourceIdentity.Security("scope", "tls", "version"), "options");
+        doAnswer(invocation -> {
+            pool.replace("owner", identity, Object::new, value -> {
+                throw new IllegalStateException("validation failed");
+            });
+            return null;
+        }).doNothing().when(handler).handlerPlugin(next);
+        commonPluginDataSubscriber.preparePluginRefresh("ns", List.of(next));
+        assertSame(previous, baseDataCache.obtainPluginData("divide"));
+        assertFalse(commonPluginDataSubscriber.trySubscribePlugin(next));
+        assertSame(previous, baseDataCache.obtainPluginData("divide"));
+        assertTrue(commonPluginDataSubscriber.trySubscribePlugin(next));
+        assertSame(next, baseDataCache.obtainPluginData("divide"));
     }
 
     @Test

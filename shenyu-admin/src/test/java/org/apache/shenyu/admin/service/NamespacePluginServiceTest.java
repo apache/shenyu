@@ -101,6 +101,29 @@ public final class NamespacePluginServiceTest {
     }
 
     @Test
+    public void testCacheLeaseValidationPrecedesPersistenceAndPublication() {
+        NamespacePluginDTO dto = new NamespacePluginDTO();
+        dto.setId("cache-id");
+        dto.setNamespaceId("ns");
+        dto.setName("untrusted-name");
+        NamespacePluginVO stored = Mockito.mock(NamespacePluginVO.class);
+        Mockito.when(stored.getName()).thenReturn("cache");
+        Mockito.when(stored.getNamespaceId()).thenReturn("ns");
+        Mockito.when(namespacePluginRelMapper.selectById("cache-id")).thenReturn(stored);
+
+        dto.setConfig("{\"cacheType\":\"redis\",\"password\":\"test-value\",\"resourceLease\":null}");
+        ShenyuAdminException invalid = Assertions.assertThrows(ShenyuAdminException.class, () -> namespacePluginService.update(dto));
+        Assertions.assertFalse(invalid.getMessage().contains("test-value"));
+        Mockito.verify(namespacePluginRelMapper, Mockito.never()).updateSelective(Mockito.any());
+        Mockito.verifyNoInteractions(namespacePluginEventPublisher);
+
+        dto.setConfig("{\"cacheType\":\"redis\",\"url\":\"localhost:6379\",\"resourceLease\":{\"securityScope\":\"a\",\"credentialVersion\":\"none\"}}");
+        Mockito.when(namespacePluginRelMapper.updateSelective(Mockito.any())).thenReturn(1);
+        namespacePluginService.update(dto);
+        Mockito.verify(namespacePluginEventPublisher).onUpdated(stored, stored);
+    }
+
+    @Test
     public void testAcceptsExplicitEmptyAgentConfigAndPublishesUpdate() {
         var dto = new NamespacePluginDTO();
         dto.setId("agent-id");
