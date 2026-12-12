@@ -40,6 +40,7 @@ import org.apache.shenyu.register.common.dto.McpToolsRegisterDTO;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 import org.apache.shenyu.register.common.dto.URIRegisterDTO;
 import org.apache.shenyu.register.common.enums.EventType;
+import org.apache.shenyu.register.common.exception.HttpResponseException;
 import org.apache.shenyu.register.common.protocol.RegistrationFencingProtocol;
 import org.apache.shenyu.register.common.protocol.RegistrationFencingAddress;
 import org.apache.shenyu.register.common.protocol.RegistrationProtocol;
@@ -50,6 +51,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.net.HttpURLConnection;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -62,6 +64,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /**
  * The type Http client register repository.
@@ -70,6 +73,16 @@ import java.util.concurrent.TimeUnit;
 public class HttpClientRegisterRepository extends FailbackRegistryRepository {
     
     private static final Logger LOGGER = LoggerFactory.getLogger(HttpClientRegisterRepository.class);
+
+    /**
+     * The first wait before logging in again when a server also rejected the token of the previous login.
+     */
+    private static final long LOGIN_RETRY_DELAY_SECONDS = 5L;
+
+    /**
+     * The longest wait between two logins to a server that keeps rejecting access tokens.
+     */
+    private static final long MAX_LOGIN_RETRY_DELAY_SECONDS = 60L;
 
     private static final String FENCING_DOMAINS_PROPERTY = "registrationFencingDomains";
 
@@ -105,6 +118,13 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
      * server -> accessToken.
      */
     private LoadingCache<String, String> accessToken;
+
+    /**
+     * server -> when the next login may be tried, kept while the server rejects access tokens.
+     */
+    private final Map<String, LoginRetry> loginRetries = new ConcurrentHashMap<>();
+
+    private LongSupplier nanoTime = System::nanoTime;
     
     /**
      * Instantiates a new Http client register repository.
@@ -549,23 +569,24 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
         RuntimeException failure = null;
         for (String server : domain.servers) {
             try {
-                String accessToken = this.accessToken.get(server);
-                if (StringUtils.isBlank(accessToken)) {
-                    throw new NullPointerException("accessToken is null");
-                }
-                Headers headers = new Headers.Builder()
-                        .add(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1)
-                        .add(Constants.X_ACCESS_TOKEN, accessToken)
-                        .build();
-                String body = OkHttpTools.getInstance().post(server.concat(path),
-                        GsonUtils.getInstance().toJson(request), headers);
-                Map<String, Object> response = GsonUtils.getInstance().convertToMap(body);
-                if (Objects.isNull(response) || StringUtils.isBlank(responseCode(response))) {
-                    throw new IOException("Invalid fencing response from " + server);
-                }
-                return response;
+                return withToken(server, token -> {
+                    Headers headers = new Headers.Builder()
+                            .add(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1)
+                            .add(Constants.X_ACCESS_TOKEN, token)
+                            .build();
+                    // Only a 401 is rejected by status: other non-success fencing responses carry their result code in the body.
+                    String body = OkHttpTools.getInstance().postWithUnauthorizedCheck(server.concat(path),
+                            GsonUtils.getInstance().toJson(request), headers);
+                    Map<String, Object> response = GsonUtils.getInstance().convertToMap(body);
+                    if (Objects.isNull(response) || StringUtils.isBlank(responseCode(response))) {
+                        throw new IOException("Invalid fencing response from " + server);
+                    }
+                    return response;
+                });
             } catch (Exception ex) {
-                LOGGER.error("Fencing request to {} is fail, will retry. cause: {}", server, ex.getMessage());
+                if (!isRejectedToken(ex)) {
+                    LOGGER.error("Fencing request to {} is fail, will retry. cause: {}", server, ex.getMessage());
+                }
                 if (Objects.isNull(failure)) {
                     failure = new RuntimeException(ex);
                 } else {
@@ -649,14 +670,15 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
         for (String server : serverList) {
             String concat = server.concat(path);
             try {
-                String accessToken = this.accessToken.get(server);
-                if (StringUtils.isBlank(accessToken)) {
-                    throw new NullPointerException("accessToken is null");
-                }
-                RegisterUtils.doRegister(GsonUtils.getInstance().toJson(t), concat, type, accessToken);
+                withToken(server, token -> {
+                    RegisterUtils.doRegister(GsonUtils.getInstance().toJson(t), concat, type, token);
+                    return null;
+                });
                 // considering the situation of multiple clusters, we should continue to execute here
             } catch (Exception e) {
-                LOGGER.error("Register admin url :{} is fail, will retry. cause:{}", server, e.getMessage());
+                if (!isRejectedToken(e)) {
+                    LOGGER.error("Register admin url :{} is fail, will retry. cause:{}", server, e.getMessage());
+                }
                 if (Objects.isNull(failure)) {
                     failure = new RuntimeException(e);
                 } else {
@@ -675,13 +697,14 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
         for (String server : serverList) {
             String concat = server.concat(path);
             try {
-                String accessToken = this.accessToken.get(server);
-                if (StringUtils.isBlank(accessToken)) {
-                    throw new NullPointerException("accessToken is null");
-                }
-                RegisterUtils.doHeartBeat(GsonUtils.getInstance().toJson(t), concat, Constants.HEARTBEAT, accessToken);
+                withToken(server, token -> {
+                    RegisterUtils.doHeartBeat(GsonUtils.getInstance().toJson(t), concat, Constants.HEARTBEAT, token);
+                    return null;
+                });
             } catch (Exception e) {
-                LOGGER.error("HeartBeat admin url :{} is fail, will retry.", server, e);
+                if (!isRejectedToken(e)) {
+                    LOGGER.error("HeartBeat admin url :{} is fail, will retry.", server, e);
+                }
                 if (Objects.isNull(failure)) {
                     failure = new RuntimeException(e);
                 } else {
@@ -699,19 +722,115 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
         for (String server : serverList) {
             String concat = server.concat(Constants.OFFLINE_PATH);
             try {
-                String accessToken = this.accessToken.get(server);
-                if (StringUtils.isBlank(accessToken)) {
-                    throw new NullPointerException("accessToken is null");
-                }
-                RegisterUtils.doUnregister(GsonUtils.getInstance().toJson(t), concat, accessToken);
+                withToken(server, token -> {
+                    RegisterUtils.doUnregister(GsonUtils.getInstance().toJson(t), concat, token);
+                    return null;
+                });
                 // considering the situation of multiple clusters, we should continue to execute here
             } catch (Exception e) {
                 failureCount++;
-                LOGGER.error("Unregister admin url :{} is fail.", server, e);
+                if (!isRejectedToken(e)) {
+                    LOGGER.error("Unregister admin url :{} is fail.", server, e);
+                }
                 if (failureCount == serverList.size()) {
                     throw new RuntimeException(e);
                 }
             }
+        }
+    }
+
+    /**
+     * Sends one request to a server with its access token, logging in first when no token is cached,
+     * and drops the token when the server rejects it.
+     *
+     * @param server the admin server
+     * @param request the request to send with the token
+     * @param <R> the type of the response
+     * @return the response
+     * @throws Exception when no token is available or the request fails
+     */
+    private <R> R withToken(final String server, final TokenRequest<R> request) throws Exception {
+        String token = accessToken.getIfPresent(server);
+        if (StringUtils.isBlank(token)) {
+            LoginRetry retry = loginRetries.get(server);
+            if (Objects.nonNull(retry) && nanoTime.getAsLong() - retry.retryAtNanos < 0) {
+                throw new IllegalStateException("login to " + server + " is deferred because it kept rejecting access tokens");
+            }
+            token = accessToken.get(server);
+        }
+        if (StringUtils.isBlank(token)) {
+            throw new NullPointerException("accessToken is null");
+        }
+        try {
+            R response = request.send(token);
+            loginRetries.remove(server);
+            return response;
+        } catch (Exception e) {
+            if (isRejectedToken(e)) {
+                invalidateRejectedToken(server, token);
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Whether a failure is Admin rejecting the access token. Admin's StatelessAuthFilter answers a missing, unknown or
+     * expired token with 401; a 403 means the token was accepted and the account lacks a permission, which a new login
+     * would not change, so only 401 drops the token.
+     *
+     * @param failure the failure of a request
+     * @return true if the access token was rejected
+     */
+    private static boolean isRejectedToken(final Exception failure) {
+        return failure instanceof HttpResponseException response && response.getStatusCode() == HttpURLConnection.HTTP_UNAUTHORIZED;
+    }
+
+    private void invalidateRejectedToken(final String server, final String sentToken) {
+        // Conditional removal keeps a token that another thread refreshed after this request was sent.
+        if (!accessToken.asMap().remove(server, sentToken)) {
+            return;
+        }
+        LoginRetry retry = loginRetries.compute(server, (key, previous) -> {
+            // The first rejection logs in again at once, which recovers from a token Admin no longer accepts. A server that
+            // also rejects the new token is retried with a growing delay, so a persistent rejection costs no login per request.
+            long delaySeconds = Objects.isNull(previous) ? 0L
+                    : Math.min(Math.max(previous.delaySeconds * 2, LOGIN_RETRY_DELAY_SECONDS), MAX_LOGIN_RETRY_DELAY_SECONDS);
+            return new LoginRetry(delaySeconds, nanoTime.getAsLong() + TimeUnit.SECONDS.toNanos(delaySeconds));
+        });
+        LOGGER.warn("Admin url :{} rejected the access token with HTTP 401; the token is dropped and the next login is tried in {} seconds.",
+                server, retry.delaySeconds);
+    }
+
+    /**
+     * A request that needs the access token of the server it is sent to.
+     *
+     * @param <R> the type of the response
+     */
+    @FunctionalInterface
+    private interface TokenRequest<R> {
+
+        /**
+         * Sends the request.
+         *
+         * @param token the access token
+         * @return the response
+         * @throws Exception when the request fails
+         */
+        R send(String token) throws Exception;
+    }
+
+    /**
+     * When a server that rejected access tokens may be logged in to again.
+     */
+    private static final class LoginRetry {
+
+        private final long delaySeconds;
+
+        private final long retryAtNanos;
+
+        private LoginRetry(final long delaySeconds, final long retryAtNanos) {
+            this.delaySeconds = delaySeconds;
+            this.retryAtNanos = retryAtNanos;
         }
     }
 

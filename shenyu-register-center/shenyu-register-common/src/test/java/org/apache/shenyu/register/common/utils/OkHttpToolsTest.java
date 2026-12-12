@@ -150,6 +150,29 @@ public final class OkHttpToolsTest {
         verify(response).close();
     }
 
+    @Test
+    public void testUnauthorizedCheckedPostRejectsUnauthorizedAndClosesResponse() throws Exception {
+        Response response = checkedResponse();
+        when(response.code()).thenReturn(401);
+        HttpResponseException failure = Assertions.assertThrows(HttpResponseException.class,
+                () -> OkHttpTools.getInstance().postWithUnauthorizedCheck(postUrl, json, new Headers.Builder().build()));
+        Assertions.assertEquals(401, failure.getStatusCode());
+        verify(response).close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {200, 400, 403, 404, 409, 503})
+    public void testUnauthorizedCheckedPostReadsBodyOfEveryOtherStatus(final int status) throws Exception {
+        Response response = checkedResponse();
+        when(response.code()).thenReturn(status);
+        ResponseBody body = mock(ResponseBody.class);
+        when(response.body()).thenReturn(body);
+        when(body.string()).thenReturn("{\"code\":\"STALE_SESSION\"}");
+        Assertions.assertEquals("{\"code\":\"STALE_SESSION\"}",
+                OkHttpTools.getInstance().postWithUnauthorizedCheck(postUrl, json, new Headers.Builder().build()));
+        verify(response).close();
+    }
+
     private Response checkedResponse() throws Exception {
         OkHttpClient client = mock(OkHttpClient.class);
         clientField.set(OkHttpTools.getInstance(), client);

@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.register.client.http;
 
+import com.github.benmanes.caffeine.cache.LoadingCache;
 import okhttp3.Headers;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.timer.TaskEntity;
@@ -37,18 +38,35 @@ import org.apache.shenyu.register.common.dto.McpToolsRegisterDTO;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 import org.apache.shenyu.register.common.dto.URIRegisterDTO;
 import org.apache.shenyu.register.common.enums.EventType;
+import org.apache.shenyu.register.common.exception.HttpResponseException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.net.HttpURLConnection;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
+import java.util.function.LongSupplier;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -427,8 +445,8 @@ public final class HttpClientRegisterRepositoryTest {
             clients.when(OkHttpTools::getInstance).thenReturn(http);
             runtime.when(() -> RuntimeUtils.listenByOther(anyInt())).thenReturn(false);
             when(http.post(anyString(), anyString())).thenReturn("{\"code\":200,\"data\":{\"token\":\"test-token\"}}");
-            when(http.post(anyString(), anyString(), any(Headers.class))).thenReturn(Constants.SUCCESS);
-            when(http.post(eq(failedServer + Constants.URI_PATH), anyString(), any(Headers.class)))
+            when(http.postWithStatusCheck(anyString(), anyString(), any(Headers.class))).thenReturn(Constants.SUCCESS);
+            when(http.postWithStatusCheck(eq(failedServer + Constants.URI_PATH), anyString(), any(Headers.class)))
                     .thenReturn("failure", "failure", Constants.SUCCESS);
             final HttpClientRegisterRepository actual = new HttpClientRegisterRepository(config(FIRST_SERVER + "," + SECOND_SERVER));
 
@@ -441,7 +459,7 @@ public final class HttpClientRegisterRepositoryTest {
             verify(timer).add(scheduled.capture());
             final FailureRegistryTask task = (FailureRegistryTask) scheduled.getValue();
 
-            when(http.post(eq(FIRST_SERVER + Constants.META_PATH), anyString(), any(Headers.class))).thenReturn("failure");
+            when(http.postWithStatusCheck(eq(FIRST_SERVER + Constants.META_PATH), anyString(), any(Headers.class))).thenReturn("failure");
             actual.persistInterface(metaDataRegisterDTO());
             assertEquals(2, failures.size());
             TaskEntity entity = mock(TaskEntity.class);
@@ -455,7 +473,7 @@ public final class HttpClientRegisterRepositoryTest {
             assertEquals(1, failures.size());
             assertFalse(failures.containsKey(uriKey));
             for (String server : new String[]{FIRST_SERVER, SECOND_SERVER}) {
-                verify(http, times(3)).post(eq(server + Constants.URI_PATH), anyString(), any(Headers.class));
+                verify(http, times(3)).postWithStatusCheck(eq(server + Constants.URI_PATH), anyString(), any(Headers.class));
             }
         }
     }
@@ -496,18 +514,218 @@ public final class HttpClientRegisterRepositoryTest {
             timers.when(WheelTimerFactory::getSharedTimer).thenReturn(timer);
             clients.when(OkHttpTools::getInstance).thenReturn(http);
             when(http.post(anyString(), anyString())).thenReturn("{\"code\":200,\"data\":{\"token\":\"test-token\"}}");
-            when(http.post(anyString(), anyString(), any(Headers.class))).thenReturn(Constants.SUCCESS);
-            when(http.post(eq(FIRST_SERVER + Constants.OFFLINE_PATH), anyString(), any(Headers.class))).thenReturn("failure");
+            when(http.postWithStatusCheck(anyString(), anyString(), any(Headers.class))).thenReturn(Constants.SUCCESS);
+            when(http.postWithStatusCheck(eq(FIRST_SERVER + Constants.OFFLINE_PATH), anyString(), any(Headers.class))).thenReturn("failure");
             HttpClientRegisterRepository actual = new HttpClientRegisterRepository(config(FIRST_SERVER + "," + SECOND_SERVER));
 
             assertDoesNotThrow(() -> actual.offline(uriRegisterDTO()));
-            when(http.post(eq(SECOND_SERVER + Constants.OFFLINE_PATH), anyString(), any(Headers.class))).thenReturn("failure");
+            when(http.postWithStatusCheck(eq(SECOND_SERVER + Constants.OFFLINE_PATH), anyString(), any(Headers.class))).thenReturn("failure");
             assertThrows(RuntimeException.class, () -> actual.offline(uriRegisterDTO()));
             assertTrue(failureMap(actual).isEmpty());
             verifyNoInteractions(timer);
             for (String server : new String[]{FIRST_SERVER, SECOND_SERVER}) {
-                verify(http, times(2)).post(eq(server + Constants.OFFLINE_PATH), anyString(), any(Headers.class));
+                verify(http, times(2)).postWithStatusCheck(eq(server + Constants.OFFLINE_PATH), anyString(), any(Headers.class));
             }
+        }
+    }
+
+    private static Stream<Arguments> tokenOperations() {
+        return Stream.of(
+                Arguments.of(Named.<BiConsumer<HttpClientRegisterRepository, URIRegisterDTO>>of("heartbeat", HttpClientRegisterRepository::sendHeartbeat), Constants.URI_PATH),
+                Arguments.of(Named.<BiConsumer<HttpClientRegisterRepository, URIRegisterDTO>>of("register", HttpClientRegisterRepository::doPersistURI), Constants.URI_PATH),
+                Arguments.of(Named.<BiConsumer<HttpClientRegisterRepository, URIRegisterDTO>>of("unregister", HttpClientRegisterRepository::offline), Constants.OFFLINE_PATH));
+    }
+
+    @ParameterizedTest
+    @MethodSource("tokenOperations")
+    public void unauthorizedShouldInvalidateTokenAndRelogin(final BiConsumer<HttpClientRegisterRepository, URIRegisterDTO> operation,
+                                                            final String targetPath) throws IOException {
+        final OkHttpTools http = mock(OkHttpTools.class);
+        final String tokenOne = "token-1";
+        final String tokenTwo = "token-2";
+        final List<String> sentTokens = new ArrayList<>();
+        try (MockedStatic<OkHttpTools> clients = mockStatic(OkHttpTools.class);
+                MockedStatic<RuntimeUtils> runtime = mockStatic(RuntimeUtils.class)) {
+            clients.when(OkHttpTools::getInstance).thenReturn(http);
+            runtime.when(() -> RuntimeUtils.listenByOther(anyInt())).thenReturn(false);
+            when(http.post(eq(FIRST_SERVER + Constants.LOGIN_PATH), anyString()))
+                    .thenReturn("{\"code\":200,\"data\":{\"token\":\"token-1\"}}",
+                            "{\"code\":200,\"data\":{\"token\":\"token-2\"}}");
+            when(http.postWithStatusCheck(eq(FIRST_SERVER + targetPath), anyString(), any(Headers.class)))
+                    .thenAnswer(invocation -> {
+                        Headers headers = invocation.getArgument(2);
+                        String token = headers.get(Constants.X_ACCESS_TOKEN);
+                        sentTokens.add(token);
+                        if (tokenOne.equals(token)) {
+                            throw new HttpResponseException(HttpURLConnection.HTTP_UNAUTHORIZED);
+                        }
+                        if (tokenTwo.equals(token)) {
+                            return Constants.SUCCESS;
+                        }
+                        throw new AssertionError("Unexpected token: " + token);
+                    });
+
+            HttpClientRegisterRepository actual = new HttpClientRegisterRepository(config(FIRST_SERVER));
+            URIRegisterDTO dto = uriRegisterDTO();
+            assertThrows(RuntimeException.class, () -> operation.accept(actual, dto));
+            assertDoesNotThrow(() -> operation.accept(actual, dto));
+
+            verify(http, times(2)).post(eq(FIRST_SERVER + Constants.LOGIN_PATH), anyString());
+            assertEquals(Arrays.asList(tokenOne, tokenTwo), sentTokens);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"http500", "ioException"})
+    public void nonUnauthorizedFailureShouldKeepCachedToken(final String failureType) throws IOException {
+        final OkHttpTools http = mock(OkHttpTools.class);
+        final String tokenOne = "token-1";
+        final List<String> sentTokens = new ArrayList<>();
+        try (MockedStatic<OkHttpTools> clients = mockStatic(OkHttpTools.class);
+                MockedStatic<RuntimeUtils> runtime = mockStatic(RuntimeUtils.class)) {
+            clients.when(OkHttpTools::getInstance).thenReturn(http);
+            runtime.when(() -> RuntimeUtils.listenByOther(anyInt())).thenReturn(false);
+            when(http.post(eq(FIRST_SERVER + Constants.LOGIN_PATH), anyString()))
+                    .thenReturn("{\"code\":200,\"data\":{\"token\":\"token-1\"}}",
+                            "{\"code\":200,\"data\":{\"token\":\"token-2\"}}");
+            when(http.postWithStatusCheck(eq(FIRST_SERVER + Constants.URI_PATH), anyString(), any(Headers.class)))
+                    .thenAnswer(invocation -> {
+                        Headers headers = invocation.getArgument(2);
+                        sentTokens.add(headers.get(Constants.X_ACCESS_TOKEN));
+                        if ("http500".equals(failureType)) {
+                            throw new HttpResponseException(HttpURLConnection.HTTP_INTERNAL_ERROR);
+                        }
+                        throw new IOException("network error");
+                    });
+
+            HttpClientRegisterRepository actual = new HttpClientRegisterRepository(config(FIRST_SERVER));
+            URIRegisterDTO dto = uriRegisterDTO();
+            assertThrows(RuntimeException.class, () -> actual.sendHeartbeat(dto));
+            assertThrows(RuntimeException.class, () -> actual.sendHeartbeat(dto));
+
+            verify(http, times(1)).post(eq(FIRST_SERVER + Constants.LOGIN_PATH), anyString());
+            assertEquals(Arrays.asList(tokenOne, tokenOne), sentTokens);
+        }
+    }
+
+    @Test
+    public void unauthorizedShouldKeepTokenRefreshedSinceTheRequestWasSent() throws ReflectiveOperationException, IOException {
+        final OkHttpTools http = mock(OkHttpTools.class);
+        final String rejectedToken = "token-1";
+        final String refreshedToken = "token-2";
+        final List<String> sentTokens = new ArrayList<>();
+        try (MockedStatic<OkHttpTools> clients = mockStatic(OkHttpTools.class);
+                MockedStatic<RuntimeUtils> runtime = mockStatic(RuntimeUtils.class)) {
+            clients.when(OkHttpTools::getInstance).thenReturn(http);
+            runtime.when(() -> RuntimeUtils.listenByOther(anyInt())).thenReturn(false);
+            when(http.post(eq(FIRST_SERVER + Constants.LOGIN_PATH), anyString()))
+                    .thenReturn("{\"code\":200,\"data\":{\"token\":\"token-1\"}}",
+                            "{\"code\":200,\"data\":{\"token\":\"token-3\"}}");
+            HttpClientRegisterRepository actual = new HttpClientRegisterRepository(config(FIRST_SERVER));
+            Field tokenField = HttpClientRegisterRepository.class.getDeclaredField("accessToken");
+            tokenField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            LoadingCache<String, String> tokens = (LoadingCache<String, String>) tokenField.get(actual);
+            when(http.postWithStatusCheck(eq(FIRST_SERVER + Constants.URI_PATH), anyString(), any(Headers.class)))
+                    .thenAnswer(invocation -> {
+                        Headers headers = invocation.getArgument(2);
+                        String token = headers.get(Constants.X_ACCESS_TOKEN);
+                        sentTokens.add(token);
+                        if (rejectedToken.equals(token)) {
+                            // another thread replaces the token while this request is in flight
+                            tokens.put(FIRST_SERVER, refreshedToken);
+                            throw new HttpResponseException(HttpURLConnection.HTTP_UNAUTHORIZED);
+                        }
+                        return Constants.SUCCESS;
+                    });
+
+            URIRegisterDTO dto = uriRegisterDTO();
+            assertThrows(RuntimeException.class, () -> actual.sendHeartbeat(dto));
+            assertEquals(refreshedToken, tokens.getIfPresent(FIRST_SERVER));
+            assertDoesNotThrow(() -> actual.sendHeartbeat(dto));
+
+            verify(http, times(1)).post(eq(FIRST_SERVER + Constants.LOGIN_PATH), anyString());
+            assertEquals(Arrays.asList(rejectedToken, refreshedToken), sentTokens);
+        }
+    }
+
+    @Test
+    public void persistentlyRejectedTokenShouldDeferLoginWithBackoff() throws ReflectiveOperationException, IOException {
+        final OkHttpTools http = mock(OkHttpTools.class);
+        final AtomicInteger logins = new AtomicInteger();
+        final AtomicLong nanos = new AtomicLong();
+        final List<String> sentTokens = new ArrayList<>();
+        try (MockedStatic<OkHttpTools> clients = mockStatic(OkHttpTools.class);
+                MockedStatic<RuntimeUtils> runtime = mockStatic(RuntimeUtils.class)) {
+            clients.when(OkHttpTools::getInstance).thenReturn(http);
+            runtime.when(() -> RuntimeUtils.listenByOther(anyInt())).thenReturn(false);
+            when(http.post(eq(FIRST_SERVER + Constants.LOGIN_PATH), anyString()))
+                    .thenAnswer(invocation -> "{\"code\":200,\"data\":{\"token\":\"token-" + logins.incrementAndGet() + "\"}}");
+            when(http.postWithStatusCheck(eq(FIRST_SERVER + Constants.URI_PATH), anyString(), any(Headers.class)))
+                    .thenAnswer(invocation -> {
+                        Headers headers = invocation.getArgument(2);
+                        sentTokens.add(headers.get(Constants.X_ACCESS_TOKEN));
+                        throw new HttpResponseException(HttpURLConnection.HTTP_UNAUTHORIZED);
+                    });
+            HttpClientRegisterRepository actual = new HttpClientRegisterRepository(config(FIRST_SERVER));
+            Field clock = HttpClientRegisterRepository.class.getDeclaredField("nanoTime");
+            clock.setAccessible(true);
+            clock.set(actual, (LongSupplier) nanos::get);
+            URIRegisterDTO dto = uriRegisterDTO();
+
+            // the first rejection logs in again at once; when the new token is rejected too, the next login waits
+            assertThrows(RuntimeException.class, () -> actual.sendHeartbeat(dto));
+            assertThrows(RuntimeException.class, () -> actual.sendHeartbeat(dto));
+            assertEquals(2, logins.get());
+            assertThrows(RuntimeException.class, () -> actual.sendHeartbeat(dto));
+            assertThrows(RuntimeException.class, () -> actual.sendHeartbeat(dto));
+            assertEquals(2, logins.get(), "no login while the retry is deferred");
+            assertEquals(Arrays.asList("token-1", "token-2"), sentTokens, "no request is sent without a token");
+
+            // 5 seconds later one login is tried; its token is rejected, so the wait doubles to 10 seconds
+            nanos.addAndGet(TimeUnit.SECONDS.toNanos(5));
+            assertThrows(RuntimeException.class, () -> actual.sendHeartbeat(dto));
+            assertEquals(3, logins.get());
+            nanos.addAndGet(TimeUnit.SECONDS.toNanos(9));
+            assertThrows(RuntimeException.class, () -> actual.sendHeartbeat(dto));
+            assertEquals(3, logins.get());
+            nanos.addAndGet(TimeUnit.SECONDS.toNanos(1));
+            assertThrows(RuntimeException.class, () -> actual.sendHeartbeat(dto));
+            assertEquals(4, logins.get());
+            assertEquals(Arrays.asList("token-1", "token-2", "token-3", "token-4"), sentTokens);
+        }
+    }
+
+    @Test
+    public void acceptedTokenShouldResetLoginBackoff() throws IOException {
+        final OkHttpTools http = mock(OkHttpTools.class);
+        final AtomicInteger logins = new AtomicInteger();
+        final Set<String> rejectedTokens = new HashSet<>(Collections.singleton("token-1"));
+        try (MockedStatic<OkHttpTools> clients = mockStatic(OkHttpTools.class);
+                MockedStatic<RuntimeUtils> runtime = mockStatic(RuntimeUtils.class)) {
+            clients.when(OkHttpTools::getInstance).thenReturn(http);
+            runtime.when(() -> RuntimeUtils.listenByOther(anyInt())).thenReturn(false);
+            when(http.post(eq(FIRST_SERVER + Constants.LOGIN_PATH), anyString()))
+                    .thenAnswer(invocation -> "{\"code\":200,\"data\":{\"token\":\"token-" + logins.incrementAndGet() + "\"}}");
+            HttpClientRegisterRepository actual = new HttpClientRegisterRepository(config(FIRST_SERVER));
+            when(http.postWithStatusCheck(eq(FIRST_SERVER + Constants.URI_PATH), anyString(), any(Headers.class)))
+                    .thenAnswer(invocation -> {
+                        Headers headers = invocation.getArgument(2);
+                        if (rejectedTokens.contains(headers.get(Constants.X_ACCESS_TOKEN))) {
+                            throw new HttpResponseException(HttpURLConnection.HTTP_UNAUTHORIZED);
+                        }
+                        return Constants.SUCCESS;
+                    });
+            URIRegisterDTO dto = uriRegisterDTO();
+
+            assertThrows(RuntimeException.class, () -> actual.sendHeartbeat(dto));
+            assertDoesNotThrow(() -> actual.sendHeartbeat(dto));
+            // Admin stops accepting token-2, for example after a restart. token-2 had been accepted, so this is
+            // a first rejection again: the next request logs in at once instead of waiting for a deferred retry
+            rejectedTokens.add("token-2");
+            assertThrows(RuntimeException.class, () -> actual.sendHeartbeat(dto));
+            assertDoesNotThrow(() -> actual.sendHeartbeat(dto));
+            assertEquals(3, logins.get());
         }
     }
 
