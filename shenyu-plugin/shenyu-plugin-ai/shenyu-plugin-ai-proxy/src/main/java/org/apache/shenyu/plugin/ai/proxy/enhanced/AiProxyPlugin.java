@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced;
 
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.dto.ProxyApiKeyData;
@@ -116,6 +117,11 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
             AiRequestObservation observation = Objects.nonNull(inherited) ? inherited
                     : new AiRequestObservation(observer, AiObservationSupport.context(view, selector.getId(), rule.getId()),
                             callback instanceof AgentRuntimeMetrics metrics ? metrics : AgentRuntimeMetrics.NOOP);
+            AiPromptRequestFacts prompt = exchange.getAttribute(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE);
+            if (Objects.nonNull(prompt)) {
+                AiPromptRequestFacts.Revision revision = prompt.revision();
+                observation.updateContext(observation.getContext().withPromptRevision(revision.promptId(), revision.promptVersion()));
+            }
             return executeRequest(exchange, selector, rule, observation)
                     .doOnError(error -> observation.failure(AiObservationSupport.outcome(error)))
                     .onErrorResume(error -> handleFailure(exchange.getResponse(), error))
@@ -125,7 +131,9 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
                             observation.finish(signal, Objects.isNull(status) ? null : status.value());
                         }
                     }).contextWrite(context -> context.put(AiRequestObservation.REACTOR_KEY, observation)
-                            .put(AgentRequestContext.REACTOR_KEY, observation.getContext()));
+                            .put(AgentRequestContext.REACTOR_KEY, observation.getContext()))
+                    .contextWrite(context -> Objects.isNull(prompt) ? context.delete(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE)
+                            : context.put(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE, prompt));
         });
     }
 

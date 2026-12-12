@@ -46,6 +46,7 @@ import java.util.function.Consumer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -109,6 +110,20 @@ public class AbstractNodeDataSyncServiceTest {
                 discoveryUpstreamDataSubscribers,
                 shenyuConfig
         );
+    }
+
+    @Test
+    public void registryConfigurationReadAndNotificationsKeepTheirNamespaceAndSource() {
+        String json = "{\"name\":\"aiPrompt\",\"namespaceId\":\"alpha\",\"promptRegistry\":\"frame\"}";
+        nodeDataSyncService.applyPluginRow(json, "alpha", true);
+        verify(pluginDataSubscriber).onPluginSnapshotRow(any());
+        nodeDataSyncService.applyPluginRow(json, "alpha", false);
+        verify(pluginDataSubscriber).onSubscribe(any());
+        assertThrows(IllegalArgumentException.class, () -> nodeDataSyncService.applyPluginRow(json, "another", true));
+        nodeDataSyncService.unCachePluginData("alpha.plugin.aiPrompt");
+        ArgumentCaptor<PluginData> removed = ArgumentCaptor.forClass(PluginData.class);
+        verify(pluginDataSubscriber).unSubscribe(removed.capture());
+        assertEquals("alpha", removed.getValue().getNamespaceId());
     }
 
     @Test

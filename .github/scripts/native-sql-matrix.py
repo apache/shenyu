@@ -229,6 +229,20 @@ class Engine:
         if scalar(self.sql("SELECT name FROM plugin" + where)) != "sqlMatrixPlugin":
             raise AssertionError("Plugin metadata changed")
 
+    def check_prompt_registry_grants(self):
+        resource = self.table("resource")
+        grants = self.sql(f"SELECT child.perms FROM {resource} child JOIN {resource} parent ON child.parent_id=parent.id "
+                          "JOIN permission grant_row ON grant_row.resource_id=child.id "
+                          "WHERE parent.name='aiPrompt' AND parent.resource_type=1 AND child.resource_type=2 "
+                          "AND grant_row.object_id='1346358560427216896' AND child.perms LIKE 'plugin:aiPromptRegistry:%';")
+        expected = ["plugin:aiPromptRegistry:" + action for action in ("edit", "evaluate", "publish", "read")]
+        if sorted(row.strip() for row in grants.splitlines() if row.strip()) != expected:
+            raise AssertionError("Expected one administrator grant for each prompt registry action")
+        handles = self.sql("SELECT COUNT(*) FROM plugin_handle h JOIN plugin p ON p.id=h.plugin_id "
+                           "WHERE p.name='aiPrompt' AND h.field='registryAlias' AND h.type=2;")
+        if scalar(handles) != "1":
+            raise AssertionError("Expected one registryAlias rule handle for aiPrompt")
+
     def indexes(self):
         if self.dialect in ("mysql", "ob"):
             query = "SELECT CONCAT(table_name,'|',index_name,'|',column_name,'|',seq_in_index) FROM information_schema.statistics WHERE table_schema='shenyu';"
@@ -569,6 +583,7 @@ def execute_matrix(dialect, root, output):
                 engine.insert_data_permissions()
                 engine.insert_instance_observations()
             engine.check_data(listing, detail)
+            engine.check_prompt_registry_grants()
             current_listing = engine.sql("SELECT " + ",".join(listing) + f" FROM plugin WHERE id='{SENTINEL}';")
             if current_listing != original_listing:
                 raise AssertionError("Plugin list metadata changed during migration")

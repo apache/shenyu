@@ -26,6 +26,7 @@ import org.apache.shenyu.common.dto.AppAuthData;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.dto.ProxySelectorData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -90,7 +91,7 @@ public abstract class AbstractPathDataSyncService implements SyncDataService {
         String realRegisterPath = StringUtils.substringAfter(registerPath, namespaceId);
         switch (realRegisterPath) {
             case DefaultPathConstants.PLUGIN_PARENT:
-                pluginHandlerEvent(realUpdatePath, updateData, eventType);
+                pluginHandlerEvent(realUpdatePath, updateData, eventType, StringUtils.removeStart(namespaceId, Constants.PATH_SEPARATOR));
                 break;
             case DefaultPathConstants.SELECTOR_PARENT:
                 selectorHandlerEvent(realUpdatePath, updateData, eventType);
@@ -210,17 +211,27 @@ public abstract class AbstractPathDataSyncService implements SyncDataService {
                 .ifPresent(e -> cacheSelectorData(GsonUtils.getInstance().fromJson(updateData, SelectorData.class)));
     }
 
-    private void pluginHandlerEvent(final String updatePath, final String updateData, final EventType eventType) {
+    private void pluginHandlerEvent(final String updatePath, final String updateData, final EventType eventType, final String namespace) {
         if (EventType.DELETE.equals(eventType)) {
             String pluginName = updatePath.substring(updatePath.lastIndexOf("/") + 1);
-            unCachePluginName(pluginName);
+            if (PluginEnum.AI_PROMPT.getName().equals(pluginName)) {
+                PluginData removed = new PluginData();
+                removed.setName(pluginName);
+                removed.setNamespaceId(namespace);
+                Optional.ofNullable(pluginDataSubscriber).ifPresent(subscriber -> subscriber.unSubscribe(removed));
+            } else {
+                unCachePluginName(pluginName);
+            }
             return;
         }
-        Optional.ofNullable(updateData)
-                .ifPresent(e -> cachePluginData(GsonUtils.getInstance().fromJson(updateData, PluginData.class)));
+        PluginData row = GsonUtils.getGson().fromJson(updateData, PluginData.class);
+        if (!ScopedPluginRow.applySnapshot(pluginDataSubscriber, row, namespace, eventType == EventType.INITIAL)) {
+            cachePluginData(row);
+        }
     }
 
     public enum EventType {
+        INITIAL,
         PUT,
         DELETE,
     }

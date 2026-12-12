@@ -17,10 +17,14 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced.service.planning;
 
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.AiResponseAdapter;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.ShenyuAiRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProtocolResponseInspector;
+
+import java.util.Objects;
 
 /**
  * Prepared request-scoped AI exchange passed from request planning to execution.
@@ -53,4 +57,14 @@ public record AiPreparedExchange(
         String requestedModel,
         String selectedModel,
         boolean cacheCompatible) {
+
+    /**
+     * Check the model in the provider-ready body before using a cached result or sending an attempt.
+     * @param prompt release snapshot for a registry-bound request, or null for an ordinary route
+     */
+    public void checkPromptModel(final AiPromptRequestFacts prompt) {
+        if (Objects.nonNull(prompt) && (Objects.isNull(selectedModel) || !prompt.compatibleModels().contains(selectedModel))) {
+            throw new AiProxyException(AiProxyException.Kind.REQUEST, "Model is incompatible with the selected prompt version", null);
+        }
+    }
 }

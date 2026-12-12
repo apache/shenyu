@@ -50,11 +50,14 @@ class AgentInvocationAuditCollectorTest {
         logger.addAppender(appender);
         try (AgentInvocationAuditCollector collector = new AgentInvocationAuditCollector(8, AgentInvocationAuditConsumer.LOGGING)) {
             collector.start();
-            collector.record(AgentInvocationAuditEvent.logical().requestId("audit-request").apiKeyId("internal-id").outcome("SUCCESS").build());
+            collector.record(AgentInvocationAuditEvent.logical().requestId("audit-request").apiKeyId("internal-id")
+                    .promptRevision("summary", "r7").outcome("SUCCESS").build());
             await().atMost(Duration.ofSeconds(5)).until(() -> !messages.isEmpty());
             assertTrue(messages.get(0).contains("request=audit-request"));
             assertTrue(messages.get(0).contains("apiKeyId=internal-id"));
             assertTrue(messages.get(0).contains("schema=2"));
+            assertTrue(messages.get(0).contains("promptId=summary promptVersion=r7"));
+            assertTrue(messages.get(0).contains("usageTotals="));
             assertTrue(messages.stream().noneMatch(message -> message.contains("Authorization") || message.contains("requestBody")));
         } finally {
             logger.detachAppender(appender);

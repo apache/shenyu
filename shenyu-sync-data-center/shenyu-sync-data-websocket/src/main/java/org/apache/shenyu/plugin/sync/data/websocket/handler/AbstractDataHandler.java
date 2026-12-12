@@ -93,7 +93,10 @@ public abstract class AbstractDataHandler<T> implements DataHandler {
 
     @Override
     public void handle(final String json, final String eventType) {
-        List<T> dataList = convert(json);
+        dispatch(convert(json), eventType);
+    }
+
+    protected void dispatch(final List<T> dataList, final String eventType) {
         DataEventTypeEnum eventTypeEnum = DataEventTypeEnum.acquireByName(eventType);
         switch (eventTypeEnum) {
             case MYSELF:

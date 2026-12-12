@@ -337,6 +337,9 @@ public class WebsocketSyncDataService implements SyncDataService {
         if (StringUtils.isNotBlank(websocketConfig.getToken())) {
             headers.put(Constants.X_SHENYU_SYNC_TOKEN, websocketConfig.getToken());
         }
+        if (websocketConfig.isPromptRegistryCapable()) {
+            headers.put(Constants.X_SHENYU_PROMPT_REGISTRY, Constants.PROMPT_REGISTRY_V1);
+        }
         if (websocketConfig.isCompactDiscoveryPayload()) {
             headers.put(Constants.X_SHENYU_DISCOVERY_PAYLOAD, Constants.COMPACT_DISCOVERY_PAYLOAD_V1);
         }

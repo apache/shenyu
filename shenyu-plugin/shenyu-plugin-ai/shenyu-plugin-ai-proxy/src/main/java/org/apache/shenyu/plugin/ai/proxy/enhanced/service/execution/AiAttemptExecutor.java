@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution;
 
 
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiAttemptRoute;
@@ -49,7 +50,8 @@ public final class AiAttemptExecutor {
                                    final int attemptIndex, final AiProxyAttemptEvent.Phase phase,
                                    final AiAttemptResponseHandler responseHandler) {
         Objects.requireNonNull(responseHandler, "responseHandler must not be null");
-        return Mono.defer(() -> {
+        return Mono.deferContextual(view -> {
+            prepared.checkPromptModel(view.getOrDefault(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE, null));
             AgentRequestContext target = lifecycle.observation().getContext()
                     .withTarget(prepared.selectedModel(), prepared.operation().name(), null);
             AiRequestObservation.Attempt observation = lifecycle.observation().startAttempt(

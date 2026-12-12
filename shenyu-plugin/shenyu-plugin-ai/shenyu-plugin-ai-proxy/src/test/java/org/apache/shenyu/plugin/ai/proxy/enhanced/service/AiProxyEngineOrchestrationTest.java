@@ -20,6 +20,7 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
@@ -55,6 +56,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -827,6 +829,24 @@ class AiProxyEngineOrchestrationTest {
                 .thenCancel().verify(Duration.ofSeconds(10));
         assertEquals(3, calls.get());
         await().atMost(Duration.ofSeconds(5)).untilTrue(cancelled);
+    }
+
+    @Test
+    void retriesKeepTheFrozenPromptAndIncompatibleFallbackNeverReachesTransport() {
+        AiPromptRequestFacts prompt = new AiPromptRequestFacts("namespace", "tenant",
+                new AiPromptRequestFacts.Revision("summary", "v1", "digest", "family", Map.of()), Set.of("main"), 1);
+        List<byte[]> attempts = new ArrayList<>();
+        AiProxyEngine engine = engine(request -> Mono.deferContextual(view -> {
+            assertEquals(prompt, view.get(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE));
+            attempts.add(request.getBody());
+            return Mono.error(networkFailure());
+        }), new AiProxyRetryProperties(1, 1, Duration.ZERO));
+        StepVerifier.create(engine.execute(BODY, config(false, "main"), Optional.of(config(false, "unrelated")), response -> response.getBody().then())
+                        .contextWrite(view -> view.put(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE, prompt)))
+                .expectErrorMatches(error -> error instanceof AiProxyException && error.getMessage().contains("incompatible"))
+                .verify();
+        assertEquals(2, attempts.size());
+        assertArrayEquals(attempts.get(0), attempts.get(1));
     }
 
     private AiProxyEngine engine(final AiProxyTransport transport) {
