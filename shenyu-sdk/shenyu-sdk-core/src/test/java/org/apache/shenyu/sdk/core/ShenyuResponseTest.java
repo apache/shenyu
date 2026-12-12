@@ -17,8 +17,8 @@
 
 package org.apache.shenyu.sdk.core;
 
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
 import java.util.Collection;
@@ -45,6 +45,6 @@ public class ShenyuResponseTest {
                 body,
                 request
         );
-        Assert.assertNotNull(response);
+        Assertions.assertNotNull(response);
     }
 }

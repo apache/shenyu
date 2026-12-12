@@ -40,15 +40,22 @@ const workflows = new Map(readdirSync(resolve(root, '.github/workflows')).filter
 test('IssueSpec PR events use read-only steps and leave Check Runs writes to trusted triggers', () => {
   const { jobs, on, permissions } = workflows.get('issue-spec-policy.yml');
   assert.deepEqual(Object.keys(permissions), []);
-  assert.ok(on.pull_request.types.includes('synchronize'));
-  assert.match(jobs.advisory.if, /github\.event_name == 'pull_request'/);
-  assert.deepEqual(Object.entries(jobs.advisory.permissions).sort(), [
-    ['contents', 'read'], ['issues', 'read'], ['pull-requests', 'read'],
-  ]);
-  assert.match(jobs.discover.if, /github\.event_name != 'pull_request'/);
+  const signal = workflows.get('issue-spec-pr-update.yml');
+  assert.deepEqual(Object.keys(signal.permissions), []);
+  assert.ok(signal.on.pull_request.types.includes('synchronize'));
+  assert.ok(signal.on.pull_request.types.includes('edited'));
+  assert.equal(on.pull_request, undefined);
+  assert.deepEqual(Array.from(on.workflow_run.workflows), [signal.name]);
+  assert.deepEqual(Array.from(on.workflow_run.types), ['completed']);
   assert.equal(jobs.policy.needs, 'discover');
   assert.equal(jobs.policy.permissions.checks, 'write');
-  assert.deepEqual(jobs.advisory.steps, jobs.policy.steps);
+  assert.equal(jobs.discover.permissions.checks, undefined);
+  for (const job of [jobs.discover, jobs.policy]) {
+    const checkout = job.steps.find(step => step.uses?.startsWith('actions/checkout@'));
+    assert.equal(checkout.with.ref, '${{ github.event.repository.default_branch }}');
+    assert.equal(checkout.with['persist-credentials'], false);
+    assert.ok(job.steps.every(step => !step.uses?.startsWith('actions/download-artifact@')));
+  }
 });
 
 for (const [name, workflow] of workflows) {
@@ -158,10 +165,10 @@ test('E2E protocol shards retain every sync channel and leave other scenarios in
     rmSync(temporary, { recursive: true, force: true });
   }
   const shards = JSON.parse(output.slice('matrix='.length)).include;
-  assert.equal(shards.length, 10);
+  assert.equal(shards.length, 13);
   for (const entry of original.include) {
     const selected = shards.filter(shard => shard.script === entry.script);
-    assert.deepEqual(selected.map(shard => shard.sync), entry.case === 'cluster' ? [''] : ['websocket', 'http', 'zookeeper']);
+    assert.deepEqual(selected.map(shard => shard.sync), entry.case === 'cluster' ? [''] : ['websocket', 'http', 'zookeeper', 'etcd']);
     for (const shard of selected) {
       assert.equal(shard.case, entry.case);
       assert.equal(shard.example_projects, entry.example_projects);
@@ -217,11 +224,11 @@ for (const [workflow, name, fixtureName, inputs, error] of exampleSelections) {
 
 test('manual E2E runs keep all sync channels and invalid selections fail', () => {
   const command = 'source .github/scripts/select-e2e-sync.sh; printf "%s\\n" "${SYNC_ARRAY[@]}"';
-  for (const channel of ['', 'websocket', 'http', 'zookeeper']) {
+  for (const channel of ['', 'websocket', 'http', 'zookeeper', 'etcd']) {
     const actual = execFileSync('bash', ['-c', command], {
       cwd: root, env: { ...process.env, SHENYU_E2E_SYNC: channel }, encoding: 'utf8',
     }).trim().split('\n');
-    assert.deepEqual(actual, channel ? [channel] : ['websocket', 'http', 'zookeeper']);
+    assert.deepEqual(actual, channel ? [channel] : ['websocket', 'http', 'zookeeper', 'etcd']);
   }
   assert.throws(() => execFileSync('bash', ['-c', command], {
     cwd: root, env: { ...process.env, SHENYU_E2E_SYNC: 'unsupported' }, stdio: 'pipe',
@@ -296,12 +303,12 @@ for (const [index, stage] of webSocketStartup.entries()) {
   });
 }
 
-for (const channel of ['', 'websocket', 'http', 'zookeeper']) {
+for (const channel of ['', 'websocket', 'http', 'zookeeper', 'etcd']) {
   test(`WebSocket Compose retains successful setup, tests and cleanup for ${channel || 'all channels'}`, () => {
     const result = runWebSocketCompose('', channel);
     assert.equal(result.status, 0, result.stderr);
     const iteration = [...webSocketStartup.slice(2), 'ps', 'maven', 'sync:down', 'fixture:down'];
-    const iterations = channel ? iteration : [iteration, iteration, iteration].flat();
+    const iterations = channel ? iteration : [iteration, iteration, iteration, iteration].flat();
     assert.deepEqual(result.calls, [...webSocketStartup.slice(0, 2), ...iterations]);
   });
 }
