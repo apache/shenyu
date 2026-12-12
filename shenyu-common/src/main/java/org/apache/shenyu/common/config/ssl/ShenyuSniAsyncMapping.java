@@ -122,6 +122,6 @@ public class ShenyuSniAsyncMapping implements AsyncMapping<String, SslProvider> 
     }
 
     private boolean matchDomain(final String domain, final String pattern) {
-        return Pattern.matches(pattern.replace(".", "\\.").replace("*", ".*"), domain);
+        return Pattern.matches(pattern.replace(".", "\\.").replace("*", "[^.]+"), domain);
     }
 }
