@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.springboot.starter.plugin.ai.proxy;
 
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.trace.Tracer;
 import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
 import org.apache.shenyu.common.audit.AgentInvocationAuditObserver;
 
@@ -46,6 +48,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptListener;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptTracer;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.subscriber.CommonAiProxyApiKeyDataSubscriber;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransportProperties;
@@ -55,18 +58,22 @@ import org.apache.shenyu.plugin.api.credential.OutboundCredentialProvider;
 import org.apache.shenyu.plugin.base.credential.MountedOutboundCredentialProvider;
 import org.apache.shenyu.sync.data.api.AiProxyApiKeyDataSubscriber;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.web.reactive.function.client.WebClient;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The type ai proxy plugin configuration.
@@ -77,6 +84,11 @@ import java.util.List;
         havingValue = "true",
         matchIfMissing = true)
 public class AiProxyPluginConfiguration {
+
+    /**
+     * The property that opts the AI Proxy attempt tracing in.
+     */
+    private static final String TRACING_ENABLED_PROPERTY = "shenyu.plugins.ai.proxy.tracing.enabled";
 
     /**
      * Bind the explicit Chat SSE completion policy; compatibility remains the default.
@@ -188,6 +200,8 @@ public class AiProxyPluginConfiguration {
      * @param retryProperties        retry properties
      * @param attemptListener        optional attempt listener
      * @param responseCache          optional exact response cache
+     * @param tracers               optional attempt tracer
+     * @param environment            environment carrying the tracing opt-in
      * @return the AI proxy engine
      */
     @Bean
@@ -198,7 +212,9 @@ public class AiProxyPluginConfiguration {
                                        final ObjectProvider<AiCallObserver> observers,
                                        final AiProxyRetryProperties retryProperties,
                                        final ObjectProvider<AiProxyAttemptListener> attemptListener,
-                                       final ObjectProvider<AiExactResponseCache> responseCache) {
+                                       final ObjectProvider<AiExactResponseCache> responseCache,
+                                       final ObjectProvider<AiAttemptTracer> tracers,
+                                       final Environment environment) {
         return AiProxyEngine.builder(aiProxyProtocolFactory, aiProxyProviderFactory,
                         aiProtocolRouteResolver, aiProxyTransport)
                 .retryProperties(retryProperties)
@@ -206,7 +222,31 @@ public class AiProxyPluginConfiguration {
                 .attemptListener(attemptListener.getIfAvailable(() -> event -> {
                 }))
                 .responseCache(responseCache.getIfAvailable())
+                .tracer(tracer(tracers, environment))
                 .build();
+    }
+
+    /**
+     * Resolve the attempt tracer, refusing an enabled tracing without a tracer.
+     *
+     * <p>The check lives here and not in the tracing configuration, because that configuration is
+     * skipped when the optional OpenTelemetry API is absent. Without the check an enabled
+     * tracing would silently produce no span instead of reporting the missing tracer.</p>
+     *
+     * @param provider the available tracers
+     * @param environment the environment carrying the tracing opt-in
+     * @return the tracer, or null when tracing is not enabled
+     */
+    private AiAttemptTracer tracer(final ObjectProvider<AiAttemptTracer> provider, final Environment environment) {
+        final AiAttemptTracer tracer = provider.getIfAvailable();
+        if (Objects.nonNull(tracer)) {
+            return tracer;
+        }
+        if (environment.getProperty(TRACING_ENABLED_PROPERTY, Boolean.class, Boolean.FALSE)) {
+            throw new IllegalStateException("Enabled AI proxy tracing requires application OpenTelemetry, "
+                    + "tracingTracer, or a custom AiAttemptTracer");
+        }
+        return null;
     }
 
     private AiCallObserver observer(final ObjectProvider<AiCallObserver> provider) {
@@ -452,5 +492,40 @@ public class AiProxyPluginConfiguration {
     @ConfigurationProperties(prefix = "shenyu.plugins.ai.proxy.retry")
     public AiProxyRetryProperties aiProxyRetryProperties() {
         return new AiProxyRetryProperties();
+    }
+
+    /**
+     * The attempt tracer of the AI Proxy, enabled when the deployment traces the gateway.
+     *
+     * <p>Only the OpenTelemetry API is used here. The SDK, its exporters and their lifecycle
+     * belong to the application, exactly as for the other traced plugins of the gateway.</p>
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(OpenTelemetry.class)
+    @ConditionalOnProperty(value = TRACING_ENABLED_PROPERTY, havingValue = "true")
+    static class TracingConfiguration {
+
+        /**
+         * Use the explicitly supplied application telemetry, never a second SDK or global singleton.
+         *
+         * @param telemetry optional application-owned telemetry, which takes precedence
+         * @param gatewayTracer optional tracer owned by the ShenYu tracing starter
+         * @return the attempt tracer
+         */
+        @Bean
+        @ConditionalOnMissingBean(AiAttemptTracer.class)
+        AiAttemptTracer aiAttemptTracer(final ObjectProvider<OpenTelemetry> telemetry,
+                                       @Qualifier("tracingTracer") final ObjectProvider<Tracer> gatewayTracer) {
+            final OpenTelemetry application = telemetry.getIfAvailable();
+            if (Objects.nonNull(application)) {
+                return new OpenTelemetryAiAttemptTracer(application);
+            }
+            final Tracer shared = gatewayTracer.getIfAvailable();
+            if (Objects.isNull(shared)) {
+                throw new IllegalStateException("Enabled AI proxy tracing requires application OpenTelemetry, "
+                        + "tracingTracer, or a custom AiAttemptTracer");
+            }
+            return new OpenTelemetryAiAttemptTracer(shared);
+        }
     }
 }

@@ -339,6 +339,8 @@ public final class AiRequestObservation {
 
         private boolean completed;
 
+        private AiCallOutcome frozenOutcome;
+
         private Attempt(final AiRequestObservation owner, final AgentRequestContext context, final int number,
                         final AiAttemptEvent.Kind kind, final AiAttemptRoute route, final boolean streaming) {
             this.owner = owner;
@@ -351,6 +353,38 @@ public final class AiRequestObservation {
 
         public AiAttemptRoute route() {
             return route;
+        }
+
+        /**
+         * The one-based sequence of this attempt within its logical request.
+         *
+         * @return the attempt sequence
+         */
+        public int number() {
+            return number;
+        }
+
+        /**
+         * The selection phase that produced this attempt.
+         *
+         * @return the attempt kind
+         */
+        public AiAttemptEvent.Kind kind() {
+            return kind;
+        }
+
+        /**
+         * The upstream status of this attempt, or null when no response was received.
+         *
+         * <p>A caller that reports the attempt outcome needs the status that was actually
+         * received, so the value is readable without waiting for the attempt to freeze.</p>
+         *
+         * @return the upstream status, or null
+         */
+        public Integer httpStatus() {
+            synchronized (owner) {
+                return status;
+            }
         }
 
         public void status(final int value) {
@@ -426,6 +460,23 @@ public final class AiRequestObservation {
             owner.recordAttempt(event);
         }
 
+        /**
+         * The outcome this attempt was frozen with, or null while it is still running.
+         *
+         * <p>A caller that reports the attempt elsewhere, such as a tracer, reads this
+         * outcome rather than deriving one from the terminal signal alone, because the
+         * attempt outcome also depends on the upstream status: a rate limited or server
+         * error response is not a successful attempt even though the upstream exchange
+         * itself completed.</p>
+         *
+         * @return the outcome of the attempt, or null while the attempt is still running
+         */
+        public AiCallOutcome outcome() {
+            synchronized (owner) {
+                return frozenOutcome;
+            }
+        }
+
         private AiAttemptEvent freeze(final SignalType signal, final AiCallOutcome error) {
             if (completed) {
                 return null;
@@ -456,6 +507,7 @@ public final class AiRequestObservation {
             } else {
                 outcome = terminalOutcome(status, error);
             }
+            frozenOutcome = outcome;
             return new AiAttemptEvent(context, number, kind, route, streaming, outcome, status, elapsed(started), usage, completion);
         }
     }
