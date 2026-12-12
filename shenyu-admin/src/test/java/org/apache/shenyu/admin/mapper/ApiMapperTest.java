@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.mapper;
 
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.shenyu.admin.AbstractSpringIntegrationTest;
+import org.apache.shenyu.admin.disruptor.RegisterClientServerDisruptorPublisher;
 import org.apache.shenyu.admin.model.bean.UpstreamInstance;
 import org.apache.shenyu.admin.model.dto.ApiDTO;
 import org.apache.shenyu.admin.model.entity.ApiDO;
@@ -38,6 +39,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -54,6 +56,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * Test cases for ApiMapper.
@@ -103,7 +107,14 @@ public final class ApiMapperTest extends AbstractSpringIntegrationTest {
         upstream.setIp("127.0.0.1");
         upstream.setPort(8190);
         upstream.setScheme("http");
-        docManager.addDocInfo(upstream, document, "", result -> { });
+        // The registration also publishes a metadata event. That reaches the disruptor singleton, which is outside the
+        // rollback of this test: it registers the selector, rule and metadata on its own thread, and it has no provider
+        // once the test of the publisher has torn it down. The media types come from the row of this transaction.
+        RegisterClientServerDisruptorPublisher publisher = mock(RegisterClientServerDisruptorPublisher.class);
+        try (MockedStatic<RegisterClientServerDisruptorPublisher> singleton = mockStatic(RegisterClientServerDisruptorPublisher.class)) {
+            singleton.when(RegisterClientServerDisruptorPublisher::getInstance).thenReturn(publisher);
+            docManager.addDocInfo(upstream, document, "", result -> { });
+        }
 
         List<ApiDO> registered = apiMapper.selectByApiPathHttpMethodRpcType(
                 "/swagger2-media-test/files", ApiHttpMethodEnum.POST.getValue(), RpcTypeEnum.HTTP.getName());

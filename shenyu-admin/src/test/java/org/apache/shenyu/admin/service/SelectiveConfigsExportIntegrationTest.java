@@ -115,6 +115,8 @@ public class SelectiveConfigsExportIntegrationTest extends AbstractSpringIntegra
             assertEquals(selector, jdbc.queryForObject("SELECT selector_id FROM discovery_rel WHERE discovery_handler_id = ?", String.class, handler));
             assertEquals("127.0.0.1:18080", jdbc.queryForObject("SELECT upstream_url FROM discovery_upstream WHERE discovery_handler_id = ? AND namespace_id = ?",
                     String.class, handler, TARGET));
+            assertEquals("http://", jdbc.queryForObject("SELECT protocol FROM discovery_upstream WHERE discovery_handler_id = ? AND namespace_id = ?",
+                    String.class, handler, TARGET));
             assertEquals(1, count("SELECT COUNT(*) FROM namespace_plugin_rel WHERE namespace_id = ? AND plugin_id = ?", TARGET, pluginId));
             // The export is read-only, and does not remove either source service.
             assertEquals(2, count("SELECT COUNT(*) FROM selector WHERE namespace_id = ?", SOURCE));
@@ -270,7 +272,8 @@ public class SelectiveConfigsExportIntegrationTest extends AbstractSpringIntegra
         jdbc.update("INSERT INTO discovery_handler (id, discovery_id, handler, props) VALUES (?, ?, '{}', ?)", name + "-handler", name + "-discovery", HANDLER_PROPS);
         jdbc.update("INSERT INTO discovery_rel (id, plugin_name, discovery_handler_id, selector_id, proxy_selector_id) VALUES (?, 'divide', ?, ?, '')",
                 name + "-rel", name + "-handler", selector);
+        // A registration stores the protocol with its separator, see ShenyuClientConstants.HTTP
         jdbc.update("INSERT INTO discovery_upstream (id, discovery_handler_id, namespace_id, protocol, upstream_url, upstream_status, weight, props) "
-                        + "VALUES (?, ?, ?, 'http', '127.0.0.1:18080', 0, 50, '{}')", name + "-upstream", name + "-handler", SOURCE);
+                        + "VALUES (?, ?, ?, 'http://', '127.0.0.1:18080', 0, 50, '{}')", name + "-upstream", name + "-handler", SOURCE);
     }
 }
