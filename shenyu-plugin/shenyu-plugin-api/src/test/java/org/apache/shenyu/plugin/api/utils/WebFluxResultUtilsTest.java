@@ -109,7 +109,8 @@ class WebFluxResultUtilsTest {
         MediaType contentType = MediaType.parseMediaType(type);
         exchange.getResponse().getHeaders().setContentType(contentType);
 
-        assertResponse(Collections.singletonMap("value", "café"), "{\"value\":\"café\"}".getBytes(StandardCharsets.UTF_8), contentType);
+        assertResponse(Collections.singletonMap("value", "café"), "{\"value\":\"café\"}".getBytes(StandardCharsets.UTF_8),
+                new MediaType(contentType, StandardCharsets.UTF_8));
     }
 
     @ParameterizedTest
@@ -119,7 +120,59 @@ class WebFluxResultUtilsTest {
         MediaType contentType = MediaType.parseMediaType(type);
         exchange.getResponse().getHeaders().setContentType(contentType);
 
-        assertResponse("{\"value\":\"café\"}", "{\"value\":\"café\"}".getBytes(StandardCharsets.UTF_8), contentType);
+        assertResponse("{\"value\":\"café\"}", "{\"value\":\"café\"}".getBytes(StandardCharsets.UTF_8),
+                new MediaType(contentType, StandardCharsets.UTF_8));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ISO-2022-CN, abc", "ISO-8859-1, café中", "ISO-8859-1, 你好", "US-ASCII, café"})
+    void testUnencodableTextFallsBackToUtf8(final String charset, final String body) {
+        MediaType contentType = MediaType.parseMediaType("text/plain;charset=" + charset + ";format=flowed");
+        exchange.getResponse().getHeaders().setContentType(contentType);
+
+        assertResponse(body, body.getBytes(StandardCharsets.UTF_8), new MediaType(contentType, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void testStructuredUnencodableTextFallsBackToUtf8() {
+        MediaType contentType = MediaType.parseMediaType("text/plain;charset=ISO-8859-1;format=flowed");
+        exchange.getResponse().getHeaders().setContentType(contentType);
+
+        assertResponse(Collections.singletonMap("value", "你好"), "{\"value\":\"你好\"}".getBytes(StandardCharsets.UTF_8),
+                new MediaType(contentType, StandardCharsets.UTF_8));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "text/plain;charset=x-user-defined;format=flowed | text/plain;charset=UTF-8;format=flowed",
+        "text/plain;charset=ISO-8859_1;format=flowed | text/plain;charset=UTF-8;format=flowed",
+        "text/plain;charset=\"invalid charset\";format=flowed | text/plain;charset=UTF-8;format=flowed",
+        "text/plain;charset=x-user-defined;profile=\"charset=example;v=1\" | text/plain;charset=UTF-8;profile=\"charset=example;v=1\"",
+        "text/plain;profile=\"example;charset=ISO-8859-1\";charset=x-user-defined | text/plain;profile=\"example;charset=ISO-8859-1\";charset=UTF-8"})
+    void testUnknownCharsetFallsBackToUtf8(final String type, final String expectedType) {
+        exchange.getResponse().getHeaders().set(HttpHeaders.CONTENT_TYPE, type);
+
+        assertResponse("你好", "你好".getBytes(StandardCharsets.UTF_8), MediaType.parseMediaType(expectedType));
+    }
+
+    @Test
+    void testMalformedUnicodeReturnsReactiveError() {
+        exchange.getResponse().getHeaders().setContentType(MediaType.TEXT_PLAIN);
+
+        StepVerifier.create(WebFluxResultUtils.result(exchange, String.valueOf(Character.MIN_HIGH_SURROGATE)))
+                .expectError(java.nio.charset.CharacterCodingException.class).verify();
+
+        assertEquals(-1, exchange.getResponse().getHeaders().getContentLength());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"text/plain;charset=ISO-2022-CN;format=flowed", "text/plain;charset=x-user-defined;format=flowed",
+        "application/json;charset=x-user-defined"})
+    void testByteArrayDoesNotResolveCharset(final String type) {
+        exchange.getResponse().getHeaders().set(HttpHeaders.CONTENT_TYPE, type);
+        byte[] body = "café中".getBytes(StandardCharsets.UTF_8);
+
+        assertResponse(body, body, type);
     }
 
     @ParameterizedTest
@@ -136,7 +189,8 @@ class WebFluxResultUtilsTest {
     @ParameterizedTest
     @MethodSource("results")
     void testDefaultContentType(final Object result, final String body, final MediaType defaultType) {
-        assertResponse(result, body, defaultType);
+        MediaType contentType = result instanceof byte[] ? defaultType : new MediaType(defaultType, StandardCharsets.UTF_8);
+        assertResponse(result, body, contentType);
     }
 
     @ParameterizedTest
@@ -182,7 +236,8 @@ class WebFluxResultUtilsTest {
             exchange.getResponse().getHeaders().setContentType(MediaType.APPLICATION_XML);
         }
 
-        assertResponse(Collections.singletonMap("value", true), "result:formatted", explicitType ? MediaType.APPLICATION_XML : customType);
+        assertResponse(Collections.singletonMap("value", true), "result:formatted",
+                new MediaType(explicitType ? MediaType.APPLICATION_XML : customType, StandardCharsets.UTF_8));
     }
 
     @Test
@@ -212,9 +267,13 @@ class WebFluxResultUtilsTest {
     }
 
     private void assertResponse(final Object result, final byte[] body, final MediaType contentType) {
+        assertResponse(result, body, contentType.toString());
+    }
+
+    private void assertResponse(final Object result, final byte[] body, final String contentType) {
         StepVerifier.create(WebFluxResultUtils.result(exchange, result)).verifyComplete();
 
-        assertEquals(contentType, exchange.getResponse().getHeaders().getContentType());
+        assertEquals(contentType, exchange.getResponse().getHeaders().getFirst(HttpHeaders.CONTENT_TYPE));
         assertEquals(body.length, exchange.getResponse().getHeaders().getContentLength());
         StepVerifier.create(DataBufferUtils.join(exchange.getResponse().getBody()))
                 .assertNext(buffer -> {
