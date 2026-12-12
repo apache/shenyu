@@ -263,7 +263,8 @@ public final class SelectorServiceTest {
         SelectorDO mockedSelectorDO = buildSelectorDO();
         PluginDO mockedPluginDO = buildPluginDO();
         given(pluginMapper.selectByIds(Collections.singletonList(mockedSelectorDO.getPluginId()))).willReturn(Collections.singletonList(mockedPluginDO));
-        given(selectorMapper.selectByIdSet(Stream.of(correctId).collect(Collectors.toSet()))).willReturn(Collections.singletonList(mockedSelectorDO));
+        given(selectorMapper.selectByIdSetAndNamespaceId(Stream.of(correctId).collect(Collectors.toSet()), SYS_DEFAULT_NAMESPACE_ID))
+                .willReturn(Collections.singletonList(mockedSelectorDO));
 
         // mock for test if divide selector delete.
 //        when(mockedPluginDO.getName()).thenReturn(PluginEnum.DIVIDE.getName());
@@ -279,8 +280,66 @@ public final class SelectorServiceTest {
 //        when(ruleConditionMapper.deleteByRuleIds(Collections.singletonList(mockedRuleDo.getId()))).thenReturn(1);
 
         final List<String> ids = Collections.singletonList(correctId);
-        given(selectorMapper.deleteByIds(ids)).willReturn(ids.size());
-        assertEquals(selectorService.deleteByNamespaceId(ids, any()), ids.size());
+        given(selectorMapper.deleteByIdsAndNamespaceId(ids, SYS_DEFAULT_NAMESPACE_ID)).willReturn(ids.size());
+        assertEquals(selectorService.deleteByNamespaceId(ids, SYS_DEFAULT_NAMESPACE_ID), ids.size());
+    }
+
+    @Test
+    public void testDeleteByNamespaceIdFiltersSelectorsFromOtherNamespaces() {
+        final SelectorDO selector = buildSelectorDO();
+        final List<String> ids = Arrays.asList(selector.getId(), "foreign-selector");
+        given(selectorMapper.selectByIdSetAndNamespaceId(new TreeSet<>(ids), SYS_DEFAULT_NAMESPACE_ID))
+                .willReturn(Collections.singletonList(selector));
+        given(pluginMapper.selectByIds(Collections.singletonList(selector.getPluginId())))
+                .willReturn(Collections.singletonList(buildPluginDO()));
+        given(selectorMapper.deleteByIdsAndNamespaceId(Collections.singletonList(selector.getId()), SYS_DEFAULT_NAMESPACE_ID))
+                .willReturn(1);
+
+        assertEquals(1, selectorService.deleteByNamespaceId(ids, SYS_DEFAULT_NAMESPACE_ID));
+
+        verify(selectorMapper).selectByIdSetAndNamespaceId(new TreeSet<>(ids), SYS_DEFAULT_NAMESPACE_ID);
+        verify(selectorMapper).deleteByIdsAndNamespaceId(Collections.singletonList(selector.getId()), SYS_DEFAULT_NAMESPACE_ID);
+        verify(selectorMapper, never()).deleteByIds(any());
+    }
+
+    @Test
+    public void testEmptyBatchDeletionShortCircuitsWithoutSql() {
+        assertEquals(0, selectorService.deleteByNamespaceId(Collections.emptyList(), SYS_DEFAULT_NAMESPACE_ID));
+        assertEquals(0, selectorService.deleteForRegistration(Collections.emptyList(), SYS_DEFAULT_NAMESPACE_ID));
+
+        verifyNoInteractions(pluginDataPermissionChecker, selectorMapper, pluginMapper, selectorEventPublisher);
+    }
+
+    @Test
+    public void testForeignOnlyBatchDeletionIsAuthorizedThenSilentlySkipped() {
+        final List<String> ids = Collections.singletonList("foreign-selector");
+        given(selectorMapper.selectByIdSetAndNamespaceId(new TreeSet<>(ids), SYS_DEFAULT_NAMESPACE_ID))
+                .willReturn(Collections.emptyList());
+
+        assertEquals(0, selectorService.deleteByNamespaceId(ids, SYS_DEFAULT_NAMESPACE_ID));
+
+        verify(pluginDataPermissionChecker).checkDeleteSelectors(ids);
+        verify(selectorMapper, never()).deleteByIdsAndNamespaceId(any(), any());
+        verify(selectorEventPublisher, never()).onDeleted(any(), any());
+    }
+
+    @Test
+    public void testMixedBatchDeletionSkipsTheForeignNamespaceSelector() {
+        final SelectorDO scopedSelector = buildSelectorDO();
+        final PluginDO scopedPlugin = buildPluginDO();
+        final List<String> ids = Arrays.asList(scopedSelector.getId(), "foreign-selector");
+        given(selectorMapper.selectByIdSetAndNamespaceId(new TreeSet<>(ids), SYS_DEFAULT_NAMESPACE_ID))
+                .willReturn(Collections.singletonList(scopedSelector));
+        given(pluginMapper.selectByIds(Collections.singletonList(scopedSelector.getPluginId())))
+                .willReturn(Collections.singletonList(scopedPlugin));
+        given(selectorMapper.deleteByIdsAndNamespaceId(Collections.singletonList(scopedSelector.getId()), SYS_DEFAULT_NAMESPACE_ID))
+                .willReturn(1);
+
+        assertEquals(1, selectorService.deleteByNamespaceId(ids, SYS_DEFAULT_NAMESPACE_ID));
+
+        verify(pluginDataPermissionChecker).checkDeleteSelectors(ids);
+        verify(selectorMapper).deleteByIdsAndNamespaceId(Collections.singletonList(scopedSelector.getId()), SYS_DEFAULT_NAMESPACE_ID);
+        verify(selectorEventPublisher).onDeleted(Collections.singletonList(scopedSelector), Collections.singletonList(scopedPlugin));
     }
 
     @Test
@@ -301,16 +360,17 @@ public final class SelectorServiceTest {
         verify(selectorMapper, never()).insertSelective(any());
         verify(selectorMapper, never()).updateSelective(any());
         verify(selectorMapper, never()).updateEnable(anyString(), any());
-        verify(selectorMapper, never()).deleteByIds(any());
+        verify(selectorMapper, never()).deleteByIdsAndNamespaceId(any(), any());
     }
 
     @Test
     public void testDeleteForRegistrationSkipsPluginDataPermissionCheck() {
         final SelectorDO selector = buildSelectorDO();
         final List<String> ids = Collections.singletonList(selector.getId());
-        given(selectorMapper.selectByIdSet(new TreeSet<>(ids))).willReturn(Collections.singletonList(selector));
+        given(selectorMapper.selectByIdSetAndNamespaceId(new TreeSet<>(ids), SYS_DEFAULT_NAMESPACE_ID))
+                .willReturn(Collections.singletonList(selector));
         given(pluginMapper.selectByIds(Collections.singletonList(selector.getPluginId()))).willReturn(Collections.singletonList(buildPluginDO()));
-        given(selectorMapper.deleteByIds(ids)).willReturn(1);
+        given(selectorMapper.deleteByIdsAndNamespaceId(ids, SYS_DEFAULT_NAMESPACE_ID)).willReturn(1);
 
         assertEquals(1, selectorService.deleteForRegistration(ids, SYS_DEFAULT_NAMESPACE_ID));
 
@@ -321,10 +381,11 @@ public final class SelectorServiceTest {
     @Test
     public void testDeleteResolvesDiscoveryPluginNameWhenBatchLookupMisses() {
         SelectorDO selector = buildSelectorDO();
-        given(selectorMapper.selectByIdSet(Collections.singleton(selector.getId()))).willReturn(Collections.singletonList(selector));
+        given(selectorMapper.selectByIdSetAndNamespaceId(Collections.singleton(selector.getId()), SYS_DEFAULT_NAMESPACE_ID))
+                .willReturn(Collections.singletonList(selector));
         given(pluginMapper.selectByIds(Collections.singletonList(selector.getPluginId()))).willReturn(Collections.emptyList());
         given(pluginMapper.selectById(selector.getPluginId())).willReturn(buildPluginDO());
-        given(selectorMapper.deleteByIds(Collections.singletonList(selector.getId()))).willReturn(1);
+        given(selectorMapper.deleteByIdsAndNamespaceId(Collections.singletonList(selector.getId()), SYS_DEFAULT_NAMESPACE_ID)).willReturn(1);
 
         selectorService.deleteByNamespaceId(Collections.singletonList(selector.getId()), SYS_DEFAULT_NAMESPACE_ID);
 
@@ -339,10 +400,11 @@ public final class SelectorServiceTest {
         discovery.setDiscoveryType("local");
         discovery.setPluginName("test");
         SelectorDO selector = buildSelectorDO();
-        given(selectorMapper.selectByIdSet(Collections.singleton(selector.getId()))).willReturn(Collections.singletonList(selector));
+        given(selectorMapper.selectByIdSetAndNamespaceId(Collections.singleton(selector.getId()), SYS_DEFAULT_NAMESPACE_ID))
+                .willReturn(Collections.singletonList(selector));
         given(pluginMapper.selectByIds(Collections.singletonList(selector.getPluginId()))).willReturn(Collections.emptyList());
         given(discoveryMapper.selectById("1")).willReturn(discovery);
-        given(selectorMapper.deleteByIds(Collections.singletonList(selector.getId()))).willReturn(1);
+        given(selectorMapper.deleteByIdsAndNamespaceId(Collections.singletonList(selector.getId()), SYS_DEFAULT_NAMESPACE_ID)).willReturn(1);
 
         assertEquals(1, selectorService.deleteByNamespaceId(Collections.singletonList(selector.getId()), SYS_DEFAULT_NAMESPACE_ID));
 
@@ -353,7 +415,8 @@ public final class SelectorServiceTest {
     @Test
     public void testDeleteRejectsDiscoveryWithoutPluginName() {
         SelectorDO selector = buildSelectorDO();
-        given(selectorMapper.selectByIdSet(Collections.singleton(selector.getId()))).willReturn(Collections.singletonList(selector));
+        given(selectorMapper.selectByIdSetAndNamespaceId(Collections.singleton(selector.getId()), SYS_DEFAULT_NAMESPACE_ID))
+                .willReturn(Collections.singletonList(selector));
         given(pluginMapper.selectByIds(Collections.singletonList(selector.getPluginId()))).willReturn(Collections.emptyList());
 
         ShenyuAdminException exception = assertThrows(ShenyuAdminException.class,
@@ -363,7 +426,7 @@ public final class SelectorServiceTest {
         assertTrue(exception.getMessage().contains("No selectors in this batch were deleted"));
         verifyNoInteractions(discoveryProcessor, selectorEventPublisher);
         verify(discoveryHandlerMapper, never()).delete(any());
-        verify(selectorMapper, never()).deleteByIds(any());
+        verify(selectorMapper, never()).deleteByIdsAndNamespaceId(any(), any());
     }
 
     @Test
@@ -373,7 +436,8 @@ public final class SelectorServiceTest {
         second.setId("other-selector");
         second.setPluginId("missing-plugin");
         List<String> ids = Arrays.asList(first.getId(), second.getId());
-        given(selectorMapper.selectByIdSet(new TreeSet<>(ids))).willReturn(Arrays.asList(first, second));
+        given(selectorMapper.selectByIdSetAndNamespaceId(new TreeSet<>(ids), SYS_DEFAULT_NAMESPACE_ID))
+                .willReturn(Arrays.asList(first, second));
         given(pluginMapper.selectByIds(Arrays.asList(first.getPluginId(), second.getPluginId()))).willReturn(Collections.singletonList(buildPluginDO()));
 
         ShenyuAdminException exception = assertThrows(ShenyuAdminException.class, () -> selectorService.deleteByNamespaceId(ids, SYS_DEFAULT_NAMESPACE_ID));
@@ -382,7 +446,7 @@ public final class SelectorServiceTest {
 
         verifyNoInteractions(discoveryProcessor, selectorEventPublisher);
         verify(discoveryHandlerMapper, never()).delete(any());
-        verify(selectorMapper, never()).deleteByIds(any());
+        verify(selectorMapper, never()).deleteByIdsAndNamespaceId(any(), any());
     }
 
     @Test
