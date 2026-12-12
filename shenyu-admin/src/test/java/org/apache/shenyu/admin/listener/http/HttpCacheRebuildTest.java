@@ -218,6 +218,52 @@ class HttpCacheRebuildTest {
     }
 
     @Test
+    void firstUnchangedResyncKeepsAnAlreadyCurrentClientWaiting() throws Exception {
+        for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
+            listener.seedCache(group, "a");
+        }
+        commit("1", "a", "same");
+        tasks.remove().run();
+        scheduler().submit(() -> { }).get(5, TimeUnit.SECONDS);
+
+        final AsyncContext waiting = currentClient("a");
+        scheduler().submit(() -> { }).get(5, TimeUnit.SECONDS);
+        event(rule("1", "a", "same"), DataEventTypeEnum.UPDATE);
+        tasks.remove().run();
+        scheduler().submit(() -> { }).get(5, TimeUnit.SECONDS);
+        verify(waiting, never()).complete();
+
+        commit("2", "a", "next");
+        tasks.remove().run();
+        scheduler().submit(() -> { }).get(5, TimeUnit.SECONDS);
+        verify(waiting).complete();
+    }
+
+    @Test
+    void unchangedPluginNotificationKeepsClientListeningForTheNextRule() throws Exception {
+        AsyncContext waiting = client("a");
+        scheduler().submit(listener.new DataChangeTask(ConfigGroupEnum.PLUGIN, "a")).get(5, TimeUnit.SECONDS);
+        verify(waiting, never()).complete();
+        commit("1", "a", "new-route");
+        tasks.remove().run();
+        scheduler().submit(() -> { }).get(5, TimeUnit.SECONDS);
+        verify(waiting).complete();
+        assertTrue(((MockHttpServletResponse) waiting.getResponse()).getContentAsString().contains("RULE"));
+    }
+
+    @Test
+    void delayedNotificationOnlyWakesClientsMissingThePublishedGroup() throws Exception {
+        final AsyncContext behind = client("a");
+        scheduler().submit(() -> { }).get(5, TimeUnit.SECONDS);
+        listener.updateCache(ConfigGroupEnum.RULE, () -> List.of(rule("1", "a", "new-route")), "a");
+        AsyncContext current = currentClient("a");
+        scheduler().submit(listener.new DataChangeTask(ConfigGroupEnum.RULE, "a")).get(5, TimeUnit.SECONDS);
+        verify(behind).complete();
+        verify(current, never()).complete();
+        assertEquals(1, listener.getClientsMap().get("a").size());
+    }
+
+    @Test
     void unchangedDigestPreservesVersion() {
         commit("1", "a", "same");
         tasks.remove().run();
