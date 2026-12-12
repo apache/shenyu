@@ -17,7 +17,7 @@
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {spawnSync} from 'node:child_process';
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {test} from 'node:test';
 
@@ -190,30 +190,138 @@ test('ignores edits and ordinary issues', async () => {
     }
 });
 
-test('legacy issue manager handles reverse labels and delegates every PR command', t => {
+function runIssueManager(t, event, permission = 'read') {
     const directory = mkdtempSync(join(root, '.pr-comment-test-'));
     t.after(() => rmSync(directory, {recursive: true, force: true}));
     const eventPath = join(directory, 'event.json');
-    const harness = 'curl() { printf "%s\\n" "$*"; }; export -f curl; bash -x actions/scripts/issue-manager.sh';
-    for (const isPr of [true, false]) {
-        writeFileSync(eventPath, JSON.stringify({
-            action: 'created',
-            issue: {number: 42, ...(isPr ? {pull_request: {}} : {})},
-            comment: {body: '/assign @alice\n/close\n/lgtm\n/cc @bob\n/hold\n/unhold\n/unlgtm', user: {login: 'contributor'}},
-        }));
-        const result = spawnSync('bash', ['-c', harness], {
-            cwd: root,
-            encoding: 'utf8',
-            env: {...process.env, GITHUB_TOKEN: 'test-token', GITHUB_EVENT_PATH: eventPath, GITHUB_REPOSITORY: 'apache/shenyu'},
-        });
-        assert.equal(result.status, 0, result.stderr);
-        const requests = result.stderr.split('\n').filter(line => /^\++ curl /.test(line));
-        assert.equal(requests.length, isPr ? 0 : 7, result.stderr);
-        if (!isPr) {
-            assert.ok(requests.some(request => request.includes('/labels/lgtm')));
-            assert.ok(requests.some(request => request.includes('/labels/hold')));
-            assert.ok(requests.some(request => request.includes('-X DELETE') && request.includes('/labels/hold')));
-            assert.ok(requests.some(request => request.includes('-X DELETE') && request.includes('/labels/lgtm')));
-        }
-    }
+    const logPath = join(directory, 'curl.log');
+    writeFileSync(eventPath, JSON.stringify(event));
+    writeFileSync(logPath, '');
+    const harness = [
+        'curl() {',
+        '  printf "%s\\n" "$*" >> "$MOCK_CURL_LOG"',
+        '  case "$*" in',
+        '    *"/collaborators/"*"/permission"*)',
+        '      if [ "$MOCK_PERMISSION" = "__FAIL__" ]; then return 22; fi',
+        '      printf "{\\"permission\\":\\"%s\\"}\\n" "$MOCK_PERMISSION"',
+        '      ;;',
+        '  esac',
+        '}',
+        'export -f curl',
+        'bash actions/scripts/issue-manager.sh',
+    ].join('\n');
+    const result = spawnSync('bash', ['-c', harness], {
+        cwd: root,
+        encoding: 'utf8',
+        env: {
+            ...process.env,
+            GITHUB_TOKEN: 'test-token',
+            GITHUB_EVENT_PATH: eventPath,
+            GITHUB_REPOSITORY: 'apache/shenyu',
+            MOCK_CURL_LOG: logPath,
+            MOCK_PERMISSION: permission,
+        },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const requests = readFileSync(logPath, 'utf8').split('\n').filter(Boolean);
+    return {requests, stderr: result.stderr};
+}
+
+test('legacy issue manager delegates PR commands and enforces collaborator permissions on issues', t => {
+    const body = '/assign @alice\n/close\n/lgtm\n/cc @bob\n/hold\n/unhold\n/unlgtm';
+    const prRun = runIssueManager(t, {
+        action: 'created',
+        issue: {number: 42, user: {login: 'author'}, pull_request: {}},
+        comment: {body, user: {login: 'maintainer'}},
+    }, 'write');
+    assert.equal(prRun.requests.length, 0);
+
+    const triageRun = runIssueManager(t, {
+        action: 'created',
+        issue: {number: 42, user: {login: 'author'}},
+        comment: {body, user: {login: 'triager'}},
+    }, 'triage');
+    const mutations = triageRun.requests.filter(request => !request.includes('/collaborators/'));
+    assert.equal(triageRun.requests.filter(request => request.includes('/collaborators/')).length, 1);
+    assert.equal(mutations.length, 7);
+    assert.ok(mutations.some(request => request.includes('/labels') && request.includes('"lgtm"')));
+    assert.ok(mutations.some(request => request.includes('/labels') && request.includes('"hold"')));
+    assert.ok(mutations.some(request => request.includes('-X DELETE') && request.includes('/labels/hold')));
+    assert.ok(mutations.some(request => request.includes('-X DELETE') && request.includes('/labels/lgtm')));
+});
+
+test('legacy issue manager blocks unauthorized commands, protected labels, and fenced code blocks', t => {
+    const unauthorized = runIssueManager(t, {
+        action: 'created',
+        issue: {number: 42, user: {login: 'author'}},
+        comment: {
+            body: [
+                '/assign',
+                '/assign @other',
+                '/approve',
+                '/lgtm',
+                '/hold',
+                '/remove bug',
+                '/close',
+                '/lock',
+                '/milestone 5',
+                '/cc @bob',
+            ].join('\n'),
+            user: {login: 'contributor'},
+        },
+    }, 'read');
+    const unauthorizedMutations = unauthorized.requests.filter(request => !request.includes('/collaborators/'));
+    assert.equal(unauthorizedMutations.length, 2);
+    assert.ok(unauthorizedMutations.some(request => request.includes('/assignees') && request.includes('"contributor"')));
+    assert.ok(unauthorizedMutations.some(request => request.includes('/comments') && request.includes('cc: @bob')));
+
+    const authorClose = runIssueManager(t, {
+        action: 'created',
+        issue: {number: 42, user: {login: 'Author'}},
+        comment: {body: '/close\n/reopen', user: {login: 'author'}},
+    }, 'read');
+    assert.equal(authorClose.requests.length, 2);
+
+    const triageRestricted = runIssueManager(t, {
+        action: 'created',
+        issue: {number: 42, user: {login: 'author'}},
+        comment: {
+            body: [
+                '/approve',
+                '/lock',
+                '/remove status: accepted',
+                '/remove status : proposal',
+                '/remove issuespec:required',
+                '/remove issue-spec/proposal',
+                '/remove policy: unverified-ai',
+                '/remove needs-issue',
+                '/remove bug',
+                '```',
+                '/hold',
+                '```',
+            ].join('\n'),
+            user: {login: 'triager'},
+        },
+    }, 'triage');
+    const triageMutations = triageRestricted.requests.filter(request => !request.includes('/collaborators/'));
+    assert.equal(triageMutations.length, 1);
+    assert.ok(triageMutations[0].includes('-X DELETE') && triageMutations[0].includes('/labels/bug'));
+
+    const writeAllowed = runIssueManager(t, {
+        action: 'created',
+        issue: {number: 42, user: {login: 'author'}},
+        comment: {body: '/approve\n/lock\n/remove status: accepted', user: {login: 'committer'}},
+    }, 'write');
+    const writeMutations = writeAllowed.requests.filter(request => !request.includes('/collaborators/'));
+    assert.equal(writeMutations.length, 2);
+    assert.ok(writeMutations.some(request => request.includes('/labels') && request.includes('"approved"')));
+    assert.ok(writeMutations.some(request => request.includes('/lock')));
+
+    const failedLookup = runIssueManager(t, {
+        action: 'created',
+        issue: {number: 42, user: {login: 'author'}},
+        comment: {body: '/approve\n/remove bug', user: {login: 'committer'}},
+    }, '__FAIL__');
+    const failedMutations = failedLookup.requests.filter(request => !request.includes('/collaborators/'));
+    assert.equal(failedMutations.length, 0);
 });
