@@ -972,8 +972,7 @@ public class ShenyuStreamableHttpServerTransportProvider implements McpServerTra
                 stateField.setAccessible(true);
                 final Object stateValue = stateField.get(session);
                 if (Objects.nonNull(stateValue)) {
-                    final String stateStr = stateValue.toString().toLowerCase();
-                    final boolean isInitialized = stateStr.contains("init") && !stateStr.contains("uninit");
+                    final boolean isInitialized = isInitializedStateName(stateValue.toString());
                     LOGGER.debug("Session {} state value: {} (initialized: {})", sessionId, stateValue, isInitialized);
                     return isInitialized;
                 }
@@ -1044,7 +1043,7 @@ public class ShenyuStreamableHttpServerTransportProvider implements McpServerTra
                 if (Objects.nonNull(stateValue) && stateValue.getClass().isEnum()) {
                     // Try to find INITIALIZED enum value
                     for (Object enumConstant : stateValue.getClass().getEnumConstants()) {
-                        if (enumConstant.toString().toLowerCase().contains("init") && !enumConstant.toString().toLowerCase().contains("uninit")) {
+                        if (isInitializedStateName(enumConstant.toString())) {
                             stateField.set(session, enumConstant);
                             LOGGER.debug("Successfully set session {} state to {} via reflection", sessionId, enumConstant);
                             break;
@@ -1057,6 +1056,18 @@ public class ShenyuStreamableHttpServerTransportProvider implements McpServerTra
         } catch (Exception e) {
             LOGGER.error("Error completing handshake for session {}: {}", sessionId, e.getMessage(), e);
         }
+    }
+
+    /**
+     * Tells an initialized session state from its name, for a session layout that names its states. The SDK pinned
+     * here keeps the state as a number, whose name never contains {@code init}.
+     *
+     * @param stateName the name of a session state
+     * @return true if the name contains {@code init} and not {@code uninit}, so {@code INITIALIZING} counts as well
+     */
+    static boolean isInitializedStateName(final String stateName) {
+        final String folded = stateName.toLowerCase(Locale.ROOT);
+        return folded.contains("init") && !folded.contains("uninit");
     }
 
     /** Response and close signal belonging to one subscribed HTTP request, never just to an RPC id. */

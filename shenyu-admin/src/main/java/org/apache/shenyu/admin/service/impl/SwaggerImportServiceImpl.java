@@ -59,6 +59,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -209,7 +210,8 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
                 tool.setToolName(operation.getOperationId());
                 tool.setEnable(true);
                 PathItem.HttpMethod httpMethod = opEntry.getKey();
-                tool.setMethod(httpMethod.name().toLowerCase());
+                // The gateway reads the method back with HttpMethod.valueOf, which knows ASCII names only
+                tool.setMethod(httpMethod.name().toLowerCase(Locale.ROOT));
 
                 // one entry per operation: a shared path-keyed map would keep only the last HTTP method
                 Map<String, ShenyuMcpTool> toolMap = new HashMap<>();
