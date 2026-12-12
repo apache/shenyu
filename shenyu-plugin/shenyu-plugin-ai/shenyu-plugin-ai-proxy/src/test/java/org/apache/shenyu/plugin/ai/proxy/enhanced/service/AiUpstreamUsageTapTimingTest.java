@@ -23,6 +23,7 @@ import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.common.metrics.AiTerminalEvent;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiUpstreamBodyObserver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiUpstreamUsageTap;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
@@ -40,8 +41,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The upstream side tap is the only place that sees the raw upstream bytes, so it is the only
- * place that can observe the first upstream byte boundary.
+ * The first upstream byte boundary is observed on the raw upstream body, independently of the
+ * usage inspection, so it is reported for every response and not only for the inspectable ones.
  */
 class AiUpstreamUsageTapTimingTest {
 
@@ -89,8 +90,9 @@ class AiUpstreamUsageTapTimingTest {
         final AiUpstreamResponse response = new AiUpstreamResponse(200, headers, Flux.fromIterable(chunks));
         // the executor records the upstream status when the headers arrive, before the body is read
         attempt.status(200);
+        final AiUpstreamResponse observed = AiUpstreamBodyObserver.observe(response, attempt);
         StepVerifier.create(new AiUpstreamUsageTap(attempt, headers, true, "openai-chat", true)
-                .attach(response).getBody().then()).verifyComplete();
+                .attach(observed).getBody().then()).verifyComplete();
         attempt.finish(SignalType.ON_COMPLETE, null);
         observation.finish(SignalType.ON_COMPLETE, 200);
         return sink;

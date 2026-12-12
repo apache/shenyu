@@ -221,9 +221,16 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
         response.setStatusCode(HttpStatusCode.valueOf(upstream.getStatusCode()));
         AiPassthroughRequest.copyEndToEndHeaders(upstream.getHeaders(), response.getHeaders());
         // the response bytes cross into the downstream write path here: this is the gateway-side
-        // handover, not the moment the client receives them, which the gateway cannot observe
-        observation.downstreamFlushed();
-        Flux<DataBuffer> body = upstream.getBody().map(bytes -> response.bufferFactory().wrap(bytes))
+        // handover, not the moment the client receives them, which the gateway cannot observe.
+        // It is recorded when the first non-empty chunk actually enters the write path, because a
+        // response that carries no byte was never handed over.
+        Flux<DataBuffer> body = upstream.getBody()
+                .doOnNext(bytes -> {
+                    if (bytes.length > 0) {
+                        observation.downstreamFlushed();
+                    }
+                })
+                .map(bytes -> response.bufferFactory().wrap(bytes))
                 .doOnDiscard(DataBuffer.class, DataBufferUtils::release)
                 .doOnCancel(observation::downstreamDisconnected);
         // the body subscription and the outer writing publisher terminate independently: the first
