@@ -23,6 +23,8 @@ Related AI Proxy orchestration and extension contract planning artifacts:
 - Proposal: https://github.com/apache/shenyu/issues/8465
 - Design: https://github.com/apache/shenyu/issues/8466
 - Implement: https://github.com/apache/shenyu/issues/8467
+- SPEC: `SPEC-8465006`
+- TASK: `TASK-8466006`
 
 Those artifacts define the orchestration contract: how a request is planned, how
 attempts execute and how retry, fallback and commitment behave. They do not
@@ -32,7 +34,7 @@ and it changes no attempt decision and no retry policy.
 
 ## Requirements
 
-### Requirement: The transport checks the request before the attempt is registered
+### Requirement: Refuse unsendable requests before attempt registration
 
 The AI Proxy transport MUST check whether a request can be sent BEFORE the
 forwarding attempt is registered, and MUST refuse a request that cannot be
@@ -52,7 +54,7 @@ A method that is present but that the upstream does not know MUST still be
 sent, because the upstream answer to such a method is an upstream fact rather
 than a local refusal.
 
-### Requirement: The refusal is reported as an outcome and reaches neither retry nor fallback
+**The refusal is reported as an outcome and reaches neither retry nor fallback**
 
 A refusal MUST be reported to the caller as an attempt outcome rather than as an
 error signal, so the retry classification never sees it.
@@ -65,7 +67,7 @@ again after a refusal.
 A request that the gateway refused locally MUST therefore be absent from the
 provider attempt population the reliability metrics measure.
 
-### Requirement: The refusal status distinguishes a request from a destination
+**The refusal status distinguishes a request from a destination**
 
 A request the gateway could not build at all MUST be reported as an internal
 server error, preserving the status for a missing method.
@@ -77,7 +79,7 @@ A request that declares no HTTP method at all belongs to the first case. A
 method that is present but unusable belongs to the second case, because the
 method is part of the address the gateway had to send.
 
-### Requirement: The request size limit keeps its own status
+**The request size limit keeps its own status**
 
 A request whose body exceeds the transport size limit MUST be refused with the
 status the gateway already reported for a request that is too large, even when
@@ -87,22 +89,11 @@ The size check MUST run before the method and the destination checks, so the
 order of the refusals does not change the reported status of a request that is
 both too large and unsendable.
 
-### Requirement: A request without headers is sent
+**A request without headers is sent**
 
 An absent header map MUST be read as an empty one, and the request MUST be
 sent. Headers are optional for an upstream request.
 
-## Out of scope
-
-- The upstream request content itself, which the provider builds through the
-  public extension point and the gateway does not validate
-- The protocol shape of the upstream answer, which stays a protocol failure
-- The retry, fallback and budget semantics, which the orchestration contract
-  already defines
-- The attempt timing boundaries, which report the first byte and the first content output
-- The fallback transition facts, which report where a request went and why
-
-## Scenarios
 
 #### Scenario: A request with no method is refused before any attempt
 
@@ -153,3 +144,16 @@ sent. Headers are optional for an upstream request.
 - **WHEN** a request reaches the upstream and does not retry
 - **THEN** the request produces one attempt record
 - **AND** that attempt is the first attempt of the request
+
+## Out of scope
+
+- The upstream request content itself, which the provider builds through the
+  public extension point and the gateway does not validate
+- The protocol shape of the upstream answer, which stays a protocol failure
+- The retry, fallback and budget semantics, which the orchestration contract
+  already defines
+- The attempt timing boundaries, which report the first byte and the first content output
+- The fallback transition facts, which report where a request went and why
+
+Source SPEC comments:
+- https://github.com/apache/shenyu/issues/8465#issuecomment-7648592277
