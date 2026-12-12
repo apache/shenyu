@@ -17,12 +17,15 @@
 
 package org.apache.shenyu.admin.model.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonInclude.Include;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import org.apache.shenyu.admin.mapper.NamespaceMapper;
 import org.apache.shenyu.admin.validation.annotation.Existed;
 
 import java.io.Serializable;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -86,6 +89,24 @@ public class DiscoveryVO implements Serializable {
      * discoveryRel.
      */
     private DiscoveryRelVO discoveryRel;
+
+    /**
+     * discoveryHandlerList.
+     *
+     * <p>Every handler row of the discovery, one for each proxy selector that uses it. Only the configuration
+     * export fills it. Entry i belongs to entry i of {@link #discoveryRelList}; {@link #discoveryHandler} and
+     * {@link #discoveryRel} are the first pair, for readers of the archive layout that has no lists.
+     */
+    @JsonInclude(Include.NON_EMPTY)
+    private List<DiscoveryHandlerVO> discoveryHandlerList;
+
+    /**
+     * discoveryRelList.
+     *
+     * <p>The relation of each entry of {@link #discoveryHandlerList}, in the same order.
+     */
+    @JsonInclude(Include.NON_EMPTY)
+    private List<DiscoveryRelVO> discoveryRelList;
 
     /**
      * get id.
@@ -246,6 +267,38 @@ public class DiscoveryVO implements Serializable {
     }
 
     /**
+     * Get discoveryHandlerList.
+     * @return discoveryHandlerList
+     */
+    public List<DiscoveryHandlerVO> getDiscoveryHandlerList() {
+        return discoveryHandlerList;
+    }
+
+    /**
+     * Set discoveryHandlerList.
+     * @param discoveryHandlerList discoveryHandlerList
+     */
+    public void setDiscoveryHandlerList(final List<DiscoveryHandlerVO> discoveryHandlerList) {
+        this.discoveryHandlerList = discoveryHandlerList;
+    }
+
+    /**
+     * Get discoveryRelList.
+     * @return discoveryRelList
+     */
+    public List<DiscoveryRelVO> getDiscoveryRelList() {
+        return discoveryRelList;
+    }
+
+    /**
+     * Set discoveryRelList.
+     * @param discoveryRelList discoveryRelList
+     */
+    public void setDiscoveryRelList(final List<DiscoveryRelVO> discoveryRelList) {
+        this.discoveryRelList = discoveryRelList;
+    }
+
+    /**
      * get namespaceId.
      *
      * @return namespaceId
@@ -281,11 +334,14 @@ public class DiscoveryVO implements Serializable {
                 && Objects.equals(props, that.props)
                 && Objects.equals(discoveryHandler, that.discoveryHandler)
                 && Objects.equals(discoveryRel, that.discoveryRel)
+                && Objects.equals(discoveryHandlerList, that.discoveryHandlerList)
+                && Objects.equals(discoveryRelList, that.discoveryRelList)
                 && Objects.equals(namespaceId, that.namespaceId);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(id, discoveryName, discoveryType, level, serverList, pluginName, props, discoveryHandler, discoveryRel, namespaceId);
+        return Objects.hash(id, discoveryName, discoveryType, level, serverList, pluginName, props, discoveryHandler, discoveryRel,
+                discoveryHandlerList, discoveryRelList, namespaceId);
     }
 }
