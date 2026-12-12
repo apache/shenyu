@@ -632,12 +632,14 @@ Protocol-invalid responses and other HTTP rejections remain cached until the
 client is replaced. Failed business requests are never replayed by recovery.
 
 An idle session is reclaimed before its next use after five minutes. Its bounded
-DELETE is shared by concurrent operations and retried at most twice across later
-operations. After exhaustion, subsequent calls continue without another DELETE
-attempt. The per-client `exhaustedCleanupCount()` diagnostic is available only to
-direct callers holding a `RequestScopedMcpClient` instance. Catalog-level diagnostics
-expose whole-client cleanup failures. Whole-client shutdown separately
-attempts both the active and abandoned bindings. Concurrent shutdown subscribers share
+DELETE is shared by concurrent operations with at most two attempts per abandoned
+binding during normal traffic. Exhausting one binding's budget does not disable
+idle expiry for its replacement. The client keeps only the most recently exhausted
+binding for shutdown. Earlier exhausted sessions depend on remote expiry.
+The per-client `exhaustedCleanupCount()` diagnostic is available only to direct
+callers holding a `RequestScopedMcpClient` instance. Catalog-level diagnostics
+expose whole-client cleanup failures. Shutdown attempts each distinct active,
+pending and retained binding. Concurrent shutdown subscribers share
 an attempt, and a failed shutdown can be retried. HTTP 404 during cleanup is accepted
 because the remote session may already be gone. No request context or Agent identity
 is attached to recovery requests.
@@ -666,25 +668,14 @@ operator; the gateway does not assume affinity or a session store.
 
 ### Legacy inbound session acceptance boundary
 
-Outbound recovery does not complete the legacy inbound session-level portion of
-#7954. The ShenYu-owned `ShenyuStreamableHttpServerTransportProvider` retains
-initialized sessions in a local map; `ShenyuSseServerTransportProvider` retains
-each connected SSE session separately. Neither currently exposes an enforced
-maximum session count or a healthy-session idle TTL. The SDK's own servlet
-transport is a third ownership boundary, not the implementation of these two
-WebFlux providers. Request cancellation and output-stall detection must not be
-presented as session capacity or idle reclamation.
-
-The independent #8195 / PR #8350 work owns pending SSE output bounds and
-slow-consumer termination. It explicitly keeps a healthy session with no pending
-output alive. Reuse that terminal owner after its interface is accepted rather
-than adding a competing close timer in the SSE provider. The remaining #7954
-work must enforce concurrent session creation atomically, release capacity once
-on all close paths, expire only eligible idle sessions without disrupting active
-operations, and test both entry points, failed creation and shutdown races.
-Deployment remains single-instance or externally managed affinity/session state;
-no distributed session routing is supplied by this recovery PR. These are
-outstanding acceptance items, not implemented guarantees.
+The ShenYu WebFlux Streamable HTTP and SSE providers support separate per-replica
+session limits and idle expiry under `shenyu.plugins.mcp.server.session` (#8469).
+Both limits default to disabled. A positive `max-sessions` requires a positive
+`idle-timeout`. See the [MCP Server configuration](../shenyu-plugin-mcp-server/README.md)
+for sweep timing, capacity and admission behavior. Pending SSE output bounds and
+slow-consumer termination are separate from healthy-session idle expiry.
+These settings do not apply to the SDK servlet or provide distributed session
+routing. Use a single replica or arrange session affinity externally.
 
 ## Resource aggregation
 
