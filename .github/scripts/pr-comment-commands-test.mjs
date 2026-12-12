@@ -294,7 +294,10 @@ test('legacy issue manager blocks unauthorized commands, protected labels, and f
                 '/remove issuespec:required',
                 '/remove issue-spec/proposal',
                 '/remove policy: unverified-ai',
+                '/remove triage/confirmed',
+                '/remove TRIAGE/needs-info',
                 '/remove needs-issue',
+                '/triage',
                 '/remove bug',
                 '```',
                 '/hold',
@@ -310,7 +313,7 @@ test('legacy issue manager blocks unauthorized commands, protected labels, and f
     const writeAllowed = runIssueManager(t, {
         action: 'created',
         issue: {number: 42, user: {login: 'author'}},
-        comment: {body: '/approve\n/lock\n/remove status: accepted', user: {login: 'committer'}},
+        comment: {body: '/approve\n/lock\n/remove status: accepted\n/remove triage/confirmed', user: {login: 'committer'}},
     }, 'write');
     const writeMutations = writeAllowed.requests.filter(request => !request.includes('/collaborators/'));
     assert.equal(writeMutations.length, 2);

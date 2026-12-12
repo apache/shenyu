@@ -148,6 +148,7 @@ is_protected_label() {
   lower=$(to_lower "$(trim "$1")")
   if [[ "$lower" =~ ^(status|issuespec|policy)[[:space:]]*: ]] \
     || [[ "$lower" == issue-spec/* ]] \
+    || [[ "$lower" == triage/* ]] \
     || [[ "$lower" == "needs-issue" ]] \
     || [[ "$lower" == "issue:exempt" ]]; then
     return 0
@@ -266,7 +267,7 @@ process_command() {
     esac
   fi
   case "$line" in
-    \/accept|\/accept[[:space:]]*|\/unaccept|\/unaccept[[:space:]]*|\/confirm|\/confirm[[:space:]]*|\/unconfirm|\/unconfirm[[:space:]]*|\/classify|\/classify[[:space:]]*)
+    \/accept|\/accept[[:space:]]*|\/unaccept|\/unaccept[[:space:]]*|\/confirm|\/confirm[[:space:]]*|\/unconfirm|\/unconfirm[[:space:]]*|\/classify|\/classify[[:space:]]*|\/triage|\/triage[[:space:]]*)
       return
       ;;
     \/assign|\/assign[[:space:]]*)
