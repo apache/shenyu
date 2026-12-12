@@ -25,6 +25,7 @@ import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.handler.MetaDataHandler;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.divide.DividePlugin;
+import org.apache.shenyu.plugin.divide.DivideProfileRoutes;
 import org.apache.shenyu.plugin.divide.canary.CanaryDecisionService;
 import org.apache.shenyu.plugin.divide.canary.DefaultCanaryDecisionService;
 import org.apache.shenyu.plugin.divide.context.DivideShenyuContextDecorator;
@@ -53,12 +54,24 @@ public class DividePluginConfiguration {
      * init dividePlugin.
      *
      * @param canaryDecisionService request partition decision service
+     * @param profiles namespace profile policy
      * @param divideCircuitBreaker the gateway's upstream circuit breaker
      * @return {@linkplain DividePlugin}
      */
     @Bean
-    public ShenyuPlugin dividePlugin(final CanaryDecisionService canaryDecisionService, final UpstreamCircuitBreaker divideCircuitBreaker) {
-        return new DividePlugin(canaryDecisionService, divideCircuitBreaker);
+    public ShenyuPlugin dividePlugin(final CanaryDecisionService canaryDecisionService, final DivideProfileRoutes profiles,
+                                     final UpstreamCircuitBreaker divideCircuitBreaker) {
+        return new DividePlugin(canaryDecisionService, profiles, divideCircuitBreaker);
+    }
+
+    /**
+     * Shared namespace policy for configuration, discovery and request routing.
+     * @param config gateway configuration
+     * @return local developer routing policy
+     */
+    @Bean
+    public DivideProfileRoutes divideProfileRoutes(final ObjectProvider<ShenyuConfig> config) {
+        return new DivideProfileRoutes(config.getIfAvailable(ShenyuConfig::new).getNamespace());
     }
 
     /**
@@ -94,13 +107,14 @@ public class DividePluginConfiguration {
      * Divide plugin data handler.
      *
      * @param evidence optional diagnostic store
+     * @param profiles namespace profile policy
      * @param divideCircuitBreaker the breaker shared with the Divide plugin
      * @return the plugin data handler
      */
     @Bean
-    public PluginDataHandler dividePluginDataHandler(final ObjectProvider<DivideEligibilityEvidence> evidence,
+    public PluginDataHandler dividePluginDataHandler(final ObjectProvider<DivideEligibilityEvidence> evidence, final DivideProfileRoutes profiles,
                                                      final UpstreamCircuitBreaker divideCircuitBreaker) {
-        return new DividePluginDataHandler(evidence.getIfAvailable(), divideCircuitBreaker);
+        return new DividePluginDataHandler(evidence.getIfAvailable(), profiles, divideCircuitBreaker);
     }
 
     /**
@@ -118,11 +132,12 @@ public class DividePluginConfiguration {
      * divide discovery upstream data handler.
      *
      * @param evidence optional diagnostic store
+     * @param profiles namespace profile policy
      * @return the discovery upstream data handler
      */
     @Bean
-    public DivideUpstreamDataHandler divideUpstreamDataHandler(final ObjectProvider<DivideEligibilityEvidence> evidence) {
-        return new DivideUpstreamDataHandler(evidence.getIfAvailable());
+    public DivideUpstreamDataHandler divideUpstreamDataHandler(final ObjectProvider<DivideEligibilityEvidence> evidence, final DivideProfileRoutes profiles) {
+        return new DivideUpstreamDataHandler(evidence.getIfAvailable(), profiles);
     }
 
     /**

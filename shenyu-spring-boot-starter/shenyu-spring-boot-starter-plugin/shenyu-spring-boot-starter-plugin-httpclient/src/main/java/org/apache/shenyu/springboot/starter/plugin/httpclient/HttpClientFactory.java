@@ -24,6 +24,7 @@ import io.netty.handler.timeout.WriteTimeoutHandler;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.plugin.httpclient.ProfileHttpClientConnector;
 import org.apache.shenyu.plugin.httpclient.config.DefaultUpstreamPoolGroupRegistry;
 import org.apache.shenyu.plugin.httpclient.config.HttpClientProperties;
 import org.apache.shenyu.plugin.httpclient.config.HttpClientProperties.Pool;
@@ -44,7 +45,6 @@ import reactor.netty.resources.LoopResources;
 import reactor.netty.tcp.SslProvider;
 import reactor.netty.transport.ProxyProvider;
 
-import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 
@@ -293,7 +293,7 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
                 .exchangeStrategies(ExchangeStrategies.builder()
                         .codecs(codecs -> codecs.defaultCodecs().maxInMemorySize(maxInMemorySize))
                         .build())
-                .clientConnector(new ReactorClientHttpConnector(client))
+                .clientConnector(ProfileHttpClientConnector.create(client))
                 .build();
     }
 

@@ -25,6 +25,7 @@ import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.UniqueHeaderEnum;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
+import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.apache.shenyu.plugin.httpclient.config.UpstreamPoolGroupRegistry;
 import org.apache.shenyu.plugin.httpclient.exception.ShenyuUpstreamStatusException;
 import org.slf4j.Logger;
@@ -105,10 +106,9 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
      */
     private HttpClient resolveClient(final ServerWebExchange exchange) {
         String group = exchange.getAttribute(Constants.HTTP_POOL_GROUP);
-        if (StringUtils.isBlank(group)) {
-            return httpClient;
-        }
-        return poolGroups.httpClientFor(group);
+        HttpClient resolved = StringUtils.isBlank(group) ? httpClient : poolGroups.httpClientFor(group);
+        UpstreamRoutingContext routing = exchange.getAttribute(UpstreamRoutingContext.ATTRIBUTE);
+        return Objects.nonNull(routing) && routing.requiresMembershipCheck() ? ProfileHttpClientConnector.restrict(resolved) : resolved;
     }
 
     @Override

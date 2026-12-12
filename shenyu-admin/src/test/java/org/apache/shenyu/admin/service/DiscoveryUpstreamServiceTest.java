@@ -757,7 +757,7 @@ public final class DiscoveryUpstreamServiceTest {
             discoveryUpstreamService.updateBatch("123", Collections.singletonList(buildDiscoveryUpstreamDTO("")));
             verifyNoInteractions(discoveryProcessor);
             verify(discoveryUpstreamMapper, never()).selectByDiscoveryHandlerId(any());
-            TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+            TransactionSynchronizationManager.getSynchronizations().forEach(sync -> sync.afterCompletion(TransactionSynchronization.STATUS_COMMITTED));
             verify(discoveryProcessor).changeUpstream(any(), any());
         } finally {
             TransactionSynchronizationManager.clearSynchronization();

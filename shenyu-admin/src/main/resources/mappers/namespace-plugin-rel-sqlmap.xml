@@ -110,6 +110,12 @@
         npr.id ASC
     </select>
 
+    <select id="selectConfigForUpdate" resultType="java.lang.String" useCache="false" flushCache="true">
+        SELECT config FROM namespace_plugin_rel
+        WHERE plugin_id = #{pluginId, jdbcType=VARCHAR} AND namespace_id = #{namespaceId, jdbcType=VARCHAR}
+        FOR UPDATE
+    </select>
+
     <select id="selectByPluginIdAndNamespaceId" parameterType="java.lang.String"
             resultType="org.apache.shenyu.admin.model.vo.NamespacePluginVO">
         SELECT

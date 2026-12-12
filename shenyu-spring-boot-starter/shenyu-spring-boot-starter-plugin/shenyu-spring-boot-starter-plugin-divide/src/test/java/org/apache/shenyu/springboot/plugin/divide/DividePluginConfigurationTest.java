@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.springboot.plugin.divide;
 
+import org.apache.shenyu.common.config.ShenyuConfig;
+import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.context.ShenyuContextDecorator;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
@@ -74,6 +77,29 @@ public class DividePluginConfigurationTest {
                 assertThat(properties.getHalfOpenWait()).isEqualTo(Duration.ofSeconds(10));
             }
         );
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void deletingSelectorClearsOnlyItsGatewayBreakerState(final boolean diagnostics) {
+        applicationContextRunner.withBean(ShenyuConfig.class, ShenyuConfig::new)
+                .withPropertyValues("shenyu.diagnostics.enabled=" + diagnostics, "shenyu.upstream-circuit-breaker.failure-threshold=1")
+                .run(context -> {
+                    UpstreamCircuitBreaker breaker = context.getBean(UpstreamCircuitBreaker.class);
+                    SelectorData selector = new SelectorData();
+                    selector.setId("profile-users");
+                    Upstream upstream = Upstream.builder().protocol("http://").url("personal:8080").build();
+                    String removed = UpstreamCircuitBreaker.buildKey(selector.getId(), upstream);
+                    String retained = UpstreamCircuitBreaker.buildKey("profile-users-other", upstream);
+                    breaker.recordFailure(removed);
+                    breaker.recordFailure(retained);
+                    assertThat(breaker.isRequestAllowed(removed)).isFalse();
+
+                    context.getBean("dividePluginDataHandler", PluginDataHandler.class).removeSelector(selector);
+
+                    assertThat(breaker.isRequestAllowed(removed)).isTrue();
+                    assertThat(breaker.isRequestAllowed(retained)).isFalse();
+                });
     }
 
     @Test
