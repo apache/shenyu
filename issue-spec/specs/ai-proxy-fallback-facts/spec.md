@@ -54,7 +54,7 @@ The facts MUST be reported on the attempt that was actually started as the
 fallback. A fallback target that was configured or proposed but never started
 MUST NOT be reported as a transition, and MUST NOT produce an attempt record.
 
-**The failed attempt reports no transition**
+### Requirement: The failed attempt reports no transition
 
 The attempt that failed and caused the fallback MUST NOT report the transition.
 
@@ -64,7 +64,7 @@ the transition there would either invent a target or report a partial one. The
 failed attempt therefore carries no fallback facts, and the attempt that
 actually started the fallback carries the whole transition.
 
-**The logical request reports no transition**
+### Requirement: The logical request reports no transition
 
 The logical request MUST NOT report the fallback transition.
 
@@ -77,13 +77,14 @@ fallback happened and why.
 The logical request MUST therefore leave the fallback facts absent, also when
 no fallback happened.
 
-**Unknown values stay absent**
+### Requirement: Unknown values stay absent
 
 The shared contracts MUST leave a fallback fact absent when it was not
 observed. A missing fact MUST NOT be reported as a zero, an empty string or a
 placeholder, and the audit sink MUST omit the field from its output rather
 than printing a default.
 
+## Scenarios
 
 #### Scenario: A fallback happens after an upstream status failure
 
