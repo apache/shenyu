@@ -18,13 +18,16 @@
 package org.apache.shenyu.plugin.agent.gateway.remote;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.sun.net.httpserver.HttpsServer;
 import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsExchange;
+import com.sun.net.httpserver.HttpsServer;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import javax.net.ssl.ExtendedSSLSession;
 import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 import java.net.InetSocketAddress;
@@ -37,6 +40,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.time.Duration;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
@@ -84,8 +88,13 @@ class RequestScopedMcpTlsTest {
             RequestScopedMcpClient client = RemoteServerBinding.resolve(config, routes,
                     ignored -> new RemoteServerBinding.Credential(config, "fake-tls-token"))
                     .newClient(routes.route(endpoint), context);
-            assertEquals("2025-06-18", client.initialize().block(Duration.ofSeconds(5)).protocolVersion());
-            client.closeGracefully().block(Duration.ofSeconds(5));
+            try {
+                assertEquals("2025-06-18", client.initialize().block(Duration.ofSeconds(5)).protocolVersion());
+                assertEquals("127.0.0.2", server.destination);
+                assertEquals(List.of(new SNIHostName("mcp.invalid")), server.session.getRequestedServerNames());
+            } finally {
+                client.closeGracefully().block(Duration.ofSeconds(5));
+            }
         }
     }
 
@@ -132,6 +141,10 @@ class RequestScopedMcpTlsTest {
 
         private final HttpsServer server;
 
+        private volatile String destination;
+
+        private volatile ExtendedSSLSession session;
+
         private Server(final SSLContext context) throws Exception {
             this(context, "127.0.0.1");
         }
@@ -151,6 +164,10 @@ class RequestScopedMcpTlsTest {
                     }
                     ObjectMapper json = new ObjectMapper();
                     var request = json.readTree(exchange.getRequestBody());
+                    if ("initialize".equals(request.path("method").textValue())) {
+                        destination = exchange.getLocalAddress().getAddress().getHostAddress();
+                        session = (ExtendedSSLSession) ((HttpsExchange) exchange).getSSLSession();
+                    }
                     if ("notifications/initialized".equals(request.path("method").textValue())) {
                         exchange.sendResponseHeaders(202, -1);
                         return;
