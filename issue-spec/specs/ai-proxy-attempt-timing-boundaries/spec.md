@@ -42,7 +42,7 @@ planning artifacts:
 
 ## Requirements
 
-### Requirement: The attempt reports its timing boundaries
+### Requirement: AI proxy timing boundaries and audit reporting
 
 Each upstream attempt MUST report the elapsed time from the start of that
 attempt to each timing boundary it observed: the upstream response headers and
@@ -55,7 +55,7 @@ compared with it directly.
 Each boundary MUST be reported at most once per attempt. A later boundary MUST
 NOT overwrite an earlier observation.
 
-### Requirement: The logical request reports the downstream handover boundary
+**The logical request reports the downstream handover boundary**
 
 The logical request MUST report the elapsed time from the start of the request
 to the handover of response bytes to the downstream write path.
@@ -71,7 +71,7 @@ The handover boundary MUST be reported at most once per logical request. A
 later write into the same response path MUST NOT overwrite the earlier
 observation, because it is not the handover of the response.
 
-### Requirement: The boundaries are distinguishable
+**The boundaries are distinguishable**
 
 The upstream header boundary and the upstream first byte boundary MUST be
 reported separately. The downstream handover boundary MUST be reported
@@ -85,7 +85,7 @@ The downstream handover boundary MUST be measured when the response bytes are
 handed to the downstream write path. It MUST NOT be reported as the time the
 client received the bytes, which the gateway cannot observe.
 
-### Requirement: Unknown boundaries stay absent
+**Unknown boundaries stay absent**
 
 A boundary that was not observed MUST be absent. A missing boundary MUST NOT be
 reported as a zero, and MUST NOT be reported as a successful measurement.
@@ -96,13 +96,13 @@ boundaries absent, while still reporting its attempt duration. A logical
 request that never handed a response to the downstream write path MUST leave
 the downstream handover boundary absent.
 
-### Requirement: The boundaries do not end the stream
+**The boundaries do not end the stream**
 
 Reporting a boundary MUST NOT complete the attempt, MUST NOT release the
 upstream subscription, and MUST NOT change whether the response may still be
 replayed. The stream remains active until it completes, fails or is cancelled.
 
-### Requirement: No time per token is derived from frames
+**No time per token is derived from frames**
 
 This capability MUST NOT report a time per token. A chunk, an SSE frame or a
 delta is not a token, so a per-token duration derived from them would be a
@@ -111,13 +111,13 @@ fabricated measurement.
 A time per token MAY only be derived from token evidence that the provider
 reported, and any such value MUST state its formula and its source.
 
-### Requirement: The boundaries carry no content
+**The boundaries carry no content**
 
 A reported boundary MUST NOT carry request content, response content, a
 credential, a header value, a provider name or a model name. It is a duration,
 and nothing else.
 
-### Requirement: The boundaries reach the shared audit records
+**The boundaries reach the shared audit records**
 
 An attempt audit record MUST carry the timing boundaries observed during that
 attempt. A logical audit record MUST carry the downstream handover boundary.
@@ -129,7 +129,6 @@ MUST NOT carry the attempt boundaries, because they belong to one attempt.
 A boundary that was not observed MUST be absent from the audit record. It MUST
 NOT be recorded as a zero.
 
-## Scenarios
 
 #### Scenario: A streaming attempt completes normally
 
