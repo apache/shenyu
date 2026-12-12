@@ -60,6 +60,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.any;
@@ -237,6 +238,65 @@ class AiRequestTransformerPluginTest {
         assertEquals(1, subscriptions.get());
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "application/json, , application/json",
+            "application/json;charset=ISO-8859-1;profile=original, , application/json;charset=UTF-8;profile=original",
+            "application/json;profile=original, application/json;profile=generated, application/json;profile=generated"
+    })
+    void testGeneratedHeadersReachDownstream(final String originalType, final String generatedType, final String expectedType) {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/original")
+                .contentType(MediaType.parseMediaType(originalType)).header("X-Display-Mode", "before").header("X-Obsolete", "old").body("{}"));
+        String aiResponse = "POST /translated HTTP/1.1\r\n" + (Objects.nonNull(generatedType) ? "Content-Type: " + generatedType + "\r\n" : "")
+                + "x-display-mode: after\r\nX-Tag: one\r\nX-Tag: two\r\n\r\n{\"city\":\"東京\"}";
+        RuleData rule = RuleData.builder().selectorId("test-selector-id").id("generated-headers-rule-id").build();
+        ShenyuPluginChain downstream = current -> {
+            assertEquals("/translated", current.getRequest().getURI().getPath());
+            HttpHeaders headers = current.getRequest().getHeaders();
+            assertEquals("after", headers.getFirst("X-Display-Mode"));
+            assertEquals(List.of("one", "two"), headers.get("X-Tag"));
+            assertFalse(headers.containsKey("X-Obsolete"));
+            assertEquals(MediaType.parseMediaType(expectedType), headers.getContentType());
+            return ServerRequest.create(current, HandlerStrategies.withDefaults().messageReaders()).bodyToMono(String.class)
+                    .doOnSuccess(body -> assertEquals("{\"city\":\"東京\"}", body)).then();
+        };
+
+        invokeWithModel(exchange, Flux.just(aiResponse), downstream, rule, result -> StepVerifier.create(result).verifyComplete());
+    }
+
+    @Test
+    void testAnswerWithoutHeadersKeepsOriginalHeaders() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/original")
+                .contentType(MediaType.APPLICATION_JSON).header("X-Display-Mode", "before").body("{}"));
+        RuleData rule = RuleData.builder().selectorId("test-selector-id").id("empty-headers-rule-id").build();
+        ShenyuPluginChain downstream = current -> {
+            assertEquals("before", current.getRequest().getHeaders().getFirst("X-Display-Mode"));
+            assertEquals(MediaType.APPLICATION_JSON, current.getRequest().getHeaders().getContentType());
+            return ServerRequest.create(current, HandlerStrategies.withDefaults().messageReaders()).bodyToMono(String.class)
+                    .doOnSuccess(body -> assertEquals("{\"translated\":true}", body)).then();
+        };
+        String aiResponse = "POST /translated HTTP/1.1\r\n\r\n{\"translated\":true}";
+
+        invokeWithModel(exchange, Flux.just(aiResponse), downstream, rule, result -> StepVerifier.create(result).verifyComplete());
+    }
+
+    @Test
+    void testGeneratedHeadersKeepFramingOfUnchangedBody() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/original")
+                .contentType(MediaType.TEXT_PLAIN).contentLength(5).body("hello"));
+        RuleData rule = RuleData.builder().selectorId("test-selector-id").id("unchanged-body-rule-id").build();
+        String aiResponse = "POST /original HTTP/1.1\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nX-Tag: new\r\n\r\ngenerated";
+        ShenyuPluginChain downstream = current -> {
+            HttpHeaders headers = current.getRequest().getHeaders();
+            assertEquals("new", headers.getFirst("X-Tag"));
+            assertEquals(5, headers.getContentLength());
+            return ServerRequest.create(current, HandlerStrategies.withDefaults().messageReaders()).bodyToMono(String.class)
+                    .doOnSuccess(body -> assertEquals("hello", body)).then();
+        };
+
+        invokeWithModel(exchange, Flux.just(aiResponse), downstream, rule, result -> StepVerifier.create(result).verifyComplete());
+    }
+
     @Test
     void testEmptyRequestBodyIsReplacedByGeneratedBody() {
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test")
@@ -287,24 +347,23 @@ class AiRequestTransformerPluginTest {
         assertEquals("", downstreamBody.get());
     }
 
-    @Test
-    void testFormRequestBodyIsReplacedByGeneratedFormBody() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testFormRequestBodyIsReplacedByGeneratedFormBody(final boolean includeContentType) {
+        MediaType originalType = new MediaType(MediaType.APPLICATION_FORM_URLENCODED, StandardCharsets.ISO_8859_1);
+        MediaType generatedType = new MediaType(MediaType.APPLICATION_FORM_URLENCODED, StandardCharsets.UTF_8);
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test")
-                .contentType(MediaType.APPLICATION_FORM_URLENCODED).body("a=1"));
-        RuleData rule = new RuleData();
-        rule.setId("form-body-rule-id");
-        rule.setSelectorId("test-selector-id");
-        AtomicReference<String> downstreamBody = new AtomicReference<>();
-        ShenyuPluginChain readingChain = downstream -> DataBufferUtils.join(downstream.getRequest().getBody())
-                .doOnNext(buffer -> {
-                    downstreamBody.set(buffer.toString(StandardCharsets.UTF_8));
-                    DataBufferUtils.release(buffer);
-                }).then();
+                .contentType(includeContentType ? MediaType.APPLICATION_JSON : originalType).body(includeContentType ? "{}" : "a=1"));
+        RuleData rule = RuleData.builder().selectorId("test-selector-id").id("form-body-rule-id").build();
+        String aiResponse = "POST /test HTTP/1.1\r\nX-Tag: new\r\n" + (includeContentType ? "Content-Type: " + generatedType + "\r\n" : "")
+                + "\r\n{\"b\":\"東京\"}";
+        ShenyuPluginChain downstream = current -> {
+            assertEquals(generatedType, current.getRequest().getHeaders().getContentType());
+            return ServerRequest.create(current, HandlerStrategies.withDefaults().messageReaders()).bodyToMono(String.class)
+                    .doOnSuccess(body -> assertEquals("b=%E6%9D%B1%E4%BA%AC", body)).then();
+        };
 
-        invokeWithModel(exchange, Flux.just("POST /test HTTP/1.1\nContent-Type: application/x-www-form-urlencoded\n\n{\"b\":\"2\"}"),
-            readingChain, rule, result -> StepVerifier.create(result).verifyComplete());
-
-        assertEquals("b=2", downstreamBody.get());
+        invokeWithModel(exchange, Flux.just(aiResponse), downstream, rule, result -> StepVerifier.create(result).verifyComplete());
     }
 
     @Test
