@@ -98,7 +98,7 @@ class AiProxyLocalRefusalTest {
     }
 
     @Test
-    void aRequestThatReachedTheUpstreamWithoutRetryingReportsZero() {
+    void aRequestThatReachedTheUpstreamProducesExactlyOneAttempt() {
         final List<AgentInvocationAuditEvent> audits = new CopyOnWriteArrayList<>();
         final AtomicInteger upstreamCalls = new AtomicInteger();
         final WebClient webClient = WebClient.builder().exchangeFunction(request -> {

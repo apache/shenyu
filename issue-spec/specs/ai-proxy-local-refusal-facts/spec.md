@@ -142,8 +142,13 @@ sent. Headers are optional for an upstream request.
 #### Scenario: A request that reached the upstream is unaffected
 
 - **WHEN** a request reaches the upstream and does not retry
-- **THEN** the request produces one attempt record
+- **THEN** the request produces exactly one attempt record
 - **AND** that attempt is the first attempt of the request
+- **AND** that attempt reports the successful outcome
+
+The attempt number of the audit record is the position of the attempt inside
+its request, not a retry count. A separate capability reports how many
+retries a request started, and this capability does not report it.
 
 ## Out of scope
 
@@ -152,6 +157,8 @@ sent. Headers are optional for an upstream request.
 - The protocol shape of the upstream answer, which stays a protocol failure
 - The retry, fallback and budget semantics, which the orchestration contract
   already defines
+- The retry count of a request, which the retry count capability reports; this
+  capability reports only whether an attempt was started
 - The attempt timing boundaries, which report the first byte and the first content output
 - The fallback transition facts, which report where a request went and why
 
