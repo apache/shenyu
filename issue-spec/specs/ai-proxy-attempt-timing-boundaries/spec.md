@@ -37,8 +37,8 @@ planning artifacts:
 - Proposal: https://github.com/apache/shenyu/issues/8465
 - Design: https://github.com/apache/shenyu/issues/8466
 - Implement: https://github.com/apache/shenyu/issues/8467
-- SPEC: `SPEC-8465001`
-- TASK: `TASK-8466001`
+- SPEC: `SPEC-8465004`
+- TASK: `TASK-8466004`
 
 ## Requirements
 
@@ -199,3 +199,6 @@ NOT be recorded as a zero.
   separate capabilities
 - Any metric label for these boundaries, which would need a bounded label
   dictionary
+
+Source SPEC comments:
+- https://github.com/apache/shenyu/issues/8465#issuecomment-7648331211
