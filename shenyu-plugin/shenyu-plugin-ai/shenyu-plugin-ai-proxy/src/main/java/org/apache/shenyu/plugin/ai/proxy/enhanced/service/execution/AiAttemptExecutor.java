@@ -25,6 +25,7 @@ import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptEvent;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiObservationSupport;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiUpstreamBodyObserver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOutcome;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.planning.AiPreparedExchange;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
@@ -76,8 +77,9 @@ public final class AiAttemptExecutor {
                                                   final AiRequestObservation.Attempt observation,
                                                   final AiAttemptResponseHandler responseHandler) {
         observation.status(response.getStatusCode());
+        AiUpstreamResponse observed = AiUpstreamBodyObserver.observe(response, observation);
         AiUpstreamResponse inspected = prepared.upstreamResponseInspector()
-                .inspect(response, observation, prepared.stream());
+                .inspect(observed, observation, prepared.stream());
         return responseHandler.handle(inspected, observation);
     }
 

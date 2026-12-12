@@ -124,6 +124,54 @@ class AiProxyDownstreamFlushTimingTest {
         assertNull(sink.attempts.get(0).timing().firstByteMillis());
     }
 
+    @Test
+    void aResponseWithoutAnyByteReportsNoHandover() {
+        final Sink sink = new Sink();
+        final AiProxyPlugin plugin = plugin(request -> Mono.just(emptyResponse(200)), sink);
+        StepVerifier.create(plugin.doExecute(exchange, current -> Mono.empty(), selector, rule)).verifyComplete();
+        assertEquals(1, sink.events.size());
+        // no byte entered the write path, so nothing was handed over
+        assertNull(sink.events.get(0).downstreamFlushMillis());
+        assertEquals(1, sink.attempts.size());
+        assertNull(sink.attempts.get(0).timing().firstByteMillis());
+    }
+
+    @Test
+    void aResponseWhoseChunksAreAllEmptyReportsNoHandover() {
+        final Sink sink = new Sink();
+        final AiProxyPlugin plugin = plugin(request -> Mono.just(new AiUpstreamResponse(200, Map.of(),
+                Flux.just(new byte[0], new byte[0]))), sink);
+        StepVerifier.create(plugin.doExecute(exchange, current -> Mono.empty(), selector, rule)).verifyComplete();
+        assertEquals(1, sink.events.size());
+        assertNull(sink.events.get(0).downstreamFlushMillis());
+        assertEquals(1, sink.attempts.size());
+        assertNull(sink.attempts.get(0).timing().firstByteMillis());
+    }
+
+    @Test
+    void aResponseThatCarriesBytesReportsExactlyOneHandover() {
+        final Sink sink = new Sink();
+        final AiProxyPlugin plugin = plugin(request -> Mono.just(new AiUpstreamResponse(200, Map.of(),
+                Flux.just(new byte[]{1}, new byte[]{2}))), sink);
+        StepVerifier.create(plugin.doExecute(exchange, current -> Mono.empty(), selector, rule)).verifyComplete();
+        assertEquals(1, sink.events.size());
+        assertNotNull(sink.events.get(0).downstreamFlushMillis());
+        assertEquals(1, sink.attempts.size());
+        assertNotNull(sink.attempts.get(0).timing().firstByteMillis());
+    }
+
+    @Test
+    void aBinaryResponseReportsTheFirstByteThroughTheWholeExecutionPath() {
+        final Sink sink = new Sink();
+        final AiProxyPlugin plugin = plugin(request -> Mono.just(new AiUpstreamResponse(200,
+                Map.of("Content-Type", List.of("application/octet-stream")), Flux.just(new byte[]{7}))), sink);
+        StepVerifier.create(plugin.doExecute(exchange, current -> Mono.empty(), selector, rule)).verifyComplete();
+        assertEquals(1, sink.attempts.size());
+        // the response carries a byte, so the upstream boundary exists even though no usage can be
+        // read from a binary body
+        assertNotNull(sink.attempts.get(0).timing().firstByteMillis());
+    }
+
     private AiProxyPlugin plugin(final AiProxyTransport transport, final AiCallObserver observer) {
         handler.getSelectorCachedHandle().cachedHandle(CacheKeyUtils.INST.getKey(SELECTOR_ID, Constants.DEFAULT_RULE), handle);
         final AiProxyEngine engine = AiProxyEngine.builder(new AiProxyProtocolFactory(List.of(new OpenAiChat())),
@@ -141,6 +189,10 @@ class AiProxyDownstreamFlushTimingTest {
     private AiUpstreamResponse response(final int status, final String body) {
         return new AiUpstreamResponse(status, Map.of("X-Upstream", List.of("retained")),
                 Flux.just(body.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private AiUpstreamResponse emptyResponse(final int status) {
+        return new AiUpstreamResponse(status, Map.of(), Flux.empty());
     }
 
     private static final class Sink implements AiCallObserver {

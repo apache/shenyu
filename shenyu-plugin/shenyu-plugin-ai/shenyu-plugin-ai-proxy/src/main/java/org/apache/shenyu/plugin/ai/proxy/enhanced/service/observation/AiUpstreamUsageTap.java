@@ -119,7 +119,6 @@ public final class AiUpstreamUsageTap {
             return;
         }
         try {
-            observation.firstUpstreamByte();
             if (!streaming) {
                 if (bytes.length > MAX_BYTES - line.size()) {
                     unavailable(AiUsage.Status.LIMIT_EXCEEDED);
