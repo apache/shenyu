@@ -67,12 +67,14 @@ public class Resilience4JHandler implements PluginDataHandler {
         }
         String key = CacheKeyUtils.INST.getKey(ruleData);
         final Resilience4JHandle resilience4JHandle = GsonUtils.getInstance().fromJson(ruleData.getHandle(), Resilience4JHandle.class);
-        // cache the new handle before the reset: a request that re-registers the entry
-        // in between must build it from the new handle, not from the previous one
-        CACHED_HANDLE.get().cachedHandle(key, resilience4JHandle);
         // resetting the registry on every update is intentional: a rule change must
-        // not keep breaker/bulkhead/limiter state built from the previous handle (#7914)
-        Resilience4JRegistryFactory.remove(key);
+        // not keep breaker/bulkhead/limiter state built from the previous handle (#7914).
+        // Replacing the handle and resetting under the key's lock (see Resilience4JPlugin)
+        // keeps a request from registering an entry built from the previous handle again
+        CACHED_HANDLE.get().getAllCache().compute(key, (cachedKey, previous) -> {
+            Resilience4JRegistryFactory.remove(cachedKey);
+            return resilience4JHandle;
+        });
     }
 
     @Override
@@ -90,8 +92,12 @@ public class Resilience4JHandler implements PluginDataHandler {
     }
 
     private static void evict(final String key) {
-        // evict the handle before the reset, so a request in between cannot register the entry again
-        CACHED_HANDLE.get().removeHandle(key);
-        Resilience4JRegistryFactory.remove(key);
+        // remove the handle and reset the registry under the key's lock: a request registers its entries
+        // under the same lock (see Resilience4JPlugin), so it either registers before this and is reset
+        // here, or finds no handle afterwards and registers nothing
+        CACHED_HANDLE.get().getAllCache().compute(key, (cachedKey, handle) -> {
+            Resilience4JRegistryFactory.remove(cachedKey);
+            return null;
+        });
     }
 }

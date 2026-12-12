@@ -77,6 +77,12 @@ public final class Resilience4JPluginTest {
             + "\"permittedNumberOfCallsInHalfOpenState\":\"1\",\"slidingWindowSize\":\"100\",\"slidingWindowType\":\"0\","
             + "\"timeoutDuration\":\"20000000\",\"waitIntervalFunctionInOpenState\":\"100000\"}";
 
+    private static final int MARKER_LIMIT_FOR_PERIOD = 7;
+
+    private static final int PREVIOUS_LIMIT_FOR_PERIOD = 3;
+
+    private static final int UPDATED_LIMIT_FOR_PERIOD = 7;
+
     @Mock
     private ShenyuPluginChain chain;
 
@@ -216,6 +222,41 @@ public final class Resilience4JPluginTest {
     }
 
     @Test
+    public void removeSelectorDuringRequestLeavesNoDefaultRuleLimiterTest() {
+        assertNoDefaultRuleLimiterAfterChangeDuringRequest("removedDuringRequestSelector", handler::removeSelector);
+    }
+
+    @Test
+    public void continuedSelectorUpdateDuringRequestLeavesNoDefaultRuleLimiterTest() {
+        assertNoDefaultRuleLimiterAfterChangeDuringRequest("continuedDuringRequestSelector", selectorData -> {
+            selectorData.setContinued(true);
+            handler.handlerSelector(selectorData);
+        });
+    }
+
+    @Test
+    public void ruleUpdateDuringRequestRegistersLimiterOfNewHandleTest() {
+        RuleData rule = ruleWithLimitForPeriod(PREVIOUS_LIMIT_FOR_PERIOD);
+        handler.handlerRule(rule);
+        String key = CacheKeyUtils.INST.getKey(rule);
+        resilience4JPlugin = new Resilience4JPlugin(new CombinedExecutor(), new RateLimiterExecutor());
+        // the rule is updated while the request is inside the plugin; before the per-key lock this was after
+        // the previous handle had been read and before the executor registered a limiter built from it
+        when(chain.execute(exchange)).thenAnswer(invocation -> {
+            handler.handlerRule(ruleWithLimitForPeriod(UPDATED_LIMIT_FOR_PERIOD));
+            return Mono.empty();
+        });
+        try {
+            StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, mock(SelectorData.class), rule)).expectSubscription().verifyComplete();
+            // the registry returns the limiter the request registered, whatever config is passed here
+            RateLimiter registered = Resilience4JRegistryFactory.rateLimiter(key, RateLimiterConfig.ofDefaults());
+            assertEquals(UPDATED_LIMIT_FOR_PERIOD, registered.getRateLimiterConfig().getLimitForPeriod());
+        } finally {
+            handler.removeRule(rule);
+        }
+    }
+
+    @Test
     public void circuitBreakerFromCachedHandleTest() {
         // no handle JSON on the rule: the configuration can only come from the cached handle
         RuleData rule = new RuleData();
@@ -258,12 +299,46 @@ public final class Resilience4JPluginTest {
         }
     }
 
+    private void assertNoDefaultRuleLimiterAfterChangeDuringRequest(final String selectorId, final Consumer<SelectorData> selectorChange) {
+        SelectorData selectorData = registerNonContinuedSelector(selectorId);
+        RuleData defaultRule = defaultRuleOf(selectorData);
+        String key = CacheKeyUtils.INST.getKey(defaultRule);
+        // the change lands while the request is inside the plugin; before the per-key lock this was after
+        // the default handle had been read and before the executor registered the limiter of the default rule
+        when(chain.execute(exchange)).thenAnswer(invocation -> {
+            selectorChange.accept(selectorData);
+            return Mono.empty();
+        });
+        try {
+            StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, defaultRule)).expectSubscription().verifyComplete();
+            assertNull(Resilience4JHandler.CACHED_HANDLE.get().obtainHandle(key));
+            // a limiter registered after the change would be returned as is; with none left the marker config is used
+            RateLimiterConfig marker = RateLimiterConfig.custom().limitForPeriod(MARKER_LIMIT_FOR_PERIOD).build();
+            assertEquals(MARKER_LIMIT_FOR_PERIOD, Resilience4JRegistryFactory.rateLimiter(key, marker).getRateLimiterConfig().getLimitForPeriod());
+        } finally {
+            handler.removeSelector(selectorData);
+        }
+    }
+
     private SelectorData setUpNonContinuedSelector(final String selectorId) {
+        SelectorData selectorData = registerNonContinuedSelector(selectorId);
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        return selectorData;
+    }
+
+    private SelectorData registerNonContinuedSelector(final String selectorId) {
         SelectorData selectorData = SelectorData.builder().id(selectorId).continued(false).build();
         handler.handlerSelector(selectorData);
         resilience4JPlugin = new Resilience4JPlugin(new CombinedExecutor(), new RateLimiterExecutor());
-        when(chain.execute(exchange)).thenReturn(Mono.empty());
         return selectorData;
+    }
+
+    private static RuleData ruleWithLimitForPeriod(final int limitForPeriod) {
+        RuleData rule = new RuleData();
+        rule.setSelectorId("updatedDuringRequestSelector");
+        rule.setId("updatedDuringRequestRule");
+        rule.setHandle("{\"limitForPeriod\":\"" + limitForPeriod + "\"}");
+        return rule;
     }
 
     private static RuleData defaultRuleOf(final SelectorData selectorData) {

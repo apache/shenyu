@@ -126,8 +126,8 @@ public final class Resilience4JHandlerTest {
 
     /**
      * A request served while a rule is being updated must not leave a limiter
-     * built from the previous handle in the registry: the new handle is cached
-     * before the registry entry is reset.
+     * built from the previous handle in the registry: the handle is replaced and
+     * the registry entry reset in one step under the key's lock.
      */
     @Test
     public void testHandlerRuleCachesNewHandleBeforeResettingRegistry() {
