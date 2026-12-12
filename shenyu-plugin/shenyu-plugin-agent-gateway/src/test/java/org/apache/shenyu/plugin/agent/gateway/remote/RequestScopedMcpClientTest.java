@@ -117,7 +117,7 @@ class RequestScopedMcpClientTest {
             } finally {
                 client.closeGracefully().block(WAIT);
             }
-            assertEquals(1, fixture.deletes);
+            assertEquals(1, fixture.deletedSessions.size());
         }
     }
 
@@ -171,7 +171,7 @@ class RequestScopedMcpClientTest {
         } finally {
             client.closeGracefully().block(WAIT);
         }
-        assertEquals(1, fixture.deletes);
+        assertEquals(1, fixture.deletedSessions.size());
     }
 
     @ParameterizedTest
@@ -235,7 +235,7 @@ class RequestScopedMcpClientTest {
                             : "cancel-traced".equals(token) ? traceHeaders(1).get("traceparent") : "";
                     assertEquals(expected, call.get("traceparent"));
                 }
-                assertEquals(0, fixture.deletes);
+                assertEquals(0, fixture.deletedSessions.size());
             } finally {
                 if (Objects.nonNull(cancelled)) {
                     cancelled.dispose();
@@ -481,7 +481,7 @@ class RequestScopedMcpClientTest {
             assertTrue(fixture.requests.stream().allMatch(value -> "Bearer fixed-test-token".equals(value.get("authorization"))));
             assertTrue(fixture.requests.stream().allMatch(value -> value.get("subjectHeader").isEmpty() && value.get("cookie").isEmpty()));
             client.closeGracefully().block(WAIT);
-            assertEquals(1, fixture.deletes);
+            assertEquals(1, fixture.deletedSessions.size());
         }
     }
 
@@ -497,7 +497,7 @@ class RequestScopedMcpClientTest {
             cancelled.dispose();
             assertEquals("peer", peer.path("structuredContent").path("token").textValue());
             awaitIdle(client);
-            assertEquals(0, fixture.deletes);
+            assertEquals(0, fixture.deletedSessions.size());
             client.closeGracefully().block(WAIT);
         }
     }
@@ -513,7 +513,7 @@ class RequestScopedMcpClientTest {
                     .block(WAIT));
             awaitIdle(client);
             assertEquals("peer", call(client, "peer", 0, "b").block(WAIT).path("structuredContent").path("token").textValue());
-            assertEquals(0, fixture.deletes);
+            assertEquals(0, fixture.deletedSessions.size());
             client.closeGracefully().block(WAIT);
         }
     }
@@ -530,7 +530,7 @@ class RequestScopedMcpClientTest {
             fixture.deleteStatus = 204;
             client.closeGracefully().block(WAIT);
             client.closeGracefully().block(WAIT);
-            assertEquals(3, fixture.deletes);
+            assertEquals(3, fixture.deletedSessions.size());
         }
     }
 
@@ -556,7 +556,7 @@ class RequestScopedMcpClientTest {
             assertEquals(2, fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count(),
                     fixture.requests.toString());
             client.closeGracefully().block(WAIT);
-            assertEquals(1, fixture.deletes);
+            assertEquals(1, fixture.deletedSessions.size());
             assertEquals(2, fixture.requests.stream()
                     .filter(request -> "tools/call".equals(request.get("method")) && request.get("token").equals("expired"))
                     .count());
@@ -629,21 +629,45 @@ class RequestScopedMcpClientTest {
     }
 
     @Test
+    void exhaustedCleanupDoesNotPreventLaterIdleRecovery() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            fixture.uniqueSessions = true;
+            RequestScopedMcpClient client = fixture.client(Duration.ofMillis(250));
+            client.initialize().block(WAIT);
+            await().atMost(WAIT).until(client::sessionIdleForTest);
+            fixture.deleteStatus = 503;
+            call(client, "first", 0, "a").block(WAIT);
+            call(client, "second", 0, "b").block(WAIT);
+            assertEquals(2, fixture.deletedSessions.size());
+            assertEquals(1, client.exhaustedCleanupCount());
+
+            fixture.deleteStatus = 204;
+            await().atMost(WAIT).until(client::sessionIdleForTest);
+            call(client, "third", 0, "c").block(WAIT);
+            assertEquals(3, fixture.deletedSessions.size());
+            assertEquals(3, fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count());
+            client.closeGracefully().block(WAIT);
+            assertEquals(List.of("unit-session-1", "unit-session-1", "unit-session-1", "unit-session-2", "unit-session-3"),
+                    fixture.deletedSessions.stream().sorted().toList());
+        }
+    }
+
+    @Test
     void abandonedCleanupStopsRetryingCallsButIsRetriedAtShutdown() throws Exception {
         try (Fixture fixture = new Fixture(false)) {
             fixture.uniqueSessions = true;
-            RequestScopedMcpClient client = fixture.client(Duration.ofMillis(25));
+            RequestScopedMcpClient client = fixture.client(Duration.ofMillis(250));
             client.initialize().block(WAIT);
             await().atMost(WAIT).until(client::sessionIdleForTest);
             fixture.deleteStatus = 503;
             call(client, "first", 0, "a").block(WAIT);
             call(client, "second", 0, "b").block(WAIT);
             call(client, "third", 0, "c").block(WAIT);
-            assertEquals(2, fixture.deletes);
+            assertEquals(2, fixture.deletedSessions.size());
             assertEquals(1, client.exhaustedCleanupCount());
             fixture.deleteStatus = 204;
             client.closeGracefully().block(WAIT);
-            assertEquals(4, fixture.deletes);
+            assertEquals(4, fixture.deletedSessions.size());
         }
     }
 
@@ -681,9 +705,9 @@ class RequestScopedMcpClientTest {
             await().atMost(WAIT).until(client::sessionIdleForTest);
             assertEquals("peer", call(client, "peer", 0, "peer").block(WAIT).path("structuredContent").path("token").textValue());
             assertEquals(2, fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count());
-            assertEquals(1, fixture.deletes);
+            assertEquals(1, fixture.deletedSessions.size());
             client.closeGracefully().block(WAIT);
-            assertEquals(2, fixture.deletes);
+            assertEquals(2, fixture.deletedSessions.size());
         }
     }
 
@@ -701,9 +725,9 @@ class RequestScopedMcpClientTest {
             fixture.deleteStatus = 204;
             assertEquals("peer", call(client, "peer", 0, "b").block(WAIT).path("structuredContent").path("token").textValue());
             assertEquals(2, fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count());
-            assertEquals(2, fixture.deletes);
+            assertEquals(2, fixture.deletedSessions.size());
             client.closeGracefully().block(WAIT);
-            assertEquals(3, fixture.deletes);
+            assertEquals(3, fixture.deletedSessions.size());
         }
     }
 
@@ -717,7 +741,7 @@ class RequestScopedMcpClientTest {
             fixture.deleteGate = new CountDownLatch(1);
             try {
                 assertEquals("peer", call(client, "peer", 0, "a").block(WAIT).path("structuredContent").path("token").textValue());
-                assertEquals(1, fixture.deletes);
+                assertEquals(1, fixture.deletedSessions.size());
             } finally {
                 fixture.deleteGate.countDown();
                 client.closeGracefully().block(WAIT);
@@ -767,7 +791,7 @@ class RequestScopedMcpClientTest {
             assertEquals("peer", call(client, "peer", 0, "b").block(WAIT).path("structuredContent").path("token").textValue());
             assertEquals(1, fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count());
             client.closeGracefully().block(WAIT);
-            assertEquals(0, fixture.deletes);
+            assertEquals(0, fixture.deletedSessions.size());
         }
     }
 
@@ -860,7 +884,7 @@ class RequestScopedMcpClientTest {
 
         private volatile byte[] initializedBody = new byte[0];
 
-        private volatile int deletes;
+        private final List<String> deletedSessions = new CopyOnWriteArrayList<>();
 
         private volatile boolean cleanupHadTrace;
 
@@ -888,14 +912,14 @@ class RequestScopedMcpClientTest {
                 try {
                     if ("DELETE".equals(exchange.getRequestMethod())) {
                         cleanupHadTrace = exchange.getRequestHeaders().containsKey("traceparent") || exchange.getRequestHeaders().containsKey("tracestate");
-                        deletes++;
+                        String deletedSession = exchange.getRequestHeaders().getFirst("MCP-Session-Id");
+                        deletedSessions.add(deletedSession);
                         if (deleteDelayMillis > 0) {
                             Thread.sleep(deleteDelayMillis);
                         }
                         if (Objects.nonNull(deleteGate)) {
                             assertTrue(deleteGate.await(WAIT.toMillis(), TimeUnit.MILLISECONDS));
                         }
-                        String deletedSession = exchange.getRequestHeaders().getFirst("MCP-Session-Id");
                         if (rejectExpiredSession && Objects.nonNull(deletedSession) && deletedSession.endsWith("-1")) {
                             exchange.sendResponseHeaders(404, -1);
                             return;

@@ -117,6 +117,9 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
 
     private String abandonedSession;
 
+    // Keep one exhausted binding for shutdown without blocking the next idle cycle.
+    private String exhaustedSession;
+
     private Mono<Void> abandonedCleanup;
 
     private int cleanupAttempts;
@@ -488,6 +491,8 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
                                 if (Objects.equals(abandonedSession, expired) && abandonedCleanup == created.get()) {
                                     abandonedCleanup = null;
                                     if (cleanupAttempts == MAX_CLEANUP_ATTEMPTS) {
+                                        exhaustedSession = expired;
+                                        abandonedSession = null;
                                         exhaustedCleanups.incrementAndGet();
                                     }
                                 }
@@ -605,20 +610,34 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
         }
         String currentSession = session;
         String abandoned;
+        String exhausted;
         synchronized (cleanupLock) {
             abandoned = abandonedSession;
+            exhausted = exhaustedSession;
         }
-        Mono<Void> activeCleanup = Objects.isNull(currentSession) ? Mono.empty() : discardSession(currentSession).doOnSuccess(ignored -> session = null);
-        Mono<Void> staleCleanup = Objects.isNull(abandoned) || Objects.equals(currentSession, abandoned) ? Mono.empty()
-                : discardSession(abandoned).doOnSuccess(ignored -> {
-                    synchronized (cleanupLock) {
-                        if (Objects.equals(abandonedSession, abandoned)) {
-                            abandonedSession = null;
-                            abandonedCleanup = null;
-                        }
-                    }
-                });
-        return Mono.whenDelayError(activeCleanup, staleCleanup);
+        return Mono.whenDelayError(cleanupOnShutdown(currentSession),
+                Objects.equals(abandoned, currentSession) ? Mono.empty() : cleanupOnShutdown(abandoned),
+                Objects.equals(exhausted, currentSession) || Objects.equals(exhausted, abandoned) ? Mono.empty() : cleanupOnShutdown(exhausted));
+    }
+
+    private Mono<Void> cleanupOnShutdown(final String binding) {
+        if (Objects.isNull(binding)) {
+            return Mono.empty();
+        }
+        return discardSession(binding).doOnSuccess(ignored -> {
+            if (Objects.equals(session, binding)) {
+                session = null;
+            }
+            synchronized (cleanupLock) {
+                if (Objects.equals(abandonedSession, binding)) {
+                    abandonedSession = null;
+                    abandonedCleanup = null;
+                }
+                if (Objects.equals(exhaustedSession, binding)) {
+                    exhaustedSession = null;
+                }
+            }
+        });
     }
 
     static <T> Mono<T> requestSignal(final CompletableFuture<T> request) {
