@@ -65,12 +65,24 @@ public class UpstreamCheckUtils {
         String[] hostPort;
         if (url.startsWith(HTTP) || url.startsWith(HTTPS)) {
             final String[] http = StringUtils.split(url, "\\/\\/");
+            if (http.length < 2) {
+                return false;
+            }
             hostPort = StringUtils.split(http[1], Constants.COLONS);
         } else {
             hostPort = StringUtils.split(url, Constants.COLONS);
         }
+        if (hostPort.length == 0) {
+            return false;
+        }
         final boolean isHttps = url.startsWith(HTTPS);
-        final int port = hostPort.length > 1 ? Integer.parseInt(hostPort[1].trim()) : isHttps ? 443 : 80;
+        final int port;
+        try {
+            port = hostPort.length > 1 ? Integer.parseInt(hostPort[1].trim()) : isHttps ? 443 : 80;
+        } catch (NumberFormatException e) {
+            LOG.warn("upstream url has an invalid port, treat as a failed probe. url:{}", url);
+            return false;
+        }
         return isHostConnector(hostPort[0].trim(), port, timeout);
     }
 
