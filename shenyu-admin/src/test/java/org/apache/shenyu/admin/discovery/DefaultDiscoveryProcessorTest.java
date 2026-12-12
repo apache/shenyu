@@ -35,10 +35,10 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.mockito.InjectMocks;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
-import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -65,7 +65,6 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -74,6 +73,9 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 public class DefaultDiscoveryProcessorTest {
+
+    @RegisterExtension
+    private final DiscoveryRepositoryLoaderExtension repositoryLoader = new DiscoveryRepositoryLoaderExtension();
 
     @InjectMocks
     private DefaultDiscoveryProcessor defaultDiscoveryProcessor;
@@ -102,16 +104,11 @@ public class DefaultDiscoveryProcessorTest {
         discoveryDO.setDiscoveryType(type);
         discoveryDO.setProps(props);
         discoveryDO.setServerList("localhost:2181");
-        try (MockedStatic<ExtensionLoader> mocked = mockStatic(ExtensionLoader.class)) {
-            ExtensionLoader extensionLoader = mock(ExtensionLoader.class);
-            mocked.when(() -> ExtensionLoader.getExtensionLoader(ShenyuInstanceRegisterRepository.class,
-                    ExtensionLoader.class.getClassLoader())).thenReturn(extensionLoader);
-            when(extensionLoader.getExtensionClasses1()).thenReturn(Collections.singletonMap(type, ShenyuInstanceRegisterRepository.class));
-            when(extensionLoader.getJoin(anyString())).thenReturn(shenyuDiscoveryService);
-            doNothing().when(shenyuDiscoveryService).init(any(RegisterConfig.class));
-            defaultDiscoveryProcessor.createDiscovery(discoveryDO);
-            verify(extensionLoader, times(1)).getJoin(type);
-        }
+        ExtensionLoader<ShenyuInstanceRegisterRepository> extensionLoader =
+                repositoryLoader.stubRepositories(type, shenyuDiscoveryService);
+        doNothing().when(shenyuDiscoveryService).init(any(RegisterConfig.class));
+        defaultDiscoveryProcessor.createDiscovery(discoveryDO);
+        verify(extensionLoader, times(1)).getJoin(type);
         try {
             final Field field = defaultDiscoveryProcessor.getClass().getSuperclass().getDeclaredField(
                     "discoveryServiceCache");
@@ -142,31 +139,25 @@ public class DefaultDiscoveryProcessorTest {
     public void testCreateSeparateDiscoveriesOfSameType() throws Exception {
         ShenyuInstanceRegisterRepository first = mock(ShenyuInstanceRegisterRepository.class);
         ShenyuInstanceRegisterRepository second = mock(ShenyuInstanceRegisterRepository.class);
-        try (MockedStatic<ExtensionLoader> mocked = mockStatic(ExtensionLoader.class)) {
-            ExtensionLoader<ShenyuInstanceRegisterRepository> loader = mock(ExtensionLoader.class);
-            mocked.when(() -> ExtensionLoader.getExtensionLoader(ShenyuInstanceRegisterRepository.class,
-                    ExtensionLoader.class.getClassLoader())).thenReturn(loader);
-            when(loader.getExtensionClasses1()).thenReturn(Collections.singletonMap("zookeeper", ShenyuInstanceRegisterRepository.class));
-            when(loader.getJoin("zookeeper")).thenReturn(first, second);
-            DiscoveryDO firstDiscovery = new DiscoveryDO();
-            firstDiscovery.setId("first-discovery");
-            firstDiscovery.setDiscoveryType("zookeeper");
-            firstDiscovery.setProps("{}");
-            firstDiscovery.setServerList("first:2181");
-            DiscoveryDO secondDiscovery = new DiscoveryDO();
-            secondDiscovery.setId("second-discovery");
-            secondDiscovery.setDiscoveryType("zookeeper");
-            secondDiscovery.setProps("{}");
-            secondDiscovery.setServerList("second:2181");
-            defaultDiscoveryProcessor.createDiscovery(firstDiscovery);
-            defaultDiscoveryProcessor.createDiscovery(secondDiscovery);
-            verify(first).init(new RegisterConfig("zookeeper", "first:2181", new Properties()));
-            verify(second).init(new RegisterConfig("zookeeper", "second:2181", new Properties()));
-            defaultDiscoveryProcessor.removeDiscovery(firstDiscovery);
-            verify(first).close();
-            defaultDiscoveryProcessor.removeDiscovery(secondDiscovery);
-            verify(second).close();
-        }
+        repositoryLoader.stubRepositories("zookeeper", first, second);
+        DiscoveryDO firstDiscovery = new DiscoveryDO();
+        firstDiscovery.setId("first-discovery");
+        firstDiscovery.setDiscoveryType("zookeeper");
+        firstDiscovery.setProps("{}");
+        firstDiscovery.setServerList("first:2181");
+        DiscoveryDO secondDiscovery = new DiscoveryDO();
+        secondDiscovery.setId("second-discovery");
+        secondDiscovery.setDiscoveryType("zookeeper");
+        secondDiscovery.setProps("{}");
+        secondDiscovery.setServerList("second:2181");
+        defaultDiscoveryProcessor.createDiscovery(firstDiscovery);
+        defaultDiscoveryProcessor.createDiscovery(secondDiscovery);
+        verify(first).init(new RegisterConfig("zookeeper", "first:2181", new Properties()));
+        verify(second).init(new RegisterConfig("zookeeper", "second:2181", new Properties()));
+        defaultDiscoveryProcessor.removeDiscovery(firstDiscovery);
+        verify(first).close();
+        defaultDiscoveryProcessor.removeDiscovery(secondDiscovery);
+        verify(second).close();
     }
 
     @Test
