@@ -17,6 +17,10 @@
 
 package org.apache.shenyu.plugin.jwt.handle;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.enums.PluginEnum;
@@ -28,18 +32,31 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Test case for {@link JwtPluginDataHandler}.
  */
 public final class JwtPluginDataHandlerTest {
+
+    private static final String DISTINCTIVE_WEAK_SECRET = "S3cr3t-XYZ";
+
+    /** Exactly 32 bytes, the 256-bit minimum for HMAC-SHA. */
+    private static final String MIN_LENGTH_SECRET = "0123456789abcdef0123456789abcdef";
+
+    /** One CJK character, 3 bytes in UTF-8; built from its code point because Checkstyle rejects Unicode escapes. */
+    private static final String CJK_CHARACTER = new String(Character.toChars(0x4E2D));
 
     private JwtPluginDataHandler jwtPluginDataHandlerUnderTest;
 
@@ -119,5 +136,93 @@ public final class JwtPluginDataHandlerTest {
     public void testPluginNamed() {
         final String result = jwtPluginDataHandlerUnderTest.pluginNamed();
         assertEquals(PluginEnum.JWT.getName(), result);
+    }
+
+    @Test
+    public void testShortSecretKeyOfEnabledPluginIsWarnedWithoutTheKey() {
+        List<ILoggingEvent> events = captureHandlerPluginLogs(secretKeyConfig(DISTINCTIVE_WEAK_SECRET), true);
+        assertEquals(1, events.size());
+        assertEquals(Level.WARN, events.get(0).getLevel());
+        assertTrue(events.get(0).getFormattedMessage().contains(DISTINCTIVE_WEAK_SECRET.length() + " bytes"));
+        assertFalse(events.get(0).getFormattedMessage().contains(DISTINCTIVE_WEAK_SECRET));
+    }
+
+    @Test
+    public void testShortSecretKeyOfDisabledPluginIsLoadedWithoutWarning() {
+        List<ILoggingEvent> events = captureHandlerPluginLogs(secretKeyConfig(DISTINCTIVE_WEAK_SECRET), false);
+        assertEquals(Collections.emptyList(), events);
+        assertEquals(DISTINCTIVE_WEAK_SECRET, Singleton.INST.get(JwtConfig.class).getSecretKey());
+    }
+
+    @Test
+    public void testShortSecretKeyIsWarnedWhenEnabledFlagIsAbsent() {
+        List<ILoggingEvent> events = captureHandlerPluginLogs(secretKeyConfig(DISTINCTIVE_WEAK_SECRET), null);
+        assertEquals(1, events.size());
+        assertEquals(Level.WARN, events.get(0).getLevel());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"custom", "unregistered"})
+    public void testShortSecretKeyWithNonDefaultHandleTypeIsNotWarned(final String handleType) {
+        List<ILoggingEvent> events = captureHandlerPluginLogs(
+                "{\"secretKey\":\"" + DISTINCTIVE_WEAK_SECRET + "\",\"handleType\":\"" + handleType + "\"}", true);
+        assertEquals(Collections.emptyList(), events);
+        assertEquals(handleType, Singleton.INST.get(JwtConfig.class).getHandleType());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"default", "", "  "})
+    public void testShortSecretKeyWithDefaultOrBlankHandleTypeIsWarned(final String handleType) {
+        List<ILoggingEvent> events = captureHandlerPluginLogs(
+                "{\"secretKey\":\"" + DISTINCTIVE_WEAK_SECRET + "\",\"handleType\":\"" + handleType + "\"}", true);
+        assertEquals(1, events.size());
+    }
+
+    @Test
+    public void testSecretKeyLengthIsCountedInUtf8BytesNotCharacters() {
+        List<ILoggingEvent> events = captureHandlerPluginLogs(secretKeyConfig(CJK_CHARACTER.repeat(10)), true);
+        assertEquals(1, events.size());
+        assertTrue(events.get(0).getFormattedMessage().contains("30 bytes"));
+        assertFalse(events.get(0).getFormattedMessage().contains(CJK_CHARACTER));
+        assertEquals(Collections.emptyList(), captureHandlerPluginLogs(secretKeyConfig(CJK_CHARACTER.repeat(11)), true));
+    }
+
+    @Test
+    public void testSecretKeyOneByteBelowMinimumIsWarnedAndMinimumIsNot() {
+        List<ILoggingEvent> events = captureHandlerPluginLogs(secretKeyConfig(MIN_LENGTH_SECRET.substring(1)), true);
+        assertEquals(1, events.size());
+        assertTrue(events.get(0).getFormattedMessage().contains("31 bytes"));
+        assertFalse(events.get(0).getFormattedMessage().contains(MIN_LENGTH_SECRET.substring(1)));
+        assertEquals(Collections.emptyList(), captureHandlerPluginLogs(secretKeyConfig(MIN_LENGTH_SECRET), true));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"secretKey\":\"0123456789abcdef0123456789abcdef\"}", "{\"secretKey\":\"\"}", ""})
+    public void testMinimumLengthOrMissingSecretKeyIsNotWarned(final String config) {
+        assertEquals(Collections.emptyList(), captureHandlerPluginLogs(config, true));
+    }
+
+    private static String secretKeyConfig(final String secretKey) {
+        return "{\"secretKey\":\"" + secretKey + "\"}";
+    }
+
+    private List<ILoggingEvent> captureHandlerPluginLogs(final String config, final Boolean enabled) {
+        return captureLogs(() -> jwtPluginDataHandlerUnderTest.handlerPlugin(new PluginData("pluginId", "pluginName", config, "0", enabled, null)));
+    }
+
+    private List<ILoggingEvent> captureLogs(final Runnable action) {
+        Logger logger = (Logger) LoggerFactory.getLogger(JwtPluginDataHandler.class);
+        Level previousLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.TRACE);
+        try {
+            action.run();
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(previousLevel);
+        }
+        return appender.list;
     }
 }
