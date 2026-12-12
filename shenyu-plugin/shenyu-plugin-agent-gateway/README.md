@@ -325,7 +325,7 @@ These behaviors apply only after an enabled, continued MCP rule matches. The
 plugin does not expose a universal `/mcp` path. Unmatched or disabled traffic,
 LLM rules and independently routed legacy MCP traffic keep their existing chain.
 An initialization-based client must use a separately configured legacy endpoint
-or an explicit client adapter; this entry does not make SDK 0.17.0 interoperable
+or an explicit client adapter. Upgrading the SDK alone does not provide interoperability
 with the newer wire contract. The remote aggregation adapter connects to the
 fixed older outbound contract described below; it does not relax inbound checks
 or provide arbitrary protocol-version negotiation.
@@ -655,10 +655,10 @@ Historical failure diagnostics remain bounded and do not permanently poison a la
 successful shutdown. This is outbound recovery only; it does not add a cap or idle TTL
 to the legacy SDK servlet's inbound session store.
 
-Verified against the repository-managed MCP SDK `0.17.0` streamable HTTP transport:
-unknown `MCP-Session-Id` values produce HTTP 404 without a protocol-defined global
-session-expiry error code, and the SDK servlet transport keeps sessions in a local
-map without an advertised cap or idle TTL. Consequently, deployments are currently
+The MCP SDK `0.18.3` Streamable HTTP servlet transport looks up sessions in a
+local map and returns HTTP 404 for an unknown `MCP-Session-Id` on a session-bound
+POST. This behavior belongs to the SDK servlet. The legacy ShenYu WebFlux
+transport has its own session lifecycle. Deployments are currently
 expected to route one outbound target to one compatible remote instance (or a backend
 that owns replicated session state). Sticky multi-replica routing, remote-server TTL
 and maximum-session behavior are deployment properties and must be documented by the

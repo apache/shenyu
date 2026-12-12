@@ -31,15 +31,8 @@ import java.util.Objects;
 /**
  * Helper class for handling McpSession related operations.
  *
- * <p>SDK Compatibility Note: This class uses reflection to access internal SDK fields
- * that may change between versions. The following SDK versions are tested and supported:
- * <ul>
- *   <li>MCP SDK 0.17.0 (current)</li>
- *   <li>Spring AI 1.1.8 (current)</li>
- * </ul>
- *
- * <p>If reflection fails (e.g., due to SDK API changes), this class will throw
- * IllegalStateException with clear error messages indicating SDK compatibility issues.
+ * <p>Session IDs use the public SDK exchange API. Only callers requesting
+ * the concrete legacy session need access to SDK internals.
  *
  * @since 2.7.0.2
  */
@@ -54,7 +47,7 @@ public class McpSessionHelper {
      * SDK version for compatibility checking.
      * This should be updated when testing with new SDK versions.
      */
-    private static final String SUPPORTED_SDK_VERSION = "0.17.0";
+    private static final String SUPPORTED_SDK_VERSION = "0.18.3";
 
     /**
      * Cached field reference for McpSyncServerExchange.exchange field.
@@ -78,13 +71,9 @@ public class McpSessionHelper {
      */
     private static final Object FIELD_RESOLVE_LOCK = new Object();
 
-    static {
-        resolveReflectionFields();
-    }
-
     /**
      * Resolves reflection fields for accessing internal SDK state.
-     * This method is called during class initialization and logs any compatibility issues.
+     * Resolve lazily for explicit legacy session access or a compatibility probe.
      */
     private static void resolveReflectionFields() {
         try {
@@ -146,17 +135,17 @@ public class McpSessionHelper {
     }
 
     /**
-     * Get sessionId from McpSyncServerExchange.
-     *
-     * <p>Uses reflection to access internal SDK fields. If reflection fails,
-     * an IllegalStateException is thrown with SDK compatibility information.
+     * Read the public SDK session ID without requiring a concrete session type.
      *
      * @param mcpSyncServerExchange the McpSyncServerExchange instance
      * @return the session id string
-     * @throws IllegalStateException if SDK reflection fails (API incompatibility)
+     * @throws IllegalArgumentException if the exchange is missing
      */
     public static String getSessionId(final McpSyncServerExchange mcpSyncServerExchange) {
-        return getSession(mcpSyncServerExchange).getId();
+        if (Objects.isNull(mcpSyncServerExchange)) {
+            throw new IllegalArgumentException("McpSyncServerExchange is required");
+        }
+        return mcpSyncServerExchange.sessionId();
     }
 
     /**
@@ -167,6 +156,7 @@ public class McpSessionHelper {
      *
      * @param mcpSyncServerExchange the McpSyncServerExchange instance
      * @return the McpServerSession instance
+     * @throws IllegalArgumentException if the exchange does not hold a legacy server session
      * @throws IllegalStateException if SDK reflection fails (API incompatibility)
      */
     public static McpServerSession getSession(final McpSyncServerExchange mcpSyncServerExchange) {
@@ -182,7 +172,10 @@ public class McpSessionHelper {
             if (Objects.isNull(session)) {
                 throw new IllegalArgumentException("Session is required in McpAsyncServerExchange");
             }
-            return (McpServerSession) session;
+            if (session instanceof McpServerSession serverSession) {
+                return serverSession;
+            }
+            throw new IllegalArgumentException("McpServerSession is required for legacy session access");
         } catch (IllegalAccessException e) {
             throw new IllegalStateException(
                     "SDK COMPATIBILITY ERROR: Failed to access SDK internal fields via reflection. "
@@ -198,32 +191,28 @@ public class McpSessionHelper {
      * @throws IllegalStateException if reflection fields are not available
      */
     private static void checkReflectionAvailability() {
-        if (!fieldsResolved || Objects.isNull(asyncExchangeFieldCache) || Objects.isNull(sessionFieldCache)) {
-            // Attempt to re-resolve fields in case of delayed class loading
+        if (!isReflectionAvailable()) {
+            throw new IllegalStateException(
+                    "SDK COMPATIBILITY ERROR: MCP SDK reflection fields are not available. "
+                    + "Tested SDK version: " + SUPPORTED_SDK_VERSION + ". "
+                    + "Please verify SDK version compatibility or check logs for field resolution errors.");
+        }
+    }
+
+    /**
+     * Check whether concrete legacy sessions can be accessed.
+     *
+     * @return true if the SDK fields can be resolved
+     */
+    public static boolean isReflectionAvailable() {
+        if (!fieldsResolved) {
             synchronized (FIELD_RESOLVE_LOCK) {
                 if (!fieldsResolved) {
                     resolveReflectionFields();
                 }
             }
-
-            if (!fieldsResolved || Objects.isNull(asyncExchangeFieldCache) || Objects.isNull(sessionFieldCache)) {
-                throw new IllegalStateException(
-                        "SDK COMPATIBILITY ERROR: MCP SDK reflection fields are not available. "
-                        + "The MCP SDK version may be incompatible with this implementation. "
-                        + "Tested SDK version: " + SUPPORTED_SDK_VERSION + ". "
-                        + "Please verify SDK version compatibility or check logs for field resolution errors.");
-            }
         }
-    }
-
-    /**
-     * Checks if the SDK reflection fields are available for use.
-     * This can be used for proactive compatibility checking.
-     *
-     * @return true if reflection fields are resolved and available
-     */
-    public static boolean isReflectionAvailable() {
-        return fieldsResolved && Objects.nonNull(asyncExchangeFieldCache) && Objects.nonNull(sessionFieldCache);
+        return fieldsResolved;
     }
 
     /**
