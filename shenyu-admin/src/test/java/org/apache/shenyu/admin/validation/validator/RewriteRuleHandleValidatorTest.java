@@ -63,6 +63,9 @@ public final class RewriteRuleHandleValidatorTest {
         assertDoesNotThrow(() -> RewriteRuleHandleValidator.validate("{\"regex\":\"/shenyu/test\",\"replace\":\"/new\"}"));
         assertDoesNotThrow(() -> RewriteRuleHandleValidator.validate("{\"regex\":\"/shenyu/{id}\",\"replace\":\"/target/{id}\"}"));
         assertDoesNotThrow(() -> RewriteRuleHandleValidator.validate("{\"regex\":\"test\",\"replace\":\"/new\",\"percentage\":30}"));
+        // re2j keeps a bare dollar literal, so these templates apply
+        assertDoesNotThrow(() -> RewriteRuleHandleValidator.validate("{\"regex\":\"test\",\"replace\":\"/v1/$$\"}"));
+        assertDoesNotThrow(() -> RewriteRuleHandleValidator.validate("{\"regex\":\"test\",\"replace\":\"/new/$\"}"));
         // an incomplete expression means the plugin skips the rewrite
         assertDoesNotThrow(() -> RewriteRuleHandleValidator.validate("{\"regex\":\"test\"}"));
     }
@@ -74,12 +77,14 @@ public final class RewriteRuleHandleValidatorTest {
         "\"test\"",
         "null",
         "{\"regex\":\"test\",\"replace\":\"/new/$1\"}",
-        "{\"regex\":\"test\",\"replace\":\"/v1/$$\"}",
-        "{\"regex\":\"test\",\"replace\":\"/new/$\"}",
         "{\"regex\":\"test\",\"replace\":\"/new/${name\"}",
         "{\"regex\":\"(test\",\"replace\":\"/new\"}",
         "{\"regex\":\"[a-\",\"replace\":\"/new\"}",
-        "{\"regex\":\"test\\\\\",\"replace\":\"/new\"}"
+        "{\"regex\":\"test\\\\\",\"replace\":\"/new\"}",
+        // the plugin matches with re2j, so what re2j cannot compile must not be accepted here
+        "{\"regex\":\"foo(?=bar)\",\"replace\":\"/new\"}",
+        "{\"regex\":\"(a)\\\\1\",\"replace\":\"/new\"}",
+        "{\"regex\":\"a++b\",\"replace\":\"/new\"}"
     })
     public void testUnapplicableHandles(final String handle) {
         assertThrows(ShenyuAdminException.class, () -> RewriteRuleHandleValidator.validate(handle));

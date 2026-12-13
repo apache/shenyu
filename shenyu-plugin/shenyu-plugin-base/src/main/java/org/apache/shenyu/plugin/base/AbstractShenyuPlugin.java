@@ -22,6 +22,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.BaseData;
 import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
@@ -40,6 +41,7 @@ import org.apache.shenyu.plugin.base.match.SelectorRuleMatchObservation.CacheRes
 import org.apache.shenyu.plugin.base.match.SelectorRuleMatchObservation.Decision;
 import org.apache.shenyu.plugin.base.match.SelectorRuleMatchObserver;
 import org.apache.shenyu.plugin.base.match.SelectorRuleMatchObserverHolder;
+import org.apache.shenyu.plugin.base.utils.ResponseCachePolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.server.ServerWebExchange;
@@ -66,6 +68,8 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
     
     private ShenyuConfig.RuleMatchCache ruleMatchConfig;
 
+    private volatile Boolean matchSortFirst;
+
     /**
      * this is Template Method child has implements your own logic.
      *
@@ -87,7 +91,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
      */
     @Override
     public Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
-        initCacheConfig();
+        initMatchConfig();
         final String pluginName = named();
         PluginData pluginData = BaseDataCache.getInstance().obtainPluginData(pluginName);
         // early exit
@@ -125,7 +129,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             // if continued， not match rules
             reportDecision(Decision.SELECTOR_NOT_CONTINUED, selectorData, null, true,
                     selectorCache, CacheResolution.NOT_CONSULTED);
-            return doExecute(exchange, chain, selectorData, defaultRuleData(selectorData));
+            return executeWithCachePolicy(exchange, chain, selectorData, defaultRuleData(selectorData));
         }
         return matchRuleAndExecute(exchange, chain, pluginName, selectors, path, selectorData, selectorCache);
     }
@@ -150,11 +154,11 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             printLog(rule, pluginName);
             reportDecision(Decision.FULL_FLOW_RULE, selectorData, rule, false,
                     selectorCache, CacheResolution.NOT_CONSULTED);
-            return doExecute(exchange, chain, selectorData, rule);
+            return executeWithCachePolicy(exchange, chain, selectorData, rule);
         }
         // consult the bounded per-path match cache first when it is enabled.
         // on a cache miss, match the current rule list with the default strategy.
-        RuleData ruleData = obtainRuleDataCacheIfEnabled(path);
+        RuleData ruleData = obtainRuleDataCacheIfEnabled(path, selectorData.getId());
         CacheResolution ruleCache = Objects.nonNull(ruleData) ? CacheResolution.POSITIVE_HIT
                 : cacheResolution(ruleMatchConfig.getCache().getEnabled());
         if (Objects.nonNull(ruleData) && Objects.isNull(ruleData.getId())) {
@@ -172,7 +176,15 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         }
         printLog(ruleData, pluginName);
         reportDecision(Decision.SELECTED, selectorData, ruleData, false, selectorCache, ruleCache);
-        return doExecute(exchange, chain, selectorData, ruleData);
+        return executeWithCachePolicy(exchange, chain, selectorData, ruleData);
+    }
+
+    private Mono<Void> executeWithCachePolicy(final ServerWebExchange exchange, final ShenyuPluginChain chain,
+                                             final SelectorData selector, final RuleData rule) {
+        if (ResponseCachePolicy.isAuthenticationPlugin(named())) {
+            exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
+        }
+        return doExecute(exchange, chain, selector, rule);
     }
 
     private static RuleData lastEnabledRule(final List<RuleData> rules) {
@@ -224,11 +236,13 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         return RequestUrlUtils.getRewrittenRawPath(exchange);
     }
     
-    private void initCacheConfig() {
-        if (Objects.isNull(selectorMatchConfig) || Objects.isNull(ruleMatchConfig)) {
+    private void initMatchConfig() {
+        if (Objects.isNull(matchSortFirst) || Objects.isNull(selectorMatchConfig) || Objects.isNull(ruleMatchConfig)) {
             ShenyuConfig shenyuConfig = SpringBeanUtils.getInstance().getBean(ShenyuConfig.class);
             selectorMatchConfig = shenyuConfig.getSelectorMatchCache();
             ruleMatchConfig = shenyuConfig.getRuleMatchCache();
+            // Publish the cache settings before other requests read the matching mode.
+            matchSortFirst = shenyuConfig.isMatchSortFirst();
         }
     }
     
@@ -236,8 +250,16 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         return selectorMatchConfig.getCache().getEnabled() ? MatchDataCache.getInstance().obtainSelectorData(named(), path) : null;
     }
     
-    private RuleData obtainRuleDataCacheIfEnabled(final String path) {
-        return ruleMatchConfig.getCache().getEnabled() ? MatchDataCache.getInstance().obtainRuleData(named(), path) : null;
+    private RuleData obtainRuleDataCacheIfEnabled(final String path, final String selectorId) {
+        if (!ruleMatchConfig.getCache().getEnabled()) {
+            return null;
+        }
+        RuleData cachedRule = MatchDataCache.getInstance().obtainRuleData(named(), path);
+        // Positive entries are path-keyed even when request attributes select a different rule set.
+        if (Objects.nonNull(cachedRule) && Objects.nonNull(cachedRule.getId()) && !Objects.equals(selectorId, cachedRule.getSelectorId())) {
+            return null;
+        }
+        return cachedRule;
     }
 
     private void cacheSelectorData(final String path, final SelectorData selectorData) {
@@ -316,6 +338,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
     }
 
     private Pair<Boolean, SelectorData> matchSelector(final ServerWebExchange exchange, final Collection<SelectorData> selectors) {
+        final boolean sortFirst = Boolean.TRUE.equals(matchSortFirst);
         SelectorData best = null;
         int bestSpecificity = -1;
         boolean unique = true;
@@ -330,7 +353,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
                 unique = false;
             }
             int specificity = MatchModeEnum.match(selector.getMatchMode(), MatchModeEnum.AND) ? CollectionUtils.size(selector.getConditionList()) : 0;
-            if (Objects.isNull(best) || specificity > bestSpecificity || specificity == bestSpecificity && selector.getSort() < best.getSort()) {
+            if (Objects.isNull(best) || outranks(sortFirst, selector, specificity, best, bestSpecificity)) {
                 best = selector;
                 bestSpecificity = specificity;
             }
@@ -349,6 +372,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
     }
 
     private Pair<Boolean, RuleData> matchRule(final ServerWebExchange exchange, final Collection<RuleData> rules) {
+        final boolean sortFirst = Boolean.TRUE.equals(matchSortFirst);
         RuleData best = null;
         int bestSpecificity = -1;
         boolean unique = true;
@@ -363,12 +387,20 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
                 unique = false;
             }
             int specificity = MatchModeEnum.match(rule.getMatchMode(), MatchModeEnum.AND) ? CollectionUtils.size(rule.getConditionDataList()) : 0;
-            if (Objects.isNull(best) || specificity > bestSpecificity || specificity == bestSpecificity && rule.getSort() < best.getSort()) {
+            if (Objects.isNull(best) || outranks(sortFirst, rule, specificity, best, bestSpecificity)) {
                 best = rule;
                 bestSpecificity = specificity;
             }
         }
         return Pair.of(unique, best);
+    }
+
+    private static boolean outranks(final boolean sortFirst, final BaseData candidate, final int specificity, final BaseData best, final int bestSpecificity) {
+        if (sortFirst) {
+            int sortOrder = Integer.compare(candidate.getSort(), best.getSort());
+            return sortOrder < 0 || sortOrder == 0 && specificity > bestSpecificity;
+        }
+        return specificity > bestSpecificity || specificity == bestSpecificity && candidate.getSort() < best.getSort();
     }
 
     private Boolean filterRule(final RuleData ruleData, final ServerWebExchange exchange) {

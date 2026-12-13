@@ -17,7 +17,10 @@
 
 package org.apache.shenyu.web.diagnostics;
 
+import org.apache.shenyu.common.config.ssl.TlsCertificateCatalog;
+import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
 import org.apache.shenyu.web.handler.ShenyuWebHandler;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -65,15 +68,21 @@ public class DiagnosticsConfiguration {
      * @param redactor   the shared redaction policy
      * @param writer     the archive writer
      * @param webHandler the gateway web handler
+     * @param evidence optional Divide diagnostic store
+     * @param certificateCatalog optional TLS certificate catalog
      * @return the bundle service
      */
     @Bean
     public DiagnosticBundleService diagnosticBundleService(final DiagnosticProperties properties, final DiagnosticRedactor redactor,
-                                                           final DiagnosticBundleWriter writer, final ShenyuWebHandler webHandler) {
+                                                           final DiagnosticBundleWriter writer, final ShenyuWebHandler webHandler,
+                                                           final ObjectProvider<DivideEligibilityEvidence> evidence,
+                                                           final ObjectProvider<TlsCertificateCatalog> certificateCatalog) {
         List<SectionCollector> collectors = List.of(
                 new RuntimeInfoCollector(),
                 new PluginInventoryCollector(webHandler),
-                new EffectiveConfigDigestCollector(redactor));
+                new EffectiveConfigDigestCollector(redactor),
+                new DivideEligibilityCollector(evidence.getIfAvailable()),
+                new TlsCertificateCollector(certificateCatalog.getIfAvailable()));
         return new DiagnosticBundleService(collectors, properties, writer);
     }
 }

@@ -36,6 +36,9 @@ public final class RewriteHandleUtilsTest {
         assertNull(RewriteHandleUtils.applicabilityProblem("(test)", "/new/$1"));
         assertNull(RewriteHandleUtils.applicabilityProblem("/shenyu/test", "/new"));
         assertNull(RewriteHandleUtils.applicabilityProblem("/shenyu/{id}", "/target/{id}"));
+        assertNull(RewriteHandleUtils.applicabilityProblem("/price/{id}", "/target/${id}"));
+        assertNull(RewriteHandleUtils.applicabilityProblem("/price/{id}", "/target/${literal}"));
+        assertNull(RewriteHandleUtils.applicabilityProblem("^/orders/(?<id>[0-9]{4})$", "/items/${id}"));
     }
 
     @Test
@@ -43,11 +46,24 @@ public final class RewriteHandleUtilsTest {
         final String problem = RewriteHandleUtils.applicabilityProblem("test", "/new/$1");
         assertNotNull(problem);
         assertTrue(problem.startsWith("invalid replacement template"));
+        assertNotNull(RewriteHandleUtils.applicabilityProblem("^/orders/(?<id>[0-9]{4})$", "/items/${missing}"));
     }
 
     @Test
-    public void testBareDollarIsReported() {
-        assertNotNull(RewriteHandleUtils.applicabilityProblem("test", "/v1/$$"));
+    public void testBareDollarIsKeptLiteral() {
+        // re2j keeps a bare dollar literal, so the rule applies and the replacement is not a template error
+        assertNull(RewriteHandleUtils.applicabilityProblem("test", "/v1/$$"));
+        assertNull(RewriteHandleUtils.applicabilityProblem("test", "/v1/$"));
+    }
+
+    @Test
+    public void testUnsupportedConstructsAreReported() {
+        // the plugin matches with re2j, so a rule re2j cannot compile must be rejected here
+        for (String regex : new String[] {"foo(?=bar)", "(?<=a)b", "(a)\\1", "a++b", "(?x)^/orders/[0-9]+$"}) {
+            final String problem = RewriteHandleUtils.applicabilityProblem(regex, "/new");
+            assertNotNull(problem, regex + " must be rejected");
+            assertTrue(problem.startsWith("invalid regular expression"), problem);
+        }
     }
 
     @Test

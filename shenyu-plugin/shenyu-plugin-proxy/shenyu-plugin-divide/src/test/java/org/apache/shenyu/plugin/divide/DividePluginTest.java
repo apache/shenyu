@@ -37,8 +37,11 @@ import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
+import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.base.utils.LoadbalancerUtils;
+import org.apache.shenyu.plugin.divide.canary.DefaultCanaryDecisionService;
 import org.apache.shenyu.plugin.divide.handler.DividePluginDataHandler;
 import org.apache.shenyu.plugin.divide.handler.DivideUpstreamDataHandler;
 import org.junit.jupiter.api.AfterEach;
@@ -65,19 +68,25 @@ import reactor.core.publisher.FluxSink;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -188,6 +197,32 @@ public final class DividePluginTest {
         assertThrows(NullPointerException.class, () -> dividePlugin.doExecute(exchange, chain, selectorData, ruleData).block());
     }
 
+    @Test
+    public void testStreamIdleTimeoutSnapshotSurvivesRuleUpdateAndRemoval() {
+        DividePluginDataHandler handler = new DividePluginDataHandler();
+        when(ruleData.getHandle()).thenReturn("{\"streamIdleTimeout\":10000}");
+        handler.handlerRule(ruleData);
+        UpstreamCacheManager.getInstance().submit(selectorData.getId(), List.of(Upstream.builder().url("127.0.0.1:18080").healthCheckEnabled(false).build()));
+        Disposable active = dividePlugin.doExecute(exchange, current -> Mono.never(), selectorData, ruleData).subscribe();
+        try {
+            assertFalse(active.isDisposed());
+            assertEquals(10000L, exchange.<Long>getAttribute(Constants.STREAM_IDLE_TIMEOUT));
+            when(ruleData.getHandle()).thenReturn("{\"streamIdleTimeout\":1}");
+            handler.handlerRule(ruleData);
+            dividePlugin.doExecute(postExchange, chain, selectorData, ruleData).block();
+            assertEquals(1L, postExchange.<Long>getAttribute(Constants.STREAM_IDLE_TIMEOUT));
+            when(ruleData.getHandle()).thenReturn("{}");
+            handler.handlerRule(ruleData);
+            dividePlugin.doExecute(postExchange, chain, selectorData, ruleData).block();
+            assertNull(postExchange.getAttribute(Constants.STREAM_IDLE_TIMEOUT));
+            assertEquals(10000L, exchange.<Long>getAttribute(Constants.STREAM_IDLE_TIMEOUT));
+            assertFalse(active.isDisposed());
+        } finally {
+            active.dispose();
+            UpstreamCacheManager.getInstance().removeByKey(selectorData.getId());
+        }
+    }
+
     /**
      * Divide plugin post doExecute.
      */
@@ -196,6 +231,60 @@ public final class DividePluginTest {
         when(chain.execute(postExchange)).thenReturn(Mono.empty());
         Mono<Void> result = dividePlugin.doExecute(postExchange, chain, selectorData, ruleData);
         StepVerifier.create(result).expectSubscription().verifyComplete();
+    }
+
+    @Test
+    void forwardsAndRecordsAnUpstreamFailureWithTheConfiguredBreaker() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, UpstreamCircuitBreaker.DEFAULT_HALF_OPEN_WAIT_MILLIS);
+        DividePlugin configured = new DividePlugin(new DefaultCanaryDecisionService(), breaker);
+        Upstream upstream = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(selectorData.getId()).get(0);
+        IllegalStateException failure = new IllegalStateException("upstream failed");
+        when(chain.execute(exchange)).thenAnswer(invocation -> {
+            assertSame(breaker, exchange.getAttribute(UpstreamCircuitBreaker.ATTRIBUTE));
+            return Mono.error(failure);
+        });
+
+        StepVerifier.create(configured.doExecute(exchange, chain, selectorData, ruleData)).expectErrorMatches(error -> error == failure).verify();
+
+        assertTrue(breaker.isBlocking(UpstreamCircuitBreaker.buildKey(selectorData.getId(), upstream)));
+    }
+
+    @Test
+    public void removedSelectorsShouldReleaseTheirBreakerStates() throws Exception {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, 60_000);
+        DivideEligibilityEvidence evidence = new DivideEligibilityEvidence("test", breaker);
+        DividePluginDataHandler dataHandler = new DividePluginDataHandler(evidence);
+        DividePlugin configured = new DividePlugin(new DefaultCanaryDecisionService(), breaker);
+        List<String> breakerKeys = new ArrayList<>();
+        Field stateField = UpstreamCircuitBreaker.class.getDeclaredField("breakers");
+        stateField.setAccessible(true);
+        Map<?, ?> states = (Map<?, ?>) stateField.get(breaker);
+        try {
+            for (int index = 0; index < 32; index++) {
+                String selectorId = "breaker-scan-" + index;
+                Upstream upstream = Upstream.builder()
+                        .protocol("http://").url("127.0.0.1:8700").status(true).weight(50).healthCheckEnabled(false).build();
+                UpstreamCacheManager.getInstance().submit(selectorId, List.of(upstream));
+                assertFalse(UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(selectorId).isEmpty());
+                String breakerKey = UpstreamCircuitBreaker.buildKey(selectorId, upstream);
+                breakerKeys.add(breakerKey);
+                when(selectorData.getId()).thenReturn(selectorId);
+                IllegalStateException failure = new IllegalStateException("simulated upstream failure");
+                StepVerifier.create(configured.doExecute(freshExchange(), current -> Mono.error(failure), selectorData, ruleData))
+                        .expectErrorMatches(error -> error == failure).verify();
+                assertTrue(breaker.isBlocking(breakerKey));
+
+                dataHandler.removeSelector(selectorData);
+
+                assertNull(UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(selectorId));
+            }
+            long retainedOpen = breakerKeys.stream().filter(breaker::isBlocking).count();
+            assertEquals(0, states.size());
+            assertEquals(0, retainedOpen);
+        } finally {
+            breakerKeys.forEach(breaker::reset);
+            when(selectorData.getId()).thenReturn("mock");
+        }
     }
 
 
@@ -358,6 +447,23 @@ public final class DividePluginTest {
     }
 
     @Test
+    void testSelectedRuleControlsRawQueryPreservation() {
+        final DividePluginDataHandler handler = new DividePluginDataHandler();
+        handler.handlerSelector(selectorData);
+        divideUpstreamDataHandler.handlerDiscoveryUpstreamData(discoverySyncData);
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        when(ruleData.getHandle()).thenReturn("{\"preserveRawQuery\":true}");
+        handler.handlerRule(ruleData);
+        StepVerifier.create(dividePlugin.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
+        assertEquals(Boolean.TRUE, exchange.getAttribute(Constants.PRESERVE_RAW_QUERY));
+
+        when(ruleData.getHandle()).thenReturn("{}");
+        handler.handlerRule(ruleData);
+        StepVerifier.create(dividePlugin.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
+        assertEquals(Boolean.FALSE, exchange.getAttribute(Constants.PRESERVE_RAW_QUERY));
+    }
+
+    @Test
     public void testRetryBackOffSpecDefaultAttribute() {
         DivideRuleHandle handle = new DivideRuleHandle();
         when(ruleData.getHandle()).thenReturn(GsonUtils.getGson().toJson(handle));
@@ -476,6 +582,43 @@ public final class DividePluginTest {
             subscription.dispose();
 
             assertEquals(2, upstream.getInflight().get());
+        }
+    }
+
+    @Test
+    public void shortestResponseInflightReturnsToBaselineOnTerminalSignals() {
+        DivideRuleHandle ruleHandle = DividePluginDataHandler.CACHED_HANDLE.get()
+                .obtainHandle(CacheKeyUtils.INST.getKey(ruleData));
+        ruleHandle.setLoadBalance("shortestResponse");
+        Upstream upstream = Upstream.builder().url("http://upstream").build();
+        try (MockedStatic<LoadbalancerUtils> loadbalancerUtils = mockStatic(LoadbalancerUtils.class)) {
+            loadbalancerUtils.when(() -> LoadbalancerUtils.getForExchange(any(), anyString(), any()))
+                    .thenReturn(upstream);
+
+            upstream.getInflight().set(2);
+            when(chain.execute(exchange)).thenReturn(Mono.empty());
+            StepVerifier.create(dividePlugin.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
+            assertEquals(1, upstream.getInflight().get());
+            assertEquals(1, upstream.getSucceeded().get());
+
+            upstream.getInflight().set(2);
+            when(chain.execute(exchange)).thenReturn(Mono.error(new IllegalStateException("boom")));
+            StepVerifier.create(dividePlugin.doExecute(exchange, chain, selectorData, ruleData))
+                    .verifyError(IllegalStateException.class);
+            assertEquals(1, upstream.getInflight().get());
+            assertEquals(1, upstream.getSucceeded().get());
+
+            upstream.getInflight().set(2);
+            when(chain.execute(exchange)).thenReturn(Mono.never());
+            Disposable subscription = dividePlugin.doExecute(exchange, chain, selectorData, ruleData).subscribe();
+            subscription.dispose();
+            assertEquals(1, upstream.getInflight().get());
+            assertEquals(1, upstream.getSucceeded().get());
+
+            upstream.getInflight().set(0);
+            when(chain.execute(exchange)).thenReturn(Mono.empty());
+            StepVerifier.create(dividePlugin.doExecute(exchange, chain, selectorData, ruleData)).verifyComplete();
+            assertEquals(0, upstream.getInflight().get());
         }
     }
 

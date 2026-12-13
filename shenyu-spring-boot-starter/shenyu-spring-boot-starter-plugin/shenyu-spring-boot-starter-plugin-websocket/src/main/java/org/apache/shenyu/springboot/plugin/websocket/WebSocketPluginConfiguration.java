@@ -17,6 +17,11 @@
 
 package org.apache.shenyu.springboot.plugin.websocket;
 
+import io.netty.channel.ChannelHandler;
+import io.netty.channel.ChannelPipeline;
+import io.netty.handler.timeout.IdleStateHandler;
+import io.netty.handler.timeout.ReadTimeoutHandler;
+import io.netty.handler.timeout.WriteTimeoutHandler;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.plugin.api.context.ShenyuContextDecorator;
@@ -27,6 +32,7 @@ import org.apache.shenyu.plugin.websocket.context.WebSocketShenyuContextDecorato
 import org.apache.shenyu.plugin.websocket.handler.WebSocketPluginDataHandler;
 import org.apache.shenyu.plugin.websocket.handler.WebSocketUpstreamDataHandler;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -37,6 +43,7 @@ import org.springframework.web.reactive.socket.server.support.HandshakeWebSocket
 import reactor.netty.http.client.HttpClient;
 import reactor.netty.http.client.WebsocketClientSpec;
 
+import java.util.Objects;
 import java.util.function.Supplier;
 
 /**
@@ -72,16 +79,49 @@ public class WebSocketPluginConfiguration {
      * Reactor netty web socket client.
      *
      * @param shenyuConfig the shenyu config
-     * @param httpClient   the http client
+     * @param httpClient the default or application-supplied http client
+     * @param websocketClient the dedicated WebSocket upstream client, when available
      * @return the reactor netty web socket client
      */
     @Bean
     public ReactorNettyWebSocketClient reactorNettyWebSocketClient(final ShenyuConfig shenyuConfig,
-                                                                   final ObjectProvider<HttpClient> httpClient) {
+                                                                   final ObjectProvider<HttpClient> httpClient,
+                                                                   @Qualifier("shenyuWebSocketHttpClient") final ObjectProvider<HttpClient> websocketClient) {
         Supplier<WebsocketClientSpec.Builder> builder = () -> WebsocketClientSpec.builder()
                 .maxFramePayloadLength(shenyuConfig.getWebsocket().getMaxFramePayloadSize() * Constants.BYTES_PER_MB)
                 .handlePing(shenyuConfig.getWebsocket().getEnableProxyPing());
-        return new ReactorNettyWebSocketClient(httpClient.getIfAvailable(HttpClient::create), builder);
+        return new ReactorNettyWebSocketClient(
+                webSocketHttpClient(websocketClient.getIfAvailable(() -> httpClient.getIfAvailable(HttpClient::create))), builder);
+    }
+
+    /**
+     * Remove HTTP channel timeout handlers from the client used for WebSocket connections.
+     *
+     * <p>The HTTP client factory installs idle/read/write timeouts that are meant for short
+     * request/response exchanges. A proxied WebSocket is long-lived, so those handlers must not tear it
+     * down while keeping the client's SSL, proxy and connection-pool configuration.</p>
+     *
+     * @param httpClient the upstream http client
+     * @return the http client to use for WebSocket connections
+     */
+    static HttpClient webSocketHttpClient(final HttpClient httpClient) {
+        return httpClient.doOnConnected(connection -> {
+            removeHandler(connection.channel().pipeline(), IdleStateHandler.class);
+            removeHandler(connection.channel().pipeline(), ReadTimeoutHandler.class);
+            removeHandler(connection.channel().pipeline(), WriteTimeoutHandler.class);
+        });
+    }
+
+    /**
+     * Remove a handler from the pipeline when it is present.
+     *
+     * @param pipeline    the channel pipeline
+     * @param handlerType the handler type
+     */
+    static void removeHandler(final ChannelPipeline pipeline, final Class<? extends ChannelHandler> handlerType) {
+        if (Objects.nonNull(pipeline.get(handlerType))) {
+            pipeline.remove(handlerType);
+        }
     }
 
     /**

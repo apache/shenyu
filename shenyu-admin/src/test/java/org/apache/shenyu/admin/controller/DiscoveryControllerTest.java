@@ -18,11 +18,18 @@
 package org.apache.shenyu.admin.controller;
 
 import org.apache.shenyu.admin.exception.ExceptionHandlers;
+import org.apache.shenyu.admin.exception.ValidFailException;
+import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
+import org.apache.shenyu.admin.mapper.DiscoveryMapper;
+import org.apache.shenyu.admin.mapper.DiscoveryRelMapper;
 import org.apache.shenyu.admin.mapper.NamespaceMapper;
 import org.apache.shenyu.admin.model.dto.DiscoveryDTO;
+import org.apache.shenyu.admin.model.dto.DiscoveryHandlerDTO;
 import org.apache.shenyu.admin.model.vo.DiscoveryVO;
 import org.apache.shenyu.admin.service.DiscoveryService;
+import org.apache.shenyu.admin.service.impl.DiscoveryServiceImpl;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
+import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,13 +44,19 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.util.List;
 
 import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -104,6 +117,18 @@ public final class DiscoveryControllerTest {
     }
 
     @Test
+    public void testLegacyServiceImplementationUsesOriginalLookupForUnscopedRequests() {
+        DiscoveryService legacyService = mock(DiscoveryService.class, CALLS_REAL_METHODS);
+        DiscoveryVO discovery = new DiscoveryVO();
+        doReturn(discovery).when(legacyService).discovery("divide", "1", NAMESPACE_ID);
+
+        assertSame(discovery, legacyService.discovery("divide", "1", NAMESPACE_ID, null, null));
+        assertThrows(ValidFailException.class, () -> legacyService.discovery("divide", "0", NAMESPACE_ID, "selector-a", null));
+        assertThrows(ValidFailException.class, () -> legacyService.discovery("divide", "1", NAMESPACE_ID, null, "local"));
+        verify(legacyService).discovery("divide", "1", NAMESPACE_ID);
+    }
+
+    @Test
     public void testCreateOrUpdateShouldDelegateToService() throws Exception {
         when(namespaceMapper.existed(NAMESPACE_ID)).thenReturn(true);
         DiscoveryDTO discoveryDTO = buildDiscoveryDTO();
@@ -121,6 +146,44 @@ public final class DiscoveryControllerTest {
     }
 
     @Test
+    public void testCreateOrUpdateRejectsNestedBindingBeforePersistence() throws Exception {
+        when(namespaceMapper.existed(NAMESPACE_ID)).thenReturn(true);
+        DiscoveryMapper mapper = mock(DiscoveryMapper.class);
+        DiscoveryRelMapper relMapper = mock(DiscoveryRelMapper.class);
+        DiscoveryHandlerMapper handlerMapper = mock(DiscoveryHandlerMapper.class);
+        DiscoveryService service = new DiscoveryServiceImpl(mapper, null, relMapper, handlerMapper, null, null, null,
+                null, mock(PlatformTransactionManager.class));
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new DiscoveryController(service))
+                .setControllerAdvice(new ExceptionHandlers(null))
+                .build();
+        DiscoveryDTO request = buildDiscoveryDTO();
+        request.setDiscoveryHandler(new DiscoveryHandlerDTO());
+
+        mvc.perform(MockMvcRequestBuilders.post("/discovery/insertOrUpdate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(GsonUtils.getInstance().toJson(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value(ShenyuResultMessage.UNSUPPORTED_NESTED_DISCOVERY));
+        verifyNoInteractions(mapper, relMapper, handlerMapper);
+    }
+
+    @Test
+    public void testCreateOrUpdateExplainsNestedFieldsWhenReadingAndEditingDiscovery() throws Exception {
+        when(namespaceMapper.existed(NAMESPACE_ID)).thenReturn(true);
+
+        this.mockMvc.perform(MockMvcRequestBuilders.post("/discovery/insertOrUpdate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"discoveryName\":\"test-discovery\",\"discoveryType\":\"zookeeper\","
+                                + "\"level\":\"proxy\",\"pluginName\":\"divide\",\"serverList\":\"localhost:2181\","
+                                + "\"props\":\"{}\",\"namespaceId\":\"default\",\"discoveryRel\":{}}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value(ShenyuResultMessage.UNSUPPORTED_NESTED_DISCOVERY));
+        verifyNoInteractions(discoveryService);
+    }
+
+    @Test
     public void testCreateOrUpdateWithMissingNameShouldFail() throws Exception {
         when(namespaceMapper.existed(NAMESPACE_ID)).thenReturn(true);
 
@@ -128,7 +191,8 @@ public final class DiscoveryControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"level\":\"proxy\",\"pluginName\":\"divide\",\"type\":\"zookeeper\","
                                 + "\"serverList\":\"localhost:2181\",\"props\":\"{}\",\"namespaceId\":\"default\"}"))
-                .andExpect(status().isOk())
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message", containsString("name not null")));
     }
 
@@ -139,7 +203,8 @@ public final class DiscoveryControllerTest {
         this.mockMvc.perform(MockMvcRequestBuilders.post("/discovery/insertOrUpdate")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(GsonUtils.getInstance().toJson(buildDiscoveryDTO())))
-                .andExpect(status().isOk())
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message", containsString("namespaceId is not existed")));
     }
 

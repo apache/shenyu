@@ -114,6 +114,8 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
 
     private long heartbeatIntervalMs;
 
+    private final Map<String, String> lastNotifiedMd5 = new ConcurrentHashMap<>();
+
     private final HttpSyncProperties httpSyncProperties;
 
     /**
@@ -165,6 +167,7 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
 
     @Override
     protected void refreshCache(final ConfigGroupEnum group, final String namespaceId, final Runnable rebuild) {
+        String cacheKey = buildCacheKey(namespaceId, group.name());
         if (Objects.isNull(cacheRebuildCoordinator)) {
             super.refreshCache(group, namespaceId, rebuild);
             return;
@@ -183,7 +186,7 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
                 LOG.debug("skip long-polling notification for {} {}: listener is shutting down", namespaceId, group, ex);
             }
         };
-        if (!cacheRebuildCoordinator.request(buildCacheKey(namespaceId, group.name()), work)) {
+        if (!cacheRebuildCoordinator.request(cacheKey, work)) {
             // Bounded memory under overload: new keys apply backpressure to their committing caller.
             work.run();
         }
@@ -194,6 +197,22 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
         synchronized (refreshLocks.computeIfAbsent(namespaceId, key -> new Object())) {
             super.refreshLocalCache(namespaceId);
         }
+    }
+
+    @Override
+    protected ConfigDataCache getOrLoadCache(final ConfigGroupEnum groupKey, final String namespaceId) {
+        String cacheKey = buildCacheKey(namespaceId, groupKey.name());
+        ConfigDataCache config = CACHE.get(cacheKey);
+        if (Objects.nonNull(config)) {
+            return config;
+        }
+        synchronized (refreshLocks.computeIfAbsent(namespaceId, key -> new Object())) {
+            config = CACHE.get(cacheKey);
+            if (Objects.isNull(config)) {
+                config = this.loadMissingGroupCache(groupKey, namespaceId);
+            }
+        }
+        return config;
     }
 
     private void notifyChanged(final ConfigGroupEnum group, final String namespaceId) {
@@ -352,13 +371,24 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
             String clientMd5 = params[0];
             long clientModifyTime = NumberUtils.toLong(params[1]);
 
-            ConfigDataCache serverCache = CACHE.get(buildCacheKey(namespaceId, group.name()));
+            ConfigDataCache serverCache = resolveServerCache(group, namespaceId);
             // do check.
             if (this.checkCacheDelayAndUpdate(serverCache, clientMd5, clientModifyTime)) {
                 changedGroup.add(group);
             }
         }
         return changedGroup;
+    }
+
+    private ConfigDataCache resolveServerCache(final ConfigGroupEnum group, final String namespaceId) {
+        ConfigDataCache serverCache = CACHE.get(buildCacheKey(namespaceId, group.name()));
+        if (Objects.nonNull(serverCache)) {
+            return serverCache;
+        }
+        if (!this.isNamespaceExist(namespaceId)) {
+            throw new ShenyuException("namespace is not exist");
+        }
+        return this.getOrLoadCache(group, namespaceId);
     }
 
     public static String buildCacheKey(final String namespaceId, final String group) {
@@ -488,12 +518,23 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
 
         @Override
         public void run() {
+            String cacheKey = buildCacheKey(namespaceId, groupKey.name());
+            ConfigDataCache cache = CACHE.get(cacheKey);
+            if (Objects.nonNull(cache) && StringUtils.equals(cache.getMd5(), lastNotifiedMd5.get(cacheKey))) {
+                return;
+            }
             BlockingQueue<LongPollingClient> namespaceClients = clientsMap.get(namespaceId);
             if (CollectionUtils.isEmpty(namespaceClients)) {
                 return;
             }
             List<LongPollingClient> targetClients = new ArrayList<>(namespaceClients.size());
             namespaceClients.drainTo(targetClients);
+            if (targetClients.isEmpty()) {
+                return;
+            }
+            if (Objects.nonNull(cache)) {
+                lastNotifiedMd5.put(cacheKey, cache.getMd5());
+            }
             if (targetClients.size() > httpSyncProperties.getNotifyBatchSize()) {
                 List<List<LongPollingClient>> partitionClients = Lists.partition(targetClients, httpSyncProperties.getNotifyBatchSize());
                 partitionClients.forEach(item -> scheduler.execute(() -> doRun(item)));
