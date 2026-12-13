@@ -313,17 +313,24 @@ public class SwaggerDocParser implements DocParser {
         
         Set<String> fieldNames = properties.keySet();
         for (String fieldName : fieldNames) {
-            JsonObject fieldInfo = properties.getAsJsonObject(fieldName);
+            JsonElement fieldElement = properties.get(fieldName);
+            // an OpenAPI 3.1 property may legally be a boolean schema; there is
+            // no model to expand for it, so skip it instead of casting
+            if (Objects.isNull(fieldElement) || !fieldElement.isJsonObject()) {
+                continue;
+            }
+            JsonObject fieldInfo = fieldElement.getAsJsonObject();
             DocParameter docParameter = GsonUtils.getInstance().fromJson(fieldInfo, DocParameter.class);
             docParameter.setName(fieldName);
             docParameter.setRequired(requiredFieldList.contains(fieldName));
 
-            JsonObject prop = properties.getAsJsonObject(fieldName);
-            if (Objects.nonNull(prop)) {
-                docParameter.setMaxLength(Objects.isNull(prop.get(SCHEMA_MAX_LENGTH)) ? "-" : prop.get(SCHEMA_MAX_LENGTH).getAsString());
-                if (Objects.nonNull(prop.get("required"))) {
-                    docParameter.setRequired(Boolean.parseBoolean(prop.get("required").getAsString()));
-                }
+            if (Objects.nonNull(fieldInfo.get(SCHEMA_MAX_LENGTH))) {
+                docParameter.setMaxLength(fieldInfo.get(SCHEMA_MAX_LENGTH).getAsString());
+            } else {
+                docParameter.setMaxLength("-");
+            }
+            if (Objects.nonNull(fieldInfo.get("required"))) {
+                docParameter.setRequired(Boolean.parseBoolean(fieldInfo.get("required").getAsString()));
             }
 
             docParameterList.add(docParameter);
