@@ -27,7 +27,9 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.stream.Collectors;
 
 /**
@@ -38,6 +40,9 @@ public class CommonMetaDataSubscriber implements MetaDataSubscriber {
     private static final Logger LOG = LoggerFactory.getLogger(CommonMetaDataSubscriber.class);
 
     private final Map<String, MetaDataHandler> handlerMap;
+
+    // The global cache subscriber can run first. Keep the identities actually delivered to our handlers.
+    private final ConcurrentMap<String, MetaData> subscribedById = new ConcurrentHashMap<>();
 
     /**
      * Instantiates a new Common meta data subscriber.
@@ -50,22 +55,50 @@ public class CommonMetaDataSubscriber implements MetaDataSubscriber {
 
     @Override
     public void onSubscribe(final MetaData metaData) {
-        Optional.ofNullable(handlerMap.get(metaData.getRpcType()))
-                .ifPresent(handler -> {
-                    LOG.info("subscribe metaData: {}", JsonUtils.toJson(metaData));
-                    handler.handle(metaData);
-                });
+        MetaDataHandler handler = handlerMap.get(metaData.getRpcType());
+        if (Objects.isNull(handler)) {
+            return;
+        }
+        LOG.info("subscribe metaData: {}", JsonUtils.toJson(metaData));
+        handler.handle(metaData);
+        if (Objects.nonNull(metaData.getId())) {
+            subscribedById.put(metaData.getId(), metaData);
+        }
     }
 
     @Override
     public void unSubscribe(final MetaData metaData) {
-        // Path-only and ID-only deletes go to the metadata cache without an RPC handler.
-        Optional.ofNullable(metaData.getRpcType())
-                .map(handlerMap::get)
-                .ifPresent(handler -> {
-                    LOG.info("unSubscribe metaData: {}", JsonUtils.toJson(metaData));
-                    handler.remove(metaData);
-                });
+        MetaData previous = findSubscribed(metaData);
+        MetaData removed = Objects.nonNull(previous) ? previous : metaData;
+        if (Objects.isNull(removed.getRpcType())) {
+            return;
+        }
+        MetaDataHandler handler = handlerMap.get(removed.getRpcType());
+        if (Objects.nonNull(handler)) {
+            LOG.info("unSubscribe metaData: {}", JsonUtils.toJson(removed));
+            handler.remove(removed);
+            if (Objects.nonNull(previous)) {
+                subscribedById.remove(previous.getId(), previous);
+            }
+        }
+    }
+
+    private MetaData findSubscribed(final MetaData event) {
+        if (Objects.nonNull(event.getId())) {
+            MetaData candidate = subscribedById.get(event.getId());
+            return Objects.nonNull(candidate) && matchesType(event, candidate) ? candidate : null;
+        }
+        // Match the stored path exactly. Request routing would also match wildcard patterns.
+        if (Objects.isNull(event.getPath())) {
+            return null;
+        }
+        return subscribedById.values().stream()
+                .filter(candidate -> event.getPath().equals(candidate.getPath()) && matchesType(event, candidate))
+                .findFirst().orElse(null);
+    }
+
+    private boolean matchesType(final MetaData event, final MetaData candidate) {
+        return Objects.isNull(event.getRpcType()) || event.getRpcType().equals(candidate.getRpcType());
     }
 
     @Override
@@ -74,6 +107,7 @@ public class CommonMetaDataSubscriber implements MetaDataSubscriber {
             return;
         }
         LOG.info("start refresh metadata");
+        subscribedById.clear();
         handlerMap.forEach((k, v) -> v.refresh());
     }
 }

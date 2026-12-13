@@ -27,9 +27,12 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -68,6 +71,49 @@ class CommonMetaDataSubscriberTest {
         MetaData next = MetaData.builder().rpcType("grpc").path("/echo").build();
         subscriber.onSubscribe(next);
         verify(grpc).handle(next);
+    }
+
+    @Test
+    void testPartialDeletesUseTheLatestExactIdentityOnlyOnce() {
+        MetaDataHandler dubbo = handler("dubbo");
+        MetaDataHandler grpc = handler("grpc");
+        CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(dubbo, grpc));
+        MetaData old = MetaData.builder().id("1").rpcType("dubbo").path("/old").build();
+        MetaData updated = MetaData.builder().id("1").rpcType("dubbo").path("/orders/find").build();
+        MetaData wildcard = MetaData.builder().id("2").rpcType("grpc").path("/orders/**").build();
+        subscriber.onSubscribe(old);
+        subscriber.onSubscribe(updated);
+        subscriber.onSubscribe(wildcard);
+        clearInvocations(dubbo, grpc);
+
+        subscriber.unSubscribe(MetaData.builder().path("/old").build());
+        subscriber.unSubscribe(MetaData.builder().path("/orders/other").build());
+        verifyNoInteractions(dubbo, grpc);
+        subscriber.unSubscribe(MetaData.builder().path(updated.getPath()).build());
+        subscriber.unSubscribe(MetaData.builder().id(updated.getId()).build());
+        verify(dubbo).remove(updated);
+        verifyNoInteractions(grpc);
+        subscriber.refresh();
+        subscriber.unSubscribe(MetaData.builder().id(wildcard.getId()).build());
+        verify(dubbo).refresh();
+        verify(grpc).refresh();
+        verifyNoMoreInteractions(dubbo, grpc);
+    }
+
+    @Test
+    void testFailedPartialRemovalCanBeRetried() {
+        MetaDataHandler grpc = handler("grpc");
+        CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(grpc));
+        MetaData data = MetaData.builder().id("1").rpcType("grpc").path("/echo").build();
+        subscriber.onSubscribe(data);
+        subscriber.unSubscribe(MetaData.builder().id("1").rpcType("other").build());
+        doThrow(new IllegalStateException("cleanup failed")).doNothing().when(grpc).remove(data);
+
+        MetaData event = MetaData.builder().id("1").build();
+        assertThrows(IllegalStateException.class, () -> subscriber.unSubscribe(event));
+        subscriber.unSubscribe(event);
+        subscriber.unSubscribe(event);
+        verify(grpc, times(2)).remove(data);
     }
 
     @Test
