@@ -101,14 +101,17 @@ public class LoggingKafkaPluginDataHandlerTest {
     @NullAndEmptySource
     @ValueSource(strings = {"{}", "{\"topic\":\"test\", \"sampleRate\":\"1\"}"})
     public void testHandlerSelectorWithClearedHandleDropsSelectorOverride(final String clearedHandle) {
-        loggingKafkaPluginDataHandler.handlerSelector(selectorData);
-        Assertions.assertNotNull(AbstractLogPluginDataHandler.getSelectApiConfigMap().get(selectorData.getId()));
+        // the selector gets a client of its own. Its producer is mocked, so the case does not wait for a broker.
+        try (MockedConstruction<KafkaProducer> ignored = mockConstruction(KafkaProducer.class)) {
+            loggingKafkaPluginDataHandler.handlerSelector(selectorData);
+            Assertions.assertNotNull(AbstractLogPluginDataHandler.getSelectApiConfigMap().get(selectorData.getId()));
 
-        selectorData.setHandle(clearedHandle);
-        loggingKafkaPluginDataHandler.handlerSelector(selectorData);
+            selectorData.setHandle(clearedHandle);
+            loggingKafkaPluginDataHandler.handlerSelector(selectorData);
 
-        Assertions.assertNull(AbstractLogPluginDataHandler.getSelectApiConfigMap().get(selectorData.getId()));
-        Assertions.assertNull(KafkaClientCache.getInstance().getKafkaClient(selectorData.getId()));
+            Assertions.assertNull(AbstractLogPluginDataHandler.getSelectApiConfigMap().get(selectorData.getId()));
+            Assertions.assertNull(KafkaClientCache.getInstance().getKafkaClient(selectorData.getId()));
+        }
     }
 
     @Test
