@@ -122,7 +122,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apache/shenyu-plugin-store
-          ref: 5ef66e9dcf3973b9a4eb3fb044f1f326698974cf
+          ref: 9aecddc832e4e6307cc9144382104146300fae39
           path: target/external-eureka-store
       - name: Prepare the external Eureka runtime for Spring Cloud
         if: contains(needs.changes.outputs.e2e_matrix, 'e2e-springcloud-sync-compose')

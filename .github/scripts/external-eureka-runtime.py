@@ -28,7 +28,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
 
-RECEIVER_COMMIT = "5ef66e9dcf3973b9a4eb3fb044f1f326698974cf"
+RECEIVER_COMMIT = "9aecddc832e4e6307cc9144382104146300fae39"
 MODULE = "shenyu-extension/shenyu-extension-eureka/shenyu-registry-eureka"
 SPI = "META-INF/shenyu/org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository"
 PROVIDER = "org.apache.shenyu.registry.eureka.EurekaInstanceRegisterRepository"
