@@ -617,4 +617,31 @@ public class SwaggerDocParserTest {
         assertEquals(List.of("createdId"), item.getResponseParameters().stream()
                 .map(DocParameter::getName).toList());
     }
+
+    @Test
+    void skipsBooleanPropertyInsideReferencedResponseModel() {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "openapi": "3.1.0",
+                  "info": {"title": "Orders", "version": "1"},
+                  "paths": {"/orders": {"post": {
+                    "responses": {
+                      "201": {"content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/Created"}
+                      }}}
+                    }
+                  }}},
+                  "components": {"schemas": {
+                    "Created": {"type": "object", "properties": {
+                      "free": true,
+                      "id": {"type": "integer"}
+                    }}
+                  }}
+                }
+                """, JsonObject.class);
+
+        DocItem item = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems().get(0);
+        assertEquals(List.of("id"), item.getResponseParameters().stream()
+                .map(DocParameter::getName).toList());
+    }
 }
