@@ -644,4 +644,63 @@ public class SwaggerDocParserTest {
         assertEquals(List.of("id"), item.getResponseParameters().stream()
                 .map(DocParameter::getName).toList());
     }
+
+    @Test
+    void keepsSupportedSiblingsWhenAPropertyCarriesAnOpenApi31UnionType() {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "openapi": "3.1.0",
+                  "info": {"title": "Orders", "version": "1"},
+                  "paths": {"/orders": {"post": {
+                    "responses": {
+                      "201": {"content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/Created"}
+                      }}}
+                    }
+                  }}},
+                  "components": {"schemas": {
+                    "Created": {"type": "object", "properties": {
+                      "id": {"type": "integer"},
+                      "extra": {"type": ["string", "null"]}
+                    }}
+                  }}
+                }
+                """, JsonObject.class);
+
+        DocItem item = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems().get(0);
+        assertEquals(List.of("extra", "id"), item.getResponseParameters().stream()
+                .map(DocParameter::getName).sorted().toList());
+    }
+
+    @Test
+    void keepsSupportedSiblingsWhenAPropertyCarriesANestedRequiredArray() {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "openapi": "3.1.0",
+                  "info": {"title": "Orders", "version": "1"},
+                  "paths": {"/orders": {"post": {
+                    "responses": {
+                      "201": {"content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/Created"}
+                      }}}
+                    }
+                  }}},
+                  "components": {"schemas": {
+                    "Created": {"type": "object", "properties": {
+                      "id": {"type": "integer"},
+                      "extra": {"type": "object", "properties": {
+                        "a": {"type": "string"},
+                        "b": {"type": "string"}
+                      }, "required": ["a", "b"]}
+                    }}
+                  }}
+                }
+                """, JsonObject.class);
+
+        DocItem item = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems().get(0);
+        // the nested required array is kept out of the scalar DocParameter
+        // fields; the object property itself is imported as a supported field
+        assertEquals(List.of("extra", "id"), item.getResponseParameters().stream()
+                .map(DocParameter::getName).sorted().toList());
+    }
 }
