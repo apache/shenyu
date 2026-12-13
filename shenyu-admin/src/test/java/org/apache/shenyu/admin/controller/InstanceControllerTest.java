@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.admin.controller;
 
+import org.apache.shenyu.admin.listener.websocket.RuleApplicationTracker;
+import org.apache.shenyu.admin.listener.websocket.WebsocketCollector;
+import org.apache.shenyu.admin.model.custom.UserInfo;
 import org.apache.shenyu.admin.model.page.CommonPager;
 import org.apache.shenyu.admin.model.page.PageParameter;
 import org.apache.shenyu.admin.model.query.InstanceQuery;
@@ -24,14 +27,18 @@ import org.apache.shenyu.admin.model.vo.InstanceDataVisualVO;
 import org.apache.shenyu.admin.model.vo.InstanceDiagnosticsVO;
 import org.apache.shenyu.admin.model.vo.InstanceInfoVO;
 import org.apache.shenyu.admin.service.InstanceInfoService;
+import org.apache.shenyu.admin.service.NamespaceUserService;
 import org.apache.shenyu.admin.service.impl.InstanceCheckService;
 import org.apache.shenyu.admin.service.impl.InstanceDiagnosticsService;
+import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
+import org.apache.shiro.authz.UnauthorizedException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -46,9 +53,11 @@ import java.util.List;
 
 import static org.hamcrest.core.Is.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -73,6 +82,9 @@ public final class InstanceControllerTest {
 
     @Mock
     private org.apache.shenyu.admin.service.MachineAccessPolicy machineAccessPolicy;
+
+    @Mock
+    private NamespaceUserService namespaceUserService;
 
 
     private InstanceInfoVO vo;
@@ -151,6 +163,25 @@ public final class InstanceControllerTest {
                 .andExpect(jsonPath("$.data.dataList[1].instanceState", is(3)))
                 .andExpect(jsonPath("$.data.dataList[1].lastHeartBeatTime", is(456)));
         assertEquals(dateUpdated, vo.getDateUpdated());
+    }
+
+    @Test
+    public void testRuleApplicationRequiresNamespaceMembership() throws Exception {
+        SessionUtil.setLocalVisitor(UserInfo.builder().userId("user").userName("operator").build());
+        try (MockedStatic<WebsocketCollector> collector = mockStatic(WebsocketCollector.class)) {
+            given(namespaceUserService.listNamespaceIdByUserId("user")).willReturn(List.of("shop"));
+            assertThrows(UnauthorizedException.class, () -> instanceController.ruleApplication("other"));
+            collector.verifyNoInteractions();
+
+            collector.when(() -> WebsocketCollector.latestRuleApplication("shop"))
+                    .thenReturn(new RuleApplicationTracker.Snapshot("update-1", "rule-1", List.of()));
+            mockMvc.perform(MockMvcRequestBuilders.get("/instance/rule-application").param("namespaceId", "shop"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.updateId", is("update-1")))
+                    .andExpect(jsonPath("$.data.ruleId", is("rule-1")));
+        } finally {
+            SessionUtil.clean();
+        }
     }
 
     @Test

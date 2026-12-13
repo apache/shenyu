@@ -17,10 +17,13 @@
 
 package org.apache.shenyu.admin.listener.websocket;
 
+import com.github.benmanes.caffeine.cache.Cache;
 import jakarta.websocket.Session;
 import org.apache.shenyu.common.dto.WebsocketRuleAcknowledgement;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.Duration;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -67,6 +70,27 @@ final class RuleApplicationTrackerTest {
         tracker.acknowledge("shop", current, new WebsocketRuleAcknowledgement(update, false));
         tracker.acknowledge("shop", current, new WebsocketRuleAcknowledgement(update, true));
         assertEquals(RuleApplicationTracker.State.FAILED, tracker.latest("shop").gateways().get(0).state());
+    }
+
+    @Test
+    void expiresDisconnectedGatewaysAndLatestObservations() {
+        RuleApplicationTracker tracker = new RuleApplicationTracker();
+        tracker.disconnected("shop", new RuleApplicationTracker.Gateway("gateway", "boot", null));
+        tracker.begin("shop", "rule-1", List.of());
+        assertEquals(1, tracker.latest("shop").gateways().size());
+
+        expireCache(tracker, "disconnected");
+        tracker.begin("shop", "rule-2", List.of());
+        assertEquals(List.of(), tracker.latest("shop").gateways());
+
+        expireCache(tracker, "updates");
+        assertNull(tracker.latest("shop"));
+    }
+
+    private void expireCache(final RuleApplicationTracker tracker, final String name) {
+        Cache<?, ?> cache = (Cache<?, ?>) ReflectionTestUtils.getField(tracker, name);
+        assertEquals(Duration.ofMinutes(5), cache.policy().expireAfterWrite().orElseThrow().getExpiresAfter());
+        cache.policy().expireAfterWrite().orElseThrow().setExpiresAfter(Duration.ZERO);
     }
 
     private Session openSession() {
