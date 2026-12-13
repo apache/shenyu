@@ -574,6 +574,21 @@ public final class CommonPluginDataSubscriberTest {
     }
 
     @Test
+    public void testFullRefreshContinuesRemovingRulesAfterOneHandlerFails() {
+        RuleData first = RuleData.builder().id("1").selectorId(mockSelectorId1).pluginName("divide").sort(1).build();
+        RuleData second = RuleData.builder().id("2").selectorId(mockSelectorId1).pluginName("divide").sort(2).build();
+        baseDataCache.cacheRuleData(first);
+        baseDataCache.cacheRuleData(second);
+        doThrow(new IllegalStateException("cleanup failed")).when(handler).removeRule(first);
+
+        commonPluginDataSubscriber.refreshRuleDataAll();
+
+        verify(handler).removeRule(first);
+        verify(handler).removeRule(second);
+        assertNull(baseDataCache.obtainRuleData(mockSelectorId1));
+    }
+
+    @Test
     public void testRefreshRuleDataAll() {
         baseDataCache.cleanRuleData();
         RuleData firstCachedRuleData = RuleData.builder().id("1").selectorId(mockSelectorId1).pluginName(mockPluginName1).build();

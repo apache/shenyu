@@ -76,8 +76,10 @@ The shared lightweight parser/contract validates Admin create/update/import and
 gateway publication with bounded, value-free errors. It limits source length to
 65,536 characters and JSON depth to 32. No network, client initialization or
 credential resolution occurs in validation. The gateway parses once on a Rule
-update and publishes an immutable value. Invalid updates retain the previous
-published value. Rule deletion (even with only its ID), Selector removal and
+update and publishes an immutable value. Invalid incremental updates retain
+the previous published value. A full rule clear retires all published values
+before the replacement rows arrive, even if the replacement is empty or
+contains an invalid row with a reused ID. Rule deletion (even with only its ID), Selector removal and
 Plugin removal evict owned values. Rule-ID reuse is also checked against the
 actual selected Selector identity.
 
