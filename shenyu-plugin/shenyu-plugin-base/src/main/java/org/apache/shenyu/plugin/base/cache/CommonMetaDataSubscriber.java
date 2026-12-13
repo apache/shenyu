@@ -73,11 +73,13 @@ public class CommonMetaDataSubscriber implements MetaDataSubscriber {
     @Override
     public void unSubscribe(final MetaData metaData) {
         MetaData removed = removalOf(metaData);
-        forget(removed);
         handlerOf(removed).ifPresentOrElse(handler -> {
             LOG.info("unSubscribe metaData: {}", JsonUtils.toJson(metaData));
             handler.remove(removed);
         }, () -> LOG.debug("unSubscribe metaData without a subscribed record or a handler for its RPC type: {}", JsonUtils.toJson(metaData)));
+        // The record is forgotten after its handler removed it, so that a removal which failed inside the handler
+        // can be retried by the id or the path alone.
+        forget(removed);
     }
 
     /**
@@ -120,13 +122,30 @@ public class CommonMetaDataSubscriber implements MetaDataSubscriber {
         }
     }
 
+    /**
+     * Forget a record that was removed. An entry is dropped only while it still maps to that record: its id or its
+     * path can have been subscribed again by another record since, and the entry of that record stays.
+     *
+     * @param metaData the record that was removed
+     */
     private void forget(final MetaData metaData) {
         if (StringUtils.isNotBlank(metaData.getId())) {
-            subscribedById.remove(metaData.getId());
+            subscribedById.computeIfPresent(metaData.getId(), (id, subscribed) -> isSameRecord(subscribed, metaData) ? null : subscribed);
         }
         if (StringUtils.isNotBlank(metaData.getPath())) {
-            subscribedByPath.remove(metaData.getPath());
+            subscribedByPath.computeIfPresent(metaData.getPath(), (path, subscribed) -> isSameRecord(subscribed, metaData) ? null : subscribed);
         }
+    }
+
+    /**
+     * Whether two records are the same subscription, which is the same id and the same path.
+     *
+     * @param first the first record
+     * @param second the second record
+     * @return true when both records have the same id and the same path
+     */
+    private static boolean isSameRecord(final MetaData first, final MetaData second) {
+        return Objects.equals(first.getId(), second.getId()) && Objects.equals(first.getPath(), second.getPath());
     }
 
     @Override

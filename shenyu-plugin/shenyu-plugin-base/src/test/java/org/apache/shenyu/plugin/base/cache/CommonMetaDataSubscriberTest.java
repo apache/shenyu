@@ -39,8 +39,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -121,6 +123,65 @@ class CommonMetaDataSubscriberTest {
         clearInvocations(dubbo, grpc);
         subscriber.unSubscribe(MetaData.builder().path("/grpc/findAll").build());
         verifyNoInteractions(dubbo, grpc);
+    }
+
+    @Test
+    void testAFailedRemovalKeepsTheRecordForARetry() {
+        MetaDataHandler dubbo = handler("dubbo");
+        CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(dubbo));
+        MetaData subscribed = MetaData.builder().id("1516548628199075840").path("/dubbo/findAll").rpcType("dubbo").build();
+        subscriber.onSubscribe(subscribed);
+        clearInvocations(dubbo);
+        doThrow(new IllegalStateException("the first removal fails")).doNothing().when(dubbo).remove(subscribed);
+
+        // node sync removes by id only: the removal fails inside the handler
+        assertThrows(IllegalStateException.class, () -> subscriber.unSubscribe(MetaData.builder().id("1516548628199075840").build()));
+        // and the retry reaches the handler again with the subscribed record
+        subscriber.unSubscribe(MetaData.builder().id("1516548628199075840").build());
+        verify(dubbo, times(2)).remove(subscribed);
+
+        // the record is forgotten once its removal succeeded
+        clearInvocations(dubbo);
+        subscriber.unSubscribe(MetaData.builder().id("1516548628199075840").build());
+        verifyNoInteractions(dubbo);
+    }
+
+    @Test
+    void testRemovingAFormerPathKeepsTheRecordSubscribedSince() {
+        MetaDataHandler dubbo = handler("dubbo");
+        CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(dubbo));
+        MetaData former = MetaData.builder().id("1516548628199075840").path("/dubbo/former").rpcType("dubbo").build();
+        MetaData current = MetaData.builder().id("1516548628199075840").path("/dubbo/current").rpcType("dubbo").build();
+        subscriber.onSubscribe(former);
+        subscriber.onSubscribe(current);
+        clearInvocations(dubbo);
+
+        // path sync removes the path the record no longer has, then node sync removes the record by its id
+        subscriber.unSubscribe(MetaData.builder().path("/dubbo/former").build());
+        subscriber.unSubscribe(MetaData.builder().id("1516548628199075840").build());
+
+        InOrder removals = inOrder(dubbo);
+        removals.verify(dubbo).remove(former);
+        removals.verify(dubbo).remove(current);
+    }
+
+    @Test
+    void testRemovingAFormerIdKeepsThePathSubscribedSince() {
+        MetaDataHandler dubbo = handler("dubbo");
+        CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(dubbo));
+        MetaData former = MetaData.builder().id("1516548628199075840").path("/dubbo/findAll").rpcType("dubbo").build();
+        MetaData current = MetaData.builder().id("1516548628199075841").path("/dubbo/findAll").rpcType("dubbo").build();
+        subscriber.onSubscribe(former);
+        subscriber.onSubscribe(current);
+        clearInvocations(dubbo);
+
+        // node sync removes the id the path no longer has, then path sync removes the path
+        subscriber.unSubscribe(MetaData.builder().id("1516548628199075840").build());
+        subscriber.unSubscribe(MetaData.builder().path("/dubbo/findAll").build());
+
+        InOrder removals = inOrder(dubbo);
+        removals.verify(dubbo).remove(former);
+        removals.verify(dubbo).remove(current);
     }
 
     @Test
