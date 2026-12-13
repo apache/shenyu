@@ -51,6 +51,10 @@ class RewriteRuleContractTest {
         Set<String> properties = Arrays.stream(Introspector.getBeanInfo(RewriteHandle.class, Object.class).getPropertyDescriptors())
                 .map(property -> property.getName()).collect(Collectors.toSet());
         assertEquals(properties, contract.fields().keySet());
+        assertEquals(ConfigurationContract.Type.STRING, contract.fields().get("regex").type());
+        assertEquals(ConfigurationContract.Type.STRING, contract.fields().get("replace").type());
+        assertEquals(ConfigurationContract.Type.INTEGER, contract.fields().get("percentage").type());
+        assertEquals(ConfigurationContract.Type.BOOLEAN, contract.fields().get("rewriteMetaData").type());
         assertEquals("100", contract.fields().get("percentage").effectiveDefault());
         assertEquals("false", contract.fields().get("rewriteMetaData").effectiveDefault());
         assertFalse(contract.structuralValidation());

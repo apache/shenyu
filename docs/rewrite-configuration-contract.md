@@ -26,7 +26,7 @@ four fields; `RewriteHandle` and the original JSON storage are unchanged.
 
 | Field | Declared type | Effective execution default | Meaning |
 | --- | --- | --- | --- |
-| `regex` | string | absent: no rewrite | Java regex, or existing brace-based placeholder expression |
+| `regex` | string | absent: no rewrite | RE2/J pattern or legacy path placeholder |
 | `replace` | string | absent: no rewrite | Replacement template |
 | `percentage` | integer | omitted/null: 100 | Compared with an integer drawn from 0 through 99 |
 | `rewriteMetaData` | boolean | omitted/null: false | Resolve metadata using the rewritten URI and effective context-path prefix |
@@ -37,6 +37,9 @@ particular, it does not clamp or reject existing percentage values: 0 and negati
 values never rewrite, 100 and values above 100 always pass the threshold. The
 compatibility fixtures test these deterministic cases without statistical
 sampling. A stricter range policy would require a separate version and migration.
+
+The nine-argument `Field` constructor defaults the description to an empty
+string. The description participates in record equality and hashing.
 
 ## Examples / 配置示例
 
@@ -50,13 +53,18 @@ An existing two-field handle still rewrites all matching requests by default:
 未填写 `rewriteMetaData` 时默认不切换元数据。契约中的默认值仅用于描述执行行为，
 不会自动写回已保存的 JSON。
 
-The existing placeholder branch applies when both strings contain `{`:
+The gateway and Admin use RE2/J. Lookahead such as `foo(?=bar)` is unsupported.
+A named capture such as `^/orders/(?<id>[0-9]{4})$` with replacement
+`/items/${id}` rewrites `/orders/1234` to `/items/1234` even though both
+strings contain braces. A legacy path placeholder still works as follows.
 
 ```json
 {"regex":"/shenyu/{id}","replace":"/target/{id}","percentage":100,"rewriteMetaData":true}
 ```
 
-当两个字符串都包含 `{` 时，仍使用现有占位符分支，不引入新的占位符语法。
+Admin 和网关使用 RE2/J，不支持 `foo(?=bar)` 这样的前瞻表达式。
+上例保留路径占位符语法。对于 `^/orders/(?<id>[0-9]{4})$` 和 `/items/${id}`，
+即使两边都有花括号，仍按命名捕获将 `/orders/1234` 改为 `/items/1234`。
 只填写一个表达式时允许保存，但不会执行改写。正则或替换模板确实不可用时，
 仍由现有 `RewriteHandleUtils` 判断；运行时的原始 URI 回退保护保持不变。
 
