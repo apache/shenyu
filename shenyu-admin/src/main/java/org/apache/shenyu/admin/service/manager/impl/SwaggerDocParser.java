@@ -320,7 +320,20 @@ public class SwaggerDocParser implements DocParser {
                 continue;
             }
             JsonObject fieldInfo = fieldElement.getAsJsonObject();
-            DocParameter docParameter = GsonUtils.getInstance().fromJson(fieldInfo, DocParameter.class);
+            // an OpenAPI 3.1 property may legally carry a union-valued "type"
+            // or a nested object's "required" array; Gson cannot map those onto
+            // the scalar DocParameter fields, so project them away before
+            // conversion and keep the rest of the schema intact
+            JsonObject convertibleInfo = fieldInfo.deepCopy();
+            JsonElement typeMember = convertibleInfo.get(SCHEMA_TYPE);
+            if (Objects.nonNull(typeMember) && !typeMember.isJsonPrimitive()) {
+                convertibleInfo.remove(SCHEMA_TYPE);
+            }
+            JsonElement requiredMember = convertibleInfo.get("required");
+            if (Objects.nonNull(requiredMember) && !requiredMember.isJsonPrimitive()) {
+                convertibleInfo.remove("required");
+            }
+            DocParameter docParameter = GsonUtils.getInstance().fromJson(convertibleInfo, DocParameter.class);
             docParameter.setName(fieldName);
             docParameter.setRequired(requiredFieldList.contains(fieldName));
 
@@ -329,8 +342,9 @@ public class SwaggerDocParser implements DocParser {
             } else {
                 docParameter.setMaxLength("-");
             }
-            if (Objects.nonNull(fieldInfo.get("required"))) {
-                docParameter.setRequired(Boolean.parseBoolean(fieldInfo.get("required").getAsString()));
+            JsonElement requiredElement = fieldInfo.get("required");
+            if (Objects.nonNull(requiredElement) && requiredElement.isJsonPrimitive()) {
+                docParameter.setRequired(Boolean.parseBoolean(requiredElement.getAsString()));
             }
 
             docParameterList.add(docParameter);
