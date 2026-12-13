@@ -343,8 +343,9 @@ public final class DivideGatewayBenchmark {
             final int sample = index;
             final long due = started + index * 1000000000L / rate;
             long wait = due - System.nanoTime();
-            if (wait > 0) {
+            while (wait > 0) {
                 LockSupport.parkNanos(wait);
+                wait = due - System.nanoTime();
             }
             concurrent.acquire();
             long sent = System.nanoTime();
@@ -372,6 +373,9 @@ public final class DivideGatewayBenchmark {
             List<String> samples = new ArrayList<>();
             samples.add("index,expected_rule,verified,latency_ns,scheduled_latency_ns");
             for (int index = 0; index < count; index++) {
+                if (scheduledLatency[index] < latency[index]) {
+                    throw new IllegalStateException("request " + index + " was sent before its scheduled arrival");
+                }
                 samples.add(index + "," + expectedRule(matchingRules, index) + "," + verified[index] + "," + latency[index] + "," + scheduledLatency[index]);
             }
             Files.write(Path.of(output + ".samples.csv"), samples);
