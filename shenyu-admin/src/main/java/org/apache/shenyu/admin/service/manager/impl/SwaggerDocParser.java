@@ -296,10 +296,11 @@ public class SwaggerDocParser implements DocParser {
             return Collections.emptyList();
         }
         
-        JsonObject responseObject = schemaDefinitions.getAsJsonObject(ref);
-        if (Objects.isNull(responseObject)) {
+        JsonElement responseObjectElement = schemaDefinitions.get(ref);
+        if (Objects.isNull(responseObjectElement) || !responseObjectElement.isJsonObject()) {
             return Collections.emptyList();
         }
+        JsonObject responseObject = responseObjectElement.getAsJsonObject();
         
         JsonObject properties = responseObject.getAsJsonObject("properties");
         JsonArray requiredProperties = responseObject.getAsJsonArray("required");
@@ -390,7 +391,13 @@ public class SwaggerDocParser implements DocParser {
             return null;
         }
         JsonObject schemaDefinitions = getSchemaDefinitions(docRoot, version);
-        if (Objects.isNull(schemaDefinitions) || Objects.isNull(schemaDefinitions.getAsJsonObject(refInfo.ref))) {
+        if (Objects.isNull(schemaDefinitions)) {
+            return null;
+        }
+        // an OpenAPI 3.1 schema may legally be a boolean; a $ref to one is not
+        // a supported model, so treat it as unresolvable instead of casting
+        JsonElement target = schemaDefinitions.get(refInfo.ref);
+        if (Objects.isNull(target) || !target.isJsonObject()) {
             return null;
         }
         return refInfo;
