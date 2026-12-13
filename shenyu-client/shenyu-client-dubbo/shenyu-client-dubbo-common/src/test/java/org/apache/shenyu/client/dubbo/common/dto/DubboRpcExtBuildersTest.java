@@ -20,6 +20,7 @@ package org.apache.shenyu.client.dubbo.common.dto;
 import org.apache.dubbo.config.MethodConfig;
 import org.apache.dubbo.config.ProtocolConfig;
 import org.apache.dubbo.config.spring.ServiceBean;
+import org.apache.shenyu.common.utils.GsonUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -28,7 +29,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.util.ArrayList;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
@@ -117,6 +121,33 @@ public class DubboRpcExtBuildersTest {
         assertTrue(result.contains("\"loadbalance\":\"roundrobin\""));
         assertTrue(result.contains("\"retries\":5"));
         assertTrue(result.contains("\"timeout\":3000"));
+    }
+
+    @Test
+    void keepsMethodOverridesSeparateFromServiceDefaults() {
+        MethodConfig read = new MethodConfig();
+        read.setName("read");
+        read.setTimeout(500);
+        read.setSent(false);
+        MethodConfig write = new MethodConfig();
+        write.setName("write");
+        write.setRetries(0);
+        when(serviceBean.getTimeout()).thenReturn(2000);
+        when(serviceBean.getSent()).thenReturn(true);
+        when(serviceBean.getMethods()).thenReturn(List.of(read, write));
+
+        String json = DubboRpcExtBuilders.buildRpcExt(serviceBean);
+        DubboRpcExt service = GsonUtils.getInstance().fromJson(json, DubboRpcExt.class);
+        assertEquals(2000, service.getTimeout());
+        assertTrue(service.getSent());
+        List<DubboRpcMethodExt> methods = service.getMethods();
+        assertEquals(List.of("read", "write"), methods.stream().map(DubboRpcMethodExt::getName).toList());
+        assertEquals(500, methods.get(0).getTimeout());
+        assertFalse(methods.get(0).getSent());
+        assertNull(methods.get(0).getRetries());
+        assertEquals(0, methods.get(1).getRetries());
+        assertNull(methods.get(1).getTimeout());
+        assertNull(methods.get(1).getSent());
     }
 
     @Test
