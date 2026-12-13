@@ -286,7 +286,6 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
             case SORTED:
                 // copy a new one, or there will be concurrency problems
                 this.plugins = sortPlugins(new ArrayList<>(this.plugins));
-                observations.prepare(this.plugins);
                 break;
             default:
                 throw new IllegalStateException("Unexpected value: " + event.getPluginStateEnums());
@@ -306,7 +305,9 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
         }));
         list.sort(Comparator.comparingLong((ShenyuPlugin plugin) -> pluginSortMap.get(plugin.named()))
                 .thenComparingInt(ShenyuPlugin::getOrder));
-        return orderResponseCache(list);
+        List<ShenyuPlugin> ordered = orderResponseCache(list);
+        observations.prepare(ordered);
+        return ordered;
     }
 
     private List<ShenyuPlugin> orderResponseCache(final List<ShenyuPlugin> list) {
@@ -370,7 +371,6 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
         List<ShenyuPlugin> newPluginList = new ArrayList<>(this.plugins);
         newPluginList.addAll(enabledPlugins);
         this.plugins = sortPlugins(newPluginList);
-        observations.prepare(this.plugins);
     }
 
     /**
@@ -383,7 +383,6 @@ public final class ShenyuWebHandler implements WebHandler, ApplicationListener<P
         List<ShenyuPlugin> newPluginList = new ArrayList<>(this.plugins);
         newPluginList.removeIf(plugin -> plugin.named().equals(pluginData.getName()));
         this.plugins = sortPlugins(newPluginList);
-        observations.prepare(this.plugins);
     }
 
     private static class DefaultShenyuPluginChain implements ShenyuPluginChain {

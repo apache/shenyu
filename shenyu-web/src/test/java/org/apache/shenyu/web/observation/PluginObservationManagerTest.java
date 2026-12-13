@@ -262,6 +262,28 @@ class PluginObservationManagerTest {
     }
 
     @Test
+    void extensionInstallAndReplacementPrepareTheNewImplementationBeforeUse() throws Exception {
+        List<String> implementations = new CopyOnWriteArrayList<>();
+        CountDownLatch exported = new CountDownLatch(2);
+        try (var observer = observer(event -> {
+            if (event.kind() == PluginObservationEvent.Kind.CONSTRUCTED) {
+                implementations.add(event.implementation());
+                exported.countDown();
+            }
+        })) {
+            ShenyuWebHandler handler = handler(observer);
+            ShenyuPlugin first = plugin((exchange, chain) -> Mono.empty());
+            ShenyuPlugin replacement = new FixturePlugin((exchange, chain) -> Mono.empty()) { };
+            handler.putExtPlugins(List.of(first));
+            handler.handle(exchange()).block();
+            handler.putExtPlugins(List.of(replacement));
+            handler.handle(exchange()).block();
+            assertTrue(exported.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of(first.getClass().getName(), replacement.getClass().getName()), implementations);
+        }
+    }
+
+    @Test
     void samplingLeavesUnsampledRootsUnobserved() throws Exception {
         List<PluginObservationEvent> events = new CopyOnWriteArrayList<>();
         CountDownLatch exported = new CountDownLatch(6);
