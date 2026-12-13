@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.mapper;
 
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.shenyu.admin.AbstractSpringIntegrationTest;
+import org.apache.shenyu.admin.model.bean.UpstreamInstance;
 import org.apache.shenyu.admin.model.dto.ApiDTO;
 import org.apache.shenyu.admin.model.entity.ApiDO;
 import org.apache.shenyu.admin.model.entity.TagDO;
@@ -27,10 +28,14 @@ import org.apache.shenyu.admin.model.query.ApiQuery;
 import org.apache.shenyu.admin.model.page.CommonPager;
 import org.apache.shenyu.admin.model.vo.ApiVO;
 import org.apache.shenyu.admin.service.ApiService;
+import org.apache.shenyu.admin.service.manager.DocManager;
+import org.apache.shenyu.common.enums.ApiHttpMethodEnum;
+import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.common.utils.UUIDUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -62,6 +67,9 @@ public final class ApiMapperTest extends AbstractSpringIntegrationTest {
     private ApiService apiService;
 
     @Resource
+    private DocManager docManager;
+
+    @Resource
     private TagMapper tagMapper;
 
     @Resource
@@ -73,6 +81,37 @@ public final class ApiMapperTest extends AbstractSpringIntegrationTest {
     public void before() {
         int count = apiMapper.insert(apiDO);
         assertEquals(1, count);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "' ' | multipart/form-data | application/json",
+        "'\"consumes\":[\"application/x-www-form-urlencoded\"],\"produces\":[\"text/plain\"],' | application/x-www-form-urlencoded | text/plain",
+        "'\"consumes\":[],\"produces\":[],' | */* | */*",
+        "'\"consumes\":[],' | */* | application/json"
+    })
+    @Transactional
+    void testSwagger2MediaTypesAtRegistration(final String operationMediaTypes, final String consume, final String produce) {
+        final String document = """
+                {"swagger":"2.0","info":{"title":"Media types","version":"1"},
+                 "consumes":["multipart/form-data"],"produces":["application/json"],
+                 "paths":{"/files":{"post":{%s
+                   "responses":{"200":{"description":"OK"}}}}}}
+                """.formatted(operationMediaTypes);
+        UpstreamInstance upstream = new UpstreamInstance();
+        upstream.setContextPath("/swagger2-media-test");
+        upstream.setIp("127.0.0.1");
+        upstream.setPort(8190);
+        upstream.setScheme("http");
+        docManager.addDocInfo(upstream, document, "", result -> { });
+
+        List<ApiDO> registered = apiMapper.selectByApiPathHttpMethodRpcType(
+                "/swagger2-media-test/files", ApiHttpMethodEnum.POST.getValue(), RpcTypeEnum.HTTP.getName());
+        assertEquals(1, registered.size());
+        ApiVO detail = apiService.findById(registered.get(0).getId());
+        assertNotNull(detail);
+        assertEquals(consume, detail.getConsume());
+        assertEquals(produce, detail.getProduce());
     }
 
     @ParameterizedTest

@@ -41,6 +41,7 @@ import org.apache.shenyu.plugin.base.match.SelectorRuleMatchObservation.CacheRes
 import org.apache.shenyu.plugin.base.match.SelectorRuleMatchObservation.Decision;
 import org.apache.shenyu.plugin.base.match.SelectorRuleMatchObserver;
 import org.apache.shenyu.plugin.base.match.SelectorRuleMatchObserverHolder;
+import org.apache.shenyu.plugin.base.utils.ResponseCachePolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.server.ServerWebExchange;
@@ -128,7 +129,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             // if continued， not match rules
             reportDecision(Decision.SELECTOR_NOT_CONTINUED, selectorData, null, true,
                     selectorCache, CacheResolution.NOT_CONSULTED);
-            return doExecute(exchange, chain, selectorData, defaultRuleData(selectorData));
+            return executeWithCachePolicy(exchange, chain, selectorData, defaultRuleData(selectorData));
         }
         return matchRuleAndExecute(exchange, chain, pluginName, selectors, path, selectorData, selectorCache);
     }
@@ -153,7 +154,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             printLog(rule, pluginName);
             reportDecision(Decision.FULL_FLOW_RULE, selectorData, rule, false,
                     selectorCache, CacheResolution.NOT_CONSULTED);
-            return doExecute(exchange, chain, selectorData, rule);
+            return executeWithCachePolicy(exchange, chain, selectorData, rule);
         }
         // consult the bounded per-path match cache first when it is enabled.
         // on a cache miss, match the current rule list with the default strategy.
@@ -175,7 +176,15 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         }
         printLog(ruleData, pluginName);
         reportDecision(Decision.SELECTED, selectorData, ruleData, false, selectorCache, ruleCache);
-        return doExecute(exchange, chain, selectorData, ruleData);
+        return executeWithCachePolicy(exchange, chain, selectorData, ruleData);
+    }
+
+    private Mono<Void> executeWithCachePolicy(final ServerWebExchange exchange, final ShenyuPluginChain chain,
+                                             final SelectorData selector, final RuleData rule) {
+        if (ResponseCachePolicy.isAuthenticationPlugin(named())) {
+            exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
+        }
+        return doExecute(exchange, chain, selector, rule);
     }
 
     private static RuleData lastEnabledRule(final List<RuleData> rules) {

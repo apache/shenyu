@@ -43,6 +43,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class UpstreamCircuitBreaker {
 
     /**
+     * Exchange attribute carrying the Divide breaker's instance into HTTP failover.
+     */
+    public static final String ATTRIBUTE = "shenyu.upstreamCircuitBreaker";
+
+    /**
      * Exchange attribute marking an exclusive, single-attempt recovery probe.
      */
     public static final String HALF_OPEN_PROBE = "shenyu.upstreamCircuitBreaker.halfOpenProbe";
@@ -73,7 +78,7 @@ public final class UpstreamCircuitBreaker {
     }
 
     /**
-     * Get the singleton instance used by the gateway plugins.
+     * Get the default breaker used when no gateway-scoped instance is supplied.
      *
      * @return the shared {@link UpstreamCircuitBreaker} instance
      */
@@ -82,7 +87,7 @@ public final class UpstreamCircuitBreaker {
     }
 
     /**
-     * Create a standalone breaker with custom thresholds, mainly for testing.
+     * Create a breaker with custom thresholds.
      *
      * @param failureThreshold consecutive failures required to open the breaker
      * @param halfOpenWaitMillis wait time in milliseconds before a half-open probe is allowed
@@ -219,11 +224,68 @@ public final class UpstreamCircuitBreaker {
         this.breakers.remove(key);
     }
 
+    /**
+     * Remove every breaker state owned by the given selector.
+     *
+     * <p>The selector id is the first segment of {@link #buildKey(String, Upstream)}, so
+     * a selector deletion retires only its own state. Selector ids are generated
+     * identifiers and are not expected to contain the {@code ':'} separator.
+     *
+     * @param selectorId the selector whose upstream state should be retired
+     */
+    public void resetSelector(final String selectorId) {
+        if (Objects.isNull(selectorId)) {
+            return;
+        }
+        String prefix = selectorId + ":";
+        this.breakers.keySet().removeIf(key -> key.startsWith(prefix));
+    }
+
     private static boolean isLocalReject(final Throwable error) {
         // classified by the explicit marker type, not by status: a 408 mapped by the
         // retry strategy from an exhausted upstream timeout is an upstream failure and
         // must keep counting toward the breaker
         return error instanceof ShenyuLocalRejectException;
+    }
+
+    /**
+     * Record the ordinary request outcome against this breaker's state.
+     *
+     * @param <T> source element type
+     * @param source the upstream call
+     * @param key the breaker key
+     * @return the wrapped call
+     */
+    public <T> Mono<T> trackOutcome(final Mono<T> source, final String key) {
+        return Mono.defer(() -> {
+            CircuitBreakerState initial = breakers.get(key);
+            long generation = Objects.isNull(initial) ? 0 : initial.getGeneration();
+            // a client-caused 4xx (e.g. the gateway's own request-body limit) is not an
+            // upstream failure; counting it would open the breaker for a healthy backend,
+            // so classify the terminal error before the outcome reaches the state machine
+            final AtomicBoolean localReject = new AtomicBoolean(false);
+            return source.doOnError(error -> localReject.set(isLocalReject(error)))
+                    .doFinally(signal -> {
+                        if (signal != SignalType.ON_COMPLETE && signal != SignalType.ON_ERROR) {
+                            return;
+                        }
+                        if (localReject.get()) {
+                            return;
+                        }
+                        CircuitBreakerState current = breakers.get(key);
+                        if (Objects.isNull(initial)) {
+                            if (Objects.isNull(current) && signal == SignalType.ON_ERROR) {
+                                current = breakers.computeIfAbsent(key,
+                                        ignored -> new CircuitBreakerState(failureThreshold, halfOpenWaitMillis));
+                            }
+                        } else if (current != initial) {
+                            return;
+                        }
+                        if (Objects.nonNull(current)) {
+                            current.recordOrdinaryOutcome(generation, signal);
+                        }
+                    });
+        });
     }
 
     /**
@@ -236,35 +298,7 @@ public final class UpstreamCircuitBreaker {
      * @return the wrapped mono with outcome recording attached
      */
     public static <T> Mono<T> recordOutcome(final Mono<T> source, final String key) {
-        return Mono.defer(() -> {
-            CircuitBreakerState initial = INSTANCE.breakers.get(key);
-            long generation = Objects.isNull(initial) ? 0 : initial.getGeneration();
-            // a client-caused 4xx (e.g. the gateway's own request-body limit) is not an
-            // upstream failure; counting it would open the breaker for a healthy backend,
-            // so classify the terminal error before the outcome reaches the state machine
-            final AtomicBoolean clientError = new AtomicBoolean(false);
-            return source.doOnError(error -> clientError.set(isLocalReject(error)))
-                    .doFinally(signal -> {
-                        if (signal != SignalType.ON_COMPLETE && signal != SignalType.ON_ERROR) {
-                            return;
-                        }
-                        if (clientError.get()) {
-                            return;
-                        }
-                        CircuitBreakerState current = INSTANCE.breakers.get(key);
-                        if (Objects.isNull(initial)) {
-                            if (Objects.isNull(current) && signal == SignalType.ON_ERROR) {
-                                current = INSTANCE.breakers.computeIfAbsent(key,
-                                        ignored -> new CircuitBreakerState(INSTANCE.failureThreshold, INSTANCE.halfOpenWaitMillis));
-                            }
-                        } else if (current != initial) {
-                            return;
-                        }
-                        if (Objects.nonNull(current)) {
-                            current.recordOrdinaryOutcome(generation, signal);
-                        }
-                    });
-        });
+        return INSTANCE.trackOutcome(source, key);
     }
 
     /**

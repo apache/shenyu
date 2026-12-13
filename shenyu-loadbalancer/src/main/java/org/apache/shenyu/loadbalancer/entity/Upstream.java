@@ -34,19 +34,19 @@ public final class Upstream {
     private static final String DEFAULT_PROTOCOL = "http://";
 
     /**
-     * protocol.
+     * protocol (updated only under discovery cache synchronization while request readers read lock-free).
      */
-    private final String protocol;
+    private volatile String protocol;
 
     /**
-     * Normalized protocol prefix, computed once because the protocol is immutable.
+     * Normalized protocol prefix, refreshed when discovery updates the protocol.
      */
-    private final transient String protocolPrefix;
+    private transient volatile String protocolPrefix;
 
     /**
      * url.
      */
-    private String url;
+    private volatile String url;
 
     /**
      * One selector-scoped domain key, bounded by this upstream's lifetime.
@@ -71,7 +71,7 @@ public final class Upstream {
     /**
      * warmup.
      */
-    private final int warmup;
+    private volatile int warmup;
 
     /**
      * healthy.
@@ -91,14 +91,14 @@ public final class Upstream {
     /**
      * group.
      */
-    private String group;
+    private volatile String group;
 
     /**
      * version.
      */
-    private String version;
+    private volatile String version;
 
-    private transient UpstreamIdentity identity;
+    private transient volatile UpstreamIdentity identity;
 
     /**
      * ewma value.
@@ -191,6 +191,22 @@ public final class Upstream {
     public String getProtocol() {
         return protocol;
     }
+
+    /**
+     * Refreshes protocol and cached addressing without replacing runtime state.
+     *
+     * <p>Discovery synchronization invokes this under the upstream cache lock while
+     * request threads read {@code protocol}, {@code protocolPrefix}, {@code selectorKey},
+     * and {@code identity} lock-free.</p>
+     *
+     * @param protocol the protocol
+     */
+    public void setProtocol(final String protocol) {
+        this.protocolPrefix = normalizeProtocol(protocol);
+        this.protocol = protocol;
+        this.selectorKey = null;
+        this.identity = null;
+    }
     
     /**
      * Is status boolean.
@@ -226,6 +242,15 @@ public final class Upstream {
      */
     public int getWarmup() {
         return warmup;
+    }
+
+    /**
+     * Sets warmup.
+     *
+     * @param warmup the warmup
+     */
+    public void setWarmup(final int warmup) {
+        this.warmup = warmup;
     }
     
     /**
@@ -583,11 +608,13 @@ public final class Upstream {
     public String buildSelectorKey(final String selectorId) {
         SelectorKey cached = selectorKey;
         String currentUrl = url;
-        if (Objects.nonNull(cached) && Objects.equals(cached.selectorId, selectorId) && Objects.equals(cached.url, currentUrl)) {
+        String prefix = protocolPrefix;
+        if (Objects.nonNull(cached) && Objects.equals(cached.selectorId, selectorId)
+                && Objects.equals(cached.url, currentUrl) && Objects.equals(cached.prefix, prefix)) {
             return cached.key;
         }
-        String domain = protocolPrefix + (Objects.isNull(currentUrl) ? null : currentUrl.trim());
-        SelectorKey updated = new SelectorKey(selectorId, currentUrl, selectorId + ":" + domain);
+        String domain = prefix + (Objects.isNull(currentUrl) ? null : currentUrl.trim());
+        SelectorKey updated = new SelectorKey(selectorId, currentUrl, prefix, selectorId + ":" + domain);
         selectorKey = updated;
         return updated.key;
     }
@@ -625,10 +652,19 @@ public final class Upstream {
      * @return the logical target identity
      */
     public UpstreamIdentity identity() {
-        if (Objects.isNull(identity)) {
-            identity = new UpstreamIdentity(protocol, url, group, version, buildDomain());
+        final String currentProtocol = protocol;
+        final String currentUrl = url;
+        final String currentGroup = group;
+        final String currentVersion = version;
+        UpstreamIdentity cached = identity;
+        if (Objects.nonNull(cached) && cached.matches(currentProtocol, currentUrl, currentGroup, currentVersion)) {
+            return cached;
         }
-        return identity;
+        // Derive the domain from the same protocol read, so protocol and prefix cannot be torn.
+        String domain = normalizeProtocol(currentProtocol) + Optional.ofNullable(currentUrl).map(String::trim).orElse(null);
+        UpstreamIdentity updated = new UpstreamIdentity(currentProtocol, currentUrl, currentGroup, currentVersion, domain);
+        identity = updated;
+        return updated;
     }
 
     @Override
@@ -671,11 +707,14 @@ public final class Upstream {
 
         private final String url;
 
+        private final String prefix;
+
         private final String key;
 
-        private SelectorKey(final String selectorId, final String url, final String key) {
+        private SelectorKey(final String selectorId, final String url, final String prefix, final String key) {
             this.selectorId = selectorId;
             this.url = url;
+            this.prefix = prefix;
             this.key = key;
         }
     }
