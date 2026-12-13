@@ -43,6 +43,12 @@ public class ApiBean {
     public static final String ENABLED_PROPERTY = "enabled";
 
     /**
+     * The name processors wrote the register switch under before {@link #ENABLED_PROPERTY}.<br>
+     * The metadata registrar reads it only when the flag is absent under the current name.
+     */
+    public static final String LEGACY_ENABLED_PROPERTY = "enable";
+
+    /**
      * client name.<br>
      * In general, it refers to the client type (RPC type), and users distinguish between multiple clients.
      */

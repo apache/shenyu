@@ -46,7 +46,7 @@ class MateDataApiRegistrarImplTest {
         bean.addApiDefinition(method(), "/api");
         bean.getApiDefinitions().get(0).addProperties(ApiBean.ENABLED_PROPERTY, "false");
 
-        assertFalse(registerApi(bean).isEnabled());
+        assertFalse(register(bean).isEnabled());
     }
 
     @Test
@@ -55,7 +55,7 @@ class MateDataApiRegistrarImplTest {
         bean.addApiDefinition(method(), "/api");
         bean.getApiDefinitions().get(0).addProperties(ApiBean.ENABLED_PROPERTY, "true");
 
-        assertTrue(registerApi(bean).isEnabled());
+        assertTrue(register(bean).isEnabled());
     }
 
     @Test
@@ -63,14 +63,74 @@ class MateDataApiRegistrarImplTest {
         ApiBean bean = apiBean();
         bean.addApiDefinition(method(), "/api");
 
-        assertTrue(registerApi(bean).isEnabled());
+        assertTrue(register(bean).isEnabled());
     }
 
-    private MetaDataRegisterDTO registerApi(final ApiBean bean) {
+    @Test
+    void testApiDefinitionWithTheLegacyPropertyOnlyIsRegisteredDisabled() throws NoSuchMethodException {
+        ApiBean bean = apiBean();
+        bean.addApiDefinition(method(), "/api");
+        // a processor written before the shared property name publishes the flag under the legacy name
+        bean.getApiDefinitions().get(0).addProperties(ApiBean.LEGACY_ENABLED_PROPERTY, "false");
+
+        assertFalse(register(bean).isEnabled());
+    }
+
+    @Test
+    void testApiDefinitionReadsTheCurrentPropertyBeforeTheLegacyOne() throws NoSuchMethodException {
+        ApiBean bean = apiBean();
+        bean.addApiDefinition(method(), "/api");
+        bean.getApiDefinitions().get(0).addProperties(ApiBean.LEGACY_ENABLED_PROPERTY, "true");
+        bean.getApiDefinitions().get(0).addProperties(ApiBean.ENABLED_PROPERTY, "false");
+
+        assertFalse(register(bean).isEnabled());
+    }
+
+    @Test
+    void testApiDefinitionEnabledUnderTheCurrentPropertyIsNotDisabledByTheLegacyOne() throws NoSuchMethodException {
+        ApiBean bean = apiBean();
+        bean.addApiDefinition(method(), "/api");
+        bean.getApiDefinitions().get(0).addProperties(ApiBean.LEGACY_ENABLED_PROPERTY, "false");
+        bean.getApiDefinitions().get(0).addProperties(ApiBean.ENABLED_PROPERTY, "true");
+
+        assertTrue(register(bean).isEnabled());
+    }
+
+    @Test
+    void testBeanWithoutThePropertyIsRegisteredEnabled() {
+        ApiBean bean = registrableBean();
+
+        assertTrue(register(bean).isEnabled());
+    }
+
+    @Test
+    void testBeanWithTheLegacyPropertyOnlyIsRegisteredDisabled() {
+        ApiBean bean = registrableBean();
+        bean.addProperties(ApiBean.LEGACY_ENABLED_PROPERTY, "false");
+
+        assertFalse(register(bean).isEnabled());
+    }
+
+    @Test
+    void testBeanReadsTheCurrentPropertyBeforeTheLegacyOne() {
+        ApiBean bean = registrableBean();
+        bean.addProperties(ApiBean.LEGACY_ENABLED_PROPERTY, "false");
+        bean.addProperties(ApiBean.ENABLED_PROPERTY, "true");
+
+        assertTrue(register(bean).isEnabled());
+    }
+
+    private MetaDataRegisterDTO register(final ApiBean bean) {
         MateDataApiRegistrarImpl registrar = new MateDataApiRegistrarImpl(new TestClientRegisterConfig());
         ReflectionTestUtils.setField(registrar, "publisher", publisher);
         registrar.register(bean);
         return capturedMetaData();
+    }
+
+    private ApiBean registrableBean() {
+        ApiBean bean = apiBean();
+        bean.setStatus(ApiBean.Status.REGISTRABLE_BEAN);
+        return bean;
     }
 
     private MetaDataRegisterDTO capturedMetaData() {
