@@ -101,6 +101,38 @@ class CommonMetaDataSubscriberTest {
     }
 
     @Test
+    void testDeleteWithoutIdentityLeavesSubscribedMetadataIntact() {
+        MetaDataHandler grpc = handler("grpc");
+        CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(grpc));
+        MetaData data = MetaData.builder().id("1").rpcType("grpc").path("/echo").build();
+        subscriber.onSubscribe(data);
+        clearInvocations(grpc);
+
+        subscriber.unSubscribe(new MetaData());
+        verifyNoInteractions(grpc);
+
+        subscriber.unSubscribe(MetaData.builder().id(data.getId()).build());
+        verify(grpc).remove(data);
+    }
+
+    @Test
+    void testTypedPathDeleteOnlyResolvesTheMatchingProtocol() {
+        MetaDataHandler grpc = handler("grpc");
+        CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(grpc));
+        MetaData data = MetaData.builder().id("1").rpcType("grpc").path("/echo").build();
+        subscriber.onSubscribe(data);
+        clearInvocations(grpc);
+
+        subscriber.unSubscribe(MetaData.builder().path(data.getPath()).rpcType("dubbo").build());
+        verifyNoInteractions(grpc);
+
+        subscriber.unSubscribe(MetaData.builder().path(data.getPath()).rpcType("grpc").build());
+        verify(grpc).remove(data);
+        subscriber.unSubscribe(MetaData.builder().id(data.getId()).build());
+        verifyNoMoreInteractions(grpc);
+    }
+
+    @Test
     void testFailedPartialRemovalCanBeRetried() {
         MetaDataHandler grpc = handler("grpc");
         CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(grpc));
