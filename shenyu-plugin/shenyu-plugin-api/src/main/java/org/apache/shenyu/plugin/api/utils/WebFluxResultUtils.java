@@ -43,6 +43,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -85,7 +86,7 @@ public final class WebFluxResultUtils {
             if (exchange.getResponse().isCommitted() || !claim(exchange)) {
                 return Mono.error(new IllegalStateException("Response output already started"));
             }
-            return writeClaimedResult(exchange, result);
+            return writeClaimedResult(exchange, () -> result);
         });
     }
 
@@ -106,29 +107,35 @@ public final class WebFluxResultUtils {
             if (!exchange.getAttributes().containsKey(OUTPUT_STARTED_ATTRIBUTE) && !claim(exchange)) {
                 return Mono.error(new IllegalStateException("Response output already started"));
             }
-            return writeClaimedResult(exchange, result);
+            return writeClaimedResult(exchange, () -> result);
         });
     }
 
-    private static Mono<Void> writeClaimedResult(final ServerWebExchange exchange, final Object result) {
+    private static Mono<Void> writeClaimedResult(final ServerWebExchange exchange, final Supplier<?> factory) {
+        final byte[] bytes;
         try {
-            return writeResult(exchange, result);
-        } catch (RuntimeException exception) {
+            Object result = factory.get();
+            if (Objects.isNull(result)) {
+                return Mono.empty();
+            }
+            bytes = prepareBody(exchange, result);
+        } catch (RuntimeException | CharacterCodingException exception) {
             if (!exchange.getResponse().isCommitted()) {
                 exchange.getAttributes().remove(OUTPUT_STARTED_ATTRIBUTE, Boolean.TRUE);
             }
-            throw exception;
+            return Mono.error(exception);
         }
+        // A write failure may follow partial output. Only preparation failures can release the claim.
+        return exchange.getResponse().writeWith(Mono.just(exchange.getResponse()
+                .bufferFactory().wrap(bytes))
+                .doOnNext(data -> exchange.getResponse().getHeaders().setContentLength(data.readableByteCount())));
     }
 
     private static boolean claim(final ServerWebExchange exchange) {
         return Objects.isNull(exchange.getAttributes().putIfAbsent(OUTPUT_STARTED_ATTRIBUTE, Boolean.TRUE));
     }
 
-    private static Mono<Void> writeResult(final ServerWebExchange exchange, final Object result) {
-        if (Objects.isNull(result)) {
-            return Mono.empty();
-        }
+    private static byte[] prepareBody(final ServerWebExchange exchange, final Object result) throws CharacterCodingException {
         final ShenyuResult<?> shenyuResult = ShenyuResultWrap.shenyuResult();
         Object resultData = shenyuResult.format(exchange, result);
         if (Objects.isNull(exchange.getResponse().getHeaders().getFirst(HttpHeaders.CONTENT_TYPE))) {
@@ -141,16 +148,8 @@ public final class WebFluxResultUtils {
         }
         final Object responseData = shenyuResult.result(exchange, resultData);
         Objects.requireNonNull(responseData);
-        final byte[] bytes;
-        try {
-            bytes = responseData instanceof byte[] ? (byte[]) responseData
-                    : encodeResponse(exchange.getResponse().getHeaders(), responseData.toString());
-        } catch (CharacterCodingException ex) {
-            return Mono.error(ex);
-        }
-        return exchange.getResponse().writeWith(Mono.just(exchange.getResponse()
-                .bufferFactory().wrap(bytes))
-                .doOnNext(data -> exchange.getResponse().getHeaders().setContentLength(data.readableByteCount())));
+        return responseData instanceof byte[] ? (byte[]) responseData
+                : encodeResponse(exchange.getResponse().getHeaders(), responseData.toString());
     }
 
     private static byte[] encodeResponse(final HttpHeaders headers, final String body) throws CharacterCodingException {
@@ -252,12 +251,12 @@ public final class WebFluxResultUtils {
                 var presentation = selected.get();
                 exchange.getResponse().setStatusCode(HttpStatusCode.valueOf(presentation.status()));
                 return presentation.emptyBody() ? exchange.getResponse().setComplete()
-                        : writeClaimedResult(exchange, ShenyuResultWrap.error(exchange, presentation.code(), presentation.message(), null));
+                        : writeClaimedResult(exchange, () -> ShenyuResultWrap.error(exchange, presentation.code(), presentation.message(), null));
             }
             if (Objects.nonNull(legacyStatus)) {
                 exchange.getResponse().setStatusCode(legacyStatus);
             }
-            return writeClaimedResult(exchange, ShenyuResultWrap.error(exchange, legacyCode, legacyMessage, null));
+            return writeClaimedResult(exchange, () -> ShenyuResultWrap.error(exchange, legacyCode, legacyMessage, null));
         });
     }
 

@@ -34,6 +34,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.slf4j.LoggerFactory;
 import ch.qos.logback.classic.Logger;
@@ -98,13 +99,13 @@ class GatewayFailureMappingTest {
         new GlobalErrorHandler().handle(global, new IllegalArgumentException("legacy public detail")).block();
         assertEquals(HttpStatus.BAD_REQUEST, global.getResponse().getStatusCode());
         assertTrue(global.getResponse().getBodyAsString().block().contains("legacy public detail"));
-        assertEquals(MediaType.APPLICATION_JSON, global.getResponse().getHeaders().getContentType());
+        assertEquals(new MediaType(MediaType.APPLICATION_JSON, StandardCharsets.UTF_8), global.getResponse().getHeaders().getContentType());
         for (boolean selector : List.of(true, false)) {
             MockServerWebExchange direct = exchange();
             (selector ? WebFluxResultUtils.noSelectorResult("divide", direct) : WebFluxResultUtils.noRuleResult("divide", direct)).block();
             assertNull(direct.getResponse().getStatusCode(), "legacy misses do not assign a new HTTP status");
             assertTrue(direct.getResponse().getBodyAsString().block().contains("divide:"));
-            assertEquals(MediaType.APPLICATION_JSON, direct.getResponse().getHeaders().getContentType());
+            assertEquals(new MediaType(MediaType.APPLICATION_JSON, StandardCharsets.UTF_8), direct.getResponse().getHeaders().getContentType());
         }
     }
 
@@ -301,6 +302,38 @@ class GatewayFailureMappingTest {
         start(List.of());
         MockServerWebExchange exchange = exchange();
         StepVerifier.create(WebFluxResultUtils.result(exchange, "explode")
+                .onErrorResume(error -> new GlobalErrorHandler().handle(exchange, error))).verifyComplete();
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exchange.getResponse().getStatusCode());
+        assertTrue(exchange.getResponse().getBodyAsString().block().contains("Internal Server Error"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void failingMissFactoryAllowsTheGlobalErrorWrite(final boolean mapped) {
+        context.removeBeanDefinition("deploymentResult");
+        context.registerBean("deploymentResult", ShenyuResult.class, () -> new ShenyuResult<Object>() {
+            @Override
+            public Object error(final int code, final String message, final Object value) {
+                if (code == 500) {
+                    return "fallback";
+                }
+                throw new IllegalStateException("miss factory failed");
+            }
+        });
+        start(List.of(facts -> mapped && facts.reason() == GatewayFailure.Reason.RULE_MISS
+                ? Optional.of(new GatewayFailurePresentation(422, 8100, "Rejected", false)) : Optional.empty()));
+        MockServerWebExchange exchange = exchange();
+        StepVerifier.create(WebFluxResultUtils.noRuleResult("divide", exchange)
+                .onErrorResume(error -> new GlobalErrorHandler().handle(exchange, error))).verifyComplete();
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exchange.getResponse().getStatusCode());
+        assertEquals("fallback", exchange.getResponse().getBodyAsString().block());
+    }
+
+    @Test
+    void encodingFailureBeforeOutputAllowsTheGlobalErrorWrite() {
+        start(List.of());
+        MockServerWebExchange exchange = exchange();
+        StepVerifier.create(WebFluxResultUtils.result(exchange, String.valueOf(Character.MIN_HIGH_SURROGATE))
                 .onErrorResume(error -> new GlobalErrorHandler().handle(exchange, error))).verifyComplete();
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exchange.getResponse().getStatusCode());
         assertTrue(exchange.getResponse().getBodyAsString().block().contains("Internal Server Error"));
