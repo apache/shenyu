@@ -43,6 +43,24 @@ public record AiAttemptPlan(
         AiProxyAttemptEvent.Phase phase,
         AiFallbackFacts fallbackFacts) {
 
+    /**
+     * Build a plan that starts no fallback transition.
+     *
+     * <p>The fallback facts stay absent, so a caller that does not know the transition yet
+     * keeps working against the plan.</p>
+     *
+     * @param execution logical request execution state
+     * @param prepared provider-ready exchange for this sequence
+     * @param fallback optional fallback configuration and its replay capability
+     * @param retryBudget configured and remaining retry allowance
+     * @param phase primary, fallback or repair execution phase
+     */
+    public AiAttemptPlan(final AiExecutionState execution, final AiPreparedExchange prepared,
+                         final Optional<FallbackPlan> fallback, final RetryBudget retryBudget,
+                         final AiProxyAttemptEvent.Phase phase) {
+        this(execution, prepared, fallback, retryBudget, phase, null);
+    }
+
     public AiAttemptPlan nextRetry() {
         return new AiAttemptPlan(execution, prepared, fallback, retryBudget.consume(), phase, fallbackFacts);
     }
@@ -57,6 +75,16 @@ public record AiAttemptPlan(
     public AiAttemptPlan forFallback(final AiPreparedExchange fallbackExchange, final AiFallbackFacts facts) {
         return new AiAttemptPlan(execution, fallbackExchange, Optional.empty(),
                 new RetryBudget(0, 0), AiProxyAttemptEvent.Phase.FALLBACK, facts);
+    }
+
+    /**
+     * Move to the fallback attempt of a caller that does not observe the transition yet.
+     *
+     * @param fallbackExchange provider-ready exchange for the fallback target
+     * @return plan for the fallback attempt
+     */
+    public AiAttemptPlan forFallback(final AiPreparedExchange fallbackExchange) {
+        return forFallback(fallbackExchange, null);
     }
 
     public AiAttemptPlan forRepair(final AiPreparedExchange repairExchange) {
