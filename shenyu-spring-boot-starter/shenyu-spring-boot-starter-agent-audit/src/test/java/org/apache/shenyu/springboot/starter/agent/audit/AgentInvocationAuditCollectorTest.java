@@ -20,6 +20,7 @@ package org.apache.shenyu.springboot.starter.agent.audit;
 import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
 import org.apache.shenyu.common.audit.AgentInvocationAuditEvent;
 import org.apache.shenyu.common.dto.AgentRequestContext;
+import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.common.metrics.LoggingQueueMetrics;
 import org.junit.jupiter.api.Test;
@@ -40,6 +41,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentInvocationAuditCollectorTest {
+
+    private static final String TIMESTAMP_LABEL = "timestamp=";
 
     @Test
     void defaultLoggingSinkWritesMetadataOnly() throws Exception {
@@ -68,7 +71,57 @@ class AgentInvocationAuditCollectorTest {
             assertTrue(messages.get(1).contains("target=vendor-model"));
             assertTrue(messages.get(1).contains("usageTotals="));
             assertTrue(messages.get(1).contains("logicalModel=assistant modelTarget=target-b modelRoutingRevision=3"));
+            assertFalse(messages.get(1).contains("retryCount="));
+            AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, collector), routed);
+            AiRequestObservation.Attempt primary = observation.startAttempt(routed, AiAttemptEvent.Kind.PRIMARY, "openai", "chat", false);
+            primary.status(429);
+            primary.finish(SignalType.ON_COMPLETE, null);
+            observation.startAttempt(routed, AiAttemptEvent.Kind.RETRY, "openai", "chat", false).status(200);
+            observation.finish(SignalType.ON_COMPLETE, 200);
+            await().atMost(Duration.ofSeconds(5)).until(() -> messages.size() == 5);
+            assertFalse(messages.get(2).contains("retryCount="));
+            assertFalse(messages.get(3).contains("retryCount="));
+            assertTrue(messages.get(4).contains("logicalModel=assistant modelTarget=target-b modelRoutingRevision=3 retryCount=1 timestamp="));
+            assertTrue(messages.get(4).matches(".*" + TIMESTAMP_LABEL + "\\S+$"));
             assertTrue(messages.stream().noneMatch(message -> message.contains("Authorization") || message.contains("requestBody")));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    @Test
+    void defaultLoggingSinkReportsTheStartedRetryCount() throws Exception {
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("org.apache.shenyu.agent.invocation.audit");
+        List<String> messages = new CopyOnWriteArrayList<>();
+        ch.qos.logback.core.AppenderBase<ch.qos.logback.classic.spi.ILoggingEvent> appender = new ch.qos.logback.core.AppenderBase<>() {
+            @Override
+            protected void append(final ch.qos.logback.classic.spi.ILoggingEvent event) {
+                messages.add(event.getFormattedMessage());
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        try (AgentInvocationAuditCollector collector = new AgentInvocationAuditCollector(8, AgentInvocationAuditConsumer.LOGGING)) {
+            collector.start();
+            collector.record(AgentInvocationAuditEvent.logical().requestId("retried").outcome("SUCCESS").retryCount(3).build());
+            collector.record(AgentInvocationAuditEvent.logical().requestId("no-retry").outcome("SUCCESS").retryCount(0).build());
+            collector.record(AgentInvocationAuditEvent.logical().requestId("unobserved").outcome("SUCCESS").build());
+            collector.record(AgentInvocationAuditEvent.attempt(1).requestId("attempted").outcome("SUCCESS").build());
+            await().atMost(Duration.ofSeconds(5)).until(() -> messages.size() == 4);
+            // An observed count is printed, including a real zero.
+            assertTrue(messages.get(0).contains("retryCount=3"), messages.get(0));
+            assertTrue(messages.get(1).contains("retryCount=0"), messages.get(1));
+            // An unobserved count is left out entirely rather than reported as zero.
+            assertFalse(messages.get(2).contains("retryCount"), messages.get(2));
+            // An attempt record never carries a retry count.
+            assertFalse(messages.get(3).contains("retryCount"), messages.get(3));
+            // The count is printed before the timestamp, which every record carries and which
+            // keeps its label, so the fields a record always carries keep their fixed position.
+            assertTrue(messages.get(0).indexOf("retryCount=3") < messages.get(0).indexOf(TIMESTAMP_LABEL), messages.get(0));
+            assertTrue(messages.get(1).indexOf("retryCount=0") < messages.get(1).indexOf(TIMESTAMP_LABEL), messages.get(1));
+            // Every record keeps the timestamp label, whether it carries a count or not.
+            messages.forEach(message -> assertTrue(message.matches(".*" + TIMESTAMP_LABEL + "\\S+$"), message));
         } finally {
             logger.detachAppender(appender);
             appender.stop();

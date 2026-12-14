@@ -17,10 +17,9 @@
 
 package org.apache.shenyu.common.utils;
 
+import com.google.re2j.Pattern;
+import com.google.re2j.PatternSyntaxException;
 import org.apache.commons.lang3.StringUtils;
-
-import java.util.regex.Pattern;
-import java.util.regex.PatternSyntaxException;
 
 /**
  * The utils that tell whether a rewrite expression can be applied.
@@ -44,11 +43,13 @@ public final class RewriteHandleUtils {
     /**
      * Check the syntax of a regex rewrite pattern and replacement.
      *
-     * <p>The plugin expands the replacement with {@link String#replaceAll(String, String)}, so the
-     * replacement is a template in which a dollar sign references a regex group. The configured
-     * expression is validated on its own first. The dry-run then prefixes an empty alternative
-     * so the replacement is parsed even when the pattern cannot match empty input. An incomplete
-     * expression or a legacy path-placeholder rule skips this regex replacement check.
+     * <p>The plugin expands the replacement with the re2j engine, so this check compiles with
+     * re2j as well: a rule the plugin cannot apply is reported here instead of being silently
+     * skipped at request time. The replacement is a template in which a dollar sign references
+     * a regex group, and the configured expression is validated on its own first. The dry-run
+     * then prefixes an empty alternative so the replacement is parsed even when the pattern
+     * cannot match empty input. An incomplete expression or a legacy path-placeholder rule
+     * skips this regex replacement check.
      * To reference a named regex group, use {@code ${name}}. A bare {@code {name}} can select
      * legacy substitution when the pattern also contains braces, rather than referencing
      * the named group.</p>
@@ -65,11 +66,13 @@ public final class RewriteHandleUtils {
         try {
             Pattern.compile(regex);
         } catch (PatternSyntaxException ex) {
-            return INVALID_REGEX + ex.getDescription();
+            return INVALID_REGEX + ex.getMessage();
         }
         try {
             Pattern.compile("|" + regex).matcher("").replaceAll(replace);
             return null;
+        } catch (PatternSyntaxException ex) {
+            return INVALID_REGEX + ex.getMessage();
         } catch (IllegalArgumentException | IndexOutOfBoundsException ex) {
             return INVALID_REPLACEMENT + ex.getMessage();
         }

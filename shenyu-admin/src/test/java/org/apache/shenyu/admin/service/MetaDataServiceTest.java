@@ -550,6 +550,79 @@ public final class MetaDataServiceTest {
     }
 
     @Test
+    public void testImportDataSkipsDuplicatePathsWithinBatch() {
+        when(metaDataMapper.selectAll()).thenReturn(Collections.emptyList());
+        MetaDataDTO first = createImportMetaDataDTO("id1", "/order/create");
+        MetaDataDTO second = createImportMetaDataDTO("id2", "/user/info");
+        MetaDataDTO duplicate = createImportMetaDataDTO("id3", "/order/create");
+        List<MetaDataDTO> metaDataDTOList = Lists.newArrayList(first, second, duplicate);
+        when(metaDataMapper.pathExisted("/order/create", SYS_DEFAULT_NAMESPACE_ID))
+                .thenReturn(null)
+                .thenReturn(true);
+        when(metaDataMapper.pathExisted("/user/info", SYS_DEFAULT_NAMESPACE_ID))
+                .thenReturn(null);
+        given(metaDataMapper.insert(any())).willReturn(1);
+
+        ConfigImportResult result = metaDataService.importData(metaDataDTOList);
+
+        assertNotNull(result);
+        Assertions.assertEquals(2, result.getSuccessCount());
+        Assertions.assertEquals("import fail meta: /order/create", result.getFailMessage());
+        verify(metaDataMapper, times(2)).insert(any(MetaDataDO.class));
+    }
+
+    @Test
+    public void testImportDataDoesNotCountFailedInsert() {
+        when(metaDataMapper.selectAll()).thenReturn(Collections.emptyList());
+        MetaDataDTO item = createImportMetaDataDTO("id1", "/order/create");
+        when(metaDataMapper.pathExisted("/order/create", SYS_DEFAULT_NAMESPACE_ID)).thenReturn(null);
+        given(metaDataMapper.insert(any())).willReturn(0);
+
+        ConfigImportResult result = metaDataService.importData(Collections.singletonList(item));
+
+        assertNotNull(result);
+        Assertions.assertEquals(0, result.getSuccessCount());
+    }
+
+    @Test
+    public void testImportDataAllowsSamePathAcrossDifferentNamespaces() {
+        MetaDataDO existingOtherNamespace = MetaDataDO.builder()
+                .id("existing")
+                .appName("appName")
+                .path("/order/create")
+                .namespaceId("ns-existing")
+                .build();
+        when(metaDataMapper.selectAll()).thenReturn(Collections.singletonList(existingOtherNamespace));
+        MetaDataDTO firstNamespace = createImportMetaDataDTO("id1", "/order/create", "ns-1");
+        MetaDataDTO secondNamespace = createImportMetaDataDTO("id2", "/order/create", "ns-2");
+        MetaDataDTO duplicateFirstNamespace = createImportMetaDataDTO("id3", "/order/create", "ns-1");
+        List<MetaDataDTO> metaDataDTOList = Lists.newArrayList(firstNamespace, secondNamespace, duplicateFirstNamespace);
+        when(metaDataMapper.pathExisted("/order/create", "ns-1")).thenReturn(null);
+        when(metaDataMapper.pathExisted("/order/create", "ns-2")).thenReturn(null);
+        given(metaDataMapper.insert(any())).willReturn(1);
+
+        ConfigImportResult result = metaDataService.importData(metaDataDTOList);
+
+        assertNotNull(result);
+        Assertions.assertEquals(2, result.getSuccessCount());
+        Assertions.assertEquals("import fail meta: /order/create", result.getFailMessage());
+        verify(metaDataMapper, times(2)).insert(any(MetaDataDO.class));
+    }
+
+    private MetaDataDTO createImportMetaDataDTO(final String id, final String path) {
+        return createImportMetaDataDTO(id, path, SYS_DEFAULT_NAMESPACE_ID);
+    }
+
+    private MetaDataDTO createImportMetaDataDTO(final String id, final String path, final String namespaceId) {
+        MetaDataDTO dto = new MetaDataDTO();
+        dto.setId(id);
+        dto.setAppName("appName");
+        dto.setPath(path);
+        dto.setNamespaceId(namespaceId);
+        return dto;
+    }
+
+    @Test
     public void testFindByPath() {
         final MetaDataDO metaDataDO1 = MetaDataDO.builder()
                 .id("id1")
@@ -684,13 +757,13 @@ public final class MetaDataServiceTest {
         metaDataDTO1.setAppName("appName123");
         metaDataDTO1.setPath("appName123");
         final MetaDataDTO metaDataDTO2 = new MetaDataDTO();
-        metaDataDTO1.setId("id234");
-        metaDataDTO1.setAppName("appName234");
-        metaDataDTO1.setPath("appName234");
+        metaDataDTO2.setId("id234");
+        metaDataDTO2.setAppName("appName234");
+        metaDataDTO2.setPath("appName234");
         final MetaDataDTO metaDataDTO3 = new MetaDataDTO();
-        metaDataDTO1.setId("id345");
-        metaDataDTO1.setAppName("appName345");
-        metaDataDTO1.setPath("appName345");
+        metaDataDTO3.setId("id345");
+        metaDataDTO3.setAppName("appName345");
+        metaDataDTO3.setPath("appName345");
         return Lists.newArrayList(metaDataDTO1, metaDataDTO2, metaDataDTO3);
     }
 }

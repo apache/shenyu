@@ -526,7 +526,7 @@ e2e_matrix="$(printf '%s\n' "${e2e_cases[@]}" | jq -R . | jq -cs '
       },
       "e2e-springcloud-sync-compose": {
         case: "shenyu-e2e-case-spring-cloud",
-        example_projects: ":shenyu-examples-eureka,:shenyu-examples-springcloud"
+        example_projects: ":shenyu-examples-eureka,:shenyu-examples-springcloud-fixture"
       },
       "e2e-apache-dubbo-sync-compose": {
         case: "shenyu-e2e-case-apache-dubbo",

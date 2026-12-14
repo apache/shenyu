@@ -86,6 +86,50 @@ public class MqttPluginDataHandlerTest {
     }
 
     @Test
+    public void testHandlerPluginToleratesSyntacticallyInvalidConfig() {
+        final PluginData invalid = new PluginData();
+        invalid.setName("mqtt");
+        invalid.setEnabled(true);
+        invalid.setConfig("{\"port\":");
+        assertDoesNotThrow(() -> mqttPluginDataHandlerUnderTest.handlerPlugin(invalid));
+        assertFalse(server.isRunning());
+        assertNull(getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class));
+    }
+
+    @Test
+    public void testBlankConfigKeepsThePreviouslyStartedListenerServing() {
+        final PluginData valid = new PluginData();
+        valid.setName("mqtt");
+        valid.setEnabled(true);
+        valid.setConfig(CONFIG);
+        mqttPluginDataHandlerUnderTest.handlerPlugin(valid);
+        assertTrue(server.isRunning());
+        final MqttServerConfiguration servingBefore =
+                getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class);
+
+        // a later blank config cannot be parsed, so the previously started listener
+        // keeps serving the previous configuration: skip means no change
+        final PluginData blank = new PluginData();
+        blank.setName("mqtt");
+        blank.setEnabled(true);
+        blank.setConfig("");
+        assertDoesNotThrow(() -> mqttPluginDataHandlerUnderTest.handlerPlugin(blank));
+        assertTrue(server.isRunning(), "the running listener must keep serving");
+        assertSame(servingBefore,
+                getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class),
+                "the same configuration instance must keep serving across a blank update");
+        // the contract is selective: a valid new config still replaces the configuration
+        final PluginData validAgain = new PluginData();
+        validAgain.setName("mqtt");
+        validAgain.setEnabled(true);
+        validAgain.setConfig("{\"port\":0,\"workerGroupThreadCount\":2}");
+        mqttPluginDataHandlerUnderTest.handlerPlugin(validAgain);
+        assertNotSame(servingBefore,
+                getField(mqttPluginDataHandlerUnderTest, "runningConfiguration", MqttServerConfiguration.class),
+                "a valid update must replace the serving configuration");
+    }
+
+    @Test
     public void testHandlerPluginToleratesNullEnabledAndBlankConfig() {
         final PluginData nullEnabled = new PluginData();
         nullEnabled.setName("mqtt");
