@@ -22,6 +22,7 @@ import org.apache.shenyu.common.enums.RetryEnum;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.httpclient.exception.ShenyuUpstreamStatusException;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -275,6 +276,9 @@ class HttpClientFailoverTest {
             exchange.getAttributes().put(Constants.HTTP_TIME_OUT, 3000L);
             exchange.getAttributes().put(Constants.DIVIDE_SELECTOR_ID, selectorId);
             exchange.getAttributes().put(Constants.LOAD_BALANCE, "roundRobin");
+            // Removing the upstreams does not clear standby failures from the shared breaker.
+            exchange.getAttributes().put(UpstreamCircuitBreaker.ATTRIBUTE, UpstreamCircuitBreaker.create(
+                    UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD, UpstreamCircuitBreaker.DEFAULT_HALF_OPEN_WAIT_MILLIS));
             return plugin.execute(exchange, current -> consumeResponse(current).then(afterResponse)
                     .doOnSubscribe(ignored -> chainSubscriptions.incrementAndGet()));
         }
