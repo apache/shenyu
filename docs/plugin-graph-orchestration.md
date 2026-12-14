@@ -24,7 +24,7 @@ schema, node and condition semantics, structural restrictions, graph limits, plu
 and wrapper-scope classes, the dual-executor boundary, and explicit decisions for the hard cases.
 The companion compatibility audit lives in [plugin-graph-compatibility-audit.md](./plugin-graph-compatibility-audit.md).
 
-The corrections for #8010, #8011, #8013, #8014, #8015 and #8018 below are **proposed
+The corrections for #8010, #8011, #8013, #8014, #8015, #8016 and #8018 below are **proposed
 contract requirements**, not evidence that a GRAPH compiler or executor exists. Their runtime
 acceptance tests remain part of the owning implementation tasks.
 
@@ -403,6 +403,30 @@ graph publication/validation state.
 - Publication alone never changes executor mode; receiving/publishing a graph never switches a LEGACY
   deployment to GRAPH.
 
+### 14.3 Separating configuration sync completion from graph execution readiness (#8016)
+
+Transport synchronization completion is distinct from per-instance graph activation readiness:
+
+- **Connection-local transport sync vs per-instance readiness:** WebSocket `InitialSyncState`
+  remains strictly connection-local (tracking request IDs, frame sequences, application completion,
+  and its startup latch). Completing that latch—or finishing an initial HTTP long-polling fetch—
+  records `transportSyncCompleted=true` on `GraphExecutionReadinessTracker`, never an implicit
+  acknowledgment that a graph plan is active.
+- **Explicit lifecycle stages:** Each gateway instance tracks `UNINITIALIZED` → `RECEIVED` →
+  `APPLIED` → `PLUGIN_READY` → `COMPILED` → `ACTIVE` (or `FAILED` for a rejected candidate) in
+  `GraphSyncStage` / `GraphActivationStatus`, keeping per-instance activation distinct from Admin
+  publication and transport receipt.
+- **Reordered data, late dependencies, empty snapshots, deletion, and namespace replacement:**
+  Stale revisions lower than the current applied/active revision for the same graph are ignored.
+  When sync finishes before required plugins or valid graph revisions arrive, `GRAPH` stays
+  `isExecutionReady() == false` until activation completes. Authoritative empty snapshots, deletion
+  of the active graph, and namespace replacement clear active graph state and fail closed in
+  `GRAPH` mode with no implicit fallback to `LEGACY`.
+- **Mode isolation and HTTP parity:** Unused or invalid graph candidates never block `LEGACY`
+  readiness (`isExecutionReady()` depends only on `transportSyncCompleted`). HTTP long-polling
+  reports sync completion through the same transport-agnostic tracker without depending on
+  WebSocket frame/latch internals.
+
 ## 15. Unsupported-plugin behavior
 
 A plugin that the audit marks as **graph-incompatible** for Phase 1 (e.g. one that mutates the shared
@@ -526,6 +550,7 @@ SPI/factory. The `sign` node's required flag is only an availability dependency 
 | #8013 | §9 and audit §4.2 | Actual protected region, downstream failures, fallback and cleanup/cancellation. |
 | #8014 | §12 | Availability versus typed authentication outcomes, public routes and live authoritative policy changes. |
 | #8015 | §11 | All five execution cases, atomic guards, transport/downstream counts and cancellation. |
+| #8016 | §14.3 | `GraphExecutionReadinessTracker` / `GraphActivationStatus` stage tests and connection-local `InitialSyncState` integration tests in `shenyu-sync-data-api` and `shenyu-sync-data-websocket`; `ConfigGroupEnum.GRAPH` wire transport remains with #7998. |
 | #8018 | §7.1 and §8 | Layered diamonds within bounds; exclusive duplicate distinction; must-capability intersection and useful limit errors. |
 
 Keep these implementation acceptance items open until the relevant compiler/runtime tests exist.
