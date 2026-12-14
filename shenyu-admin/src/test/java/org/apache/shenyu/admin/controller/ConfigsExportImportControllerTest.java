@@ -18,19 +18,28 @@
 package org.apache.shenyu.admin.controller;
 
 import org.apache.shenyu.admin.exception.ExceptionHandlers;
+import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
+import org.apache.shenyu.admin.mapper.DiscoveryMapper;
+import org.apache.shenyu.admin.mapper.DiscoveryRelMapper;
+import org.apache.shenyu.admin.mapper.DiscoveryUpstreamMapper;
+import org.apache.shenyu.admin.mapper.RuleMapper;
+import org.apache.shenyu.admin.mapper.SelectorMapper;
 import org.apache.shenyu.admin.model.dto.SelectorExportDTO;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
 import org.apache.shenyu.admin.model.vo.NamespaceVO;
 import org.apache.shenyu.admin.service.ConfigsService;
+import org.apache.shenyu.admin.service.NamespacePluginService;
 import org.apache.shenyu.admin.service.NamespaceService;
+import org.apache.shenyu.admin.service.PluginHandleService;
+import org.apache.shenyu.admin.service.PluginService;
+import org.apache.shenyu.admin.service.RuleService;
 import org.apache.shenyu.admin.service.SelectiveConfigsExportService;
+import org.apache.shenyu.admin.service.SelectorService;
 import org.apache.shenyu.admin.service.SyncDataService;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.admin.utils.ZipUtil;
 import org.apache.shiro.authz.UnauthorizedException;
-import org.apache.shiro.spring.security.interceptor.AuthorizationAttributeSourceAdvisor;
-import org.apache.shiro.subject.Subject;
-import org.apache.shiro.util.ThreadContext;
 import org.assertj.core.util.Lists;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,7 +47,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -58,6 +66,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -141,18 +150,24 @@ public class ConfigsExportImportControllerTest {
 
     @Test
     public void testExportRequiresExistingExportPermission() {
-        Subject subject = mock(Subject.class);
-        doThrow(new UnauthorizedException("denied")).when(subject).checkPermission("system:manager:exportConfig");
-        ProxyFactory factory = new ProxyFactory(configsExportImportController);
-        factory.addAdvisor(new AuthorizationAttributeSourceAdvisor());
-        ConfigsExportImportController secured = (ConfigsExportImportController) factory.getProxy();
-        ThreadContext.bind(subject);
-        try {
-            assertThrows(UnauthorizedException.class, () -> secured.exportConfigsBySelectors(new SelectorExportDTO(), new MockHttpServletResponse()));
-            verify(selectiveConfigsExportService, never()).export(any());
-        } finally {
-            ThreadContext.unbindSubject();
-        }
+        SelectorMapper selectorMapper = mock(SelectorMapper.class);
+        SelectorService selectorService = mock(SelectorService.class);
+        NamespacePermissionResolver namespacePermissionResolver = mock(NamespacePermissionResolver.class);
+        when(selectorMapper.selectNamespaceIdById("orders")).thenReturn("test");
+        doThrow(new UnauthorizedException("denied")).when(namespacePermissionResolver).requirePermission(List.of("test"), "system:manager:exportConfig");
+        SelectiveConfigsExportService exporter = new SelectiveConfigsExportService(selectorMapper, mock(RuleMapper.class), selectorService,
+                mock(RuleService.class), mock(PluginService.class), mock(NamespacePluginService.class), mock(PluginHandleService.class),
+                mock(DiscoveryMapper.class), mock(DiscoveryHandlerMapper.class), mock(DiscoveryRelMapper.class), mock(DiscoveryUpstreamMapper.class),
+                namespacePermissionResolver);
+        ConfigsExportImportController secured = new ConfigsExportImportController(configsService, syncDataService, namespaceService, exporter);
+        SelectorExportDTO request = new SelectorExportDTO();
+        request.setNamespace("test");
+        request.setSelectorIds(List.of("orders"));
+
+        // the permission the annotation named is now required in the namespace of the selectors, before any of them is loaded
+        assertThrows(UnauthorizedException.class, () -> secured.exportConfigsBySelectors(request, new MockHttpServletResponse()));
+        verify(namespacePermissionResolver).requirePermission(List.of("test"), "system:manager:exportConfig");
+        verifyNoInteractions(selectorService);
     }
 
     @Test

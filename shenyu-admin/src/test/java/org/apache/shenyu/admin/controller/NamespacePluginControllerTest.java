@@ -17,15 +17,20 @@
 
 package org.apache.shenyu.admin.controller;
 
-import org.apache.shiro.authz.annotation.RequiresPermissions;
+import org.apache.shenyu.admin.model.vo.NamespacePluginVO;
+import org.apache.shenyu.admin.service.NamespacePluginService;
+import org.apache.shenyu.admin.service.NamespacePluginSyncService;
+import org.apache.shenyu.admin.service.SyncDataService;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
+import org.apache.shiro.authz.UnauthorizedException;
 import org.junit.jupiter.api.Test;
-import org.springframework.core.annotation.AnnotationUtils;
 
-import java.lang.reflect.Method;
-import java.util.Objects;
-
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 /**
  * Test cases for {@link NamespacePluginController}.
@@ -33,17 +38,20 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 public final class NamespacePluginControllerTest {
 
     @Test
-    public void shouldRequireModifyPermissionForSyncPluginData() throws NoSuchMethodException {
-        assertPermissions(NamespacePluginController.class.getMethod("syncPluginData", String.class),
-                "system:plugin:modify");
-    }
+    public void shouldRequireModifyPermissionForSyncPluginData() {
+        final NamespacePluginService namespacePluginService = mock(NamespacePluginService.class);
+        final SyncDataService syncDataService = mock(SyncDataService.class);
+        final NamespacePermissionResolver namespacePermissionResolver = mock(NamespacePermissionResolver.class);
+        final NamespacePluginVO relation = new NamespacePluginVO();
+        relation.setNamespaceId("namespace-a");
+        when(namespacePluginService.findById("relation-id")).thenReturn(relation);
+        doThrow(new UnauthorizedException()).when(namespacePermissionResolver).requirePermission("namespace-a", "system:plugin:modify");
+        final NamespacePluginController controller = new NamespacePluginController(namespacePluginService,
+                new NamespacePluginSyncService(syncDataService, namespacePluginService, namespacePermissionResolver));
 
-    private void assertPermissions(final Method method, final String... expectedPermissions) {
-        RequiresPermissions permissions = AnnotationUtils.findAnnotation(method, RequiresPermissions.class);
-        if (Objects.isNull(permissions)) {
-            permissions = AnnotationUtils.findAnnotation(method.getDeclaringClass(), RequiresPermissions.class);
-        }
-        assertNotNull(permissions, method.getName() + " should declare @RequiresPermissions");
-        assertArrayEquals(expectedPermissions, permissions.value(), method.getName() + " should declare the expected permissions");
+        // the permission the annotation named is now required in the namespace of the relation, before anything is synced
+        assertThrows(UnauthorizedException.class, () -> controller.syncPluginData("relation-id"));
+        verify(namespacePermissionResolver).requirePermission("namespace-a", "system:plugin:modify");
+        verifyNoInteractions(syncDataService);
     }
 }

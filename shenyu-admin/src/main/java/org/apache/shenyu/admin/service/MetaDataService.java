@@ -61,6 +61,16 @@ public interface MetaDataService {
     int deleteByIdsAndNamespaceId(List<String> ids, String namespaceId);
 
     /**
+     * delete the meta data of an api document that is removed, without authorizing the current user:
+     * the removal is authorized as an api operation, or comes from a client registration that has no user.
+     *
+     * @param ids primary key
+     * @param namespaceId namespaceId
+     * @return rows int
+     */
+    int deleteForApiDoc(List<String> ids, String namespaceId);
+
+    /**
      * Find meta data vo by id.
      *
      * @param id the id

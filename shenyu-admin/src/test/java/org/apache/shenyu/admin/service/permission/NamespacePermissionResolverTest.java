@@ -20,6 +20,7 @@ package org.apache.shenyu.admin.service.permission;
 import org.apache.shenyu.admin.config.properties.DashboardProperties;
 import org.apache.shenyu.admin.mapper.ResourceMapper;
 import org.apache.shenyu.admin.model.custom.UserInfo;
+import org.apache.shenyu.admin.model.entity.AppAuthDO;
 import org.apache.shenyu.admin.model.entity.ResourceDO;
 import org.apache.shenyu.admin.service.PermissionService;
 import org.apache.shenyu.admin.utils.SessionUtil;
@@ -44,6 +45,7 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -168,6 +170,14 @@ public final class NamespacePermissionResolverTest {
     public void requirePermissionThrowsUnauthorizedExceptionWhenDenied() {
         grantGlobally(USER, GLOBAL_PERMISSION);
         assertThrows(UnauthorizedException.class, () -> resolver.requirePermission(NAMESPACE_A, NAMESPACE_PERMISSION));
+    }
+
+    @Test
+    public void persistedNamespaceIsTheStoredNamespaceOrNoneForAMissingObject() {
+        final AppAuthDO stored = new AppAuthDO();
+        stored.setNamespaceId(NAMESPACE_A);
+        assertEquals(NAMESPACE_A, NamespacePermissionResolver.persistedNamespaceOf(stored, AppAuthDO::getNamespaceId));
+        assertNull(NamespacePermissionResolver.persistedNamespaceOf(null, AppAuthDO::getNamespaceId));
     }
 
     private void loginAs(final String userName) {

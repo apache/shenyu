@@ -30,6 +30,7 @@ import org.apache.shenyu.admin.model.dto.NamespacePluginDTO;
 import org.apache.shenyu.admin.exception.ShenyuAdminException;
 import org.apache.shenyu.admin.model.vo.PluginSnapshotVO;
 import org.apache.shenyu.admin.service.impl.NamespacePluginServiceImpl;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.service.publish.NamespacePluginEventPublisher;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -65,6 +66,9 @@ public final class NamespacePluginServiceTest {
 
     @Mock
     private NamespacePluginEventPublisher namespacePluginEventPublisher;
+
+    @Mock
+    private NamespacePermissionResolver namespacePermissionResolver;
 
     @Test
     public void testCreatePublishesCreatedEvent() {

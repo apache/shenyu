@@ -64,6 +64,7 @@ import org.apache.shenyu.admin.service.impl.ProxySelectorServiceImpl;
 import org.apache.shenyu.admin.service.impl.RuleServiceImpl;
 import org.apache.shenyu.admin.service.impl.SelectorServiceImpl;
 import org.apache.shenyu.admin.service.impl.ShenyuDictServiceImpl;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.service.permission.PluginDataPermissionChecker;
 import org.apache.shenyu.admin.service.publish.DictEventPublisher;
 import org.apache.shenyu.admin.service.publish.MetaDataEventPublisher;
@@ -190,7 +191,8 @@ public final class ConfigsImportDuplicateTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     public void testMetadataDeduplicatesPaths(final boolean existing) {
-        final MetaDataServiceImpl service = new MetaDataServiceImpl(metaDataMapper, mock(ApplicationEventPublisher.class), mock(MetaDataEventPublisher.class));
+        final MetaDataServiceImpl service = new MetaDataServiceImpl(metaDataMapper, mock(ApplicationEventPublisher.class), mock(MetaDataEventPublisher.class),
+                mock(NamespacePermissionResolver.class));
         when(metaDataMapper.findAllByNamespaceId(NAMESPACE)).thenReturn(existing
                 ? Collections.singletonList(MetaDataDO.builder().path("/same").build()) : Collections.emptyList());
         when(metaDataMapper.insert(any())).thenReturn(1);
@@ -209,7 +211,8 @@ public final class ConfigsImportDuplicateTest {
     public void testAuthDeduplicatesAppKeysAndChildRows(final boolean existing) {
         final AuthPathMapper pathMapper = mock(AuthPathMapper.class);
         final AppAuthServiceImpl service = new AppAuthServiceImpl(appAuthMapper,
-                mock(ApplicationEventPublisher.class), mock(AuthParamMapper.class), pathMapper, mock(AppAuthRequestMapper.class));
+                mock(ApplicationEventPublisher.class), mock(AuthParamMapper.class), pathMapper, mock(AppAuthRequestMapper.class),
+                mock(NamespacePermissionResolver.class));
         when(appAuthMapper.selectAllByNamespaceId(NAMESPACE)).thenReturn(existing
                 ? Collections.singletonList(AppAuthDO.builder().appKey("same").build()) : Collections.emptyList());
         when(appAuthMapper.insertSelective(any())).thenReturn(1);
@@ -271,7 +274,8 @@ public final class ConfigsImportDuplicateTest {
         final DiscoveryHandlerMapper handlerMapper = mock(DiscoveryHandlerMapper.class);
         final DiscoveryServiceImpl service = new DiscoveryServiceImpl(discoveryMapper, proxySelectorMapper, mock(DiscoveryRelMapper.class),
                 handlerMapper, mock(SelectorService.class), selectorMapper, holder,
-                mock(RegistrationFencingGuard.class), mock(PlatformTransactionManager.class));
+                mock(RegistrationFencingGuard.class), mock(PlatformTransactionManager.class),
+                mock(NamespacePermissionResolver.class));
         when(holder.chooseProcessor("local")).thenReturn(processor);
         when(discoveryMapper.selectAllByNamespaceId(NAMESPACE)).thenReturn(existing
                 ? Collections.singletonList(DiscoveryDO.builder().pluginName("divide").discoveryName("same").build()) : Collections.emptyList());
@@ -318,7 +322,8 @@ public final class ConfigsImportDuplicateTest {
 
     @Test
     public void testMetadataOnlyReservesPathsAfterSuccessfulInsert() {
-        final MetaDataServiceImpl service = new MetaDataServiceImpl(metaDataMapper, mock(ApplicationEventPublisher.class), mock(MetaDataEventPublisher.class));
+        final MetaDataServiceImpl service = new MetaDataServiceImpl(metaDataMapper, mock(ApplicationEventPublisher.class), mock(MetaDataEventPublisher.class),
+                mock(NamespacePermissionResolver.class));
         when(metaDataMapper.insert(any())).thenReturn(0, 1);
         when(metaDataMapper.pathExisted(anyString(), anyString())).thenReturn(null);
 
@@ -336,7 +341,8 @@ public final class ConfigsImportDuplicateTest {
         final DiscoveryRelMapper relMapper = mock(DiscoveryRelMapper.class);
         final DiscoveryServiceImpl discoveries = new DiscoveryServiceImpl(discoveryMapper, proxySelectorMapper, relMapper,
                 handlerMapper, mock(SelectorService.class), selectorMapper, holder,
-                mock(RegistrationFencingGuard.class), mock(PlatformTransactionManager.class));
+                mock(RegistrationFencingGuard.class), mock(PlatformTransactionManager.class),
+                mock(NamespacePermissionResolver.class));
         final DiscoveryUpstreamServiceImpl upstreams = new DiscoveryUpstreamServiceImpl(upstreamMapper, handlerMapper, proxySelectorMapper,
                 discoveryMapper, relMapper, selectorMapper, pluginMapper, holder, mock(RegistrationFencingGuard.class));
         final ConfigsImportContext context = new ConfigsImportContext();

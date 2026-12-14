@@ -170,7 +170,7 @@ public class ApiServiceImpl implements ApiService {
                                 final BiConsumer<List<String>, String> selectorRemover) {
         removeRegisteredRoute(apiDO, ruleRemover, selectorRemover);
         Optional.ofNullable(metaDataService.findByPathAndNamespaceId(apiDO.getApiPath(), SYS_DEFAULT_NAMESPACE_ID))
-                .ifPresent(metaDataDO -> metaDataService.deleteByIdsAndNamespaceId(Lists.newArrayList(metaDataDO.getId()), SYS_DEFAULT_NAMESPACE_ID));
+                .ifPresent(metaDataDO -> metaDataService.deleteForApiDoc(Lists.newArrayList(metaDataDO.getId()), SYS_DEFAULT_NAMESPACE_ID));
     }
 
     private void removeRegisteredRoute(final ApiDO apiDO,

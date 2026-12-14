@@ -194,7 +194,7 @@ public final class ApiServiceTest {
 
         verify(ruleService, times(1)).deleteByIdsAndNamespaceId(Collections.singletonList("rule-1"), SYS_DEFAULT_NAMESPACE_ID);
         verify(selectorService, times(1)).deleteByNamespaceId(Collections.singletonList("selector-1"), SYS_DEFAULT_NAMESPACE_ID);
-        verify(metaDataService, times(1)).deleteByIdsAndNamespaceId(Collections.singletonList("metadata-1"), SYS_DEFAULT_NAMESPACE_ID);
+        verify(metaDataService, times(1)).deleteForApiDoc(Collections.singletonList("metadata-1"), SYS_DEFAULT_NAMESPACE_ID);
         verify(ruleService, never()).deleteForRegistration(anyList(), anyString());
         verify(selectorService, never()).deleteForRegistration(anyList(), anyString());
     }
@@ -214,7 +214,7 @@ public final class ApiServiceTest {
         assertThrows(UnauthorizedException.class, () -> apiService.delete(Collections.singletonList("123")));
 
         verify(selectorService, never()).deleteByNamespaceId(anyList(), anyString());
-        verify(metaDataService, never()).deleteByIdsAndNamespaceId(anyList(), anyString());
+        verify(metaDataService, never()).deleteForApiDoc(anyList(), anyString());
     }
 
     @Test

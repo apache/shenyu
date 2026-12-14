@@ -40,6 +40,7 @@ import org.apache.shenyu.admin.model.entity.SelectorDO;
 import org.apache.shenyu.admin.service.SelectorService;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.service.impl.DiscoveryServiceImpl;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
@@ -155,7 +156,8 @@ class NacosDiscoveryRecoveryTest {
         }
         DiscoveryServiceImpl service = new DiscoveryServiceImpl(discoveryMapper, proxyMapper, mock(DiscoveryRelMapper.class),
                 handlerMapper, mock(SelectorService.class), selectorMapper, holder,
-                mock(RegistrationFencingGuard.class), mock(PlatformTransactionManager.class));
+                mock(RegistrationFencingGuard.class), mock(PlatformTransactionManager.class),
+                mock(NamespacePermissionResolver.class));
 
         assertFalse(processor.getShenyuDiscoveryService(discovery.getId()).serviceExists(SERVICE));
         assertDoesNotThrow(() -> service.syncData());

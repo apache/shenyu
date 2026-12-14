@@ -40,6 +40,7 @@ import org.apache.shenyu.admin.model.vo.DiscoveryVO;
 import org.apache.shenyu.admin.service.impl.DiscoveryServiceImpl;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.register.common.dto.DiscoveryConfigRegisterDTO;
 import org.junit.jupiter.api.BeforeEach;
@@ -70,6 +71,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -118,7 +120,8 @@ public final class DiscoveryServiceImplTest {
     public void setUp() {
         discoveryService = new DiscoveryServiceImpl(discoveryMapper, proxySelectorMapper, discoveryRelMapper,
                 discoveryHandlerMapper, selectorService, selectorMapper, discoveryProcessorHolder,
-                registrationFencingGuard, transactionManager);
+                registrationFencingGuard, transactionManager,
+                mock(NamespacePermissionResolver.class));
         given(discoveryProcessorHolder.chooseProcessor(anyString())).willReturn(discoveryProcessor);
     }
 
@@ -333,7 +336,9 @@ public final class DiscoveryServiceImplTest {
         given(discoveryHandlerMapper.selectByDiscoveryId("discovery-1"))
                 .willReturn(Collections.singletonList(DiscoveryHandlerDO.builder().id("handler").build()));
         assertThrows(ShenyuException.class, () -> discoveryService.delete("discovery-1", SYS_DEFAULT_NAMESPACE_ID));
-        verify(discoveryMapper, never()).selectById("discovery-1");
+        // the discovery is looked up to authorize the namespace it is stored in, and nothing is removed
+        verify(discoveryMapper, never()).delete(any(), any());
+        verify(discoveryProcessor, never()).removeDiscovery(any());
     }
 
 

@@ -39,6 +39,7 @@ import org.apache.shenyu.admin.model.vo.SelectorConditionVO;
 import org.apache.shenyu.admin.model.vo.SelectorVO;
 import org.apache.shenyu.admin.model.vo.ShenyuDictVO;
 import org.apache.shenyu.admin.utils.ZipUtil;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.common.constant.ExportImportConstants;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shiro.authz.UnauthorizedException;
@@ -99,6 +100,9 @@ public class SelectiveConfigsExportServiceTest {
 
     @Mock
     private DiscoveryUpstreamMapper upstreamMapper;
+
+    @Mock
+    private NamespacePermissionResolver namespacePermissionResolver;
 
     @InjectMocks
     private SelectiveConfigsExportService service;

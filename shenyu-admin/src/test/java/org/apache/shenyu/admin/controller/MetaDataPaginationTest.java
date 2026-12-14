@@ -24,13 +24,12 @@ import org.apache.ibatis.session.Configuration;
 import org.apache.ibatis.session.SqlSession;
 import org.apache.ibatis.session.SqlSessionFactoryBuilder;
 import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
-import org.apache.shenyu.admin.aspect.PageableAspect;
 import org.apache.shenyu.admin.mapper.MetaDataMapper;
 import org.apache.shenyu.admin.service.MetaDataService;
 import org.apache.shenyu.admin.service.impl.MetaDataServiceImpl;
+import org.apache.shenyu.admin.service.permission.NamespaceGrantsFixture;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.springframework.aop.aspectj.annotation.AspectJProxyFactory;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -49,12 +48,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 class MetaDataPaginationTest {
 
+    private static final String USER = "meta-reader";
+
     @ParameterizedTest
     @CsvSource({"1, 0, 2", "3, 4, 1"})
     void reportsTheRowOffsetUsedByPageHelper(final int pageNumber, final int offset, final int returnedRows) throws Exception {
         DriverManagerDataSource dataSource = new DriverManagerDataSource(
                 "jdbc:h2:mem:metadata-pagination-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1;MODE=MySQL", "sa", "");
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
+        NamespaceGrantsFixture grants = new NamespaceGrantsFixture();
+        grants.grantGlobally(USER, "system:meta:list");
+        grants.loginAs(USER);
         try {
             new ResourceDatabasePopulator(new ClassPathResource("sql-script/h2/schema.sql")).execute(dataSource);
             for (int i = 1; i <= 5; i++) {
@@ -75,9 +79,7 @@ class MetaDataPaginationTest {
             }
             try (SqlSession session = new SqlSessionFactoryBuilder().build(configuration).openSession()) {
                 MetaDataMapper mapper = session.getMapper(MetaDataMapper.class);
-                AspectJProxyFactory proxy = new AspectJProxyFactory(new MetaDataServiceImpl(mapper, null, null));
-                proxy.addAspect(new PageableAspect());
-                MetaDataService service = proxy.getProxy();
+                MetaDataService service = new MetaDataServiceImpl(mapper, null, null, grants.resolver());
                 MockMvc mvc = MockMvcBuilders.standaloneSetup(new MetaDataController(service)).build();
 
                 mvc.perform(MockMvcRequestBuilders.get("/meta-data/queryList")
@@ -93,6 +95,7 @@ class MetaDataPaginationTest {
                         .andExpect(jsonPath("$.data.page.offset").value(offset));
             }
         } finally {
+            grants.logout();
             jdbc.execute("SHUTDOWN");
         }
     }

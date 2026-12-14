@@ -152,7 +152,7 @@ public final class DiscoveryControllerTest {
         DiscoveryRelMapper relMapper = mock(DiscoveryRelMapper.class);
         DiscoveryHandlerMapper handlerMapper = mock(DiscoveryHandlerMapper.class);
         DiscoveryService service = new DiscoveryServiceImpl(mapper, null, relMapper, handlerMapper, null, null, null,
-                null, mock(PlatformTransactionManager.class));
+                null, mock(PlatformTransactionManager.class), null);
         MockMvc mvc = MockMvcBuilders.standaloneSetup(new DiscoveryController(service))
                 .setControllerAdvice(new ExceptionHandlers(null))
                 .build();

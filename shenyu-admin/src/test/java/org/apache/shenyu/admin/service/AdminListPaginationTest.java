@@ -20,6 +20,7 @@ package org.apache.shenyu.admin.service;
 import com.github.pagehelper.PageHelper;
 import jakarta.annotation.Resource;
 import org.apache.shenyu.admin.AbstractSpringIntegrationTest;
+import org.apache.shenyu.admin.model.custom.UserInfo;
 import org.apache.shenyu.admin.model.page.CommonPager;
 import org.apache.shenyu.admin.model.page.PageParameter;
 import org.apache.shenyu.admin.model.query.AppAuthQuery;
@@ -29,6 +30,7 @@ import org.apache.shenyu.admin.model.query.MockRequestRecordQuery;
 import org.apache.shenyu.admin.model.query.NamespaceQuery;
 import org.apache.shenyu.admin.model.query.RegistryQuery;
 import org.apache.shenyu.admin.utils.SessionUtil;
+import org.apache.shenyu.common.constant.AdminConstants;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -83,12 +85,18 @@ class AdminListPaginationTest extends AbstractSpringIntegrationTest {
         for (String table : List.of("app_auth", "dashboard_user", "registry_config", "instance_info", "mock_request_record")) {
             jdbcTemplate.update("UPDATE " + table + " SET date_created = '2026-01-01 00:00:00', date_updated = '2026-01-01 00:00:00' WHERE id LIKE 'page-test-%'");
         }
-        assertPages(page -> {
-            AppAuthQuery query = new AppAuthQuery();
-            query.setNamespaceId("page-test");
-            query.setPageParameter(new PageParameter(page, 1));
-            return appAuthService.listByPage(query);
-        });
+        // the auth list is authorized in the service, and this test calls it without a login
+        SessionUtil.setLocalVisitor(UserInfo.builder().userId("1").userName(AdminConstants.ADMIN_NAME).build());
+        try {
+            assertPages(page -> {
+                AppAuthQuery query = new AppAuthQuery();
+                query.setNamespaceId("page-test");
+                query.setPageParameter(new PageParameter(page, 1));
+                return appAuthService.listByPage(query);
+            });
+        } finally {
+            SessionUtil.clean();
+        }
         assertPages(page -> {
             DashboardUserQuery query = new DashboardUserQuery();
             query.setUserName("page-test-");
