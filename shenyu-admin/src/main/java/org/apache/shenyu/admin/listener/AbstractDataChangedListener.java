@@ -535,7 +535,15 @@ public abstract class AbstractDataChangedListener implements DataChangedListener
         }
     }
 
-    private <T> ConfigData<T> buildConfigData(final ConfigDataCache config, final Class<T> dataType) {
+    /**
+     * Read the requested wire type and its version from one published cache entry.
+     *
+     * @param config authoritative cached snapshot
+     * @param dataType element type to deserialize
+     * @param <T> response element
+     * @return configuration and source version
+     */
+    protected <T> ConfigData<T> buildConfigData(final ConfigDataCache config, final Class<T> dataType) {
         return new ConfigData<>(config.getMd5(), config.getLastModifyTime(), GsonUtils.getInstance().fromList(config.getJson(), dataType));
     }
 
