@@ -20,9 +20,9 @@ package org.apache.shenyu.admin.mybatis.handler;
 import org.apache.ibatis.type.BaseTypeHandler;
 import org.apache.ibatis.type.JdbcType;
 import org.apache.shenyu.common.utils.GsonUtils;
+import org.springframework.core.ResolvableType;
 import org.springframework.util.StringUtils;
 
-import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.sql.CallableStatement;
 import java.sql.PreparedStatement;
@@ -33,16 +33,18 @@ import java.sql.SQLException;
  * AbstractObjectTypeHandler.
  */
 public abstract class AbstractObjectTypeHandler<T> extends BaseTypeHandler<T> {
-    
-    private final Type type;
 
+    private final Type objectType;
+
+    /**
+     * Resolve the parameterized object type from the concrete subclass hierarchy.
+     */
     protected AbstractObjectTypeHandler() {
-        Type genericSuperclass = getClass().getGenericSuperclass();
-        if (genericSuperclass instanceof ParameterizedType parameterizedType) {
-            this.type = parameterizedType.getActualTypeArguments()[0];
-        } else {
-            this.type = getRawType();
-        }
+        ResolvableType resolved = ResolvableType.forClass(getClass())
+                .as(AbstractObjectTypeHandler.class)
+                .getGeneric(0);
+        // BaseTypeHandler#getRawType erases generic element types (e.g. List<Byte> -> List.class).
+        this.objectType = resolved == ResolvableType.NONE ? getRawType() : resolved.getType();
     }
 
     @Override
@@ -50,25 +52,25 @@ public abstract class AbstractObjectTypeHandler<T> extends BaseTypeHandler<T> {
                                     final JdbcType jdbcType) throws SQLException {
         ps.setString(i, GsonUtils.getGson().toJson(parameter));
     }
-    
+
     @Override
     public T getNullableResult(final ResultSet rs, final String columnName)
             throws SQLException {
-        return fromJson(rs.getString(columnName));
+        return deserialize(rs.getString(columnName));
     }
-    
+
     @Override
     public T getNullableResult(final ResultSet rs, final int columnIndex) throws SQLException {
-        return fromJson(rs.getString(columnIndex));
+        return deserialize(rs.getString(columnIndex));
     }
-    
+
     @Override
     public T getNullableResult(final CallableStatement cs, final int columnIndex)
             throws SQLException {
-        return fromJson(cs.getString(columnIndex));
+        return deserialize(cs.getString(columnIndex));
     }
-    
-    private T fromJson(final String data) {
-        return StringUtils.hasText(data) ? GsonUtils.getGson().fromJson(data, type) : null;
+
+    private T deserialize(final String data) {
+        return StringUtils.hasText(data) ? GsonUtils.getGson().fromJson(data, objectType) : null;
     }
 }

@@ -17,76 +17,66 @@
 
 package org.apache.shenyu.admin.mybatis.handler;
 
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.MethodSource;
-import org.junit.jupiter.params.provider.NullAndEmptySource;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.apache.ibatis.type.JdbcType;
+import org.junit.jupiter.api.Test;
 
 import java.sql.CallableStatement;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.stream.Stream;
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Test case for {@link AbstractObjectTypeHandler}.
+ * Unit tests for {@link AbstractObjectTypeHandler}, {@link MapStringTypeHandler}, and {@link ListByteTypeHandler}.
  */
-public class AbstractObjectTypeHandlerTest {
+public final class AbstractObjectTypeHandlerTest {
 
-    private static final String LEVELS_COLUMN = "levels";
+    @Test
+    public void testMapStringTypeHandlerRoundTripAndBlankResults() throws SQLException {
+        MapStringTypeHandler handler = new MapStringTypeHandler();
+        PreparedStatement ps = mock(PreparedStatement.class);
+        handler.setNonNullParameter(ps, 1, Collections.singletonMap("k", "v"), JdbcType.VARCHAR);
+        verify(ps).setString(1, "{\"k\":\"v\"}");
 
-    private static final String LABELS_COLUMN = "labels";
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.getString("props")).thenReturn("{\"env\":\"prod\"}");
+        when(rs.getString(2)).thenReturn("   ");
+        Map<String, String> byName = handler.getNullableResult(rs, "props");
+        assertEquals(Collections.singletonMap("env", "prod"), byName);
+        assertNull(handler.getNullableResult(rs, 2));
 
-    private static final int COLUMN_INDEX = 1;
-
-    @ParameterizedTest
-    @MethodSource("storedColumns")
-    public void testGetNullableResult(final AbstractObjectTypeHandler<?> handler, final String column,
-                                      final String json, final Object expected) throws SQLException {
-        final ResultSet resultSet = mock(ResultSet.class);
-        when(resultSet.getString(column)).thenReturn(json);
-        when(resultSet.getString(COLUMN_INDEX)).thenReturn(json);
-        final CallableStatement callableStatement = mock(CallableStatement.class);
-        when(callableStatement.getString(COLUMN_INDEX)).thenReturn(json);
-
-        // equals compares the element types too, so levels read back as Double would not match
-        assertEquals(expected, handler.getNullableResult(resultSet, column));
-        assertEquals(expected, handler.getNullableResult(resultSet, COLUMN_INDEX));
-        assertEquals(expected, handler.getNullableResult(callableStatement, COLUMN_INDEX));
+        CallableStatement cs = mock(CallableStatement.class);
+        when(cs.getString(1)).thenReturn("{\"a\":\"1\"}");
+        assertEquals(Collections.singletonMap("a", "1"), handler.getNullableResult(cs, 1));
     }
 
-    @ParameterizedTest
-    @NullAndEmptySource
-    @ValueSource(strings = " ")
-    public void testBlankValueReturnsNull(final String data) throws SQLException {
-        final ResultSet resultSet = mock(ResultSet.class);
-        when(resultSet.getString(LEVELS_COLUMN)).thenReturn(data);
-        when(resultSet.getString(LABELS_COLUMN)).thenReturn(data);
-        when(resultSet.getString(COLUMN_INDEX)).thenReturn(data);
-        final CallableStatement callableStatement = mock(CallableStatement.class);
-        when(callableStatement.getString(COLUMN_INDEX)).thenReturn(data);
+    @Test
+    public void testListByteTypeHandlerRoundTripAndNullResults() throws SQLException {
+        ListByteTypeHandler handler = new ListByteTypeHandler();
+        PreparedStatement ps = mock(PreparedStatement.class);
+        handler.setNonNullParameter(ps, 1, Arrays.asList((byte) 1, (byte) 2), JdbcType.VARCHAR);
+        verify(ps).setString(1, "[1,2]");
 
-        assertNullResult(new ListByteTypeHandler(), LEVELS_COLUMN, resultSet, callableStatement);
-        assertNullResult(new MapStringTypeHandler(), LABELS_COLUMN, resultSet, callableStatement);
-    }
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.getString("levels")).thenReturn(null);
+        when(rs.getString(1)).thenReturn("[1,2]");
+        assertNull(handler.getNullableResult(rs, "levels"));
+        List<Byte> parsed = handler.getNullableResult(rs, 1);
+        assertEquals(Arrays.asList((byte) 1, (byte) 2), parsed);
 
-    private static Stream<Arguments> storedColumns() {
-        return Stream.of(
-                Arguments.of(new ListByteTypeHandler(), LEVELS_COLUMN, "[0,1]", Arrays.asList((byte) 0, (byte) 1)),
-                Arguments.of(new MapStringTypeHandler(), LABELS_COLUMN, "{\"env\":\"prod\"}", Collections.singletonMap("env", "prod")));
-    }
-
-    private static void assertNullResult(final AbstractObjectTypeHandler<?> handler, final String column,
-                                         final ResultSet resultSet, final CallableStatement callableStatement) throws SQLException {
-        assertNull(handler.getNullableResult(resultSet, column));
-        assertNull(handler.getNullableResult(resultSet, COLUMN_INDEX));
-        assertNull(handler.getNullableResult(callableStatement, COLUMN_INDEX));
+        CallableStatement cs = mock(CallableStatement.class);
+        when(cs.getString(3)).thenReturn("");
+        assertNull(handler.getNullableResult(cs, 3));
+        when(cs.getString(4)).thenReturn("[3,4]");
+        assertEquals(Arrays.asList((byte) 3, (byte) 4), handler.getNullableResult(cs, 4));
     }
 }
