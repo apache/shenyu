@@ -235,6 +235,18 @@ public final class MockPluginTest {
         verify(chain, never()).execute(any());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"\"%.2f\"", "C:\\%.2f", "first%n%.2f"})
+    public void testFormattedDoubleEscapesJson(final String format) throws Exception {
+        assertFormattedResponse("double|10.5-10.5|" + format, String.format(format, 10.5));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"quoted\"", "C:\\temp"})
+    public void testFormattedCurrentTimeEscapesJson(final String literal) throws Exception {
+        assertFormattedResponse("current|'" + literal + "'", literal);
+    }
+
     @Test
     public void testGetOrder() {
         final int result = mockPlugin.getOrder();
@@ -245,6 +257,22 @@ public final class MockPluginTest {
     public void testNamed() {
         final String result = mockPlugin.named();
         assertThat(PluginEnum.MOCK.getName(), Matchers.is(result));
+    }
+
+    private void assertFormattedResponse(final String rule, final String expected) throws Exception {
+        RuleData ruleData = buildRuleData();
+        MockHandle handle = new MockHandle();
+        handle.setResponseContent("{\"value\":${" + rule + "}}");
+        ruleData.setHandle(JsonUtils.toJson(handle));
+        new MockPluginHandler().handlerRule(ruleData);
+
+        StepVerifier.create(mockPlugin.doExecute(exchange, chain, mock(SelectorData.class), ruleData))
+                .expectComplete().verify(Duration.ofSeconds(5));
+
+        String body = exchange.getResponse().getBodyAsString().block(Duration.ofSeconds(5));
+        assertEquals(expected, new ObjectMapper().readTree(body).get("value").textValue());
+        assertEquals(HttpStatus.OK, exchange.getResponse().getStatusCode());
+        verify(chain, never()).execute(any());
     }
 
     private RuleData buildRuleData() {

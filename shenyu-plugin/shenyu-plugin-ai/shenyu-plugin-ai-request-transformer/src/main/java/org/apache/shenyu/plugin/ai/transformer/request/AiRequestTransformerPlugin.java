@@ -353,11 +353,11 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
                 newHeaders.remove(name);
             }
         }
-        ServerHttpRequest request = exchange.getRequest().mutate().headers(httpHeaders -> {
+        ServerHttpRequest mutatedRequest = exchange.getRequest().mutate().headers(httpHeaders -> {
             httpHeaders.clear();
             httpHeaders.putAll(newHeaders);
         }).build();
-        return Mono.just(exchange.mutate().request(request).build());
+        return Mono.just(exchange.mutate().request(mutatedRequest).build());
     }
 
     private static Mono<ServerWebExchange> rewriteRequestPath(final ServerWebExchange exchange, final String aiResponse) {
