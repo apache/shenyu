@@ -223,6 +223,42 @@ class AiProxyLocalRefusalTest {
     }
 
     @Test
+    void aLocalRefusalCreatesNoSpan() {
+        // The span describes one upstream attempt. A request the transport refuses before the
+        // attempt is registered never reached the upstream, so it must not leave a span
+        // behind either: a span that reports a refused request as an upstream call would
+        // show an upstream request the gateway never made.
+        //
+        // The tracer is asked for a span before the attempt starts, so counting the requests
+        // for a span is the direct observation. A refused request that asked for a span would
+        // be counted here even though no attempt record exists.
+        final AtomicInteger precheckCalls = new AtomicInteger();
+        final AtomicInteger upstreamCalls = new AtomicInteger();
+        final AtomicInteger spans = new AtomicInteger();
+        final AiProxyTransport transport = refusingTransport(precheckCalls, upstreamCalls);
+        final List<AgentInvocationAuditEvent> audits = new CopyOnWriteArrayList<>();
+        final AiProxyEngine engine = AiProxyEngine.builder(new AiProxyProtocolFactory(List.of(new OpenAiChat())),
+                        new AiProxyProviderFactory(List.of(new OpenAi(), new OpenAiCompatible("DeepSeek"))),
+                        protocolRouteResolver(), transport)
+                .retryProperties(new AiProxyRetryProperties(ALLOWED_RETRIES, 1, Duration.ZERO))
+                .tracer((identity, parentContext) -> {
+                    spans.incrementAndGet();
+                    return (outcome, httpStatus) -> {
+                    };
+                })
+                .observer(AgentInvocationAuditBridge.ai(null, audits::add))
+                .build();
+
+        StepVerifier.create(engine.execute(BODY, config("OpenAI"), Optional.empty(), response -> response.getBody().then()))
+                .expectError().verify(VERIFY_TIMEOUT);
+
+        assertEquals(1, precheckCalls.get(), "the transport refuses the request once");
+        assertEquals(0, upstreamCalls.get(), "the upstream must not be contacted");
+        assertEquals(0, spans.get(), "a request that never reached the upstream must not create a span");
+        assertNoAttemptStarted(audits);
+    }
+
+    @Test
     void aRefusalIsCheckedOnceBecauseItNeverReachesTheRetryPolicy() {
         // Zero upstream requests do not prove that a request was not retried: a retry would
         // ask the transport again, and the transport would refuse again without sending
