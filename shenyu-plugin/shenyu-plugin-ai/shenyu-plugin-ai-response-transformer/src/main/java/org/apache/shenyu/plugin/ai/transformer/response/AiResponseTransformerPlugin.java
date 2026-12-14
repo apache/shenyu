@@ -192,6 +192,8 @@ public class AiResponseTransformerPlugin extends AbstractShenyuPlugin {
      */
     private static class AiResponseParser {
 
+        private static final int CODE_FENCE_LENGTH = 3;
+
         /**
          * Remove the surrounding markdown code block markers, if any.
          *
@@ -204,8 +206,8 @@ public class AiResponseTransformerPlugin extends AbstractShenyuPlugin {
                 int startIndex = cleanedResponse.indexOf("```");
                 int endIndex = cleanedResponse.lastIndexOf("```");
 
-                if (startIndex != -1 && endIndex != -1 && endIndex > startIndex) {
-                    cleanedResponse = cleanedResponse.substring(startIndex + 3, endIndex).trim();
+                if (startIndex != -1 && endIndex >= startIndex + CODE_FENCE_LENGTH) {
+                    cleanedResponse = cleanedResponse.substring(startIndex + CODE_FENCE_LENGTH, endIndex).trim();
                     LOG.debug("Removed code block markers, cleaned response: {}", cleanedResponse);
                 }
             }

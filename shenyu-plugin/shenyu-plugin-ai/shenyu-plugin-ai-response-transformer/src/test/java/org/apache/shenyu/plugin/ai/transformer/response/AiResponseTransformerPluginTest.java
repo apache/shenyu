@@ -587,6 +587,21 @@ class AiResponseTransformerPluginTest {
     }
 
     @Test
+    void testExtractBodyFromAiResponseWithOverlappingCodeFences() {
+        // Four or five backticks make the first and last triple-backtick
+        // matches overlap; extraction must fall back to no body instead of
+        // throwing StringIndexOutOfBoundsException. Three and six backticks
+        // are the non-overlapping controls.
+        for (int count = 3; count <= 6; count++) {
+            assertNull(AiResponseTransformerPlugin.extractBodyFromAiResponse("`".repeat(count)),
+                    count + " backticks should not throw and should yield no body");
+        }
+        // A valid fenced body is still extracted.
+        assertEquals("{\"status\":\"success\"}",
+                AiResponseTransformerPlugin.extractBodyFromAiResponse("```\n{\"status\":\"success\"}\n```"));
+    }
+
+    @Test
     void testExtractStatusFromAiResponse() {
         assertEquals(HttpStatus.NOT_FOUND.value(),
                 AiResponseTransformerPlugin.extractStatusFromAiResponse("HTTP/1.1 404 Not Found\nContent-Type: application/json\n\n{}"));
