@@ -19,6 +19,8 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScope;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingProvider;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingRequest;
@@ -30,17 +32,28 @@ import reactor.core.scheduler.Schedulers;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.TreeMap;
 
 /**
  * Semantic response matcher backed by an embedding provider and a bounded local index.
  *
- * <p>Only the last user-role message is embedded. The request must already be
- * eligible for exact caching, so tool-bearing, streaming and unsupported request
- * shapes never reach this adapter. Prompts and responses are never logged or
- * retained by the index.</p>
+ * <p>Only the last user-role message is embedded. Every other answer-changing
+ * request dimension (system and earlier messages, generation parameters,
+ * provider, protocols, URI, method and headers) is folded into a request digest
+ * that partitions the index, so a semantic lookup can only match requests whose
+ * non-question fields are identical. The request must already be eligible for
+ * exact caching, so tool-bearing, streaming and unsupported request shapes never
+ * reach this adapter. Prompts and responses are never logged or retained.</p>
  */
 public final class DefaultAiSemanticResponseCache implements AiSemanticResponseCache {
 
@@ -57,6 +70,10 @@ public final class DefaultAiSemanticResponseCache implements AiSemanticResponseC
     private static final String FIELD_CONTENT = "content";
 
     private static final String FIELD_MODEL = "model";
+
+    private static final String QUESTION_PLACEHOLDER = "<question>";
+
+    private static final String HASH_ALGORITHM = "SHA-256";
 
     private final AiEmbeddingProvider embeddingProvider;
 
@@ -86,6 +103,9 @@ public final class DefaultAiSemanticResponseCache implements AiSemanticResponseC
 
     @Override
     public Mono<Optional<String>> lookup(final AiResponseCacheScope scope, final AiSemanticRequest request) {
+        if (!properties.isEnabled() || Objects.isNull(scope)) {
+            return Mono.just(Optional.empty());
+        }
         Optional<String> question = question(request);
         AiSemanticScope semanticScope = semanticScope(scope, request);
         if (question.isEmpty() || Objects.isNull(semanticScope)) {
@@ -115,14 +135,90 @@ public final class DefaultAiSemanticResponseCache implements AiSemanticResponseC
 
     private AiSemanticScope semanticScope(final AiResponseCacheScope scope, final AiSemanticRequest request) {
         String model = model(request.prepared());
-        if (Objects.isNull(model) || model.isBlank()) {
+        String digest = requestDigest(request);
+        if (Objects.isNull(model) || model.isBlank() || Objects.isNull(digest)) {
             return null;
         }
         AiSemanticRoute route = new AiSemanticRoute(scope.selectorId(), scope.ruleId(),
                 request.provider(), model);
         AiSemanticVectorSpace vectorSpace = new AiSemanticVectorSpace(embeddingProvider.model(),
                 embeddingProvider.version(), properties.getKnowledgeRevision());
-        return new AiSemanticScope(scope, route, vectorSpace);
+        return new AiSemanticScope(scope, route, vectorSpace, digest);
+    }
+
+    private String requestDigest(final AiSemanticRequest request) {
+        try {
+            String original = request.originalBody();
+            byte[] prepared = request.prepared().getBody();
+            if (Objects.isNull(original) || original.isBlank() || Objects.isNull(prepared)) {
+                return null;
+            }
+            JsonNode originalNode = withoutQuestion(original);
+            JsonNode preparedNode = withoutQuestion(new String(prepared, StandardCharsets.UTF_8));
+            if (Objects.isNull(originalNode) || Objects.isNull(preparedNode)) {
+                return null;
+            }
+            ArrayNode canonical = MAPPER.createArrayNode();
+            canonical.add(canonical(originalNode));
+            canonical.add(canonical(preparedNode));
+            canonical.add(request.provider());
+            canonical.add(request.clientProtocol());
+            canonical.add(request.targetProtocol());
+            canonical.add(Objects.toString(request.prepared().getUri(), ""));
+            canonical.add(Objects.toString(request.prepared().getMethod(), ""));
+            canonical.add(MAPPER.valueToTree(normalizedHeaders(request.prepared().getHeaders())));
+            byte[] digest = MessageDigest.getInstance(HASH_ALGORITHM).digest(MAPPER.writeValueAsBytes(canonical));
+            return HexFormat.of().formatHex(digest);
+        } catch (IOException | RuntimeException | NoSuchAlgorithmException error) {
+            return null;
+        }
+    }
+
+    private JsonNode withoutQuestion(final String body) throws IOException {
+        JsonNode root = MAPPER.readTree(body);
+        if (!root.isObject()) {
+            return null;
+        }
+        JsonNode messages = root.path(FIELD_MESSAGES);
+        if (!messages.isArray() || messages.isEmpty()) {
+            return null;
+        }
+        int questionIndex = lastUserIndex(messages);
+        if (questionIndex < 0) {
+            return null;
+        }
+        ObjectNode copy = (ObjectNode) root.deepCopy();
+        ArrayNode copiedMessages = (ArrayNode) copy.get(FIELD_MESSAGES);
+        ObjectNode message = (ObjectNode) copiedMessages.get(questionIndex).deepCopy();
+        message.put(FIELD_CONTENT, QUESTION_PLACEHOLDER);
+        copiedMessages.set(questionIndex, message);
+        return copy;
+    }
+
+    private JsonNode canonical(final JsonNode node) {
+        if (node.isObject()) {
+            ObjectNode result = MAPPER.createObjectNode();
+            Map<String, JsonNode> sorted = new TreeMap<>();
+            node.fields().forEachRemaining(field -> sorted.put(field.getKey(), field.getValue()));
+            sorted.forEach((name, value) -> result.set(name, canonical(value)));
+            return result;
+        }
+        if (node.isArray()) {
+            ArrayNode result = MAPPER.createArrayNode();
+            node.forEach(value -> result.add(canonical(value)));
+            return result;
+        }
+        return node;
+    }
+
+    private Map<String, List<String>> normalizedHeaders(final Map<String, List<String>> headers) {
+        Map<String, List<String>> result = new TreeMap<>();
+        if (Objects.isNull(headers)) {
+            return result;
+        }
+        headers.forEach((name, values) -> result.computeIfAbsent(name.toLowerCase(Locale.ROOT),
+                ignored -> new ArrayList<>()).addAll(values));
+        return result;
     }
 
     private Optional<String> question(final AiSemanticRequest request) {
@@ -139,17 +235,25 @@ public final class DefaultAiSemanticResponseCache implements AiSemanticResponseC
             if (!messages.isArray()) {
                 return Optional.empty();
             }
-            for (int index = messages.size() - 1; index >= 0; index--) {
-                JsonNode message = messages.get(index);
-                if (ROLE_USER.equals(message.path(FIELD_ROLE).asText()) && message.path(FIELD_CONTENT).isTextual()) {
-                    String content = message.path(FIELD_CONTENT).asText();
-                    return content.isBlank() ? Optional.empty() : Optional.of(content);
-                }
+            int index = lastUserIndex(messages);
+            if (index < 0) {
+                return Optional.empty();
             }
-            return Optional.empty();
+            String content = messages.get(index).path(FIELD_CONTENT).asText();
+            return content.isBlank() ? Optional.empty() : Optional.of(content);
         } catch (IOException error) {
             return Optional.empty();
         }
+    }
+
+    private int lastUserIndex(final JsonNode messages) {
+        for (int index = messages.size() - 1; index >= 0; index--) {
+            JsonNode message = messages.get(index);
+            if (ROLE_USER.equals(message.path(FIELD_ROLE).asText()) && message.path(FIELD_CONTENT).isTextual()) {
+                return index;
+            }
+        }
+        return -1;
     }
 
     private String model(final AiUpstreamRequest request) {

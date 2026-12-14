@@ -160,23 +160,30 @@ class AiProxyPluginConfigurationTest {
     }
 
     @Test
-    void semanticCacheIsOptedInAndRequiresEmbeddingProvider() {
+    void semanticCacheIsOptedInAndRequiresExactCacheAndEmbeddingProvider() {
         contextRunner.run(context -> {
             org.assertj.core.api.Assertions.assertThat(context).hasNotFailed()
                     .doesNotHaveBean(AiSemanticIndex.class)
                     .doesNotHaveBean(AiSemanticResponseCache.class);
             assertFalse(context.getBean(AiSemanticCacheProperties.class).isEnabled());
         });
-        contextRunner.withPropertyValues("shenyu.plugins.ai.proxy.semantic-cache.enabled=true")
+        contextRunner.withPropertyValues("shenyu.plugins.ai.proxy.semantic-cache.enabled=true",
+                        "shenyu.plugins.ai.proxy.embedding.enabled=true")
                 .run(context -> {
                     org.assertj.core.api.Assertions.assertThat(context).hasNotFailed()
-                            .hasSingleBean(AiSemanticIndex.class)
+                            .doesNotHaveBean(AiSemanticIndex.class)
                             .doesNotHaveBean(AiSemanticResponseCache.class);
                     AiSemanticCacheProperties properties = context.getBean(AiSemanticCacheProperties.class);
                     assertEquals(0.95D, properties.getSimilarityThreshold(), 0.0001D);
                     assertEquals(500L, properties.getLookupTimeoutMillis());
                 });
         contextRunner.withPropertyValues("shenyu.plugins.ai.proxy.semantic-cache.enabled=true",
+                        "shenyu.plugins.ai.proxy.response-cache.enabled=true")
+                .run(context -> org.assertj.core.api.Assertions.assertThat(context).hasNotFailed()
+                        .hasSingleBean(AiSemanticIndex.class)
+                        .doesNotHaveBean(AiSemanticResponseCache.class));
+        contextRunner.withPropertyValues("shenyu.plugins.ai.proxy.semantic-cache.enabled=true",
+                        "shenyu.plugins.ai.proxy.response-cache.enabled=true",
                         "shenyu.plugins.ai.proxy.semantic-cache.similarity-threshold=0.97",
                         "shenyu.plugins.ai.proxy.semantic-cache.knowledge-revision=rev-2",
                         "shenyu.plugins.ai.proxy.semantic-cache.failure-mode=FAIL_REQUEST",

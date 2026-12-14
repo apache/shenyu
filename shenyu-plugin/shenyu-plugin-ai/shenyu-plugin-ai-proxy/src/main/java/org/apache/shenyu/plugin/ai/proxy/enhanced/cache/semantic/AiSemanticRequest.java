@@ -27,11 +27,16 @@ import java.util.Objects;
  * @param originalBody original client body used to derive the exact key
  * @param prepared prepared upstream request
  * @param provider selected provider identifier
+ * @param clientProtocol client-facing protocol identifier
+ * @param targetProtocol provider-facing protocol identifier
  */
-public record AiSemanticRequest(String originalBody, AiUpstreamRequest prepared, String provider) {
+public record AiSemanticRequest(String originalBody, AiUpstreamRequest prepared, String provider,
+                                String clientProtocol, String targetProtocol) {
 
     public AiSemanticRequest {
         Objects.requireNonNull(prepared, "prepared must not be null");
         Objects.requireNonNull(provider, "provider must not be null");
+        Objects.requireNonNull(clientProtocol, "clientProtocol must not be null");
+        Objects.requireNonNull(targetProtocol, "targetProtocol must not be null");
     }
 }

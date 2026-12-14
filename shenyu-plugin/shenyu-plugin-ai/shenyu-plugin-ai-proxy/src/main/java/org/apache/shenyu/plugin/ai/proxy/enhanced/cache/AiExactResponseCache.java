@@ -241,13 +241,18 @@ public final class AiExactResponseCache {
     private void recordSemantic(final FillKey fillKey) {
         if (Objects.nonNull(semanticCache)) {
             semanticWrites.increment();
-            semanticCache.record(fillKey.scope(), semanticRequest(fillKey.request()), fillKey.key());
+            try {
+                semanticCache.record(fillKey.scope(), semanticRequest(fillKey.request()), fillKey.key());
+            } catch (RuntimeException ignored) {
+                // Indexing must never change a successful delivery.
+            }
         }
     }
 
     private AiSemanticRequest semanticRequest(final CacheRequest request) {
         return new AiSemanticRequest(request.keySource().originalBody(),
-                request.keySource().preparedRequest(), request.identity().provider());
+                request.keySource().preparedRequest(), request.identity().provider(),
+                request.identity().clientProtocol(), request.identity().targetProtocol());
     }
 
     private Mono<Void> bypass(final Function<AiUpstreamResponse, Mono<Void>> consumer,

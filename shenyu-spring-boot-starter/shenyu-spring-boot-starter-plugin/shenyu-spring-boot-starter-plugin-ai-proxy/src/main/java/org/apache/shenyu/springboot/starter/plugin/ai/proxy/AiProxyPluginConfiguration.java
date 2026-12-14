@@ -503,7 +503,8 @@ public class AiProxyPluginConfiguration {
      * @return bounded semantic index
      */
     @Bean(destroyMethod = "invalidateAll")
-    @ConditionalOnProperty(name = "shenyu.plugins.ai.proxy.semantic-cache.enabled", havingValue = "true")
+    @ConditionalOnProperty(name = {"shenyu.plugins.ai.proxy.semantic-cache.enabled",
+            "shenyu.plugins.ai.proxy.response-cache.enabled"}, havingValue = "true")
     public AiSemanticIndex aiSemanticIndex(final AiSemanticCacheProperties properties) {
         return new AiSemanticIndex(properties);
     }
@@ -517,7 +518,8 @@ public class AiProxyPluginConfiguration {
      * @return semantic response cache
      */
     @Bean
-    @ConditionalOnProperty(name = "shenyu.plugins.ai.proxy.semantic-cache.enabled", havingValue = "true")
+    @ConditionalOnProperty(name = {"shenyu.plugins.ai.proxy.semantic-cache.enabled",
+            "shenyu.plugins.ai.proxy.response-cache.enabled"}, havingValue = "true")
     @ConditionalOnBean(AiEmbeddingProvider.class)
     public AiSemanticResponseCache aiSemanticResponseCache(final AiEmbeddingProvider embeddingProvider,
                                                            final AiSemanticIndex index,

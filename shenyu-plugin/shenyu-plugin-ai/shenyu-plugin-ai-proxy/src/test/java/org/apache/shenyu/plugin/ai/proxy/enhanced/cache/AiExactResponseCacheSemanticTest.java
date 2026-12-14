@@ -118,6 +118,19 @@ class AiExactResponseCacheSemanticTest {
         assertEquals(0, cache.semanticStats().hits());
     }
 
+    @Test
+    void shouldIgnoreSynchronousRecordFailureAfterSuccessfulFill() {
+        FakeSemantic semantic = new FakeSemantic();
+        semantic.recordFailure = new IllegalStateException("record boom");
+        AiExactResponseCache cache = new AiExactResponseCache(enabled(), semantic);
+        AtomicInteger calls = new AtomicInteger();
+
+        complete(call(cache, REQUEST, request(REQUEST), SCOPE, success(), calls));
+
+        assertEquals(1, calls.get());
+        assertEquals(1, cache.semanticStats().writes());
+    }
+
     private AiResponseCacheProperties enabled() {
         AiResponseCacheProperties properties = new AiResponseCacheProperties();
         properties.setEnabled(true);
@@ -169,6 +182,8 @@ class AiExactResponseCacheSemanticTest {
 
         private final AtomicReference<Throwable> failure = new AtomicReference<>();
 
+        private volatile Throwable recordFailure;
+
         private AiSemanticFailureMode mode = AiSemanticFailureMode.BYPASS;
 
         @Override
@@ -187,6 +202,9 @@ class AiExactResponseCacheSemanticTest {
 
         @Override
         public void record(final AiResponseCacheScope scope, final AiSemanticRequest request, final String exactKey) {
+            if (Objects.nonNull(recordFailure)) {
+                throw (RuntimeException) recordFailure;
+            }
             recordedKey.set(exactKey);
         }
     }
