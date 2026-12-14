@@ -23,15 +23,18 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.config.properties.HttpSyncProperties;
 import org.apache.shenyu.admin.listener.AbstractDataChangedListener;
 import org.apache.shenyu.admin.listener.ConfigDataCache;
+import org.apache.shenyu.admin.model.dto.DiscoverySyncPayload;
 import org.apache.shenyu.admin.model.event.instance.InstanceInfoReportEvent;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
 import org.apache.shenyu.admin.service.publish.InstanceInfoReportEventPublisher;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.concurrent.ShenyuThreadFactory;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.HttpConstants;
 import org.apache.shenyu.common.constant.InstanceTypeConstants;
 import org.apache.shenyu.common.dto.AppAuthData;
+import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.dto.PluginData;
@@ -163,6 +166,22 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
                         httpSyncProperties.getCacheRebuildWindow().toMillis(), httpSyncProperties.getCacheRebuildMaxPendingKeys()) : null;
         this.heartbeatIntervalMs = Objects.nonNull(httpSyncProperties) && httpSyncProperties.getHeartbeatInterval() > 0
                 ? httpSyncProperties.getHeartbeatInterval() : DEFAULT_HEARTBEAT_INTERVAL_MS;
+    }
+
+    /**
+     * Fetch a snapshot in the representation supported by this recipient.
+     *
+     * @param group configuration group
+     * @param namespaceId authorized namespace
+     * @param capability Discovery representation advertised by the gateway
+     * @return snapshot with its original polling version
+     */
+    public ConfigData<?> fetchConfig(final ConfigGroupEnum group, final String namespaceId, final String capability) {
+        if (group == ConfigGroupEnum.DISCOVER_UPSTREAM && httpSyncProperties.isCompactDiscoveryPayload()
+                && Constants.COMPACT_DISCOVERY_PAYLOAD_V1.equals(capability)) {
+            return buildConfigData(getOrLoadCache(group, namespaceId), DiscoverySyncPayload.class);
+        }
+        return fetchConfig(group, namespaceId);
     }
 
     @Override

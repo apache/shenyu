@@ -25,6 +25,7 @@ import org.apache.shenyu.admin.discovery.DiscoveryLevel;
 import org.apache.shenyu.admin.discovery.DiscoveryMode;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessorHolder;
+import org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException;
 import org.apache.shenyu.admin.exception.UnsupportedDiscoveryBindingException;
 import org.apache.shenyu.admin.exception.ValidFailException;
 import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
@@ -50,6 +51,7 @@ import org.apache.shenyu.admin.service.SelectorService;
 import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.transfer.DiscoveryTransfer;
+import org.apache.shenyu.admin.utils.DiscoveryPropsMasker;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
@@ -139,7 +141,9 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         if (matches.size() > 1) {
             throw new ValidFailException(ambiguousDiscoveryMessage(level, selectorId, discoveryType));
         }
-        return matches.isEmpty() ? null : DiscoveryTransfer.INSTANCE.mapToVo(matches.get(0));
+        // mask at the read boundary: mapToVo also feeds the configs export, which must
+        // keep plaintext credentials for cross-environment migration
+        return matches.isEmpty() ? null : maskReadProps(DiscoveryTransfer.INSTANCE.mapToVo(matches.get(0)));
     }
 
     private static void validateDiscriminator(final String value, final String name, final String level, final DiscoveryLevel supportedLevel) {
@@ -170,7 +174,16 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         if (discoveryDTO.hasDiscoveryBinding()) {
             throw new UnsupportedDiscoveryBindingException();
         }
-        return StringUtils.isBlank(discoveryDTO.getId()) ? this.create(discoveryDTO) : this.update(discoveryDTO);
+        if (StringUtils.isBlank(discoveryDTO.getId())) {
+            // a dashboard create has no stored credential to restore, so submitting the
+            // mask placeholder would persist it as the real credential; the internal
+            // import path (importData -> create) is deliberately not rejected here
+            if (DiscoveryPropsMasker.containsPlaceholder(discoveryDTO.getProps())) {
+                throw new DiscoveryCredentialPlaceholderException();
+            }
+            return this.create(discoveryDTO);
+        }
+        return this.update(discoveryDTO);
     }
 
     @Override
@@ -299,7 +312,8 @@ public class DiscoveryServiceImpl implements DiscoveryService {
             discoveryDO.setId(UUIDUtils.getInstance().generateShortUuid());
         }
         DiscoveryProcessor discoveryProcessor = discoveryProcessorHolder.chooseProcessor(discoveryDO.getDiscoveryType());
-        DiscoveryVO result = discoveryMapper.insert(discoveryDO) > 0 ? DiscoveryTransfer.INSTANCE.mapToVo(discoveryDO) : null;
+        DiscoveryVO result = discoveryMapper.insert(discoveryDO) > 0
+                ? maskReadProps(DiscoveryTransfer.INSTANCE.mapToVo(discoveryDO)) : null;
         discoveryProcessor.createDiscovery(discoveryDO);
         return result;
     }
@@ -309,6 +323,23 @@ public class DiscoveryServiceImpl implements DiscoveryService {
             return null;
         }
         Timestamp currentTime = new Timestamp(System.currentTimeMillis());
+        // snapshot the pre-update row so the runtime refresh can compare before against
+        // after; updateSelective skips null DTO fields, so null means "leave unchanged"
+        final DiscoveryDO existing = discoveryMapper.selectById(discoveryDTO.getId());
+        // a dashboard client that read a masked props and submits it back must not
+        // overwrite the stored credential with the placeholder
+        final String restoredProps = DiscoveryPropsMasker.restore(discoveryDTO.getProps(),
+                Objects.isNull(existing) ? null : existing.getProps());
+        // a placeholder whose key the stored props never carried has no value to restore;
+        // without this rejection the placeholder would be persisted as the real credential
+        if (Objects.isNull(restoredProps)
+                && DiscoveryPropsMasker.hasUnrestorablePlaceholder(discoveryDTO.getProps(),
+                        Objects.isNull(existing) ? null : existing.getProps())) {
+            throw new DiscoveryCredentialPlaceholderException();
+        }
+        if (Objects.nonNull(restoredProps)) {
+            discoveryDTO.setProps(restoredProps);
+        }
         DiscoveryDO discoveryDO = DiscoveryDO.builder()
                 .id(discoveryDTO.getId())
                 .discoveryName(discoveryDTO.getName())
@@ -318,14 +349,22 @@ public class DiscoveryServiceImpl implements DiscoveryService {
                 .namespaceId(discoveryDTO.getNamespaceId())
                 .dateUpdated(currentTime)
                 .build();
-        // snapshot the pre-update row so the runtime refresh can compare before against
-        // after; updateSelective skips null DTO fields, so null means "leave unchanged"
-        final DiscoveryDO existing = discoveryMapper.selectById(discoveryDTO.getId());
         if (discoveryMapper.updateSelective(discoveryDO) <= 0) {
             return null;
         }
         refreshRuntimeRepository(existing, discoveryDO);
-        return DiscoveryTransfer.INSTANCE.mapToVo(discoveryDO);
+        return maskReadProps(DiscoveryTransfer.INSTANCE.mapToVo(discoveryDO));
+    }
+
+    /**
+     * Mask the credential values of a read response VO. The transfer mapping itself stays
+     * plaintext because the configs export shares it and must carry real credentials.
+     */
+    private static DiscoveryVO maskReadProps(final DiscoveryVO discoveryVO) {
+        if (Objects.nonNull(discoveryVO)) {
+            discoveryVO.setProps(DiscoveryPropsMasker.mask(discoveryVO.getProps()));
+        }
+        return discoveryVO;
     }
 
     /**
@@ -338,7 +377,7 @@ public class DiscoveryServiceImpl implements DiscoveryService {
             return;
         }
         final boolean configChanged = !Objects.equals(before.getServerList(), effective(after.getServerList(), before.getServerList()))
-                || !Objects.equals(before.getProps(), effective(after.getProps(), before.getProps()))
+                || !DiscoveryPropsMasker.propsEqual(before.getProps(), effective(after.getProps(), before.getProps()))
                 || !Objects.equals(before.getDiscoveryType(), effective(after.getDiscoveryType(), before.getDiscoveryType()));
         if (configChanged) {
             discoveryProcessorHolder.chooseProcessor(before.getDiscoveryType()).removeDiscovery(before);

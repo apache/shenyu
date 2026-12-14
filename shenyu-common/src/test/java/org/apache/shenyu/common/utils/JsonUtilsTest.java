@@ -54,6 +54,9 @@ public final class JsonUtilsTest {
         assertEquals("test object", JsonUtils.tryJsonToMap(EXPECTED_JSON).orElseThrow().get("name"));
         assertTrue(JsonUtils.tryJsonToMap("plain text").isEmpty());
         assertTrue(JsonUtils.tryJsonToMap("[1,2,3]").isEmpty());
+        assertTrue(JsonUtils.tryJsonToMap("null").isEmpty());
+        assertTrue(JsonUtils.tryJsonToMap(" \n null \t ").isEmpty());
+        assertTrue(JsonUtils.tryJsonToMap("{}").orElseThrow().isEmpty());
     }
 
     @Test

@@ -312,7 +312,7 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
     
     private UpstreamInstance createVirtualInstance(final SwaggerImportRequest request) {
         UpstreamInstance instance = new UpstreamInstance();
-        instance.setContextPath(request.getProjectName());
+        instance.setContextPath(normalizeContextPath(request.getProjectName()));
         
         // Try to parse IP and port from URL
         try {
@@ -326,5 +326,17 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
         }
         
         return instance;
+    }
+
+    /**
+     * The project name is used as the context path of the virtual upstream instance, so it must
+     * start with a slash. Downstream registration derives the application name from the context
+     * path by removing the leading slash; a missing slash drops the first character instead.
+     */
+    private static String normalizeContextPath(final String projectName) {
+        if (Objects.isNull(projectName) || projectName.startsWith("/")) {
+            return projectName;
+        }
+        return "/" + projectName;
     }
 } 

@@ -18,12 +18,14 @@
 package org.apache.shenyu.common.utils;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ProxySelector;
 import java.net.ServerSocket;
 import java.net.Socket;
 
@@ -31,12 +33,14 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * Test cases for UpstreamCheckUtils.
  */
 public final class UpstreamCheckUtilsTest {
-    
+
     @Test
     public void testBlank() {
         assertFalse(UpstreamCheckUtils.checkUrl(""));
@@ -61,6 +65,27 @@ public final class UpstreamCheckUtilsTest {
                 connection.setSoTimeout(3000);
                 assertEquals(-1, connection.getInputStream().read());
             }
+        }
+    }
+
+    @Test
+    @ResourceLock("java.net.ProxySelector")
+    public void testSocketConnectIgnoresDefaultProxy() throws IOException {
+        ProxySelector original = ProxySelector.getDefault();
+        ProxySelector proxySelector = mock(ProxySelector.class);
+        try {
+            ProxySelector.setDefault(proxySelector);
+            String upstream;
+            try (ServerSocket server = new ServerSocket(0, 0, InetAddress.getByName("127.0.0.1"))) {
+                upstream = "127.0.0.1:" + server.getLocalPort();
+                assertTrue(UpstreamCheckUtils.checkUrl(upstream));
+                assertTrue(UpstreamCheckUtils.checkUrl("http://" + upstream));
+                assertTrue(UpstreamCheckUtils.checkUrl("https://" + upstream));
+            }
+            assertFalse(UpstreamCheckUtils.checkUrl(upstream));
+            verifyNoInteractions(proxySelector);
+        } finally {
+            ProxySelector.setDefault(original);
         }
     }
 }

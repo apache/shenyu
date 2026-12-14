@@ -62,6 +62,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
@@ -85,18 +86,17 @@ import java.util.stream.IntStream;
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.greaterThan;
-import static org.junit.Assert.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -173,6 +173,44 @@ public final class RuleServiceTest {
         } finally {
             MatchingConditionEnforcement.setStrictValidation(false);
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "false,query,=,tenant,''",
+        "true,query,=,tenant,''",
+        "false,query,=,'',legacy",
+        "true,query,=,'',legacy",
+        "false,customSource,=,key,North West",
+        "true,customSource,=,key,North West",
+        "false,header,customOperator,X-Route,Team/A",
+        "true,header,customOperator,X-Route,Team/A"
+    })
+    public void testGlobalImportPreservesLegacyConditions(final boolean strict, final String source, final String operator,
+                                                         final String name, final String value) {
+        RuleDTO rule = buildRuleDTO("123");
+        rule.setRuleConditions(Collections.singletonList(RuleConditionDTO.builder()
+                .paramType(source).operator(operator).paramName(name).paramValue(value).build()));
+        given(ruleMapper.insertSelective(any())).willReturn(1);
+        given(selectorMapper.selectById("456")).willReturn(buildSelectorDO());
+        given(pluginMapper.selectById("789")).willReturn(buildPluginDO());
+        boolean previous = MatchingConditionEnforcement.isStrictValidation();
+        try {
+            MatchingConditionEnforcement.setStrictValidation(strict);
+            ConfigImportResult result = ruleService.importData(Collections.singletonList(rule));
+            assertEquals(1, result.getSuccessCount());
+        } finally {
+            MatchingConditionEnforcement.setStrictValidation(previous);
+        }
+
+        ArgumentCaptor<RuleConditionDO> saved = ArgumentCaptor.forClass(RuleConditionDO.class);
+        verify(ruleConditionMapper).insertSelective(saved.capture());
+        RuleConditionDO condition = saved.getValue();
+        assertEquals("123", condition.getRuleId());
+        assertEquals(source, condition.getParamType());
+        assertEquals(operator, condition.getOperator());
+        assertEquals(name, condition.getParamName());
+        assertEquals(value, condition.getParamValue());
     }
 
     @Test
@@ -433,7 +471,7 @@ public final class RuleServiceTest {
     public void testRewriteCreateRejectsUnapplicableHandleBeforeWrite() {
         mockRewritePlugin();
         RuleDTO ruleDTO = buildRuleDTO("");
-        ruleDTO.setHandle("{\"regex\":\"test\",\"replace\":\"/v1/$$\"}");
+        ruleDTO.setHandle("{\"regex\":\"test\",\"replace\":\"/new/$1\"}");
 
         assertThrows(ShenyuAdminException.class, () -> ruleService.createOrUpdate(ruleDTO));
 
@@ -445,7 +483,7 @@ public final class RuleServiceTest {
     public void testRewriteUpdateRejectsUnapplicableHandleBeforeWrite() {
         mockRewritePlugin();
         RuleDTO ruleDTO = buildRuleDTO("123");
-        ruleDTO.setHandle("{\"regex\":\"test\",\"replace\":\"/new/$\"}");
+        ruleDTO.setHandle("{\"regex\":\"foo(?=bar)\",\"replace\":\"/new\"}");
 
         assertThrows(ShenyuAdminException.class, () -> ruleService.createOrUpdate(ruleDTO));
 
@@ -465,11 +503,23 @@ public final class RuleServiceTest {
     }
 
     @Test
+    public void testRewriteCreateAcceptsBareDollarHandle() {
+        // re2j keeps a bare dollar literal, so the template is applicable and must not be rejected
+        mockRewritePlugin();
+        RuleDTO ruleDTO = buildRuleDTO("");
+        ruleDTO.setHandle("{\"regex\":\"test\",\"replace\":\"/v1/$$\"}");
+        given(ruleMapper.insertSelective(any())).willReturn(1);
+
+        assertEquals(1, ruleService.createOrUpdate(ruleDTO));
+        verify(ruleEventPublisher).onCreated(any(), any());
+    }
+
+    @Test
     public void testRewriteImportRejectsUnapplicableHandleBeforeWrite() {
         mockRewritePlugin();
         given(ruleMapper.selectAll()).willReturn(Collections.emptyList());
         RuleDTO ruleDTO = buildRuleDTO("");
-        ruleDTO.setHandle("{\"regex\":\"test\",\"replace\":\"/new/$x\"}");
+        ruleDTO.setHandle("{\"regex\":\"(a)\\\\1\",\"replace\":\"/new\"}");
 
         assertThrows(ShenyuAdminException.class, () -> ruleService.importData(Collections.singletonList(ruleDTO)));
         verify(ruleMapper, never()).insertSelective(any());
@@ -759,8 +809,7 @@ public final class RuleServiceTest {
         given(ruleMapper.selectById("123")).willReturn(buildRuleDO("123"));
         given(ruleMapper.updateSelective(any())).willReturn(1);
         assertEquals(1, ruleService.createOrUpdate(dto));
-        // one lookup each from validateRuleHandle and validateCanaryConfig; the plugin comparison adds none
-        verify(selectorMapper, times(2)).selectById("456");
+        verify(selectorMapper).selectById("456");
         verify(ruleMapper).updateSelective(any());
     }
 
@@ -774,6 +823,44 @@ public final class RuleServiceTest {
             jwt.when(JwtUtils::getUserInfo).thenReturn(UserInfo.builder().userId("1").userName("admin").build());
             assertEquals(1, ruleService.createOrUpdate(dto));
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"streamIdleTimeout\":null}", "{\"streamIdleTimeout\":1}", "{\"streamIdleTimeout\":300000}",
+        "{\"streamIdleTimeout\":\"10000\"}"})
+    public void testStreamIdleTimeoutRoundTripsThroughAdmin(final String handle) {
+        configureDivideSelector();
+        RuleDTO dto = buildRuleDTO("123");
+        dto.setHandle(handle);
+        given(ruleMapper.selectById("123")).willReturn(buildRuleDO("123"));
+        given(ruleMapper.updateSelective(any())).willReturn(1);
+        assertEquals(1, ruleService.createOrUpdate(dto));
+        ArgumentCaptor<RuleDO> saved = ArgumentCaptor.forClass(RuleDO.class);
+        verify(ruleMapper).updateSelective(saved.capture());
+        assertEquals(handle, saved.getValue().getHandle());
+        verify(ruleEventPublisher).onUpdated(any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1", "300001", "10.5", "9223372036854775808", "18446744073709551617",
+        "\"bad\"", "\"\"", "\" 5\"", "\"1.5\"", "\"1e2\"", "true", "{}", "[]"})
+    public void testInvalidStreamIdleTimeoutRejectedBeforeWrites(final String value) {
+        configureDivideSelector();
+        RuleDTO invalid = buildRuleDTO("");
+        invalid.setHandle("{\"streamIdleTimeout\":" + value + "}");
+        assertThrows(ShenyuAdminException.class, () -> ruleService.createOrUpdate(invalid));
+        assertThrows(ShenyuAdminException.class, () -> ruleService.registerDefault(invalid));
+        invalid.setId("123");
+        assertThrows(ShenyuAdminException.class, () -> ruleService.createOrUpdate(invalid));
+        List<RuleDTO> rules = Arrays.asList(buildRuleDTO(""), invalid);
+        assertThrows(ShenyuAdminException.class, () -> ruleService.importData(rules));
+        ConfigsImportContext context = new ConfigsImportContext();
+        context.getSelectorIdMapping().put("source", "456");
+        rules.forEach(rule -> rule.setSelectorId("source"));
+        assertThrows(ShenyuAdminException.class, () -> ruleService.importData(SYS_DEFAULT_NAMESPACE_ID, rules, context));
+        verify(ruleMapper, never()).insertSelective(any());
+        verify(ruleMapper, never()).updateSelective(any());
+        verifyNoInteractions(ruleConditionMapper, ruleEventPublisher);
     }
 
     @ParameterizedTest

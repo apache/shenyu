@@ -108,6 +108,15 @@ public interface RuleMapper extends ExistProvider {
     RuleDO findBySelectorIdAndName(@Param("selectorId") String selectorId, @Param("name") String name);
 
     /**
+     * Find all rules with this name under a selector, including duplicate registrations.
+     *
+     * @param selectorId selector ID
+     * @param name rule name
+     * @return matching rules
+     */
+    List<RuleDO> listBySelectorIdAndName(@Param("selectorId") String selectorId, @Param("name") String name);
+
+    /**
      * count rule by query.
      *
      * @param ruleQuery {@linkplain RuleQuery}

@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.ratelimiter;
 
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.RateLimiterHandle;
@@ -32,6 +33,7 @@ import org.apache.shenyu.plugin.ratelimiter.response.RateLimiterResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -44,10 +46,12 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -141,6 +145,51 @@ public final class RateLimiterPluginTest {
     }
 
     /**
+     * default rules of different non-continued selectors must not share a limiter.
+     */
+    @Test
+    public void doExecuteDefaultRulesUseSelectorScopedLimiterIdsTest() {
+        when(chain.execute(any())).thenReturn(Mono.empty());
+        when(redisRateLimiter.isAllowed(anyString(), any(RateLimiterHandle.class))).thenReturn(
+                Mono.just(new RateLimiterResponse(true, 1, null)));
+        RuleData firstDefaultRule = defaultRule("firstSelector");
+        RuleData secondDefaultRule = defaultRule("secondSelector");
+        try {
+            StepVerifier.create(rateLimiterPlugin.doExecute(exchange, chain, selectorData, firstDefaultRule)).expectSubscription().verifyComplete();
+            StepVerifier.create(rateLimiterPlugin.doExecute(exchange, chain, selectorData, secondDefaultRule)).expectSubscription().verifyComplete();
+        } finally {
+            RateLimiterPluginDataHandler.CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(firstDefaultRule));
+            RateLimiterPluginDataHandler.CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(secondDefaultRule));
+        }
+        ArgumentCaptor<String> limiterIds = ArgumentCaptor.forClass(String.class);
+        verify(redisRateLimiter, times(2)).isAllowed(limiterIds.capture(), any(RateLimiterHandle.class));
+        assertTrue(limiterIds.getAllValues().get(0).startsWith(CacheKeyUtils.INST.getKey(firstDefaultRule)));
+        assertTrue(limiterIds.getAllValues().get(1).startsWith(CacheKeyUtils.INST.getKey(secondDefaultRule)));
+    }
+
+    /**
+     * an ordinary rule keeps its existing limiter id, so upgrading does not reset its counters.
+     */
+    @Test
+    public void doExecuteOrdinaryRuleKeepsRuleIdAsLimiterIdTest() {
+        when(chain.execute(any())).thenReturn(Mono.empty());
+        when(redisRateLimiter.isAllowed(anyString(), any(RateLimiterHandle.class))).thenReturn(
+                Mono.just(new RateLimiterResponse(true, 1, null)));
+        RuleData rule = new RuleData();
+        rule.setSelectorId("selector");
+        rule.setId("rule");
+        RateLimiterPluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(rule), mockRateLimiterHandler());
+        try {
+            StepVerifier.create(rateLimiterPlugin.doExecute(exchange, chain, selectorData, rule)).expectSubscription().verifyComplete();
+        } finally {
+            RateLimiterPluginDataHandler.CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(rule));
+        }
+        ArgumentCaptor<String> limiterId = ArgumentCaptor.forClass(String.class);
+        verify(redisRateLimiter).isAllowed(limiterId.capture(), any(RateLimiterHandle.class));
+        assertTrue(limiterId.getValue().startsWith("rule-"));
+    }
+
+    /**
      * named default value test case.
      */
     @Test
@@ -164,6 +213,17 @@ public final class RateLimiterPluginTest {
         when(chain.execute(any())).thenReturn(Mono.empty());
         RateLimiterPluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), rateLimiterHandle);
         return rateLimiterHandle;
+    }
+
+    /**
+     * the synthetic rule AbstractShenyuPlugin passes for a non-continued selector, with its cached default handle.
+     */
+    private RuleData defaultRule(final String selectorId) {
+        RuleData rule = new RuleData();
+        rule.setSelectorId(selectorId);
+        rule.setId(Constants.DEFAULT_RULE);
+        RateLimiterPluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(rule), mockRateLimiterHandler());
+        return rule;
     }
 
     /**
