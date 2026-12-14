@@ -120,7 +120,7 @@ class PositiveMatchCacheTest {
         assertSame(generic, plugin.rule);
         execute(true);
         assertSame(special, plugin.rule);
-        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN, "/x"));
+        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", "/x"));
         MatchDataCache.getInstance().cleanRuleDataData();
         execute(true);
         assertSame(special, plugin.rule);
@@ -152,7 +152,7 @@ class PositiveMatchCacheTest {
         }
         execute(false);
         assertSame(generic, MatchDataCache.getInstance().obtainSelectorData(PLUGIN, "/x"));
-        assertSame(genericRule, MatchDataCache.getInstance().obtainRuleData(PLUGIN, "/x"));
+        assertSame(genericRule, MatchDataCache.getInstance().obtainRuleData(PLUGIN, generic.getId(), "/x"));
         execute(true);
         assertSame(generic, plugin.selector);
         assertSame(genericRule, plugin.rule);
@@ -174,7 +174,7 @@ class PositiveMatchCacheTest {
 
         assertWinner(ruleStage, false, "generic");
         assertWinner(ruleStage, true, sortFirst ? "generic" : "specific");
-        assertNull(ruleStage ? MatchDataCache.getInstance().obtainRuleData(PLUGIN, "/x")
+        assertNull(ruleStage ? MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", "/x")
                 : MatchDataCache.getInstance().obtainSelectorData(PLUGIN, "/x"));
     }
 
@@ -292,17 +292,17 @@ class PositiveMatchCacheTest {
         MatchDataCache cache = MatchDataCache.getInstance();
 
         execute(false);
-        assertSame(original, cache.obtainRuleData(PLUGIN, "/x"));
+        assertSame(original, cache.obtainRuleData(PLUGIN, "selector", "/x"));
 
         RuleData updated = rule(original.getId(), conditions);
         updated.setSort(5);
         CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(), config.getSelectorMatchCache(), config.getRuleMatchCache());
         subscriber.onRuleSubscribe(updated);
-        assertNull(cache.obtainRuleData(PLUGIN, "/x"));
+        assertNull(cache.obtainRuleData(PLUGIN, "selector", "/x"));
 
         execute(false);
         assertSame(updated, plugin.rule);
-        assertSame(updated, cache.obtainRuleData(PLUGIN, "/x"));
+        assertSame(updated, cache.obtainRuleData(PLUGIN, "selector", "/x"));
     }
 
     @ParameterizedTest
