@@ -384,7 +384,7 @@ public final class AgentInvocationAuditEvent {
 
         private AiUsageSummary usageTotals;
 
-private Integer retryCount;
+        private Integer retryCount;
 
         private AiAttemptTiming timing;
 
