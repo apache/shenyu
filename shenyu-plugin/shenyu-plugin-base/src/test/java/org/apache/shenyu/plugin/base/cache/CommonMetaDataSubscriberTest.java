@@ -45,6 +45,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -166,7 +167,7 @@ class CommonMetaDataSubscriberTest {
     }
 
     @Test
-    void testRemovingAFormerIdKeepsThePathSubscribedSince() {
+    void testRemovingAFormerIdReachesNoHandlerAndKeepsTheRecordUnderThePath() {
         MetaDataHandler dubbo = handler("dubbo");
         CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(dubbo));
         MetaData former = MetaData.builder().id("1516548628199075840").path("/dubbo/findAll").rpcType("dubbo").build();
@@ -175,13 +176,36 @@ class CommonMetaDataSubscriberTest {
         subscriber.onSubscribe(current);
         clearInvocations(dubbo);
 
-        // node sync removes the id the path no longer has, then path sync removes the path
+        // the handlers keep the record subscribed last under the path, so the removal of the other id by id must not
+        // remove what they keep for it; the id is retired, so a repeated removal reaches no handler either
         subscriber.unSubscribe(MetaData.builder().id("1516548628199075840").build());
-        subscriber.unSubscribe(MetaData.builder().path("/dubbo/findAll").build());
+        subscriber.unSubscribe(MetaData.builder().id("1516548628199075840").build());
+        verifyNoInteractions(dubbo);
 
-        InOrder removals = inOrder(dubbo);
-        removals.verify(dubbo).remove(former);
-        removals.verify(dubbo).remove(current);
+        // the record under the path is still removed by its path
+        subscriber.unSubscribe(MetaData.builder().path("/dubbo/findAll").build());
+        verify(dubbo).remove(current);
+        verifyNoMoreInteractions(dubbo);
+    }
+
+    @Test
+    void testRemovingARecordWhosePathWasRemovedReachesNoHandlerAgain() {
+        MetaDataHandler dubbo = handler("dubbo");
+        CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(dubbo));
+        MetaData former = MetaData.builder().id("1516548628199075840").path("/dubbo/findAll").rpcType("dubbo").build();
+        MetaData current = MetaData.builder().id("1516548628199075841").path("/dubbo/findAll").rpcType("dubbo").build();
+        subscriber.onSubscribe(former);
+        subscriber.onSubscribe(current);
+        clearInvocations(dubbo);
+
+        // path sync removes the path together with the record subscribed last under it
+        subscriber.unSubscribe(MetaData.builder().path("/dubbo/findAll").build());
+        verify(dubbo).remove(current);
+        clearInvocations(dubbo);
+
+        // the removal of the other record by id finds no path to remove and reaches no handler
+        subscriber.unSubscribe(MetaData.builder().id("1516548628199075840").build());
+        verifyNoInteractions(dubbo);
     }
 
     @Test

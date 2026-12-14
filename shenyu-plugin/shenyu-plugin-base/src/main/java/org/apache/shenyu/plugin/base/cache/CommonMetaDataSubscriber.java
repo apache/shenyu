@@ -72,14 +72,34 @@ public class CommonMetaDataSubscriber implements MetaDataSubscriber {
 
     @Override
     public void unSubscribe(final MetaData metaData) {
-        MetaData removed = removalOf(metaData);
-        handlerOf(removed).ifPresentOrElse(handler -> {
-            LOG.info("unSubscribe metaData: {}", JsonUtils.toJson(metaData));
-            handler.remove(removed);
-        }, () -> LOG.debug("unSubscribe metaData without a subscribed record or a handler for its RPC type: {}", JsonUtils.toJson(metaData)));
+        MetaData subscribed = subscribedRecordOf(metaData);
+        MetaData removed = Objects.isNull(subscribed) ? metaData : subscribed;
+        if (Objects.nonNull(subscribed) && !ownsPath(subscribed)) {
+            // The handlers keep one record per path, the one subscribed last, and removed the path with it when it
+            // was gone. The removal of another record under that path must not reach them: it would remove what they
+            // keep for the record that is subscribed last.
+            LOG.info("unSubscribe metaData of a record that is no longer the one subscribed under its path: {}", JsonUtils.toJson(metaData));
+        } else {
+            handlerOf(removed).ifPresentOrElse(handler -> {
+                LOG.info("unSubscribe metaData: {}", JsonUtils.toJson(metaData));
+                handler.remove(removed);
+            }, () -> LOG.debug("unSubscribe metaData without a subscribed record or a handler for its RPC type: {}", JsonUtils.toJson(metaData)));
+        }
         // The record is forgotten after its handler removed it, so that a removal which failed inside the handler
         // can be retried by the id or the path alone.
         forget(removed);
+    }
+
+    /**
+     * Whether a record is still the one that was subscribed under its path last. The handlers keep one record per
+     * path, so the removal of a record that another record replaced under the same path must not reach them: it would
+     * remove what they keep for that other record, as its Dubbo reference.
+     *
+     * @param metaData the subscribed record that a removal stands for
+     * @return true when the path of the record is blank or still maps to the record
+     */
+    private boolean ownsPath(final MetaData metaData) {
+        return StringUtils.isBlank(metaData.getPath()) || subscribedByPath.get(metaData.getPath()) == metaData;
     }
 
     /**
@@ -94,23 +114,23 @@ public class CommonMetaDataSubscriber implements MetaDataSubscriber {
     }
 
     /**
-     * The record a removal stands for. A removal that carries an RPC type is complete. One that carries only an id
-     * or only a path stands for the record that was subscribed with it, which has the RPC type and the rest, for
-     * example the path and id a Dubbo or gRPC reference is cached under. When no such record is known, the removal
-     * is used as it is.
+     * The subscribed record that a removal stands for, or null. A removal that carries an RPC type is complete and
+     * stands for no other record. One that carries only an id or only a path stands for the record that was subscribed
+     * with it, which has the RPC type and the rest, for example the path and id a Dubbo or gRPC reference is cached
+     * under.
      *
      * @param metaData the record of the removal
-     * @return the record to remove
+     * @return the subscribed record of the removal, or null when the removal is complete or names no subscribed record
      */
-    private MetaData removalOf(final MetaData metaData) {
+    private MetaData subscribedRecordOf(final MetaData metaData) {
         if (StringUtils.isNotBlank(metaData.getRpcType())) {
-            return metaData;
+            return null;
         }
         MetaData subscribed = StringUtils.isBlank(metaData.getId()) ? null : subscribedById.get(metaData.getId());
         if (Objects.isNull(subscribed) && StringUtils.isNotBlank(metaData.getPath())) {
             subscribed = subscribedByPath.get(metaData.getPath());
         }
-        return Objects.isNull(subscribed) ? metaData : subscribed;
+        return subscribed;
     }
 
     private void remember(final MetaData metaData) {
