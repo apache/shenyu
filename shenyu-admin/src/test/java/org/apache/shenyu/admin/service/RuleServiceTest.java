@@ -62,6 +62,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
@@ -172,6 +173,44 @@ public final class RuleServiceTest {
         } finally {
             MatchingConditionEnforcement.setStrictValidation(false);
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "false,query,=,tenant,''",
+        "true,query,=,tenant,''",
+        "false,query,=,'',legacy",
+        "true,query,=,'',legacy",
+        "false,customSource,=,key,North West",
+        "true,customSource,=,key,North West",
+        "false,header,customOperator,X-Route,Team/A",
+        "true,header,customOperator,X-Route,Team/A"
+    })
+    public void testGlobalImportPreservesLegacyConditions(final boolean strict, final String source, final String operator,
+                                                         final String name, final String value) {
+        RuleDTO rule = buildRuleDTO("123");
+        rule.setRuleConditions(Collections.singletonList(RuleConditionDTO.builder()
+                .paramType(source).operator(operator).paramName(name).paramValue(value).build()));
+        given(ruleMapper.insertSelective(any())).willReturn(1);
+        given(selectorMapper.selectById("456")).willReturn(buildSelectorDO());
+        given(pluginMapper.selectById("789")).willReturn(buildPluginDO());
+        boolean previous = MatchingConditionEnforcement.isStrictValidation();
+        try {
+            MatchingConditionEnforcement.setStrictValidation(strict);
+            ConfigImportResult result = ruleService.importData(Collections.singletonList(rule));
+            assertEquals(1, result.getSuccessCount());
+        } finally {
+            MatchingConditionEnforcement.setStrictValidation(previous);
+        }
+
+        ArgumentCaptor<RuleConditionDO> saved = ArgumentCaptor.forClass(RuleConditionDO.class);
+        verify(ruleConditionMapper).insertSelective(saved.capture());
+        RuleConditionDO condition = saved.getValue();
+        assertEquals("123", condition.getRuleId());
+        assertEquals(source, condition.getParamType());
+        assertEquals(operator, condition.getOperator());
+        assertEquals(name, condition.getParamName());
+        assertEquals(value, condition.getParamValue());
     }
 
     @Test
