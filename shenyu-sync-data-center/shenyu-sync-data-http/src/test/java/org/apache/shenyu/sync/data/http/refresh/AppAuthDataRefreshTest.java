@@ -17,24 +17,46 @@
 
 package org.apache.shenyu.sync.data.http.refresh;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import org.apache.shenyu.common.dto.AppAuthData;
 import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public final class AppAuthDataRefreshTest {
 
-    private final AppAuthDataRefresh mockAppAuthDataRefresh = this.buildMockAppAuthDataRefresh();
+    private final StubAuthDataSubscriber subscriber = new StubAuthDataSubscriber();
+
+    private final AppAuthDataRefresh mockAppAuthDataRefresh = new AppAuthDataRefresh(Collections.singletonList(subscriber));
+
+    @BeforeEach
+    public void resetAppAuthGroup() {
+        AbstractDataRefresh.GROUP_CACHE.remove(ConfigGroupEnum.APP_AUTH);
+    }
+
+    @AfterEach
+    public void clearAppAuthGroup() {
+        AbstractDataRefresh.GROUP_CACHE.remove(ConfigGroupEnum.APP_AUTH);
+    }
 
     @Test
     public void testConvert() {
@@ -73,19 +95,91 @@ public final class AppAuthDataRefreshTest {
         appAuthDataRefresh.refresh(appAuthDataList);
     }
 
-    private AppAuthDataRefresh buildMockAppAuthDataRefresh() {
-        List<AuthDataSubscriber> authDataSubscribers = new ArrayList<>();
-        authDataSubscribers.add(new AuthDataSubscriber() {
-            @Override
-            public void onSubscribe(final AppAuthData appAuthData) {
+    @Test
+    public void testNonEmptySnapshotRemovesOnlyDeletedAppAuth() {
+        assertTrue(mockAppAuthDataRefresh.refresh(snapshot(1, auth("kept-key", "kept-secret"), auth("revoked-key", "revoked-secret"))));
+        assertEquals("kept-secret", subscriber.cache.get("kept-key").getAppSecret());
+        assertEquals("revoked-secret", subscriber.cache.get("revoked-key").getAppSecret());
 
-            }
+        assertTrue(mockAppAuthDataRefresh.refresh(snapshot(2, auth("kept-key", "kept-secret"))));
+        assertNull(subscriber.cache.get("revoked-key"));
+        assertEquals("kept-secret", subscriber.cache.get("kept-key").getAppSecret());
+        assertEquals(List.of("revoked-key"), subscriber.removedKeys);
+        assertFalse(subscriber.refreshed);
 
-            @Override
-            public void unSubscribe(final AppAuthData appAuthData) {
+        assertFalse(mockAppAuthDataRefresh.refresh(snapshot(1, auth("kept-key", "kept-secret"), auth("revoked-key", "revoked-secret"))));
+        assertNull(subscriber.cache.get("revoked-key"));
 
-            }
-        });
-        return new AppAuthDataRefresh(authDataSubscribers);
+        assertTrue(mockAppAuthDataRefresh.refresh(snapshot(3)));
+        assertTrue(subscriber.cache.isEmpty());
+        assertTrue(subscriber.refreshed);
+    }
+
+    @Test
+    public void testNullAndMissingAppKeyEntriesAreIgnored() {
+        JsonArray entries = new JsonArray();
+        entries.add(JsonNull.INSTANCE);
+        entries.add(auth("valid-key", "valid-secret"));
+        JsonObject missingKey = auth("ignored", "secret");
+        missingKey.remove("appKey");
+        entries.add(missingKey);
+
+        assertTrue(mockAppAuthDataRefresh.refresh(snapshot(1, entries)));
+        assertEquals(1, subscriber.cache.size());
+        assertEquals("valid-secret", subscriber.cache.get("valid-key").getAppSecret());
+    }
+
+    private JsonObject snapshot(final long lastModifyTime, final JsonObject... items) {
+        JsonArray entries = new JsonArray();
+        for (JsonObject item : items) {
+            entries.add(item);
+        }
+        return snapshot(lastModifyTime, entries);
+    }
+
+    private JsonObject snapshot(final long lastModifyTime, final JsonArray entries) {
+        JsonObject group = new JsonObject();
+        group.addProperty("md5", "md5-" + lastModifyTime + "-" + entries.size());
+        group.addProperty("lastModifyTime", lastModifyTime);
+        group.add("data", entries);
+        JsonObject root = new JsonObject();
+        root.add(ConfigGroupEnum.APP_AUTH.name(), group);
+        return root;
+    }
+
+    private JsonObject auth(final String appKey, final String appSecret) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("appKey", appKey);
+        obj.addProperty("appSecret", appSecret);
+        obj.addProperty("enabled", true);
+        obj.addProperty("open", true);
+        obj.addProperty("namespaceId", "649330b6-c2d7-4edc-be8e-8a54df9eb385");
+        return obj;
+    }
+
+    private static final class StubAuthDataSubscriber implements AuthDataSubscriber {
+
+        private final Map<String, AppAuthData> cache = new LinkedHashMap<>();
+
+        private final List<String> removedKeys = new ArrayList<>();
+
+        private boolean refreshed;
+
+        @Override
+        public void onSubscribe(final AppAuthData appAuthData) {
+            cache.put(appAuthData.getAppKey(), appAuthData);
+        }
+
+        @Override
+        public void unSubscribe(final AppAuthData appAuthData) {
+            cache.remove(appAuthData.getAppKey());
+            removedKeys.add(appAuthData.getAppKey());
+        }
+
+        @Override
+        public void refresh() {
+            cache.clear();
+            refreshed = true;
+        }
     }
 }

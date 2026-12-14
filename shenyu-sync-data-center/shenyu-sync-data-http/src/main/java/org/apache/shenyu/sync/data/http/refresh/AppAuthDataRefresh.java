@@ -20,6 +20,7 @@ package org.apache.shenyu.sync.data.http.refresh;
 import com.google.gson.JsonObject;
 import com.google.gson.reflect.TypeToken;
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.dto.AppAuthData;
 import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
@@ -28,7 +29,11 @@ import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 /**
  * The type app auth data refresh.
@@ -41,6 +46,8 @@ public class AppAuthDataRefresh extends AbstractDataRefresh<AppAuthData> {
     private static final Logger LOG = LoggerFactory.getLogger(AppAuthDataRefresh.class);
 
     private final List<AuthDataSubscriber> authDataSubscribers;
+
+    private final Map<AppAuthKey, AppAuthData> previousSnapshot = new HashMap<>();
 
     public AppAuthDataRefresh(final List<AuthDataSubscriber> authDataSubscribers) {
         this.authDataSubscribers = authDataSubscribers;
@@ -68,12 +75,37 @@ public class AppAuthDataRefresh extends AbstractDataRefresh<AppAuthData> {
     }
 
     @Override
+    public synchronized Boolean refresh(final JsonObject data) {
+        // Version selection and the subscriber callbacks must complete in the same order.
+        return super.refresh(data);
+    }
+
+    @Override
     protected void refresh(final List<AppAuthData> data) {
         if (CollectionUtils.isEmpty(data)) {
             LOG.info("clear all appAuth data cache");
             authDataSubscribers.forEach(AuthDataSubscriber::refresh);
-        } else {
-            data.forEach(authData -> authDataSubscribers.forEach(subscriber -> subscriber.onSubscribe(authData)));
+            previousSnapshot.clear();
+            return;
         }
+        Map<AppAuthKey, AppAuthData> currentSnapshot = new LinkedHashMap<>();
+        for (AppAuthData authData : data) {
+            if (Objects.isNull(authData) || StringUtils.isBlank(authData.getAppKey())) {
+                LOG.warn("ignore appAuth snapshot item without appKey");
+                continue;
+            }
+            currentSnapshot.put(new AppAuthKey(authData.getNamespaceId(), authData.getAppKey()), authData);
+        }
+        previousSnapshot.forEach((key, prevAuth) -> {
+            if (Objects.isNull(currentSnapshot.get(key))) {
+                authDataSubscribers.forEach(subscriber -> subscriber.unSubscribe(prevAuth));
+            }
+        });
+        currentSnapshot.values().forEach(authData -> authDataSubscribers.forEach(subscriber -> subscriber.onSubscribe(authData)));
+        previousSnapshot.clear();
+        previousSnapshot.putAll(currentSnapshot);
+    }
+
+    private record AppAuthKey(String namespaceId, String appKey) {
     }
 }
