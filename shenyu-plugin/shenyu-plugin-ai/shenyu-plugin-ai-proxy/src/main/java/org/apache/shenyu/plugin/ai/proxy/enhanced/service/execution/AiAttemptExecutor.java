@@ -21,6 +21,7 @@ import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiAttemptRoute;
 import org.apache.shenyu.common.metrics.AiBoundedText;
+import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptEvent;
@@ -60,9 +61,36 @@ public final class AiAttemptExecutor {
     public Mono<AiAttemptOutcome> execute(final AiExecutionState.AttemptLifecycle lifecycle,
                                    final AiAttemptPlan plan, final int attemptIndex,
                                    final AiAttemptResponseHandler responseHandler) {
+        return execute(lifecycle, plan.prepared(), attemptIndex, plan.phase(), plan.fallbackFacts(), responseHandler);
+    }
+
+    /**
+     * Execute an attempt that starts no fallback transition.
+     *
+     * <p>The fallback facts stay absent, so a caller that does not observe the transition
+     * yet keeps working against the executor.</p>
+     *
+     * @param lifecycle the attempt lifecycle
+     * @param prepared provider-ready exchange for this attempt
+     * @param attemptIndex the one-based attempt sequence
+     * @param phase primary, fallback or repair execution phase
+     * @param responseHandler the response handler
+     * @return the outcome of the attempt
+     */
+    public Mono<AiAttemptOutcome> execute(final AiExecutionState.AttemptLifecycle lifecycle,
+                                   final AiPreparedExchange prepared, final int attemptIndex,
+                                   final AiProxyAttemptEvent.Phase phase,
+                                   final AiAttemptResponseHandler responseHandler) {
+        return execute(lifecycle, prepared, attemptIndex, phase, null, responseHandler);
+    }
+
+    private Mono<AiAttemptOutcome> execute(final AiExecutionState.AttemptLifecycle lifecycle,
+                                   final AiPreparedExchange prepared, final int attemptIndex,
+                                   final AiProxyAttemptEvent.Phase phase,
+                                   final AiFallbackFacts fallbackFacts,
+                                   final AiAttemptResponseHandler responseHandler) {
         Objects.requireNonNull(responseHandler, "responseHandler must not be null");
         return Mono.deferContextual(view -> {
-            AiPreparedExchange prepared = plan.prepared();
             // The request is checked before the attempt is registered. A provider builds the
             // upstream request through a public extension point, so it can reach the transport
             // with a request the transport cannot send, and the transport can refuse it on its
@@ -86,9 +114,9 @@ public final class AiAttemptExecutor {
             AgentRequestContext target = lifecycle.observation().getContext()
                     .withTarget(prepared.selectedModel(), prepared.operation().name(), null);
             AiRequestObservation.Attempt observation = lifecycle.observation().startAttempt(
-                    target, attemptKind(plan.phase(), attemptIndex), new AiAttemptRoute(prepared.providerName(), prepared.clientProtocol(),
+                    target, attemptKind(phase, attemptIndex), new AiAttemptRoute(prepared.providerName(), prepared.clientProtocol(),
                             prepared.targetProtocol(), observedModel(prepared.requestedModel()), observedModel(prepared.selectedModel())), prepared.stream());
-            observation.fallbackFacts(plan.fallbackFacts());
+            observation.fallbackFacts(fallbackFacts);
             // The span covers the whole upstream exchange, so it starts with the attempt and ends
             // where the attempt ends: when the upstream body was consumed.
             AiAttemptTracer.Trace trace = tracer.start(new AiAttemptIdentity(target, observation.number(),
