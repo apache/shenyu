@@ -169,6 +169,30 @@ public final class DiscoveryControllerTest {
     }
 
     @Test
+    public void testCreateOrUpdateRejectsCredentialPlaceholderOnCreate() throws Exception {
+        when(namespaceMapper.existed(NAMESPACE_ID)).thenReturn(true);
+        DiscoveryMapper mapper = mock(DiscoveryMapper.class);
+        DiscoveryRelMapper relMapper = mock(DiscoveryRelMapper.class);
+        DiscoveryHandlerMapper handlerMapper = mock(DiscoveryHandlerMapper.class);
+        DiscoveryService service = new DiscoveryServiceImpl(mapper, null, relMapper, handlerMapper, null, null, null,
+                null, mock(PlatformTransactionManager.class));
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new DiscoveryController(service))
+                .setControllerAdvice(new ExceptionHandlers(null))
+                .build();
+        DiscoveryDTO request = buildDiscoveryDTO();
+        request.setId(null);
+        request.setProps("{\"username\":\"nacos\",\"password\":\"******\"}");
+
+        mvc.perform(MockMvcRequestBuilders.post("/discovery/insertOrUpdate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(GsonUtils.getInstance().toJson(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value(ShenyuResultMessage.DISCOVERY_CREDENTIAL_PLACEHOLDER));
+        verifyNoInteractions(mapper, relMapper, handlerMapper);
+    }
+
+    @Test
     public void testCreateOrUpdateExplainsNestedFieldsWhenReadingAndEditingDiscovery() throws Exception {
         when(namespaceMapper.existed(NAMESPACE_ID)).thenReturn(true);
 

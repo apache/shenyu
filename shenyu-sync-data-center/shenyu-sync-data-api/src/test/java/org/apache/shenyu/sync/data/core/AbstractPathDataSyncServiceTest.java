@@ -28,13 +28,12 @@ import org.apache.shenyu.sync.data.api.DiscoveryUpstreamKey;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.sync.data.api.ProxySelectorDataSubscriber;
-import org.junit.Before;
-import org.junit.Test;
-import org.junit.runner.RunWith;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
-import org.mockito.junit.MockitoJUnitRunner;
+import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -47,7 +46,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
-@RunWith(MockitoJUnitRunner.class)
+@ExtendWith(MockitoExtension.class)
 public class AbstractPathDataSyncServiceTest {
 
     @Mock
@@ -67,10 +66,8 @@ public class AbstractPathDataSyncServiceTest {
 
     private AbstractPathDataSyncService pathDataSyncService;
 
-    @Before
+    @BeforeEach
     public void setUp() {
-
-        MockitoAnnotations.openMocks(this);
 
         List<AuthDataSubscriber> authDataSubscribers = new ArrayList<>();
         authDataSubscribers.add(authDataSubscriber);
