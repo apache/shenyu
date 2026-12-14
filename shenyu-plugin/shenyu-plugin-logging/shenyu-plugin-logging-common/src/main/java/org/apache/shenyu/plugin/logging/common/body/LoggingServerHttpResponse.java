@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.logging.common.body;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.common.utils.DateUtils;
@@ -53,6 +54,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
@@ -230,9 +232,12 @@ public class LoggingServerHttpResponse<L extends ShenyuRequestLog> extends Serve
      * @param writer        bodyWriter
      */
     private void logResponse(final ShenyuContext shenyuContext, final BodyWriter writer) {
-        String contentLength = getHeaders().getFirst(HttpHeaders.CONTENT_LENGTH);
-        if (StringUtils.isNotBlank(contentLength)) {
-            logInfo.setResponseContentLength((int) Math.min(Long.parseLong(contentLength), Integer.MAX_VALUE));
+        final List<String> lengths = getHeaders().getOrEmpty(HttpHeaders.CONTENT_LENGTH);
+        final String value = lengths.size() == 1 ? lengths.get(0) : null;
+        // Only a single unsigned decimal length is usable. A parse error in doFinally would drop the access log.
+        final long contentLength = StringUtils.containsOnly(value, "0123456789") ? NumberUtils.toLong(value, -1L) : -1L;
+        if (contentLength >= 0) {
+            logInfo.setResponseContentLength((int) Math.min(contentLength, Integer.MAX_VALUE));
         } else if (Objects.nonNull(writer)) {
             logInfo.setResponseContentLength(writer.size());
         }

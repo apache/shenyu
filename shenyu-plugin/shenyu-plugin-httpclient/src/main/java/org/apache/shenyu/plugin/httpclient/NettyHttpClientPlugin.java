@@ -112,6 +112,11 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
     }
 
     @Override
+    protected String upstreamContentType(final HttpClientResponse response) {
+        return response.responseHeaders().get(HttpHeaders.CONTENT_TYPE);
+    }
+
+    @Override
     protected Mono<HttpClientResponse> doRequest(final ServerWebExchange exchange, final String httpMethod,
                                                  final URI uri, final Flux<DataBuffer> body) {
         ServerHttpRequest request = exchange.getRequest();

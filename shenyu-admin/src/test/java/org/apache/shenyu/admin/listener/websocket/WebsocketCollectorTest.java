@@ -788,10 +788,21 @@ public final class WebsocketCollectorTest {
 
     @Test
     void testSendWithNamespaceIdLogsBoundedMetadataNotThePayload() {
-        final RemoteEndpoint.Async async = mockSuccessfulAsyncRemote(session);
-        websocketCollector.onOpen(session);
         final String message = JsonUtils.toJson(Map.of("groupType", "PLUGIN", "eventType", "UPDATE",
                 "data", List.of(Map.of("name", "cache", "config", "{\"password\":\"redis-test-secret\"}"))));
+        assertOnlyDeliveryMetadataLogged(message, "redis-test-secret");
+    }
+
+    @Test
+    void testNestedApiKeysAreRedacted() {
+        final String message = JsonUtils.toJson(Map.of("groupType", "AI_PROXY_API_KEY", "eventType", "UPDATE",
+                "data", List.of(Map.of("proxyApiKey", "proxy-secret", "nested", Map.of("realApiKey", "real-secret", "apiKey", "api-secret")))));
+        assertOnlyDeliveryMetadataLogged(message, "proxy-secret", "real-secret", "api-secret");
+    }
+
+    private void assertOnlyDeliveryMetadataLogged(final String message, final String... secrets) {
+        final RemoteEndpoint.Async async = mockSuccessfulAsyncRemote(session);
+        websocketCollector.onOpen(session);
         // Attach to the root logger: the collector's events reach it through additivity whether the collector's
         // static LOG is the real logger or the @BeforeAll spy, whose copied parent chain still points at the root.
         final ch.qos.logback.classic.Logger root =
@@ -823,7 +834,9 @@ public final class WebsocketCollectorTest {
         assertTrue(logged.contains(String.valueOf(message.length())), logged);
         // neither the payload shape, nor the secret, nor the redaction marker may be serialized into the log
         assertFalse(logged.contains("groupType"), logged);
-        assertFalse(logged.contains("redis-test-secret"), logged);
+        for (String secret : secrets) {
+            assertFalse(logged.contains(secret), logged);
+        }
         assertFalse(logged.contains("******"), logged);
     }
 
