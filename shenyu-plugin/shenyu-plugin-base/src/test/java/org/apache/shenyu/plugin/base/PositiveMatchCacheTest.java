@@ -54,6 +54,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 /**
  * Positive path cache entries must respect all competing candidates.
@@ -126,6 +129,29 @@ class PositiveMatchCacheTest {
         assertSame(special, plugin.rule);
         execute(false);
         assertSame(generic, plugin.rule);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void onlyEnabledCacheChecksCandidateEligibility(final boolean selectorCacheEnabled) {
+        config.getSelectorMatchCache().getCache().setEnabled(selectorCacheEnabled);
+        config.getRuleMatchCache().getCache().setEnabled(!selectorCacheEnabled);
+        SelectorData selector = spy(selector("selector", List.of(uriCondition()), true));
+        RuleData rule = spy(rule("generic", List.of(uriCondition())));
+        BaseDataCache.getInstance().cacheSelectData(selector);
+        BaseDataCache.getInstance().cacheRuleData(rule);
+
+        execute(false);
+
+        assertSame(selector, plugin.selector);
+        assertSame(rule, plugin.rule);
+        if (selectorCacheEnabled) {
+            assertSame(selector, MatchDataCache.getInstance().obtainSelectorData(PLUGIN, "/x"));
+            verify(rule, never()).getMatchRestful();
+        } else {
+            assertSame(rule, MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", "/x"));
+            verify(selector, never()).getMatchRestful();
+        }
     }
 
     @ParameterizedTest
