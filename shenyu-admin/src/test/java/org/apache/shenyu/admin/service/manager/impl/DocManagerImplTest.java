@@ -41,8 +41,10 @@ import org.mockito.quality.Strictness;
 import org.springframework.util.DigestUtils;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -94,6 +96,38 @@ public class DocManagerImplTest {
         Assertions.assertEquals(8190, ext.getPort());
         Assertions.assertEquals(scheme + "://", ext.getProtocol());
         Assertions.assertEquals("testClusterName", ext.getServiceName());
+    }
+
+    @Test
+    public void testSharedParameterReferenceRegistersAllPaths() {
+        UpstreamInstance instance = new UpstreamInstance();
+        instance.setContextPath("/shop");
+        instance.setIp("127.0.0.1");
+        instance.setPort(8190);
+        instance.setScheme("http");
+        String document = """
+                {
+                  "swagger": "2.0",
+                  "info": {"title": "Orders", "version": "1"},
+                  "parameters": {"PageSize": {"name": "limit", "in": "query", "type": "integer"}},
+                  "paths": {
+                    "/health": {"get": {"responses": {"200": {"description": "OK"}}}},
+                    "/orders": {"get": {
+                      "parameters": [{"$ref": "#/parameters/PageSize"}],
+                      "responses": {"200": {"description": "OK"}}
+                    }}
+                  }
+                }
+                """;
+        AtomicBoolean atomicBoolean = new AtomicBoolean(false);
+
+        docManager.addDocInfo(instance, document, "", docInfo -> atomicBoolean.set(true));
+
+        Assertions.assertTrue(atomicBoolean.get());
+        ArgumentCaptor<ApiDocRegisterDTO> captor = ArgumentCaptor.forClass(ApiDocRegisterDTO.class);
+        verify(registerApiDocService, times(2)).registerApiDocument(captor.capture());
+        Assertions.assertEquals(List.of("/shop/health", "/shop/orders"),
+                captor.getAllValues().stream().map(ApiDocRegisterDTO::getApiPath).toList());
     }
 
     @Test

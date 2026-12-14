@@ -205,7 +205,10 @@ public class SwaggerDocParser implements DocParser {
         List<DocParameter> docHeaderParameterList = new ArrayList<>();
         
         for (int i = 0; i < parameters.size(); i++) {
-            JsonObject fieldJson = parameters.get(i).getAsJsonObject();
+            JsonObject fieldJson = resolveParameterReference(parameters.get(i).getAsJsonObject(), docRoot, version);
+            if (Objects.isNull(fieldJson)) {
+                continue;
+            }
             JsonObject schema = fieldJson.getAsJsonObject("schema");
             
             JsonElement schemaType = Objects.isNull(schema) ? null : schema.get(SCHEMA_TYPE);
@@ -220,6 +223,10 @@ public class SwaggerDocParser implements DocParser {
                 }
             } else {
                 DocParameter docParameter = GsonUtils.getInstance().fromJson(fieldJson, DocParameter.class);
+                if (Objects.isNull(docParameter.getName())) {
+                    // A parameter entry without a name cannot describe a request parameter.
+                    continue;
+                }
                 if (hasInlineSchema) {
                     docParameter.setType(schemaType.getAsString());
                     if (schema.has(SCHEMA_MAX_LENGTH)) {
@@ -240,7 +247,9 @@ public class SwaggerDocParser implements DocParser {
         }
 
         Map<String, List<DocParameter>> collect = docRequestParameterList.stream()
-            .filter(docParameter -> docParameter.getName().contains(PARAMETER_PATH_SEPARATOR) && !literalDottedParameters.contains(docParameter))
+            .filter(docParameter -> Objects.nonNull(docParameter.getName())
+                    && docParameter.getName().contains(PARAMETER_PATH_SEPARATOR)
+                    && !literalDottedParameters.contains(docParameter))
             .map(docParameter -> {
                 String name = docParameter.getName();
                 int index = name.indexOf(PARAMETER_PATH_SEPARATOR);
@@ -379,6 +388,45 @@ public class SwaggerDocParser implements DocParser {
                 .map(schema -> this.getRefInfo(schema, version))
                 .orElse(null);
         }
+    }
+
+    /**
+     * Resolve a parameter that references a reusable parameter declared at the document root.
+     *
+     * <p>Swagger 2 declares shared parameters under {@code #/parameters/} and OpenAPI 3 under
+     * {@code #/components/parameters/}. A path-level parameter entry that only contains a
+     * {@code $ref} has no name or type of its own, so it must be replaced by the referenced
+     * definition before it is read.
+     *
+     * @param parameter parameter entry from an operation
+     * @param docRoot document root
+     * @param version document version
+     * @return the referenced parameter, the original entry when it is not a reference, or
+     *     {@code null} when the reference cannot be resolved
+     */
+    private JsonObject resolveParameterReference(final JsonObject parameter, final JsonObject docRoot,
+                                                 final SwaggerVersion version) {
+        JsonElement refElement = parameter.get(SCHEMA_REFERENCE);
+        if (Objects.isNull(refElement) || !refElement.isJsonPrimitive()) {
+            return parameter;
+        }
+        String prefix = version == SwaggerVersion.V2 ? "#/parameters/" : "#/components/parameters/";
+        String ref = refElement.getAsString();
+        if (!ref.startsWith(prefix)) {
+            return parameter;
+        }
+        JsonObject parameters;
+        if (version == SwaggerVersion.V2) {
+            parameters = docRoot.getAsJsonObject("parameters");
+        } else {
+            parameters = Optional.ofNullable(docRoot.getAsJsonObject("components"))
+                .map(components -> components.getAsJsonObject("parameters"))
+                .orElse(null);
+        }
+        if (Objects.isNull(parameters)) {
+            return null;
+        }
+        return parameters.getAsJsonObject(ref.substring(prefix.length()));
     }
 
     private RefInfo getRefInfo(final JsonObject jsonObject, final SwaggerVersion version) {

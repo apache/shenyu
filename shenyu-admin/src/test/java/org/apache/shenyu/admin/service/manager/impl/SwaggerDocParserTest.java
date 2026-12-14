@@ -305,4 +305,76 @@ public class SwaggerDocParserTest {
         assertEquals(List.of("page"), parameters.get(1).getRefs().stream().map(DocParameter::getName).toList());
         assertEquals("integer", parameters.get(1).getRefs().get(0).getType());
     }
+
+    @Test
+    void testSwagger2SharedParameterReference() {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "swagger": "2.0",
+                  "info": {"title": "Orders", "version": "1"},
+                  "parameters": {"PageSize": {"name": "limit", "in": "query", "type": "integer"}},
+                  "paths": {
+                    "/health": {"get": {"responses": {"200": {"description": "OK"}}}},
+                    "/orders": {"get": {
+                      "parameters": [{"$ref": "#/parameters/PageSize"}],
+                      "responses": {"200": {"description": "OK"}}
+                    }}
+                  }
+                }
+                """, JsonObject.class);
+
+        List<DocItem> items = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems();
+        assertEquals(2, items.size());
+        DocItem orders = items.stream()
+                .filter(item -> item.getName().endsWith("/orders"))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(List.of("limit"), orders.getRequestParameters().stream().map(DocParameter::getName).toList());
+        assertEquals(List.of("integer"), orders.getRequestParameters().stream().map(DocParameter::getType).toList());
+    }
+
+    @Test
+    void testOpenApiSharedParameterReference() {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "openapi": "3.0.3",
+                  "info": {"title": "Orders", "version": "1"},
+                  "components": {"parameters": {"PageSize": {"name": "limit", "in": "query",
+                    "schema": {"type": "integer"}}}},
+                  "paths": {"/orders": {"get": {
+                    "parameters": [{"$ref": "#/components/parameters/PageSize"}],
+                    "responses": {"200": {"description": "OK"}}
+                  }}}
+                }
+                """, JsonObject.class);
+
+        DocItem item = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems().get(0);
+        assertEquals(List.of("limit"), item.getRequestParameters().stream().map(DocParameter::getName).toList());
+        assertEquals(List.of("integer"), item.getRequestParameters().stream().map(DocParameter::getType).toList());
+    }
+
+    @Test
+    void testUnresolvableSharedParameterReferenceIsSkipped() {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "swagger": "2.0",
+                  "info": {"title": "Orders", "version": "1"},
+                  "paths": {
+                    "/health": {"get": {"responses": {"200": {"description": "OK"}}}},
+                    "/orders": {"get": {
+                      "parameters": [{"$ref": "#/parameters/Missing"}],
+                      "responses": {"200": {"description": "OK"}}
+                    }}
+                  }
+                }
+                """, JsonObject.class);
+
+        List<DocItem> items = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems();
+        assertEquals(2, items.size());
+        DocItem orders = items.stream()
+                .filter(item -> item.getName().endsWith("/orders"))
+                .findFirst()
+                .orElseThrow();
+        assertTrue(orders.getRequestParameters().isEmpty());
+    }
 }
