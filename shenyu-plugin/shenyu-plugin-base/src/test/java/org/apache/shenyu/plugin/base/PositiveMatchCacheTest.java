@@ -129,6 +129,41 @@ class PositiveMatchCacheTest {
     }
 
     @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void largeRuleSetMatchesByHeaderWithOrWithoutCaching(final boolean cacheEnabled) {
+        config.getSelectorMatchCache().getCache().setEnabled(cacheEnabled);
+        config.getRuleMatchCache().getCache().setEnabled(cacheEnabled);
+        BaseDataCache cache = BaseDataCache.getInstance();
+        cache.cacheSelectData(selector("selector", List.of(uriCondition()), true));
+        cache.cacheRuleData(rule("fallback", List.of(uriCondition())));
+        for (int index = 1; index < 100; index++) {
+            String tenant = "tenant-" + index;
+            cache.cacheRuleData(rule(tenant, List.of(uriCondition(), condition("header", "X-Tenant", tenant))));
+        }
+
+        for (int pass = 0; pass < 2; pass++) {
+            for (int index = 1; index < 100; index++) {
+                assertMatchedRule("unconfigured", "fallback");
+                String tenant = "tenant-" + index;
+                assertMatchedRule(tenant, tenant);
+            }
+        }
+
+        int executions = plugin.executions;
+        plugin.execute(MockServerWebExchange.from(MockServerHttpRequest.get("/unmatched").header("X-Tenant", "tenant-99")),
+                exchange -> Mono.empty()).block();
+        assertEquals(executions, plugin.executions);
+    }
+
+    private void assertMatchedRule(final String tenant, final String expectedRule) {
+        int executions = plugin.executions;
+        plugin.execute(MockServerWebExchange.from(MockServerHttpRequest.get("/x").header("X-Tenant", tenant)),
+                exchange -> Mono.empty()).block();
+        assertEquals(executions + 1, plugin.executions);
+        assertEquals(expectedRule, plugin.rule.getId());
+    }
+
+    @ParameterizedTest
     @CsvSource({"false,false", "false,true", "true,false", "true,true"})
     void pathOnlyCandidatesStillCacheWithDisabledDynamicCompetitors(final boolean sortFirst, final boolean includeDisabled) {
         config.setMatchSortFirst(sortFirst);
