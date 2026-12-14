@@ -41,6 +41,8 @@ import org.apache.shenyu.admin.service.impl.DiscoveryServiceImpl;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.exception.ShenyuException;
+import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.register.common.dto.DiscoveryConfigRegisterDTO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -61,15 +63,18 @@ import java.util.Objects;
 
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -508,6 +513,84 @@ public final class DiscoveryServiceImplTest {
     }
 
     @Test
+    public void testCreateRejectsCredentialPlaceholderBeforeWriting() {
+        DiscoveryDTO dto = new DiscoveryDTO();
+        dto.setName("clone");
+        dto.setPluginName("divide");
+        dto.setType("nacos");
+        dto.setLevel("plugin");
+        dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        dto.setProps("{\"username\":\"nacos\",\"password\":\"******\"}");
+        assertThrows(org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException.class,
+                () -> discoveryService.createOrUpdate(dto));
+        verify(discoveryMapper, never()).insert(any());
+        verifyNoInteractions(discoveryProcessor);
+    }
+
+    @Test
+    public void testCreateRejectsCredentialPlaceholderForNonPasswordKeys() {
+        DiscoveryDTO dto = new DiscoveryDTO();
+        dto.setName("clone");
+        dto.setPluginName("nacos");
+        dto.setType("nacos");
+        dto.setLevel("plugin");
+        dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        dto.setProps("{\"accessKey\":\"******\",\"digest\":\"******\"}");
+        assertThrows(org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException.class,
+                () -> discoveryService.createOrUpdate(dto));
+        verify(discoveryMapper, never()).insert(any());
+        verifyNoInteractions(discoveryProcessor);
+    }
+
+    @Test
+    public void testUpdateRestoresStoredCredentialForNonPasswordKeys() {
+        DiscoveryDO existing = DiscoveryDO.builder().id("d1").discoveryType("nacos").pluginName("nacos")
+                .namespaceId("ns").discoveryLevel("1").serverList("localhost:8848")
+                .props("{\"accessKey\":\"ak\",\"secretKey\":\"sk\"}").build();
+        when(discoveryMapper.selectById("d1")).thenReturn(existing);
+        when(discoveryMapper.updateSelective(any())).thenReturn(1);
+        DiscoveryDTO dto = new DiscoveryDTO();
+        dto.setId("d1");
+        dto.setProps("{\"accessKey\":\"******\",\"secretKey\":\"******\"}");
+        DiscoveryVO result = discoveryService.createOrUpdate(dto);
+        ArgumentCaptor<DiscoveryDO> captor = ArgumentCaptor.forClass(DiscoveryDO.class);
+        verify(discoveryMapper).updateSelective(captor.capture());
+        assertEquals("{\"accessKey\":\"ak\",\"secretKey\":\"sk\"}", captor.getValue().getProps());
+        assertNotNull(result);
+        assertFalse(result.getProps().contains("ak"));
+        assertTrue(result.getProps().contains("******"));
+        verify(discoveryProcessor, never()).removeDiscovery(any());
+        verify(discoveryProcessor, never()).createDiscovery(any());
+    }
+
+    @Test
+    public void testDiscoveryReadMasksCredentialsWhileListAllDataStaysPlaintext() {
+        DiscoveryDO discovery = DiscoveryDO.builder().id("d1").discoveryType("nacos").pluginName("divide")
+                .namespaceId("ns").discoveryLevel("1").serverList("localhost:8848")
+                .props("{\"username\":\"nacos\",\"password\":\"secret\"}").build();
+        when(discoveryMapper.selectByPluginNameAndLevelAndNamespaceId("divide", "1", "ns", null, null))
+                .thenReturn(Collections.singletonList(discovery));
+        when(discoveryMapper.selectAll()).thenReturn(Collections.singletonList(discovery));
+
+        DiscoveryVO read = discoveryService.discovery("divide", "1", "ns");
+        assertTrue(read.getProps().contains("******"));
+        assertFalse(read.getProps().contains("secret"));
+
+        // the configs export shares listAllData and must keep real credentials
+        List<DiscoveryVO> exported = discoveryService.listAllData();
+        assertEquals(1, exported.size());
+        assertTrue(exported.get(0).getProps().contains("secret"));
+    }
+
+    @Test
+    public void testMaskedResponseKeepsNonCredentialPropsByteIdentical() {
+        String props = "{\"groupName\":\"DEFAULT_GROUP\",\"labels\":{\"env\":\"prod\"},\"username\":\"nacos\",\"password\":\"secret\"}";
+        String masked = org.apache.shenyu.admin.utils.DiscoveryPropsMasker.mask(props);
+        com.google.gson.JsonObject maskedJson = org.apache.shenyu.common.utils.GsonUtils.getInstance().fromJson(masked, com.google.gson.JsonObject.class);
+        assertEquals("{\"groupName\":\"DEFAULT_GROUP\",\"labels\":{\"env\":\"prod\"},\"username\":\"nacos\",\"password\":\"******\"}", maskedJson.toString());
+    }
+
+    @Test
     public void testTypeCreateUpdateAndDiscoveryLookup() {
         assertEquals(org.apache.shenyu.admin.model.enums.DiscoveryTypeEnum.types(), discoveryService.typeEnums());
         DiscoveryDTO dto = new DiscoveryDTO();
@@ -595,6 +678,30 @@ public final class DiscoveryServiceImplTest {
         when(discoveryHandlerMapper.selectByDiscoveryIds(any())).thenReturn(Collections.singletonList(handler));
         when(discoveryRelMapper.selectAll()).thenReturn(Collections.singletonList(relation));
         assertEquals("r", discoveryService.listAllDataByNamespaceId("ns").get(0).getDiscoveryRel().getId());
+    }
+
+    @Test
+    public void testImportDataReadsTheNameAndTypeThatTheExportWrites() {
+        // discovery.json is written from the view, whose name and type fields are named differently from the DTO's
+        DiscoveryProcessorHolder realHolder = new DiscoveryProcessorHolder(mock(DiscoveryProcessor.class), mock(DiscoveryProcessor.class),
+                mock(DiscoveryProcessor.class));
+        DiscoveryServiceImpl importer = new DiscoveryServiceImpl(discoveryMapper, proxySelectorMapper, discoveryRelMapper,
+                discoveryHandlerMapper, selectorService, selectorMapper, realHolder, registrationFencingGuard, transactionManager);
+        when(discoveryMapper.selectAllByNamespaceId("source")).thenReturn(Collections.singletonList(
+                DiscoveryDO.builder().id("d").discoveryName("shared").discoveryType("local").pluginName("divide").build()));
+        when(discoveryHandlerMapper.selectByDiscoveryIds(any())).thenReturn(Collections.emptyList());
+        String archive = JsonUtils.toJson(discoveryService.listAllDataByNamespaceId("source"));
+        when(discoveryMapper.selectAllByNamespaceId("target")).thenReturn(Collections.emptyList());
+        when(discoveryMapper.insert(any())).thenReturn(1);
+
+        List<DiscoveryDTO> archived = GsonUtils.getInstance().fromList(archive, DiscoveryDTO.class);
+        ConfigImportResult result = importer.importData("target", archived, new ConfigsImportContext());
+
+        assertEquals(1, result.getSuccessCount());
+        ArgumentCaptor<DiscoveryDO> imported = ArgumentCaptor.forClass(DiscoveryDO.class);
+        verify(discoveryMapper).insert(imported.capture());
+        assertEquals("shared", imported.getValue().getDiscoveryName());
+        assertEquals("local", imported.getValue().getDiscoveryType());
     }
 
     @Test
@@ -695,6 +802,64 @@ public final class DiscoveryServiceImplTest {
         dto.setId("missing");
         when(discoveryMapper.updateSelective(any())).thenReturn(0);
         assertNull(discoveryService.createOrUpdate(dto));
+        verifyNoInteractions(discoveryProcessor);
+    }
+
+    @Test
+    public void testUpdateRestoresStoredCredentialWhenPlaceholderSubmitted() {
+        DiscoveryDO existing = DiscoveryDO.builder().id("d1").discoveryType("nacos").pluginName("divide")
+                .namespaceId("ns").discoveryLevel("1").serverList("localhost:8848")
+                .props("{\"username\":\"nacos\",\"password\":\"secret\"}").build();
+        when(discoveryMapper.selectById("d1")).thenReturn(existing);
+        when(discoveryMapper.updateSelective(any())).thenReturn(1);
+        DiscoveryDTO dto = new DiscoveryDTO();
+        dto.setId("d1");
+        dto.setProps("{\"username\":\"nacos\",\"password\":\"******\"}");
+        DiscoveryVO result = discoveryService.createOrUpdate(dto);
+        ArgumentCaptor<DiscoveryDO> captor = ArgumentCaptor.forClass(DiscoveryDO.class);
+        verify(discoveryMapper).updateSelective(captor.capture());
+        assertEquals("{\"username\":\"nacos\",\"password\":\"secret\"}", captor.getValue().getProps());
+        assertNotNull(result);
+        assertFalse(result.getProps().contains("secret"));
+        assertTrue(result.getProps().contains("******"));
+        // props-only write-back with no effective change must not rebuild the runtime repository
+        verify(discoveryProcessor, never()).removeDiscovery(any());
+        verify(discoveryProcessor, never()).createDiscovery(any());
+    }
+
+    @Test
+    public void testUpdateKeepsSubmittedCredentialAndRebuildsWhenChanged() {
+        DiscoveryDO existing = DiscoveryDO.builder().id("d1").discoveryType("nacos").pluginName("divide")
+                .namespaceId("ns").discoveryLevel("1").serverList("localhost:8848")
+                .props("{\"username\":\"nacos\",\"password\":\"secret\"}").build();
+        when(discoveryMapper.selectById("d1")).thenReturn(existing);
+        when(discoveryMapper.updateSelective(any())).thenReturn(1);
+        DiscoveryDTO dto = new DiscoveryDTO();
+        dto.setId("d1");
+        dto.setProps("{\"username\":\"nacos\",\"password\":\"newsecret\"}");
+        DiscoveryVO result = discoveryService.createOrUpdate(dto);
+        ArgumentCaptor<DiscoveryDO> captor = ArgumentCaptor.forClass(DiscoveryDO.class);
+        verify(discoveryMapper).updateSelective(captor.capture());
+        assertEquals("{\"username\":\"nacos\",\"password\":\"newsecret\"}", captor.getValue().getProps());
+        assertNotNull(result);
+        assertFalse(result.getProps().contains("newsecret"));
+        assertTrue(result.getProps().contains("******"));
+        verify(discoveryProcessor).removeDiscovery(any());
+        verify(discoveryProcessor).createDiscovery(any());
+    }
+
+    @Test
+    public void testUpdateRejectsPlaceholderWithoutStoredCredential() {
+        DiscoveryDO existing = DiscoveryDO.builder().id("d1").discoveryType("nacos").pluginName("divide")
+                .namespaceId("ns").discoveryLevel("1").serverList("localhost:8848")
+                .props("{\"username\":\"nacos\"}").build();
+        when(discoveryMapper.selectById("d1")).thenReturn(existing);
+        DiscoveryDTO dto = new DiscoveryDTO();
+        dto.setId("d1");
+        dto.setProps("{\"username\":\"nacos\",\"password\":\"******\"}");
+        assertThrows(org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException.class,
+                () -> discoveryService.createOrUpdate(dto));
+        verify(discoveryMapper, never()).updateSelective(any());
         verifyNoInteractions(discoveryProcessor);
     }
 

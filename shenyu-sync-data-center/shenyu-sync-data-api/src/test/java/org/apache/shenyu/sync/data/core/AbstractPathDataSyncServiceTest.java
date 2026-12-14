@@ -19,6 +19,7 @@ package org.apache.shenyu.sync.data.core;
 
 import org.apache.shenyu.common.constant.DefaultPathConstants;
 import org.apache.shenyu.common.dto.AppAuthData;
+import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.dto.ProxySelectorData;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
@@ -27,24 +28,25 @@ import org.apache.shenyu.sync.data.api.DiscoveryUpstreamKey;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.sync.data.api.ProxySelectorDataSubscriber;
-import org.junit.Before;
-import org.junit.Test;
-import org.junit.runner.RunWith;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
-import org.mockito.junit.MockitoJUnitRunner;
+import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
-@RunWith(MockitoJUnitRunner.class)
+@ExtendWith(MockitoExtension.class)
 public class AbstractPathDataSyncServiceTest {
 
     @Mock
@@ -64,10 +66,8 @@ public class AbstractPathDataSyncServiceTest {
 
     private AbstractPathDataSyncService pathDataSyncService;
 
-    @Before
+    @BeforeEach
     public void setUp() {
-
-        MockitoAnnotations.openMocks(this);
 
         List<AuthDataSubscriber> authDataSubscribers = new ArrayList<>();
         authDataSubscribers.add(authDataSubscriber);
@@ -202,6 +202,33 @@ public class AbstractPathDataSyncServiceTest {
         assertEquals("selector-id", captor.getValue().getId());
         assertEquals("tcp", captor.getValue().getPluginName());
         assertEquals("listener-name", captor.getValue().getName());
+    }
+
+    @Test
+    public void testMetadataDeleteRemovesThePathWithAndWithoutTheSlashFlattenedIntoTheNodePath() {
+        // the write side joins the metadata path to its node parent, which drops a leading slash, so
+        // /http/test/findById and http/test/findById are both stored as this node
+        String registerPath = "/namespace" + DefaultPathConstants.META_DATA;
+        String updatePath = DefaultPathConstants.buildMetaDataPath("namespace", "/http/test/findById");
+
+        pathDataSyncService.event("/namespace", updatePath, null, registerPath, AbstractPathDataSyncService.EventType.DELETE);
+
+        ArgumentCaptor<MetaData> captor = ArgumentCaptor.forClass(MetaData.class);
+        verify(metaDataSubscriber, times(2)).unSubscribe(captor.capture());
+        assertEquals(List.of("http/test/findById", "/http/test/findById"),
+                captor.getAllValues().stream().map(MetaData::getPath).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void testMetadataDeleteKeepsTheSingleDecodedPathOfAnEncodedNode() {
+        String registerPath = "/namespace" + DefaultPathConstants.META_DATA;
+
+        pathDataSyncService.event("/namespace", registerPath + "/%2Fhttp%2Ftest%2FfindById", null,
+                registerPath, AbstractPathDataSyncService.EventType.DELETE);
+
+        ArgumentCaptor<MetaData> captor = ArgumentCaptor.forClass(MetaData.class);
+        verify(metaDataSubscriber).unSubscribe(captor.capture());
+        assertEquals("/http/test/findById", captor.getValue().getPath());
     }
 
     // Mock implementation

@@ -61,6 +61,7 @@ import java.net.URI;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
@@ -81,6 +82,16 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
     private static final int TRY_AGAIN_LATER_CLOSE_CODE = 1013;
 
     private static final int BAD_GATEWAY_CLOSE_CODE = 1014;
+
+    /**
+     * Load balancers that reserve the selected upstream's inflight count during selection.
+     * Keep this in one place: the plugin's gate and {@link InflightWebSocketHandler}'s release
+     * contract have to agree on exactly this set.
+     */
+    private static final Set<String> SELECTION_RESERVING_ALGORITHMS = Set.of(
+            LoadBalanceEnum.ADAPTIVE.getName(),
+            LoadBalanceEnum.P2C.getName(),
+            LoadBalanceEnum.SHORTEST_RESPONSE.getName());
 
     private final WebSocketClient webSocketClient;
 
@@ -135,7 +146,7 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
 
     private Mono<Void> startSession(final Upstream upstream, final WebSocketRuleHandle ruleHandle,
                                     final WebSocketHandler handler, final Function<WebSocketHandler, Mono<Void>> handshake) {
-        final boolean selectionAlreadyReserved = LoadBalanceEnum.SHORTEST_RESPONSE.getName().equals(ruleHandle.getLoadBalance());
+        final boolean selectionAlreadyReserved = SELECTION_RESERVING_ALGORITHMS.contains(ruleHandle.getLoadBalance());
         if (LoadBalanceEnum.LEAST_ACTIVITY.getName().equals(ruleHandle.getLoadBalance()) || selectionAlreadyReserved) {
             InflightWebSocketHandler inflightHandler = new InflightWebSocketHandler(handler, upstream, selectionAlreadyReserved);
             Mono<Void> result = Mono.defer(() -> handshake.apply(inflightHandler));
@@ -344,8 +355,8 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
      * Keeps an upstream's outstanding-request count paired with the proxied session.
      *
      * <p>Least active reserves when the session starts, because that algorithm does not reserve on selection.
-     * Shortest response already reserved on selection, so this wrapper only releases that reservation: when
-     * the session ends, or when the handshake ends without a session. The count cannot be attached only to
+     * Adaptive, P2C and shortest response already reserved on selection, so this wrapper only releases that
+     * reservation: when the session ends, or when the handshake ends without a session. The count cannot be attached only to
      * the Mono the plugin returns, because that one completes as soon as the upgrade handshake is done while
      * the session keeps running.
      */

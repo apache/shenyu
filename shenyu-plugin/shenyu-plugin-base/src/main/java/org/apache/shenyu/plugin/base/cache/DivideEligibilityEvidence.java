@@ -100,6 +100,14 @@ public final class DivideEligibilityEvidence {
     }
 
     /**
+     * The breaker observed by this evidence store.
+     * @return the gateway's upstream circuit breaker
+     */
+    public UpstreamCircuitBreaker getBreaker() {
+        return breaker;
+    }
+
+    /**
      * Apply and publish in the same order, retaining no candidate on failed application.
      * @param appliedNamespace namespace from discovery
      * @param selector selector id from discovery
