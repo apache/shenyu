@@ -135,27 +135,4 @@ public record AiTerminalEvent(AgentRequestContext context, AiCallOutcome outcome
                            final Integer retryCount) {
         this(context, outcome, httpStatus, elapsedMillis, attemptCount, usage, usageTotals, completion, retryCount, null);
     }
-
-    /**
-     * Preserve the canonical constructor that reported the downstream flush duration.
-     *
-     * <p>The canonical constructor of this record grew the retry count component, so a client that
-     * was compiled against the previous signature would fail to link against it. This overload
-     * keeps that signature alive and reports an unobserved retry count.</p>
-     *
-     * @param context request identity
-     * @param outcome transport/HTTP outcome
-     * @param httpStatus downstream status
-     * @param elapsedMillis duration
-     * @param attemptCount actual attempts
-     * @param usage last explicit usage
-     * @param usageTotals cross-attempt coverage and totals
-     * @param completion observed stream evidence
-     * @param downstreamFlushMillis elapsed time until the response bytes were handed over
-     */
-    public AiTerminalEvent(final AgentRequestContext context, final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis,
-                           final int attemptCount, final AiUsage usage, final AiUsageSummary usageTotals, final AiStreamCompletion completion,
-                           final Long downstreamFlushMillis) {
-        this(context, outcome, httpStatus, elapsedMillis, attemptCount, usage, usageTotals, completion, null, downstreamFlushMillis);
-    }
 }
