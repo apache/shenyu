@@ -363,6 +363,26 @@ public final class ModifyResponsePluginTest {
         verifyRewrite(handle, type.toString(), StandardCharsets.ISO_8859_1, StandardCharsets.UTF_8);
     }
 
+    @Test
+    void useDefaultContentTypeWhenRuleRemovesAbsentHeader() {
+        mockShenyuResult();
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        handle.setRemoveHeaderKeys(Collections.singleton(HttpHeaders.CONTENT_TYPE));
+        handle.setRemoveBodyKeys(Collections.singleton("$.remove"));
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
+                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, handle);
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        final byte[] body = "{\"value\":\"café\",\"remove\":true}".getBytes(StandardCharsets.UTF_8);
+        response.getHeaders().setContentLength(body.length);
+
+        StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(body)))).verifyComplete();
+
+        final byte[] expected = "{\"value\":\"café\"}".getBytes(StandardCharsets.UTF_8);
+        assertEquals(MediaType.APPLICATION_JSON, response.getHeaders().getContentType());
+        assertEquals(expected.length, response.getHeaders().getContentLength());
+        verifyBytes(response, expected);
+    }
+
     private void verifyRewrite(final ModifyResponseRuleHandle handle, final String upstream,
                                final Charset inputCharset, final Charset outputCharset) {
         mockShenyuResult();

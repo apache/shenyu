@@ -124,10 +124,8 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
                 }
                 return super.writeWith(Mono.just(bufferFactory().wrap(bytes)));
             }
-            Set<String> removed = ruleHandle.getRemoveHeaderKeys();
-            boolean inheritType = Objects.isNull(upstreamType)
-                    && (CollectionUtils.isEmpty(removed) || removed.stream().noneMatch(HttpHeaders.CONTENT_TYPE::equalsIgnoreCase));
-            return WebFluxResultUtils.rewrittenResult(exchange, modified, inheritType);
+            // Removing an absent header must still allow the framework default.
+            return WebFluxResultUtils.rewrittenResult(exchange, modified, Objects.isNull(upstreamType));
         }
 
         private Charset inputCharset(final String upstreamType) {
