@@ -201,7 +201,10 @@ public class AiProxyApiKeyServiceImpl implements AiProxyApiKeyService {
         final List<ProxyApiKeyVO> list = mapper.selectByCondition(query);
 
         if (CollectionUtils.isNotEmpty(list)) {
+            // selector_id is NOT NULL, but keep the resolver away from null keys regardless:
+            // Caffeine throws NPE on getIfPresent(null), which would take the whole page down
             java.util.Set<String> selectorIds = list.stream().map(ProxyApiKeyVO::getSelectorId)
+                    .filter(Objects::nonNull)
                     .collect(Collectors.toSet());
             java.util.Map<String, String> realKeys = realKeyResolver.resolveRealKeys(selectorIds);
             for (ProxyApiKeyVO vo : list) {

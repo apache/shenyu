@@ -216,7 +216,9 @@
 
 <!-- select list to VO (same columns as DO, VO shaping in service) -->
 <select id="selectByCondition" resultType="org.apache.shenyu.admin.model.vo.ProxyApiKeyVO">
-        SELECT id, proxy_api_key, description, enabled, namespace_id, date_updated
+        <!-- selector_id must be selected: the service resolves each row's real upstream
+             key by selectorId, and a null makes the whole list page fail with an NPE -->
+        SELECT <include refid="Base_Column_List"/>
         FROM proxy_api_key_mapping
 <where>
         <if test="condition.proxyApiKey != null and condition.proxyApiKey != ''">
