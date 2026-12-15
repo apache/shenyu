@@ -33,6 +33,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.springframework.ai.chat.client.ChatClient;
@@ -243,7 +244,8 @@ class AiRequestTransformerPluginTest {
     @CsvSource({
             "application/json, , application/json",
             "application/json;charset=ISO-8859-1;profile=original, , application/json;charset=UTF-8;profile=original",
-            "application/json;profile=original, application/json;profile=generated, application/json;profile=generated"
+            "application/json;profile=original, application/json;profile=generated, application/json;profile=generated",
+            "application/json;charset=ISO-8859-1, application/json;charset=ISO-8859-1;profile=generated, application/json;charset=UTF-8;profile=generated"
     })
     void testGeneratedHeadersReachDownstream(final String originalType, final String generatedType, final String expectedType) {
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/original")
@@ -283,15 +285,25 @@ class AiRequestTransformerPluginTest {
         invokeWithModel(exchange, Flux.just(aiResponse), downstream, rule, result -> StepVerifier.create(result).verifyComplete());
     }
 
-    @Test
-    void testGeneratedHeadersKeepFramingOfUnchangedBody() {
-        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/original")
-                .contentType(MediaType.TEXT_PLAIN).contentLength(5).body("hello"));
+    @ParameterizedTest
+    @CsvSource({
+            "text/plain, text/plain, text/plain",
+            "text/plain;charset=ISO-8859-1, , text/plain;charset=ISO-8859-1",
+            ", , "
+    })
+    void testGeneratedHeadersKeepFramingOfUnchangedBody(final String originalType, final String generatedType, final String expectedType) {
+        MockServerHttpRequest.BodyBuilder request = MockServerHttpRequest.post("/original").contentLength(5);
+        if (Objects.nonNull(originalType)) {
+            request.contentType(MediaType.parseMediaType(originalType));
+        }
+        MockServerWebExchange exchange = MockServerWebExchange.from(request.body("hello"));
         RuleData rule = RuleData.builder().selectorId("test-selector-id").id("unchanged-body-rule-id").build();
-        String aiResponse = "POST /original HTTP/1.1\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nX-Tag: new\r\n\r\ngenerated";
+        String aiResponse = "POST /original HTTP/1.1\r\n" + (Objects.nonNull(generatedType) ? "Content-Type: " + generatedType + "\r\n" : "")
+                + "Content-Length: 9\r\nX-Tag: new\r\n\r\ngenerated";
         ShenyuPluginChain downstream = current -> {
             HttpHeaders headers = current.getRequest().getHeaders();
             assertEquals("new", headers.getFirst("X-Tag"));
+            assertEquals(expectedType, headers.getFirst(HttpHeaders.CONTENT_TYPE));
             assertEquals(5, headers.getContentLength());
             assertFalse(headers.containsKey(HttpHeaders.TRANSFER_ENCODING));
             return ServerRequest.create(current, HandlerStrategies.withDefaults().messageReaders()).bodyToMono(String.class)
@@ -352,14 +364,17 @@ class AiRequestTransformerPluginTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void testFormRequestBodyIsReplacedByGeneratedFormBody(final boolean includeContentType) {
+    @NullSource
+    @ValueSource(strings = {"UTF-8", "ISO-8859-1"})
+    void testFormRequestBodyIsReplacedByGeneratedFormBody(final String generatedCharset) {
+        boolean includeContentType = Objects.nonNull(generatedCharset);
         MediaType originalType = new MediaType(MediaType.APPLICATION_FORM_URLENCODED, StandardCharsets.ISO_8859_1);
         MediaType generatedType = new MediaType(MediaType.APPLICATION_FORM_URLENCODED, StandardCharsets.UTF_8);
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test")
                 .contentType(includeContentType ? MediaType.APPLICATION_JSON : originalType).body(includeContentType ? "{}" : "a=1"));
         RuleData rule = RuleData.builder().selectorId("test-selector-id").id("form-body-rule-id").build();
-        String aiResponse = "POST /test HTTP/1.1\r\nX-Tag: new\r\n" + (includeContentType ? "Content-Type: " + generatedType + "\r\n" : "")
+        String aiResponse = "POST /test HTTP/1.1\r\nX-Tag: new\r\n"
+                + (includeContentType ? "Content-Type: application/x-www-form-urlencoded;charset=" + generatedCharset + "\r\n" : "")
                 + "\r\n{\"b\":\"東京\"}";
         ShenyuPluginChain downstream = current -> {
             assertEquals(generatedType, current.getRequest().getHeaders().getContentType());

@@ -176,9 +176,8 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
                         .map(StringBuilder::toString)
                         .flatMap(aiResponse -> {
                             LOG.debug("Request rewritten to: {}", aiResponse);
-                            MediaType originalContentType = replayExchange.getRequest().getHeaders().getContentType();
                             return convertHeader(replayExchange, aiResponse)
-                                    .flatMap(serverWebExchange -> convertBody(serverWebExchange, aiResponse, originalContentType))
+                                    .flatMap(serverWebExchange -> convertBody(serverWebExchange, aiResponse))
                                     .flatMap(serverWebExchange -> rewriteRequestPath(serverWebExchange, aiResponse));
                         })
                 )
@@ -222,8 +221,8 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
         return exchange.mutate().request(bodyRequest(exchange, body, exchange.getRequest().getHeaders())).build();
     }
 
-    private static Mono<ServerWebExchange> convertBody(final ServerWebExchange exchange, final String aiResponse, final MediaType originalContentType) {
-        MediaType mediaType = Optional.ofNullable(exchange.getRequest().getHeaders().getContentType()).orElse(originalContentType);
+    private static Mono<ServerWebExchange> convertBody(final ServerWebExchange exchange, final String aiResponse) {
+        MediaType mediaType = exchange.getRequest().getHeaders().getContentType();
         if (MediaType.APPLICATION_JSON.isCompatibleWith(mediaType)) {
             return replaceBody(exchange, convertBodyJson(aiResponse), mediaType);
         } else if (MediaType.APPLICATION_FORM_URLENCODED.isCompatibleWith(mediaType)) {
@@ -248,9 +247,8 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
         }
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         HttpHeaders headers = ResponseUtils.chunkedHeader(exchange.getRequest().getHeaders());
-        if (Objects.isNull(headers.getContentType())) {
-            // The model omitted the type. Retain the converter's media type and describe the UTF-8 bytes we write.
-            headers.setContentType(Objects.isNull(mediaType.getCharset()) ? mediaType : new MediaType(mediaType, StandardCharsets.UTF_8));
+        if (Objects.nonNull(mediaType.getCharset()) && !StandardCharsets.UTF_8.equals(mediaType.getCharset())) {
+            headers.setContentType(new MediaType(mediaType, StandardCharsets.UTF_8));
         }
         ServerHttpRequest request = bodyRequest(exchange, bytes, HttpHeaders.readOnlyHttpHeaders(headers));
         return Mono.just(exchange.mutate().request(request).build());
@@ -344,8 +342,11 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
         if (newHeaders.isEmpty()) {
             return Mono.just(exchange);
         }
-        // Keep the replayed body's framing until replaceBody supplies the framing for a rewritten body.
         HttpHeaders originalHeaders = exchange.getRequest().getHeaders();
+        if (Objects.isNull(newHeaders.getContentType()) && originalHeaders.containsKey(HttpHeaders.CONTENT_TYPE)) {
+            newHeaders.put(HttpHeaders.CONTENT_TYPE, originalHeaders.get(HttpHeaders.CONTENT_TYPE));
+        }
+        // Keep the replayed body's framing until replaceBody supplies the framing for a rewritten body.
         for (String name : List.of(HttpHeaders.CONTENT_LENGTH, HttpHeaders.TRANSFER_ENCODING)) {
             if (originalHeaders.containsKey(name)) {
                 newHeaders.put(name, originalHeaders.get(name));
