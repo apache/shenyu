@@ -76,7 +76,8 @@ IS_PULL_REQUEST=$(read_event '.issue.pull_request != null')
 OWNER=$(echo "${GITHUB_REPOSITORY}" | cut -d/ -f1)
 REPO=$(echo "${GITHUB_REPOSITORY}" | cut -d/ -f2)
 
-COMMENTER_PERMISSION=""
+COMMENTER_CAN_TRIAGE=false
+COMMENTER_CAN_WRITE=false
 PERMISSION_CHECKED=false
 
 auth_header() {
@@ -106,34 +107,57 @@ load_commenter_permission() {
     return 0
   fi
   PERMISSION_CHECKED=true
-  COMMENTER_PERMISSION="none"
+  COMMENTER_CAN_TRIAGE=false
+  COMMENTER_CAN_WRITE=false
   if [ -z "${COMMENT_USER}" ]; then
     return 0
   fi
-  local encoded_user response perm
+  local encoded_user response level
   encoded_user=$(printf "%s" "${COMMENT_USER}" | jq -s -R -r @uri)
   response=$(api GET "/repos/${OWNER}/${REPO}/collaborators/${encoded_user}/permission" 2>/dev/null || true)
-  perm=$(printf "%s" "${response}" | jq -r '.permission // "none"' 2>/dev/null || echo "none")
-  case "$perm" in
-    admin|maintain|write|triage|read) COMMENTER_PERMISSION="$perm" ;;
-    *) COMMENTER_PERMISSION="none" ;;
+  if [ -z "${response}" ]; then
+    return 0
+  fi
+  # GitHub's legacy `permission` field maps triage -> read and maintain -> write.
+  # Derive effective capability from `user.permissions` flags when present,
+  # falling back to `role_name` / `permission` while remaining fail-closed.
+  level=$(printf "%s" "${response}" | jq -r '
+    if (type != "object") then "none"
+    elif ((.user | type) == "object" and (.user.permissions | type) == "object") then
+      if (.user.permissions.admin == true) or (.user.permissions.maintain == true) or (.user.permissions.push == true) then "write"
+      elif (.user.permissions.triage == true) then "triage"
+      else "none"
+      end
+    else
+      ((if (.role_name | type) == "string" then .role_name
+        elif ((.user | type) == "object" and (.user.role_name | type) == "string") then .user.role_name
+        else "" end) | ascii_downcase) as $role |
+      ((if (.permission | type) == "string" then .permission else "" end) | ascii_downcase) as $perm |
+      if ($perm == "admin" or $perm == "write" or $role == "admin" or $role == "maintain" or $role == "write") then "write"
+      elif ($role == "triage") then "triage"
+      else "none"
+      end
+    end
+  ' 2>/dev/null || echo "none")
+  case "$level" in
+    write)
+      COMMENTER_CAN_WRITE=true
+      COMMENTER_CAN_TRIAGE=true
+      ;;
+    triage)
+      COMMENTER_CAN_TRIAGE=true
+      ;;
   esac
 }
 
 has_triage_permission() {
   load_commenter_permission
-  case "${COMMENTER_PERMISSION}" in
-    triage|write|maintain|admin) return 0 ;;
-    *) return 1 ;;
-  esac
+  [ "${COMMENTER_CAN_TRIAGE}" = true ]
 }
 
 has_write_permission() {
   load_commenter_permission
-  case "${COMMENTER_PERMISSION}" in
-    write|maintain|admin) return 0 ;;
-    *) return 1 ;;
-  esac
+  [ "${COMMENTER_CAN_WRITE}" = true ]
 }
 
 is_issue_author() {

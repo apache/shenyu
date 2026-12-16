@@ -190,20 +190,42 @@ test('ignores edits and ordinary issues', async () => {
     }
 });
 
-function runIssueManager(t, event, permission = 'read') {
+const READ_PERMISSION_RESPONSE = {
+    permission: 'read',
+    role_name: 'read',
+    user: {permissions: {admin: false, maintain: false, push: false, triage: false, pull: true}},
+};
+const TRIAGE_PERMISSION_RESPONSE = {
+    permission: 'read',
+    role_name: 'triage',
+    user: {permissions: {admin: false, maintain: false, push: false, triage: true, pull: true}},
+};
+const WRITE_PERMISSION_RESPONSE = {
+    permission: 'write',
+    role_name: 'committers',
+    user: {permissions: {admin: false, maintain: false, push: true, triage: true, pull: true}},
+};
+
+function runIssueManager(t, event, permissionResponse = READ_PERMISSION_RESPONSE) {
     const directory = mkdtempSync(join(root, '.pr-comment-test-'));
     t.after(() => rmSync(directory, {recursive: true, force: true}));
     const eventPath = join(directory, 'event.json');
+    const responsePath = join(directory, 'permission.json');
     const logPath = join(directory, 'curl.log');
     writeFileSync(eventPath, JSON.stringify(event));
     writeFileSync(logPath, '');
+    if (permissionResponse !== '__FAIL__') {
+        writeFileSync(responsePath, typeof permissionResponse === 'string'
+            ? permissionResponse
+            : JSON.stringify(permissionResponse));
+    }
     const harness = [
         'curl() {',
         '  printf "%s\\n" "$*" >> "$MOCK_CURL_LOG"',
         '  case "$*" in',
         '    *"/collaborators/"*"/permission"*)',
-        '      if [ "$MOCK_PERMISSION" = "__FAIL__" ]; then return 22; fi',
-        '      printf "{\\"permission\\":\\"%s\\"}\\n" "$MOCK_PERMISSION"',
+        '      if [ ! -f "$MOCK_PERMISSION_FILE" ]; then return 22; fi',
+        '      cat "$MOCK_PERMISSION_FILE"',
         '      ;;',
         '  esac',
         '}',
@@ -219,7 +241,7 @@ function runIssueManager(t, event, permission = 'read') {
             GITHUB_EVENT_PATH: eventPath,
             GITHUB_REPOSITORY: 'apache/shenyu',
             MOCK_CURL_LOG: logPath,
-            MOCK_PERMISSION: permission,
+            MOCK_PERMISSION_FILE: responsePath,
         },
     });
     assert.equal(result.status, 0, result.stderr);
@@ -233,14 +255,14 @@ test('legacy issue manager delegates PR commands and enforces collaborator permi
         action: 'created',
         issue: {number: 42, user: {login: 'author'}, pull_request: {}},
         comment: {body, user: {login: 'maintainer'}},
-    }, 'write');
+    }, WRITE_PERMISSION_RESPONSE);
     assert.equal(prRun.requests.length, 0);
 
     const triageRun = runIssueManager(t, {
         action: 'created',
         issue: {number: 42, user: {login: 'author'}},
         comment: {body, user: {login: 'triager'}},
-    }, 'triage');
+    }, TRIAGE_PERMISSION_RESPONSE);
     const mutations = triageRun.requests.filter(request => !request.includes('/collaborators/'));
     assert.equal(triageRun.requests.filter(request => request.includes('/collaborators/')).length, 1);
     assert.equal(mutations.length, 7);
@@ -248,6 +270,22 @@ test('legacy issue manager delegates PR commands and enforces collaborator permi
     assert.ok(mutations.some(request => request.includes('/labels') && request.includes('"hold"')));
     assert.ok(mutations.some(request => request.includes('-X DELETE') && request.includes('/labels/hold')));
     assert.ok(mutations.some(request => request.includes('-X DELETE') && request.includes('/labels/lgtm')));
+
+    const customTriage = runIssueManager(t, {
+        action: 'created',
+        issue: {number: 42, user: {login: 'author'}},
+        comment: {body: '/hold\n/assign @alice', user: {login: 'custom-triager'}},
+    }, {permission: 'read', role_name: 'shenyu-triagers', user: {permissions: {triage: true, push: false}}});
+    assert.equal(customTriage.requests.filter(request => !request.includes('/collaborators/')).length, 2);
+
+    const roleNameFallback = runIssueManager(t, {
+        action: 'created',
+        issue: {number: 42, user: {login: 'author'}},
+        comment: {body: '/hold\n/approve', user: {login: 'triager'}},
+    }, {permission: 'read', role_name: 'triage'});
+    const fallbackMutations = roleNameFallback.requests.filter(request => !request.includes('/collaborators/'));
+    assert.equal(fallbackMutations.length, 1);
+    assert.ok(fallbackMutations[0].includes('"hold"'));
 });
 
 test('legacy issue manager blocks unauthorized commands, protected labels, and fenced code blocks', t => {
@@ -269,7 +307,7 @@ test('legacy issue manager blocks unauthorized commands, protected labels, and f
             ].join('\n'),
             user: {login: 'contributor'},
         },
-    }, 'read');
+    }, READ_PERMISSION_RESPONSE);
     const unauthorizedMutations = unauthorized.requests.filter(request => !request.includes('/collaborators/'));
     assert.equal(unauthorizedMutations.length, 2);
     assert.ok(unauthorizedMutations.some(request => request.includes('/assignees') && request.includes('"contributor"')));
@@ -279,7 +317,7 @@ test('legacy issue manager blocks unauthorized commands, protected labels, and f
         action: 'created',
         issue: {number: 42, user: {login: 'Author'}},
         comment: {body: '/close\n/reopen', user: {login: 'author'}},
-    }, 'read');
+    }, READ_PERMISSION_RESPONSE);
     assert.equal(authorClose.requests.length, 2);
 
     const triageRestricted = runIssueManager(t, {
@@ -305,7 +343,7 @@ test('legacy issue manager blocks unauthorized commands, protected labels, and f
             ].join('\n'),
             user: {login: 'triager'},
         },
-    }, 'triage');
+    }, TRIAGE_PERMISSION_RESPONSE);
     const triageMutations = triageRestricted.requests.filter(request => !request.includes('/collaborators/'));
     assert.equal(triageMutations.length, 1);
     assert.ok(triageMutations[0].includes('-X DELETE') && triageMutations[0].includes('/labels/bug'));
@@ -314,17 +352,24 @@ test('legacy issue manager blocks unauthorized commands, protected labels, and f
         action: 'created',
         issue: {number: 42, user: {login: 'author'}},
         comment: {body: '/approve\n/lock\n/remove status: accepted\n/remove triage/confirmed', user: {login: 'committer'}},
-    }, 'write');
+    }, WRITE_PERMISSION_RESPONSE);
     const writeMutations = writeAllowed.requests.filter(request => !request.includes('/collaborators/'));
     assert.equal(writeMutations.length, 2);
     assert.ok(writeMutations.some(request => request.includes('/labels') && request.includes('"approved"')));
     assert.ok(writeMutations.some(request => request.includes('/lock')));
 
-    const failedLookup = runIssueManager(t, {
-        action: 'created',
-        issue: {number: 42, user: {login: 'author'}},
-        comment: {body: '/approve\n/remove bug', user: {login: 'committer'}},
-    }, '__FAIL__');
-    const failedMutations = failedLookup.requests.filter(request => !request.includes('/collaborators/'));
-    assert.equal(failedMutations.length, 0);
+    for (const invalidResponse of [
+        '__FAIL__',
+        'not-json',
+        {permission: 'read', role_name: 'triage', user: {permissions: {triage: false, push: false}}},
+        {permission: 'read', user: {permissions: {triage: 'true'}}},
+    ]) {
+        const failedLookup = runIssueManager(t, {
+            action: 'created',
+            issue: {number: 42, user: {login: 'author'}},
+            comment: {body: '/hold\n/approve\n/remove bug', user: {login: 'committer'}},
+        }, invalidResponse);
+        const failedMutations = failedLookup.requests.filter(request => !request.includes('/collaborators/'));
+        assert.equal(failedMutations.length, 0);
+    }
 });
