@@ -194,6 +194,33 @@ public class SwaggerImportServiceImplTest {
                 captor.getValue().getMetaDataRegisterDTO().getNamespaceId());
     }
 
+    @Test
+    public void importMcpConfigShouldResolveRelativeServerUrlAgainstDocumentUrl() throws IOException {
+        String json = "{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"test\",\"version\":\"1.0\"},"
+                + "\"servers\":[{\"url\":\"/api/v3\"}],\"paths\":{\"/pets\":{\"get\":{"
+                + "\"operationId\":\"listPets\",\"parameters\":[],\"responses\":{\"200\":{\"description\":\"ok\"}}}}}}";
+        httpUtils.setResponse(response(responseBody(json, json.getBytes(StandardCharsets.UTF_8).length, JSON_UTF_8)));
+
+        service.importMcpConfig(request());
+
+        ArgumentCaptor<McpToolsRegisterDTO> captor = ArgumentCaptor.forClass(McpToolsRegisterDTO.class);
+        verify(mcpService).registerMcpTools(captor.capture());
+        assertEquals("8.8.8.8", captor.getValue().getMetaDataRegisterDTO().getHost());
+        // no explicit port in the resolved https URL: the protocol default, never -1
+        assertEquals(443, captor.getValue().getMetaDataRegisterDTO().getPort());
+    }
+
+    @Test
+    public void importMcpConfigShouldRejectServerEntryWithoutUrl() throws IOException {
+        String json = "{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"test\",\"version\":\"1.0\"},"
+                + "\"servers\":[{\"description\":\"no url here\"}],\"paths\":{\"/pets\":{\"get\":{"
+                + "\"operationId\":\"listPets\",\"parameters\":[],\"responses\":{\"200\":{\"description\":\"ok\"}}}}}}";
+        httpUtils.setResponse(response(responseBody(json, json.getBytes(StandardCharsets.UTF_8).length, JSON_UTF_8)));
+
+        // kept unwrapped so the controller answers 400 instead of the pre-fix NPE-driven 500
+        assertThrows(IllegalArgumentException.class, () -> service.importMcpConfig(request()));
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     public void importMcpConfigShouldPreserveEachOperation(final boolean reverse) throws IOException {
