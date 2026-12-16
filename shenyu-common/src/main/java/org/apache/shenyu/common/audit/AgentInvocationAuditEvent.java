@@ -103,6 +103,11 @@ public final class AgentInvocationAuditEvent {
      * Absent on an attempt record, because the handover belongs to the logical request.
      */
     private final Long downstreamFlushMillis;
+
+    /**
+     * The transition a started fallback attempt came from. Absent on a logical record and on an
+     * MCP record, because only one attempt can report the transition it started.
+     */
     private final AiFallbackFacts fallbackFacts;
 
     private final Instant timestamp;
@@ -160,13 +165,11 @@ public final class AgentInvocationAuditEvent {
             }
             if (RecordType.LOGICAL != recordType) {
                 throw new IllegalArgumentException("downstreamFlushMillis is only allowed on logical records");
-        fallbackFacts = builder.fallbackFacts;
-        if (Objects.nonNull(fallbackFacts)) {
-            // Only a started attempt can carry the transition it came from: a logical request
-            // and an MCP record keep no transition facts.
-            if (RecordType.ATTEMPT != recordType) {
-                throw new IllegalArgumentException("fallbackFacts is only allowed on attempt records");
             }
+        }
+        fallbackFacts = builder.fallbackFacts;
+        if (Objects.nonNull(fallbackFacts) && RecordType.ATTEMPT != recordType) {
+            throw new IllegalArgumentException("fallbackFacts is only allowed on attempt records");
         }
     }
 
@@ -310,6 +313,9 @@ public final class AgentInvocationAuditEvent {
      */
     public Optional<Long> getDownstreamFlushMillis() {
         return Optional.ofNullable(downstreamFlushMillis);
+    }
+
+    /**
      * The transition a started fallback attempt came from. Absent when the attempt started
      * no fallback.
      *
@@ -404,6 +410,7 @@ public final class AgentInvocationAuditEvent {
         private AiAttemptTiming timing;
 
         private Long downstreamFlushMillis;
+
         private AiFallbackFacts fallbackFacts;
 
         private Builder(final RecordType recordType) {
@@ -557,6 +564,10 @@ public final class AgentInvocationAuditEvent {
          */
         public Builder downstreamFlushMillis(final Long value) {
             downstreamFlushMillis = value;
+            return this;
+        }
+
+        /**
          * Record the transition a started fallback attempt came from.
          * @param value fallback facts, or null when the attempt started no fallback
          * @return this builder

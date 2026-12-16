@@ -134,8 +134,9 @@ public final class AiAttemptEventBinaryCompatibilityTest {
 
         assertTrue(Arrays.asList(names).containsAll(Arrays.asList(
                 "context", "attemptNumber", "kind", "route", "streaming",
-                "outcome", "httpStatus", "elapsedMillis", "usage", "completion")),
-                "the previous components must keep their names: " + Arrays.toString(names));
-        assertEquals(11, components.length);
+                "outcome", "httpStatus", "elapsedMillis", "usage", "completion",
+                "timing", "fallbackFacts")),
+                "the components must keep their names: " + Arrays.toString(names));
+        assertEquals(12, components.length);
     }
 }
