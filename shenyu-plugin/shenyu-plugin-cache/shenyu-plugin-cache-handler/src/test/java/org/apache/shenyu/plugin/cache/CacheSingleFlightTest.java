@@ -49,11 +49,18 @@ import reactor.core.publisher.Sinks;
 import reactor.test.StepVerifier;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -256,6 +263,78 @@ class CacheSingleFlightTest {
         } finally {
             leaderSubscription.dispose();
         }
+    }
+
+    @Test
+    void testFollowerIsNotifiedOnlyAfterAsyncStoreCompletes() throws Exception {
+        Singleton.INST.single(ResponseSingleFlight.class, new ResponseSingleFlight(64, 64, 5000L, 30000L, 4L));
+        // Route both reads and writes to a backend whose first store only lands when released, like a
+        // Redis SET that has been scheduled but not yet completed.
+        ApplicationConfigCache.getInstance().invalidateCache(SELECTOR);
+        selector.setHandle("{\"cacheType\":\"memory\"}");
+        List<String> events = new CopyOnWriteArrayList<>();
+        Sinks.One<Void> storeGate = Sinks.one();
+        CountDownLatch storeStarted = new CountDownLatch(1);
+        CountDownLatch storeCompleted = new CountDownLatch(1);
+        Singleton.INST.single(ICache.class, new AsyncFirstStoreCache(events, storeGate, storeStarted, storeCompleted));
+        Sinks.One<Void> gate = Sinks.one();
+        CountDownLatch leaderStarted = new CountDownLatch(1);
+        CountDownLatch followerFinished = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        ShenyuPluginChain chain = exchange -> {
+            int call = calls.incrementAndGet();
+            exchange.getResponse().getHeaders().setContentType(MediaType.APPLICATION_JSON);
+            if (call == 1) {
+                leaderStarted.countDown();
+                return gate.asMono().then(write(exchange, "larger-than-limit"));
+            }
+            events.add("follower-fill");
+            return write(exchange, "fast");
+        };
+        MockServerWebExchange leader = request();
+        Disposable leaderSubscription = execute(leader, chain).subscribe();
+        Disposable followerSubscription = null;
+        try {
+            assertTrue(leaderStarted.await(5, TimeUnit.SECONDS));
+            MockServerWebExchange follower = request();
+            followerSubscription = execute(follower, chain)
+                    .subscribe(ignored -> { }, error -> followerFinished.countDown(), followerFinished::countDown);
+            gate.tryEmitEmpty();
+            assertTrue(storeStarted.await(5, TimeUnit.SECONDS));
+            // Give a follower that was notified early the chance to fill and cache its own entry before
+            // the leader's store lands; with the fix it is still waiting at this point.
+            boolean followerFinishedEarly = followerFinished.await(500, TimeUnit.MILLISECONDS);
+            assertFalse(followerFinishedEarly, "follower was notified before the leader store completed");
+            assertEquals(1, calls.get());
+            storeGate.tryEmitEmpty();
+            assertTrue(storeCompleted.await(5, TimeUnit.SECONDS));
+            assertTrue(followerFinished.await(5, TimeUnit.SECONDS));
+            assertEquals(2, calls.get());
+            assertEquals("fast", follower.getResponse().getBodyAsString().block());
+            assertTrue(events.indexOf("leader-store") < events.indexOf("follower-fill"),
+                    "leader store must complete before the follower fills: " + events);
+            MockServerWebExchange hit = request();
+            StepVerifier.create(execute(hit, chain)).verifyComplete();
+            assertEquals(2, calls.get());
+            assertEquals("fast", hit.getResponse().getBodyAsString().block());
+        } finally {
+            storeGate.tryEmitEmpty();
+            leaderSubscription.dispose();
+            if (Objects.nonNull(followerSubscription)) {
+                followerSubscription.dispose();
+            }
+            Singleton.INST.remove(ICache.class);
+        }
+    }
+
+    @Test
+    void testCompleteWithEmptyPacketReturnsFalse() {
+        ResponseSingleFlight singleFlight = new ResponseSingleFlight(64, 64, 5000L, 30000L, 1048576L);
+        ResponseSingleFlight.Fill released = singleFlight.lead("empty-packet").orElseThrow();
+        assertFalse(released.complete(Optional.empty()));
+        ResponseSingleFlight.Fill published = singleFlight.lead("packet").orElseThrow();
+        assertTrue(published.complete(Optional.of(new byte[] {1})));
+        assertFalse(published.complete(Optional.of(new byte[] {2})));
     }
 
     @Test
@@ -499,5 +578,56 @@ class CacheSingleFlightTest {
 
     private static MockServerWebExchange request() {
         return MockServerWebExchange.from(MockServerHttpRequest.get(URI).build());
+    }
+
+    /**
+     * A cache whose first store lands only when its gate is released, modelling an asynchronous backend.
+     */
+    private static final class AsyncFirstStoreCache implements ICache {
+
+        private final ConcurrentMap<String, byte[]> store = new ConcurrentHashMap<>();
+
+        private final AtomicInteger stores = new AtomicInteger();
+
+        private final List<String> events;
+
+        private final Sinks.One<Void> storeGate;
+
+        private final CountDownLatch storeStarted;
+
+        private final CountDownLatch storeCompleted;
+
+        private AsyncFirstStoreCache(final List<String> events, final Sinks.One<Void> storeGate,
+                                     final CountDownLatch storeStarted, final CountDownLatch storeCompleted) {
+            this.events = events;
+            this.storeGate = storeGate;
+            this.storeStarted = storeStarted;
+            this.storeCompleted = storeCompleted;
+        }
+
+        @Override
+        public Mono<Boolean> cacheData(final String key, final byte[] bytes, final long timeoutSeconds) {
+            if (stores.incrementAndGet() == 1) {
+                storeStarted.countDown();
+                return storeGate.asMono().then(Mono.fromCallable(() -> {
+                    store.put(key, bytes);
+                    events.add("leader-store");
+                    storeCompleted.countDown();
+                    return Boolean.TRUE;
+                }));
+            }
+            store.put(key, bytes);
+            return Mono.just(Boolean.TRUE);
+        }
+
+        @Override
+        public Mono<Boolean> isExist(final String key) {
+            return Mono.fromCallable(() -> store.containsKey(key));
+        }
+
+        @Override
+        public Mono<byte[]> getData(final String key) {
+            return Mono.fromCallable(() -> store.get(key));
+        }
     }
 }

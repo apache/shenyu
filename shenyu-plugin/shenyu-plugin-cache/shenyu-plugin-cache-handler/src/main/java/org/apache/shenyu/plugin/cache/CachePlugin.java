@@ -271,13 +271,14 @@ public class CachePlugin extends AbstractShenyuPlugin {
             if (Objects.nonNull(fill)) {
                 // Claim the fill first, so a leader released after the fill timeout does not store and
                 // overwrite a fresher entry a newer fill already cached, although its own caller still
-                // gets this response. Start the cache write before notifying followers: a follower that
-                // cannot replay this packet can run synchronously inside the notification, fill the key
-                // itself and cache a fresher entry, which this leader must not overwrite afterwards.
+                // gets this response. Complete the cache write before notifying followers: with an
+                // asynchronous backend the write is still in flight after it is scheduled, and a
+                // follower that cannot replay this packet fills the key itself and caches a fresher
+                // entry, which this leader's late store must not overwrite afterwards.
                 fill.complete(Optional.of(packet), () -> storeCache(packet));
                 return;
             }
-            storeCache(packet);
+            storeCache(packet).subscribe();
         }
 
         private void releaseFill() {
@@ -286,18 +287,19 @@ public class CachePlugin extends AbstractShenyuPlugin {
             }
         }
 
-        private void storeCache(final byte[] packet) {
-            try {
+        private Mono<Boolean> storeCache(final byte[] packet) {
+            return Mono.defer(() -> {
                 ICache selectorCache = ApplicationConfigCache.getInstance().get(selectorId);
                 ICache cache = Objects.isNull(selectorCache) ? CacheUtils.getCache() : selectorCache;
-                if (Objects.nonNull(cache)) {
-                    cache.cacheData(responseKey, packet, cacheRuleHandle.getTimeoutSeconds())
-                            .subscribeOn(Schedulers.boundedElastic())
-                            .subscribe(ignored -> { }, error -> LOG.warn("Failed to store response cache entry", error));
+                if (Objects.isNull(cache)) {
+                    return Mono.just(Boolean.FALSE);
                 }
-            } catch (RuntimeException ex) {
-                LOG.warn("Failed to store response cache entry", ex);
-            }
+                return cache.cacheData(responseKey, packet, cacheRuleHandle.getTimeoutSeconds());
+            }).subscribeOn(Schedulers.boundedElastic())
+                    .onErrorResume(error -> {
+                        LOG.warn("Failed to store response cache entry", error);
+                        return Mono.just(Boolean.FALSE);
+                    });
         }
     }
 }
