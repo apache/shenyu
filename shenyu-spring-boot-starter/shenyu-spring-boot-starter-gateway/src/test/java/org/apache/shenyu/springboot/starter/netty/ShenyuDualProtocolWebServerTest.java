@@ -21,10 +21,15 @@ import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.mockito.MockedConstruction;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.web.embedded.netty.NettyReactiveWebServerFactory;
+import org.springframework.boot.web.embedded.netty.NettyServerCustomizer;
+import org.springframework.boot.web.embedded.netty.NettyWebServer;
+import org.springframework.boot.web.server.GracefulShutdownCallback;
 import org.springframework.boot.web.server.GracefulShutdownResult;
 import org.springframework.boot.web.server.Shutdown;
 import org.springframework.boot.web.server.Ssl;
@@ -55,8 +60,14 @@ import java.util.concurrent.TimeUnit;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * Real HTTP and TLS requests exercise the shared handler and listener lifecycle.
@@ -215,6 +226,81 @@ class ShenyuDualProtocolWebServerTest {
                 http.tryEmitEmpty();
                 https.tryEmitEmpty();
                 server.stop();
+            }
+        });
+    }
+
+    @Test
+    void restoresCustomizersAfterFailedAndSuccessfulCreation() {
+        runner.withPropertyValues("shenyu.netty.http.additional-http-port=0").run(context -> {
+            NettyReactiveWebServerFactory factory = context.getBean(NettyReactiveWebServerFactory.class);
+            factory.addServerCustomizers(server -> server.compress(true));
+            final List<NettyServerCustomizer> original = List.copyOf(factory.getServerCustomizers());
+            assertThrows(IllegalArgumentException.class, () -> factory.getWebServer(echoHandler()));
+            assertEquals(original, List.copyOf(factory.getServerCustomizers()));
+            configureSsl(factory);
+            WebServer server = factory.getWebServer(echoHandler());
+            try {
+                assertEquals(original, List.copyOf(factory.getServerCustomizers()));
+            } finally {
+                server.destroy();
+            }
+        });
+    }
+
+    @Test
+    void startupRetainsOriginalFailureAndCleansPrimaryWhenAdditionalStopFails() {
+        runner.withPropertyValues("shenyu.netty.http.additional-http-port=0").run(context -> {
+            NettyReactiveWebServerFactory factory = context.getBean(NettyReactiveWebServerFactory.class);
+            configureSsl(factory);
+            try (MockedConstruction<NettyWebServer> listeners = mockConstruction(NettyWebServer.class)) {
+                WebServer server = factory.getWebServer(echoHandler());
+                final NettyWebServer primary = listeners.constructed().get(0);
+                NettyWebServer additional = listeners.constructed().get(1);
+                IllegalStateException startFailure = new IllegalStateException("start");
+                IllegalStateException stopFailure = new IllegalStateException("stop");
+                doThrow(startFailure).when(additional).start();
+                doThrow(stopFailure).when(additional).stop();
+
+                assertSame(startFailure, assertThrows(IllegalStateException.class, server::start));
+                assertEquals(List.of(stopFailure), List.of(startFailure.getSuppressed()));
+                verify(primary).stop();
+            }
+        });
+    }
+
+    @Test
+    void destroysPrimaryEvenWhenAdditionalDestroyFails() {
+        runner.withPropertyValues("shenyu.netty.http.additional-http-port=0").run(context -> {
+            NettyReactiveWebServerFactory factory = context.getBean(NettyReactiveWebServerFactory.class);
+            configureSsl(factory);
+            try (MockedConstruction<NettyWebServer> listeners = mockConstruction(NettyWebServer.class)) {
+                WebServer server = factory.getWebServer(echoHandler());
+                IllegalStateException failure = new IllegalStateException("destroy");
+                doThrow(failure).when(listeners.constructed().get(1)).destroy();
+                assertSame(failure, assertThrows(IllegalStateException.class, server::destroy));
+                verify(listeners.constructed().get(0)).destroy();
+            }
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void gracefulShutdownRetainsActiveResultUntilOtherListenerFinishes(final int active) {
+        runner.withPropertyValues("shenyu.netty.http.additional-http-port=0").run(context -> {
+            NettyReactiveWebServerFactory factory = context.getBean(NettyReactiveWebServerFactory.class);
+            configureSsl(factory);
+            try (MockedConstruction<NettyWebServer> listeners = mockConstruction(NettyWebServer.class)) {
+                WebServer server = factory.getWebServer(echoHandler());
+                GracefulShutdownCallback completion = mock(GracefulShutdownCallback.class);
+                server.shutDownGracefully(completion);
+                ArgumentCaptor<GracefulShutdownCallback> callbacks = ArgumentCaptor.forClass(GracefulShutdownCallback.class);
+                verify(listeners.constructed().get(active)).shutDownGracefully(callbacks.capture());
+                callbacks.getValue().shutdownComplete(GracefulShutdownResult.REQUESTS_ACTIVE);
+                verifyNoInteractions(completion);
+                verify(listeners.constructed().get(1 - active)).shutDownGracefully(callbacks.capture());
+                callbacks.getValue().shutdownComplete(GracefulShutdownResult.IDLE);
+                verify(completion).shutdownComplete(GracefulShutdownResult.REQUESTS_ACTIVE);
             }
         });
     }
