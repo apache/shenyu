@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.transport;
 
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -358,6 +359,57 @@ class NettyAiProxyTransportIntegrationTest {
                 .verify();
         assertTrue(emittedFirstChunk.get());
         assertTrue(upstreamCancelled.await(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void reusesConnectionAfterChatDoneAndHttpEnd() {
+        final AtomicReference<String> firstConnection = new AtomicReference<>();
+        final AtomicReference<String> secondConnection = new AtomicReference<>();
+        final String done = "data: [DONE]\n\n";
+        server = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((request, response) -> {
+                    captureConnection(response, "/first".equals(request.uri()) ? firstConnection : secondConnection);
+                    response.header(HttpHeaders.CONTENT_TYPE, MediaType.TEXT_EVENT_STREAM_VALUE);
+                    return request.receive().then(response.chunkedTransfer(true)
+                            .sendString(Flux.just("data: {}\n\n", done)).then());
+                }).bindNow();
+        final NettyAiProxyTransport transport = transport(defaultProperties());
+        final OpenAiChat chat = new OpenAiChat();
+        for (String path : List.of("/first", "/second")) {
+            StepVerifier.create(transport.execute(request(path))
+                            .flatMapMany(response -> asStrings(chat.encodeResponse(response, true))))
+                    .expectNext("data: {}\n\n", done)
+                    .expectComplete().verify(Duration.ofSeconds(5));
+        }
+        assertSameConnection(firstConnection.get(), secondConnection.get());
+    }
+
+    @Test
+    void cancelsStalledHttpBodyAfterChatDoneAndReleasesPoolSlot() throws InterruptedException {
+        final AtomicReference<String> stalledConnection = new AtomicReference<>();
+        final AtomicReference<String> nextConnection = new AtomicReference<>();
+        final CountDownLatch cancelled = new CountDownLatch(1);
+        final String done = "data: [DONE]\n\n";
+        server = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((request, response) -> {
+                    if ("/stalled".equals(request.uri())) {
+                        captureConnection(response, stalledConnection);
+                        response.header(HttpHeaders.CONTENT_TYPE, MediaType.TEXT_EVENT_STREAM_VALUE);
+                        return response.chunkedTransfer(true)
+                                .sendString(Flux.just(done).concatWith(Flux.never()).doOnCancel(cancelled::countDown));
+                    }
+                    captureConnection(response, nextConnection);
+                    return response.sendString(Mono.just("ok"));
+                }).bindNow();
+        final NettyAiProxyTransport transport = transport(defaultProperties());
+        final OpenAiChat chat = new OpenAiChat();
+        StepVerifier.create(transport.execute(request("/stalled"))
+                        .flatMapMany(response -> asStrings(chat.encodeResponse(response, true))))
+                .expectNext(done)
+                .expectComplete().verify(Duration.ofSeconds(1));
+        assertTrue(cancelled.await(5, TimeUnit.SECONDS));
+        assertEquals("ok", responseBody(transport.execute(request("/complete")).block()));
+        assertDifferentConnections(stalledConnection.get(), nextConnection.get());
     }
 
     @Test
