@@ -268,10 +268,12 @@ public class CachePlugin extends AbstractShenyuPlugin {
                 return;
             }
             final byte[] packet = response.get().encode();
-            storeCache(packet);
-            if (Objects.nonNull(fill)) {
-                fill.complete(Optional.of(packet));
+            // Claim the fill before storing: a leader released after the fill timeout must not overwrite
+            // a fresher entry a newer fill already cached, although its own caller still gets this response.
+            if (Objects.nonNull(fill) && !fill.complete(Optional.of(packet))) {
+                return;
             }
+            storeCache(packet);
         }
 
         private void releaseFill() {

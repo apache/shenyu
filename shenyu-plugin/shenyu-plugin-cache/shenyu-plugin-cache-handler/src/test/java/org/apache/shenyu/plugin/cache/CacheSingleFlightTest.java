@@ -436,6 +436,51 @@ class CacheSingleFlightTest {
         }
     }
 
+    @Test
+    void testExpiredLeaderDoesNotOverwriteNewerCacheEntry() throws Exception {
+        Singleton.INST.single(ResponseSingleFlight.class, new ResponseSingleFlight(64, 64, 1000L, 100L, 1048576L));
+        Sinks.One<Void> gate = Sinks.one();
+        CountDownLatch leaderStarted = new CountDownLatch(1);
+        CountDownLatch leaderFinished = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        ShenyuPluginChain chain = exchange -> {
+            int call = calls.incrementAndGet();
+            exchange.getResponse().getHeaders().setContentType(MediaType.APPLICATION_JSON);
+            if (call == 1) {
+                leaderStarted.countDown();
+                return gate.asMono().then(write(exchange, "v1"));
+            }
+            return write(exchange, "v2");
+        };
+        MockServerWebExchange leader = request();
+        Disposable leaderSubscription = execute(leader, chain)
+                .subscribe(ignored -> { }, error -> leaderFinished.countDown(), leaderFinished::countDown);
+        try {
+            assertTrue(leaderStarted.await(5, TimeUnit.SECONDS));
+            // Let the leader outlive the fill timeout, so the next request sweeps its fill and caches v2.
+            Thread.sleep(250L);
+            MockServerWebExchange second = request();
+            StepVerifier.create(execute(second, chain)).verifyComplete();
+            assertEquals("v2", second.getResponse().getBodyAsString().block());
+
+            MockServerWebExchange hitBefore = request();
+            StepVerifier.create(execute(hitBefore, chain)).verifyComplete();
+            assertEquals("v2", hitBefore.getResponse().getBodyAsString().block());
+            assertEquals(2, calls.get());
+
+            gate.tryEmitEmpty();
+            assertTrue(leaderFinished.await(5, TimeUnit.SECONDS));
+            assertEquals("v1", leader.getResponse().getBodyAsString().block());
+
+            MockServerWebExchange hitAfter = request();
+            StepVerifier.create(execute(hitAfter, chain)).verifyComplete();
+            assertEquals("v2", hitAfter.getResponse().getBodyAsString().block());
+            assertEquals(2, calls.get());
+        } finally {
+            leaderSubscription.dispose();
+        }
+    }
+
     private Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
         return plugin.doExecute(exchange, chain, selector, rule);
     }

@@ -143,17 +143,26 @@ public final class ResponseSingleFlight {
      *
      * @param fill the owned fill
      * @param packet the encoded response, empty when the response cannot be reused
+     * @return true when this call published the packet, false when the fill had already been released
+     *         or had outlived the fill timeout and its packet must no longer be stored
      */
-    public void complete(final Fill fill, final Optional<byte[]> packet) {
+    public boolean complete(final Fill fill, final Optional<byte[]> packet) {
         if (!fill.finished.compareAndSet(false, true)) {
-            return;
+            return false;
         }
-        final Optional<byte[]> shared = maxResponseBytes <= 0
+        // A leader that outlived the fill timeout may have been superseded by a newer fill that already
+        // cached a fresher response, so its packet is dropped instead of rolling the entry back. The
+        // deadline is checked here as well as in expireStale(), which only runs when a later request
+        // reaches this coordinator.
+        final boolean expired = packet.isPresent()
+                && System.nanoTime() - fill.createdAtNanos > Duration.ofMillis(fillTimeoutMillis).toNanos();
+        final Optional<byte[]> shared = expired || maxResponseBytes <= 0
                 ? Optional.empty()
                 : packet.filter(bytes -> bytes.length <= maxResponseBytes);
         // Publish before releasing the key so a request arriving in between still replays this fill.
         fill.signal.tryEmitValue(shared);
         fills.remove(fill.key, fill);
+        return !expired;
     }
 
     /**
@@ -203,9 +212,11 @@ public final class ResponseSingleFlight {
          * Publish a reusable response packet and release the key.
          *
          * @param packet the encoded response, empty when the response cannot be reused
+         * @return true when the packet was published and may be stored, false when this fill was
+         *         already released or expired and a newer fill may have cached a fresher response
          */
-        public void complete(final Optional<byte[]> packet) {
-            owner.complete(this, packet);
+        public boolean complete(final Optional<byte[]> packet) {
+            return owner.complete(this, packet);
         }
 
         /**
