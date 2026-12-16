@@ -268,9 +268,13 @@ public class CachePlugin extends AbstractShenyuPlugin {
                 return;
             }
             final byte[] packet = response.get().encode();
-            // Claim the fill before storing: a leader released after the fill timeout must not overwrite
-            // a fresher entry a newer fill already cached, although its own caller still gets this response.
-            if (Objects.nonNull(fill) && !fill.complete(Optional.of(packet))) {
+            if (Objects.nonNull(fill)) {
+                // Claim the fill first, so a leader released after the fill timeout does not store and
+                // overwrite a fresher entry a newer fill already cached, although its own caller still
+                // gets this response. Start the cache write before notifying followers: a follower that
+                // cannot replay this packet can run synchronously inside the notification, fill the key
+                // itself and cache a fresher entry, which this leader must not overwrite afterwards.
+                fill.complete(Optional.of(packet), () -> storeCache(packet));
                 return;
             }
             storeCache(packet);

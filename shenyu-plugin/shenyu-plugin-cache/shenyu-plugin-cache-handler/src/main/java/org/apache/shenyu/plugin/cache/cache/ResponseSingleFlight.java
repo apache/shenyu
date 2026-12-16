@@ -147,6 +147,26 @@ public final class ResponseSingleFlight {
      *         or had outlived the fill timeout and its packet must no longer be stored
      */
     public boolean complete(final Fill fill, final Optional<byte[]> packet) {
+        return complete(fill, packet, () -> { });
+    }
+
+    /**
+     * Publish a reusable response packet and release the key, starting the cache write first.
+     *
+     * <p>The claim is atomic: only the first call takes effect, and a fill that outlived the fill
+     * timeout is expired, so {@code beforeNotify} does not run for it and its packet is not stored.
+     * Otherwise {@code beforeNotify} runs after the claim and before followers are notified. That
+     * order matters because a follower that cannot replay the packet, for example when it exceeds
+     * the sharing limit, can run synchronously inside the notification, fill the key itself and
+     * cache a fresher entry; a leader storing only after notifying would overwrite that entry.</p>
+     *
+     * @param fill the owned fill
+     * @param packet the encoded response, empty when the response cannot be reused
+     * @param beforeNotify started once the fill is claimed and before followers are notified
+     * @return true when this call published the packet, false when the fill had already been released
+     *         or had outlived the fill timeout and its packet must no longer be stored
+     */
+    public boolean complete(final Fill fill, final Optional<byte[]> packet, final Runnable beforeNotify) {
         if (!fill.finished.compareAndSet(false, true)) {
             return false;
         }
@@ -159,9 +179,15 @@ public final class ResponseSingleFlight {
         final Optional<byte[]> shared = expired || maxResponseBytes <= 0
                 ? Optional.empty()
                 : packet.filter(bytes -> bytes.length <= maxResponseBytes);
-        // Publish before releasing the key so a request arriving in between still replays this fill.
-        fill.signal.tryEmitValue(shared);
-        fills.remove(fill.key, fill);
+        try {
+            if (!expired) {
+                beforeNotify.run();
+            }
+        } finally {
+            // Publish before releasing the key so a request arriving in between still replays this fill.
+            fill.signal.tryEmitValue(shared);
+            fills.remove(fill.key, fill);
+        }
         return !expired;
     }
 
@@ -217,6 +243,18 @@ public final class ResponseSingleFlight {
          */
         public boolean complete(final Optional<byte[]> packet) {
             return owner.complete(this, packet);
+        }
+
+        /**
+         * Publish a reusable response packet and release the key, starting the cache write first.
+         *
+         * @param packet the encoded response, empty when the response cannot be reused
+         * @param beforeNotify started once the fill is claimed and before followers are notified
+         * @return true when the packet was published and may be stored, false when this fill was
+         *         already released or expired and a newer fill may have cached a fresher response
+         */
+        public boolean complete(final Optional<byte[]> packet, final Runnable beforeNotify) {
+            return owner.complete(this, packet, beforeNotify);
         }
 
         /**

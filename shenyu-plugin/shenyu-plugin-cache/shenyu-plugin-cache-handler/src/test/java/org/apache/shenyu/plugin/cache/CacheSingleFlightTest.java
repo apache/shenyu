@@ -245,6 +245,14 @@ class CacheSingleFlightTest {
 
             assertEquals(2, calls.get());
             assertEquals("fast", follower.getResponse().getBodyAsString().block());
+
+            // The follower's entry must survive the leader finishing within its timeout: the leader
+            // starts its cache write before notifying followers, so it cannot overwrite the fresher
+            // entry the follower cached while handling the unshareable packet.
+            MockServerWebExchange hit = request();
+            StepVerifier.create(execute(hit, chain)).verifyComplete();
+            assertEquals(2, calls.get());
+            assertEquals("fast", hit.getResponse().getBodyAsString().block());
         } finally {
             leaderSubscription.dispose();
         }
