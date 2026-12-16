@@ -157,10 +157,8 @@ public class SwaggerDocParser implements DocParser {
         if (Objects.nonNull(docInfo.get("description"))) {
             docItem.setDescription(docInfo.get("description").getAsString());
         }
-        docItem.setConsumes(GsonUtils.getGson().fromJson(docInfo.getAsJsonArray("consumes"), new TypeToken<List<String>>() {
-        }.getType()));
-        docItem.setProduces(GsonUtils.getGson().fromJson(docInfo.getAsJsonArray("produces"), new TypeToken<List<String>>() {
-        }.getType()));
+        docItem.setConsumes(readMediaTypes(docInfo, docRoot, version, "consumes"));
+        docItem.setProduces(readMediaTypes(docInfo, docRoot, version, "produces"));
 
         if (Objects.nonNull(docInfo.get("multiple"))) {
             docItem.setMultiple(true);
@@ -180,6 +178,14 @@ public class SwaggerDocParser implements DocParser {
         List<DocParameter> responseParameterList = this.buildResponseParameterList(docInfo, docRoot, version);
         docItem.setResponseParameters(responseParameterList);
         return docItem;
+    }
+
+    private List<String> readMediaTypes(final JsonObject operation, final JsonObject document,
+                                        final SwaggerVersion version, final String field) {
+        // An explicit empty operation list clears the Swagger 2 document default.
+        final JsonObject source = version == SwaggerVersion.V2 && !operation.has(field) ? document : operation;
+        return GsonUtils.getGson().fromJson(source.getAsJsonArray(field), new TypeToken<List<String>>() {
+        }.getType());
     }
 
     protected String buildModuleName(final JsonObject docInfo, final JsonObject docRoot, final String basePath) {

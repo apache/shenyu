@@ -24,6 +24,9 @@ provider implementations describe their own formats and service behavior.
 
 ## Developer entry points
 
+For metrics, audit records, and their coverage, see the
+[AI Proxy observability guide](../../../docs/ai-proxy-observability.md).
+
 The built-in implementations are the extension references:
 
 | Task | Start here | What to learn |
