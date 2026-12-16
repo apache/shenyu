@@ -154,6 +154,10 @@ public class HttpSyncDataService implements SyncDataService {
     private void start() {
         // It could be initialized multiple times, so you need to control that.
         if (RUNNING.compareAndSet(false, true)) {
+            // The admin checks the access token, so the token has to be there before the first
+            // fetch. The login is bounded by its own budget and does not block the construction
+            // of the token manager.
+            this.accessTokenManager.login();
             // fetch all group configs.
             this.fetchGroupConfig(ConfigGroupEnum.values());
             int threadSize = serverList.size();
