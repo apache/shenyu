@@ -22,6 +22,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Default diagnostic sink. A deployment can replace it without changing agent traffic boundaries.
@@ -51,21 +52,32 @@ public interface AgentInvocationAuditConsumer {
                 event.getDecision(), event.getOutcome(), event.getReason(), event.getHttpStatus().orElse(null), event.getAttempt().orElse(null),
                 event.getElapsedMillis(), event.getProvider().orElse(null), event.getClientProtocol().orElse(null),
                 event.getTargetProtocol().orElse(null), event.getRequestedModel().orElse(null), event.getResolvedModel().orElse(null),
-                event.getUsage().orElse(null), event.getUsageTotals().orElse(null), routeFields, retryCountPrefix(event), event.getTimestamp());
+                event.getUsage().orElse(null), event.getUsageTotals().orElse(null), routeFields, optionalPrefix(event), event.getTimestamp());
     }
 
     /**
-     * Render the retry count only when the record actually carries one. An observed zero is a real
-     * fact and is printed; an unobserved count is absent and is left out entirely.
+     * Render the optional facts only when the record actually carries them. A fact that was not
+     * observed stays absent and is left out entirely, so an absent fact is never read as a zero.
      *
-     * <p>The count is printed before the timestamp, so that the fields a record always carries
-     * keep their fixed trailing position and a record without a count still ends with the
-     * timestamp.</p>
+     * <p>The facts are printed before the timestamp, so that the fields a record always carries
+     * keep their fixed trailing position and a record without an optional fact still ends with
+     * the timestamp.</p>
      *
      * @param event audit record
-     * @return the leading retry count fragment, or an empty string
+     * @return the leading optional fragment, or an empty string
      */
-    private static String retryCountPrefix(final AgentInvocationAuditEvent event) {
-        return event.getRetryCount().map(count -> "retryCount=" + count + " ").orElse("");
+    private static String optionalPrefix(final AgentInvocationAuditEvent event) {
+        final StringBuilder prefix = new StringBuilder();
+        event.getRetryCount().ifPresent(count -> prefix.append("retryCount=").append(count).append(' '));
+        event.getTiming().ifPresent(timing -> {
+            if (Objects.nonNull(timing.headersMillis())) {
+                prefix.append("headersMs=").append(timing.headersMillis()).append(' ');
+            }
+            if (Objects.nonNull(timing.firstByteMillis())) {
+                prefix.append("firstByteMs=").append(timing.firstByteMillis()).append(' ');
+            }
+        });
+        event.getDownstreamFlushMillis().ifPresent(value -> prefix.append("downstreamFlushMs=").append(value).append(' '));
+        return prefix.toString();
     }
 }

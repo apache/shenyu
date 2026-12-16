@@ -75,10 +75,12 @@ class AgentInvocationAuditCollectorTest {
             AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, collector), routed);
             AiRequestObservation.Attempt primary = observation.startAttempt(routed, AiAttemptEvent.Kind.PRIMARY, "openai", "chat", false);
             primary.status(429);
+            primary.firstUpstreamByte();
             primary.finish(SignalType.ON_COMPLETE, null);
             observation.startAttempt(routed, AiAttemptEvent.Kind.RETRY, "openai", "chat", false).status(200);
             observation.finish(SignalType.ON_COMPLETE, 200);
             await().atMost(Duration.ofSeconds(5)).until(() -> messages.size() == 5);
+            assertTrue(messages.get(2).matches(".*logicalModel=assistant modelTarget=target-b modelRoutingRevision=3 headersMs=\\d+ firstByteMs=\\d+ timestamp=\\S+$"));
             assertFalse(messages.get(2).contains("retryCount="));
             assertFalse(messages.get(3).contains("retryCount="));
             assertTrue(messages.get(4).contains("logicalModel=assistant modelTarget=target-b modelRoutingRevision=3 retryCount=1 timestamp="));

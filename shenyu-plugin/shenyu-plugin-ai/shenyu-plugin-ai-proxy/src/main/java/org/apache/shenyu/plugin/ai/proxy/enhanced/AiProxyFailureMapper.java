@@ -75,6 +75,10 @@ final class AiProxyFailureMapper {
             case ACCESS_DENIED -> HttpStatus.FORBIDDEN;
             case ROUTE_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE;
             case PROVIDER, TRANSPORT, PROTOCOL, CONTENT -> HttpStatus.BAD_GATEWAY;
+            // A local refusal keeps the status the gateway reported for that request or
+            // destination before the refusal became knowable.
+            case LOCAL_REQUEST_REJECTION -> HttpStatus.INTERNAL_SERVER_ERROR;
+            case LOCAL_DESTINATION_REJECTION -> HttpStatus.BAD_GATEWAY;
         };
         return response(status);
     }

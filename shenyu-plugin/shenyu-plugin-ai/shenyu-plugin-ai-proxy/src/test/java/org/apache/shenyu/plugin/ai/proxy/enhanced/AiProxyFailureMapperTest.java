@@ -54,7 +54,9 @@ class AiProxyFailureMapperTest {
             case REQUEST -> HttpStatus.BAD_REQUEST;
             case ACCESS_DENIED -> HttpStatus.FORBIDDEN;
             case ROUTE_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE;
-            case CONTENT, PROVIDER, PROTOCOL, TRANSPORT -> HttpStatus.BAD_GATEWAY;
+            case PROVIDER, TRANSPORT, PROTOCOL, CONTENT -> HttpStatus.BAD_GATEWAY;
+            case LOCAL_REQUEST_REJECTION -> HttpStatus.INTERNAL_SERVER_ERROR;
+            case LOCAL_DESTINATION_REJECTION -> HttpStatus.BAD_GATEWAY;
         };
         assertEquals(expected, response.getStatus());
     }
