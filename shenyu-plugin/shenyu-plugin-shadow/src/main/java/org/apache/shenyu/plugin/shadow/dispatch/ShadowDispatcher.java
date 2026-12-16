@@ -78,11 +78,12 @@ public final class ShadowDispatcher implements AutoCloseable {
         this.ruleKey = Objects.requireNonNull(ruleKey);
         this.reporter = Objects.requireNonNull(reporter);
         int concurrency = Math.max(handle.getMaxConcurrent(), MIN_CAPACITY);
-        // Bound both queued and active calls before the multi-producer sink can buffer them.
-        long limit = (long) concurrency + Math.max(handle.getQueueCapacity(), 0);
+        // ShadowHandle keeps one waiting slot even when queueCapacity is zero.
+        long limit = (long) concurrency + Math.max(handle.getQueueCapacity(), MIN_CAPACITY);
         this.capacity = new Semaphore((int) Math.min(limit, Integer.MAX_VALUE));
         AtomicReference<FluxSink<ShadowCall>> emitter = new AtomicReference<>();
         this.subscription = Flux.<ShadowCall>create(emitter::set)
+                // Release before flatMap starts queued work. Closing discards this dispatcher and its private permits.
                 .flatMap(call -> mirror(call).doOnTerminate(capacity::release), concurrency)
                 .subscribe(ignored -> { }, error -> LOG.warn("shadow dispatcher terminated", error));
         this.sink = Objects.requireNonNull(emitter.get());

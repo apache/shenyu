@@ -33,6 +33,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -210,21 +212,33 @@ public final class ShadowDispatcherTest {
         }
     }
 
-    @Test
-    public void testZeroQueueCapacityRejectsOnlyWhileBusy() {
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    public void testZeroQueueCapacityKeepsOneWaitingCall(final int concurrency) {
         Sinks.One<ClientResponse> response = Sinks.one();
-        WebClient client = WebClient.builder().exchangeFunction(request -> response.asMono()).build();
+        AtomicInteger calls = new AtomicInteger();
+        WebClient client = WebClient.builder().exchangeFunction(request -> {
+            calls.incrementAndGet();
+            return response.asMono();
+        }).build();
         ShadowHandle handle = handle();
-        handle.setMaxConcurrent(1);
+        handle.setMaxConcurrent(concurrency);
         handle.setQueueCapacity(0);
         RecordingReporter reporter = new RecordingReporter();
         try (ShadowDispatcher dispatcher = new ShadowDispatcher(client, handle, "rule", reporter)) {
+            for (int i = 0; i < concurrency; i++) {
+                assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            }
             assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
             assertFalse(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
-            response.tryEmitError(new IllegalStateException("failed attempt"));
-            awaitReport(reporter);
+            assertEquals(concurrency, calls.get());
+
+            assertEquals(Sinks.EmitResult.OK, response.tryEmitError(new IllegalStateException("failed attempt")));
+            await().atMost(Duration.ofSeconds(5)).until(() -> reporter.size() == concurrency + 1);
+            assertEquals(concurrency + 1, calls.get());
             assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
-            await().atMost(Duration.ofSeconds(5)).until(() -> reporter.size() == 2);
+            await().atMost(Duration.ofSeconds(5)).until(() -> reporter.size() == concurrency + 2);
+            assertTrue(reporter.snapshot().stream().allMatch(recording -> recording.outcome() == ShadowOutcome.SHADOW_FAILED));
         }
     }
 
