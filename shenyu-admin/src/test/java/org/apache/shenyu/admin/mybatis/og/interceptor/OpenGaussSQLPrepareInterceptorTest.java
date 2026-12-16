@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
@@ -78,6 +79,28 @@ public class OpenGaussSQLPrepareInterceptorTest {
             Locale.setDefault(Locale.forLanguageTag("tr-TR"));
             Assertions.assertDoesNotThrow(() -> new OpenGaussSQLPrepareInterceptor().intercept(invocation));
             Assertions.assertEquals("select \"id\" from items where label = 'Istanbul'", boundSql.getSql());
+        } finally {
+            Locale.setDefault(original);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
+        }
+    }
+
+    @Test
+    @ResourceLock(Resources.LOCALE)
+    public void testPrepareUsesLocaleIndependentSqlForMultilineInsert() {
+        final Locale original = Locale.getDefault();
+        final Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        final Locale format = Locale.getDefault(Locale.Category.FORMAT);
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            final BoundSql boundSql = new BoundSql(new Configuration(),
+                    "INSERT INTO `ITEMS` (ID)\nVALUES (?), (?)", Collections.emptyList(), null);
+            final StatementHandler statementHandler = mock(StatementHandler.class);
+            when(statementHandler.getBoundSql()).thenReturn(boundSql);
+            final StatementHandler wrapped = (StatementHandler) new OpenGaussSQLPrepareInterceptor().plugin(statementHandler);
+            Assertions.assertDoesNotThrow(() -> wrapped.prepare(null, null));
+            Assertions.assertEquals("insert into \"items\" (id)\nvalues (?), (?)", boundSql.getSql());
         } finally {
             Locale.setDefault(original);
             Locale.setDefault(Locale.Category.DISPLAY, display);

@@ -21,6 +21,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.concurrent.MemoryLimitCalculator;
 import org.apache.shenyu.common.constant.Constants;
 
+import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -50,6 +51,8 @@ public class ShenyuConfig {
     
     private ExtPlugin extPlugin = new ExtPlugin();
     
+    private final HttpRequestBudget httpRequestBudget = new HttpRequestBudget();
+
     private Scheduler scheduler = new Scheduler();
     
     private UpstreamCheck upstreamCheck = new UpstreamCheck();
@@ -114,6 +117,14 @@ public class ShenyuConfig {
      */
     public void setNamespace(final String namespace) {
         this.namespace = namespace;
+    }
+
+    /**
+     * Get the ordinary HTTP paths and admission budget for this gateway.
+     * @return local bootstrap policy
+     */
+    public HttpRequestBudget getHttpRequestBudget() {
+        return httpRequestBudget;
     }
 
     /**
@@ -2294,6 +2305,55 @@ public class ShenyuConfig {
          */
         public void setAdmins(final String admins) {
             this.admins = admins;
+        }
+    }
+
+    /** Admission budget for explicitly designated ordinary HTTP ingress paths. */
+    public static final class HttpRequestBudget {
+
+        private long timeoutMillis;
+
+        private Set<String> paths = Set.of();
+
+        /**
+         * Get the configured budget.
+         * @return milliseconds; zero disables admission timing
+         */
+        public long getTimeoutMillis() {
+            return timeoutMillis;
+        }
+
+        /**
+         * Set the budget for one logical request.
+         * @param timeoutMillis nonnegative milliseconds representable on the monotonic clock
+         */
+        public void setTimeoutMillis(final long timeoutMillis) {
+            if (timeoutMillis < 0 || timeoutMillis > Duration.ofNanos(Long.MAX_VALUE).toMillis()) {
+                throw new IllegalArgumentException("HTTP request budget must be a non-negative duration representable in nanoseconds");
+            }
+            this.timeoutMillis = timeoutMillis;
+        }
+
+        /**
+         * Get the selected ingress paths.
+         * @return immutable original raw paths
+         */
+        public Set<String> getPaths() {
+            return paths;
+        }
+
+        /**
+         * Select dedicated ordinary HTTP endpoints before any rewrite or plugin runs.
+         * @param paths exact absolute raw paths without a query or fragment
+         */
+        public void setPaths(final Set<String> paths) {
+            Set<String> selected = Set.copyOf(paths);
+            for (String path : selected) {
+                if (!path.startsWith("/") || !path.equals(URI.create(path).getRawPath()) || path.contains("*")) {
+                    throw new IllegalArgumentException("HTTP request budget requires an exact absolute path: " + path);
+                }
+            }
+            this.paths = selected;
         }
     }
 }

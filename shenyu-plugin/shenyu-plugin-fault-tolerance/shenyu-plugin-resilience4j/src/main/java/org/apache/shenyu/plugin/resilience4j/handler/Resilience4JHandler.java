@@ -41,41 +41,63 @@ public class Resilience4JHandler implements PluginDataHandler {
     
     @Override
     public void handlerSelector(final SelectorData selectorData) {
-        if (!selectorData.getContinued()) {
-            CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE), Resilience4JHandle.newDefaultInstance());
+        String key = defaultRuleKey(selectorData);
+        if (selectorData.getContinued()) {
+            // a selector updated to continued no longer runs its default rule: drop the
+            // handle and the limiter registered under the default key, as removeSelector does
+            evict(key);
+        } else {
+            CACHED_HANDLE.get().cachedHandle(key, Resilience4JHandle.newDefaultInstance());
         }
     }
     
     @Override
     public void removeSelector(final SelectorData selectorData) {
-        CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));
+        // the default rule of a non-continued selector registers a limiter under this key
+        evict(defaultRuleKey(selectorData));
     }
     
     @Override
     public void handlerRule(final RuleData ruleData) {
-        String key = CacheKeyUtils.INST.getKey(ruleData);
-        // resetting the registry on every update is intentional: a rule change must
-        // not keep breaker/bulkhead/limiter state built from the previous handle (#7914)
-        Resilience4JRegistryFactory.remove(key);
         if (StringUtils.isBlank(ruleData.getHandle())) {
             // a cleared (null or blank) handle must evict the previous rule,
             // not leave it cached and enforcing (#7914)
             removeRule(ruleData);
             return;
         }
+        String key = CacheKeyUtils.INST.getKey(ruleData);
         final Resilience4JHandle resilience4JHandle = GsonUtils.getInstance().fromJson(ruleData.getHandle(), Resilience4JHandle.class);
-        CACHED_HANDLE.get().cachedHandle(key, resilience4JHandle);
+        // resetting the registry on every update is intentional: a rule change must
+        // not keep breaker/bulkhead/limiter state built from the previous handle (#7914).
+        // Replacing the handle and resetting under the key's lock (see Resilience4JPlugin)
+        // keeps a request from registering an entry built from the previous handle again
+        CACHED_HANDLE.get().getAllCache().compute(key, (cachedKey, previous) -> {
+            Resilience4JRegistryFactory.remove(cachedKey);
+            return resilience4JHandle;
+        });
     }
 
     @Override
     public void removeRule(final RuleData ruleData) {
-        String key = CacheKeyUtils.INST.getKey(ruleData);
-        Resilience4JRegistryFactory.remove(key);
-        CACHED_HANDLE.get().removeHandle(key);
+        evict(CacheKeyUtils.INST.getKey(ruleData));
     }
 
     @Override
     public String pluginNamed() {
         return PluginEnum.RESILIENCE4J.getName();
+    }
+
+    private static String defaultRuleKey(final SelectorData selectorData) {
+        return CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE);
+    }
+
+    private static void evict(final String key) {
+        // remove the handle and reset the registry under the key's lock: a request registers its entries
+        // under the same lock (see Resilience4JPlugin), so it either registers before this and is reset
+        // here, or finds no handle afterwards and registers nothing
+        CACHED_HANDLE.get().getAllCache().compute(key, (cachedKey, handle) -> {
+            Resilience4JRegistryFactory.remove(cachedKey);
+            return null;
+        });
     }
 }

@@ -45,7 +45,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -191,34 +193,41 @@ public class EurekaInstanceRegisterRepository implements ShenyuInstanceRegisterR
     }
 
     private void compareInstances(final Set<InstanceInfo> previousInstances, final Set<InstanceInfo> currentInstances, final ChangedEventListener listener) {
-        Set<InstanceInfo> addedInstances = currentInstances.stream()
-                .filter(item -> !previousInstances.contains(item))
-                .collect(Collectors.toSet());
-        if (!addedInstances.isEmpty()) {
-            for (InstanceInfo instance : addedInstances) {
-                listener.onEvent(instance.getAppName(), buildUpstreamJsonFromInstance(instance), ChangedEventListener.Event.ADDED);
+        Map<String, InstanceInfo> previousById = new HashMap<>();
+        previousInstances.forEach(instance -> previousById.putIfAbsent(instance.getId(), instance));
+        Set<String> previousAddresses = previousInstances.stream().map(this::addressOf).collect(Collectors.toSet());
+        Set<String> currentAddresses = currentInstances.stream().map(this::addressOf).collect(Collectors.toSet());
+        List<InstanceInfo> removed = new ArrayList<>();
+        for (InstanceInfo current : currentInstances) {
+            InstanceInfo previous = previousById.remove(current.getId());
+            if (Objects.isNull(previous)) {
+                listener.onEvent(current.getAppName(), buildUpstreamJsonFromInstance(current), upsertEvent(previousAddresses, current));
+            } else if (!addressOf(previous).equals(addressOf(current))) {
+                listener.onEvent(current.getAppName(), buildUpstreamJsonFromInstance(current), upsertEvent(previousAddresses, current));
+                removed.add(previous);
+            } else if (!buildUpstreamJsonFromInstance(current).equals(buildUpstreamJsonFromInstance(previous))) {
+                listener.onEvent(current.getAppName(), buildUpstreamJsonFromInstance(current), ChangedEventListener.Event.UPDATED);
             }
         }
+        removed.addAll(previousById.values());
+        for (InstanceInfo previous : removed) {
+            if (currentAddresses.contains(addressOf(previous))) {
+                // The address is still served by a current instance; deleting by url would drop it.
+                continue;
+            }
+            previous.setStatus(InstanceInfo.InstanceStatus.DOWN);
+            listener.onEvent(previous.getAppName(), buildUpstreamJsonFromInstance(previous), ChangedEventListener.Event.DELETED);
+        }
+    }
 
-        Set<InstanceInfo> deletedInstances = previousInstances.stream()
-                .filter(item -> !currentInstances.contains(item))
-                .collect(Collectors.toSet());
-        if (!deletedInstances.isEmpty()) {
-            for (InstanceInfo instance : deletedInstances) {
-                instance.setStatus(InstanceInfo.InstanceStatus.DOWN);
-                listener.onEvent(instance.getAppName(), buildUpstreamJsonFromInstance(instance), ChangedEventListener.Event.DELETED);
-            }
-        }
+    private ChangedEventListener.Event upsertEvent(final Set<String> previousAddresses, final InstanceInfo current) {
+        return previousAddresses.contains(addressOf(current))
+                ? ChangedEventListener.Event.UPDATED
+                : ChangedEventListener.Event.ADDED;
+    }
 
-        Set<InstanceInfo> updatedInstances = currentInstances.stream()
-                .filter(currentInstance -> previousInstances.stream()
-                        .anyMatch(previousInstance -> currentInstance.getInstanceId().equals(previousInstance.getInstanceId()) && !currentInstance.equals(previousInstance)))
-                .collect(Collectors.toSet());
-        if (!updatedInstances.isEmpty()) {
-            for (InstanceInfo instance : updatedInstances) {
-                listener.onEvent(instance.getAppName(), buildUpstreamJsonFromInstance(instance), ChangedEventListener.Event.UPDATED);
-            }
-        }
+    private String addressOf(final InstanceInfo instance) {
+        return instance.getIPAddr() + ":" + instance.getPort();
     }
 
     private String buildUpstreamJsonFromInstance(final InstanceInfo instanceInfo) {
@@ -241,7 +250,7 @@ public class EurekaInstanceRegisterRepository implements ShenyuInstanceRegisterR
         List<InstanceInfo> instances = eurekaClient.getInstancesByVipAddressAndAppName(null, selectKey, true);
         return instances.stream()
                 .map(i -> InstanceEntity.builder()
-                        .appName(i.getAppName()).host(i.getHostName()).port(i.getPort()).uri(getURI(i))
+                        .appName(i.getAppName()).host(i.getIPAddr()).port(i.getPort()).uri(getURI(i))
                         .build()
                 ).collect(Collectors.toList());
     }

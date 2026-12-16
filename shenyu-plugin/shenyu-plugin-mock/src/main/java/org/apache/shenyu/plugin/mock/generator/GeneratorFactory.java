@@ -43,7 +43,7 @@ public final class GeneratorFactory {
      * Regular expression to extract rule content.
      */
     private static final Pattern RULE_CONTENT_PATTERN = Pattern
-            .compile("^\\$\\{(.+?)}$", Pattern.MULTILINE);
+            .compile("^\\$\\{(.+?)}$", Pattern.DOTALL);
 
     private GeneratorFactory() {
     }

@@ -29,6 +29,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
@@ -82,6 +83,28 @@ public class PostgreSQLPrepareInterceptorTest {
             Locale.setDefault(Locale.forLanguageTag("tr-TR"));
             Assertions.assertDoesNotThrow(() -> new PostgreSQLPrepareInterceptor().intercept(invocation));
             Assertions.assertEquals("select \"id\" from items where label = 'Istanbul'", boundSql.getSql());
+        } finally {
+            Locale.setDefault(original);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
+        }
+    }
+
+    @Test
+    @ResourceLock(Resources.LOCALE)
+    public void testPrepareUsesLocaleIndependentSqlForMultilineInsert() {
+        Locale original = Locale.getDefault();
+        Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale format = Locale.getDefault(Locale.Category.FORMAT);
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            BoundSql boundSql = new BoundSql(new Configuration(),
+                    "INSERT INTO `ITEMS` (ID)\nVALUES (?), (?)", Collections.emptyList(), null);
+            StatementHandler statementHandler = mock(StatementHandler.class);
+            when(statementHandler.getBoundSql()).thenReturn(boundSql);
+            StatementHandler wrapped = (StatementHandler) new PostgreSQLPrepareInterceptor().plugin(statementHandler);
+            Assertions.assertDoesNotThrow(() -> wrapped.prepare(null, null));
+            Assertions.assertEquals("insert into \"items\" (id)\nvalues (?), (?)", boundSql.getSql());
         } finally {
             Locale.setDefault(original);
             Locale.setDefault(Locale.Category.DISPLAY, display);
