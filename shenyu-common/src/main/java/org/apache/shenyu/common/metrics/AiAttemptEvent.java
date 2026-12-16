@@ -31,9 +31,11 @@ import org.apache.shenyu.common.dto.AgentRequestContext;
  * @param elapsedMillis monotonic attempt duration
  * @param usage last explicit usage snapshot for this attempt
  * @param completion independent stream evidence and framing; SUCCESS is transport/HTTP outcome only
+ * @param timing timing boundaries observed during this attempt; unobserved boundaries stay absent
  */
 public record AiAttemptEvent(AgentRequestContext context, int attemptNumber, Kind kind, AiAttemptRoute route, boolean streaming,
-                             AiCallOutcome outcome, Integer httpStatus, long elapsedMillis, AiUsage usage, AiStreamCompletion completion) {
+                             AiCallOutcome outcome, Integer httpStatus, long elapsedMillis, AiUsage usage, AiStreamCompletion completion,
+                             AiAttemptTiming timing) {
 
     /**
      * Preserve the existing event constructor with explicitly uninspected stream evidence.
@@ -51,7 +53,7 @@ public record AiAttemptEvent(AgentRequestContext context, int attemptNumber, Kin
     public AiAttemptEvent(final AgentRequestContext context, final int attemptNumber, final Kind kind, final String provider, final String protocol,
                           final boolean streaming, final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis, final AiUsage usage) {
         this(context, attemptNumber, kind, new AiAttemptRoute(provider, protocol, null, null, null),
-                streaming, outcome, httpStatus, elapsedMillis, usage, AiStreamCompletion.NOT_INSPECTED);
+                streaming, outcome, httpStatus, elapsedMillis, usage, AiStreamCompletion.NOT_INSPECTED, AiAttemptTiming.UNOBSERVED);
     }
 
     /**
@@ -73,7 +75,7 @@ public record AiAttemptEvent(AgentRequestContext context, int attemptNumber, Kin
                           final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis, final AiUsage usage,
                           final AiStreamCompletion completion) {
         this(context, attemptNumber, kind, new AiAttemptRoute(provider, protocol, null, null, null),
-                streaming, outcome, httpStatus, elapsedMillis, usage, completion);
+                streaming, outcome, httpStatus, elapsedMillis, usage, completion, AiAttemptTiming.UNOBSERVED);
     }
 
     /**
@@ -91,7 +93,29 @@ public record AiAttemptEvent(AgentRequestContext context, int attemptNumber, Kin
     public AiAttemptEvent(final AgentRequestContext context, final int attemptNumber, final Kind kind,
                           final AiAttemptRoute route, final boolean streaming,
                           final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis, final AiUsage usage) {
-        this(context, attemptNumber, kind, route, streaming, outcome, httpStatus, elapsedMillis, usage, AiStreamCompletion.NOT_INSPECTED);
+        this(context, attemptNumber, kind, route, streaming, outcome, httpStatus, elapsedMillis, usage,
+                AiStreamCompletion.NOT_INSPECTED, AiAttemptTiming.UNOBSERVED);
+    }
+
+    /**
+     * Preserve route-aware callers that observe stream completion evidence.
+     * @param context trusted request
+     * @param attemptNumber attempt sequence
+     * @param kind selection phase
+     * @param route resolved route
+     * @param streaming selected mode
+     * @param outcome outcome
+     * @param httpStatus received status
+     * @param elapsedMillis elapsed time
+     * @param usage observed usage
+     * @param completion independent stream completion evidence
+     */
+    public AiAttemptEvent(final AgentRequestContext context, final int attemptNumber, final Kind kind,
+                          final AiAttemptRoute route, final boolean streaming,
+                          final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis, final AiUsage usage,
+                          final AiStreamCompletion completion) {
+        this(context, attemptNumber, kind, route, streaming, outcome, httpStatus, elapsedMillis, usage,
+                completion, AiAttemptTiming.UNOBSERVED);
     }
 
     /**

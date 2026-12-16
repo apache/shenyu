@@ -17,9 +17,12 @@
 
 package org.apache.shenyu.plugin.resilience4j.handler;
 
+import io.github.resilience4j.ratelimiter.RateLimiter;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.convert.rule.Resilience4JHandle;
 import org.apache.shenyu.plugin.base.cache.CommonHandleCache;
+import org.apache.shenyu.plugin.resilience4j.build.Resilience4JBuilder;
+import org.apache.shenyu.plugin.resilience4j.factory.Resilience4JRegistryFactory;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -121,6 +124,41 @@ public final class Resilience4JHandlerTest {
         Assertions.assertNull(cache.get().obtainHandle("1_remove-null-test"));
     }
 
+    /**
+     * A request served while a rule is being updated must not leave a limiter
+     * built from the previous handle in the registry: the handle is replaced and
+     * the registry entry reset in one step under the key's lock.
+     */
+    @Test
+    public void testHandlerRuleCachesNewHandleBeforeResettingRegistry() {
+        final String key = "1_update-race-test";
+        final Supplier<CommonHandleCache<String, Resilience4JHandle>> cache = Resilience4JHandler.CACHED_HANDLE;
+        Resilience4JHandle previousHandle = new Resilience4JHandle();
+        previousHandle.setLimitForPeriod(3);
+        cache.get().cachedHandle(key, previousHandle);
+        RuleData updatedRule = new RuleData() {
+            @Override
+            public String getHandle() {
+                // a concurrent request is served while the handler reads the new handle
+                limiterOfRequest(key);
+                return super.getHandle();
+            }
+        };
+        updatedRule.setSelectorId("1");
+        updatedRule.setId("update-race-test");
+        updatedRule.setHandle("{\"limitForPeriod\":7}");
+        try {
+            Assertions.assertEquals(3, limiterOfRequest(key).getRateLimiterConfig().getLimitForPeriod());
+            resilience4JHandler.handlerRule(updatedRule);
+            Assertions.assertEquals(7, cache.get().obtainHandle(key).getLimitForPeriod());
+            Assertions.assertEquals(7, limiterOfRequest(key).getRateLimiterConfig().getLimitForPeriod(),
+                    "a request after the update must not get a limiter built from the previous handle");
+        } finally {
+            Resilience4JRegistryFactory.remove(key);
+            cache.get().removeHandle(key);
+        }
+    }
+
     @AfterEach
     public void tearDown() {
         Resilience4JHandler.CACHED_HANDLE.get().removeHandle("1_clear-test");
@@ -131,6 +169,12 @@ public final class Resilience4JHandlerTest {
     @Test
     public void testPluginNamed() {
         Assertions.assertEquals(resilience4JHandler.pluginNamed(), "resilience4j");
+    }
+
+    private static RateLimiter limiterOfRequest(final String key) {
+        // what Resilience4JPlugin and its executor do for a request
+        Resilience4JHandle handle = Resilience4JHandler.CACHED_HANDLE.get().obtainHandle(key);
+        return Resilience4JRegistryFactory.rateLimiter(key, Resilience4JBuilder.build(key, handle).getRateLimiterConfig());
     }
 
 }

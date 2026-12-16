@@ -32,6 +32,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiAttemptExe
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiCallObservationScope;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiExecutionState;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.failure.AiStatusFailureClassifier;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptTracer;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptEventEmitter;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOrchestrator;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiExecutionCoordinator;
@@ -75,9 +76,9 @@ public final class AiProxyEngine {
     private AiProxyEngine(final Builder builder) {
         this.exchangePlanner = new AiExchangePlanner(
                 builder.protocols, builder.providers, builder.routeResolver);
-        AiAttemptExecutor attemptExecutor = new AiAttemptExecutor(builder.transport);
+        AiAttemptExecutor attemptExecutor = new AiAttemptExecutor(builder.transport, builder.tracer);
         AiRetrySettings retrySettings = new AiRetrySettings(builder.retryProperties);
-        this.passthroughExecutor = new AiPassthroughExecutor(builder.transport, builder.retryProperties, retrySettings);
+        this.passthroughExecutor = new AiPassthroughExecutor(builder.transport, builder.retryProperties, retrySettings, builder.tracer);
         AiAttemptEventEmitter eventEmitter = new AiAttemptEventEmitter(builder.attemptListener);
         AiStatusFailureClassifier statusFailureClassifier = new AiStatusFailureClassifier(
                 builder.retryProperties.getCredentialFailureFallback(), builder.protocols);
@@ -174,6 +175,8 @@ public final class AiProxyEngine {
 
         private AiExactResponseCache responseCache;
 
+        private AiAttemptTracer tracer = AiAttemptTracer.noop();
+
         private Builder(final AiProxyProtocolFactory protocols, final AiProxyProviderFactory providers,
                         final AiProtocolRouteResolver routeResolver, final AiProxyTransport transport) {
             this.protocols = Objects.requireNonNull(protocols, "protocols must not be null");
@@ -223,6 +226,17 @@ public final class AiProxyEngine {
          */
         public Builder responseCache(final AiExactResponseCache responseCache) {
             this.responseCache = responseCache;
+            return this;
+        }
+
+        /**
+         * Configure the optional attempt tracer.
+         *
+         * @param tracer attempt tracer, or null to create no span at all
+         * @return this builder
+         */
+        public Builder tracer(final AiAttemptTracer tracer) {
+            this.tracer = AiAttemptTracer.orNoop(tracer);
             return this;
         }
 

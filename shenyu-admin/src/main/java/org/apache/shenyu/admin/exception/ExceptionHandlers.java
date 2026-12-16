@@ -115,6 +115,12 @@ public class ExceptionHandlers {
         return discoveryBadRequest(e.getMessage());
     }
 
+    @ExceptionHandler(DiscoveryCredentialPlaceholderException.class)
+    protected ResponseEntity<ShenyuAdminResult> handleDiscoveryCredentialPlaceholder(final DiscoveryCredentialPlaceholderException e) {
+        LOG.warn("discovery credential placeholder", e);
+        return discoveryBadRequest(e.getMessage());
+    }
+
     private ResponseEntity<ShenyuAdminResult> discoveryBadRequest(final String message) {
         return ResponseEntity.badRequest().body(ShenyuAdminResult.error(HttpStatus.BAD_REQUEST.value(), message));
     }

@@ -28,6 +28,7 @@ import org.apache.shenyu.common.exception.StreamIdleTimeoutException;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
+import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.apache.shenyu.plugin.httpclient.NettyHttpClientPlugin;
 import org.apache.shenyu.plugin.httpclient.ResponseBodyIdleTimeout;
 import org.apache.shenyu.plugin.httpclient.WebClientPlugin;
@@ -184,6 +185,32 @@ class HttpClientStreamIdleTimeoutTest {
         assertEquals(1, attempts.get());
         assertEquals(1L, logs.getAll().lines()
                 .filter(line -> line.contains(exchange.getLogPrefix().trim()) && line.contains("Upstream response body idle timeout")).count());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void streamIdleTimeoutStillAppliesAfterAcceptedEventStreamHeadersReleaseSharedDeadline(final boolean webClient) throws Exception {
+        CompletableFuture<Void> closed = new CompletableFuture<>();
+        start(HttpProtocol.HTTP11, (request, response) -> {
+            if ("/warm".equals(request.uri())) {
+                return response.sendString(Mono.just("ok"));
+            }
+            request.withConnection(connection -> connection.channel().closeFuture().addListener(done -> closed.complete(null)));
+            return response.header(HttpHeaderNames.CONTENT_TYPE, "text/event-stream").chunkedTransfer(true).sendHeaders().then()
+                    .then(Mono.never());
+        });
+        ShenyuPlugin plugin = plugin(webClient);
+        assertEquals("ok", request(plugin, webClient, "/warm", null).block(TEST_TIMEOUT));
+        MockServerWebExchange exchange = exchange(webClient, "/events", 2500L);
+        SharedHttpRequestDeadline shared = new SharedHttpRequestDeadline(exchange, 1500L);
+        exchange.getAttributes().put(SharedHttpRequestDeadline.ATTRIBUTE, shared);
+        Mono<Void> transfer = shared.limit(plugin.execute(exchange, current -> body(current).doOnNext(DataBufferUtils::release).then()));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class, () -> transfer.block(TEST_TIMEOUT));
+        assertEquals(HttpStatus.GATEWAY_TIMEOUT, error.getStatusCode());
+        assertTrue(hasCause(error, StreamIdleTimeoutException.class), error.toString());
+        assertTrue(shared.expired());
+        closed.get(5, TimeUnit.SECONDS);
     }
 
     @ParameterizedTest

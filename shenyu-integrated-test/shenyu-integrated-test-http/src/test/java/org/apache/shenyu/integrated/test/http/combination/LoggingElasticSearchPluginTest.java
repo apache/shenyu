@@ -57,6 +57,8 @@ public class LoggingElasticSearchPluginTest extends AbstractPluginDataInit {
 
     private static final int ELASTICSEARCH_PORT = 9200;
 
+    private static final Duration ELASTICSEARCH_TIMEOUT = Duration.ofSeconds(120);
+
     @BeforeAll
     public static void setup() throws IOException {
         String pluginResult = initPlugin(PluginEnum.LOGGING_ELASTIC_SEARCH.getName(),
@@ -69,16 +71,19 @@ public class LoggingElasticSearchPluginTest extends AbstractPluginDataInit {
 
     @Test
     public void testElasticSearchPlugin() throws Exception {
-        String marker = UUID.randomUUID().toString();
-        String requestPath = LOGGING_ELASTIC_SEARCH_PATH + "?name=" + marker;
-        String result = HttpHelper.INSTANCE.postGateway(requestPath, String.class);
-        assertThat(result, containsString("[post method result]:hi! " + marker + "!"));
-
-        URI expected = URI.create(requestPath);
         try (ElasticsearchTransport transport = new RestClientTransport(
                 RestClient.builder(new HttpHost("localhost", ELASTICSEARCH_PORT)).build(), new JacksonJsonpMapper())) {
             ElasticsearchClient client = new ElasticsearchClient(transport);
-            await().pollInterval(Duration.ofMillis(500)).atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+            await().atMost(ELASTICSEARCH_TIMEOUT).ignoreExceptionsInstanceOf(IOException.class).until(() -> client.ping().value());
+
+            String marker = UUID.randomUUID().toString();
+            String requestPath = LOGGING_ELASTIC_SEARCH_PATH + "?name=" + marker;
+            String result = HttpHelper.INSTANCE.postGateway(requestPath, String.class);
+            assertThat(result, containsString("[post method result]:hi! " + marker + "!"));
+
+            URI expected = URI.create(requestPath);
+            // The same path may already have logs from earlier requests. Wait for this request's document.
+            await().pollInterval(Duration.ofMillis(500)).atMost(ELASTICSEARCH_TIMEOUT).untilAsserted(() -> {
                 SearchResponse<ShenyuRequestLog> response = client.search(search -> search
                         .index(LOG_INDEX).ignoreUnavailable(true).size(1)
                         .query(query -> query.wildcard(wildcard -> wildcard.field("requestUri.keyword").value("*" + marker))),

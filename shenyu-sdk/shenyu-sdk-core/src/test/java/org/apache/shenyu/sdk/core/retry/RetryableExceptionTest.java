@@ -18,9 +18,9 @@
 package org.apache.shenyu.sdk.core.retry;
 
 import org.apache.shenyu.sdk.core.ShenyuRequest;
-import org.junit.Assert;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -40,7 +40,7 @@ public class RetryableExceptionTest {
     
     private RetryableException retryableException;
 
-    @Before
+    @BeforeEach
     public void setUp() {
         Map<String, Collection<String>> headerMap = new HashMap<>();
         headerMap.put("header", Arrays.asList("header1", "header2"));
@@ -58,25 +58,25 @@ public class RetryableExceptionTest {
                     cause,
                     new Date(),
                     request);
-            Assert.assertNotNull(retryableException);
+            Assertions.assertNotNull(retryableException);
             //throw retryableException;
         }
     }
 
     @Test
     public void retryableExceptionTest() {
-        Assert.assertNotNull(retryableException);
+        Assertions.assertNotNull(retryableException);
     }
 
     @Test
     public void retryAfterTest() {
         Date date = retryableException.retryAfter();
-        Assert.assertNotNull(date);
+        Assertions.assertNotNull(date);
     }
 
     @Test
     public void methodTest() {
         ShenyuRequest.HttpMethod httpMethod = retryableException.method();
-        Assert.assertNotNull(httpMethod);
+        Assertions.assertNotNull(httpMethod);
     }
 }
