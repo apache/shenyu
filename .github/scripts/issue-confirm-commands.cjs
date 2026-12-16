@@ -21,7 +21,8 @@ const {
 
 const POLICY_WORKFLOW = 'issue-spec-policy.yml';
 const DEFAULT_BRANCH = 'master';
-const TRIAGE_PERMISSIONS = ['triage', 'write', 'maintain', 'admin'];
+const WRITE_ROLES = ['write', 'maintain', 'admin'];
+const TRIAGE_ROLES = ['triage', ...WRITE_ROLES];
 const MAX_DISPATCHED_PRS = 50;
 
 function parseCommands(body) {
@@ -50,13 +51,24 @@ function hasLabel(issue, labelName) {
     return (issue?.labels ?? []).some(label => String(label?.name ?? '').toLowerCase() === target);
 }
 
+function isTriageCapability(data) {
+    if (!data || typeof data !== 'object') return false;
+    const flags = data.user?.permissions;
+    if (flags && typeof flags === 'object') {
+        return flags.admin === true || flags.maintain === true || flags.push === true || flags.triage === true;
+    }
+    const role = String(data.role_name ?? data.user?.role_name ?? '').toLowerCase();
+    const perm = String(data.permission ?? '').toLowerCase();
+    return WRITE_ROLES.includes(perm) || TRIAGE_ROLES.includes(role);
+}
+
 async function hasTriagePermission({context, github}, login) {
     if (!login) return false;
     const {data} = await github.rest.repos.getCollaboratorPermissionLevel({
         ...context.repo,
         username: login,
     });
-    return TRIAGE_PERMISSIONS.includes(data?.permission);
+    return isTriageCapability(data);
 }
 
 async function listOpenMasterPulls({context, github}) {

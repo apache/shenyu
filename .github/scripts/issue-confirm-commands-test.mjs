@@ -21,6 +21,13 @@ const require = createRequire(import.meta.url);
 const confirm = require('./issue-confirm-commands.cjs');
 const repo = {owner: 'apache', repo: 'shenyu'};
 
+const PERMISSION_RESPONSES = {
+    read: {permission: 'read', role_name: 'read', user: {permissions: {admin: false, maintain: false, push: false, triage: false, pull: true}}},
+    triage: {permission: 'read', role_name: 'triage', user: {permissions: {admin: false, maintain: false, push: false, triage: true, pull: true}}},
+    write: {permission: 'write', role_name: 'committers', user: {permissions: {admin: false, maintain: false, push: true, triage: true, pull: true}}},
+    maintain: {permission: 'write', role_name: 'maintain', user: {permissions: {admin: false, maintain: true, push: true, triage: true, pull: true}}},
+};
+
 function fixture(body, options = {}) {
     const calls = [];
     const issue = {
@@ -47,8 +54,11 @@ function fixture(body, options = {}) {
             comment: {id: 500, body, user: {login: options.actor ?? 'triager'}},
         },
     };
+    const permissionData = options.permissionResponse
+        ?? PERMISSION_RESPONSES[options.permission ?? 'triage']
+        ?? PERMISSION_RESPONSES.read;
     const github = {rest: {
-        repos: {getCollaboratorPermissionLevel: endpoint('permission', {permission: options.permission ?? 'triage'})},
+        repos: {getCollaboratorPermissionLevel: endpoint('permission', permissionData)},
         issues: {
             get: endpoint('get-issue', issue),
             addLabels: endpoint('add-labels', []),
@@ -100,6 +110,11 @@ test('unauthorized users and pull requests cannot run issue confirmation command
     const readUser = fixture('/accept', {permission: 'read'});
     assert.equal((await readUser.run()).reason, 'unauthorized');
     assert.equal(readUser.calls.filter(call => call.name !== 'permission').length, 0);
+
+    const deniedFlags = fixture('/accept', {
+        permissionResponse: {permission: 'read', role_name: 'triage', user: {permissions: {triage: false, push: false}}},
+    });
+    assert.equal((await deniedFlags.run()).reason, 'unauthorized');
 
     const onPr = fixture('/accept', {isPr: true, permission: 'write'});
     assert.equal((await onPr.run()).reason, 'ignored-event');
