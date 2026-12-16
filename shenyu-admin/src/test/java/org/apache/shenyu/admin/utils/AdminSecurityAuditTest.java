@@ -74,7 +74,8 @@ class AdminSecurityAuditTest {
         request.addHeader("Authorization", "secret-token");
         request.setQueryString("password=secret-password");
         request.setContent("secret-body".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        audit.record(AdminSecurityAudit.Reason.RESOURCE_DENIED, request, "actor", "read", "ns", "x\n\"" + "r".repeat(1000));
+        audit.record(request, AdminSecurityAudit.Observation.of(AdminSecurityAudit.Reason.RESOURCE_DENIED,
+                "actor", "read", "ns", "x\n\"" + "r".repeat(1000)));
         String json = events.get(0);
         JsonObject event = JsonParser.parseString(json).getAsJsonObject();
         assertEquals(128, event.get("resource_id").getAsString().length());
@@ -91,13 +92,14 @@ class AdminSecurityAuditTest {
         List<String> events = new ArrayList<>();
         final AdminSecurityAudit audit = new AdminSecurityAudit(time::get, events::add);
         for (int i = 0; i < 1000; i++) {
-            audit.record(AdminSecurityAudit.Reason.REJECTED_TOKEN, null, "unknown", "authenticate", null, null);
+            audit.record(null, unauthenticated(AdminSecurityAudit.Reason.REJECTED_TOKEN));
         }
         assertEquals(AdminSecurityAudit.FAILURE_LIMIT, events.size());
         time.addAndGet(TimeUnit.SECONDS.toNanos(1));
-        audit.record(AdminSecurityAudit.Reason.REJECTED_TOKEN, null, "unknown", "authenticate", null, null);
+        audit.record(null, unauthenticated(AdminSecurityAudit.Reason.REJECTED_TOKEN));
         assertEquals(990, JsonParser.parseString(events.get(10)).getAsJsonObject().get("suppressed_since_previous").getAsInt());
-        audit.record(AdminSecurityAudit.Reason.ACTION_DENIED, null, "actor", "read", null, null);
+        audit.record(null, AdminSecurityAudit.Observation.of(AdminSecurityAudit.Reason.ACTION_DENIED,
+                "actor", "read", null, null));
         assertEquals(12, events.size());
     }
 
@@ -114,7 +116,7 @@ class AdminSecurityAuditTest {
                     try {
                         start.await();
                         for (int i = 0; i < 1000; i++) {
-                            audit.record(AdminSecurityAudit.Reason.MISSING_TOKEN, null, "unknown", "authenticate", null, null);
+                            audit.record(null, unauthenticated(AdminSecurityAudit.Reason.MISSING_TOKEN));
                         }
                     } catch (InterruptedException ex) {
                         Thread.currentThread().interrupt();
@@ -141,7 +143,7 @@ class AdminSecurityAuditTest {
         final String id = AdminSecurityAudit.requestId(request);
         TransactionSynchronizationManager.initSynchronization();
         TransactionSynchronizationManager.setActualTransactionActive(true);
-        audit.revoked(request, "admin-id", "target-id");
+        audit.revoked(request, "admin-id", AdminSecurityAudit.ACTION_REVOKE_TOKENS, "target-id");
         assertTrue(events.isEmpty());
         TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
         JsonObject event = JsonParser.parseString(events.get(0)).getAsJsonObject();
@@ -158,7 +160,7 @@ class AdminSecurityAuditTest {
         final AdminSecurityAudit audit = new AdminSecurityAudit(() -> 0, events::add);
         TransactionSynchronizationManager.initSynchronization();
         TransactionSynchronizationManager.setActualTransactionActive(true);
-        audit.revoked(null, "admin-id", "target-id");
+        audit.revoked(null, "admin-id", AdminSecurityAudit.ACTION_REVOKE_TOKENS, "target-id");
         TransactionSynchronizationManager.getSynchronizations().forEach(s -> s.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
         assertTrue(events.isEmpty());
     }
@@ -170,14 +172,14 @@ class AdminSecurityAuditTest {
         TransactionTemplate transaction = new TransactionTemplate(new DataSourceTransactionManager(
                 new DriverManagerDataSource("jdbc:h2:mem:admin_security_audit", "sa", "")));
         transaction.execute(status -> {
-            audit.revoked(null, "actor", "rolled-back-user");
+            audit.revoked(null, "actor", AdminSecurityAudit.ACTION_RESET_PASSWORD, "rolled-back-user");
             assertTrue(events.isEmpty());
             status.setRollbackOnly();
             return null;
         });
         assertTrue(events.isEmpty());
         transaction.execute(status -> {
-            audit.revoked(null, "actor", "committed-user");
+            audit.revoked(null, "actor", AdminSecurityAudit.ACTION_RESET_PASSWORD, "committed-user");
             assertTrue(events.isEmpty());
             return null;
         });
@@ -187,11 +189,32 @@ class AdminSecurityAuditTest {
     }
 
     @Test
+    void revocationRecordsTheCredentialOperationThatOwnsIt() {
+        List<String> events = new ArrayList<>();
+        final AdminSecurityAudit audit = new AdminSecurityAudit(() -> 0, events::add);
+        audit.revoked(null, "actor", AdminSecurityAudit.ACTION_CHANGE_PASSWORD, "self-service-user");
+        audit.revoked(null, "actor", AdminSecurityAudit.ACTION_RESET_PASSWORD, "reset-user");
+        audit.revoked(null, "actor", AdminSecurityAudit.ACTION_REVOKE_TOKENS, "revoked-user");
+        List<String> actions = new ArrayList<>();
+        for (String event : events) {
+            actions.add(JsonParser.parseString(event).getAsJsonObject().get("action").getAsString());
+        }
+        assertEquals(List.of(AdminSecurityAudit.ACTION_CHANGE_PASSWORD,
+                AdminSecurityAudit.ACTION_RESET_PASSWORD,
+                AdminSecurityAudit.ACTION_REVOKE_TOKENS), actions);
+    }
+
+    private static AdminSecurityAudit.Observation unauthenticated(final AdminSecurityAudit.Reason reason) {
+        return AdminSecurityAudit.Observation.of(reason, AdminSecurityAudit.UNKNOWN, AdminSecurityAudit.ACTION_AUTHENTICATE, null, null);
+    }
+
+    @Test
     void sinkFailureDoesNotChangeTheBusinessOutcome() {
         final AdminSecurityAudit audit = new AdminSecurityAudit(() -> 0, event -> {
             throw new IllegalStateException("unavailable sink");
         });
-        assertDoesNotThrow(() -> audit.record(AdminSecurityAudit.Reason.ACTION_DENIED, null, "actor", "read", null, null));
-        assertDoesNotThrow(() -> audit.revoked(null, "actor", "target"));
+        assertDoesNotThrow(() -> audit.record(null, AdminSecurityAudit.Observation.of(AdminSecurityAudit.Reason.ACTION_DENIED,
+                "actor", "read", null, null)));
+        assertDoesNotThrow(() -> audit.revoked(null, "actor", AdminSecurityAudit.ACTION_REVOKE_TOKENS, "target"));
     }
 }

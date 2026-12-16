@@ -46,7 +46,37 @@ public final class AdminSecurityAudit {
 
     public static final String REQUEST_ID_HEADER = "X-Shenyu-Admin-Request-Id";
 
+    /**
+     * Action identifier recorded when an administrative token revocation succeeds.
+     */
+    public static final String ACTION_REVOKE_TOKENS = "revoke_tokens";
+
+    /**
+     * Action identifier recorded when an administrative password reset succeeds.
+     */
+    public static final String ACTION_RESET_PASSWORD = "reset_password";
+
+    /**
+     * Action identifier recorded when a self-service password change succeeds.
+     */
+    public static final String ACTION_CHANGE_PASSWORD = "change_password";
+
+    /**
+     * Action identifier recorded for authentication attempts.
+     */
+    public static final String ACTION_AUTHENTICATE = "authenticate";
+
     static final int FAILURE_LIMIT = 10;
+
+    /**
+     * Bound, in characters, applied to every explicit identity field that reaches the audit log.
+     */
+    static final int MAX_FIELD_LENGTH = 128;
+
+    /**
+     * Placeholder used when an optional identity field is absent.
+     */
+    static final String UNKNOWN = "unknown";
 
     private static final String REQUEST_ID = AdminSecurityAudit.class.getName() + ".requestId";
 
@@ -153,7 +183,7 @@ public final class AdminSecurityAudit {
             }
             request.setAttribute(DENIAL_RECORDED, Boolean.TRUE);
         }
-        INSTANCE.record(reason, request, actor(), action, namespace, resource);
+        INSTANCE.record(request, Observation.of(reason, actor(), action, namespace, resource));
     }
 
     /**
@@ -163,21 +193,23 @@ public final class AdminSecurityAudit {
      * @param reason bounded failure category
      */
     public static void authenticationFailed(final HttpServletRequest request, final Reason reason) {
-        INSTANCE.record(reason, Objects.nonNull(request) ? request : currentRequest(), "unknown", "authenticate", null, null);
+        INSTANCE.record(Objects.nonNull(request) ? request : currentRequest(),
+                Observation.of(reason, UNKNOWN, ACTION_AUTHENTICATE, null, null));
     }
 
     /**
      * Record successful token-version revocation only after its transaction commits.
      * Identity is captured now, before transaction callbacks can lose servlet/Shiro context.
      *
+     * @param action the credential operation that revoked the tokens
      * @param userId target dashboard account ID
      */
-    public static void credentialsRevoked(final String userId) {
-        INSTANCE.revoked(currentRequest(), actor(), userId);
+    public static void credentialsRevoked(final String action, final String userId) {
+        INSTANCE.revoked(currentRequest(), actor(), action, userId);
     }
 
-    void revoked(final HttpServletRequest request, final String actorId, final String userId) {
-        Map<String, Object> event = event(Reason.CREDENTIAL_REVOKED, request, actorId, "revoke_tokens", null, userId);
+    void revoked(final HttpServletRequest request, final String actorId, final String action, final String userId) {
+        Map<String, Object> event = event(Observation.of(Reason.CREDENTIAL_REVOKED, actorId, action, null, userId), request);
         if (TransactionSynchronizationManager.isActualTransactionActive() && TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
@@ -190,29 +222,27 @@ public final class AdminSecurityAudit {
         }
     }
 
-    void record(final Reason reason, final HttpServletRequest request, final String actorId, final String action,
-                final String namespace, final String resource) {
-        long suppressed = budgets.get(reason).acquire(clock.getAsLong());
+    void record(final HttpServletRequest request, final Observation observation) {
+        long suppressed = budgets.get(observation.reason).acquire(clock.getAsLong());
         if (suppressed < 0) {
             return;
         }
-        Map<String, Object> event = event(reason, request, actorId, action, namespace, resource);
+        Map<String, Object> event = event(observation, request);
         event.put("suppressed_since_previous", suppressed);
         emit(event);
     }
 
-    private Map<String, Object> event(final Reason reason, final HttpServletRequest request, final String actorId,
-                                      final String action, final String namespace, final String resource) {
+    private Map<String, Object> event(final Observation observation, final HttpServletRequest request) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("schema", 1);
         result.put("timestamp_ms", System.currentTimeMillis());
         result.put("request_id", requestId(request));
-        result.put("actor_id", bounded(actorId));
-        result.put("action", bounded(Objects.nonNull(action) ? action : route(request)));
-        result.put("namespace_id", bounded(namespace));
-        result.put("resource_id", bounded(resource));
-        result.put("outcome", reason == Reason.CREDENTIAL_REVOKED ? "success" : "denied");
-        result.put("reason", reason.name());
+        result.put("actor_id", bounded(observation.actorId));
+        result.put("action", bounded(Objects.nonNull(observation.action) ? observation.action : route(request)));
+        result.put("namespace_id", bounded(observation.namespace));
+        result.put("resource_id", bounded(observation.resource));
+        result.put("outcome", observation.reason == Reason.CREDENTIAL_REVOKED ? "success" : "denied");
+        result.put("reason", observation.reason.name());
         return result;
     }
 
@@ -226,7 +256,7 @@ public final class AdminSecurityAudit {
     }
 
     private static String bounded(final String value) {
-        return Objects.isNull(value) ? "unknown" : value.substring(0, Math.min(value.length(), 128));
+        return Objects.isNull(value) ? UNKNOWN : value.substring(0, Math.min(value.length(), MAX_FIELD_LENGTH));
     }
 
     private static HttpServletRequest currentRequest() {
@@ -241,15 +271,15 @@ public final class AdminSecurityAudit {
         if (Objects.nonNull(subject) && subject.isAuthenticated() && subject.getPrincipal() instanceof UserInfo) {
             return ((UserInfo) subject.getPrincipal()).getUserId();
         }
-        return "unknown";
+        return UNKNOWN;
     }
 
     private static String route(final HttpServletRequest request) {
         if (Objects.isNull(request)) {
-            return "unknown";
+            return UNKNOWN;
         }
         Object pattern = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
-        return pattern instanceof String ? (String) pattern : "unknown";
+        return pattern instanceof String ? (String) pattern : UNKNOWN;
     }
 
     /**
@@ -264,6 +294,36 @@ public final class AdminSecurityAudit {
         RESOURCE_DENIED,
         SERVICE_IDENTITY_DENIED,
         CREDENTIAL_REVOKED
+    }
+
+    /**
+     * Immutable observation fields of one audit record.
+     */
+    static final class Observation {
+
+        private final Reason reason;
+
+        private final String actorId;
+
+        private final String action;
+
+        private final String namespace;
+
+        private final String resource;
+
+        private Observation(final Reason reason, final String actorId, final String action,
+                            final String namespace, final String resource) {
+            this.reason = reason;
+            this.actorId = actorId;
+            this.action = action;
+            this.namespace = namespace;
+            this.resource = resource;
+        }
+
+        static Observation of(final Reason reason, final String actorId, final String action,
+                              final String namespace, final String resource) {
+            return new Observation(reason, actorId, action, namespace, resource);
+        }
     }
 
     private static final class Budget {

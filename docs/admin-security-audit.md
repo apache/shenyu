@@ -9,7 +9,9 @@ status/response bodies, and does not turn namespaces into hard tenant boundaries
 The logger `org.apache.shenyu.admin.security.audit` emits one JSON object per line.
 Schema version 1 contains `timestamp_ms`, `request_id`, `actor_id`, `action`,
 `namespace_id`, `resource_id`, `outcome` and a fixed `reason` category.
-Missing context is `unknown`, not an identity inferred from a rejected JWT.
+Missing context is `unknown`, not an identity inferred from a rejected JWT. A
+successful credential operation reports the operation that owned it, so a password
+reset is not filed as a token revocation.
 The actor is the authenticated Shiro principal's immutable dashboard user ID;
 configured service accounts use that same ID, not a caller-supplied service name.
 Resource and namespace IDs identify the attempted target; a denied target is not
@@ -23,7 +25,7 @@ proof that the object exists or is visible to the caller.
 | `DataPermissionCheckerImpl` | `NAMESPACE_DENIED` or `RESOURCE_DENIED` with explicit target IDs |
 | Namespace mutation membership check | `NAMESPACE_DENIED` |
 | App-auth lifecycle access policy | service identity, action, namespace and owned-resource denials |
-| Dashboard token revocation, password reset/change | `CREDENTIAL_REVOKED` only when the token-version update succeeds and its transaction commits |
+| Dashboard token revocation, password reset/change | `CREDENTIAL_REVOKED` only when the token-version update succeeds and its transaction commits; the `action` names the operation (`revoke_tokens`, `reset_password`, `change_password`) |
 
 The bearer authentication filter returns `X-Shenyu-Admin-Request-Id`. It generates
 a UUID; an incoming header never supplies this ID. Later servlet-stage observations
