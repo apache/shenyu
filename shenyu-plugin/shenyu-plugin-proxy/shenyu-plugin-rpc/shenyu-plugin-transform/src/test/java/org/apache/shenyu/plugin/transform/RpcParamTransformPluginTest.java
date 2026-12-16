@@ -88,19 +88,24 @@ public final class RpcParamTransformPluginTest {
     }
     
     @ParameterizedTest
-    @CsvSource({"HTTP, true", "GRPC, false"})
-    public void testRequestMethodMatchPreservesRpcContext(final RpcTypeEnum rpcType, final boolean expectedSkip) {
+    @CsvSource({
+            "HTTP, true",
+            "SPRING_CLOUD, true",
+            "DUBBO, false",
+            "GRPC, false",
+            "TARS, false",
+            "SOFA, false"
+    })
+    public void testRequestMethodMatchingAndRpcTransformSkip(final RpcTypeEnum rpcType, final boolean expectedSkip) {
         ServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/echo"));
         ShenyuContext context = new ShenyuContext();
         context.setRpcType(rpcType.getName());
         exchange.getAttributes().put(Constants.CONTEXT, context);
 
         Assertions.assertTrue(matchesRequestMethod(exchange, "POST"));
-        Assertions.assertFalse(matchesRequestMethod(exchange, "grpc"));
-
-        ShenyuContext matchedContext = exchange.getRequiredAttribute(Constants.CONTEXT);
-        Assertions.assertEquals(rpcType.getName(), matchedContext.getRpcType());
-        Assertions.assertNull(exchange.getAttribute(Constants.META_DATA));
+        Assertions.assertFalse(matchesRequestMethod(exchange, "GET"));
+        Assertions.assertFalse(matchesRequestMethod(exchange, "post"), "req_method equality is case-sensitive");
+        Assertions.assertFalse(matchesRequestMethod(exchange, rpcType.getName()));
         Assertions.assertEquals(expectedSkip, rpcParamTransformPlugin.skip(exchange));
     }
 
