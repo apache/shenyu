@@ -74,6 +74,11 @@ public class AccessTokenManager {
      */
     private long tokenRefreshWindow;
 
+    /**
+     * The admin server that answered the last successful login.
+     */
+    private volatile String lastSuccessfulServer;
+
     private final OkHttpClient okHttpClient;
 
     private final HttpConfig httpConfig;
@@ -102,15 +107,61 @@ public class AccessTokenManager {
         if ((System.currentTimeMillis() - lastRefreshTime) < (tokenExpiredTime - tokenRefreshWindow)) {
             return;
         }
-        for (String server : servers) {
-            if (this.doLogin(server)) {
+        for (String server : orderedServers(servers)) {
+            if (this.loginWithRetry(server)) {
                 this.lastRefreshTime = System.currentTimeMillis();
                 return;
             }
         }
     }
 
-    private Boolean doLogin(final String server) {
+    /**
+     * Order the configured servers so that the one that answered last is tried first.
+     *
+     * @param servers server list.
+     * @return the ordered server list.
+     */
+    private List<String> orderedServers(final List<String> servers) {
+        final String preferred = this.lastSuccessfulServer;
+        if (Objects.isNull(preferred) || !servers.contains(preferred)) {
+            return servers;
+        }
+        final List<String> ordered = Lists.newArrayList();
+        ordered.add(preferred);
+        servers.stream().filter(server -> !server.equals(preferred)).forEach(ordered::add);
+        return ordered;
+    }
+
+    /**
+     * Log in against one server, retrying once when the server does not answer in time.
+     *
+     * @param server the server to log in against.
+     * @return true when the server answered with a usable token.
+     */
+    private boolean loginWithRetry(final String server) {
+        LoginResult result = this.doLoginDetailed(server);
+        if (LoginResult.UNREACHABLE == result) {
+            LOG.warn("get token from server : [{}] did not answer, retry once", server);
+            result = this.doLoginDetailed(server);
+        }
+        if (LoginResult.SUCCESS == result) {
+            this.lastSuccessfulServer = server;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Log in against one server.
+     *
+     * @param server the server to log in against.
+     * @return true when the server answered with a usable token.
+     */
+    private boolean doLogin(final String server) {
+        return LoginResult.SUCCESS == this.doLoginDetailed(server);
+    }
+
+    private LoginResult doLoginDetailed(final String server) {
 
         String password = httpConfig.getPassword();
         if (StringUtils.isNotBlank(httpConfig.getAesSecretKey()) && StringUtils.isNotBlank(httpConfig.getAesSecretIv())) {
@@ -126,8 +177,8 @@ public class AccessTokenManager {
 
         try (Response response = this.okHttpClient.newCall(request).execute()) {
             if (!response.isSuccessful()) {
-                LOG.warn("get token from server : [{}] error", server);
-                return false;
+                LOG.warn("get token from server : [{}] rejected with status {}", server, response.code());
+                return LoginResult.REJECTED;
             }
             ResponseBody responseBody = response.body();
             Assert.notNull(responseBody, "Resolve response body failed.");
@@ -135,33 +186,36 @@ public class AccessTokenManager {
             Map<String, Object> resultMap = GsonUtils.getInstance().convertToMap(result);
             if (Objects.isNull(resultMap)
                     || !String.valueOf(CommonErrorCode.SUCCESSFUL).equals(String.valueOf(resultMap.get(Constants.ADMIN_RESULT_CODE)))) {
-                LOG.warn("get token from server : [{}] error", server);
-                return false;
+                LOG.warn("get token from server : [{}] returned an unexpected result", server);
+                return LoginResult.REJECTED;
             }
             String tokenJson = GsonUtils.getInstance().toJson(resultMap.get(Constants.ADMIN_RESULT_DATA));
             LOG.info("login success: {} ", tokenJson);
             Map<String, Object> tokenMap = GsonUtils.getInstance().convertToMap(tokenJson);
             if (Objects.isNull(tokenMap)) {
                 LOG.warn("get token from server : [{}] returned null data", server);
-                return false;
+                return LoginResult.REJECTED;
             }
             Object token = tokenMap.get(Constants.ADMIN_RESULT_TOKEN);
             Object expiredTime = tokenMap.get(Constants.ADMIN_RESULT_EXPIRED_TIME);
             if (!(token instanceof String) || StringUtils.isBlank((String) token)) {
                 LOG.warn("get token from server : [{}] missing/invalid token", server);
-                return false;
+                return LoginResult.REJECTED;
             }
             if (!(expiredTime instanceof Number)) {
                 LOG.warn("get token from server : [{}] missing/invalid expired time", server);
-                return false;
+                return LoginResult.REJECTED;
             }
             this.accessToken = (String) token;
             this.tokenExpiredTime = ((Number) expiredTime).longValue();
             this.tokenRefreshWindow = this.tokenExpiredTime / 10;
-            return true;
-        } catch (IOException | RuntimeException e) {
-            LOG.error("get token from server : [{}] error", server, e);
-            return false;
+            return LoginResult.SUCCESS;
+        } catch (IOException e) {
+            LOG.warn("get token from server : [{}] is unreachable", server, e);
+            return LoginResult.UNREACHABLE;
+        } catch (RuntimeException e) {
+            LOG.warn("get token from server : [{}] returned an unexpected response", server, e);
+            return LoginResult.REJECTED;
         }
     }
 
@@ -183,5 +237,26 @@ public class AccessTokenManager {
      */
     public String getAccessToken() {
         return accessToken;
+    }
+
+    /**
+     * The result of a single login attempt against one admin server.
+     */
+    private enum LoginResult {
+
+        /**
+         * The admin server returned a usable token.
+         */
+        SUCCESS,
+
+        /**
+         * The admin server answered but the answer was not usable.
+         */
+        REJECTED,
+
+        /**
+         * The admin server did not answer in time.
+         */
+        UNREACHABLE
     }
 }

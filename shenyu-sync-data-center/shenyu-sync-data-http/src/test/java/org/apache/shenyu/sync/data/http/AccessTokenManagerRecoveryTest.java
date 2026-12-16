@@ -62,7 +62,9 @@ class AccessTokenManagerRecoveryTest {
     void setUp() {
         server = new WireMockServer(options().dynamicPort());
         server.start();
-        client = new OkHttpClient.Builder().connectTimeout(Duration.ofSeconds(3)).readTimeout(Duration.ofSeconds(3)).build();
+        // The production client waits up to HttpConstants.CLIENT_POLLING_READ_TIMEOUT (90 seconds)
+        // for an admin answer, so a loaded CI machine answering a little late must not fail here.
+        client = new OkHttpClient.Builder().connectTimeout(Duration.ofSeconds(3)).readTimeout(Duration.ofSeconds(30)).build();
     }
 
     @AfterEach
@@ -125,6 +127,24 @@ class AccessTokenManagerRecoveryTest {
     }
 
     @Test
+    void unreachableAdminIsRetriedBeforeFailingOver() {
+        stub(PRIMARY, success("primary-token"), 2000L);
+        stub(SECONDARY, success("secondary-token"));
+        OkHttpClient shortTimeoutClient = new OkHttpClient.Builder()
+                .connectTimeout(Duration.ofSeconds(1)).readTimeout(Duration.ofSeconds(1)).build();
+        try (MockedConstruction<ScheduledThreadPoolExecutor> schedules = mockConstruction(ScheduledThreadPoolExecutor.class)) {
+            AccessTokenManager manager = new AccessTokenManager(shortTimeoutClient, config());
+
+            assertEquals("secondary-token", manager.getAccessToken());
+            server.verify(2, postRequestedFor(urlPathEqualTo(PRIMARY + Constants.LOGIN_PATH)));
+            server.verify(1, postRequestedFor(urlPathEqualTo(SECONDARY + Constants.LOGIN_PATH)));
+        } finally {
+            shortTimeoutClient.connectionPool().evictAll();
+            shortTimeoutClient.dispatcher().executorService().shutdownNow();
+        }
+    }
+
+    @Test
     void failedRefreshPreservesTheLastTokenAndTheNextIntervalCanRecover() {
         stub(PRIMARY, success("last-good-token"));
         stub(SECONDARY, "[]");
@@ -152,8 +172,13 @@ class AccessTokenManagerRecoveryTest {
     }
 
     private void stub(final String path, final String response) {
+        stub(path, response, 0L);
+    }
+
+    private void stub(final String path, final String response, final long delayMillis) {
         server.stubFor(post(urlPathEqualTo(path + Constants.LOGIN_PATH))
-                .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json").withBody(response)));
+                .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+                        .withBody(response).withFixedDelay((int) delayMillis)));
     }
 
     private String success(final String token) {
