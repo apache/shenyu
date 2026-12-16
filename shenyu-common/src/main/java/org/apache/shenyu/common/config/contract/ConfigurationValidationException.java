@@ -18,6 +18,7 @@
 package org.apache.shenyu.common.config.contract;
 
 import java.util.List;
+import java.util.Objects;
 
 /** Bounded shared validation or runtime-binding failure without input values or parser causes. */
 public final class ConfigurationValidationException extends IllegalArgumentException {
@@ -27,9 +28,21 @@ public final class ConfigurationValidationException extends IllegalArgumentExcep
     private final ConfigurationValidation validation;
 
     public ConfigurationValidationException(final ConfigurationValidation validation) {
-        super("Invalid configuration: " + validation.plugin() + " " + validation.scope() + " "
-                + validation.violations().get(0).path() + " " + validation.violations().get(0).code());
+        super(message(validation));
         this.validation = validation;
+    }
+
+    private static String message(final ConfigurationValidation validation) {
+        if (Objects.isNull(validation)) {
+            return "Invalid configuration: missing validation result";
+        }
+        List<ConfigurationViolation> violations = validation.violations();
+        if (Objects.isNull(violations) || violations.isEmpty()) {
+            return "Invalid configuration: " + validation.plugin() + " " + validation.scope() + " "
+                    + validation.status() + " without violations";
+        }
+        return "Invalid configuration: " + validation.plugin() + " " + validation.scope() + " "
+                + violations.get(0).path() + " " + violations.get(0).code();
     }
 
     /**

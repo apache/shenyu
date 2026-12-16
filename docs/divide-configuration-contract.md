@@ -34,10 +34,12 @@ The machine-readable catalog is also available through Admin's existing
 | `retry` | 3 | Retry count |
 | `timeout` | 3000 | Milliseconds |
 | `requestTimeout` | absent | Overall HTTPRoute request budget in milliseconds. An absent value uses legacy timeout handling. Zero disables the deadline. |
+| `streamIdleTimeout` | absent | Response stream idle budget in milliseconds; the parser accepts 1..300000. An absent value retains the transport timeouts. |
 | `headerMaxSize` | 0 | UTF-8 bytes plus framing allowance; non-positive disables this check |
 | `requestMaxSize` | 0 | Body bytes; non-positive disables enforcement |
 | `poolGroup` | absent | Optional [upstream connection-pool group](upstream-pool-groups.md). An absent or empty value uses the shared default pool. Named groups are resolved by the gateway. |
 | `canary` | absent | Legacy routing; a present configuration uses existing partition validation |
+| `preserveRawQuery` | false boolean | Existing raw-query forwarding switch; the omitted value keeps the `false` initializer |
 | `sticky` | absent | Existing optional HTTP affinity |
 
 Defaults are descriptive and never inserted into stored JSON. Gson's existing
@@ -64,7 +66,7 @@ not prove an extension is installed.
 | `sticky.cookieName` | Shenyu-Route base name, with the existing rule suffix; a custom name remains verbatim/shared |
 | `sticky.maxAgeSeconds` | 3600 seconds |
 | `sticky.secrets` | First HMAC key signs, all keys verify; configured values are sensitive |
-| `sticky.onUnavailable` | REBIND; existing interpretation is unchanged |
+| `sticky.onUnavailable` | REBIND; the validator additionally accepts STRICT, and existing interpretation of both values is unchanged |
 | `sticky.key.type`, `.name` | Optional HEADER/COOKIE deterministic key; HEADER is the DTO default |
 
 For a present Canary object, the existing parser validates labels and conditional
@@ -94,14 +96,15 @@ Both failures use bounded field paths and codes; a missing binding is explicitly
 | blank gateway update | existing parse failure; previous typed handle remains |
 | malformed/invalid candidate | rejected before replacing the previous handle |
 | `{}` | parsed DTO defaults replace the previous handle |
-| `removeRule` with null handle | current conditional removal leaves the typed handle present |
-| `removeRule` with non-null handle | removes it; repeated removal is safe |
+| `removeRule`, null or non-null handle | removes the cached typed handle and unregisters its label subsets; repeated removal is safe |
 | disable | existing matching/lifecycle policy; this schema adds no universal cache clearing |
 
-The conditional removal limitation is intentionally characterized, not silently
-strengthened by adopting a schema. Rewrite's blank-clear/invalid-expression
-eviction policy is not applied to Divide. None of these per-handle checks
-establishes atomic publication across selector, upstream or plugin caches.
+Removal is therefore unconditional in this version as well: the gateway handler
+and the shared contract both drop the cached handle and its label subsets for
+either input, so the published table, the contract operations and
+`DivideContractCompatibilityTest` agree. Rewrite's blank-clear/invalid-expression
+eviction policy is still not applied to Divide, and none of these per-handle
+checks establishes atomic publication across selector, upstream or plugin caches.
 
 ## Form projection and verification
 
@@ -117,7 +120,7 @@ The versioned `divide-rule-v1.tsv` corpus runs through common validation, real
 Admin create/update/import services and the real gateway data handler. It checks
 shared error paths/codes, missing/null/empty input, custom names, coercion,
 Canary types/ranges/partitions/retry restrictions, sticky variants, binding
-differences, valid-to-invalid retention and conditional removal. Existing routing,
+differences, valid-to-invalid retention and unconditional handle removal. Existing routing,
 Canary/failover, affinity, deterministic-key, retry, timeout and size-limit tests
 are included in the focused verification; their behavior is not redesigned.
 
