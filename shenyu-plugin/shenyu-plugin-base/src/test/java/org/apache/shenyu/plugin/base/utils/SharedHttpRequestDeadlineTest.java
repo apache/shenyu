@@ -34,6 +34,7 @@ import java.time.Duration;
 import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -51,9 +52,9 @@ class SharedHttpRequestDeadlineTest {
         PublisherProbe<Void> request = PublisherProbe.empty();
 
         assertTrue(deadline.expired());
-        assertThrows(SharedHttpRequestDeadline.Expired.class, () -> deadline.acceptedHeaders(MediaType.TEXT_EVENT_STREAM));
+        assertGatewayTimeout(assertThrows(SharedHttpRequestDeadline.Expired.class, () -> deadline.acceptedHeaders(MediaType.TEXT_EVENT_STREAM)));
         StepVerifier.create(deadline.limit(request.mono()))
-                .expectErrorSatisfies(error -> assertEquals(HttpStatus.GATEWAY_TIMEOUT, ((SharedHttpRequestDeadline.Expired) error).getStatusCode()))
+                .expectErrorSatisfies(this::assertGatewayTimeout)
                 .verify();
         request.assertWasNotSubscribed();
     }
@@ -68,7 +69,7 @@ class SharedHttpRequestDeadlineTest {
         StepVerifier.withVirtualTime(() -> deadline.limit(request.mono()))
                 .then(() -> deadline.acceptedHeaders(Objects.isNull(type) ? null : MediaType.parseMediaType(type)))
                 .thenAwait(BUDGET)
-                .expectError(SharedHttpRequestDeadline.Expired.class)
+                .expectErrorSatisfies(this::assertGatewayTimeout)
                 .verify(Duration.ofSeconds(5));
         request.assertWasCancelled();
     }
@@ -97,5 +98,9 @@ class SharedHttpRequestDeadlineTest {
         StepVerifier.create(deadline.limit(Mono.error(failure)))
                 .expectErrorSatisfies(error -> assertSame(failure, error))
                 .verify();
+    }
+
+    private void assertGatewayTimeout(final Throwable error) {
+        assertEquals(HttpStatus.GATEWAY_TIMEOUT, assertInstanceOf(SharedHttpRequestDeadline.Expired.class, error).getStatusCode());
     }
 }

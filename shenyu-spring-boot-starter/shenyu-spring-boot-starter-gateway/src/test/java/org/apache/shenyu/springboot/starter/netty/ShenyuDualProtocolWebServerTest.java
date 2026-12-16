@@ -20,8 +20,10 @@ package org.apache.shenyu.springboot.starter.netty;
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.MockedConstruction;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -43,6 +45,7 @@ import reactor.core.publisher.Sinks;
 import reactor.netty.DisposableServer;
 import reactor.netty.http.Http11SslContextSpec;
 import reactor.netty.http.client.HttpClient;
+import reactor.netty.http.client.HttpClientResponse;
 import reactor.netty.tcp.SslProvider;
 
 import javax.net.ssl.SNIHostName;
@@ -64,10 +67,12 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 /**
  * Real HTTP and TLS requests exercise the shared handler and listener lifecycle.
@@ -235,6 +240,7 @@ class ShenyuDualProtocolWebServerTest {
         runner.withPropertyValues("shenyu.netty.http.additional-http-port=0").run(context -> {
             NettyReactiveWebServerFactory factory = context.getBean(NettyReactiveWebServerFactory.class);
             factory.addServerCustomizers(server -> server.compress(true));
+            List<DisposableServer> listeners = captureListeners(factory);
             final List<NettyServerCustomizer> original = List.copyOf(factory.getServerCustomizers());
             assertThrows(IllegalArgumentException.class, () -> factory.getWebServer(echoHandler()));
             assertEquals(original, List.copyOf(factory.getServerCustomizers()));
@@ -242,6 +248,10 @@ class ShenyuDualProtocolWebServerTest {
             WebServer server = factory.getWebServer(echoHandler());
             try {
                 assertEquals(original, List.copyOf(factory.getServerCustomizers()));
+                server.start();
+                await().atMost(Duration.ofSeconds(5)).until(() -> listeners.size() == 2);
+                assertCompressedResponse(true, server.getPort());
+                assertCompressedResponse(false, listeners.get(1).port());
             } finally {
                 server.destroy();
             }
@@ -264,7 +274,9 @@ class ShenyuDualProtocolWebServerTest {
 
                 assertSame(startFailure, assertThrows(IllegalStateException.class, server::start));
                 assertEquals(List.of(stopFailure), List.of(startFailure.getSuppressed()));
-                verify(primary).stop();
+                InOrder cleanup = inOrder(additional, primary);
+                cleanup.verify(additional).stop();
+                cleanup.verify(primary).stop();
             }
         });
     }
@@ -277,16 +289,21 @@ class ShenyuDualProtocolWebServerTest {
             try (MockedConstruction<NettyWebServer> listeners = mockConstruction(NettyWebServer.class)) {
                 WebServer server = factory.getWebServer(echoHandler());
                 IllegalStateException failure = new IllegalStateException("destroy");
-                doThrow(failure).when(listeners.constructed().get(1)).destroy();
+                NettyWebServer primary = listeners.constructed().get(0);
+                NettyWebServer additional = listeners.constructed().get(1);
+                doThrow(failure).when(additional).destroy();
                 assertSame(failure, assertThrows(IllegalStateException.class, server::destroy));
-                verify(listeners.constructed().get(0)).destroy();
+                InOrder cleanup = inOrder(additional, primary);
+                cleanup.verify(additional).destroy();
+                cleanup.verify(primary).destroy();
             }
         });
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {0, 1})
-    void gracefulShutdownRetainsActiveResultUntilOtherListenerFinishes(final int active) {
+    @CsvSource({"0, REQUESTS_ACTIVE, IDLE", "1, REQUESTS_ACTIVE, IDLE", "0, IDLE, REQUESTS_ACTIVE", "1, IDLE, REQUESTS_ACTIVE"})
+    void gracefulShutdownReportsActiveOnceAfterBothListenersFinish(final int first, final GracefulShutdownResult firstResult,
+                                                                  final GracefulShutdownResult secondResult) {
         runner.withPropertyValues("shenyu.netty.http.additional-http-port=0").run(context -> {
             NettyReactiveWebServerFactory factory = context.getBean(NettyReactiveWebServerFactory.class);
             configureSsl(factory);
@@ -295,12 +312,13 @@ class ShenyuDualProtocolWebServerTest {
                 GracefulShutdownCallback completion = mock(GracefulShutdownCallback.class);
                 server.shutDownGracefully(completion);
                 ArgumentCaptor<GracefulShutdownCallback> callbacks = ArgumentCaptor.forClass(GracefulShutdownCallback.class);
-                verify(listeners.constructed().get(active)).shutDownGracefully(callbacks.capture());
-                callbacks.getValue().shutdownComplete(GracefulShutdownResult.REQUESTS_ACTIVE);
+                verify(listeners.constructed().get(first)).shutDownGracefully(callbacks.capture());
+                callbacks.getValue().shutdownComplete(firstResult);
                 verifyNoInteractions(completion);
-                verify(listeners.constructed().get(1 - active)).shutDownGracefully(callbacks.capture());
-                callbacks.getValue().shutdownComplete(GracefulShutdownResult.IDLE);
+                verify(listeners.constructed().get(1 - first)).shutDownGracefully(callbacks.capture());
+                callbacks.getValue().shutdownComplete(secondResult);
                 verify(completion).shutdownComplete(GracefulShutdownResult.REQUESTS_ACTIVE);
+                verifyNoMoreInteractions(completion);
             }
         });
     }
@@ -359,6 +377,22 @@ class ShenyuDualProtocolWebServerTest {
     }
 
     private Mono<String> request(final boolean secure, final int port, final String path, final boolean sni) {
+        return client(secure, sni).get().uri((secure ? "https" : "http") + "://localhost:" + port + path)
+                .responseSingle((response, body) -> {
+                    assertEquals(200, response.status().code());
+                    return body.asString().defaultIfEmpty("");
+                });
+    }
+
+    private void assertCompressedResponse(final boolean secure, final int port) {
+        HttpClientResponse response = client(secure, false).headers(headers -> headers.set("Accept-Encoding", "gzip"))
+                .get().uri((secure ? "https" : "http") + "://localhost:" + port + "/gateway")
+                .response().block(Duration.ofSeconds(5));
+        assertEquals(200, response.status().code());
+        assertEquals("gzip", response.responseHeaders().get("Content-Encoding"));
+    }
+
+    private HttpClient client(final boolean secure, final boolean sni) {
         HttpClient client = HttpClient.newConnection().responseTimeout(Duration.ofSeconds(5));
         if (secure) {
             client = client.secure(spec -> {
@@ -369,11 +403,7 @@ class ShenyuDualProtocolWebServerTest {
                 }
             });
         }
-        return client.get().uri((secure ? "https" : "http") + "://localhost:" + port + path)
-                .responseSingle((response, body) -> {
-                    assertEquals(200, response.status().code());
-                    return body.asString().defaultIfEmpty("");
-                });
+        return client;
     }
 
     @Configuration(proxyBeanMethods = false)

@@ -32,6 +32,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -67,6 +68,7 @@ class Http2ReadTimeoutHandlerTest {
         Runnable first = Http2ReadTimeoutHandler.protectStream(parent);
         final Runnable second = Http2ReadTimeoutHandler.protectStream(parent);
         first.run();
+        assertNotNull(parent.pipeline().get("shenyuHttp2ReadProgress"));
         handler.readTimedOut(parent.pipeline().context(handler));
         assertTrue(parent.isActive());
         Object frame = new Object();
