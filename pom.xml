@@ -929,14 +929,6 @@
                             <transformer implementation="org.apache.maven.plugins.shade.resource.AppendingTransformer">
                                 <resource>META-INF/thirdparty-LICENSE</resource>
                             </transformer>
-                            <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
-                                <resource>META-INF/LICENSE-shaded-dependencies.txt</resource>
-                                <file>${maven.multiModuleProjectDirectory}/licenses/LICENSE-apollo-shaded.txt</file>
-                            </transformer>
-                            <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
-                                <resource>META-INF/NOTICE-shaded-dependencies.txt</resource>
-                                <file>${maven.multiModuleProjectDirectory}/licenses/NOTICE-apollo-shaded.txt</file>
-                            </transformer>
                         </transformers>
                     </configuration>
                 </plugin>

@@ -11,6 +11,13 @@
   different rule set. Set the same value on all gateway replicas and restart
   them to apply the change.
 
+### Removed Modules
+
+- The Apollo registry, sync data and admin listener artifacts leave the reactor
+  (#7599). The `apollo` type, stored keys and `ApolloPathConstants` compatibility
+  shim are retained, and the replacement artifacts ship from the
+  shenyu-plugin-store. See [the migration guide](docs/plugin-store-apollo.md).
+
 ## 2.7.2
 
 ### Dependency Upgrade Notes
@@ -58,11 +65,6 @@
   migrate. See the [H2 migration guide](https://www.h2database.com/html/migration-to-v2.html).
 
 ### API Changes
-
-- The planned later Apollo cutover retains the `apollo` type, stored keys and
-  `ApolloPathConstants` compatibility shim (#7599). It must not merge in the
-  deprecation release; the preceding released cycle and external publication
-  remain required. See [the migration guide](docs/plugin-store-apollo.md).
 
 - WASM loaders support opt-in startup execution deadlines and per-instance linear-memory
   ceilings. Defaults remain disabled. Timed execution owns bounded workers, propagates

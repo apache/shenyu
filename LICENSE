@@ -247,7 +247,6 @@ declarations and third-party license texts are provided under
 shenyu-dist/shenyu-admin-dist/src/main/release-docs/LICENSE and its licenses
 directory.
 
-The Apollo shaded Maven artifacts also bundle dependency classes. Their
-additional license texts and notices are in licenses/LICENSE-apollo-shaded.txt
-and licenses/NOTICE-apollo-shaded.txt, and are included in those JARs' META-INF
-directories alongside the preserved upstream resources.
+In-tree modules no longer shade third-party classes: the Apollo registry, sync
+data and admin listener artifacts moved to the shenyu-plugin-store, which ships
+their bundled terms in its own release archives.

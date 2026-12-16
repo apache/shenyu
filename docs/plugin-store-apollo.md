@@ -44,11 +44,12 @@ Run the store's `script/plugin-store/check-apollo-packaging.py` on all four
 built JARs to verify implementation ownership, SPI and auto-configuration.
 Separately, inspect the final listener, registry and sync starter JARs.
 These three bundle third-party classes. Compare their actual shaded dependency
-versions with the packaged license and notice files. The core build includes
-`META-INF/LICENSE-shaded-dependencies.txt` and
-`META-INF/NOTICE-shaded-dependencies.txt`. Record where the receiving release
-provides equivalent coverage, including any dependency changes. The standalone
-`shenyu-sync-data-apollo` module does not shade its dependencies.
+versions with the packaged license and notice files. Core no longer shades these
+artifacts, so the retired in-tree JARs' `META-INF/LICENSE-shaded-dependencies.txt`
+and `META-INF/NOTICE-shaded-dependencies.txt` coverage must come from the
+receiving release instead. Record where it provides equivalent coverage,
+including any dependency changes. The standalone `shenyu-sync-data-apollo`
+module does not shade its dependencies.
 
 ## Artifact ownership and installation
 
@@ -59,8 +60,8 @@ The receiving `shenyu-extension-apollo` reactor owns these artifacts together:
 - `shenyu-registry-apollo`
 - `shenyu-spring-boot-starter-sync-data-apollo`
 
-The store preparation branch defaults to store `2.7.1-SNAPSHOT` against core
-`2.7.2-SNAPSHOT`. For a local compatibility check, set `-Dshenyu.version` to
+The store preparation branch defaults to store `2.7.2-SNAPSHOT` against core
+`2.7.3-SNAPSHOT`. For a local compatibility check, set `-Dshenyu.version` to
 the exact core version installed for the test.
 These are development coordinates, not an announced release compatibility matrix.
 For deployment, select the published store release declared compatible with your core release.
