@@ -102,7 +102,8 @@ public final class RpcParamTransformPluginTest {
     @Test
     public void testFormatBody() {
         final ServerWebExchange exchange = MockServerWebExchange.from(
-                MockServerHttpRequest.post("localhost").contentType(MediaType.APPLICATION_FORM_URLENCODED).body(ENCODED_PARAMS));
+                MockServerHttpRequest.post("localhost").contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                        .body(ENCODED_PARAMS + "&city=%E5%8C%97%E4%BA%AC"));
         Mockito.when(chain.execute(exchange)).thenReturn(Mono.empty());
         ShenyuContext context = new ShenyuContext();
         context.setRpcType(RpcTypeEnum.DUBBO.getName());
@@ -110,7 +111,25 @@ public final class RpcParamTransformPluginTest {
         Mono<Void> result = rpcParamTransformPlugin.execute(exchange, chain);
         StepVerifier.create(result).expectSubscription().verifyComplete();
         Assertions.assertEquals(JsonParser.parseString("{\"value\":\"a&b=c\",\"plus\":\"a+b\",\"space\":\"a b\","
-                        + "\"encoded\":\"%26\",\"empty\":\"\",\"repeat\":\"first\"}"),
+                        + "\"encoded\":\"%26\",\"empty\":\"\",\"repeat\":\"first\",\"city\":\"北京\"}"),
+                JsonParser.parseString(exchange.getAttribute(Constants.PARAM_TRANSFORM)));
+    }
+
+    @Test
+    public void testFormBodyUsesDeclaredCharsetForNamesAndValues() {
+        MediaType form = MediaType.parseMediaType("application/x-www-form-urlencoded;charset=GB18030");
+        // Decoding these two field names as UTF-8 collapses them into the same key.
+        String body = "%D0%D5%C3%FB=Alice&%B3%C7%CA%D0=%B1%B1%BE%A9";
+        ServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/echo").contentType(form).body(body));
+        ShenyuContext context = new ShenyuContext();
+        context.setRpcType(RpcTypeEnum.DUBBO.getName());
+        exchange.getAttributes().put(Constants.CONTEXT, context);
+        Mockito.when(chain.execute(exchange)).thenReturn(Mono.empty());
+
+        StepVerifier.create(rpcParamTransformPlugin.execute(exchange, chain)).verifyComplete();
+
+        Mockito.verify(chain).execute(exchange);
+        Assertions.assertEquals(JsonParser.parseString("{\"姓名\":\"Alice\",\"城市\":\"北京\"}"),
                 JsonParser.parseString(exchange.getAttribute(Constants.PARAM_TRANSFORM)));
     }
 
