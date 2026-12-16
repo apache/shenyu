@@ -29,7 +29,7 @@ differ between AI Proxy, managed remote MCP servers and ordinary HTTP forwarding
 | Request execution and provider selection | [ShenyuPlugin] and [AiProxyProviderFactory] | The gateway invokes plugins in its request chain. Within AI Proxy the starter collects Spring provider beans. The factory rejects duplicate normalized names at construction and rejects an unknown name at lookup. A provider prepares an upstream request for the selected protocol. |
 | Endpoint discovery and selection | [DivideUpstreamDataHandler], [UpstreamCheckTask] and [LoadBalancerFactory] | Divide maps discovery updates into per-selector upstreams. The health task maintains healthy snapshots. The load-balancer factory resolves an algorithm through ShenYu SPI. These are separate decisions from authorizing an endpoint to receive a service credential. |
 | HTTP clients and pools | [DefaultUpstreamPoolGroupRegistry] and [AiProxyPluginConfiguration] | The HTTP client registry disposes the connection providers it owns for named groups. The default AI transport has its own starter-managed resources with a close hook. Supplying an application-owned AI transport prevents creation of those default resources. Neither pool owner selects the credential. |
-| Provider payloads and outbound authentication | [OpenAi] and [WebClientAiProxyTransport] | The OpenAI adapter checks provider capabilities and prepares the endpoint, payload and configured credential placement, including header or query authentication. The transport sends the prepared request and exposes the response body. |
+| Provider payloads and outbound authentication | [OpenAi] and [NettyAiProxyTransport] | The OpenAI adapter checks provider capabilities and prepares the endpoint, payload and configured credential placement, including header or query authentication. The transport sends the prepared request and exposes the response body. |
 | Response usage | [AiUpstreamUsageTap] | The tap observes bounded data from the existing upstream body subscription. It can inspect supported JSON or SSE and leaves the bytes for downstream processing. Reusing this observation point preserves the subscription that owns cancellation and buffer cleanup. |
 | Versioned credential sources | [ManagedRemoteMcpCatalog], [FileRemoteServiceCredentialResolver] and [RemoteServerBinding] | Plugin updates run on a serialized configuration worker. The file resolver checks the mounted file against the configured server name, endpoint, credential reference and version. The binding separately checks the endpoint allow-list and resolved target. Resolution errors omit secret-store details. |
 | MCP session ownership | [RemoteCatalogLifecycle] | The catalog owns the directory generations and endpoint clients. A subscribed operation leases a generation. Completion, error and cancellation release the lease so updates can retire old clients safely. The file resolver owns only its credential input stream. |
@@ -49,7 +49,7 @@ or backend exception.
 bearer document and retains the MCP endpoint allowlist, own protocol profile,
 and directory-generation client leases. [AiSelectorCredentials] admits
 subscriptions to a prepared version and rotates it on a trusted selector update.
-[OpenAi] owns the header or query formatting and [WebClientAiProxyTransport]
+[OpenAi] owns the header or query formatting and [NettyAiProxyTransport]
 retains its existing client and pool. An admitted request holds its version
 until its response writer finishes, fails or is cancelled. Retirement prevents
 new admissions and drops the generation's reference to the secret. JVM strings
@@ -76,7 +76,7 @@ SDK leases and executor sharing remain tracked in [#8061] and [#8009].
 [DefaultUpstreamPoolGroupRegistry]: ../shenyu-plugin/shenyu-plugin-httpclient/src/main/java/org/apache/shenyu/plugin/httpclient/config/DefaultUpstreamPoolGroupRegistry.java
 [AiProxyPluginConfiguration]: ../shenyu-spring-boot-starter/shenyu-spring-boot-starter-plugin/shenyu-spring-boot-starter-plugin-ai-proxy/src/main/java/org/apache/shenyu/springboot/starter/plugin/ai/proxy/AiProxyPluginConfiguration.java
 [OpenAi]: ../shenyu-plugin/shenyu-plugin-ai/shenyu-plugin-ai-proxy/src/main/java/org/apache/shenyu/plugin/ai/proxy/enhanced/provider/OpenAi.java
-[WebClientAiProxyTransport]: ../shenyu-plugin/shenyu-plugin-ai/shenyu-plugin-ai-proxy/src/main/java/org/apache/shenyu/plugin/ai/proxy/enhanced/transport/WebClientAiProxyTransport.java
+[NettyAiProxyTransport]: ../shenyu-plugin/shenyu-plugin-ai/shenyu-plugin-ai-proxy/src/main/java/org/apache/shenyu/plugin/ai/proxy/enhanced/transport/NettyAiProxyTransport.java
 [AiUpstreamUsageTap]: ../shenyu-plugin/shenyu-plugin-ai/shenyu-plugin-ai-proxy/src/main/java/org/apache/shenyu/plugin/ai/proxy/enhanced/service/observation/AiUpstreamUsageTap.java
 [ManagedRemoteMcpCatalog]: ../shenyu-plugin/shenyu-plugin-agent-gateway/src/main/java/org/apache/shenyu/plugin/agent/gateway/remote/ManagedRemoteMcpCatalog.java
 [FileRemoteServiceCredentialResolver]: ../shenyu-plugin/shenyu-plugin-agent-gateway/src/main/java/org/apache/shenyu/plugin/agent/gateway/remote/FileRemoteServiceCredentialResolver.java
