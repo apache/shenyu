@@ -18,7 +18,9 @@
 package org.apache.shenyu.admin.config;
 
 import io.kubernetes.client.openapi.apis.AppsV1Api;
+import io.kubernetes.client.openapi.apis.CoreV1Api;
 import org.apache.shenyu.admin.config.properties.DeploymentProperties;
+import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -141,12 +143,66 @@ public final class KubernetesConfigurationTest {
 
     @Test
     public void shouldNotCreateClientWhenScalingIsDisabled() {
-        runner.run(context -> assertTrue(context.getBeansOfType(AppsV1Api.class).isEmpty(),
-                "no api client may be created when scaling is disabled"));
+        runner.run(context -> {
+            assertTrue(context.getBeansOfType(AppsV1Api.class).isEmpty(),
+                    "no api client may be created when scaling is disabled");
+            assertTrue(context.getBeansOfType(CoreV1Api.class).isEmpty(),
+                    "no CoreV1Api may be created when scaling is disabled");
+        });
+    }
+
+    @Test
+    public void shouldNotCreateClientWhenControllerIsExternalEvenIfEnabled() {
+        runner.withPropertyValues(enabledProps())
+                .withPropertyValues("shenyu.k8s.scale.controller=EXTERNAL")
+                .run(context -> {
+                    assertTrue(context.getBeansOfType(AppsV1Api.class).isEmpty(),
+                            "EXTERNAL controller mode must suppress Admin AppsV1Api creation even when enabled=true");
+                    assertTrue(context.getBeansOfType(CoreV1Api.class).isEmpty(),
+                            "EXTERNAL controller mode must suppress CoreV1Api creation");
+                });
+    }
+
+    @Test
+    public void shouldCreateClientWhenControllerIsAdminEvenIfLegacyEnabledIsFalse() {
+        runner.withUserConfiguration(ScaleProperties.class)
+                .withPropertyValues(
+                        "shenyu.k8s.scale.enabled=false",
+                        "shenyu.k8s.scale.controller=ADMIN",
+                        "shenyu.k8s.deployment.name=shenyu-bootstrap",
+                        "shenyu.k8s.deployment.namespace=shenyu",
+                        "shenyu.k8s.deployment.api-server=https://127.0.0.1:6443",
+                        "shenyu.k8s.deployment.token=token",
+                        "shenyu.k8s.deployment.ca-cert-path=" + certFile())
+                .run(context -> assertHasSingleClient(context,
+                        "explicit ADMIN controller mode must create AppsV1Api even when enabled=false"));
+    }
+
+    @Test
+    public void shouldNotCreateClientWhenControllerIsDisabledEvenIfEnabled() {
+        runner.withUserConfiguration(ScaleProperties.class)
+                .withPropertyValues(enabledProps())
+                .withPropertyValues("shenyu.k8s.scale.controller=DISABLED")
+                .run(context -> assertTrue(context.getBeansOfType(AppsV1Api.class).isEmpty(),
+                        "DISABLED controller mode must suppress Admin AppsV1Api creation even when enabled=true"));
+    }
+
+    @Test
+    public void shouldNotCreateClientWhenScalePropertiesRegisteredAndBothPropertiesOmitted() {
+        runner.withUserConfiguration(ScaleProperties.class)
+                .withPropertyValues(
+                        "shenyu.k8s.deployment.name=shenyu-bootstrap",
+                        "shenyu.k8s.deployment.namespace=shenyu",
+                        "shenyu.k8s.deployment.api-server=https://127.0.0.1:6443",
+                        "shenyu.k8s.deployment.token=token",
+                        "shenyu.k8s.deployment.ca-cert-path=" + certFile())
+                .run(context -> assertTrue(context.getBeansOfType(AppsV1Api.class).isEmpty(),
+                        "omitting both enabled and controller with ScaleProperties registered must resolve to DISABLED"));
     }
 
     private void assertHasSingleClient(final AssertableApplicationContext context, final String message) {
         assertEquals(1, context.getBeansOfType(AppsV1Api.class).size(), message);
+        assertEquals(1, context.getBeansOfType(CoreV1Api.class).size(), "CoreV1Api must be registered alongside AppsV1Api");
     }
 
     private String[] enabledProps() {

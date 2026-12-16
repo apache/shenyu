@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.scale.scaler;
 
 import org.apache.shenyu.admin.model.entity.ScalePolicyDO;
+import org.apache.shenyu.admin.scale.config.ScaleControllerMode;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.apache.shenyu.admin.scale.monitor.subject.MetricsMonitor;
 import org.apache.shenyu.admin.scale.scaler.cache.ScalePolicyCache;
@@ -31,9 +32,20 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Date;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
@@ -73,6 +85,7 @@ public final class ScaleServiceTest {
         when(kubernetesScaler.scaleByNum(anyInt())).thenReturn(true);
 
         final ScaleProperties properties = new ScaleProperties();
+        properties.setEnabled(true);
         properties.setMonitorInterval(1000L);
 
         service = new ScaleService(
@@ -274,6 +287,180 @@ public final class ScaleServiceTest {
         callback.getValue().run();
 
         verify(kubernetesScaler).scaleByNum(3);
+    }
+
+    @Test
+    public void testNonAdminControllerModeSkipsSchedulingAndScaling() {
+        final ScaleProperties externalProps = new ScaleProperties();
+        externalProps.setEnabled(true);
+        externalProps.setController(ScaleControllerMode.EXTERNAL);
+        externalProps.setMonitorInterval(1000L);
+        final MetricsMonitor monitor = mock(MetricsMonitor.class);
+        final ScaleService externalService = new ScaleService(
+                monitor, schedulerManager, policyCache, externalProps, kubernetesScaler, clock);
+
+        policyCache.initialize(List.of(
+                windowPolicy(3, now.plusSeconds(60), now.plusSeconds(120)),
+                policy("3", 1, 3)));
+        clearInvocations(schedulerManager, kubernetesScaler, monitor);
+
+        externalService.start();
+
+        verify(monitor, never()).onScalingStarted();
+        verify(schedulerManager, never()).registerMonitorTask(any(), any(), anyLong());
+        verify(schedulerManager, never()).registerOnceTask(any(), any(), any());
+        verifyNoInteractions(kubernetesScaler);
+
+        final ScaleProperties disabledProps = new ScaleProperties();
+        disabledProps.setMonitorInterval(1000L);
+        final ScaleService disabledService = new ScaleService(
+                monitor, schedulerManager, policyCache, disabledProps, kubernetesScaler, clock);
+        clearInvocations(schedulerManager, kubernetesScaler, monitor);
+
+        disabledService.start();
+
+        verify(monitor, never()).onScalingStarted();
+        verify(schedulerManager, never()).registerMonitorTask(any(), any(), anyLong());
+        verify(schedulerManager, never()).registerOnceTask(any(), any(), any());
+        verifyNoInteractions(kubernetesScaler);
+    }
+
+    @Test
+    public void testInFlightDynamicTickIsFencedOutOnPolicySwitchAndStop() throws Exception {
+        final ScaleProperties props = new ScaleProperties();
+        props.setEnabled(true);
+        props.setController(ScaleControllerMode.ADMIN);
+        props.setMonitorInterval(1000L);
+        props.setMaxReplicas(20);
+        final MetricsMonitor monitor = mock(MetricsMonitor.class);
+        final ScaleService fencedService = new ScaleService(
+                monitor, schedulerManager, policyCache, props, kubernetesScaler, clock);
+        fencedService.start();
+        clearInvocations(schedulerManager, kubernetesScaler, monitor);
+
+        policyCache.initialize(List.of(policy("3", 1, 1)));
+        ArgumentCaptor<Runnable> dynamicTickCaptor = ArgumentCaptor.forClass(Runnable.class);
+        fencedService.executeScaling();
+        verify(schedulerManager).registerMonitorTask(eq("DynamicScalingTask"), dynamicTickCaptor.capture(), eq(1000L));
+
+        CountDownLatch tickInProgress = new CountDownLatch(1);
+        CountDownLatch allowWriteAttempt = new CountDownLatch(1);
+        AtomicBoolean writeExecuted = new AtomicBoolean(false);
+        AtomicReference<Boolean> gateResult = new AtomicReference<>();
+
+        org.mockito.Mockito.doAnswer(inv -> {
+            Predicate<BooleanSupplier> gate = inv.getArgument(0);
+            tickInProgress.countDown();
+            assertTrue(allowWriteAttempt.await(5, TimeUnit.SECONDS));
+            gateResult.set(gate.test(() -> {
+                writeExecuted.set(true);
+                return true;
+            }));
+            return null;
+        }).when(monitor).monitorMetrics(any());
+
+        Thread tickThread = new Thread(dynamicTickCaptor.getValue());
+        tickThread.start();
+        assertTrue(tickInProgress.await(5, TimeUnit.SECONDS));
+
+        // Switch from dynamic policy 3 to fixed policy 1 while the old dynamic tick is in flight
+        ScalePolicyDO fixed = policy("1", 1, 0);
+        fixed.setNum(5);
+        policyCache.updatePolicy(fixed);
+        fencedService.executeScaling();
+
+        allowWriteAttempt.countDown();
+        tickThread.join(5000L);
+
+        assertFalse(writeExecuted.get());
+        assertFalse(gateResult.get());
+        verify(kubernetesScaler).scaleByNum(5);
+        verify(monitor, times(1)).onExternalScaleApplied();
+
+        // Repeated reconciliation with the same fixed target must not re-extend grace
+        fencedService.executeScaling();
+        verify(monitor, times(1)).onExternalScaleApplied();
+
+        // Clamped no-op updates (21 -> 22 with maxReplicas=20) and switching to policy 2 with identical bounded count must not re-arm grace
+        ScalePolicyDO atCeiling1 = policy("1", 1, 0);
+        atCeiling1.setNum(21);
+        policyCache.updatePolicy(atCeiling1);
+        fencedService.executeScaling();
+        verify(monitor, times(2)).onExternalScaleApplied();
+
+        ScalePolicyDO atCeiling2 = policy("1", 1, 0);
+        atCeiling2.setNum(22);
+        policyCache.updatePolicy(atCeiling2);
+        fencedService.executeScaling();
+        verify(monitor, times(2)).onExternalScaleApplied();
+
+        ScalePolicyDO sameCountWindow = windowPolicy(20, now.minusSeconds(60), now.plusSeconds(60));
+        sameCountWindow.setSort(0);
+        atCeiling2.setSort(1);
+        policyCache.updatePolicy(atCeiling2);
+        policyCache.updatePolicy(sameCountWindow);
+        fencedService.executeScaling();
+        verify(monitor, times(2)).onExternalScaleApplied();
+    }
+
+    @Test
+    public void testDisablingLastDynamicPolicyWaitsForInFlightKubernetesWrite() throws Exception {
+        final ScaleProperties props = new ScaleProperties();
+        props.setEnabled(true);
+        props.setController(ScaleControllerMode.ADMIN);
+        props.setMonitorInterval(1000L);
+        final MetricsMonitor monitor = mock(MetricsMonitor.class);
+        final ScaleService barrierService = new ScaleService(
+                monitor, schedulerManager, policyCache, props, kubernetesScaler, clock);
+        barrierService.start();
+        clearInvocations(schedulerManager, kubernetesScaler, monitor);
+
+        final ScalePolicyDO dynamicPolicy = policy("3", 1, 1);
+        policyCache.initialize(List.of(dynamicPolicy));
+        final ArgumentCaptor<Runnable> dynamicTickCaptor = ArgumentCaptor.forClass(Runnable.class);
+        barrierService.executeScaling();
+        verify(schedulerManager).registerMonitorTask(eq("DynamicScalingTask"), dynamicTickCaptor.capture(), eq(1000L));
+
+        final CountDownLatch writeStarted = new CountDownLatch(1);
+        final CountDownLatch allowWriteComplete = new CountDownLatch(1);
+        final CountDownLatch disableFinished = new CountDownLatch(1);
+        final List<String> sequence = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+
+        org.mockito.Mockito.doAnswer(inv -> {
+            final Predicate<BooleanSupplier> gate = inv.getArgument(0);
+            assertTrue(gate.test(() -> {
+                writeStarted.countDown();
+                try {
+                    assertTrue(allowWriteComplete.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+                sequence.add("write-completed");
+                return true;
+            }));
+            return null;
+        }).when(monitor).monitorMetrics(any());
+
+        final Thread tickThread = new Thread(dynamicTickCaptor.getValue());
+        tickThread.start();
+        assertTrue(writeStarted.await(5, TimeUnit.SECONDS));
+
+        final Thread disableThread = new Thread(() -> {
+            dynamicPolicy.setStatus(0);
+            policyCache.updatePolicy(dynamicPolicy);
+            barrierService.executeScaling();
+            sequence.add("disable-returned");
+            disableFinished.countDown();
+        });
+        disableThread.start();
+
+        assertFalse(disableFinished.await(150, TimeUnit.MILLISECONDS));
+        allowWriteComplete.countDown();
+
+        tickThread.join(5000L);
+        disableThread.join(5000L);
+        assertTrue(disableFinished.await(1, TimeUnit.SECONDS));
+        assertEquals(List.of("write-completed", "disable-returned"), sequence);
     }
 
     private ScalePolicyDO windowPolicy(final int num, final Instant begin, final Instant end) {

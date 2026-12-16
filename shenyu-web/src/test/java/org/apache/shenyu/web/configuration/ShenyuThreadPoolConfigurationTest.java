@@ -23,24 +23,34 @@ import org.apache.shenyu.common.concurrent.ShenyuThreadPoolExecutor;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.exception.ShenyuException;
-import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
+import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.web.controller.TestObjectProvider;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
-import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.SmartLifecycle;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.event.ContextClosedEvent;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -126,15 +136,193 @@ public class ShenyuThreadPoolConfigurationTest {
         }
     }
 
+    @AfterEach
+    public void tearDown() {
+        GatewayRuntimeMetrics.reset();
+    }
+
     @Test
     public void testShenyuThreadPoolExecutorDestructor() {
-        ShenyuThreadPoolConfiguration.ShenyuThreadPoolExecutorDestructor shenyuThreadPoolExecutorDestructor =
-                shenyuThreadPoolConfiguration.shenyuThreadPoolExecutorDestructor();
-        SpringBeanUtils.getInstance().setApplicationContext(mock(ConfigurableApplicationContext.class));
-        when(SpringBeanUtils.getInstance().getBean(ShenyuThreadPoolExecutor.class))
-                .thenReturn(mock(ShenyuThreadPoolExecutor.class));
-        shenyuThreadPoolExecutorDestructor.onApplicationEvent(mock(ContextClosedEvent.class));
-        assertNotNull(shenyuThreadPoolExecutorDestructor);
+        final ShenyuThreadPoolExecutor firstExecutor = mock(ShenyuThreadPoolExecutor.class);
+        when(firstExecutor.getActiveCount()).thenReturn(2);
+        final ShenyuThreadPoolExecutor secondExecutor = mock(ShenyuThreadPoolExecutor.class);
+        when(secondExecutor.getActiveCount()).thenReturn(5);
+
+        final ShenyuThreadPoolConfiguration.ShenyuThreadPoolExecutorDestructor firstDestructor =
+                shenyuThreadPoolConfiguration.shenyuThreadPoolExecutorDestructor(firstExecutor);
+        final ShenyuThreadPoolConfiguration.ShenyuThreadPoolExecutorDestructor secondDestructor =
+                shenyuThreadPoolConfiguration.shenyuThreadPoolExecutorDestructor(secondExecutor);
+
+        assertTrue(firstDestructor.getPhase() < Integer.MAX_VALUE - 2048);
+        assertTrue(firstDestructor.getPhase() < GatewayDrainLifecycle.DRAIN_PHASE);
+        firstDestructor.start();
+        assertTrue(firstDestructor.isRunning());
+        assertEquals(1, GatewayRuntimeMetrics.threadPoolSnapshots().size());
+        assertEquals(2L, GatewayRuntimeMetrics.threadPoolSnapshots().iterator().next().activeThreads());
+
+        // Ordinary SmartLifecycle.stop() unregisters metrics without shutting down the executor.
+        secondDestructor.start();
+        firstDestructor.stop();
+        assertFalse(firstDestructor.isRunning());
+        verify(firstExecutor, never()).shutdown();
+        assertEquals(1, GatewayRuntimeMetrics.threadPoolSnapshots().size());
+        assertEquals(5L, GatewayRuntimeMetrics.threadPoolSnapshots().iterator().next().activeThreads());
+
+        // Context close / destroy permanently shuts down the executor.
+        firstDestructor.destroy();
+        verify(firstExecutor).shutdown();
+
+        secondDestructor.stop();
+        assertFalse(secondDestructor.isRunning());
+        verify(secondExecutor, never()).shutdown();
+        assertTrue(GatewayRuntimeMetrics.threadPoolSnapshots().isEmpty());
+        secondDestructor.destroy();
+        verify(secondExecutor).shutdown();
+    }
+
+    @Test
+    public void testContextStopStartKeepsSharedPoolUsableAndCloseShutsDownInPhaseOrder() throws Exception {
+        final AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+        context.register(LifecycleTestConfig.class, ShenyuThreadPoolConfiguration.class);
+        context.refresh();
+        final ShenyuThreadPoolExecutor executor = context.getBean(ShenyuThreadPoolExecutor.class);
+        final ShenyuThreadPoolConfiguration.ShenyuThreadPoolExecutorDestructor destructor =
+                context.getBean(ShenyuThreadPoolConfiguration.ShenyuThreadPoolExecutorDestructor.class);
+        try {
+            assertTrue(destructor.isRunning());
+            assertFalse(executor.isShutdown());
+
+            context.stop();
+            assertFalse(destructor.isRunning());
+            assertFalse(executor.isShutdown());
+            assertTrue(GatewayRuntimeMetrics.threadPoolSnapshots().isEmpty());
+
+            context.start();
+            assertTrue(destructor.isRunning());
+            assertFalse(executor.isShutdown());
+            assertEquals(1, GatewayRuntimeMetrics.threadPoolSnapshots().size());
+
+            final Future<String> result = executor.submit(() -> "ok");
+            assertEquals("ok", result.get(5, TimeUnit.SECONDS));
+
+            final LifecycleOrderRecorder recorder = context.getBean(LifecycleOrderRecorder.class);
+            recorder.events().clear();
+            context.close();
+
+            assertTrue(executor.isShutdown());
+            assertFalse(destructor.isRunning());
+            assertTrue(GatewayRuntimeMetrics.threadPoolSnapshots().isEmpty());
+            assertEquals(List.of("drain-start", "web-graceful-stop", "executor-alive-during-web-stop"), recorder.events());
+        } finally {
+            executor.shutdownNow();
+            if (context.isActive()) {
+                context.close();
+            }
+        }
+    }
+
+    @Test
+    public void testContextStopThenCloseStillShutsDownSharedPool() {
+        final AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+        context.register(LifecycleTestConfig.class, ShenyuThreadPoolConfiguration.class);
+        context.refresh();
+        final ShenyuThreadPoolExecutor executor = context.getBean(ShenyuThreadPoolExecutor.class);
+        try {
+            context.stop();
+            assertFalse(executor.isShutdown());
+            context.close();
+            assertTrue(executor.isShutdown());
+        } finally {
+            executor.shutdownNow();
+            if (context.isActive()) {
+                context.close();
+            }
+        }
+    }
+
+    @Configuration
+    static class LifecycleTestConfig {
+
+        @Bean
+        public ShenyuConfig shenyuConfig() {
+            final ShenyuConfig config = new ShenyuConfig();
+            config.getSharedPool().setCorePoolSize(1);
+            config.getSharedPool().setMaximumPoolSize(2);
+            return config;
+        }
+
+        @Bean
+        public LifecycleOrderRecorder lifecycleOrderRecorder() {
+            return new LifecycleOrderRecorder();
+        }
+
+        @Bean
+        public SmartLifecycle drainProbeLifecycle(final LifecycleOrderRecorder recorder) {
+            return new RecordingLifecycle(GatewayDrainLifecycle.DRAIN_PHASE, "drain-start", recorder, null);
+        }
+
+        @Bean
+        public SmartLifecycle webGracefulStopStub(final LifecycleOrderRecorder recorder,
+                                                  final ShenyuThreadPoolExecutor executor) {
+            return new RecordingLifecycle(Integer.MAX_VALUE - 1024, "web-graceful-stop", recorder, executor);
+        }
+    }
+
+    static class LifecycleOrderRecorder {
+
+        private final List<String> events = new ArrayList<>();
+
+        public List<String> events() {
+            return events;
+        }
+    }
+
+    static class RecordingLifecycle implements SmartLifecycle {
+
+        private final int phase;
+
+        private final String eventName;
+
+        private final LifecycleOrderRecorder recorder;
+
+        private final ShenyuThreadPoolExecutor executor;
+
+        private final AtomicBoolean running = new AtomicBoolean(false);
+
+        RecordingLifecycle(final int phase,
+                           final String eventName,
+                           final LifecycleOrderRecorder recorder,
+                           final ShenyuThreadPoolExecutor executor) {
+            this.phase = phase;
+            this.eventName = eventName;
+            this.recorder = recorder;
+            this.executor = executor;
+        }
+
+        @Override
+        public void start() {
+            running.set(true);
+        }
+
+        @Override
+        public void stop() {
+            if (running.compareAndSet(true, false)) {
+                recorder.events().add(eventName);
+                if (Objects.nonNull(executor) && !executor.isShutdown()) {
+                    recorder.events().add("executor-alive-during-web-stop");
+                }
+            }
+        }
+
+        @Override
+        public boolean isRunning() {
+            return running.get();
+        }
+
+        @Override
+        public int getPhase() {
+            return phase;
+        }
     }
 
 }
