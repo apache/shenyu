@@ -63,9 +63,12 @@ import java.util.function.Consumer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.any;
 
@@ -376,6 +379,99 @@ public final class Resilience4JPluginTest {
         };
     }
 
+    @Test
+    public void combinedNullResponseStatusTriggersCircuitBreakerExceptionTest() {
+        RuleData rule = cachedCircuitRule("combinedNullStatusSel", "rule1", "https://example.com/fallback");
+        String key = CacheKeyUtils.INST.getKey(rule);
+        resilience4JPlugin = new Resilience4JPlugin(new CombinedExecutor(), new RateLimiterExecutor());
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        SelectorData selectorData = mock(SelectorData.class);
+        try {
+            StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, rule))
+                    .expectErrorSatisfies(throwable -> {
+                        Resilience4JPlugin.CircuitBreakerStatusCodeException ex =
+                                (Resilience4JPlugin.CircuitBreakerStatusCodeException) throwable;
+                        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, ex.getStatusCode());
+                    })
+                    .verify();
+            assertNull(exchange.getResponse().getStatusCode());
+            assertNull(exchange.getResponse().getHeaders().getLocation());
+        } finally {
+            Resilience4JHandler.CACHED_HANDLE.get().removeHandle(key);
+            Resilience4JRegistryFactory.remove(key);
+        }
+    }
+
+    @Test
+    public void combinedNon2xxStatusTriggersExceptionAndNotifiesMetricsTest() {
+        RuleData rule = cachedCircuitRule("combinedNon2xxSel", "rule1", null);
+        String key = CacheKeyUtils.INST.getKey(rule);
+        resilience4JPlugin = new Resilience4JPlugin(new CombinedExecutor(), new RateLimiterExecutor());
+        AtomicReference<HttpStatusCode> capturedStatus = new AtomicReference<>(HttpStatus.ACCEPTED);
+        Consumer<HttpStatusCode> metricsConsumer = capturedStatus::set;
+        exchange.getAttributes().put(Constants.METRICS_RESILIENCE4J, metricsConsumer);
+        when(chain.execute(exchange)).thenReturn(Mono.fromRunnable(() -> exchange.getResponse().setStatusCode(HttpStatus.BAD_GATEWAY)));
+        SelectorData selectorData = mock(SelectorData.class);
+        try {
+            StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, rule))
+                    .expectErrorSatisfies(throwable -> {
+                        Resilience4JPlugin.CircuitBreakerStatusCodeException ex =
+                                (Resilience4JPlugin.CircuitBreakerStatusCodeException) throwable;
+                        assertEquals(HttpStatus.BAD_GATEWAY, ex.getStatusCode());
+                    })
+                    .verify();
+            assertNull(exchange.getResponse().getStatusCode());
+            assertNull(capturedStatus.get());
+        } finally {
+            Resilience4JHandler.CACHED_HANDLE.get().removeHandle(key);
+            Resilience4JRegistryFactory.remove(key);
+        }
+    }
+
+    @Test
+    public void fallbackNotifiesMetricsCallbackWithFinalStatusCodeTest() {
+        RuleData rule = cachedCircuitRule("combinedMetricsFallbackSel", "rule1", "https://example.com/fallback");
+        String key = CacheKeyUtils.INST.getKey(rule);
+        resilience4JPlugin = new Resilience4JPlugin(new CombinedExecutor(), new RateLimiterExecutor());
+        AtomicReference<HttpStatusCode> capturedStatus = new AtomicReference<>();
+        Consumer<HttpStatusCode> metricsConsumer = capturedStatus::set;
+        exchange.getAttributes().put(Constants.METRICS_RESILIENCE4J, metricsConsumer);
+        when(chain.execute(exchange)).thenReturn(Mono.error(new RuntimeException("downstream error")));
+        SelectorData selectorData = mock(SelectorData.class);
+        try {
+            StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, rule))
+                    .verifyComplete();
+            assertEquals(HttpStatus.FOUND, exchange.getResponse().getStatusCode());
+            assertEquals("https://example.com/fallback", exchange.getResponse().getHeaders().getLocation().toString());
+            assertEquals(HttpStatus.FOUND, capturedStatus.get());
+        } finally {
+            Resilience4JHandler.CACHED_HANDLE.get().removeHandle(key);
+            Resilience4JRegistryFactory.remove(key);
+        }
+    }
+
+    @Test
+    public void missingContextAndUncachedRuleBehaviorTest() {
+        CombinedExecutor combinedExecutor = mock(CombinedExecutor.class);
+        RateLimiterExecutor rateLimiterExecutor = mock(RateLimiterExecutor.class);
+        resilience4JPlugin = new Resilience4JPlugin(combinedExecutor, rateLimiterExecutor);
+        RuleData uncachedRule = new RuleData();
+        uncachedRule.setSelectorId("uncachedSel");
+        uncachedRule.setId("uncachedRule");
+        SelectorData selectorData = mock(SelectorData.class);
+
+        exchange.getAttributes().remove(Constants.CONTEXT);
+        assertThrows(NullPointerException.class, () -> resilience4JPlugin.doExecute(exchange, chain, selectorData, uncachedRule));
+
+        exchange.getAttributes().put(Constants.CONTEXT, mock(ShenyuContext.class));
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, selectorData, uncachedRule))
+                .verifyComplete();
+        verify(chain).execute(exchange);
+        verify(combinedExecutor, never()).run(any(), any(), any());
+        verify(rateLimiterExecutor, never()).run(any(), any(), any());
+    }
+
     private void assertDefaultRuleLimiterClearedBy(final String selectorId, final Consumer<SelectorData> selectorChange) {
         SelectorData selectorData = setUpNonContinuedSelector(selectorId);
         RuleData defaultRule = defaultRuleOf(selectorData);
@@ -442,5 +538,16 @@ public final class Resilience4JPluginTest {
         defaultRule.setSelectorId(selectorData.getId());
         defaultRule.setId(Constants.DEFAULT_RULE);
         return defaultRule;
+    }
+
+    private static RuleData cachedCircuitRule(final String selectorId, final String ruleId, final String fallbackUri) {
+        RuleData rule = new RuleData();
+        rule.setSelectorId(selectorId);
+        rule.setId(ruleId);
+        Resilience4JHandle handle = new Resilience4JHandle();
+        handle.setCircuitEnable(Constants.CIRCUIT_ENABLE);
+        handle.setFallbackUri(fallbackUri);
+        Resilience4JHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(rule), handle);
+        return rule;
     }
 }
