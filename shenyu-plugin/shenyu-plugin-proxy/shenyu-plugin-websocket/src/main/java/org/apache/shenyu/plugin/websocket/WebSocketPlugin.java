@@ -62,6 +62,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
@@ -93,6 +94,8 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
             LoadBalanceEnum.SHORTEST_RESPONSE.getName());
 
     private static final String REASON_HANDSHAKE_TIMEOUT = "upstream websocket handshake timed out";
+
+    private static final String REASON_HANDSHAKE_FAILED = "upstream websocket handshake failed";
 
     private static final String REASON_IDLE_TIMEOUT = "websocket session idle timeout";
 
@@ -287,18 +290,21 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
     record Timeouts(Duration handshake, Duration idle) {
 
         /**
-         * Build the timeout controls from the rule's millisecond values.
+         * Build the timeout controls from the rule's millisecond values. Values above the
+         * handle bounds are clamped here as a defensive bound (Admin already rejects them),
+         * so a bypassed configuration can never overflow {@code Duration#toNanos()}.
          *
          * @param handshakeMillis the rule timeout in milliseconds; a non-positive value disables the deadline
          * @param idleMillis the rule idle timeout in milliseconds; a non-positive value disables idle expiry
          * @return the timeout controls
          */
         static Timeouts ofMillis(final long handshakeMillis, final long idleMillis) {
-            return new Timeouts(enabled(handshakeMillis), enabled(idleMillis));
+            return new Timeouts(enabled(handshakeMillis, WebSocketRuleHandle.MAX_TIMEOUT_MILLIS),
+                    enabled(idleMillis, WebSocketRuleHandle.MAX_IDLE_TIMEOUT_MILLIS));
         }
 
-        private static Duration enabled(final long millis) {
-            return millis > 0 ? Duration.ofMillis(millis) : null;
+        private static Duration enabled(final long millis, final long maxMillis) {
+            return millis > 0 ? Duration.ofMillis(Math.min(millis, maxMillis)) : null;
         }
     }
 
@@ -439,12 +445,14 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
             // completed as soon as the upstream handler is invoked, which is the only
             // observable point at which the upstream upgrade has succeeded
             final Sinks.Empty<Void> upgraded = Sinks.empty();
+            final AtomicBoolean upgradeSucceeded = new AtomicBoolean();
             // pass headers along so custom headers can be sent through
             final Mono<Void> attempt = client.execute(url, this.headers, new WebSocketHandler() {
 
                 @NonNull
                 @Override
                 public Mono<Void> handle(@NonNull final WebSocketSession proxySocketSession) {
+                    upgradeSucceeded.set(true);
                     upgraded.tryEmitEmpty();
                     return pipe(session, proxySocketSession);
                 }
@@ -455,8 +463,19 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
                     return ShenyuWebSocketHandler.this.subProtocols;
                 }
             });
+            // a failed upgrade (refused, TLS error, non-101) is closed with an explicit code
+            // and reason like the timeout path, instead of leaving the downstream session
+            // without close status; the original error keeps propagating as before
+            final Mono<Void> guardedAttempt = attempt.onErrorResume(error -> {
+                if (upgradeSucceeded.get()) {
+                    return Mono.error(error);
+                }
+                LOG.warn("websocket upstream handshake failed for {}", toLogUrl(this.url), error);
+                return closeSessions(session, null, CloseStatus.SERVER_ERROR.withReason(REASON_HANDSHAKE_FAILED))
+                        .then(Mono.error(error));
+            });
             if (Objects.isNull(this.timeouts.handshake())) {
-                return attempt;
+                return guardedAttempt;
             }
             // The upgrade signal turns the deadline inert, so an established session keeps
             // running untimed; a stalled upgrade is closed before the rule timeout elapses.
@@ -465,7 +484,7 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
                     .switchIfEmpty(Mono.<Void>never())
                     .onErrorResume(TimeoutException.class, error -> closeSessions(session, null,
                             CloseStatus.SERVER_ERROR.withReason(REASON_HANDSHAKE_TIMEOUT)));
-            return Mono.firstWithSignal(attempt, deadline);
+            return Mono.firstWithSignal(guardedAttempt, deadline);
         }
 
         private Mono<Void> pipe(final WebSocketSession session, final WebSocketSession proxySocketSession) {

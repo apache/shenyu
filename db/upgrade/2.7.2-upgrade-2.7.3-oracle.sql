@@ -162,3 +162,5 @@ VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)
 -- Add the opt-in websocket session idle timeout selector.
 INSERT INTO plugin_handle (ID, PLUGIN_ID, FIELD, LABEL, DATA_TYPE, TYPE, SORT, EXT_OBJ)
 VALUES ('1890000000000000005', '26', 'idleTimeout', 'idleTimeout', 1, 2, 3, '{"required":"0","defaultValue":"0","rule":""}');
+-- Align the websocket timeout form default with the opt-in handle default.
+UPDATE plugin_handle SET EXT_OBJ = '{"defaultValue":"0","rule":""}' WHERE PLUGIN_ID = '26' AND FIELD = 'timeout';

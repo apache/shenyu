@@ -84,6 +84,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -94,6 +95,11 @@ import static org.apache.shenyu.common.utils.ListUtil.map;
  */
 @Service
 public class RuleServiceImpl implements RuleService {
+
+    private static final Map<String, Consumer<String>> RULE_HANDLE_VALIDATORS = Map.of(
+            PluginEnum.AGENT_GATEWAY.getName(), AgentGatewayRuleHandleValidator::validate,
+            PluginEnum.REWRITE.getName(), RewriteRuleHandleValidator::validate,
+            PluginEnum.WEB_SOCKET.getName(), WebSocketRuleHandleValidator::validate);
 
     private final RuleMapper ruleMapper;
 
@@ -548,12 +554,9 @@ public class RuleServiceImpl implements RuleService {
     }
 
     private void validateOtherPluginHandle(final PluginDO plugin, final String handle) {
-        if (PluginEnum.AGENT_GATEWAY.getName().equals(plugin.getName())) {
-            AgentGatewayRuleHandleValidator.validate(handle);
-        } else if (PluginEnum.REWRITE.getName().equals(plugin.getName())) {
-            RewriteRuleHandleValidator.validate(handle);
-        } else if (PluginEnum.WEB_SOCKET.getName().equals(plugin.getName())) {
-            WebSocketRuleHandleValidator.validate(handle);
+        final Consumer<String> validator = RULE_HANDLE_VALIDATORS.get(plugin.getName());
+        if (Objects.nonNull(validator)) {
+            validator.accept(handle);
         }
     }
     

@@ -54,6 +54,7 @@ import java.time.Duration;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -132,6 +133,32 @@ public class WebSocketPluginHandshakeTimeoutTest {
         final CloseStatus status = captureClose(downstream);
         assertEquals(CloseStatus.SERVER_ERROR.getCode(), status.getCode());
         assertTrue(status.getReason().contains("handshake"));
+    }
+
+    @Test
+    public void failedUpgradeIsClosedWithServerErrorAndReason() {
+        initRule(100L, 0L);
+        when(webSocketClient.execute(any(), any(), any()))
+                .thenReturn(Mono.error(new IllegalStateException("connection refused")));
+        WebSocketSession downstream = mockSession();
+        answerHandshakeWith(downstream);
+
+        StepVerifier.create(execute())
+                .expectError(IllegalStateException.class)
+                .verify(VERIFY_BOUND);
+
+        final CloseStatus status = captureClose(downstream);
+        assertEquals(CloseStatus.SERVER_ERROR.getCode(), status.getCode());
+        assertTrue(status.getReason().contains("failed"));
+    }
+
+    @Test
+    public void oversizedTimeoutsAreBoundedInsteadOfOverflowing() {
+        final WebSocketPlugin.Timeouts timeouts = WebSocketPlugin.Timeouts.ofMillis(Long.MAX_VALUE, Long.MAX_VALUE);
+        assertEquals(Duration.ofMillis(WebSocketRuleHandle.MAX_TIMEOUT_MILLIS), timeouts.handshake());
+        assertEquals(Duration.ofMillis(WebSocketRuleHandle.MAX_IDLE_TIMEOUT_MILLIS), timeouts.idle());
+        assertDoesNotThrow(() -> timeouts.handshake().toNanos());
+        assertDoesNotThrow(() -> timeouts.idle().toNanos());
     }
 
     @Test

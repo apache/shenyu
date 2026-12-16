@@ -20,12 +20,24 @@ package org.apache.shenyu.common.dto.convert.rule.impl;
 import org.apache.shenyu.common.dto.convert.rule.RuleHandle;
 import org.apache.shenyu.common.enums.LoadBalanceEnum;
 
+import java.time.Duration;
 import java.util.Objects;
 
 /**
  * The type WebSocket rule handle.
  */
 public class WebSocketRuleHandle implements RuleHandle {
+
+    /**
+     * Upper bound of the upstream handshake deadline; Admin rejects larger values so
+     * the gateway never converts an unbounded millisecond value into nanos.
+     */
+    public static final long MAX_TIMEOUT_MILLIS = Duration.ofMinutes(10).toMillis();
+
+    /**
+     * Upper bound of the established session idle limit; Admin rejects larger values.
+     */
+    public static final long MAX_IDLE_TIMEOUT_MILLIS = Duration.ofHours(24).toMillis();
 
     /**
      * loadBalance.
@@ -41,13 +53,15 @@ public class WebSocketRuleHandle implements RuleHandle {
     /**
      * Upstream handshake deadline in milliseconds. Zero disables the deadline, which is
      * also the default: the deadline is opt-in, so a rule that never configured a
-     * timeout keeps its previous behavior (#8474). A stored positive value enables it.
+     * timeout keeps its previous behavior (#8474). A stored positive value enables it
+     * up to {@link #MAX_TIMEOUT_MILLIS}.
      */
     private long timeout;
 
     /**
-     * Optional limit on how long an established session may stay idle, in milliseconds.
-     * Zero disables idle expiry; the default keeps long-lived idle sessions working.
+     * Optional limit on how long an established session may stay idle, in milliseconds,
+     * up to {@link #MAX_IDLE_TIMEOUT_MILLIS}. Zero disables idle expiry; the default
+     * keeps long-lived idle sessions working.
      */
     private long idleTimeout;
     

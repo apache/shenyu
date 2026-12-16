@@ -34,8 +34,10 @@ public final class WebSocketRuleHandleValidator {
     }
 
     /**
-     * Validate a websocket rule handle, rejecting negative timeout values before the
-     * rule is persisted, because the gateway treats them as disabled deadlines.
+     * Validate a websocket rule handle before the rule is persisted. Negative values
+     * are rejected because the gateway treats them as disabled deadlines; values above
+     * the handle bounds are rejected because they would overflow when converted to a
+     * timeout duration in the gateway.
      *
      * @param handle the rule handle supplied to Admin
      */
@@ -55,8 +57,16 @@ public final class WebSocketRuleHandleValidator {
         if (webSocketHandle.getTimeout() < 0) {
             throw new ShenyuAdminException("websocket rule handle timeout must not be negative");
         }
+        if (webSocketHandle.getTimeout() > WebSocketRuleHandle.MAX_TIMEOUT_MILLIS) {
+            throw new ShenyuAdminException("websocket rule handle timeout must not exceed "
+                    + WebSocketRuleHandle.MAX_TIMEOUT_MILLIS + " ms");
+        }
         if (webSocketHandle.getIdleTimeout() < 0) {
             throw new ShenyuAdminException("websocket rule handle idleTimeout must not be negative");
+        }
+        if (webSocketHandle.getIdleTimeout() > WebSocketRuleHandle.MAX_IDLE_TIMEOUT_MILLIS) {
+            throw new ShenyuAdminException("websocket rule handle idleTimeout must not exceed "
+                    + WebSocketRuleHandle.MAX_IDLE_TIMEOUT_MILLIS + " ms");
         }
     }
 }
