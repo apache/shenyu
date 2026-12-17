@@ -71,6 +71,22 @@ request. At each size only the selector/rule cache setting changes between
 paired runs. Alternating cache order reduces systematic process-start bias.
 The direct-upstream control uses the same target rate and response size.
 
+Use `-UriMode` to vary only the URI condition on each rule, including the
+fallback. The selector still checks `/test` for equality. The request path,
+tenant sequence and expected rules stay fixed across modes.
+
+| Mode | Rule operator | Value |
+| --- | --- | --- |
+| `exact` (default) | `=` | `/test` |
+| `prefix` | `startsWith` | `/te` |
+| `regex` | `regex` | `^/te[a-z]{2}$` |
+| `pathPattern` | `pathPattern` | `/te??` |
+
+For example, run `./docs/benchmarks/divide-gateway/run-matching.ps1 -UriMode regex -MixedConditions`.
+The summary CSV and environment file record the mode. Every rule uses the
+same matching expression, so this compares repeated successful URI checks.
+It does not measure misses or the cost of many distinct patterns.
+
 To require both a tenant header and a query parameter, add `-MixedConditions`:
 
 ```powershell

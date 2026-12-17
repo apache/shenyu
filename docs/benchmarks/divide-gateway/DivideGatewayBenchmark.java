@@ -281,9 +281,16 @@ public final class DivideGatewayBenchmark {
         DivideRuleHandle handle = new DivideRuleHandle();
         handle.setRetry(0);
         handle.setTimeout(60000);
+        String uriMode = System.getProperty("benchmark.uriMode", "exact");
         for (int index = 0; index < size; index++) {
             String id = index == 0 ? "fallback" : "tenant-" + index;
-            ConditionData path = condition("uri", "/", "/test");
+            ConditionData path = switch (uriMode) {
+                case "exact" -> condition("uri", "/", "/test");
+                case "prefix" -> condition("uri", "/", "startsWith", "/te");
+                case "regex" -> condition("uri", "/", "regex", "^/te[a-z]{2}$");
+                case "pathPattern" -> condition("uri", "/", "pathPattern", "/te??");
+                default -> throw new IllegalArgumentException("Unknown URI mode: " + uriMode);
+            };
             List<ConditionData> conditions = new ArrayList<>();
             conditions.add(path);
             if (index > 0) {
@@ -300,10 +307,14 @@ public final class DivideGatewayBenchmark {
     }
 
     private static ConditionData condition(final String type, final String name, final String value) {
+        return condition(type, name, "=", value);
+    }
+
+    private static ConditionData condition(final String type, final String name, final String operator, final String value) {
         ConditionData result = new ConditionData();
         result.setParamType(type);
         result.setParamName(name);
-        result.setOperator("=");
+        result.setOperator(operator);
         result.setParamValue(value);
         return result;
     }
