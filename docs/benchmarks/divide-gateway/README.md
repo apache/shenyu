@@ -71,6 +71,19 @@ request. At each size only the selector/rule cache setting changes between
 paired runs. Alternating cache order reduces systematic process-start bias.
 The direct-upstream control uses the same target rate and response size.
 
+To require both a tenant header and a query parameter, add `-MixedConditions`:
+
+```powershell
+./docs/benchmarks/divide-gateway/run-matching.ps1 -MixedConditions -Sizes 100,1000,10000 -Samples 1 -Requests 400 -Rate 100
+```
+
+For each tenant, four requests use the same `/test` path. Matching
+`X-Benchmark-Tenant` and `tenant` values must select that tenant's rule.
+A mismatched query value, a query alone and a header alone must each select
+`fallback`. Only the first request in each group should match a tenant.
+The direct control still sends plain requests. The configured rule count
+includes the fallback. A short sample visits only a subset of the tenants.
+
 Raw per-request CSV, per-run JSON, process logs and the summary CSV are saved
 under the Divide module's `target/matching-<timestamp>/` directory. The
 summary includes successful throughput, response and scheduled P99, errors,

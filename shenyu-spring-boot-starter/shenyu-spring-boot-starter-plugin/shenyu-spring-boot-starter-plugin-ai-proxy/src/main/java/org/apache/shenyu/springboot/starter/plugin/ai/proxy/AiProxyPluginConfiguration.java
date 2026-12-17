@@ -55,7 +55,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptT
 import org.apache.shenyu.plugin.ai.proxy.enhanced.subscriber.CommonAiProxyApiKeyDataSubscriber;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransportProperties;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.WebClientAiProxyTransport;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.NettyAiProxyTransport;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.credential.OutboundCredentialProvider;
 import org.apache.shenyu.plugin.base.credential.MountedOutboundCredentialProvider;
@@ -392,16 +392,7 @@ public class AiProxyPluginConfiguration {
     public AiProxyTransport aiProxyTransport(
             final AiProxyHttpClientResources resources,
             final AiProxyTransportProperties properties) {
-        WebClient webClient = WebClient.builder()
-                .clientConnector(
-                        new ReactorClientHttpConnector(resources.getHttpClient()))
-                .build();
-
-        WebClient streamingClient = WebClient.builder()
-                .clientConnector(new ReactorClientHttpConnector(resources.getHttpClient()
-                        .disableRetry(true).followRedirect(false).compress(false)))
-                .build();
-        return new WebClientAiProxyTransport(webClient, properties, streamingClient);
+        return new NettyAiProxyTransport(resources.getHttpClient(), properties);
     }
 
     /**

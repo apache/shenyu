@@ -36,7 +36,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransportProperties;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.WebClientAiProxyTransport;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.NettyAiProxyTransport;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.buffer.DataBuffer;
@@ -73,6 +73,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyTestUtils.protocolRouteResolver;
 
@@ -104,6 +105,7 @@ class AiProxyDownstreamDisconnectHttpTest {
         try (Probe probe = new Probe(Flux.never())) {
             probe.disconnectBeforeFirstChunk();
             assertInterrupted(probe);
+            assertNull(probe.terminal().downstreamFlushMillis());
         }
     }
 
@@ -112,6 +114,7 @@ class AiProxyDownstreamDisconnectHttpTest {
         try (Probe probe = new Probe(Flux.just(FIRST_CHUNK).concatWith(Flux.never()))) {
             probe.disconnectAfterFirstChunk();
             assertInterrupted(probe);
+            assertNotNull(probe.terminal().downstreamFlushMillis());
         }
     }
 
@@ -322,7 +325,7 @@ class AiProxyDownstreamDisconnectHttpTest {
         }
 
         Probe(final Flux<String> upstreamBody, final AiProxyTransportProperties nativeProperties,
-              final AiProxyTransportProperties webClientProperties) {
+              final AiProxyTransportProperties transportProperties) {
             this.selectorId = "downstream-disconnect-" + SEQUENCE.incrementAndGet();
             this.path = Objects.isNull(nativeProperties) ? "/chat" : "/v1/chat/completions";
             this.upstream = HttpServer.create().host("127.0.0.1").port(0)
@@ -359,15 +362,13 @@ class AiProxyDownstreamDisconnectHttpTest {
             handle.setApiKey("fixture-key");
             handle.setStream(true);
             handle.setModel("fixture-model");
-            WebClientAiProxyTransport transport = Objects.isNull(webClientProperties)
-                    ? new WebClientAiProxyTransport(WebClient.builder().build())
-                    : new WebClientAiProxyTransport(WebClient.builder().build(), webClientProperties);
+            NettyAiProxyTransport transport = new NettyAiProxyTransport(HttpClient.create(),
+                    Objects.requireNonNullElseGet(transportProperties, AiProxyTransportProperties::new));
             if (Objects.nonNull(nativeProperties)) {
                 handle.setMode("passthrough");
                 final HttpClient client = HttpClient.create().disableRetry(true).followRedirect(false).compress(false)
                         .doOnRequest((request, connection) -> connection.channel().closeFuture().addListener(ignored -> vendorConnectionClosed.countDown()));
-                final WebClient streaming = WebClient.builder().clientConnector(new ReactorClientHttpConnector(client)).build();
-                transport = new WebClientAiProxyTransport(WebClient.builder().build(), nativeProperties, streaming);
+                transport = new NettyAiProxyTransport(client, nativeProperties);
             }
             AiProxyPluginHandler handler = new AiProxyPluginHandler();
             handler.getSelectorCachedHandle().cachedHandle(CacheKeyUtils.INST.getKey(selectorId, Constants.DEFAULT_RULE), handle);
@@ -387,7 +388,7 @@ class AiProxyDownstreamDisconnectHttpTest {
             final DisposableServer bound;
             try {
                 HttpServer server = HttpServer.create().host("127.0.0.1").port(0);
-                if (Objects.nonNull(webClientProperties)) {
+                if (Objects.nonNull(transportProperties)) {
                     server = server.childOption(ChannelOption.SO_SNDBUF, SOCKET_BUFFER_BYTES);
                 }
                 bound = server.handle(adapter).bindNow();
