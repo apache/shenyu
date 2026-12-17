@@ -22,18 +22,6 @@ spring:
     allow-bean-definition-overriding: true
   application:
     name: shenyu-bootstrap
-#   cloud:
-#    nacos:
-#       discovery:
-#          server-addr: 127.0.0.1:8848
-
-eureka:
-  client:
-    enabled: false
-    serviceUrl:
-      defaultZone: http://shenyu-examples-eureka:8761/eureka/
-  instance:
-    prefer-ip-address: true
 
 management:
   health:

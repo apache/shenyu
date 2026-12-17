@@ -47,6 +47,7 @@ import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.core.Is.is;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -84,7 +85,7 @@ public final class ConfigControllerTest {
         // Configure HttpLongPollingDataChangedListener.fetchConfig(...).
         final ConfigData<?> configData = new ConfigData<>("md5-value1", 0L, Collections.emptyList());
         final NamespaceVO namespaceVO = new NamespaceVO();
-        doReturn(configData).when(mockLongPollingListener).fetchConfig(ConfigGroupEnum.APP_AUTH, SYS_DEFAULT_NAMESPACE_ID);
+        doReturn(configData).when(mockLongPollingListener).fetchConfig(ConfigGroupEnum.APP_AUTH, SYS_DEFAULT_NAMESPACE_ID, null);
         doReturn(namespaceVO).when(namespaceService).findByNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
         // Run the test
         final MockHttpServletResponse response = mockMvc.perform(get("/configs/fetch")
@@ -112,7 +113,7 @@ public final class ConfigControllerTest {
                         .param("namespaceId", SYS_DEFAULT_NAMESPACE_ID)
                         .accept(MediaType.APPLICATION_JSON))).getCause()).isInstanceOf(ShenyuAdminException.class);
         verify(mockLongPollingListener, org.mockito.Mockito.never())
-                .fetchConfig(any(ConfigGroupEnum.class), any(String.class));
+                .fetchConfig(any(ConfigGroupEnum.class), any(String.class), nullable(String.class));
     }
 
     @Test

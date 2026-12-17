@@ -31,6 +31,7 @@ import org.apache.shenyu.admin.service.NamespaceRevisionAssignmentService;
 import org.apache.shenyu.admin.service.SyncDataService;
 import org.apache.shenyu.admin.service.publish.InstanceInfoReportEventPublisher;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
+import org.apache.shenyu.admin.utils.DiscoveryPropsMasker;
 import org.apache.shenyu.admin.utils.ThreadLocalUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.InstanceTypeConstants;
@@ -627,7 +628,7 @@ public class WebsocketCollector {
                 if (entry.getKey() instanceof String
                         && ("apiKey".equals(entry.getKey()) || "realApiKey".equals(entry.getKey())
                         || "proxyApiKey".equals(entry.getKey()))) {
-                    ((Map<Object, Object>) map).put(entry.getKey(), "******");
+                    ((Map<Object, Object>) map).put(entry.getKey(), DiscoveryPropsMasker.MASKING_PLACEHOLDER);
                 } else {
                     redactSensitive(entry.getValue());
                 }
