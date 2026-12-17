@@ -48,6 +48,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -85,6 +87,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -545,6 +548,53 @@ public final class DividePluginTest {
             subscription.dispose();
 
             assertEquals(1, upstream.getInflight().get());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"p2c", "leastActive", "shortestResponse", "adaptive"})
+    void inflightReservationsStayWithTheSelectedUpstreamAcrossDiscoveryUpdates(final String algorithm) {
+        final UpstreamCacheManager cache = UpstreamCacheManager.getInstance();
+        final String selectorId = selectorData.getId();
+        final Upstream original = cache.findUpstreamListBySelectorId(selectorId).get(0);
+        final long baseline = original.getInflight().get();
+        final DivideRuleHandle handle = DividePluginDataHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(ruleData));
+        final String previousAlgorithm = handle.getLoadBalance();
+        handle.setLoadBalance(algorithm);
+        final Disposable firstRequest = dividePlugin.doExecute(exchange, current -> Mono.never(), selectorData, ruleData).subscribe();
+        try {
+            assertEquals(baseline + 1, original.getInflight().get());
+            divideUpstreamList.get(0).setWeight(50);
+            divideUpstreamDataHandler.handlerDiscoveryUpstreamData(discoverySyncData);
+            assertSame(original, cache.findUpstreamListBySelectorId(selectorId).get(0));
+            assertEquals(50, original.getWeight());
+            assertEquals(baseline + 1, original.getInflight().get());
+
+            when(discoverySyncData.getUpstreamDataList()).thenReturn(List.of());
+            divideUpstreamDataHandler.handlerDiscoveryUpstreamData(discoverySyncData);
+            assertNull(cache.findUpstreamListBySelectorId(selectorId));
+            when(discoverySyncData.getUpstreamDataList()).thenReturn(divideUpstreamList);
+            divideUpstreamDataHandler.handlerDiscoveryUpstreamData(discoverySyncData);
+            final Upstream replacement = cache.findUpstreamListBySelectorId(selectorId).get(0);
+            assertEquals(original.identity(), replacement.identity());
+            assertNotSame(original, replacement);
+            assertEquals(baseline, replacement.getInflight().get());
+
+            // A late cancellation belongs to the old request even though both targets have the same address.
+            StepVerifier.create(dividePlugin.doExecute(postExchange, current -> Mono.never(), selectorData, ruleData))
+                    .then(() -> {
+                        assertEquals(baseline + 1, original.getInflight().get());
+                        assertEquals(baseline + 1, replacement.getInflight().get());
+                        firstRequest.dispose();
+                        assertEquals(baseline, original.getInflight().get());
+                        assertEquals(baseline + 1, replacement.getInflight().get());
+                    })
+                    .thenCancel().verify();
+            assertEquals(baseline, replacement.getInflight().get());
+        } finally {
+            firstRequest.dispose();
+            handle.setLoadBalance(previousAlgorithm);
+            cache.removeByKey(selectorId);
         }
     }
 
