@@ -19,7 +19,6 @@ package org.apache.shenyu.plugin.api.utils;
 
 import java.net.URLDecoder;
 import java.nio.charset.Charset;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -34,6 +33,7 @@ import org.apache.commons.lang3.tuple.ImmutablePair;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.ReflectUtils;
+import org.springframework.http.codec.FormHttpMessageReader;
 import org.springframework.util.LinkedMultiValueMap;
 
 import com.github.benmanes.caffeine.cache.Cache;
@@ -63,11 +63,11 @@ public final class BodyParamUtils {
      * @return the decoded form parameters
      */
     public static LinkedMultiValueMap<String, String> buildBodyParams(final String param) {
-        return buildBodyParams(param, StandardCharsets.UTF_8);
+        return buildBodyParams(param, FormHttpMessageReader.DEFAULT_CHARSET);
     }
 
     /**
-     * Split the form before decoding so escaped delimiters stay within their fields.
+     * Percent-decode form field names and values using the supplied charset.
      *
      * @param param the URL-encoded form body
      * @param charset the charset for percent-encoded names and values

@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
@@ -117,10 +118,20 @@ public final class RpcParamTransformPluginTest {
 
     @Test
     public void testFormBodyUsesDeclaredCharsetForNamesAndValues() {
-        MediaType form = MediaType.parseMediaType("application/x-www-form-urlencoded;charset=GB18030");
         // Decoding these two field names as UTF-8 collapses them into the same key.
-        String body = "%D0%D5%C3%FB=Alice&%B3%C7%CA%D0=%B1%B1%BE%A9";
-        ServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/echo").contentType(form).body(body));
+        assertGb18030Form("%D0%D5%C3%FB=Alice&%B3%C7%CA%D0=%B1%B1%BE%A9", "{\"姓名\":\"Alice\",\"城市\":\"北京\"}");
+    }
+
+    @Test
+    public void testFormBodyUsesSameCharsetForRawBytesAndPercentEscapes() {
+        assertGb18030Form("城市=北京&%D0%D5%C3%FB=%C0%EE%C3%F7", "{\"城市\":\"北京\",\"姓名\":\"李明\"}");
+    }
+
+    private void assertGb18030Form(final String body, final String expectedJson) {
+        MediaType form = MediaType.parseMediaType("application/x-www-form-urlencoded;charset=GB18030");
+        byte[] bytes = body.getBytes(form.getCharset());
+        ServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/echo").contentType(form)
+                .body(Mono.just(DefaultDataBufferFactory.sharedInstance.wrap(bytes))));
         ShenyuContext context = new ShenyuContext();
         context.setRpcType(RpcTypeEnum.DUBBO.getName());
         exchange.getAttributes().put(Constants.CONTEXT, context);
@@ -129,8 +140,7 @@ public final class RpcParamTransformPluginTest {
         StepVerifier.create(rpcParamTransformPlugin.execute(exchange, chain)).verifyComplete();
 
         Mockito.verify(chain).execute(exchange);
-        Assertions.assertEquals(JsonParser.parseString("{\"姓名\":\"Alice\",\"城市\":\"北京\"}"),
-                JsonParser.parseString(exchange.getAttribute(Constants.PARAM_TRANSFORM)));
+        Assertions.assertEquals(JsonParser.parseString(expectedJson), JsonParser.parseString(exchange.getAttribute(Constants.PARAM_TRANSFORM)));
     }
 
     /**

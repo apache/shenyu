@@ -28,6 +28,7 @@ import org.apache.shenyu.plugin.base.utils.HttpParamConverter;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.MediaType;
+import org.springframework.http.codec.FormHttpMessageReader;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.lang.NonNull;
 import org.springframework.web.server.ServerWebExchange;
@@ -53,7 +54,7 @@ public class RpcParamTransformPlugin implements ShenyuPlugin {
                 return body(exchange, request, chain);
             }
             if (MediaType.APPLICATION_FORM_URLENCODED.isCompatibleWith(mediaType)) {
-                Charset charset = Objects.requireNonNullElse(mediaType.getCharset(), StandardCharsets.UTF_8);
+                Charset charset = Objects.requireNonNullElse(mediaType.getCharset(), FormHttpMessageReader.DEFAULT_CHARSET);
                 return formData(exchange, request, chain, charset);
             }
             return query(exchange, request, chain);
@@ -76,6 +77,7 @@ public class RpcParamTransformPlugin implements ShenyuPlugin {
                 .flatMap(data -> Mono.just(Optional.of(data)))
                 .defaultIfEmpty(Optional.empty())
                 .flatMap(body -> {
+                    // JSON uses UTF-8 regardless of the charset parameter (RFC 8259, section 8.1).
                     body.ifPresent(dataBuffer -> exchange.getAttributes().put(Constants.PARAM_TRANSFORM,
                             resolveBodyFromRequest(dataBuffer, StandardCharsets.UTF_8)));
                     return chain.execute(exchange);
