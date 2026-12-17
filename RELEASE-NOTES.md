@@ -1,3 +1,16 @@
+## 2.7.3
+
+### Gateway Matching
+
+- Gateway deployments can set `shenyu.match-sort-first: true` to prefer a lower
+  `sort` when multiple selectors or conditional rules match. Equal sort values
+  use the existing condition specificity score. The default is `false`, which
+  gives specificity first priority.
+- Before enabling the option, compare selector, rule and resulting plugin
+  actions for overlapping routes in staging. A different selector can expose a
+  different rule set. Set the same value on all gateway replicas and restart
+  them to apply the change.
+
 ## 2.7.2
 
 ### Dependency Upgrade Notes
@@ -100,6 +113,15 @@
   `-1` removes the queue bound only; it does not remove the connection-count limit.
   Existing ELASTIC deployments must review saturation behavior before upgrading. See the
   [capacity and migration guide](docs/performance/http-connection-pools.md). (#7644)
+
+- `AbstractShenyuWasmPlugin()` now selects the JSON request/configuration/result
+  bridge rather than no-op host functions. Results require versioned UTF-8 JSON
+  within 1 MiB; invalid results fail the request with HTTP 500. Subclasses that
+  require the former no-op callbacks can call `super((Consumer<Store>) null)`;
+  the Consumer constructor retains custom adapters and existing overrides.
+  The default Java continuation hook now delegates to the chain and argument
+  IDs are generated automatically. Register a bean destroy method or call
+  `close()` explicitly for shutdown cleanup; no starter wiring is added. (#7561)
 
 - The `leastActive` load balancer now sees outstanding requests for the websocket
   plugin and for apache dubbo gray routing, not only for the divide plugin. A

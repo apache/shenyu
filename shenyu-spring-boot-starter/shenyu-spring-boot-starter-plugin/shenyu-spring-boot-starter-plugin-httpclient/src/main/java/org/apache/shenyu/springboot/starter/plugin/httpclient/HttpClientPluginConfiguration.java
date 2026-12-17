@@ -24,25 +24,31 @@ import org.apache.shenyu.plugin.httpclient.WebClientPlugin;
 import org.apache.shenyu.plugin.httpclient.config.HttpClientProperties;
 import org.apache.shenyu.plugin.httpclient.config.UpstreamPoolGroupRegistry;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.netty.http.client.HttpClient;
 import reactor.netty.resources.LoopResources;
 
+import java.util.HashSet;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * The type Http client plugin configuration.
  */
 @Configuration
 public class HttpClientPluginConfiguration {
+
+    private static final String WEB_SOCKET_POOL_NAME = "shenyu-websocket";
 
     /**
      * Http client properties.
@@ -83,6 +89,36 @@ public class HttpClientPluginConfiguration {
                                         final ObjectProvider<LoopResources> provider,
                                         final ServerProperties serverProperties) {
         return new HttpClientFactory(properties, provider.getIfAvailable(), serverProperties);
+    }
+
+    /**
+     * Create the dedicated upstream WebSocket transport without replacing the default HTTP client.
+     *
+     * @param properties the http client properties
+     * @param provider the loop resources bean provider
+     * @param serverProperties the server properties
+     * @return the factory that owns the WebSocket connection provider
+     */
+    @Bean(defaultCandidate = false)
+    @Lazy
+    @ConditionalOnBean(HttpClientFactory.class)
+    @ConditionalOnMissingBean(name = "shenyuWebSocketHttpClient")
+    public HttpClientFactory shenyuWebSocketHttpClient(final HttpClientProperties properties,
+                                                      final ObjectProvider<LoopResources> provider,
+                                                      final ServerProperties serverProperties) {
+        return new HttpClientFactory(properties, provider.getIfAvailable(), serverProperties, webSocketPoolName(properties));
+    }
+
+    private static String webSocketPoolName(final HttpClientProperties properties) {
+        Set<String> names = new HashSet<>();
+        names.add(properties.getPool().getName());
+        properties.getPoolGroups().stream().filter(Objects::nonNull).map(HttpClientProperties.Pool::getName).forEach(names::add);
+        String candidate = WEB_SOCKET_POOL_NAME;
+        int suffix = 1;
+        while (names.contains(candidate)) {
+            candidate = WEB_SOCKET_POOL_NAME + "-" + suffix++;
+        }
+        return candidate;
     }
 
 

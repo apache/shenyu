@@ -28,12 +28,14 @@ import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.RequestUrlUtils;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.LoadbalancerUtils;
+import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.apache.shenyu.plugin.base.utils.UpstreamAttemptOwner;
 import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.apache.shenyu.plugin.httpclient.exception.ShenyuTimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.apache.shenyu.plugin.base.circuitbreaker.ShenyuLocalRejectException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
@@ -117,6 +119,10 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
                            final int retryTimes, final Duration backoff, final Predicate<Throwable> retryFilter) {
         final Set<URI> exclude = new HashSet<>(Collections.singletonList(Objects.requireNonNull(exchange.getAttribute(Constants.HTTP_URI))));
         final UpstreamAttemptOwner owner = exchange.getAttribute(UpstreamAttemptOwner.ATTRIBUTE);
+        // a gateway-local rejection (e.g. the request-body limit) is not an upstream
+        // failure: failover must not consume a retry on it and the exhausted-retries
+        // mapping must not replace it with a 503 that would count toward the breaker
+        final Predicate<Throwable> retryable = th -> !(th instanceof ShenyuLocalRejectException) && retryFilter.test(th);
         Mono<R> result = clientResponse;
         if (Objects.nonNull(owner)) {
             // Bind the release to the initial attempt itself, not to the composed failover chain:
@@ -130,7 +136,7 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             });
         }
         for (int i = 0; i < retryTimes; i++) {
-            result = result.onErrorResume(retryFilter, th -> backoff.isZero()
+            result = result.onErrorResume(retryable, th -> backoff.isZero()
                     ? resend(exchange, duration, exclude)
                     : Mono.delay(backoff).flatMap(ignored -> resend(exchange, duration, exclude)));
         }
@@ -162,7 +168,7 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
     }
 
     private List<Upstream> retryCandidates(final ServerWebExchange exchange, final String selectorId,
-                                           final Set<URI> exclude) {
+                                           final Set<URI> exclude, final UpstreamCircuitBreaker circuitBreaker) {
         // Refresh health/topology without losing the request's resolved label partition.
         final UpstreamRoutingContext routing = exchange.getAttribute(UpstreamRoutingContext.ATTRIBUTE);
         final List<Upstream> availableUpstreamList = Objects.isNull(routing)
@@ -181,8 +187,7 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             return true;
         })
                 //skip upstreams that are still blocked by the built-in circuit breaker
-                .filter(data -> UpstreamCircuitBreaker.getInstance()
-                        .isRequestAllowed(UpstreamCircuitBreaker.buildKey(selectorId, data)))
+                .filter(data -> circuitBreaker.isRequestAllowed(UpstreamCircuitBreaker.buildKey(selectorId, data)))
                 .collect(Collectors.toList());
     }
 
@@ -196,9 +201,15 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             // callback that may run just after this method starts (#8158).
             owner.releaseCurrent();
         }
+        SharedHttpRequestDeadline shared = exchange.getAttribute(SharedHttpRequestDeadline.ATTRIBUTE);
+        if (Objects.nonNull(shared) && shared.expired()) {
+            return Mono.error(new SharedHttpRequestDeadline.Expired());
+        }
         final String selectorId = exchange.getAttribute(Constants.DIVIDE_SELECTOR_ID);
         final String loadBalance = exchange.getAttribute(Constants.LOAD_BALANCE);
-        final List<Upstream> upstreamList = retryCandidates(exchange, selectorId, exclude);
+        final UpstreamCircuitBreaker circuitBreaker = exchange.getAttributeOrDefault(
+                UpstreamCircuitBreaker.ATTRIBUTE, UpstreamCircuitBreaker.getInstance());
+        final List<Upstream> upstreamList = retryCandidates(exchange, selectorId, exclude, circuitBreaker);
         if (upstreamList.isEmpty()) {
             // no need to retry anymore
             return Mono.error(new ShenyuException("CANNOT_FIND_HEALTHY_UPSTREAM_URL_AFTER_FAILOVER"));
@@ -247,7 +258,7 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
                 // no Divide attempt owner (non-Divide caller): keep the previous accounting
                 retryResponse = retryResponse.doFinally(signal -> upstream.getInflight().decrementAndGet());
             }
-            return UpstreamCircuitBreaker.recordOutcome(retryResponse, breakerKey);
+            return circuitBreaker.trackOutcome(retryResponse, breakerKey);
         } catch (RuntimeException ex) {
             if (ownerPresent) {
                 owner.release(upstream);

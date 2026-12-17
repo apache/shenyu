@@ -34,6 +34,7 @@ import org.apache.shenyu.plugin.ai.transformer.response.template.AiResponseTrans
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
+import org.apache.shenyu.plugin.base.utils.AiPassthroughPolicy;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -133,6 +134,7 @@ public class AiResponseTransformerPlugin extends AbstractShenyuPlugin {
         String clientKey = Objects.isNull(aiResponseTransformerHandle) ? "default" : rule.getId();
         ChatClient finalClient = ChatClientCache.getInstance().getOrCreate(clientKey, effectiveConfig,
                 () -> aiModelFactoryRegistry.getFactory(AiModelProviderEnum.getByName(provider)).createAiModel(effectiveConfig));
+        AiPassthroughPolicy.markIncompatible(exchange);
         CachedRequestBodyDecorator requestBodySnapshot = new CachedRequestBodyDecorator(exchange.getRequest());
         AiResponseTransformerTemplate aiResponseTransformerTemplate =
                 new AiResponseTransformerTemplate(aiResponseTransformerConfig.getContent(), exchange.getRequest(), requestBodySnapshot);
@@ -190,6 +192,8 @@ public class AiResponseTransformerPlugin extends AbstractShenyuPlugin {
      */
     private static class AiResponseParser {
 
+        private static final String CODE_FENCE = "```";
+
         /**
          * Remove the surrounding markdown code block markers, if any.
          *
@@ -197,16 +201,14 @@ public class AiResponseTransformerPlugin extends AbstractShenyuPlugin {
          * @return the response without code block markers
          */
         static String stripCodeBlockMarkers(final String aiResponse) {
-            String cleanedResponse = aiResponse;
-            if (cleanedResponse.contains("```")) {
-                int startIndex = cleanedResponse.indexOf("```");
-                int endIndex = cleanedResponse.lastIndexOf("```");
-
-                if (startIndex != -1 && endIndex != -1 && endIndex > startIndex) {
-                    cleanedResponse = cleanedResponse.substring(startIndex + 3, endIndex).trim();
-                    LOG.debug("Removed code block markers, cleaned response: {}", cleanedResponse);
-                }
+            final int openingFence = aiResponse.indexOf(CODE_FENCE);
+            final int contentStart = openingFence + CODE_FENCE.length();
+            final int closingFence = aiResponse.lastIndexOf(CODE_FENCE);
+            if (closingFence < contentStart) {
+                return aiResponse;
             }
+            final String cleanedResponse = aiResponse.substring(contentStart, closingFence).trim();
+            LOG.debug("Removed code block markers, cleaned response: {}", cleanedResponse);
             return cleanedResponse;
         }
 

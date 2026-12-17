@@ -35,6 +35,8 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCachePropertie
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScopeResolver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.AiProtocolConverterFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.ConnectResponsesToChatConverter;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingProvider;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocol;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiProtocolRouteResolver;
@@ -49,7 +51,11 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.ShenyuAiRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransportProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.NettyAiProxyTransport;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
+import org.apache.shenyu.plugin.api.credential.OutboundCredentialProvider;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -57,6 +63,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.publisher.Flux;
 
 import java.time.Duration;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
@@ -79,6 +86,17 @@ class AiProxyPluginConfigurationTest {
                     AiProxyPluginConfiguration.class));
 
     @Test
+    void createsOnlyOptedInManagedCredentialResources(final @TempDir Path directory) {
+        contextRunner.run(context -> org.assertj.core.api.Assertions.assertThat(context)
+                .doesNotHaveBean(OutboundCredentialProvider.class).doesNotHaveBean(AiSelectorCredentials.class));
+        contextRunner.withPropertyValues("shenyu.plugins.ai.proxy.credential-directory=" + directory).run(context ->
+                org.assertj.core.api.Assertions.assertThat(context).hasSingleBean(OutboundCredentialProvider.class).hasSingleBean(AiSelectorCredentials.class));
+        contextRunner.withBean(OutboundCredentialProvider.class, () -> target -> {
+            throw new IllegalStateException("no test source mounted");
+        }).run(context -> org.assertj.core.api.Assertions.assertThat(context).hasSingleBean(AiSelectorCredentials.class));
+    }
+
+    @Test
     void exactResponseCacheIsDisabledByDefaultAndBindsExplicitLimits() {
         contextRunner.run(context -> {
             org.assertj.core.api.Assertions.assertThat(context).hasNotFailed().doesNotHaveBean(AiExactResponseCache.class);
@@ -97,6 +115,44 @@ class AiProxyPluginConfigurationTest {
                     assertEquals(8192, properties.getMaxEntryBytes());
                     assertEquals(65536, properties.getMaxWeightBytes());
                     assertEquals(2, properties.getMaxConcurrentFills());
+                });
+    }
+
+    @Test
+    void embeddingProviderIsOptedInAndBindsExplicitIdentity() {
+        contextRunner.run(context -> {
+            org.assertj.core.api.Assertions.assertThat(context).hasNotFailed()
+                    .doesNotHaveBean(AiEmbeddingProvider.class);
+            assertFalse(context.getBean(AiEmbeddingProperties.class).isEnabled());
+        });
+        contextRunner.withPropertyValues("shenyu.plugins.ai.proxy.embedding.enabled=true",
+                "shenyu.plugins.ai.proxy.embedding.endpoint=https://embedding.example.com/v1/embeddings",
+                "shenyu.plugins.ai.proxy.embedding.model=test-model",
+                "shenyu.plugins.ai.proxy.embedding.model-version=2026-01",
+                "shenyu.plugins.ai.proxy.embedding.timeout-millis=1500",
+                "shenyu.plugins.ai.proxy.embedding.max-input-chars=100",
+                "shenyu.plugins.ai.proxy.embedding.max-dimensions=8").run(context -> {
+                    org.assertj.core.api.Assertions.assertThat(context).hasNotFailed()
+                            .hasSingleBean(AiEmbeddingProvider.class);
+                    AiEmbeddingProperties properties = context.getBean(AiEmbeddingProperties.class);
+                    assertEquals("https://embedding.example.com/v1/embeddings", properties.getEndpoint());
+                    assertEquals("test-model", properties.getModel());
+                    assertEquals("2026-01", properties.getModelVersion());
+                    assertEquals(1_500L, properties.getTimeoutMillis());
+                    assertEquals(100, properties.getMaxInputChars());
+                    assertEquals(8, properties.getMaxDimensions());
+                });
+    }
+
+    @Test
+    void customEmbeddingProviderIsKept() {
+        AiEmbeddingProvider custom = mock(AiEmbeddingProvider.class);
+        contextRunner.withPropertyValues("shenyu.plugins.ai.proxy.embedding.enabled=true")
+                .withBean(AiEmbeddingProvider.class, () -> custom)
+                .run(context -> {
+                    org.assertj.core.api.Assertions.assertThat(context).hasNotFailed()
+                            .hasSingleBean(AiEmbeddingProvider.class);
+                    assertSame(custom, context.getBean(AiEmbeddingProvider.class));
                 });
     }
 
@@ -241,7 +297,8 @@ class AiProxyPluginConfigurationTest {
                     org.assertj.core.api.Assertions.assertThat(context)
                             .hasNotFailed()
                             .hasSingleBean(AiProxyHttpClientResources.class)
-                            .hasSingleBean(AiProxyTransport.class);
+                            .hasSingleBean(AiProxyTransport.class)
+                            .hasSingleBean(NettyAiProxyTransport.class);
                     assertSame(custom, context.getBean(AiProxyHttpClientResources.class));
                 });
     }

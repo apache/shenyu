@@ -107,6 +107,19 @@ CREATE INDEX idx_fencing_domain_session ON registration_fencing_target (domain_i
 ALTER TABLE dashboard_user ADD token_version NUMBER(10) DEFAULT 0 NOT NULL;
 COMMENT ON COLUMN dashboard_user.token_version IS 'token version used to revoke issued JWTs';
 
+-- Add AI Proxy selector fields for vendor-native requests.
+INSERT INTO plugin_handle (id, plugin_id, field, label, data_type, type, sort, ext_obj)
+VALUES ('1898454000000000001', '50', 'mode', 'mode', 2, 1, 16, '{"required":"0","defaultValue":"converted","placeholder":"converted / passthrough","rule":""}');
+INSERT INTO plugin_handle (id, plugin_id, field, label, data_type, type, sort, ext_obj)
+VALUES ('1898454000000000002', '50', 'stripPrefix', 'stripPrefix', 2, 1, 17, '{"required":"0","placeholder":"/claude","rule":""}');
+-- Only relax each shipped selector field if it still has its original metadata.
+UPDATE plugin_handle SET ext_obj = REPLACE(ext_obj, '"required":"1"', '"required":"0"')
+WHERE plugin_id = '50' AND type = 1 AND (
+  (id = '1722804548510507041' AND field = 'provider'
+    AND DBMS_LOB.COMPARE(ext_obj, TO_CLOB('{"required":"1","defaultValue":"OpenAI","placeholder":"provider","rule":""}')) = 0)
+  OR ((id, field) IN (('1722804548510507043', 'model'), ('1722804548510507044', 'apiKey'))
+    AND DBMS_LOB.COMPARE(ext_obj, TO_CLOB('{"required":"1","rule":""}')) = 0));
+
 -- Add the opt-in rate limiter backend-failure policy selector.
 INSERT INTO plugin_handle (ID, PLUGIN_ID, FIELD, LABEL, DATA_TYPE, TYPE, SORT, EXT_OBJ)
 VALUES ('1890000000000000001', '4', 'backendFailurePolicy', 'backendFailurePolicy', 3, 2, 5, '{"required":"0","defaultValue":"ALLOW","rule":""}');
@@ -117,11 +130,11 @@ VALUES ('1890000000000000003', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_R
 
 -- AI request id plugin: one logical request id shared by AI governance and upstream attempts.
 INSERT /*+ IGNORE_ROW_ON_DUPKEY_INDEX(plugin(id)) */ INTO plugin (id, name, config, role, sort, enabled, date_created, date_updated)
-VALUES ('70', 'aiRequestId', NULL, 'Ai', 168, 0, sysdate, sysdate);
+VALUES ('71', 'aiRequestId', NULL, 'Ai', 168, 0, sysdate, sysdate);
 INSERT /*+ IGNORE_ROW_ON_DUPKEY_INDEX(plugin_handle(id)) */ INTO plugin_handle (id, plugin_id, field, label, data_type, type, sort, ext_obj, date_created, date_updated)
-VALUES ('1960000000000001070', '70', 'responseHeaderEnabled', 'responseHeaderEnabled', 3, 2, 0, '{"required":"0","defaultValue":"true","rule":""}', sysdate, sysdate);
+VALUES ('1960000000000001070', '71', 'responseHeaderEnabled', 'responseHeaderEnabled', 3, 2, 0, '{"required":"0","defaultValue":"true","rule":""}', sysdate, sysdate);
 INSERT /*+ IGNORE_ROW_ON_DUPKEY_INDEX(namespace_plugin_rel(id)) */ INTO namespace_plugin_rel (id, namespace_id, plugin_id, config, sort, enabled, date_created, date_updated)
-VALUES ('1960000000000001071', '649330b6-c2d7-4edc-be8e-8a54df9eb385', '70', NULL, 168, 0, sysdate, sysdate);
+VALUES ('1960000000000001071', '649330b6-c2d7-4edc-be8e-8a54df9eb385', '71', NULL, 168, 0, sysdate, sysdate);
 INSERT /*+ IGNORE_ROW_ON_DUPKEY_INDEX(resource(id)) */ INTO "resource" (id, parent_id, title, name, url, component, resource_type, sort, icon, is_leaf, is_route, perms, status, date_created, date_updated)
 VALUES ('1960000000000001072', '1346775491550474240', 'aiRequestId', 'aiRequestId', '/plug/aiRequestId', 'aiRequestId', 1, 0, 'pic-center', 0, 0, '', 1, sysdate, sysdate);
 INSERT /*+ IGNORE_ROW_ON_DUPKEY_INDEX(resource(id)) */ INTO "resource" (id, parent_id, title, name, url, component, resource_type, sort, icon, is_leaf, is_route, perms, status, date_created, date_updated)
@@ -152,3 +165,35 @@ INSERT INTO permission (id, object_id, resource_id, date_created, date_updated) 
 INSERT INTO permission (id, object_id, resource_id, date_created, date_updated) VALUES ('1960000000000001089', '1346358560427216896', '1960000000000001079', sysdate, sysdate);
 INSERT INTO permission (id, object_id, resource_id, date_created, date_updated) VALUES ('1960000000000001090', '1346358560427216896', '1960000000000001080', sysdate, sysdate);
 INSERT INTO permission (id, object_id, resource_id, date_created, date_updated) VALUES ('1960000000000001091', '1346358560427216896', '1960000000000001081', sysdate, sysdate);
+
+-- Namespace-scoped role bindings. user_role keeps the global bindings.
+create table namespace_user_role
+(
+    id           VARCHAR2(128) not null,
+    namespace_id VARCHAR2(50) not null,
+    user_id      VARCHAR2(128) not null,
+    role_id      VARCHAR2(128) not null,
+    date_created timestamp(3) default SYSDATE not null,
+    date_updated timestamp(3) default SYSDATE not null,
+    PRIMARY KEY (id)
+);
+CREATE UNIQUE INDEX uk_namespace_user_role_ns_user_role ON namespace_user_role (namespace_id, user_id, role_id);
+create index idx_namespace_user_role_user_ns on namespace_user_role (user_id, namespace_id);
+comment on table NAMESPACE_USER_ROLE
+  is 'namespace user and role bind table';
+comment on column NAMESPACE_USER_ROLE.id
+  is 'primary key id';
+comment on column NAMESPACE_USER_ROLE.namespace_id
+  is 'namespace_id';
+comment on column NAMESPACE_USER_ROLE.user_id
+  is 'user primary key';
+comment on column NAMESPACE_USER_ROLE.role_id
+  is 'role primary key';
+comment on column NAMESPACE_USER_ROLE.date_created
+  is 'create time';
+comment on column NAMESPACE_USER_ROLE.date_updated
+  is 'update time';
+
+-- Optional Divide response-body idle interval in milliseconds.
+INSERT INTO plugin_handle (ID, PLUGIN_ID, FIELD, LABEL, DATA_TYPE, TYPE, SORT, EXT_OBJ)
+VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}');

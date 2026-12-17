@@ -56,7 +56,7 @@
  * <p>Extensions register AiProxyProtocol and AiProxyProvider beans with unique
  * names. Protocol implementations own response encoding; Provider implementations
  * own request and response adaptation. A custom AiProxyTransport bean replaces
- * the default shared WebClient. Extensions must retain reactive body lifetime and
+ * the default Reactor Netty transport. Extensions must retain reactive body lifetime and
  * keep retry/fallback policy in the engine. Existing OpenAI, DeepSeek, ALiYun,
  * OpenAPI and Moonshot identifiers remain supported by compatible profiles.
  * Other AI plugins retain their Spring AI factories and dependencies.

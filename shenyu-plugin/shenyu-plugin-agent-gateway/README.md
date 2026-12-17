@@ -343,7 +343,7 @@ These behaviors apply only after an enabled, continued MCP rule matches. The
 plugin does not expose a universal `/mcp` path. Unmatched or disabled traffic,
 LLM rules and independently routed legacy MCP traffic keep their existing chain.
 An initialization-based client must use a separately configured legacy endpoint
-or an explicit client adapter; this entry does not make SDK 0.17.0 interoperable
+or an explicit client adapter. Upgrading the SDK alone does not provide interoperability
 with the newer wire contract. The remote aggregation adapter connects to the
 fixed older outbound contract described below; it does not relax inbound checks
 or provide arbitrary protocol-version negotiation.
@@ -602,10 +602,12 @@ an explicit successful update. Old in-flight calls retain their captured version
 removing a credential file alone does not revoke already captured leases.
 Disable/removal withdraws new remote access immediately, including an in-progress
 candidate. Queue overflow also withdraws access and requires an explicit valid refresh.
-Cleanup failures remain quarantined and prevent further allocation; shutdown reports failure.
-Closed catalogs, overlapping refresh reservations, exhausted generation budgets
-and quarantined cleanup all reject reservation with the same sanitized
-catalog-unavailable exception. Superseded updates allocate no generation or client.
+An endpoint cleanup failure is isolated to that client instance: it cannot be reused,
+but it does not permanently block an unrelated replacement generation. Shutdown still
+reports the failed cleanup and does not claim false success. Closed catalogs,
+overlapping refresh reservations and exhausted generation budgets reject reservation
+with the same sanitized catalog-unavailable exception. Superseded updates allocate no
+generation or client.
 Failure diagnostics belong to the latest control-event revision; a newer event
 clears the superseded failure even when the older event exits without publication.
 An empty failure field does not mean ready: check the current generation too.
@@ -623,9 +625,75 @@ pagination/call, opt-in resource pagination/read and JSON or a single final SSE 
 recovery, OAuth, Tasks or nonempty request `_meta` delegation, nor change the inbound
 version. Conservative limits retained from verified experiments: 8 Servers, 4 pages
 per Server, 16 remote tools, 8 KiB request/response, 64 in-flight requests per client,
-5-second directory update and 2-second session DELETE completion. The trusted
+5-second directory update, a 5-minute outbound idle threshold, and 2-second session
+DELETE completion. The trusted
 request deadline bounds the individual HTTP future; cancellation does not promise
 remote business rollback, termination of arbitrary backend code or stopped billing.
+
+### Outbound session recovery
+
+The request-owned adapter remembers the optional `MCP-Session-Id` returned by the older
+remote contract. If a request carrying that ID receives HTTP 404, only that client's
+current session binding is invalidated; a stateless target receiving 404 remains an
+ordinary upstream error and is never assigned an invented session ID. The failed
+logical `tools/call` is not replayed. Agent Gateway returns HTTP 502 / JSON-RPC
+`-32026` with an unknown-outcome error, because the remote side effect may already
+have happened. The next eligible operation performs a fresh initialize/initialized
+handshake; concurrent expiry observations issue their own requests only once and
+coalesce on cleanup/reinitialization work.
+
+A transient handshake transport failure, timeout, HTTP 408/425/429 or 5xx fails
+the current operation but is not cached for later operations. Concurrent later
+operations share one recovery attempt. If initialize already allocated a session,
+only its initialized notification is retried; a new session is not allocated.
+Protocol-invalid responses and other HTTP rejections remain cached until the
+client is replaced. Failed business requests are never replayed by recovery.
+
+An idle session is reclaimed before its next use after five minutes. Its bounded
+DELETE is shared by concurrent operations with at most two attempts per abandoned
+binding during normal traffic. Exhausting one binding's budget does not disable
+idle expiry for its replacement. The client keeps only the most recently exhausted
+binding for shutdown. Earlier exhausted sessions depend on remote expiry.
+The per-client `exhaustedCleanupCount()` diagnostic is available only to direct
+callers holding a `RequestScopedMcpClient` instance. Catalog-level diagnostics
+expose whole-client cleanup failures. Shutdown attempts each distinct active,
+pending and retained binding. Concurrent shutdown subscribers share
+an attempt, and a failed shutdown can be retried. HTTP 404 during cleanup is accepted
+because the remote session may already be gone. No request context or Agent identity
+is attached to recovery requests.
+
+The caller's remaining deadline bounds readiness, including cleanup and recovery.
+Before any recovery handshake, the adapter checks its catalog generation guard;
+withdrawn configurations cannot create a session with captured credentials. Safe
+directory/read failures use the catalog-unavailable response rather than claiming
+an unknown mutating tool outcome.
+
+Failed endpoint cleanup is retried once, then retained in an identity-based quarantine
+visible in client diagnostics. New allocation stops at the quarantine budget;
+shutdown retries retained endpoints and reports only unresolved cleanup failures.
+Historical failure diagnostics remain bounded and do not permanently poison a later
+successful shutdown. This is outbound recovery only; it does not add a cap or idle TTL
+to the legacy SDK servlet's inbound session store.
+
+The MCP SDK `0.18.3` Streamable HTTP servlet transport looks up sessions in a
+local map and returns HTTP 404 for an unknown `MCP-Session-Id` on a session-bound
+POST. This behavior belongs to the SDK servlet. The legacy ShenYu WebFlux
+transport has its own session lifecycle. Deployments are currently
+expected to route one outbound target to one compatible remote instance (or a backend
+that owns replicated session state). Sticky multi-replica routing, remote-server TTL
+and maximum-session behavior are deployment properties and must be documented by the
+operator; the gateway does not assume affinity or a session store.
+
+### Legacy inbound session acceptance boundary
+
+The ShenYu WebFlux Streamable HTTP and SSE providers support separate per-replica
+session limits and idle expiry under `shenyu.plugins.mcp.server.session` (#8469).
+Both limits default to disabled. A positive `max-sessions` requires a positive
+`idle-timeout`. See the [MCP Server configuration](../shenyu-plugin-mcp-server/README.md)
+for sweep timing, capacity and admission behavior. Pending SSE output bounds and
+slow-consumer termination are separate from healthy-session idle expiry.
+These settings do not apply to the SDK servlet or provide distributed session
+routing. Use a single replica or arrange session affinity externally.
 
 ## Resource aggregation
 

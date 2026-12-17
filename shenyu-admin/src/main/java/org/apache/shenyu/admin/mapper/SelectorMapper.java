@@ -68,6 +68,17 @@ public interface SelectorMapper extends ExistProvider {
     String selectNamespaceIdById(String id);
 
     /**
+     * Lock a selector without locking other selectors of the same plugin.
+     *
+     * @param name selector name
+     * @param pluginName plugin name
+     * @param namespaceId namespace id
+     * @return selector
+     */
+    SelectorDO findByNameAndPluginNameAndNamespaceIdForUpdate(@Param("name") String name,
+            @Param("pluginName") String pluginName, @Param("namespaceId") String namespaceId);
+
+    /**
      * Select selector by a list of ids.
      *
      * @param idSet a list of ids
@@ -100,6 +111,15 @@ public interface SelectorMapper extends ExistProvider {
      * @return the list
      */
     List<SelectorDO> findByPluginIdsAndNamespaceId(@Param("list") List<String> pluginIds, String namespaceId);
+
+    /**
+     * Read the current selectors while validating related AI policy changes.
+     *
+     * @param pluginIds plugin ids
+     * @param namespaceId namespace
+     * @return locked selectors
+     */
+    List<SelectorDO> findByPluginIdsAndNamespaceIdForUpdate(@Param("list") List<String> pluginIds, @Param("namespaceId") String namespaceId);
 
     /**
      * Find list by plugin id.

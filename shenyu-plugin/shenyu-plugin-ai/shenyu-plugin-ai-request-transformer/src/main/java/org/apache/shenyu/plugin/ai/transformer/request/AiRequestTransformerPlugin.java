@@ -34,6 +34,7 @@ import org.apache.shenyu.plugin.ai.transformer.request.template.AiRequestTransfo
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
+import org.apache.shenyu.plugin.base.utils.AiPassthroughPolicy;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.base.utils.ResponseUtils;
 import org.slf4j.Logger;
@@ -148,6 +149,7 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
             return chain.execute(exchange);
         }
 
+        AiPassthroughPolicy.markIncompatible(exchange);
         ChatClient finalClient = client;
         AiRequestTransformerConfig finalConfig = aiRequestTransformerConfig;
         // The inbound body is subscribed once. Its bytes are then replayed through a decorator, so
@@ -331,11 +333,14 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
 
     private static Mono<ServerWebExchange> convertHeader(final ServerWebExchange exchange, final String aiResponse) {
         HttpHeaders newHeaders = extractHeadersFromAiResponse(aiResponse);
-        exchange.getRequest().mutate().headers(httpHeaders -> {
+        if (newHeaders.isEmpty()) {
+            return Mono.just(exchange);
+        }
+        ServerHttpRequest mutatedRequest = exchange.getRequest().mutate().headers(httpHeaders -> {
             httpHeaders.clear();
             httpHeaders.putAll(newHeaders);
         }).build();
-        return Mono.just(exchange);
+        return Mono.just(exchange.mutate().request(mutatedRequest).build());
     }
 
     private static Mono<ServerWebExchange> rewriteRequestPath(final ServerWebExchange exchange, final String aiResponse) {

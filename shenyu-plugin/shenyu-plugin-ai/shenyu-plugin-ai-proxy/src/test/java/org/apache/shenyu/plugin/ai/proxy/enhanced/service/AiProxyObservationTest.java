@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced.service;
 
+import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
+import org.apache.shenyu.common.audit.AgentInvocationAuditEvent;
+import org.apache.shenyu.common.audit.AgentInvocationAuditObserver;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiCallObserver;
@@ -43,9 +46,11 @@ import reactor.test.StepVerifier;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.CountDownLatch;
@@ -144,6 +149,101 @@ class AiProxyObservationTest {
     }
 
     @Test
+    void sharedAuditKeepsRateLimitedAttemptsAndUnknownUsageAfterFallbackSucceeds() throws InterruptedException {
+        final Sink sink = new Sink();
+        final List<AgentInvocationAuditEvent> audits = new CopyOnWriteArrayList<>();
+        final AgentInvocationAuditObserver auditSink = audits::add;
+        final AtomicInteger calls = new AtomicInteger();
+        final AtomicInteger subscriptions = new AtomicInteger();
+        // The first primary attempt reports an input count, the retries report none, the fallback reports one.
+        final AiProxyEngine engine = engine(request -> Mono.just(response(calls.incrementAndGet() <= 4 ? 429 : 200,
+                Flux.defer(() -> {
+                    subscriptions.incrementAndGet();
+                    return Flux.just(bytes(calls.get() == 1
+                            ? "{\"choices\":[],\"usage\":{\"prompt_tokens\":1}}"
+                            : calls.get() == 5
+                                    ? "{\"choices\":[],\"usage\":{\"prompt_tokens\":5}}"
+                                    : "{\"choices\":[]}"));
+                }))), AgentInvocationAuditBridge.ai(sink, auditSink));
+        final AgentRequestContext requestContext = new AgentRequestContext("fallback-audit-request", "llm", "selector", "rule");
+
+        engine.execute(BODY, config(false, "primary"), Optional.of(config(false, "fallback")), result -> {
+            assertEquals(200, result.getStatusCode());
+            return result.getBody().then();
+        }).contextWrite(context -> context.put(AgentRequestContext.REACTOR_KEY, requestContext)).block(Duration.ofSeconds(10));
+
+        assertTrue(sink.finished.await(5, TimeUnit.SECONDS));
+        assertEquals(5, calls.get());
+        assertEquals(5, subscriptions.get());
+        assertEquals(List.of(AiAttemptEvent.Kind.PRIMARY, AiAttemptEvent.Kind.RETRY, AiAttemptEvent.Kind.RETRY,
+                AiAttemptEvent.Kind.RETRY, AiAttemptEvent.Kind.FALLBACK), sink.attempts.stream().map(AiAttemptEvent::kind).toList());
+        assertEquals(AiCallOutcome.SUCCESS, sink.events.get(0).outcome());
+
+        final List<AgentInvocationAuditEvent> attemptAudits = audits.stream()
+                .filter(event -> AgentInvocationAuditEvent.RecordType.ATTEMPT.equals(event.getRecordType()))
+                .sorted(Comparator.comparing(event -> event.getAttempt().orElseThrow()))
+                .toList();
+        assertEquals(5, attemptAudits.size());
+        assertEquals(List.of(1, 2, 3, 4, 5), attemptAudits.stream().map(event -> event.getAttempt().orElseThrow()).toList());
+        assertEquals(List.of(429, 429, 429, 429, 200),
+                attemptAudits.stream().map(event -> event.getHttpStatus().orElseThrow()).toList());
+        assertEquals(List.of("primary", "primary", "primary", "primary", "fallback"),
+                attemptAudits.stream().map(event -> event.getTarget().orElseThrow()).toList());
+        assertEquals(List.of("RATE_LIMITED", "RATE_LIMITED", "RATE_LIMITED", "RATE_LIMITED", "SUCCESS"),
+                attemptAudits.stream().map(AgentInvocationAuditEvent::getOutcome).toList());
+        assertEquals(List.of(AgentInvocationAuditEvent.Decision.REJECTED, AgentInvocationAuditEvent.Decision.REJECTED,
+                        AgentInvocationAuditEvent.Decision.REJECTED, AgentInvocationAuditEvent.Decision.REJECTED,
+                        AgentInvocationAuditEvent.Decision.ALLOWED),
+                attemptAudits.stream().map(AgentInvocationAuditEvent::getDecision).toList());
+        assertEquals(List.of("HTTP_429", "HTTP_429", "HTTP_429", "HTTP_429", "HTTP_200"),
+                attemptAudits.stream().map(AgentInvocationAuditEvent::getReason).toList());
+        assertEquals(1, attemptAudits.stream().map(AgentInvocationAuditEvent::getRequestId).distinct().count());
+        assertEquals("fallback-audit-request", attemptAudits.get(0).getRequestId());
+
+        // A provider-reported count stays reported, and a missing count stays unknown instead of becoming zero.
+        assertAttemptUsage(attemptAudits);
+
+        final List<AgentInvocationAuditEvent> logicalAudits = audits.stream()
+                .filter(event -> AgentInvocationAuditEvent.RecordType.LOGICAL.equals(event.getRecordType()))
+                .toList();
+        assertEquals(1, logicalAudits.size());
+        final AgentInvocationAuditEvent logical = logicalAudits.get(0);
+        assertEquals("fallback-audit-request", logical.getRequestId());
+        assertFalse(logical.getAttempt().isPresent());
+        assertEquals("fallback", logical.getTarget().orElseThrow());
+        assertEquals("SUCCESS", logical.getOutcome());
+        assertEquals(200, logical.getHttpStatus().orElseThrow());
+        // The logical usage is the successful fallback's own snapshot, not a zero-filled aggregate.
+        assertEquals(attemptAudits.get(4).getUsage().orElseThrow(), logical.getUsage().orElseThrow());
+        assertEquals(5L, logical.getUsage().orElseThrow().promptTokens());
+        assertNull(logical.getUsage().orElseThrow().completionTokens());
+        assertNull(logical.getUsage().orElseThrow().totalTokens());
+        assertEquals(5, logical.getUsageTotals().orElseThrow().attemptCount());
+        assertEquals(2, logical.getUsageTotals().orElseThrow().reportedAttemptCount());
+        assertEquals(3, logical.getUsageTotals().orElseThrow().unreportedAttemptCount());
+        assertEquals(2, logical.getUsageTotals().orElseThrow().promptTokenReports());
+        assertEquals(6L, logical.getUsageTotals().orElseThrow().promptTokens());
+        assertNull(logical.getUsageTotals().orElseThrow().completionTokens());
+        assertNull(logical.getUsageTotals().orElseThrow().totalTokens());
+    }
+
+    private void assertAttemptUsage(final List<AgentInvocationAuditEvent> attemptAudits) {
+        // A provider-reported count stays reported, and a missing count stays unknown instead of becoming zero.
+        assertEquals(AiUsage.Status.REPORTED, attemptAudits.get(0).getUsage().orElseThrow().status());
+        assertEquals(1L, attemptAudits.get(0).getUsage().orElseThrow().promptTokens());
+        for (final AgentInvocationAuditEvent unreported : attemptAudits.subList(1, 4)) {
+            assertEquals(AiUsage.Status.UNKNOWN, unreported.getUsage().orElseThrow().status());
+            assertNull(unreported.getUsage().orElseThrow().promptTokens());
+            assertNull(unreported.getUsage().orElseThrow().completionTokens());
+            assertNull(unreported.getUsage().orElseThrow().totalTokens());
+        }
+        assertEquals(AiUsage.Status.REPORTED, attemptAudits.get(4).getUsage().orElseThrow().status());
+        assertEquals(5L, attemptAudits.get(4).getUsage().orElseThrow().promptTokens());
+        assertNull(attemptAudits.get(4).getUsage().orElseThrow().completionTokens());
+        assertNull(attemptAudits.get(4).getUsage().orElseThrow().totalTokens());
+    }
+
+    @Test
     void inheritedGatewayOwnerAloneFinishesLogicalRequest() {
         final Sink sink = new Sink();
         final AgentRequestContext base = new AgentRequestContext("trusted-request", "llm", "selector", "rule").withIdentity("tenant", "subject");
@@ -162,7 +262,10 @@ class AiProxyObservationTest {
         assertEquals(1, sink.events.size());
         assertEquals("actual", sink.events.get(0).context().getTarget());
         assertNull(sink.events.get(0).context().getProtocolVersion());
-        assertEquals(OpenAiChat.NAME, sink.attempts.get(0).protocol());
+        assertEquals(OpenAiChat.NAME, sink.attempts.get(0).clientProtocol());
+        assertEquals(OpenAiChat.NAME, sink.attempts.get(0).targetProtocol());
+        assertNull(sink.attempts.get(0).requestedModel());
+        assertEquals("actual", sink.attempts.get(0).resolvedModel());
         assertNull(base.getTarget());
     }
 
@@ -207,6 +310,13 @@ class AiProxyObservationTest {
         assertNull(sink.events.get(0).context().getTenant());
         assertNull(sink.events.get(0).context().getSubject());
         assertEquals(AiUsage.Status.UNKNOWN, sink.events.get(0).usage().status());
+        assertEquals(1, sink.events.get(0).usageTotals().unreportedAttemptCount());
+        assertEquals(0, sink.events.get(0).usageTotals().reportedAttemptCount());
+        assertNull(sink.events.get(0).usageTotals().promptTokens());
+        assertNull(sink.events.get(0).usageTotals().completionTokens());
+        assertNull(sink.events.get(0).usageTotals().totalTokens());
+        assertNull(sink.events.get(0).usageTotals().cachedPromptTokens());
+        assertEquals(0, sink.events.get(0).usageTotals().providerCountReports());
     }
 
     @Test

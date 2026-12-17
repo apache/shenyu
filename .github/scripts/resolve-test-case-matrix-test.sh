@@ -114,6 +114,8 @@ assert_file_output "k8s-examples-http" \
   "run_k8s_examples" "true"
 assert_file_output "k8s-examples-http" "shenyu-bootstrap/pom.xml" "run_k8s_examples" "true"
 assert_file_output "k8s-examples-http" "shenyu-e2e/shenyu-e2e-case/k8s/http-smoke/shenyu-service.yml" "run_k8s_examples" "true"
+assert_file_output "k8s-examples-http" "shenyu-e2e/shenyu-e2e-case/compose/fixtures/httpbin.py" "run_k8s_examples" "true"
+assert_file_output "k8s-examples-http" "shenyu-e2e/shenyu-e2e-client/pom.xml" "run_k8s_examples" "true"
 assert_file_output "k8s-examples-http" "pom.xml" "run_k8s_examples" "true"
 
 readonly E2E_GRPC="shenyu-e2e/shenyu-e2e-case/shenyu-e2e-case-grpc/compose/script/e2e-grpc-sync-compose.sh"
@@ -128,7 +130,7 @@ readonly ADMIN_SERVICE="shenyu-admin/src/main/java/org/apache/shenyu/admin/servi
 readonly CLUSTER_SERVICE="shenyu-admin/src/main/java/org/apache/shenyu/admin/mode/cluster/filter/ClusterForwardFilter.java"
 readonly ALL_K8S_INGRESS_MATRIX='{"include":[{"case":"shenyu-integrated-test-k8s-ingress-http"},{"case":"shenyu-integrated-test-k8s-ingress-apache-dubbo"},{"case":"shenyu-integrated-test-k8s-ingress-websocket"},{"case":"shenyu-integrated-test-k8s-ingress-grpc"}]}'
 readonly CLUSTER_E2E_MATRIX='{"include":[{"script":"e2e-cluster-jdbc-compose","case":"shenyu-e2e-case-cluster","example_projects":""},{"script":"e2e-cluster-zookeeper-compose","case":"shenyu-e2e-case-cluster","example_projects":""}]}'
-readonly ADMIN_REGISTER_E2E_MATRIX='{"include":[{"script":"e2e-http-sync-compose","case":"shenyu-e2e-case-http","example_projects":":shenyu-examples-http"},{"script":"e2e-springcloud-sync-compose","case":"shenyu-e2e-case-spring-cloud","example_projects":":shenyu-examples-eureka,:shenyu-examples-springcloud"},{"script":"e2e-apache-dubbo-sync-compose","case":"shenyu-e2e-case-apache-dubbo","example_projects":":shenyu-examples-apache-dubbo-service"},{"script":"e2e-grpc-sync-compose","case":"shenyu-e2e-case-grpc","example_projects":":shenyu-examples-grpc"},{"script":"e2e-websocket-sync-compose","case":"shenyu-e2e-case-websocket","example_projects":":shenyu-example-spring-native-websocket"}]}'
+readonly ADMIN_REGISTER_E2E_MATRIX='{"include":[{"script":"e2e-http-sync-compose","case":"shenyu-e2e-case-http","example_projects":""},{"script":"e2e-springcloud-sync-compose","case":"shenyu-e2e-case-spring-cloud","example_projects":":shenyu-examples-eureka,:shenyu-examples-springcloud-fixture"},{"script":"e2e-apache-dubbo-sync-compose","case":"shenyu-e2e-case-apache-dubbo","example_projects":":shenyu-examples-apache-dubbo-fixture"},{"script":"e2e-grpc-sync-compose","case":"shenyu-e2e-case-grpc","example_projects":""},{"script":"e2e-websocket-sync-compose","case":"shenyu-e2e-case-websocket","example_projects":""}]}'
 ALL_E2E_MATRIX="$(jq -c '.include += [{script:"e2e-logging-rocketmq-compose",case:"shenyu-e2e-case-logging-rocketmq",example_projects:""},{script:"e2e-cluster-jdbc-compose",case:"shenyu-e2e-case-cluster",example_projects:""},{script:"e2e-cluster-zookeeper-compose",case:"shenyu-e2e-case-cluster",example_projects:""}]' <<< "${ADMIN_REGISTER_E2E_MATRIX}")"
 readonly ALL_E2E_MATRIX
 for e2e_ci_file in .github/workflows/e2e-k8s.yml \
@@ -175,7 +177,7 @@ done
 assert_file_output "e2e" \
   "shenyu-plugin/shenyu-plugin-proxy/shenyu-plugin-rpc/shenyu-plugin-dubbo/shenyu-plugin-apache-dubbo/src/main/resources/META-INF/dubbo/org.apache.dubbo.rpc.cluster.LoadBalance" \
   "e2e_matrix" \
-  '{"include":[{"script":"e2e-apache-dubbo-sync-compose","case":"shenyu-e2e-case-apache-dubbo","example_projects":":shenyu-examples-apache-dubbo-service"}]}'
+  '{"include":[{"script":"e2e-apache-dubbo-sync-compose","case":"shenyu-e2e-case-apache-dubbo","example_projects":":shenyu-examples-apache-dubbo-fixture"}]}'
 
 # Non-code PRs still run required workflows, but must not schedule builds or E2E.
 for ignored_file in .asf.yaml README.md DISCLAIMER \
@@ -197,7 +199,7 @@ assert_output "e2e" "$(jq -cn --arg file "${ADMIN_SERVICE}" '["README.md", $file
 
 assert_ci_ignored "${E2E_GRPC}"
 assert_file_output "e2e" "${E2E_GRPC}" "e2e_matrix" \
-  '{"include":[{"script":"e2e-grpc-sync-compose","case":"shenyu-e2e-case-grpc","example_projects":":shenyu-examples-grpc"}]}'
+  '{"include":[{"script":"e2e-grpc-sync-compose","case":"shenyu-e2e-case-grpc","example_projects":""}]}'
 assert_ci_ignored "${E2E_CLUSTER}"
 assert_file_output "e2e" "${E2E_CLUSTER}" "e2e_matrix" "${CLUSTER_E2E_MATRIX}"
 assert_file_output "e2e" "${CLUSTER_SERVICE}" "e2e_matrix" "${CLUSTER_SERVICE_E2E_MATRIX}"
@@ -208,7 +210,13 @@ assert_file_output "e2e" "${E2E_RABBITMQ_CASE}" "e2e_matrix" \
 assert_file_output "e2e" "pom.xml" "e2e_matrix" "${ALL_E2E_MATRIX}"
 assert_file_output "e2e" "shenyu-e2e/shenyu-e2e-case/pom.xml" "e2e_matrix" "${ALL_E2E_MATRIX}"
 assert_file_output "e2e" "shenyu-common/pom.xml" "e2e_matrix" "${ALL_E2E_MATRIX}"
+assert_file_output "integration" "shenyu-e2e/shenyu-e2e-case/compose/fixtures/grpc/grpc_fixture.py" "integration_matrix" \
+  '{"include":[{"case":"shenyu-integrated-test-grpc"}]}'
+assert_file_output "integration" "shenyu-e2e/shenyu-e2e-case/compose/fixtures/websocket/websocket_fixture.py" "integration_matrix" \
+  '{"include":[{"case":"shenyu-integrated-test-websocket"}]}'
 assert_file_output "integration" "${E2E_GRPC}" "run_integration" "false"
+assert_file_output "k8s-ingress" "shenyu-e2e/shenyu-e2e-case/compose/fixtures/grpc/grpc_fixture.py" "k8s_ingress_matrix" \
+  '{"include":[{"case":"shenyu-integrated-test-k8s-ingress-grpc"}]}'
 assert_file_output "k8s-ingress" "${E2E_GRPC}" "run_k8s_ingress" "false"
 
 assert_ci_ignored "${IT_GRPC}"

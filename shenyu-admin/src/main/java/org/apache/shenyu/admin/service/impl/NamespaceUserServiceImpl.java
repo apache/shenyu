@@ -38,9 +38,13 @@ import java.util.stream.Collectors;
 public class NamespaceUserServiceImpl implements NamespaceUserService {
     
     private final NamespaceUserRelMapper namespaceUserRelMapper;
-    
-    public NamespaceUserServiceImpl(final NamespaceUserRelMapper namespaceUserRelMapper) {
+
+    private final MachineMembershipCache machineMembershipCache;
+
+    public NamespaceUserServiceImpl(final NamespaceUserRelMapper namespaceUserRelMapper,
+                                    final MachineMembershipCache machineMembershipCache) {
         this.namespaceUserRelMapper = namespaceUserRelMapper;
+        this.machineMembershipCache = machineMembershipCache;
     }
     
     @Override
@@ -56,7 +60,8 @@ public class NamespaceUserServiceImpl implements NamespaceUserService {
                 .userId(userId)
                 .build();
         namespaceUserRelMapper.insertSelective(namespaceUserRelDO);
-        
+        machineMembershipCache.evict(userId);
+
         return NamespaceUserRelVO.builder()
                 .id(uuid)
                 .namespaceId(namespaceId)

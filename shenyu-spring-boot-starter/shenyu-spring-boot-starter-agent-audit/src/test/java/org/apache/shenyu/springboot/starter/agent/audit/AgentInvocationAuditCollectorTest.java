@@ -30,11 +30,14 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentInvocationAuditCollectorTest {
+
+    private static final String TIMESTAMP_LABEL = "timestamp=";
 
     @Test
     void defaultLoggingSinkWritesMetadataOnly() throws Exception {
@@ -54,8 +57,46 @@ class AgentInvocationAuditCollectorTest {
             await().atMost(Duration.ofSeconds(5)).until(() -> !messages.isEmpty());
             assertTrue(messages.get(0).contains("request=audit-request"));
             assertTrue(messages.get(0).contains("apiKeyId=internal-id"));
-            assertTrue(messages.get(0).contains("schema=1"));
+            assertTrue(messages.get(0).contains("schema=2"));
             assertTrue(messages.stream().noneMatch(message -> message.contains("Authorization") || message.contains("requestBody")));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    @Test
+    void defaultLoggingSinkReportsTheStartedRetryCount() throws Exception {
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("org.apache.shenyu.agent.invocation.audit");
+        List<String> messages = new CopyOnWriteArrayList<>();
+        ch.qos.logback.core.AppenderBase<ch.qos.logback.classic.spi.ILoggingEvent> appender = new ch.qos.logback.core.AppenderBase<>() {
+            @Override
+            protected void append(final ch.qos.logback.classic.spi.ILoggingEvent event) {
+                messages.add(event.getFormattedMessage());
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        try (AgentInvocationAuditCollector collector = new AgentInvocationAuditCollector(8, AgentInvocationAuditConsumer.LOGGING)) {
+            collector.start();
+            collector.record(AgentInvocationAuditEvent.logical().requestId("retried").outcome("SUCCESS").retryCount(3).build());
+            collector.record(AgentInvocationAuditEvent.logical().requestId("no-retry").outcome("SUCCESS").retryCount(0).build());
+            collector.record(AgentInvocationAuditEvent.logical().requestId("unobserved").outcome("SUCCESS").build());
+            collector.record(AgentInvocationAuditEvent.attempt(1).requestId("attempted").outcome("SUCCESS").build());
+            await().atMost(Duration.ofSeconds(5)).until(() -> messages.size() == 4);
+            // An observed count is printed, including a real zero.
+            assertTrue(messages.get(0).contains("retryCount=3"), messages.get(0));
+            assertTrue(messages.get(1).contains("retryCount=0"), messages.get(1));
+            // An unobserved count is left out entirely rather than reported as zero.
+            assertFalse(messages.get(2).contains("retryCount"), messages.get(2));
+            // An attempt record never carries a retry count.
+            assertFalse(messages.get(3).contains("retryCount"), messages.get(3));
+            // The count is printed before the timestamp, which every record carries and which
+            // keeps its label, so the fields a record always carries keep their fixed position.
+            assertTrue(messages.get(0).indexOf("retryCount=3") < messages.get(0).indexOf(TIMESTAMP_LABEL), messages.get(0));
+            assertTrue(messages.get(1).indexOf("retryCount=0") < messages.get(1).indexOf(TIMESTAMP_LABEL), messages.get(1));
+            // Every record keeps the timestamp label, whether it carries a count or not.
+            messages.forEach(message -> assertTrue(message.matches(".*" + TIMESTAMP_LABEL + "\\S+$"), message));
         } finally {
             logger.detachAppender(appender);
             appender.stop();
@@ -79,6 +120,22 @@ class AgentInvocationAuditCollectorTest {
             assertEquals(0, metrics().getDropped());
         }
         assertTrue(LoggingQueueMetrics.registered().stream().noneMatch(metric -> metric.getCollector().equals(AgentInvocationAuditCollector.class.getName())));
+    }
+
+    @Test
+    void governanceAndTerminalRecordsRemainDistinctInTheSameCollector() throws Exception {
+        List<AgentInvocationAuditEvent> delivered = new CopyOnWriteArrayList<>();
+        try (AgentInvocationAuditCollector collector = new AgentInvocationAuditCollector(8, delivered::addAll)) {
+            collector.start();
+            collector.record(AgentInvocationAuditEvent.governance().requestId("one").outcome("WOULD_DENY").build());
+            collector.record(AgentInvocationAuditEvent.logical().requestId("one").outcome("SERVER_ERROR").build());
+            await().atMost(Duration.ofSeconds(5)).until(() -> delivered.size() == 2);
+            assertEquals(1, delivered.stream().filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL).count());
+            assertEquals(AgentInvocationAuditEvent.GOVERNANCE_SCHEMA_VERSION, delivered.get(0).getSchemaVersion());
+            assertEquals("WOULD_DENY", delivered.get(0).getOutcome());
+            assertEquals(AgentInvocationAuditEvent.SCHEMA_VERSION, delivered.get(1).getSchemaVersion());
+            assertEquals("SERVER_ERROR", delivered.get(1).getOutcome());
+        }
     }
 
     @Test

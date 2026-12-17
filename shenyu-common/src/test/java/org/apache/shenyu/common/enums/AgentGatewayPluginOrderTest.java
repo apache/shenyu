@@ -68,7 +68,7 @@ class AgentGatewayPluginOrderTest {
     void shouldKeepGatewayAndNamespaceSeedsInSync(final String script) throws IOException {
         String sql = Files.readString(repositoryRoot().resolve(script));
         assertSeedOrder(sql, "68", PluginEnum.AGENT_GATEWAY, script);
-        assertSeedOrder(sql, "70", PluginEnum.AI_REQUEST_ID, script);
+        assertSeedOrder(sql, "71", PluginEnum.AI_REQUEST_ID, script);
     }
 
     @ParameterizedTest
@@ -82,7 +82,7 @@ class AgentGatewayPluginOrderTest {
     })
     void shouldSeedTheAiRequestIdPluginInEveryUpgradeDialect(final String script) throws IOException {
         String sql = Files.readString(repositoryRoot().resolve(script));
-        assertSeedOrder(sql, "70", PluginEnum.AI_REQUEST_ID, script);
+        assertSeedOrder(sql, "71", PluginEnum.AI_REQUEST_ID, script);
     }
 
     @ParameterizedTest

@@ -30,8 +30,10 @@ import java.util.Set;
 import java.util.SortedMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * HashLoadBalancer unit test.
@@ -90,6 +92,35 @@ class HashLoadBalancerTest {
         final Upstream changed = Upstream.builder().protocol("dubbo://").url("127.0.0.1:20880").group("blue").version("v3").build();
         hashLoadBalancer.select(List.of(changed, second, third), data);
         assertEquals(2, ringCache.size());
+    }
+
+    @Test
+    void shouldHandleNullLoadBalanceData() {
+        final HashLoadBalancer hashLoadBalancer = new HashLoadBalancer();
+        final List<Upstream> upstreamList = upstreams();
+
+        final Upstream first = hashLoadBalancer.select(upstreamList, null);
+        final Upstream second = hashLoadBalancer.select(upstreamList, null);
+
+        assertNotNull(first);
+        assertTrue(upstreamList.contains(first));
+        assertSame(first, second);
+    }
+
+    @Test
+    void shouldHandleNullIpAndNullHashKey() {
+        final HashLoadBalancer hashLoadBalancer = new HashLoadBalancer();
+        final List<Upstream> upstreamList = upstreams();
+        final LoadBalanceData data = new LoadBalanceData();
+        data.setIp(null);
+        data.setHashKey(null);
+
+        final Upstream first = hashLoadBalancer.select(upstreamList, data);
+        final Upstream second = hashLoadBalancer.select(upstreamList, data);
+
+        assertNotNull(first);
+        assertTrue(upstreamList.contains(first));
+        assertSame(first, second);
     }
 
     private List<Upstream> upstreams() {
