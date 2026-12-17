@@ -83,6 +83,10 @@ import java.util.concurrent.locks.LockSupport;
 public final class DivideGatewayBenchmark {
     private static final String SELECTOR = "gateway-benchmark";
     private static final String TENANT_HEADER = "X-Benchmark-Tenant";
+    private static final boolean MIXED_CONDITIONS = Boolean.getBoolean("benchmark.mixedConditions");
+    private static final String TENANT_QUERY = "tenant";
+    private static final int MIXED_CASES = 4;
+    private static final int TENANT_STRIDE = 97;
     private static final String RULE_HEADER = "X-Benchmark-Rule";
     private static final Gson GSON = new Gson();
     private static final String BODY = "benchmark-ok-" + "x".repeat(1011);
@@ -280,7 +284,14 @@ public final class DivideGatewayBenchmark {
         for (int index = 0; index < size; index++) {
             String id = index == 0 ? "fallback" : "tenant-" + index;
             ConditionData path = condition("uri", "/", "/test");
-            List<ConditionData> conditions = index == 0 ? List.of(path) : List.of(path, condition("header", TENANT_HEADER, id));
+            List<ConditionData> conditions = new ArrayList<>();
+            conditions.add(path);
+            if (index > 0) {
+                conditions.add(condition("header", TENANT_HEADER, id));
+                if (MIXED_CONDITIONS) {
+                    conditions.add(condition("query", TENANT_QUERY, id));
+                }
+            }
             RuleData rule = RuleData.builder().id(id).selectorId(SELECTOR).pluginName("divide").enabled(true)
                     .logged(false).matchRestful(false).matchMode(0).sort(0).conditionDataList(conditions).build();
             BaseDataCache.getInstance().cacheRuleData(rule);
@@ -321,10 +332,10 @@ public final class DivideGatewayBenchmark {
     private static void load(final int port, final int count, final int rate, final Path output, final int matchingRules) throws Exception {
         // Check the warmup responses too, so measurements cannot hide incorrect routing.
         for (int index = 0; index < 100; index++) {
-            String expected = expectedRule(matchingRules, index);
-            HttpResponse<String> response = CLIENT.send(loadRequest(port, expected), HttpResponse.BodyHandlers.ofString());
-            if (matchingRules >= 0 && !successful(response, expected)) {
-                throw new IllegalStateException("warmup failed: " + response.statusCode() + " expected rule " + expected + " received "
+            MatchSample warmup = sampleFor(matchingRules, index);
+            HttpResponse<String> response = CLIENT.send(warmup.request(port), HttpResponse.BodyHandlers.ofString());
+            if (matchingRules >= 0 && !successful(response, warmup.expectedRule())) {
+                throw new IllegalStateException("warmup failed: " + response.statusCode() + " expected rule " + warmup.expectedRule() + " received "
                         + response.headers().firstValue(RULE_HEADER));
             }
         }
@@ -349,12 +360,12 @@ public final class DivideGatewayBenchmark {
             }
             concurrent.acquire();
             long sent = System.nanoTime();
-            String expected = expectedRule(matchingRules, sample);
-            CLIENT.sendAsync(loadRequest(port, expected), HttpResponse.BodyHandlers.ofString()).whenComplete((response, error) -> {
+            MatchSample input = sampleFor(matchingRules, sample);
+            CLIENT.sendAsync(input.request(port), HttpResponse.BodyHandlers.ofString()).whenComplete((response, error) -> {
                 long finished = System.nanoTime();
                 latency[sample] = finished - sent;
                 scheduledLatency[sample] = finished - due;
-                verified[sample] = error == null && successful(response, expected);
+                verified[sample] = error == null && successful(response, input.expectedRule());
                 if (verified[sample]) {
                     successes.incrementAndGet();
                 } else {
@@ -376,7 +387,7 @@ public final class DivideGatewayBenchmark {
                 if (scheduledLatency[index] < latency[index]) {
                     throw new IllegalStateException("request " + index + " was sent before its scheduled arrival");
                 }
-                samples.add(index + "," + expectedRule(matchingRules, index) + "," + verified[index] + "," + latency[index] + "," + scheduledLatency[index]);
+                samples.add(index + "," + sampleFor(matchingRules, index).expectedRule() + "," + verified[index] + "," + latency[index] + "," + scheduledLatency[index]);
             }
             Files.write(Path.of(output + ".samples.csv"), samples);
             result.put("rules", matchingRules);
@@ -393,19 +404,32 @@ public final class DivideGatewayBenchmark {
         Files.writeString(output, GSON.toJson(result));
     }
 
-    private static String expectedRule(final int matchingRules, final int index) {
-        if (matchingRules == 0 || matchingRules == -1) {
-            return "";
+    private static MatchSample sampleFor(final int matchingRules, final int index) {
+        if (matchingRules <= 0) {
+            return new MatchSample("/test", null, "");
         }
-        return index % 2 == 0 ? "fallback" : "tenant-" + (1 + ((long) index / 2 * 97) % (matchingRules - 1));
+        int group = index / (MIXED_CONDITIONS ? MIXED_CASES : 2);
+        String tenant = "tenant-" + (1 + ((long) group * TENANT_STRIDE) % (matchingRules - 1));
+        if (!MIXED_CONDITIONS) {
+            return index % 2 == 0 ? new MatchSample("/test", null, "fallback") : new MatchSample("/test", tenant, tenant);
+        }
+        String path = "/test?" + TENANT_QUERY + "=" + tenant;
+        return switch (index % MIXED_CASES) {
+            case 0 -> new MatchSample(path, tenant, tenant);
+            case 1 -> new MatchSample("/test?" + TENANT_QUERY + "=other", tenant, "fallback");
+            case 2 -> new MatchSample(path, null, "fallback");
+            default -> new MatchSample("/test", tenant, "fallback");
+        };
     }
 
-    private static HttpRequest loadRequest(final int port, final String expected) {
-        if (expected.isEmpty() || "fallback".equals(expected)) {
-            return request(port, "/test");
+    private record MatchSample(String path, String header, String expectedRule) {
+        HttpRequest request(final int port) {
+            if (header == null) {
+                return DivideGatewayBenchmark.request(port, path);
+            }
+            return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                    .timeout(Duration.ofSeconds(30)).header(TENANT_HEADER, header).GET().build();
         }
-        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/test"))
-                .timeout(Duration.ofSeconds(30)).header(TENANT_HEADER, expected).GET().build();
     }
 
     private static boolean successful(final HttpResponse<String> response, final String expected) {
