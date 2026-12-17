@@ -155,10 +155,30 @@ class PositiveMatchCacheTest {
         assertEquals(executions, plugin.executions);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void matchingRequiresBothTenantHeaderAndQuery(final boolean cacheEnabled) {
+        config.getSelectorMatchCache().getCache().setEnabled(cacheEnabled);
+        config.getRuleMatchCache().getCache().setEnabled(cacheEnabled);
+        BaseDataCache cache = BaseDataCache.getInstance();
+        cache.cacheSelectData(selector("selector", List.of(uriCondition()), true));
+        cache.cacheRuleData(rule("fallback", List.of(uriCondition())));
+        cache.cacheRuleData(rule("special", List.of(uriCondition(), dynamicCondition("header"), dynamicCondition("query"))));
+
+        assertMatchedRule(MockServerHttpRequest.get("/x?tenant=a").header("X-Tenant", "a").build(), "special");
+        assertMatchedRule(MockServerHttpRequest.get("/x?tenant=b").header("X-Tenant", "a").build(), "fallback");
+        assertMatchedRule(MockServerHttpRequest.get("/x?tenant=a").build(), "fallback");
+        assertMatchedRule("a", "fallback");
+        assertMatchedRule(MockServerHttpRequest.get("/x?tenant=a").header("X-Tenant", "a").build(), "special");
+    }
+
     private void assertMatchedRule(final String tenant, final String expectedRule) {
+        assertMatchedRule(MockServerHttpRequest.get("/x").header("X-Tenant", tenant).build(), expectedRule);
+    }
+
+    private void assertMatchedRule(final MockServerHttpRequest request, final String expectedRule) {
         int executions = plugin.executions;
-        plugin.execute(MockServerWebExchange.from(MockServerHttpRequest.get("/x").header("X-Tenant", tenant)),
-                exchange -> Mono.empty()).block();
+        plugin.execute(MockServerWebExchange.from(request), exchange -> Mono.empty()).block();
         assertEquals(executions + 1, plugin.executions);
         assertEquals(expectedRule, plugin.rule.getId());
     }

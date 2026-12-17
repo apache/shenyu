@@ -21,6 +21,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.mapper.DataPermissionMapper;
 import org.apache.shenyu.admin.service.DataPermissionChecker;
 import org.apache.shenyu.admin.service.NamespaceUserService;
+import org.apache.shenyu.admin.utils.AdminSecurityAudit;
 import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shiro.authz.UnauthorizedException;
@@ -59,7 +60,7 @@ public class DataPermissionCheckerImpl implements DataPermissionChecker {
     @Override
     public void requireNamespaceMember(final String namespaceId) {
         if (!SessionUtil.isAdmin()) {
-            requireMemberUserId(namespaceId);
+            requireMemberUserId(namespaceId, null, null);
         }
     }
 
@@ -67,20 +68,23 @@ public class DataPermissionCheckerImpl implements DataPermissionChecker {
         if (SessionUtil.isAdmin()) {
             return;
         }
-        String userId = requireMemberUserId(namespaceId);
+        String userId = requireMemberUserId(namespaceId, "read", dataId);
         if (Objects.isNull(dataPermissionMapper.findOneByUniqueKey(dataId, userId, dataType))) {
+            AdminSecurityAudit.denied(AdminSecurityAudit.Reason.RESOURCE_DENIED, "read", namespaceId, dataId);
             throw new UnauthorizedException("Data permission check failed: the resource is not accessible to the caller");
         }
     }
 
-    private String requireMemberUserId(final String namespaceId) {
+    private String requireMemberUserId(final String namespaceId, final String action, final String dataId) {
         final String userId = SessionUtil.visitorId();
         if (StringUtils.isBlank(userId) || ANONYMOUS_USER_ID.equals(userId)) {
+            AdminSecurityAudit.denied(AdminSecurityAudit.Reason.RESOURCE_DENIED, action, namespaceId, dataId);
             throw new UnauthorizedException("Data permission check failed: the caller is not an authenticated dashboard user");
         }
         final boolean belongsToNamespace = StringUtils.isNotBlank(namespaceId)
                 && namespaceUserService.listNamespaceIdByUserId(userId).contains(namespaceId);
         if (!belongsToNamespace) {
+            AdminSecurityAudit.denied(AdminSecurityAudit.Reason.NAMESPACE_DENIED, action, namespaceId, dataId);
             throw new UnauthorizedException("Data permission check failed: the resource is not accessible to the caller");
         }
         return userId;
