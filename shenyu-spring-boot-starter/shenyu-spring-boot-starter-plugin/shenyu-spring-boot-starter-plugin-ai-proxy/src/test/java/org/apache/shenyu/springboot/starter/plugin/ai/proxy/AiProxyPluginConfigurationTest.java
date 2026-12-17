@@ -51,6 +51,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.ShenyuAiRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransportProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.NettyAiProxyTransport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
 import org.apache.shenyu.plugin.api.credential.OutboundCredentialProvider;
 import org.junit.jupiter.api.Test;
@@ -296,7 +297,8 @@ class AiProxyPluginConfigurationTest {
                     org.assertj.core.api.Assertions.assertThat(context)
                             .hasNotFailed()
                             .hasSingleBean(AiProxyHttpClientResources.class)
-                            .hasSingleBean(AiProxyTransport.class);
+                            .hasSingleBean(AiProxyTransport.class)
+                            .hasSingleBean(NettyAiProxyTransport.class);
                     assertSame(custom, context.getBean(AiProxyHttpClientResources.class));
                 });
     }
