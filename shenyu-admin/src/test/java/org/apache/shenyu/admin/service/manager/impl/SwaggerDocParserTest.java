@@ -205,8 +205,9 @@ public class SwaggerDocParserTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"{\"type\":\"array\"}", "{\"type\":\"array\",\"items\":true}", "{\"type\":\"array\",\"items\":{}}",
-            "false", "{\"type\":\"array\",\"items\":{\"$ref\":\"\"}}"})
-    public void testOpenApi31SkipsSchemaWithoutAReference(final String schema) {
+            "false", "{\"type\":\"array\",\"items\":{\"$ref\":\"\"}}",
+            "{\"$ref\":\"./shared.yaml#/components/schemas/Accepted\"}", "{\"$ref\":\"#/components/schemas/Missing\"}"})
+    public void testOpenApi31SkipsUnusableResponseSchema(final String schema) {
         JsonObject docRoot = GsonUtils.getInstance().fromJson("""
                 {"openapi":"3.1.0","components":{"schemas":{}}}
                 """, JsonObject.class);
