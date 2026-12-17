@@ -78,12 +78,14 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Supplier;
 
 /** Standalone, loopback-only HTTP gateway benchmark. See README.md beside this file. */
 public final class DivideGatewayBenchmark {
     private static final String SELECTOR = "gateway-benchmark";
     private static final String TENANT_HEADER = "X-Benchmark-Tenant";
     private static final boolean MIXED_CONDITIONS = Boolean.getBoolean("benchmark.mixedConditions");
+    private static final String URI_MODE = System.getProperty("benchmark.uriMode", "exact");
     private static final String TENANT_QUERY = "tenant";
     private static final int MIXED_CASES = 4;
     private static final int TENANT_STRIDE = 97;
@@ -281,18 +283,18 @@ public final class DivideGatewayBenchmark {
         DivideRuleHandle handle = new DivideRuleHandle();
         handle.setRetry(0);
         handle.setTimeout(60000);
-        String uriMode = System.getProperty("benchmark.uriMode", "exact");
+        Supplier<ConditionData> pathCondition = switch (URI_MODE) {
+            case "exact" -> () -> condition("uri", "/", "/test");
+            case "prefix" -> () -> condition("uri", "/", "startsWith", "/te");
+            case "regex" -> () -> condition("uri", "/", "regex", "^/te[a-z]{2}$");
+            case "pathPattern" -> () -> condition("uri", "/", "pathPattern", "/te??");
+            // Direct Java invocations bypass the PowerShell ValidateSet.
+            default -> throw new IllegalArgumentException("Unknown URI mode: " + URI_MODE);
+        };
         for (int index = 0; index < size; index++) {
             String id = index == 0 ? "fallback" : "tenant-" + index;
-            ConditionData path = switch (uriMode) {
-                case "exact" -> condition("uri", "/", "/test");
-                case "prefix" -> condition("uri", "/", "startsWith", "/te");
-                case "regex" -> condition("uri", "/", "regex", "^/te[a-z]{2}$");
-                case "pathPattern" -> condition("uri", "/", "pathPattern", "/te??");
-                default -> throw new IllegalArgumentException("Unknown URI mode: " + uriMode);
-            };
             List<ConditionData> conditions = new ArrayList<>();
-            conditions.add(path);
+            conditions.add(pathCondition.get());
             if (index > 0) {
                 conditions.add(condition("header", TENANT_HEADER, id));
                 if (MIXED_CONDITIONS) {
@@ -402,6 +404,7 @@ public final class DivideGatewayBenchmark {
             }
             Files.write(Path.of(output + ".samples.csv"), samples);
             result.put("rules", matchingRules);
+            result.put("uri_mode", URI_MODE);
         }
         Arrays.sort(latency);
         Arrays.sort(scheduledLatency);

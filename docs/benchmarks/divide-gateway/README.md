@@ -83,8 +83,9 @@ tenant sequence and expected rules stay fixed across modes.
 | `pathPattern` | `pathPattern` | `/te??` |
 
 For example, run `./docs/benchmarks/divide-gateway/run-matching.ps1 -UriMode regex -MixedConditions`.
-The summary CSV and environment file record the mode. Every rule uses the
-same matching expression, so this compares repeated successful URI checks.
+The summary CSV, per-run JSON and environment file record the mode.
+Every rule uses the same matching expression, so this compares repeated
+successful URI checks.
 It does not measure misses or the cost of many distinct patterns.
 
 To require both a tenant header and a query parameter, add `-MixedConditions`:

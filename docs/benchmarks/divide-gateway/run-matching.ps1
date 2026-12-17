@@ -97,7 +97,7 @@ $environment = @(
     "OS: $([System.Environment]::OSVersion.VersionString)",
     "Host logical processors: $([System.Environment]::ProcessorCount)",
     'JVM: -Xms256m -Xmx256m -XX:ActiveProcessorCount=8',
-    "Rule URI mode: $UriMode"
+    "Rule URI mode: $UriMode",
     "Mixed header and query conditions: $($MixedConditions.IsPresent)",
     "Configured rules: $($Sizes -join ', '); rate: $Rate; requests per sample: $Requests; samples: $Samples",
     'Generator, gateway and one upstream are separate processes on the same loopback host; upstream delay 2 ms.'
