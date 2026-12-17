@@ -120,10 +120,6 @@ public class AiCommonConfig {
     }
 
     /**
-     * Defensive copy of the nested structured-output policy: the DTO is Gson-parsed
-     * and mutable, so a config copy must never share the nested instance.
-     */
-    /**
      * Defensive copy of the evaluation route switch: the Gson-parsed DTO is mutable,
      * so a request-local config copy must never share it with the cached selector handle.
      */
@@ -138,6 +134,10 @@ public class AiCommonConfig {
         return copy;
     }
 
+    /**
+     * Defensive copy of the nested structured-output policy: the DTO is Gson-parsed
+     * and mutable, so a config copy must never share the nested instance.
+     */
     private static AiStructuredOutputConfig copyStructuredOutput(final AiStructuredOutputConfig config) {
         if (Objects.isNull(config)) {
             return null;

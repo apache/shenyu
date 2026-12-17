@@ -547,41 +547,6 @@ public class AiProxyPluginConfiguration {
     }
 
     /**
-     * The attempt tracer of the AI Proxy, enabled when the deployment traces the gateway.
-     *
-     * <p>Only the OpenTelemetry API is used here. The SDK, its exporters and their lifecycle
-     * belong to the application, exactly as for the other traced plugins of the gateway.</p>
-     */
-    @Configuration(proxyBeanMethods = false)
-    @ConditionalOnClass(OpenTelemetry.class)
-    @ConditionalOnProperty(value = TRACING_ENABLED_PROPERTY, havingValue = "true")
-    static class TracingConfiguration {
-
-        /**
-         * Use the explicitly supplied application telemetry, never a second SDK or global singleton.
-         *
-         * @param telemetry optional application-owned telemetry, which takes precedence
-         * @param gatewayTracer optional tracer owned by the ShenYu tracing starter
-         * @return the attempt tracer
-         */
-        @Bean
-        @ConditionalOnMissingBean(AiAttemptTracer.class)
-        AiAttemptTracer aiAttemptTracer(final ObjectProvider<OpenTelemetry> telemetry,
-                                       @Qualifier("tracingTracer") final ObjectProvider<Tracer> gatewayTracer) {
-            final OpenTelemetry application = telemetry.getIfAvailable();
-            if (Objects.nonNull(application)) {
-                return new OpenTelemetryAiAttemptTracer(application);
-            }
-            final Tracer shared = gatewayTracer.getIfAvailable();
-            if (Objects.isNull(shared)) {
-                throw new IllegalStateException("Enabled AI proxy tracing requires application OpenTelemetry, "
-                        + "tracingTracer, or a custom AiAttemptTracer");
-            }
-            return new OpenTelemetryAiAttemptTracer(shared);
-        }
-    }
-
-    /**
      * Default evaluation export sink; an application-owned sink replaces it.
      *
      * @return evaluation export sink
@@ -630,5 +595,40 @@ public class AiProxyPluginConfiguration {
                                                                final AiEvaluationProperties properties,
                                                                final AiEvaluationExporter exporter) {
         return new AiEvaluationSampleManager(aiProxyPluginHandler, properties, exporter);
+    }
+
+    /**
+     * The attempt tracer of the AI Proxy, enabled when the deployment traces the gateway.
+     *
+     * <p>Only the OpenTelemetry API is used here. The SDK, its exporters and their lifecycle
+     * belong to the application, exactly as for the other traced plugins of the gateway.</p>
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(OpenTelemetry.class)
+    @ConditionalOnProperty(value = TRACING_ENABLED_PROPERTY, havingValue = "true")
+    static class TracingConfiguration {
+
+        /**
+         * Use the explicitly supplied application telemetry, never a second SDK or global singleton.
+         *
+         * @param telemetry optional application-owned telemetry, which takes precedence
+         * @param gatewayTracer optional tracer owned by the ShenYu tracing starter
+         * @return the attempt tracer
+         */
+        @Bean
+        @ConditionalOnMissingBean(AiAttemptTracer.class)
+        AiAttemptTracer aiAttemptTracer(final ObjectProvider<OpenTelemetry> telemetry,
+                                       @Qualifier("tracingTracer") final ObjectProvider<Tracer> gatewayTracer) {
+            final OpenTelemetry application = telemetry.getIfAvailable();
+            if (Objects.nonNull(application)) {
+                return new OpenTelemetryAiAttemptTracer(application);
+            }
+            final Tracer shared = gatewayTracer.getIfAvailable();
+            if (Objects.isNull(shared)) {
+                throw new IllegalStateException("Enabled AI proxy tracing requires application OpenTelemetry, "
+                        + "tracingTracer, or a custom AiAttemptTracer");
+            }
+            return new OpenTelemetryAiAttemptTracer(shared);
+        }
     }
 }
