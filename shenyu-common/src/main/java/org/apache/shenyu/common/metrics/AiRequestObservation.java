@@ -171,13 +171,6 @@ public final class AiRequestObservation {
     }
 
     /**
-     * Record the moment the response bytes were handed to the downstream write path.
-     *
-     * <p>The measurement is the gateway-side handover, not the moment the client received the
-     * bytes, which the gateway cannot observe. The first handover wins, because a later write
-     * into the same response path is not the handover of the response.</p>
-     */
-    /**
      * Publish the initial effective request budget of this logical request.
      *
      * <p>The budget belongs to the logical request, so it is published once and never reset when
@@ -200,6 +193,13 @@ public final class AiRequestObservation {
         return timeoutBudgetMillis;
     }
 
+    /**
+     * Record the moment the response bytes were handed to the downstream write path.
+     *
+     * <p>The measurement is the gateway-side handover, not the moment the client received the
+     * bytes, which the gateway cannot observe. The first handover wins, because a later write
+     * into the same response path is not the handover of the response.</p>
+     */
     public synchronized void downstreamFlushed() {
         if (!completed && Objects.isNull(downstreamFlushMillis)) {
             downstreamFlushMillis = elapsed(started);

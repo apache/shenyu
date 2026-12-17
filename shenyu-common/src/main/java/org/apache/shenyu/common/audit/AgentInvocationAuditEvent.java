@@ -332,12 +332,6 @@ public final class AgentInvocationAuditEvent {
     }
 
     /**
-     * The transition a started fallback attempt came from. Absent when the attempt started
-     * no fallback.
-     *
-     * @return the fallback facts, or empty
-     */
-    /**
      * The request budget this record was produced under, and what was left of it. Absent
      * when no budget was observed.
      *
@@ -347,6 +341,12 @@ public final class AgentInvocationAuditEvent {
         return Optional.ofNullable(budgetFacts);
     }
 
+    /**
+     * The transition a started fallback attempt came from. Absent when the attempt started
+     * no fallback.
+     *
+     * @return the fallback facts, or empty
+     */
     public Optional<AiFallbackFacts> getFallbackFacts() {
         return Optional.ofNullable(fallbackFacts);
     }
@@ -596,11 +596,6 @@ public final class AgentInvocationAuditEvent {
         }
 
         /**
-         * Record the transition a started fallback attempt came from.
-         * @param value fallback facts, or null when the attempt started no fallback
-         * @return this builder
-         */
-        /**
          * Record the request budget this record was produced under.
          * @param value budget facts, or null when no budget was observed
          * @return this builder
@@ -610,6 +605,11 @@ public final class AgentInvocationAuditEvent {
             return this;
         }
 
+        /**
+         * Record the transition a started fallback attempt came from.
+         * @param value fallback facts, or null when the attempt started no fallback
+         * @return this builder
+         */
         public Builder fallbackFacts(final AiFallbackFacts value) {
             fallbackFacts = value;
             return this;
