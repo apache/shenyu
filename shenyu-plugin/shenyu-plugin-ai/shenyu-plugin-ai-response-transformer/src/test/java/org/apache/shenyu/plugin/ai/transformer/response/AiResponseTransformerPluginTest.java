@@ -518,6 +518,14 @@ class AiResponseTransformerPluginTest {
     }
 
     @Test
+    void testExtractBodyFromAiResponseWithUnpairedCodeFence() {
+        assertNull(AiResponseTransformerPlugin.extractBodyFromAiResponse("```"));
+        assertNull(AiResponseTransformerPlugin.extractBodyFromAiResponse("````"));
+        assertNull(AiResponseTransformerPlugin.extractBodyFromAiResponse("`````"));
+        assertNull(AiResponseTransformerPlugin.extractBodyFromAiResponse("``````"));
+    }
+
+    @Test
     void testExtractBodyFromAiResponseWithJsonOnly() {
         // Test pure JSON response (without HTTP headers)
         String aiResponse = "{\"status\":\"success\",\"data\":{\"message\":\"test\"}}";

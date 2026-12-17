@@ -204,7 +204,7 @@ public class AiResponseTransformerPlugin extends AbstractShenyuPlugin {
                 int startIndex = cleanedResponse.indexOf("```");
                 int endIndex = cleanedResponse.lastIndexOf("```");
 
-                if (startIndex != -1 && endIndex != -1 && endIndex > startIndex) {
+                if (startIndex != -1 && endIndex >= startIndex + 3) {
                     cleanedResponse = cleanedResponse.substring(startIndex + 3, endIndex).trim();
                     LOG.debug("Removed code block markers, cleaned response: {}", cleanedResponse);
                 }
