@@ -32,6 +32,8 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 
 
 /**
@@ -64,7 +66,11 @@ public class ScaleService {
 
     private final Clock clock;
 
-    private boolean active;
+    private final Object actuationLock = new Object();
+
+    private final AtomicLong dynamicEpoch = new AtomicLong(0L);
+
+    private volatile boolean active;
 
     private AppliedTarget appliedTarget;
 
@@ -87,8 +93,8 @@ public class ScaleService {
         this.schedulerManager = schedulerManager;
         this.metricsMonitor = metricsMonitor;
         this.scalePolicyCache = scalePolicyCache;
-        this.scaleProperties = scaleProperties;
-        this.kubernetesScaler = kubernetesScaler;
+        this.scaleProperties = Objects.requireNonNull(scaleProperties, "scaleProperties must not be null");
+        this.kubernetesScaler = Objects.requireNonNull(kubernetesScaler, "kubernetesScaler must not be null");
         this.clock = clock;
     }
 
@@ -107,7 +113,7 @@ public class ScaleService {
         active = false;
         stopDynamicTask();
         cancelWindowTasks();
-        appliedTarget = null;
+        clearAppliedTarget();
     }
 
     /**
@@ -117,6 +123,14 @@ public class ScaleService {
      */
     public synchronized void executeScaling() {
         if (!active) {
+            return;
+        }
+        if (!scaleProperties.isAdminManaged()) {
+            stopDynamicTask();
+            cancelWindowTasks();
+            clearAppliedTarget();
+            LOG.info("Kubernetes scaling controller mode is {}; skipping Admin scaling reconciliation",
+                    scaleProperties.resolveControllerMode());
             return;
         }
         cancelWindowTasks();
@@ -138,7 +152,7 @@ public class ScaleService {
                     }
                     break;
                 case "3":
-                    appliedTarget = null;
+                    clearAppliedTarget();
                     startDynamicTask(scaleProperties.getMonitorInterval());
                     break;
                 default:
@@ -146,8 +160,8 @@ public class ScaleService {
                     throw new IllegalStateException("Unknown scaling policy: " + activePolicy.getId());
             }
         } else {
-            appliedTarget = null;
             stopDynamicTask();
+            clearAppliedTarget();
         }
     }
 
@@ -214,8 +228,21 @@ public class ScaleService {
      */
     private void applyTarget(final ScalePolicyDO policy) {
         AppliedTarget target = new AppliedTarget(policy.getId(), policy.getNum());
-        if (!target.equals(appliedTarget) && kubernetesScaler.scaleByNum(policy.getNum())) {
+        if (target.equals(appliedTarget)) {
+            return;
+        }
+        boolean applied;
+        synchronized (actuationLock) {
+            applied = kubernetesScaler.scaleByNum(policy.getNum());
+        }
+        if (applied) {
             appliedTarget = target;
+        }
+    }
+
+    private void clearAppliedTarget() {
+        synchronized (actuationLock) {
+            appliedTarget = null;
         }
     }
 
@@ -238,13 +265,27 @@ public class ScaleService {
     }
 
     /**
-     * execute dynamic scaling.
+     * Execute dynamic scaling for a specific scheduling epoch under a write fence.
      */
-    private void executeDynamicScaling() {
+    private void executeDynamicScaling(final long expectedEpoch) {
+        if (!active || dynamicEpoch.get() != expectedEpoch || !scaleProperties.isAdminManaged()) {
+            return;
+        }
         try {
-            metricsMonitor.monitorMetrics();
+            kubernetesScaler.runWithWriteGate(
+                    writeAction -> executeFencedDynamicWrite(expectedEpoch, writeAction),
+                    metricsMonitor::monitorMetrics);
         } catch (Exception e) {
             LOG.error("Failed to execute dynamic scale. cause: {} ", e.getMessage());
+        }
+    }
+
+    private boolean executeFencedDynamicWrite(final long expectedEpoch, final BooleanSupplier writeAction) {
+        synchronized (actuationLock) {
+            if (!active || dynamicEpoch.get() != expectedEpoch || !scaleProperties.isAdminManaged()) {
+                return false;
+            }
+            return writeAction.getAsBoolean();
         }
     }
 
@@ -254,14 +295,20 @@ public class ScaleService {
      * @param interval interval
      */
     public void startDynamicTask(final long interval) {
-        schedulerManager.registerMonitorTask(DYNAMIC_TASK_NAME, this::executeDynamicScaling, interval);
+        long expectedEpoch = dynamicEpoch.incrementAndGet();
+        schedulerManager.registerMonitorTask(DYNAMIC_TASK_NAME, () -> executeDynamicScaling(expectedEpoch), interval);
     }
 
     /**
      * stopDynamicTask.
      */
     public void stopDynamicTask() {
+        dynamicEpoch.incrementAndGet();
         schedulerManager.cancelMonitorTask(DYNAMIC_TASK_NAME);
+        synchronized (actuationLock) {
+            // Drain any in-flight fenced dynamic write that already passed the epoch check, then advance epoch again.
+            dynamicEpoch.incrementAndGet();
+        }
     }
 
     private record AppliedTarget(String policyId, int num) {
