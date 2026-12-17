@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.logging.common.body;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.common.utils.DateUtils;
@@ -45,6 +46,7 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 import reactor.util.annotation.NonNull;
 
 import java.net.URI;
@@ -52,6 +54,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
@@ -177,6 +180,18 @@ public class LoggingServerHttpResponse<L extends ShenyuRequestLog> extends Serve
         return super.writeWith(appendResponse(body));
     }
 
+    @Override
+    @NonNull
+    public Mono<Void> writeAndFlushWith(@NonNull final Publisher<? extends Publisher<? extends DataBuffer>> body) {
+        // Let the delegate flush each group as it arrives. Do not retain a streamed response body.
+        return super.writeAndFlushWith(body).doFinally(signal -> {
+            if (signal == SignalType.ON_COMPLETE) {
+                logInfo.omitRequestBody();
+                logResponse(prepareLog(), null);
+            }
+        });
+    }
+
     /**
      * append response.
      *
@@ -185,15 +200,10 @@ public class LoggingServerHttpResponse<L extends ShenyuRequestLog> extends Serve
      */
     @NonNull
     private Flux<? extends DataBuffer> appendResponse(final Publisher<? extends DataBuffer> body) {
-        ShenyuContext shenyuContext = exchange.getAttribute(Constants.CONTEXT);
-        Objects.requireNonNull(shenyuContext);
-        if (Objects.nonNull(getStatusCode())) {
-            logInfo.setStatus(getStatusCode().value());
-        }
-        logInfo.setResponseHeader(() -> LogCollectUtils.getHeaders(getHeaders(), maskedHeaders));
-        logInfo.setTraceId(getTraceId());
+        ShenyuContext shenyuContext = prepareLog();
         final MediaType mediaType = exchange.getResponse().getHeaders().getContentType();
         if (MediaTypeUtils.isByteType(mediaType)) {
+            logInfo.setResponseBody("[bytes]");
             return Flux.from(body).doFinally(signal -> logResponse(shenyuContext, null));
         }
         BodyWriter writer = new BodyWriter(maxResponseBody);
@@ -206,6 +216,15 @@ public class LoggingServerHttpResponse<L extends ShenyuRequestLog> extends Serve
         }).doFinally(signal -> logResponse(shenyuContext, writer));
     }
 
+    private ShenyuContext prepareLog() {
+        if (Objects.nonNull(getStatusCode())) {
+            logInfo.setStatus(getStatusCode().value());
+        }
+        logInfo.setResponseHeader(() -> LogCollectUtils.getHeaders(getHeaders(), maskedHeaders));
+        logInfo.setTraceId(getTraceId());
+        return Objects.requireNonNull(exchange.getAttribute(Constants.CONTEXT));
+    }
+
     /**
      * record response log.
      *
@@ -213,9 +232,12 @@ public class LoggingServerHttpResponse<L extends ShenyuRequestLog> extends Serve
      * @param writer        bodyWriter
      */
     private void logResponse(final ShenyuContext shenyuContext, final BodyWriter writer) {
-        if (StringUtils.isNotBlank(getHeaders().getFirst(HttpHeaders.CONTENT_LENGTH))) {
-            String size = StringUtils.defaultIfEmpty(getHeaders().getFirst(HttpHeaders.CONTENT_LENGTH), "0");
-            logInfo.setResponseContentLength(Integer.parseInt(size));
+        final List<String> lengths = getHeaders().getOrEmpty(HttpHeaders.CONTENT_LENGTH);
+        final String value = lengths.size() == 1 ? lengths.get(0) : null;
+        // Only a single unsigned decimal length is usable. A parse error in doFinally would drop the access log.
+        final long contentLength = StringUtils.containsOnly(value, "0123456789") ? NumberUtils.toLong(value, -1L) : -1L;
+        if (contentLength >= 0) {
+            logInfo.setResponseContentLength((int) Math.min(contentLength, Integer.MAX_VALUE));
         } else if (Objects.nonNull(writer)) {
             logInfo.setResponseContentLength(writer.size());
         }
@@ -234,8 +256,6 @@ public class LoggingServerHttpResponse<L extends ShenyuRequestLog> extends Serve
                 String body = writer.output();
                 logInfo.setResponseBody(body);
             }
-        } else {
-            logInfo.setResponseBody("[bytes]");
         }
 
         // collect log

@@ -20,6 +20,7 @@ package org.apache.shenyu.admin.service.impl;
 import com.google.common.collect.Sets;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.tuple.Pair;
 import org.apache.shenyu.admin.aspect.annotation.Pageable;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.MetaDataMapper;
@@ -235,26 +236,29 @@ public class MetaDataServiceImpl implements MetaDataService {
         if (CollectionUtils.isEmpty(metaDataList)) {
             return ConfigImportResult.success();
         }
-        Set<String> existMetadataPathSet = Optional
+        Set<Pair<String, String>> existMetadataPathSet = Optional
                 .of(listAll()
                         .stream()
                         .filter(Objects::nonNull)
-                        .map(MetaData::getPath)
+                        .map(metaData -> Pair.of(metaData.getNamespaceId(), metaData.getPath()))
                         .collect(Collectors.toSet()))
                 .orElseGet(Sets::newHashSet);
         StringBuilder errorMsgBuilder = new StringBuilder();
         int successCount = 0;
         for (MetaDataDTO metaDataDTO : metaDataList) {
             String metaDataPath = metaDataDTO.getPath();
-            if (existMetadataPathSet.contains(metaDataPath)) {
+            Pair<String, String> namespacePathKey = Pair.of(metaDataDTO.getNamespaceId(), metaDataPath);
+            if (existMetadataPathSet.contains(namespacePathKey)) {
                 LOG.info("import metadata path: {} already exists", metaDataPath);
                 errorMsgBuilder
                         .append(metaDataPath)
                         .append(",");
                 continue;
             }
-            create(metaDataDTO);
-            successCount++;
+            if (create(metaDataDTO) > 0) {
+                existMetadataPathSet.add(namespacePathKey);
+                successCount++;
+            }
         }
         this.syncData();
         if (StringUtils.isNotEmpty(errorMsgBuilder)) {
@@ -331,6 +335,15 @@ public class MetaDataServiceImpl implements MetaDataService {
         final List<MetaData> changedMetaData = new LinkedList<>();
         if (metaDataMapper.update(metaDataDO) > 0) {
             publisher.onUpdated(metaDataDO, before);
+            // the path-based config centers store each record under its path; when the
+            // path changed the old node must be deleted or it keeps serving stale data
+            if (Objects.nonNull(before) && !Objects.equals(before.getPath(), metaDataDO.getPath())) {
+                final MetaData removed = MetaDataTransfer.INSTANCE.mapToData(metaDataDTO);
+                removed.setId(before.getId());
+                removed.setPath(before.getPath());
+                eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.META_DATA,
+                        DataEventTypeEnum.DELETE, Collections.singletonList(removed)));
+            }
             changedMetaData.add(MetaDataTransfer.INSTANCE.mapToData(metaDataDTO));
             // update other rpc_ext for the same service
             final List<MetaDataDO> befores = Optional.ofNullable(metaDataMapper.findByServiceNameAndMethodAndNamespaceId(

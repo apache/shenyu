@@ -17,8 +17,8 @@
 
 package org.apache.shenyu.web.loader;
 
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -36,7 +36,7 @@ public class ShenyuLoaderResultTest {
         ShenyuLoaderResult shenyuLoaderResult = new ShenyuLoaderResult();
         shenyuLoaderResult.setShenyuPlugin(null);
         shenyuLoaderResult.setPluginDataHandler(null);
-        Assert.assertNull(shenyuLoaderResult.getShenyuPlugin());
-        Assert.assertNull(shenyuLoaderResult.getPluginDataHandler());
+        Assertions.assertNull(shenyuLoaderResult.getShenyuPlugin());
+        Assertions.assertNull(shenyuLoaderResult.getPluginDataHandler());
     }
 }

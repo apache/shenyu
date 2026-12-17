@@ -1,8 +1,9 @@
 # ShenYu IssueSpec policy
 
 This policy adds explicit planning for changes to behavior and public contracts.
-The initial GitHub check is **advisory**: findings produce a neutral check, not
-merge authorization. Existing tests, reviews and contribution requirements apply.
+The `issue-spec-policy` check reports success for a validated plan and failure
+for missing evidence or policy findings. Branch protection controls whether
+GitHub requires that check for merge.
 
 ## Choose the scope
 
@@ -107,15 +108,20 @@ purposes. Upstream documentation contains differing role guidance; ShenYu's
 current agent may implement and self-test directly. Add delegation only when
 authorized and useful.
 
-## Advisory rollout and operations
+## Head checks and operations
 
-`.github/workflows/issue-spec-policy.yml` reads scripts, configuration and the
-pinned tool from the trusted default branch. It never checks out or executes
-the candidate PR. Pull-request changes and linked issue/comment changes
-re-evaluate the current head; manual dispatch accepts a PR number. Each result
-records the head SHA and a digest of the observed issue bodies and comments.
-If those inputs change during validation, the result is inconclusive and must
-be rerun. API/tool errors also remain explicit rather than passing as valid.
+PR updates targeting `master` trigger **IssueSpec PR update** with an empty
+permission set. On completion, the default-branch **IssueSpec Policy** workflow
+uses the run's source repository, branch and SHA to find the open PR. It reads
+the current PR and phase issues from GitHub and publishes `issue-spec-policy`
+on the evaluated head. The publisher loads its scripts and configuration from
+the default branch and uses the pinned CLI. It consumes no PR artifacts.
+
+Maintainer classification comments, linked phase edits and manual dispatch by
+PR number use the same evaluator. A changed planning snapshot or a failed lookup
+during evaluation yields a failed check. If GitHub withholds the PR workflow
+for fork approval or a merge conflict, or no check is published, a maintainer
+can run **IssueSpec Policy** manually against the current PR.
 
 The check validates phase identity/predecessors, selected artifact presence and
 TASK coverage in addition to upstream canonical/gate validation. It does not
@@ -126,19 +132,13 @@ tests; the privileged policy job never applies or evaluates candidate code.
 After this workflow lands on the default branch, exercise a same-repository PR,
 a fork PR, documentation-only PR, a maintainer-classified fix and a full change.
 Also test PR edits/pushes, removed or malformed SPECs, unresolved questions,
-label removal, missing permissions and unavailable APIs. Existing PRs receive
-advice during this observation period; they are not silently exempted later.
-Checks triggered by GitHub's own workflow token may need manual dispatch because
-GitHub suppresses some recursive events. No automatic merge-time atomicity with
-mutable issue content is claimed.
+label removal, missing permissions and unavailable APIs. GitHub suppresses some
+events triggered by its own workflow token; manually refresh affected PRs in
+that case. Issue contents can change between validation and merge.
 
-Only after reviewing that evidence should a separate reviewed change set
-`POLICY_MODE` to `enforce` and add `issue-spec-policy` to
-`github.protected_branches.master.required_status_checks.contexts` in
-`.asf.yaml`, preserving existing required checks. Confirm ASF synchronization
-and the actual GitHub check name/source. Do not add a required context before
-every PR can receive a result. Restore observe mode and remove the required
-context together if rollback is needed.
+A separate change can add `issue-spec-policy` to the required contexts for
+`master` after maintainers verify automatic publication and refresh on real
+fork and same-repository PRs. Confirm the effective branch protection on GitHub.
 
 Local checks:
 
