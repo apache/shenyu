@@ -101,6 +101,12 @@ public interface AgentInvocationAuditConsumer {
             if (Objects.nonNull(facts.timeoutBudgetMillis())) {
                 prefix.append("timeoutBudgetMs=").append(facts.timeoutBudgetMillis()).append(' ');
             }
+            // The remaining budget is observed at a different moment than the initial one, so
+            // it is appended on its own. A remaining budget of zero is printed, because a zero
+            // remaining budget is a real fact that means the deadline had passed.
+            if (Objects.nonNull(facts.remainingBudgetMillis())) {
+                prefix.append("remainingBudgetMs=").append(facts.remainingBudgetMillis()).append(' ');
+            }
         });
         return prefix.toString().stripTrailing();
     }

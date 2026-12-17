@@ -113,6 +113,11 @@ public final class AiAttemptExecutor {
             }
             AgentRequestContext target = lifecycle.observation().getContext()
                     .withTarget(prepared.selectedModel(), prepared.operation().name(), null);
+            // The attempt is admitted against the shared request deadline, so the remaining
+            // budget at this moment belongs to this attempt and is published before the
+            // attempt starts.
+            lifecycle.observation().admissionRemaining(
+                    lifecycle.requestDeadline().remainingBudgetMillis());
             AiRequestObservation.Attempt observation = lifecycle.observation().startAttempt(
                     target, attemptKind(phase, attemptIndex), new AiAttemptRoute(prepared.providerName(), prepared.clientProtocol(),
                             prepared.targetProtocol(), observedModel(prepared.requestedModel()), observedModel(prepared.selectedModel())), prepared.stream());
