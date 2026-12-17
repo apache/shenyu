@@ -67,6 +67,14 @@ class ShenyuSniAsyncMappingTest {
         assertFalse(resolve(mapping, "example.org").isSuccess());
     }
 
+    @Test
+    void shouldNotMatchMultipleLabelsWithSingleLabelWildcard() throws IOException {
+        ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
+        mapping.addSslProvider("*.example.com", provider());
+
+        assertFalse(resolve(mapping, "a.b.example.com").isSuccess());
+    }
+
     private static SslProvider provider() throws IOException {
         TcpSslContextSpec spec = TcpSslContextSpec.forServer(new ByteArrayInputStream(readResource(CERTIFICATE_CHAIN)),
                 new ByteArrayInputStream(readResource(PRIVATE_KEY)));
