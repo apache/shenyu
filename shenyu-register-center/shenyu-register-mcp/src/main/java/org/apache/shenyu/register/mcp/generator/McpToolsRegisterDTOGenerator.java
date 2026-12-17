@@ -39,7 +39,12 @@ public class McpToolsRegisterDTOGenerator {
         JsonObject paths = openApiJsonObject.getAsJsonObject(OpenApiConstants.OPEN_API_PATH_KEY);
         JsonObject path = paths.getAsJsonObject(url);
         JsonObject method = path.getAsJsonObject(shenyuMcpTool.getMethod());
-        JsonArray parameters = method.getAsJsonArray(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_KEY);
+        // has() is a containsKey test, so a JSON null member passes the guard and
+        // the cast below would throw ClassCastException; only a real array counts
+        JsonElement parametersElement = method.get(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_KEY);
+        JsonArray parameters = Objects.nonNull(parametersElement) && parametersElement.isJsonArray()
+                ? parametersElement.getAsJsonArray()
+                : new JsonArray();
 
         JsonObject requestConfig = McpRequestConfigGenerator.generateRequestConfig(url, shenyuMcpTool.getMethod(), method, shenyuMcpTool.getRequestConfig());
         root.addProperty(ShenyuToolConfigConstants.REQUEST_CONFIG_KEY, requestConfig.toString());
@@ -56,11 +61,15 @@ public class McpToolsRegisterDTOGenerator {
     }
 
     public static JsonArray parameterFormatting(final JsonArray parameters) {
+        JsonArray formattedParameters = new JsonArray();
+        for (JsonElement parameter : parameters) {
+            JsonObject paramObj = parameter.getAsJsonObject().deepCopy();
 
-        JsonArray formattedParameters = parameters.deepCopy();
-        formattedParameters.forEach(parameter -> {
-            JsonObject paramObj = parameter.getAsJsonObject();
-
+            // a Swagger 2.0 parameter may legally be a $ref with no inline name;
+            // drop it instead of dereferencing a null name
+            if (paramObj.has(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_REF_KEY)) {
+                continue;
+            }
             JsonElement schema = paramObj.remove(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_SCHEMA_KEY);
             if (Objects.nonNull(schema) && schema.isJsonObject()) {
                 JsonObject schemaObj = schema.getAsJsonObject();
@@ -71,13 +80,15 @@ public class McpToolsRegisterDTOGenerator {
                     paramObj.addProperty(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_SCHEMA_TYPE_KEY, type);
                 }
             }
-            if (!paramObj.has(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_DESCRIPTION_KEY)) {
+            JsonElement nameElement = paramObj.get(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_NAME_KEY);
+            if (!paramObj.has(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_DESCRIPTION_KEY)
+                    && Objects.nonNull(nameElement) && nameElement.isJsonPrimitive()) {
                 paramObj.addProperty(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_DESCRIPTION_KEY,
-                        paramObj.get(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_NAME_KEY).getAsString());
+                        nameElement.getAsString());
             }
             paramObj.remove(OpenApiConstants.OPEN_API_OPERATION_PATH_METHOD_PARAMETERS_IN_KEY);
-        });
+            formattedParameters.add(paramObj);
+        }
         return formattedParameters;
-
     }
 }

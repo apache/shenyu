@@ -25,7 +25,6 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 import okhttp3.internal.Util;
-import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
 import org.apache.shenyu.sdk.core.ShenyuResponse;
 import org.apache.shenyu.sdk.core.client.AbstractShenyuSdkClient;
@@ -84,7 +83,7 @@ public class OkHttpShenyuSdkClient extends AbstractShenyuSdkClient {
                 builder.addHeader(name, value);
             }
         }
-        RequestBody requestBody = StringUtils.isNotBlank(request.getBody()) 
+        RequestBody requestBody = Objects.nonNull(body) && !body.isEmpty()
                 ? RequestBody.create(MediaType.parse("application/json;charset=UTF-8"), body) 
                 : Util.EMPTY_REQUEST;
         switch (request.getHttpMethod()) {

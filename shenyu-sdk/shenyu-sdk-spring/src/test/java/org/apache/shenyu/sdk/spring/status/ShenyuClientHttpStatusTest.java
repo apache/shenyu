@@ -27,6 +27,7 @@ import org.apache.shenyu.sdk.spring.EnableShenyuClients;
 import org.apache.shenyu.sdk.spring.FallbackFactory;
 import org.apache.shenyu.sdk.spring.NoFallbackAvailableException;
 import org.apache.shenyu.sdk.spring.ShenyuClient;
+import org.apache.shenyu.sdk.spring.annotation.RequestBodyParameterProcessor;
 import org.apache.shenyu.sdk.spring.support.SpringMvcContract;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -34,6 +35,8 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.client.HttpClientErrorException;
 
 import java.io.IOException;
@@ -63,6 +66,16 @@ class ShenyuClientHttpStatusTest {
     private static final int ORIGIN_TIMEOUT = 524;
 
     private static final int FALLBACK_RESULT = -1;
+
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void preservesWhitespaceOnlyRequestBody(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            final StatusClient client = context.getBean(StatusClient.class);
+            assertEquals(3, client.measureBody("abc"));
+            assertEquals(3, client.measureBody(" \t\n"));
+        });
+    }
 
     @ParameterizedTest
     @EnumSource(Transport.class)
@@ -170,6 +183,17 @@ class ShenyuClientHttpStatusTest {
             serveBody(server, "/text", 200, PLAIN_TEXT, TEXT);
             serveBody(server, "/whitespace", 200, PLAIN_TEXT, " \t");
             serveBody(server, "/json-string", 200, "application/json", "\"hello world\"");
+            server.createContext("/body-length", exchange -> {
+                try {
+                    final int received = exchange.getRequestBody().readAllBytes().length;
+                    final byte[] response = String.valueOf(received).getBytes(StandardCharsets.US_ASCII);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, response.length);
+                    exchange.getResponseBody().write(response);
+                } finally {
+                    exchange.close();
+                }
+            });
             server.start();
             final String address = "127.0.0.1:" + server.getAddress().getPort();
 
@@ -180,7 +204,8 @@ class ShenyuClientHttpStatusTest {
 
             context.getEnvironment().getPropertySources().addFirst(new MapPropertySource(
                     "sdk-status-test", Collections.singletonMap("sdk.status.test.url", "http://" + address + basePath)));
-            context.register(ClientConfiguration.class, SpringMvcContract.class, StatusFallbackFactory.class, ThrowingFallback.class);
+            context.register(ClientConfiguration.class, SpringMvcContract.class, RequestBodyParameterProcessor.class,
+                    StatusFallbackFactory.class, ThrowingFallback.class);
             context.getBeanFactory().registerSingleton("shenyuSdkClient", client);
             context.refresh();
             test.accept(context);
@@ -265,6 +290,9 @@ class ShenyuClientHttpStatusTest {
 
         @GetMapping("/json-string")
         String readJsonString();
+
+        @PostMapping(value = "/body-length", consumes = "text/plain")
+        Integer measureBody(@RequestBody String text);
     }
 
     public record Item(String name) {
