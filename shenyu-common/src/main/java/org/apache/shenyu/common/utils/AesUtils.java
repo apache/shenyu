@@ -54,7 +54,7 @@ public class AesUtils {
             Cipher cipher = Cipher.getInstance("AES/CBC/Pkcs7Padding");
             IvParameterSpec ivParameterSpec = new IvParameterSpec(ivBytes);
             cipher.init(Cipher.ENCRYPT_MODE, secretKey, ivParameterSpec);
-            byte[] encryptedBytes = cipher.doFinal(data.getBytes());
+            byte[] encryptedBytes = cipher.doFinal(data.getBytes(StandardCharsets.UTF_8));
             encryptStr = Base64.getEncoder().encodeToString(encryptedBytes);
         } catch (Exception e) {
             LOG.error("aes encrypt fail. cause:{}", e.getMessage());
@@ -82,7 +82,7 @@ public class AesUtils {
             IvParameterSpec ivParameterSpec = new IvParameterSpec(ivBytes);
             cipher.init(Cipher.DECRYPT_MODE, secretKey, ivParameterSpec);
             byte[] decryptedBytes = cipher.doFinal(Base64.getDecoder().decode(data));
-            decryptStr = new String(decryptedBytes);
+            decryptStr = new String(decryptedBytes, StandardCharsets.UTF_8);
         } catch (Exception e) {
             LOG.error("aes decrypt fail. cause:{}", e.getMessage());
             throw new ShenyuException(e);

@@ -37,6 +37,12 @@
             <version>${project.version}</version>
         </dependency>
         <dependency>
+            <groupId>org.apache.shenyu</groupId>
+            <artifactId>shenyu-plugin-cache-handler</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>net.bytebuddy</groupId>
             <artifactId>byte-buddy-agent</artifactId>
             <version>${bytebuddy.version}</version>
@@ -73,4 +79,36 @@
             <scope>test</scope>
         </dependency>
     </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>contract-test-jar</id>
+                        <goals>
+                            <goal>test-jar</goal>
+                        </goals>
+                        <configuration>
+                            <includes>
+                                <include>org/apache/shenyu/web/contract/ContractProbe*.class</include>
+                                <include>org/apache/shenyu/web/contract/LegacyPluginRuntime.class</include>
+                                <include>org/apache/shenyu/web/contract/PluginContractAssertions*.class</include>
+                                <include>org/apache/shenyu/web/contract/PluginContractMetadata.class</include>
+                                <include>org/apache/shenyu/web/contract/PluginContractProfile.class</include>
+                                <include>org/apache/shenyu/web/contract/RecordingPlugin*.class</include>
+                                <include>org/apache/shenyu/web/contract/SelectorRuleFixture.class</include>
+                                <include>org/apache/shenyu/web/contract/SelectorRulePlugin.class</include>
+                            </includes>
+                            <excludes>
+                                <exclude>org/apache/shenyu/web/contract/*Test*.class</exclude>
+                            </excludes>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
 </project>

@@ -40,34 +40,56 @@ public record PluginCapabilityDescriptor(int schemaVersion, String version, Stri
                                          Map<String, Support> contexts, List<Mode> modes, Set<String> provides, Set<String> requires,
                                          Set<String> supportingRequirements, String configurationReference, String provenance) {
 
+    private static final int SCHEMA_VERSION = 1;
+
+    private static final int MAX_VERSION_LENGTH = 32;
+
+    private static final int MAX_PLUGIN_LENGTH = 64;
+
+    private static final int MAX_IMPLEMENTATION_LENGTH = 256;
+
+    private static final int MAX_IDENTIFIER_LENGTH = 64;
+
+    private static final int MAX_PROVENANCE_LENGTH = 256;
+
+    private static final int MAX_CONFIGURATION_REFERENCE_LENGTH = 128;
+
+    private static final int MAX_CONTEXTS = 16;
+
+    private static final int MAX_MODES = 8;
+
+    private static final int MAX_CAPABILITY_SET = 32;
+
+    private static final int MAX_MODE_DESCRIPTION_LENGTH = 512;
+
     public PluginCapabilityDescriptor {
-        if (schemaVersion != 1) {
+        if (schemaVersion != SCHEMA_VERSION) {
             throw new IllegalArgumentException("Unsupported plugin capability descriptor schema");
         }
-        identifier(version, 32);
-        identifier(plugin, 64);
-        text(implementation, 256);
+        identifier(version, MAX_VERSION_LENGTH);
+        identifier(plugin, MAX_PLUGIN_LENGTH);
+        text(implementation, MAX_IMPLEMENTATION_LENGTH);
         contexts = Map.copyOf(contexts);
-        contexts.keySet().forEach(value -> identifier(value, 64));
+        contexts.keySet().forEach(value -> identifier(value, MAX_IDENTIFIER_LENGTH));
         modes = List.copyOf(modes);
         provides = capabilities(provides);
         requires = capabilities(requires);
         supportingRequirements = capabilities(supportingRequirements);
-        text(provenance, 256);
+        text(provenance, MAX_PROVENANCE_LENGTH);
         if (Objects.nonNull(configurationReference)) {
-            text(configurationReference, 128);
+            text(configurationReference, MAX_CONFIGURATION_REFERENCE_LENGTH);
         }
-        if (contexts.size() > 16 || modes.size() > 8) {
+        if (contexts.size() > MAX_CONTEXTS || modes.size() > MAX_MODES) {
             throw new IllegalArgumentException("Plugin capability descriptor limit exceeded");
         }
     }
 
     private static Set<String> capabilities(final Set<String> source) {
         Set<String> result = Set.copyOf(source);
-        if (result.size() > 32) {
+        if (result.size() > MAX_CAPABILITY_SET) {
             throw new IllegalArgumentException("Plugin capability set limit exceeded");
         }
-        result.forEach(value -> identifier(value, 64));
+        result.forEach(value -> identifier(value, MAX_IDENTIFIER_LENGTH));
         return result;
     }
 
@@ -108,7 +130,7 @@ public record PluginCapabilityDescriptor(int schemaVersion, String version, Stri
     public record Mode(String when, Body requestBody, Body responseBody, Set<ResponseEffect> responseEffects) {
 
         public Mode {
-            text(when, 512);
+            text(when, MAX_MODE_DESCRIPTION_LENGTH);
             Objects.requireNonNull(requestBody);
             Objects.requireNonNull(responseBody);
             responseEffects = Set.copyOf(responseEffects);

@@ -107,7 +107,12 @@ class PluginCapabilityRegistryTest {
         assertTrue(cache.modes().stream().anyMatch(mode -> mode.responseEffects().contains(PluginCapabilityDescriptor.ResponseEffect.DECORATE)));
         PluginCapabilityDescriptor client = registry.find("nettyHttpClient", "org.apache.shenyu.plugin.httpclient.NettyHttpClientPlugin").orElseThrow();
         assertTrue(client.modes().stream().anyMatch(mode -> mode.requestBody() == PluginCapabilityDescriptor.Body.BOUNDED_BUFFER));
-        assertEquals(PluginCapabilityDescriptor.Support.UNKNOWN, client.contexts().get("other"));
+        assertFalse(client.contexts().containsKey("other"));
+        PluginCapabilityDescriptor webClient = registry.find("webClient", "org.apache.shenyu.plugin.httpclient.WebClientPlugin").orElseThrow();
+        assertTrue(webClient.modes().stream().anyMatch(mode -> mode.requestBody() == PluginCapabilityDescriptor.Body.STREAM_RELAY));
+        assertTrue(webClient.modes().stream().anyMatch(mode -> mode.requestBody() == PluginCapabilityDescriptor.Body.BOUNDED_BUFFER
+                && mode.when().contains("maxInMemorySize")));
+        assertFalse(webClient.contexts().containsKey("other"));
     }
 
     private PluginCapabilityRegistry.Implementation identity(final String name, final String implementation) {

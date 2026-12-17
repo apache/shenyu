@@ -31,6 +31,7 @@ import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
+import org.apache.shenyu.plugin.base.utils.UpstreamLabelUtils;
 import org.apache.shenyu.plugin.divide.handler.DividePluginDataHandler;
 import org.apache.shenyu.plugin.divide.sticky.StickySessionAffinity;
 import org.junit.jupiter.api.AfterEach;
@@ -61,6 +62,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -325,6 +328,29 @@ class DivideStickySessionAffinityTest {
     }
 
     /**
+     * A shortestResponse binding hit skips selection, which reserves inflight, while Divide still
+     * releases that reservation when the attempt ends.
+     */
+    @Test
+    public void shortestResponseBindingHitKeepsAccounting() {
+        handle.setLoadBalance("shortestResponse");
+        final Upstream bound = upstream("b:8080");
+        final Upstream other = upstream("a:8080");
+        final String cookie = boundCookie(bound);
+        final long baseline = bound.getInflight().get();
+        try (MockedStatic<UpstreamCacheManager> cache = cache(List.of(other, bound))) {
+            final ServerWebExchange exchange = exchange(null, cookie);
+            StepVerifier.create(plugin.doExecute(exchange, current -> {
+                assertEquals(baseline + 1, bound.getInflight().get(),
+                        "a shortestResponse binding hit must reserve the attempt like selection does");
+                return Mono.empty();
+            }, selector, rule)).verifyComplete();
+            assertEquals(baseline, bound.getInflight().get(),
+                    "shortestResponse inflight must return to baseline on completion");
+        }
+    }
+
+    /**
      * Broken configurations disable affinity instead of producing unusable cookies.
      */
     @Test
@@ -477,6 +503,58 @@ class DivideStickySessionAffinityTest {
         return domain;
     }
 
+    @Test
+    void bindingSignedByAnotherReplicaIsHonored() {
+        final Upstream first = upstream("a:8080");
+        final Upstream second = upstream("b:8080");
+        final String cookie = boundCookie(second);
+        // another gateway replica configured with the same shared secrets verifies
+        // the binding without ever having seen it before
+        final StickySessionAffinity replica = new StickySessionAffinity();
+        final StickySessionAffinity.Resolution resolved =
+                replica.resolve(exchangeWithCookie(cookie), rule.getId(), sticky, List.of(first, second));
+        assertTrue(resolved.isBindingPresent(), "a shared-secret replica must honor the binding");
+        assertEquals("http://b:8080", resolved.getBound().buildDomain());
+    }
+
+    @Test
+    void rotatedSecretSignedByAnotherReplicaIsHonoredDuringRollout() {
+        final Upstream first = upstream("a:8080");
+        final Upstream second = upstream("b:8080");
+        // replica A still signs with the old secret while replica B already rotates:
+        // B must verify A's cookie because every configured key verifies
+        final StickySessionConfig rollingSticky = new StickySessionConfig();
+        rollingSticky.setEnabled(true);
+        rollingSticky.setSecrets(List.of("old-secret"));
+        final StickySessionAffinity replicaA = new StickySessionAffinity();
+        final ServerWebExchange writing = exchangeWithCookie(null);
+        replicaA.writeCookie(writing, rule.getId(), second, rollingSticky);
+        final String oldSignedCookie = cookieValue(writing.getResponse().getHeaders().getFirst(HttpHeaders.SET_COOKIE));
+
+        sticky.setSecrets(List.of("new-secret", "old-secret"));
+        final StickySessionAffinity replicaB = new StickySessionAffinity();
+        final StickySessionAffinity.Resolution resolved =
+                replicaB.resolve(exchangeWithCookie(oldSignedCookie), rule.getId(), sticky, List.of(first, second));
+        assertTrue(resolved.isBindingPresent(), "the rotation window must keep cross-replica bindings valid");
+        assertEquals("http://b:8080", resolved.getBound().buildDomain());
+    }
+
+    @Test
+    void replicaWithDifferentSecretsRejectsForeignBinding() {
+        final Upstream first = upstream("a:8080");
+        final Upstream second = upstream("b:8080");
+        final String cookie = boundCookie(second);
+        // a replica that does not share the secrets cannot verify the binding and must
+        // not honor it: affinity is only portable across gateways sharing the keys
+        final StickySessionConfig foreign = new StickySessionConfig();
+        foreign.setEnabled(true);
+        foreign.setSecrets(List.of("other-secret"));
+        final StickySessionAffinity replica = new StickySessionAffinity();
+        final StickySessionAffinity.Resolution resolved =
+                replica.resolve(exchangeWithCookie(cookie), rule.getId(), foreign, List.of(first, second));
+        assertFalse(resolved.isBindingPresent(), "a foreign-secret binding must not be honored");
+    }
+
     /** The cookie name the default configuration derives for this rule. */
     private String cookieName() {
         return affinity.cookieName(rule.getId(), sticky);
@@ -506,7 +584,8 @@ class DivideStickySessionAffinityTest {
         final MockedStatic<UpstreamCacheManager> cache = org.mockito.Mockito.mockStatic(UpstreamCacheManager.class);
         final UpstreamCacheManager manager = mock(UpstreamCacheManager.class);
         // the cache contract hands filter() a mutable, request-owned snapshot
-        when(manager.findAllUpstreamListBySelectorId(selectorId)).thenReturn(new ArrayList<>(upstreams));
+        when(manager.findUpstreamListByLabels(eq(selectorId), any()))
+                .thenAnswer(invocation -> UpstreamLabelUtils.filter(upstreams, invocation.getArgument(1)));
         final List<Upstream> gray = upstreams.stream().filter(Upstream::isGray).toList();
         when(manager.findUpstreamListBySelectorId(selectorId)).thenReturn(
                 gray.isEmpty() ? new ArrayList<>(upstreams) : new ArrayList<>(gray));
@@ -518,9 +597,11 @@ class DivideStickySessionAffinityTest {
                                                      final String secondSelectorId, final List<Upstream> second) {
         final MockedStatic<UpstreamCacheManager> cache = org.mockito.Mockito.mockStatic(UpstreamCacheManager.class);
         final UpstreamCacheManager manager = mock(UpstreamCacheManager.class);
-        when(manager.findAllUpstreamListBySelectorId(firstSelectorId)).thenReturn(new ArrayList<>(first));
+        when(manager.findUpstreamListByLabels(eq(firstSelectorId), any()))
+                .thenAnswer(invocation -> UpstreamLabelUtils.filter(first, invocation.getArgument(1)));
         when(manager.findUpstreamListBySelectorId(firstSelectorId)).thenReturn(new ArrayList<>(first));
-        when(manager.findAllUpstreamListBySelectorId(secondSelectorId)).thenReturn(new ArrayList<>(second));
+        when(manager.findUpstreamListByLabels(eq(secondSelectorId), any()))
+                .thenAnswer(invocation -> UpstreamLabelUtils.filter(second, invocation.getArgument(1)));
         when(manager.findUpstreamListBySelectorId(secondSelectorId)).thenReturn(new ArrayList<>(second));
         cache.when(UpstreamCacheManager::getInstance).thenReturn(manager);
         return cache;

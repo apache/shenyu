@@ -270,6 +270,31 @@ public class DiscoveryDataChangedEventSyncListenerTest {
     }
 
     @Test
+    public void testUpdatedFreshUpstreamSetsHandlerAndTimestampWithoutDatabaseId() {
+        DiscoveryUpstreamData upstreamData = new DiscoveryUpstreamData();
+        upstreamData.setProtocol("http://");
+        upstreamData.setUrl("127.0.0.1:8080");
+        upstreamData.setWeight(50);
+        when(keyValueParser.parseValue(anyString())).thenReturn(Collections.singletonList(upstreamData));
+        when(contextInfo.getNamespaceId()).thenReturn(SYS_DEFAULT_NAMESPACE_ID);
+        when(contextInfo.getDiscoveryHandlerId()).thenReturn("discoveryHandlerId");
+        final long beforeUpdate = System.currentTimeMillis();
+
+        discoveryDataChangedEventSyncListener.onChange(new DiscoveryDataChangedEvent("key", "value", DiscoveryDataChangedEvent.Event.UPDATED));
+
+        ArgumentCaptor<DiscoveryUpstreamDO> upstreamCaptor = ArgumentCaptor.forClass(DiscoveryUpstreamDO.class);
+        verify(discoveryUpstreamMapper).updateDiscoveryHandlerIdAndUrl(upstreamCaptor.capture());
+        DiscoveryUpstreamDO updated = upstreamCaptor.getValue();
+        Assertions.assertNull(updated.getId());
+        Assertions.assertEquals("discoveryHandlerId", updated.getDiscoveryHandlerId());
+        Assertions.assertEquals(50, updated.getWeight());
+        Assertions.assertNotNull(updated.getDateUpdated());
+        Assertions.assertTrue(updated.getDateUpdated().getTime() >= beforeUpdate);
+        Assertions.assertTrue(updated.getDateUpdated().getTime() <= System.currentTimeMillis());
+        verify(eventPublisher).publishEvent(any(DataChangedEvent.class));
+    }
+
+    @Test
     public void testOnChangeShouldUseDiscoveryNamespaceWhenUpstreamNamespaceBlank() {
         final String namespaceId = "namespace-test";
         final DiscoveryUpstreamData discoveryUpstreamData = new DiscoveryUpstreamData();
@@ -372,5 +397,39 @@ public class DiscoveryDataChangedEventSyncListenerTest {
             executor.shutdownNow();
         }
         verify(discoveryUpstreamMapper).insert(any(DiscoveryUpstreamDO.class));
+    }
+
+    @Test
+    public void testUpdatedEventForReusedAddressPersistsNewProtocolAndPublishesSnapshot() {
+        final DiscoveryUpstreamData replacement = new DiscoveryUpstreamData();
+        replacement.setUrl("10.0.0.1:8080");
+        replacement.setProtocol("https://");
+        replacement.setWeight(20);
+        replacement.setProps("new-props");
+        replacement.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        when(keyValueParser.parseValue("updated-json")).thenReturn(Collections.singletonList(replacement));
+        when(contextInfo.getNamespaceId()).thenReturn(SYS_DEFAULT_NAMESPACE_ID);
+        when(contextInfo.getDiscoveryHandlerId()).thenReturn("discoveryHandlerId");
+        when(contextInfo.getSelectorId()).thenReturn("selector");
+        final DiscoveryUpstreamDO persisted = new DiscoveryUpstreamDO();
+        persisted.setUpstreamUrl("10.0.0.1:8080");
+        persisted.setProtocol("https://");
+        persisted.setWeight(20);
+        persisted.setProps("new-props");
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId("discoveryHandlerId")).thenReturn(List.of(persisted));
+
+        discoveryDataChangedEventSyncListener.onChange(
+                new DiscoveryDataChangedEvent("key", "updated-json", DiscoveryDataChangedEvent.Event.UPDATED));
+
+        final ArgumentCaptor<DiscoveryUpstreamDO> updateCaptor = ArgumentCaptor.forClass(DiscoveryUpstreamDO.class);
+        verify(discoveryUpstreamMapper).updateDiscoveryHandlerIdAndUrl(updateCaptor.capture());
+        Assertions.assertEquals("https://", updateCaptor.getValue().getProtocol());
+        Assertions.assertEquals(20, updateCaptor.getValue().getWeight());
+        Assertions.assertEquals("new-props", updateCaptor.getValue().getProps());
+        final ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        final DiscoverySyncData snapshot = (DiscoverySyncData) ((List<?>) eventCaptor.getValue().getSource()).get(0);
+        Assertions.assertEquals(1, snapshot.getUpstreamDataList().size());
+        Assertions.assertEquals("https://", snapshot.getUpstreamDataList().get(0).getProtocol());
     }
 }

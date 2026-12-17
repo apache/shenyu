@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.model.dto;
 
+import com.google.gson.annotations.SerializedName;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import org.apache.shenyu.admin.mapper.NamespaceMapper;
@@ -41,9 +42,11 @@ public class DiscoveryDTO implements Serializable {
     private String level;
 
     /**
-     * name.
+     * name. The configuration export writes it as {@code discoveryName}, the name the view uses, so the import
+     * reads both.
      */
     @NotNull(message = "name not null")
+    @SerializedName(value = "name", alternate = "discoveryName")
     private String name;
 
     /**
@@ -53,9 +56,11 @@ public class DiscoveryDTO implements Serializable {
     private String pluginName;
 
     /**
-     * discovery type.
+     * discovery type. The configuration export writes it as {@code discoveryType}, the name the view uses, so the
+     * import reads both.
      */
     @NotNull(message = "type not null")
+    @SerializedName(value = "type", alternate = "discoveryType")
     private String type;
 
     /**
@@ -79,12 +84,18 @@ public class DiscoveryDTO implements Serializable {
 
     /**
      * discoveryHandler.
+     *
+     * @deprecated Omit from discovery insert or update requests. Use POST /proxy-selector/binding for selector bindings.
      */
+    @Deprecated
     private DiscoveryHandlerDTO discoveryHandler;
 
     /**
      * discoveryRel.
+     *
+     * @deprecated Omit from discovery insert or update requests. Use POST /proxy-selector/binding for selector bindings.
      */
+    @Deprecated
     private DiscoveryRelDTO discoveryRel;
 
     /**
@@ -261,6 +272,15 @@ public class DiscoveryDTO implements Serializable {
      */
     public void setDiscoveryRel(final DiscoveryRelDTO discoveryRel) {
         this.discoveryRel = discoveryRel;
+    }
+
+    /**
+     * Check whether the request includes nested selector binding data.
+     *
+     * @return whether a handler or relation is present
+     */
+    public boolean hasDiscoveryBinding() {
+        return Objects.nonNull(discoveryHandler) || Objects.nonNull(discoveryRel);
     }
 
     @Override

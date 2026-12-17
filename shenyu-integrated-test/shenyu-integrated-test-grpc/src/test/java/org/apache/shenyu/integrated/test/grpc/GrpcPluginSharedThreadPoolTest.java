@@ -17,46 +17,28 @@
 
 package org.apache.shenyu.integrated.test.grpc;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 import org.apache.shenyu.common.enums.PluginEnum;
-import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.integratedtest.common.AbstractPluginDataInit;
-import org.apache.shenyu.integratedtest.common.helper.HttpHelper;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
-import java.util.Map;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 
 public class GrpcPluginSharedThreadPoolTest extends AbstractPluginDataInit {
     
     @BeforeAll
     public static void setup() throws IOException {
+        assertThat(cleanPluginData(PluginEnum.GRPC.getName()), is("success"));
         String pluginResult = initPlugin(PluginEnum.GRPC.getName(), "{\"register\":\"zookeeper://localhost:2181\",\"threadpool\": \"shared\"}");
         assertThat(pluginResult, is("success"));
+        GrpcFixtureRoute.install();
     }
 
     @Test
-    public void testHelloWorld() throws Exception {
-        JsonObject request = buildGrpcRequest();
-        JsonArray response = HttpHelper.INSTANCE.postGateway("/grpc/echo", request, JsonArray.class);
-        Map<String, Object> result = GsonUtils.getInstance().toObjectMap(response.get(0).toString(), Object.class);
-        assertEquals("ReceivedHELLO", result.get("message"));
+    public void testHelloWorld() {
+        GrpcFixtureRoute.assertEcho();
     }
-
-    private JsonObject buildGrpcRequest() {
-        JsonArray jsonArray = new JsonArray();
-        JsonObject child = new JsonObject();
-        child.addProperty("message", "hello rpc");
-        jsonArray.add(child);
-        JsonObject jsonObject = new JsonObject();
-        jsonObject.add("data", jsonArray);
-        return jsonObject;
-    }
-
 }

@@ -23,14 +23,27 @@ import org.apache.shenyu.e2e.client.gateway.GatewayClient;
 import org.apache.shenyu.e2e.constant.Constants;
 import org.apache.shenyu.e2e.engine.annotation.ShenYuScenario;
 import org.apache.shenyu.e2e.engine.annotation.ShenYuTest;
+import org.apache.shenyu.e2e.engine.scenario.function.ConfigSyncHelper;
 import org.apache.shenyu.e2e.engine.scenario.specification.CaseSpec;
 import org.apache.shenyu.e2e.enums.ServiceTypeEnum;
+import org.apache.shenyu.e2e.model.Plugin;
+import org.apache.shenyu.e2e.model.data.Condition;
+import org.apache.shenyu.e2e.model.data.MetaData;
+import org.apache.shenyu.e2e.model.handle.DubboRuleHandle;
 import org.junit.jupiter.api.BeforeEach;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+
+import static org.apache.shenyu.e2e.template.ResourceDataTemplate.newConditions;
+import static org.apache.shenyu.e2e.template.ResourceDataTemplate.newRuleBuilder;
+import static org.apache.shenyu.e2e.template.ResourceDataTemplate.newSelectorBuilder;
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.equalTo;
 
 @ShenYuTest(environments = {
         @ShenYuTest.Environment(
@@ -59,11 +72,6 @@ public class ApacheDubboPluginTest {
     @BeforeEach
     public void setup(final AdminClient adminClient, final GatewayClient gatewayClient) throws Exception {
         adminClient.login();
-        //WaitDataSync.waitAdmin2GatewayDataSyncEquals(adminClient::listAllRules, gatewayClient::getRuleCache, adminClient);
-        //adminClient.syncPluginAll();
-        WaitDataSync.waitAdmin2GatewayDataSyncEquals(adminClient::listAllSelectors, gatewayClient::getSelectorCache, adminClient);
-        WaitDataSync.waitAdmin2GatewayDataSyncEquals(adminClient::listAllMetaData, gatewayClient::getMetaDataCache, adminClient);
-        WaitDataSync.waitAdmin2GatewayDataSyncEquals(adminClient::listAllRules, gatewayClient::getRuleCache, adminClient);
         LOG.info("start dubbo plugin");
         Map<String, String> reqBody = new HashMap<>();
         reqBody.put("pluginId", "6");
@@ -76,7 +84,26 @@ public class ApacheDubboPluginTest {
                 + "\"threadpool\":\"shared\",\"threads\":2147483647,\"register\":\"zookeeper://shenyu-zookeeper:2181\"}");
         adminClient.changePluginStatus("1801816010882822184", reqBody);
         WaitDataSync.waitGatewayPluginUse(gatewayClient, "org.apache.shenyu.plugin.apache.dubbo.ApacheDubboPlugin");
+        createFixtureRoute(adminClient, gatewayClient);
         LOG.info("start dubbo plugin success!");
+    }
+
+    private void createFixtureRoute(final AdminClient admin, final GatewayClient gateway) {
+        final String name = "dubbo-fixture";
+        final String path = "/dubbo/findAll";
+        final var conditions = newConditions(Condition.ParamType.URI, Condition.Operator.EQUAL, path);
+        final var selector = admin.create(newSelectorBuilder(name, Plugin.DUBBO).conditionList(conditions).build());
+        final var rule = newRuleBuilder(name).conditionList(conditions)
+                .handle(DubboRuleHandle.builder().loadBalance("random").timeout(3000).retries(0).build()).build();
+        rule.setSelectorId(selector.getId());
+        final String ruleId = admin.create(rule).getId();
+        admin.createMetaData(MetaData.builder().appName("test-dubbo-service").contextPath("/dubbo").path(path).rpcType("dubbo")
+                .serviceName("org.apache.shenyu.examples.dubbo.api.service.DubboTestService").methodName("findAll")
+                .rpcExt("{\"protocol\":\"dubbo\",\"version\":\"v0.0.2\",\"timeout\":10000,\"retries\":0}").enabled(true).build());
+        ConfigSyncHelper.awaitCreated(gateway, List.of(selector.getId()), List.of(ruleId));
+        await().alias("Dubbo fixture discovered via ZooKeeper").atMost(Duration.ofSeconds(60))
+                .untilAsserted(() -> gateway.getHttpRequesterSupplier().get().get(path).then()
+                        .statusCode(200).body("name", equalTo("hello world shenyu Apache, findAll")));
     }
     
     @ShenYuScenario(provider = ApacheDubboPluginCases.class)

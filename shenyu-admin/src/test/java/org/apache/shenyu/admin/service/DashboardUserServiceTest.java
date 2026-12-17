@@ -22,6 +22,7 @@ import org.apache.shenyu.admin.config.properties.LdapProperties;
 import org.apache.shenyu.admin.config.properties.SecretProperties;
 import org.apache.shenyu.admin.exception.ValidFailException;
 import org.apache.shenyu.admin.mapper.DashboardUserMapper;
+import org.apache.shenyu.admin.mapper.NamespaceUserRoleMapper;
 import org.apache.shenyu.admin.mapper.RoleMapper;
 import org.apache.shenyu.admin.mapper.UserRoleMapper;
 import org.apache.shenyu.admin.model.custom.UserInfo;
@@ -101,6 +102,9 @@ public final class DashboardUserServiceTest {
     private UserRoleMapper userRoleMapper;
 
     @Mock
+    private NamespaceUserRoleMapper namespaceUserRoleMapper;
+
+    @Mock
     private RoleMapper roleMapper;
 
     @Mock
@@ -149,6 +153,8 @@ public final class DashboardUserServiceTest {
         given(dashboardUserMapper.selectByIds(new HashSet<>(deleteIds))).willReturn(ListUtil.map(deleteIds, this::mockUserById));
         given(dashboardUserMapper.deleteByIdList(deleteIds)).willReturn(deleteIds.size());
         assertEquals(deleteIds.size(), dashboardUserService.delete(new HashSet<>(deleteIds)));
+        verify(userRoleMapper).deleteByUserIdList(deleteIds);
+        verify(namespaceUserRoleMapper).deleteByUserIdList(deleteIds);
     }
 
     private DashboardUserDO mockUserById(final String id) {

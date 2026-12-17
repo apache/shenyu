@@ -51,6 +51,37 @@ significant; register-apiDoc and register-discoveryConfig retain their historica
   transport/transient failures; report authentication, malformed payload and version
   errors explicitly. Do not spin indefinitely on a permanent rejection.
 
+Submission and delivery are separate stages; the client only observes the first one:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client SDK
+    participant A as Admin registry controller
+    participant P as Register publisher
+    participant S as URI register subscriber
+    participant R as Register service
+    participant DB as Admin storage
+    participant L as Data-changed listener
+    participant G as Gateway replica
+
+    C->>A: POST /shenyu-client/register-uri<br/>X-Access-Token, protocol version 1
+    A->>A: default namespace, access policy, fencing guard
+    A->>P: publish(URIRegisterDTO)
+    P-->>A: queued on the disruptor
+    A-->>C: "success"
+    Note over C,A: submission acknowledged only
+    P->>S: dispatch asynchronously
+    S->>R: registerURI grouped by rpcType and namespace
+    R->>DB: update the selector handle with upstreams
+    R->>L: DataChangedEvent(DISCOVER_UPSTREAM)
+    L-->>G: push configuration (WebSocket by default)
+    G->>G: replace the local cache
+    Note over C,G: accepted, persisted, synced and routable are four distinct states
+```
+
+The same separation applies to every registration path in the table below.
+
 ## HTTP endpoints
 
 | POST path | Request | Capability | Receiver behavior |
@@ -140,12 +171,38 @@ unreachable destinations. Gateway request retries are not a liveness protocol.
 | namespaceId | string | Namespace identity; send explicitly |
 
 The beat reports liveness of an Admin-visible instance, not every route's HTTP health.
-InstanceCheckService records last-heartbeat state and its checker decides when a
-missing report makes an instance offline. Use the configured check interval and
-timeout; there is no fixed heartbeat TTL negotiated by HTTP v1. Stop sending beats
-on shutdown, deregister where supported, and verify eventual removal separately.
+InstanceCheckService records the last heartbeat and its scheduled check decides when a
+missing report makes an instance offline. The check interval (10 s) and the online/deleted
+thresholds are fixed in the implementation; no heartbeat TTL is negotiated by HTTP v1.
+Stop sending beats on shutdown, deregister where supported, and verify eventual removal
+separately.
 New clients must not label a gateway as a business backend or guess a port before
 the server has bound it.
+
+The reported state is driven by the scheduled check, not by the beat response. Only the
+first beat for a new instance identity creates the record and initializes it as ONLINE;
+later beats only refresh `lastHeartBeatTime`:
+
+```mermaid
+stateDiagram-v2
+    [*] --> ONLINE: new identity's first beat (initialized immediately)
+    ONLINE --> ONLINE: check, last beat within instanceHeartBeatTimeOut
+    ONLINE --> OFFLINE: check, last beat older than instanceHeartBeatTimeOut (20 s)
+    OFFLINE --> ONLINE: next check after a new beat
+    DELETED --> ONLINE: next check after a new beat, before retention cleanup
+    OFFLINE --> DELETED: check, last beat older than deleteTimeout (60 s)
+    ONLINE --> DELETED: one check passes both thresholds
+    DELETED --> [*]: removed after retention TTL
+```
+
+The check runs every 10 seconds, with the first run 30 seconds after startup. The 20 s
+and 60 s thresholds are hard-coded in `InstanceCheckService`, not deployment
+configuration. Only the retention TTL is configurable: `shenyu.instance-retention.ttl`
+(default 7 days), applied only when `shenyu.instance-retention.enabled=true`. A beat
+that arrives while an instance is OFFLINE or DELETED does not change the state itself;
+the next scheduled check moves it back to ONLINE. Because the offline check runs first,
+an ONLINE instance whose last beat is already older than both thresholds moves
+ONLINE -> OFFLINE -> DELETED in a single check cycle.
 
 External discovery uses
 [InstanceEntity](../shenyu-registry/shenyu-registry-api/src/main/java/org/apache/shenyu/registry/api/entity/InstanceEntity.java)

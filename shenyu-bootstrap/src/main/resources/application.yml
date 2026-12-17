@@ -86,6 +86,9 @@ management:
           - 'info'
 shenyu:
   namespace: 649330b6-c2d7-4edc-be8e-8a54df9eb385
+  # Set to true to prefer lower sort values when multiple selectors or conditional rules match.
+  # Equal sort values use condition specificity. Restart gateways with the same value on every replica.
+  match-sort-first: false
   selectorMatchCache:
     ## selector match cache
     cache:
@@ -141,6 +144,8 @@ shenyu:
         defaultK8sSecretNamespace: shenyu-ingress
         defaultK8sSecretName: default-cert
 #        mod: manual
+#        # Re-read the certificate files when their content changes. 0 disables polling.
+#        reloadIntervalSeconds: 0
 #        certificates:
 #          - domain: 'localhost'
 #            keyCertChainFile: '/Users/zhukunshuai/Desktop/cert/example.com+1.pem'
@@ -174,6 +179,24 @@ shenyu:
 #      maxLifeTime:  # unit: ms
 #      evictionInterval:  # unit: ms
 #      metrics: false
+#    # Optional named upstream connection-pool groups, see docs/upstream-pool-groups.md.
+#    # Groups must use type FIXED, have an explicit unique name (not shenyu-proxy),
+#    # and a positive maxConnections; maxPendingAcquires must be omitted or positive.
+#    # The group set is read at startup only; a divide rule selects one with
+#    # {"poolGroup":"bulk"}. Enable metrics: true to publish Reactor Netty provider
+#    # meters through Micrometer (requires micrometer-core: present via actuator).
+#    pool-groups:
+#      - name: bulk
+#        type: FIXED
+#        maxConnections: 32
+#        acquireTimeout: 500
+#        maxPendingAcquires: 32
+#        metrics: false
+#      - name: interactive
+#        type: FIXED
+#        maxConnections: 256
+#        acquireTimeout: 3000
+#        metrics: false
 #    proxy:
 #      host:
 #      port:
@@ -406,6 +429,7 @@ shenyu:
 #            non-proxy-hosts-pattern: "localhost|127\\..*"
 #    rate-limiter.enabled: false
   local:
+    # Local management controllers and the dispatch filter are registered only with an explicit true.
     enabled: false
     sha512Key: "BA3253876AED6BC22D4A6FF53D8406C6AD864195ED144AB5C87621B6C233B548BAEAE6956DF346EC8C17F5EA10F35EE3CBC514797ED7DDD3145464E2A0BAB413"
   websocket:

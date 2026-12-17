@@ -31,12 +31,18 @@ import org.apache.shenyu.plugin.logging.desensitize.api.matcher.KeyWordMatch;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -98,6 +104,83 @@ public class LoggingServerHttpResponseTest {
         requestInfo.setPath(serverHttpRequest.getURI().getRawPath());
         this.loggingServerHttpResponse = new LoggingServerHttpResponse(exchange.getResponse(), requestInfo,
                 logCollector, false, new KeyWordMatch(Collections.emptySet()), "dataMaskByCharReplace");
+    }
+
+    @Test
+    public void testFlushedGroupsProduceOneMetadataOnlyAccessLog() {
+        loggingServerHttpResponse.setExchange(exchange);
+        requestInfo.setRequestBody("private-prompt");
+        loggingServerHttpResponse.getHeaders().setContentLength(2);
+        loggingServerHttpResponse.setStatusCode(HttpStatus.ACCEPTED);
+        loggingServerHttpResponse.getHeaders().set(HttpHeaders.SET_COOKIE, "private-cookie");
+        loggingServerHttpResponse.writeAndFlushWith(Flux.just(Mono.just(exchange.getResponse().bufferFactory().wrap(new byte[] {1})),
+                Mono.just(exchange.getResponse().bufferFactory().wrap(new byte[] {2})))).block();
+        Mockito.verify(logCollector).collect(requestInfo);
+        Assertions.assertEquals(HttpStatus.ACCEPTED.value(), requestInfo.getStatus());
+        Assertions.assertEquals(2, requestInfo.getResponseContentLength());
+        Assertions.assertFalse(requestInfo.getResponseHeader().contains("private-cookie"));
+        Assertions.assertEquals("shenyu-agent-trace-id", requestInfo.getTraceId());
+        Assertions.assertNull(requestInfo.getResponseBody());
+        Assertions.assertNull(requestInfo.getRequestBody());
+        requestInfo.setRequestBody("late-private-prompt");
+        Assertions.assertNull(requestInfo.getRequestBody());
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {Integer.MAX_VALUE, (long) Integer.MAX_VALUE + 1, Long.MAX_VALUE})
+    public void testLargeContentLengthStillProducesAnAccessLog(final long contentLength) {
+        MockServerWebExchange headExchange = MockServerWebExchange.from(MockServerHttpRequest.head("/download"));
+        headExchange.getAttributes().put(Constants.CONTEXT, exchange.getRequiredAttribute(Constants.CONTEXT));
+        LoggingServerHttpResponse<ShenyuRequestLog> response = new LoggingServerHttpResponse<>(headExchange.getResponse(), requestInfo,
+                logCollector, false, Collections.emptySet(), "dataMaskByCharReplace");
+        response.setExchange(headExchange);
+        response.getHeaders().setContentLength(contentLength);
+        response.writeWith(Mono.empty()).block();
+        Mockito.verify(logCollector).collect(requestInfo);
+        Assertions.assertEquals(Integer.MAX_VALUE, requestInfo.getResponseContentLength());
+    }
+
+    @Test
+    public void testDuplicateLengthsUseMeasuredBodySize() {
+        loggingServerHttpResponse.setExchange(exchange);
+        loggingServerHttpResponse.getHeaders().add(HttpHeaders.CONTENT_LENGTH, "10");
+        loggingServerHttpResponse.getHeaders().add(HttpHeaders.CONTENT_LENGTH, "20");
+        loggingServerHttpResponse.writeWith(Mono.just(exchange.getResponse().bufferFactory().wrap(new byte[] {1, 2}))).block();
+
+        Mockito.verify(logCollector).collect(requestInfo);
+        Assertions.assertEquals(2, requestInfo.getResponseContentLength());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"12x", "-", "10, 20", "-1", "+10", "9223372036854775808"})
+    public void testInvalidLengthStillLogsMeasuredBodySize(final String contentLength) {
+        loggingServerHttpResponse.setExchange(exchange);
+        loggingServerHttpResponse.getHeaders().set(HttpHeaders.CONTENT_LENGTH, contentLength);
+        final byte[] body = "hello".getBytes(StandardCharsets.UTF_8);
+        loggingServerHttpResponse.writeWith(Mono.just(exchange.getResponse().bufferFactory().wrap(body))).block();
+
+        Mockito.verify(logCollector).collect(requestInfo);
+        Assertions.assertEquals(body.length, requestInfo.getResponseContentLength());
+        Assertions.assertEquals("hello", requestInfo.getResponseBody());
+    }
+
+    @Test
+    public void testInvalidLengthStillLogsFlushedResponseWithoutBodySize() {
+        loggingServerHttpResponse.setExchange(exchange);
+        loggingServerHttpResponse.getHeaders().set(HttpHeaders.CONTENT_LENGTH, "12x");
+        loggingServerHttpResponse.writeAndFlushWith(Flux.just(Mono.just(exchange.getResponse().bufferFactory().wrap(new byte[] {1})))).block();
+
+        Mockito.verify(logCollector).collect(requestInfo);
+        Assertions.assertNull(requestInfo.getResponseContentLength());
+        Assertions.assertNull(requestInfo.getResponseBody());
+    }
+
+    @Test
+    public void testFailedFlushDoesNotCollectASuccessLog() {
+        loggingServerHttpResponse.setExchange(exchange);
+        Assertions.assertThrows(IllegalStateException.class, () -> loggingServerHttpResponse.writeAndFlushWith(
+                Flux.just(Mono.error(new IllegalStateException("failed group")))).block());
+        Mockito.verifyNoInteractions(logCollector);
     }
 
     @Test

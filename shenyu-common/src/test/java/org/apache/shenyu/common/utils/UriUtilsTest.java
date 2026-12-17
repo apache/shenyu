@@ -89,6 +89,10 @@ public final class UriUtilsTest {
         uri = UriUtils.createUri("https://example.com/path?key=a%26b");
         ret = UriUtils.getPathWithParams(uri);
         assertEquals("/path?key=a%26b", ret);
+
+        uri = UriUtils.createUri("https://example.com/path?");
+        ret = UriUtils.getPathWithParams(uri);
+        assertEquals("/path", ret);
     }
 
     @Test
@@ -106,5 +110,34 @@ public final class UriUtilsTest {
         uri = UriUtils.appendScheme("http://example.com", "https");
         assertEquals("http://example.com", uri);
         assertNotEquals("https://example.com", uri);
+
+        assertEquals("HTTPS://example.com", UriUtils.appendScheme("HTTPS://example.com", "http"));
+        assertEquals("HTTP://example.com", UriUtils.appendScheme("HTTP://example.com", "https"));
+        assertEquals("ws://example.com", UriUtils.appendScheme("ws://example.com", "ws"));
+        assertEquals("WS://example.com", UriUtils.appendScheme("WS://example.com", "ws"));
+        assertEquals("wss://example.com", UriUtils.appendScheme("wss://example.com", "wss"));
+        assertNull(UriUtils.appendScheme(null, "http"));
+        assertEquals("", UriUtils.appendScheme("", "http"));
+        assertEquals("example.com", UriUtils.appendScheme("example.com", null));
+    }
+
+    @Test
+    void getActualPort() {
+        assertEquals(8080, UriUtils.getActualPort("http", 8080));
+        assertEquals(0, UriUtils.getActualPort("http", 0));
+
+        assertEquals(80, UriUtils.getActualPort("http", -1));
+        assertEquals(80, UriUtils.getActualPort("HTTP", -1));
+        assertEquals(80, UriUtils.getActualPort("ws", null));
+        assertEquals(80, UriUtils.getActualPort("WS", null));
+
+        assertEquals(443, UriUtils.getActualPort("https", -1));
+        assertEquals(443, UriUtils.getActualPort("HTTPS", -1));
+        assertEquals(443, UriUtils.getActualPort("wss", null));
+        assertEquals(443, UriUtils.getActualPort("WSS", null));
+
+        assertEquals(-1, UriUtils.getActualPort("grpc", -1));
+        assertEquals(-1, UriUtils.getActualPort("grpc", null));
+        assertEquals(-1, UriUtils.getActualPort(null, null));
     }
 }

@@ -30,6 +30,18 @@ import java.util.concurrent.ConcurrentHashMap;
 /** A small optional companion catalog; it never loads or executes plugin implementations. */
 public final class PluginCapabilityRegistry {
 
+    private static final int MAX_DECLARATIONS = 256;
+
+    private static final int MAX_PREFLIGHT_INPUT = 256;
+
+    private static final int MAX_FINDINGS = 128;
+
+    private static final int MAX_CONTEXT_LENGTH = 64;
+
+    private static final int MAX_PLUGIN_LENGTH = 64;
+
+    private static final int MAX_IMPLEMENTATION_LENGTH = 256;
+
     private final Map<Implementation, PluginCapabilityDescriptor> declarations = new ConcurrentHashMap<>();
 
     /**
@@ -47,12 +59,13 @@ public final class PluginCapabilityRegistry {
      */
     public synchronized void register(final PluginCapabilityDescriptor descriptor) {
         Implementation key = new Implementation(descriptor.plugin(), descriptor.implementation());
-        if (declarations.size() >= 256) {
-            throw new IllegalArgumentException("Plugin capability catalog limit exceeded");
-        }
-        if (Objects.nonNull(declarations.putIfAbsent(key, descriptor))) {
+        if (declarations.containsKey(key)) {
             throw new IllegalArgumentException("Duplicate plugin capability declaration: " + descriptor.plugin());
         }
+        if (declarations.size() >= MAX_DECLARATIONS) {
+            throw new IllegalArgumentException("Plugin capability catalog limit exceeded");
+        }
+        declarations.put(key, descriptor);
     }
 
     /**
@@ -83,8 +96,11 @@ public final class PluginCapabilityRegistry {
      * @return bounded conservative findings
      */
     public Preflight preflight(final List<Implementation> observed, final Set<String> supporting, final String context) {
-        if (observed.size() > 256 || supporting.size() > 256) {
+        if (observed.size() > MAX_PREFLIGHT_INPUT || supporting.size() > MAX_PREFLIGHT_INPUT) {
             throw new IllegalArgumentException("Plugin capability preflight input limit exceeded");
+        }
+        if (Objects.isNull(context) || context.length() > MAX_CONTEXT_LENGTH) {
+            throw new IllegalArgumentException("Plugin capability preflight context is invalid");
         }
         Set<String> available = new HashSet<>();
         for (Implementation implementation : observed) {
@@ -114,8 +130,8 @@ public final class PluginCapabilityRegistry {
                 descriptor.supportingRequirements().stream().filter(required -> !supporting.contains(required))
                         .forEach(required -> findings.add(new Finding(implementation.plugin(), "UNRESOLVED_SUPPORTING_CAPABILITY", required)));
             }
-            if (findings.size() >= 128) {
-                return new Preflight(List.copyOf(findings.subList(0, 128)), true, "installation observations only; request selection unknown");
+            if (findings.size() >= MAX_FINDINGS) {
+                return new Preflight(List.copyOf(findings.subList(0, MAX_FINDINGS)), true, "installation observations only; request selection unknown");
             }
         }
         return new Preflight(findings, false, "installation observations only; request selection unknown");
@@ -124,7 +140,8 @@ public final class PluginCapabilityRegistry {
     /** Exact identity, allowing external plugin names without modifying PluginEnum. */
     public record Implementation(String plugin, String implementation) {
         public Implementation {
-            if (Objects.isNull(plugin) || plugin.length() > 64 || Objects.isNull(implementation) || implementation.length() > 256) {
+            if (Objects.isNull(plugin) || plugin.length() > MAX_PLUGIN_LENGTH
+                    || Objects.isNull(implementation) || implementation.length() > MAX_IMPLEMENTATION_LENGTH) {
                 throw new IllegalArgumentException("Plugin capability observation identity limit exceeded");
             }
         }
