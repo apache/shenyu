@@ -38,6 +38,17 @@ class AiTerminalEventTest {
     }
 
     @Test
+    void theNineArgumentConstructorHasASingleCandidate() {
+        // A caller that passes an untyped null as the last argument must not have to choose
+        // between two overloads. The compile of this line is the assertion: a second
+        // nine-argument overload makes it ambiguous and fails the build.
+        final AiTerminalEvent event = new AiTerminalEvent(CONTEXT, AiCallOutcome.SUCCESS, 200, 1L, 1,
+                AiUsage.UNKNOWN, AiUsageSummary.EMPTY, AiStreamCompletion.NOT_INSPECTED, null);
+        assertNull(event.retryCount());
+        assertNull(event.downstreamFlushMillis());
+    }
+
+    @Test
     void anObservedZeroIsReported() {
         assertEquals(Integer.valueOf(0), terminal(0).retryCount());
     }

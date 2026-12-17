@@ -26,6 +26,7 @@ import org.apache.shenyu.common.dto.convert.rule.impl.WebSocketRuleHandle;
 import org.apache.shenyu.common.enums.LoadBalanceEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
+import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
@@ -173,7 +174,7 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
         WebSocketHandler downstream = withProtocols(agreed, session -> {
             started.set(true);
             Mono<Void> sessionFlow = Objects.equals(selected, session.getHandshakeInfo().getSubProtocol())
-                    ? relay(session, proxy)
+                    ? trackedRelay(session, proxy)
                     : Mono.when(session.close(CloseStatus.PROTOCOL_ERROR), proxy.close(CloseStatus.PROTOCOL_ERROR));
             return sessionFlow.takeUntilOther(finished.asMono()).doFinally(signal -> finished.tryEmitEmpty());
         });
@@ -220,6 +221,16 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
                 return handler.handle(session);
             }
         };
+    }
+
+    private Mono<Void> trackedRelay(final WebSocketSession session, final WebSocketSession proxy) {
+        if (!GatewayRuntimeMetrics.isTrackingEnabled()) {
+            return relay(session, proxy);
+        }
+        // Count only subscribed relays. A handshake can finish before the sessions close.
+        return Mono.defer(() -> relay(session, proxy))
+                .doFirst(GatewayRuntimeMetrics::incrementWebSocketStreams)
+                .doFinally(signal -> GatewayRuntimeMetrics.decrementWebSocketStreams());
     }
 
     private Mono<Void> relay(final WebSocketSession session, final WebSocketSession proxySocketSession) {

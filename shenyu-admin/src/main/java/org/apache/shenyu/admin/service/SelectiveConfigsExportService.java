@@ -236,7 +236,9 @@ public class SelectiveConfigsExportService {
         List<DiscoveryUpstreamDO> rows = upstreamMapper.selectByDiscoveryHandlerId(handler.getId());
         require(!rows.isEmpty() && upstreams.size() + rows.size() <= MAX_OBJECTS, "Missing or too many local upstreams");
         for (DiscoveryUpstreamDO row : rows) {
-            require(namespace.equals(row.getNamespaceId()) && ("http".equals(row.getProtocol()) || "https".equals(row.getProtocol())),
+            // The registration stores the protocol of an upstream with its separator, as http://
+            String protocol = StringUtils.removeEnd(row.getProtocol(), "://");
+            require(namespace.equals(row.getNamespaceId()) && ("http".equals(protocol) || "https".equals(protocol)),
                     "Only HTTP/HTTPS upstreams in the source namespace are supported");
             upstreams.add(DiscoveryTransfer.INSTANCE.mapToDTO(row));
         }
