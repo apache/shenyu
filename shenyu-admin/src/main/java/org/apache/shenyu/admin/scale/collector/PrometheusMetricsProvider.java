@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.scale.collector;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import okhttp3.FormBody;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -29,16 +30,26 @@ import org.apache.shenyu.admin.scale.collector.provider.MetricData;
 import org.apache.shenyu.admin.scale.collector.provider.MetricsProvider;
 import org.apache.shenyu.admin.scale.config.PrometheusProperties;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
+import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery;
+import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery.LookupStatus;
+import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery.PodSnapshot;
+import org.apache.shenyu.admin.scale.monitor.RateLimitedWarnLogger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.IllegalFormatException;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Fetches and validates scalar/single-series Prometheus instant query results for scaling rules.
@@ -50,15 +61,37 @@ public class PrometheusMetricsProvider implements MetricsProvider {
 
     private static final double MILLIS_PER_SECOND = 1000.0;
 
+    private static final int MAX_UNTRUNCATED_DEPLOYMENT_NAME_LENGTH = 46;
+
+    private static final int MAX_GENERATED_POD_PREFIX_LENGTH = 58;
+
+    private static final int MAX_GET_QUERY_LENGTH = 2048;
+
+    private static final String DEPLOYMENT_POD_SUFFIX_REGEX = "-[a-z0-9]{1,10}-[a-z0-9]{5}";
+
+    private static final String RE2_META_CHARS = ".+*?()|[]{}^$";
+
+    private static final String WARN_KEY_TRUNCATION_FALLBACK = "truncation-fallback";
+
     private static final String RESULT_TYPE_SCALAR = "scalar";
 
     private static final String RESULT_TYPE_VECTOR = "vector";
+
+    private static final Pattern BUILT_IN_POD_MATCHER_PATTERN = Pattern.compile(
+            "pod\\s*=~\\s*(['\"])(%s|%2\\$s)-\\[a-z0-9\\]\\{1,10\\}-\\[a-z0-9\\]\\{5\\}\\1");
+
+    private static final Pattern FORMAT_TOKEN_PATTERN = Pattern.compile(
+            "%%|%n|%(?:(\\d+\\$)?[-#+ 0,(<]*(?:\\d+)?(?:\\.\\d+)?[a-zA-Z%])");
 
     private final PrometheusProperties prometheusProperties;
 
     private final DeploymentProperties deploymentProperties;
 
     private final ScaleProperties scaleProperties;
+
+    private final DeploymentPodDiscovery podDiscovery;
+
+    private final RateLimitedWarnLogger warnLogger;
 
     private final OkHttpClient httpClient;
 
@@ -67,10 +100,22 @@ public class PrometheusMetricsProvider implements MetricsProvider {
     @Autowired
     public PrometheusMetricsProvider(final PrometheusProperties prometheusProperties,
                                      final DeploymentProperties deploymentProperties,
-                                     final ScaleProperties scaleProperties) {
+                                     final ScaleProperties scaleProperties,
+                                     final DeploymentPodDiscovery podDiscovery) {
+        this(prometheusProperties, deploymentProperties, scaleProperties, podDiscovery, Clock.systemUTC());
+    }
+
+    PrometheusMetricsProvider(final PrometheusProperties prometheusProperties,
+                              final DeploymentProperties deploymentProperties,
+                              final ScaleProperties scaleProperties,
+                              final DeploymentPodDiscovery podDiscovery,
+                              final Clock clock) {
         this.prometheusProperties = prometheusProperties;
         this.deploymentProperties = deploymentProperties;
         this.scaleProperties = Objects.requireNonNull(scaleProperties, "scaleProperties must not be null");
+        this.podDiscovery = Objects.requireNonNull(podDiscovery, "podDiscovery must not be null");
+        this.warnLogger = new RateLimitedWarnLogger(
+                LOG, Objects.nonNull(clock) ? clock : Clock.systemUTC(), RateLimitedWarnLogger.DEFAULT_WARN_INTERVAL);
         this.httpClient = new OkHttpClient();
         this.objectMapper = new ObjectMapper();
     }
@@ -92,14 +137,19 @@ public class PrometheusMetricsProvider implements MetricsProvider {
             LOG.error("Invalid Prometheus URL: {}", prometheusProperties.getUrl());
             return null;
         }
-        HttpUrl queryUrl = baseUrl.newBuilder()
+        HttpUrl endpointUrl = baseUrl.newBuilder()
                 .addPathSegments("api/v1/query")
-                .setQueryParameter("query", query)
                 .build();
-        Request request = new Request.Builder()
-                .url(queryUrl)
-                .get()
-                .build();
+        HttpUrl getUrl = endpointUrl.newBuilder().setQueryParameter("query", query).build();
+        Request request = getUrl.toString().length() > MAX_GET_QUERY_LENGTH
+                ? new Request.Builder()
+                        .url(endpointUrl)
+                        .post(new FormBody.Builder().add("query", query).build())
+                        .build()
+                : new Request.Builder()
+                        .url(getUrl)
+                        .get()
+                        .build();
         try (Response response = httpClient.newCall(request).execute()) {
             if (!response.isSuccessful() || Objects.isNull(response.body())) {
                 LOG.error("Failed to fetch metrics from Prometheus for {}: {}", metricName, response.message());
@@ -114,8 +164,146 @@ public class PrometheusMetricsProvider implements MetricsProvider {
     }
 
     private String formatQuery(final String metricName, final String queryTemplate) {
+        String namespace = deploymentProperties.getNamespace();
+        String deploymentName = deploymentProperties.getName();
+        PodRewritePlan rewritePlan = prepareBuiltInPodRewrite(queryTemplate);
+        if (rewritePlan.status() == RewriteStatus.INVALID) {
+            LOG.warn("Unsupported built-in pod matcher placeholder layout in query template for metric {}; skipping metric",
+                    metricName);
+            return null;
+        }
+        if (rewritePlan.status() == RewriteStatus.NO_MATCH) {
+            return applyFormat(metricName, queryTemplate, namespace, deploymentName, null);
+        }
+        String resolvedPodRegex = resolveBuiltInPodRegex(metricName, deploymentName, rewritePlan.quoteChar());
+        if (Objects.isNull(resolvedPodRegex)) {
+            return null;
+        }
+        return applyFormat(metricName, rewritePlan.template(), namespace, deploymentName, resolvedPodRegex);
+    }
+
+    private static PodRewritePlan prepareBuiltInPodRewrite(final String queryTemplate) {
+        Matcher matcher = BUILT_IN_POD_MATCHER_PATTERN.matcher(queryTemplate);
+        StringBuilder rewritten = new StringBuilder(queryTemplate.length());
+        char quoteChar = '\'';
+        String expectedPlaceholder = null;
+        int cursor = 0;
+        int matchCount = 0;
+        while (matcher.find()) {
+            if (!isRewritableMatch(queryTemplate, matcher, matchCount, quoteChar, expectedPlaceholder)) {
+                return new PodRewritePlan(RewriteStatus.INVALID, queryTemplate, quoteChar);
+            }
+            quoteChar = matcher.group(1).charAt(0);
+            expectedPlaceholder = matcher.group(2);
+            rewritten.append(queryTemplate, cursor, matcher.start());
+            rewritten.append("pod=~").append(quoteChar).append("%3$s").append(quoteChar);
+            cursor = matcher.end();
+            matchCount++;
+        }
+        if (matchCount == 0) {
+            return new PodRewritePlan(RewriteStatus.NO_MATCH, queryTemplate, quoteChar);
+        }
+        rewritten.append(queryTemplate, cursor, queryTemplate.length());
+        String rewrittenTemplate = rewritten.toString();
+        int expectedRemainingUnindexed = "%2$s".equals(expectedPlaceholder) ? 0 : 1;
+        if (countUnindexedSpecifiers(rewrittenTemplate, rewrittenTemplate.length()) != expectedRemainingUnindexed) {
+            return new PodRewritePlan(RewriteStatus.INVALID, queryTemplate, quoteChar);
+        }
+        return new PodRewritePlan(RewriteStatus.REWRITTEN, rewrittenTemplate, quoteChar);
+    }
+
+    private static boolean isRewritableMatch(final String template,
+                                             final Matcher matcher,
+                                             final int matchCount,
+                                             final char previousQuote,
+                                             final String expectedPlaceholder) {
+        char quoteChar = matcher.group(1).charAt(0);
+        String placeholder = matcher.group(2);
+        if (matchCount > 0 && (quoteChar != previousQuote || !placeholder.equals(expectedPlaceholder))) {
+            return false;
+        }
+        return "%2$s".equals(placeholder) || countUnindexedSpecifiers(template, matcher.start(2)) == 1;
+    }
+
+    private static int countUnindexedSpecifiers(final String template, final int endExclusive) {
+        Matcher matcher = FORMAT_TOKEN_PATTERN.matcher(template.substring(0, endExclusive));
+        int count = 0;
+        while (matcher.find()) {
+            String token = matcher.group();
+            if ("%%".equals(token) || "%n".equals(token)) {
+                continue;
+            }
+            if (token.indexOf('<') >= 0) {
+                return -1;
+            }
+            if (Objects.isNull(matcher.group(1))) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private String resolveBuiltInPodRegex(final String metricName,
+                                          final String deploymentName,
+                                          final char quoteChar) {
+        String safeName = StringUtils.defaultString(deploymentName);
+        if (safeName.length() <= MAX_UNTRUNCATED_DEPLOYMENT_NAME_LENGTH) {
+            return escapePromQlRegex(safeName, quoteChar) + DEPLOYMENT_POD_SUFFIX_REGEX;
+        }
+        PodSnapshot snapshot = podDiscovery.listActivePodsForQuery();
+        if (snapshot.status() == LookupStatus.OK) {
+            warnLogger.clear(WARN_KEY_TRUNCATION_FALLBACK);
+            if (snapshot.activePodNames().isEmpty()) {
+                LOG.info("Target Deployment {}/{} has zero active owned Pods; skipping rule metric {}",
+                        deploymentProperties.getNamespace(), safeName, metricName);
+                return null;
+            }
+            return joinEscapedPodNames(snapshot.activePodNames(), quoteChar);
+        }
+        warnLogger.warn(WARN_KEY_TRUNCATION_FALLBACK,
+                "Deployment name '{}' exceeds {} characters and Pod discovery is unavailable for {}/{} (ensure pods/list RBAC); "
+                        + "falling back to prefix PromQL matcher for metric {}",
+                safeName, MAX_UNTRUNCATED_DEPLOYMENT_NAME_LENGTH, deploymentProperties.getNamespace(), safeName, metricName);
+        String survivingPrefix = safeName.length() > MAX_GENERATED_POD_PREFIX_LENGTH
+                ? safeName.substring(0, MAX_GENERATED_POD_PREFIX_LENGTH)
+                : safeName;
+        return escapePromQlRegex(survivingPrefix, quoteChar) + ".*";
+    }
+
+    private static String joinEscapedPodNames(final Set<String> podNames, final char quoteChar) {
+        List<String> escaped = new ArrayList<>(podNames.size());
+        for (String podName : podNames) {
+            escaped.add(escapePromQlRegex(podName, quoteChar));
+        }
+        return String.join("|", escaped);
+    }
+
+    private static String escapePromQlRegex(final String literal, final char quoteChar) {
+        StringBuilder sb = new StringBuilder(literal.length() * 2);
+        for (int i = 0; i < literal.length(); i++) {
+            char ch = literal.charAt(i);
+            if (ch == '\\') {
+                sb.append("\\\\\\\\");
+            } else if (ch == quoteChar) {
+                sb.append('\\').append(ch);
+            } else if (RE2_META_CHARS.indexOf(ch) >= 0) {
+                sb.append("\\\\").append(ch);
+            } else {
+                sb.append(ch);
+            }
+        }
+        return sb.toString();
+    }
+
+    private String applyFormat(final String metricName,
+                               final String template,
+                               final String namespace,
+                               final String deploymentName,
+                               final String resolvedPodRegex) {
         try {
-            return String.format(queryTemplate, deploymentProperties.getNamespace(), deploymentProperties.getName());
+            return Objects.nonNull(resolvedPodRegex)
+                    ? String.format(template, namespace, deploymentName, resolvedPodRegex)
+                    : String.format(template, namespace, deploymentName);
         } catch (IllegalFormatException e) {
             LOG.error("Invalid PromQL format template for metric {}: {}", metricName, e.getMessage());
             return null;
@@ -207,5 +395,14 @@ public class PrometheusMetricsProvider implements MetricsProvider {
             return null;
         }
         return Instant.ofEpochMilli(Math.round(epochSeconds * MILLIS_PER_SECOND));
+    }
+
+    private enum RewriteStatus {
+        NO_MATCH,
+        REWRITTEN,
+        INVALID
+    }
+
+    private record PodRewritePlan(RewriteStatus status, String template, char quoteChar) {
     }
 }
