@@ -22,6 +22,7 @@ import org.apache.shenyu.plugin.api.failure.GatewayFailure;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
 import org.apache.shenyu.plugin.base.alert.AlarmSender;
+import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.web.reactive.error.ErrorWebExceptionHandler;
@@ -87,7 +88,9 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
             return WebFluxResultUtils.failureResult(exchange, facts, null, 500, "Internal Server Error", throwable);
         }
         if (throwable instanceof ResponseStatusException status
-                && (Objects.nonNull(exchange.getAttribute(HttpRouteDeadline.REQUEST)) || status.getCause() instanceof StreamIdleTimeoutException)
+                && (Objects.nonNull(exchange.getAttribute(HttpRouteDeadline.REQUEST))
+                || throwable instanceof SharedHttpRequestDeadline.Expired
+                || status.getCause() instanceof StreamIdleTimeoutException)
                 && HttpStatus.GATEWAY_TIMEOUT.equals(status.getStatusCode())) {
             // A timeout can follow upstream headers. They describe a different body from the error response.
             exchange.getResponse().getHeaders().remove(HttpHeaders.CONTENT_ENCODING);

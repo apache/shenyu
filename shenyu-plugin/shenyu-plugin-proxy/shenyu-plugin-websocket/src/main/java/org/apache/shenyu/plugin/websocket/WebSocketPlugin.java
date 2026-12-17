@@ -26,6 +26,7 @@ import org.apache.shenyu.common.dto.convert.rule.impl.WebSocketRuleHandle;
 import org.apache.shenyu.common.enums.LoadBalanceEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
+import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
@@ -57,6 +58,8 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -75,6 +78,16 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
     private static final int TRY_AGAIN_LATER_CLOSE_CODE = 1013;
 
     private static final int BAD_GATEWAY_CLOSE_CODE = 1014;
+
+    /**
+     * Load balancers that reserve the selected upstream's inflight count during selection.
+     * Keep this in one place: the plugin's gate and {@link InflightWebSocketHandler}'s release
+     * contract have to agree on exactly this set.
+     */
+    private static final Set<String> SELECTION_RESERVING_ALGORITHMS = Set.of(
+            LoadBalanceEnum.ADAPTIVE.getName(),
+            LoadBalanceEnum.P2C.getName(),
+            LoadBalanceEnum.SHORTEST_RESPONSE.getName());
 
     private final WebSocketClient webSocketClient;
 
@@ -121,7 +134,7 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
         // handler, which is where the session actually lives, not to the handshake.
         WebSocketHandler handler = new ShenyuWebSocketHandler(wsRequestUrl, this.webSocketClient,
                 filterHeaders(headers), buildWsProtocols(headers));
-        final boolean selectionAlreadyReserved = LoadBalanceEnum.SHORTEST_RESPONSE.getName().equals(ruleHandle.getLoadBalance());
+        final boolean selectionAlreadyReserved = SELECTION_RESERVING_ALGORITHMS.contains(ruleHandle.getLoadBalance());
         if (LoadBalanceEnum.LEAST_ACTIVITY.getName().equals(ruleHandle.getLoadBalance()) || selectionAlreadyReserved) {
             InflightWebSocketHandler inflightHandler = new InflightWebSocketHandler(handler, upstream, selectionAlreadyReserved);
             handler = inflightHandler;
@@ -258,8 +271,8 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
      * Keeps an upstream's outstanding-request count paired with the proxied session.
      *
      * <p>Least active reserves when the session starts, because that algorithm does not reserve on selection.
-     * Shortest response already reserved on selection, so this wrapper only releases that reservation: when
-     * the session ends, or when the handshake ends without a session. The count cannot be attached only to
+     * Adaptive, P2C and shortest response already reserved on selection, so this wrapper only releases that
+     * reservation: when the session ends, or when the handshake ends without a session. The count cannot be attached only to
      * the Mono the plugin returns, because that one completes as soon as the upgrade handshake is done while
      * the session keeps running.
      */
@@ -378,6 +391,22 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
         @NonNull
         @Override
         public Mono<Void> handle(@NonNull final WebSocketSession session) {
+            if (!GatewayRuntimeMetrics.isTrackingEnabled()) {
+                return proxySession(session);
+            }
+            return Mono.defer(() -> {
+                GatewayRuntimeMetrics.incrementWebSocketStreams();
+                AtomicBoolean released = new AtomicBoolean(false);
+                try {
+                    return proxySession(session).doFinally(signalType -> releaseStreamOnce(released));
+                } catch (Throwable throwable) {
+                    releaseStreamOnce(released);
+                    throw throwable;
+                }
+            });
+        }
+
+        private Mono<Void> proxySession(final WebSocketSession session) {
             // pass headers along so custom headers can be sent through
             return client.execute(url, this.headers, new WebSocketHandler() {
 
@@ -404,6 +433,12 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
                     return ShenyuWebSocketHandler.this.subProtocols;
                 }
             });
+        }
+
+        private void releaseStreamOnce(final AtomicBoolean released) {
+            if (released.compareAndSet(false, true)) {
+                GatewayRuntimeMetrics.decrementWebSocketStreams();
+            }
         }
     }
 }

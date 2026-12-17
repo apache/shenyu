@@ -25,6 +25,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -37,6 +38,20 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 public class ShenyuConfigTest {
     
     private final ShenyuConfig config = new ShenyuConfig();
+
+    @Test
+    public void testHttpRequestBudget() {
+        ShenyuConfig.HttpRequestBudget budget = new ShenyuConfig().getHttpRequestBudget();
+        assertEquals(0, budget.getTimeoutMillis());
+        assertTrue(budget.getPaths().isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> budget.setTimeoutMillis(-1));
+        assertThrows(IllegalArgumentException.class, () -> budget.setTimeoutMillis(Long.MAX_VALUE));
+        for (String path : List.of("relative", "//host/path", "/path?q=1", "/path#fragment", "/route/*")) {
+            assertThrows(IllegalArgumentException.class, () -> budget.setPaths(Set.of(path)));
+        }
+        budget.setPaths(Set.of("/orders", "/orders%2Fnew"));
+        assertEquals(Set.of("/orders", "/orders%2Fnew"), budget.getPaths());
+    }
 
     @Test
     public void testMatchCacheTtl() {
