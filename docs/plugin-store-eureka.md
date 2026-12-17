@@ -25,10 +25,12 @@ Source preparation, local snapshot installation and this guide are not publicati
 
 ## Compatibility and ownership
 
-Development validation uses store 2.7.1-SNAPSHOT, core 2.7.2-SNAPSHOT at cutover commit cfc267c8b (base 87c22dde7),
-Microsoft OpenJDK 17.0.18 and Netflix eureka-client/eureka-client-jersey3 2.0.2.
+Development validation uses store 2.7.1-SNAPSHOT against the current core snapshot,
+Microsoft OpenJDK 17 and Netflix eureka-client/eureka-client-jersey3 2.0.2.
 The disposable server uses ShenYu's Spring Cloud Eureka example (4.1.2).
 These are development coordinates and test scope, not a released compatibility matrix.
+The Spring Cloud consumer example exposes `shenyu-plugin-store.version` for this
+development coordinate; override it with the announced compatible store release at cutover.
 
 The provider keeps its packages, non-singleton @Join annotation, eureka type key,
 SPI resource and existing lease/registration behavior. Discovery uses the same

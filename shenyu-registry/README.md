@@ -109,14 +109,15 @@ The packaged Admin client inventory includes Curator 5.7.0, ZooKeeper 3.9.5, jet
 packages Curator, ZooKeeper, jetcd and Nacos through its other selected modules. Both
 release archives include their LICENSE/NOTICE files. Eureka client licensing follows the external runtime closure; review the release inventory at cutover.
 
-Admin retains the same client libraries, so its existing distribution LICENSE/NOTICE
-entries still apply. Bootstrap distribution client libraries also come from selected
+The Admin distribution no longer ships the Eureka client, and its LICENSE/NOTICE
+inventory has removed the retired Eureka-only transitive closure. Bootstrap
+distribution client libraries also come from selected
 plugin, registration and synchronization starters; removing an edge from registry-core
 alone does not remove those libraries. Keep the existing license and notice entries
 for libraries still shipped. Custom distributions must inventory the actual packaged
 `lib/` JARs and include their notices when selecting or removing providers.
 
-CI checks resolved runtime trees for the API/core, both SDK libraries/starters, all six
+CI checks resolved runtime trees for the API/core, both SDK libraries/starters, all five
 in-repository implementations and the compatibility starter. The checks reject registry
 implementations and client libraries in lean consumers, reverse implementation-to-core
 dependencies, and loss of a compatibility provider. Run locally:

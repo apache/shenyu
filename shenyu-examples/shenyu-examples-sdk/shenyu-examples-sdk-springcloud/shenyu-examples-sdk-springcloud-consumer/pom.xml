@@ -29,7 +29,8 @@
     <artifactId>shenyu-examples-sdk-springcloud-consumer</artifactId>
 
     <properties>
-        <!-- Development-only until compatible external artifacts are published. -->
+        <!-- Development-only until compatible external artifacts are published.
+             Override with -Dshenyu-plugin-store.version=<announced store release> at cutover. -->
         <shenyu-plugin-store.version>2.7.1-SNAPSHOT</shenyu-plugin-store.version>
         <spring-cloud.version>4.3.3</spring-cloud.version>
     </properties>
