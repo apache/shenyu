@@ -63,11 +63,13 @@ public class HttpConfigTest {
         Assertions.assertEquals(httpConfig, that);
         Assertions.assertNotEquals(httpConfig, null);
         Assertions.assertNotEquals(httpConfig, new Object());
+        that.setCompactDiscoveryPayload(true);
+        Assertions.assertNotEquals(httpConfig, that);
     }
 
     @Test
     public void testHashCode() {
-        Assertions.assertEquals(Objects.hash(httpConfig.getUrl(), httpConfig.getDelayTime(),
+        Assertions.assertEquals(Objects.hash(httpConfig.getUrl(), httpConfig.isCompactDiscoveryPayload(), httpConfig.getDelayTime(),
                         httpConfig.getConnectionTimeout(), httpConfig.getReadTimeout(), httpConfig.getWriteTimeout()), httpConfig.hashCode());
     }
 }

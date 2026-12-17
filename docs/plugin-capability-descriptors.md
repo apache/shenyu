@@ -46,7 +46,7 @@ Declarations contain no configured handles, credential values or request data.
 | --- | --- |
 | Divide | Produces HTTP_DOMAIN/settings after matching; can reject locally; does not invoke the upstream itself |
 | URI | Consumes domain and produces HTTP_URI; delegates when the domain is absent |
-| Selected Netty/WebClient | Invokes HTTP_URI and produces response metadata/body handle for a later writer; body retries use the existing bounded replay cache |
+| Selected Netty/WebClient | Invokes HTTP_URI and produces response metadata/body handle for a later writer; body retries use the existing bounded replay cache. WebClient streams byte-like request content types and joins non-byte or absent request content types up to the configured maxInMemorySize before writing |
 | Response | Dispatches to the configured MessageWriter, consuming the transport result and writing the downstream response |
 | Cache hit | Eligible reusable bodyless GET hit writes the cached response with zero upstream calls |
 | Cache miss | Continues through URI/client/Response while decorating the response; the current writeWith path aggregates the whole body with DataBufferUtils.join |
@@ -85,16 +85,16 @@ It never rewrites, sorts, activates or disables a legacy pipeline.
 
 ## Verification
 
-The opt-in HttpCapabilityPilotTest runs a complete real loopback HTTP chain:
+HttpCapabilityPilotTest runs a complete real loopback HTTP chain:
 Cache, Divide, URI, Netty client and Response with its actual Netty writer.
 It verifies the first miss forwards and writes the upstream body, the subsequent
 reusable hit makes zero additional upstream calls, and the observed cooperating
 implementations satisfy the HTTP preflight. Storage is the existing MemoryCache;
-no mock executor or copied chain is used. The profile adds test dependencies and
-sources only, leaving the default/runtime dependency graph unchanged.
+no mock executor or copied chain is used. The test lives in the default test
+sources and test dependencies, so CI executes it without activating a profile.
 
 ```text
-./mvnw -B -ntp -Phttp-capability-pilot -pl shenyu-plugin/shenyu-plugin-proxy/shenyu-plugin-divide -am verify checkstyle:check -Dtest=HttpCapabilityPilotTest,PluginCapabilityRegistryTest,PluginInventoryCollectorTest,AbstractHttpClientPluginTest,NettyHttpClientPluginTest,WebClientPluginTest,CachePluginTest -Dsurefire.failIfNoSpecifiedTests=false -Djacoco.skip=true -DskipRemoteResources=true -Dmaven.javadoc.skip=true
+./mvnw -B -ntp -pl shenyu-plugin/shenyu-plugin-proxy/shenyu-plugin-divide -am verify checkstyle:check -Dtest=HttpCapabilityPilotTest,PluginCapabilityRegistryTest,PluginInventoryCollectorTest,AbstractHttpClientPluginTest,NettyHttpClientPluginTest,WebClientPluginTest,CachePluginTest -Dsurefire.failIfNoSpecifiedTests=false -Djacoco.skip=true -DskipRemoteResources=true -Dmaven.javadoc.skip=true
 ```
 
 Common tests cover optional external identities, immutable metadata, schema and

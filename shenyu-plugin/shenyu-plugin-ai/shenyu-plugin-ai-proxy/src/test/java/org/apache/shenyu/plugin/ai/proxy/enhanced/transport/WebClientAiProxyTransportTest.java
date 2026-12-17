@@ -239,6 +239,24 @@ class WebClientAiProxyTransportTest {
     }
 
     @Test
+    void testPrecheckRejectsOversizedRequestBeforeTheExchange() {
+        final AtomicBoolean exchanged = new AtomicBoolean();
+        final WebClient webClient = WebClient.builder()
+                .exchangeFunction(request -> {
+                    exchanged.set(true);
+                    return Mono.just(ClientResponse.create(HttpStatus.OK).build());
+                })
+                .build();
+        final AiProxyTransportProperties properties = new AiProxyTransportProperties();
+        properties.setMaxRequestBytes(1);
+        final WebClientAiProxyTransport transport = new WebClientAiProxyTransport(webClient, properties);
+
+        final AiTransportException error = assertThrows(AiTransportException.class, () -> transport.precheck(createRequest()));
+        assertEquals(AiTransportException.Kind.REQUEST_TOO_LARGE, error.getKind());
+        assertEquals(false, exchanged.get());
+    }
+
+    @Test
     void testAllowsRequestExactlyAtMaximumSize() {
         final WebClient webClient = WebClient.builder()
                 .exchangeFunction(request -> Mono.just(ClientResponse.create(HttpStatus.OK).build()))
@@ -491,6 +509,60 @@ class WebClientAiProxyTransportTest {
                 .thenAwait(Duration.ofSeconds(8))
                 .expectNext("chunk-0", "chunk-1")
                 .verifyComplete();
+    }
+
+    @Test
+    void testStreamingIdleTimeoutPausesWithoutDemand() {
+        final WebClientAiProxyTransport transport = new WebClientAiProxyTransport(
+                webClientWithBody(Flux.just(dataBuffer("first"), dataBuffer("second"))),
+                properties(Duration.ofSeconds(5), Duration.ofSeconds(10), Duration.ofMinutes(10)));
+
+        StepVerifier.withVirtualTime(() -> transport.execute(createRequest())
+                        .flatMapMany(AiUpstreamResponse::getBody)
+                        .map(bytes -> new String(bytes, StandardCharsets.UTF_8)), 1)
+                .expectNext("first")
+                .expectNoEvent(Duration.ofSeconds(15))
+                .thenRequest(1)
+                .expectNext("second")
+                .expectComplete()
+                .verify(Duration.ofSeconds(5));
+    }
+
+    @Test
+    void testStreamingIdleTimeoutRestartsWhenDemandResumes() {
+        final WebClientAiProxyTransport transport = new WebClientAiProxyTransport(
+                webClientWithBody(Flux.just(dataBuffer("first")).concatWith(Flux.never())),
+                properties(Duration.ofSeconds(5), Duration.ofSeconds(10), Duration.ofMinutes(10)));
+
+        StepVerifier.withVirtualTime(() -> transport.execute(createRequest())
+                        .flatMapMany(AiUpstreamResponse::getBody), 1)
+                .expectNextCount(1)
+                .expectNoEvent(Duration.ofSeconds(15))
+                .thenRequest(1)
+                .expectNoEvent(Duration.ofSeconds(9))
+                .thenAwait(Duration.ofSeconds(1))
+                .expectErrorSatisfies(error -> assertEquals(AiTransportException.Kind.STREAM_IDLE_TIMEOUT,
+                        assertInstanceOf(AiTransportException.class, error).getKind()))
+                .verify(Duration.ofSeconds(5));
+    }
+
+    @Test
+    void testPausedDemandEndsAtTotalStreamDuration() {
+        final AtomicBoolean cancelled = new AtomicBoolean();
+        final Flux<DataBuffer> body = Flux.just(dataBuffer("data: first\n\n"))
+                .concatWith(Flux.never()).doOnCancel(() -> cancelled.set(true));
+        final WebClientAiProxyTransport transport = new WebClientAiProxyTransport(webClientWithBody(body),
+                properties(Duration.ofSeconds(5), Duration.ofSeconds(10), Duration.ofSeconds(20)));
+
+        StepVerifier.withVirtualTime(() -> transport.execute(createRequest()).flatMapMany(AiUpstreamResponse::getBody)
+                        .map(bytes -> new String(bytes, StandardCharsets.UTF_8)), 1)
+                .expectNext("data: first\n\n")
+                .expectNoEvent(Duration.ofSeconds(19))
+                .thenAwait(Duration.ofSeconds(1))
+                .expectErrorSatisfies(error -> assertEquals(AiTransportException.Kind.STREAM_DURATION_TIMEOUT,
+                        assertInstanceOf(AiTransportException.class, error).getKind()))
+                .verify(Duration.ofSeconds(5));
+        assertTrue(cancelled.get());
     }
 
     @Test

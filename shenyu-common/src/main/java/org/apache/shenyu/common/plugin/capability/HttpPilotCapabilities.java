@@ -52,7 +52,8 @@ final class HttpPilotCapabilities {
                         mode("Retries of a request with a body use the configured bounded replay cache", BOUNDED_BUFFER, STREAM_RELAY, PRODUCE_RESULT)),
                         Set.of("http.result"), Set.of("http.uri", "http.writer"), Set.of(), null),
                 descriptor("webClient", "httpclient.WebClientPlugin", List.of(
-                        mode("Selected WebClient with HTTP_URI; returns headers/body publisher for the configured writer", STREAM_RELAY, STREAM_RELAY, PRODUCE_RESULT),
+                        mode("Selected WebClient with HTTP_URI; byte-like request content types stream the body and return the response publisher", STREAM_RELAY, STREAM_RELAY, PRODUCE_RESULT),
+                        mode("Non-byte or absent request content type joins the request body up to configured maxInMemorySize before writing", BOUNDED_BUFFER, STREAM_RELAY, PRODUCE_RESULT),
                         mode("Body retries use the existing configured replay bound", BOUNDED_BUFFER, STREAM_RELAY, PRODUCE_RESULT)),
                         Set.of("http.result"), Set.of("http.uri", "http.writer"), Set.of(), null),
                 descriptor("response", "response.ResponsePlugin", List.of(
@@ -69,7 +70,7 @@ final class HttpPilotCapabilities {
                                                          final List<PluginCapabilityDescriptor.Mode> modes, final Set<String> provides,
                                                          final Set<String> requires, final Set<String> supporting, final String configuration) {
         return new PluginCapabilityDescriptor(1, "1", plugin, "org.apache.shenyu.plugin." + implementation,
-                Map.of("http", PluginCapabilityDescriptor.Support.DECLARED, "other", PluginCapabilityDescriptor.Support.UNKNOWN),
+                Map.of("http", PluginCapabilityDescriptor.Support.DECLARED),
                 modes, provides, requires, supporting, configuration, "built-in HTTP pilot; reviewed source 0b5e7c1df");
     }
 
