@@ -18,6 +18,7 @@
 package org.apache.shenyu.common.audit;
 
 import org.apache.shenyu.common.metrics.AiAttemptTiming;
+import org.apache.shenyu.common.metrics.AiBudgetFacts;
 import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.apache.shenyu.common.metrics.AiUsage;
 import org.apache.shenyu.common.metrics.AiUsageSummary;
@@ -110,6 +111,12 @@ public final class AgentInvocationAuditEvent {
      */
     private final AiFallbackFacts fallbackFacts;
 
+    /**
+     * The request budget this record was produced under, and what was left of it. Absent when no
+     * budget was observed.
+     */
+    private final AiBudgetFacts budgetFacts;
+
     private final Instant timestamp;
 
     private AgentInvocationAuditEvent(final Builder builder) {
@@ -144,6 +151,15 @@ public final class AgentInvocationAuditEvent {
         usage = builder.usage;
         usageTotals = builder.usageTotals;
         retryCount = builder.retryCount;
+        budgetFacts = builder.budgetFacts;
+        if (Objects.nonNull(budgetFacts)) {
+            // The budget belongs to the logical request and is observed at every attempt, so
+            // both an attempt record and a logical request carry it. A governance observation
+            // is not an execution result and therefore carries no budget.
+            if (RecordType.GOVERNANCE == recordType) {
+                throw new IllegalArgumentException("budgetFacts is not allowed on governance records");
+            }
+        }
         if (Objects.nonNull(retryCount)) {
             if (retryCount < 0) {
                 throw new IllegalArgumentException("retryCount must not be negative");
@@ -321,6 +337,16 @@ public final class AgentInvocationAuditEvent {
      *
      * @return the fallback facts, or empty
      */
+    /**
+     * The request budget this record was produced under, and what was left of it. Absent
+     * when no budget was observed.
+     *
+     * @return the budget facts, or empty
+     */
+    public Optional<AiBudgetFacts> getBudgetFacts() {
+        return Optional.ofNullable(budgetFacts);
+    }
+
     public Optional<AiFallbackFacts> getFallbackFacts() {
         return Optional.ofNullable(fallbackFacts);
     }
@@ -412,6 +438,8 @@ public final class AgentInvocationAuditEvent {
         private Long downstreamFlushMillis;
 
         private AiFallbackFacts fallbackFacts;
+
+        private AiBudgetFacts budgetFacts;
 
         private Builder(final RecordType recordType) {
             this.recordType = recordType;
@@ -572,6 +600,16 @@ public final class AgentInvocationAuditEvent {
          * @param value fallback facts, or null when the attempt started no fallback
          * @return this builder
          */
+        /**
+         * Record the request budget this record was produced under.
+         * @param value budget facts, or null when no budget was observed
+         * @return this builder
+         */
+        public Builder budgetFacts(final AiBudgetFacts value) {
+            budgetFacts = value;
+            return this;
+        }
+
         public Builder fallbackFacts(final AiFallbackFacts value) {
             fallbackFacts = value;
             return this;
