@@ -22,6 +22,11 @@ This [#7649](https://github.com/apache/shenyu/issues/7649) validation follows th
 gateway distributions came from `4969a57aef36f6d9fc34cb565eb8f6cd5d5b967e`.
 The results describe one Docker Desktop host and a fast loopback workload.
 
+The [evidence release](https://github.com/208663340/shenyu/releases/tag/shenyu-7649-4969a57ae-evidence-v1)
+includes raw k6 samples and summaries for all 41 windows, six JFR recordings and the audit script.
+Use [SHA256SUMS.txt](https://github.com/208663340/shenyu/releases/download/shenyu-7649-4969a57ae-evidence-v1/SHA256SUMS.txt)
+to verify the five benchmark archives. The separate Admin check below has its own checksum.
+
 ## Packaging and readiness
 
 | Metric | Full | Minimal |
@@ -38,10 +43,23 @@ Readiness includes application of the WebSocket snapshot and a successful proxie
 Each launch used a fresh JVM. The operating system filesystem cache was uncontrolled.
 See [package checksums and image IDs](packages.csv) and [all startup samples](startups.csv).
 
-Both packages passed nine checks against one disposable H2 Admin, including initial
-WebSocket sync, rule creation, updates and deletion, selector deletion, and preservation
-of an upstream 503 followed by recovery on the same path. This functional check drove
-the real Admin APIs. The timed comparison used the repository's deterministic WebSocket fixture.
+## Functional checks
+
+In a separate run, `admin_both.py` started both gateways against one disposable H2 Admin.
+Each gateway passed nine checks. The first request verified initial WebSocket sync.
+Eight more probes checked the registered route, an upstream 503 and recovery on the
+same path, the old and new paths after a rule update, rule deletion, rule recreation
+and selector deletion.
+
+The [Admin evidence](https://github.com/208663340/shenyu/releases/download/shenyu-7649-4969a57ae-evidence-v1/admin-smoke.zip)
+([SHA-256](https://github.com/208663340/shenyu/releases/download/shenyu-7649-4969a57ae-evidence-v1/admin-smoke.zip.sha256))
+includes the runner, its login helper and the original `report.json`. See
+`editions.minimal.checks` and `editions.full.checks` for the two sets of results.
+
+The runner reused the Admin client from `admin_smoke.py`, whose standalone entry point
+runs six checks on the minimal gateway. The timed sweep used `benchmark.py`'s
+deterministic WebSocket fixture. Its eight checks per launch account for the
+`smoke_checks` column in [startups.csv](startups.csv).
 
 ## Fixed arrival rate sweep
 
