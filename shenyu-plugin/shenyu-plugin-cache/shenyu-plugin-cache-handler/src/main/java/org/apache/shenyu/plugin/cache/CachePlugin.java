@@ -288,14 +288,28 @@ public class CachePlugin extends AbstractShenyuPlugin {
         }
 
         private Mono<Boolean> storeCache(final byte[] packet) {
-            return Mono.defer(() -> {
+            // Resolve the cache and start the write on the caller thread, as before: backends such as
+            // the memory cache store eagerly inside cacheData, so an immediate follow-up request sees
+            // the entry, and lookup semantics (including thread-local state) are unchanged. Only the
+            // subscription of the returned publisher -- the actual write for lazy asynchronous
+            // backends such as Redis -- runs on boundedElastic, and followers are still notified only
+            // after that publisher terminates.
+            final Mono<Boolean> pending;
+            try {
                 ICache selectorCache = ApplicationConfigCache.getInstance().get(selectorId);
                 ICache cache = Objects.isNull(selectorCache) ? CacheUtils.getCache() : selectorCache;
                 if (Objects.isNull(cache)) {
                     return Mono.just(Boolean.FALSE);
                 }
-                return cache.cacheData(responseKey, packet, cacheRuleHandle.getTimeoutSeconds());
-            }).subscribeOn(Schedulers.boundedElastic())
+                pending = cache.cacheData(responseKey, packet, cacheRuleHandle.getTimeoutSeconds());
+            } catch (RuntimeException error) {
+                LOG.warn("Failed to store response cache entry", error);
+                return Mono.just(Boolean.FALSE);
+            }
+            if (Objects.isNull(pending)) {
+                return Mono.just(Boolean.FALSE);
+            }
+            return pending.subscribeOn(Schedulers.boundedElastic())
                     .onErrorResume(error -> {
                         LOG.warn("Failed to store response cache entry", error);
                         return Mono.just(Boolean.FALSE);

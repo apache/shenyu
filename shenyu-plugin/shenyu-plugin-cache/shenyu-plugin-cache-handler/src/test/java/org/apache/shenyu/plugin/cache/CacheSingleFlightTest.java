@@ -338,6 +338,18 @@ class CacheSingleFlightTest {
     }
 
     @Test
+    void testCompleteReturnsFalseWhenStoreSupplierThrows() {
+        ResponseSingleFlight singleFlight = new ResponseSingleFlight(64, 64, 5000L, 30000L, 1048576L);
+        ResponseSingleFlight.Fill fill = singleFlight.lead("store-throws").orElseThrow();
+        // The store never started, so complete must report false, and the key must be released so a
+        // later request can lead a fresh fill instead of waiting on this one.
+        assertFalse(fill.complete(Optional.of(new byte[] {1}), () -> {
+            throw new IllegalStateException("store unavailable");
+        }));
+        assertTrue(singleFlight.lead("store-throws").isPresent());
+    }
+
+    @Test
     void testFollowerFillsWhenNoWaiterSlotIsAvailable() throws Exception {
         Singleton.INST.single(ResponseSingleFlight.class, new ResponseSingleFlight(64, 0, 5000L, 30000L, 1048576L));
         Sinks.One<Void> gate = Sinks.one();

@@ -200,12 +200,15 @@ public final class ResponseSingleFlight {
             final Mono<?> pending = beforeNotify.get();
             if (Objects.isNull(pending)) {
                 notify.run();
-            } else {
-                pending.doFinally(ignored -> notify.run())
-                        .subscribe(ignored -> { }, error -> { });
+                return false;
             }
+            pending.doFinally(ignored -> notify.run())
+                    .subscribe(ignored -> { }, error -> { });
         } catch (RuntimeException ex) {
+            // The store never started, so nothing may be stored: still notify followers so they can
+            // fill the key themselves, but report false as the javadoc promises.
             notify.run();
+            return false;
         }
         return true;
     }
