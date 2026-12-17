@@ -72,6 +72,10 @@ public class ScaleProperties {
 
     private long maxMetricStalenessMs = DEFAULT_MAX_METRIC_STALENESS_MS;
 
+    private boolean blockScaleDownWithActiveStreams;
+
+    private long maxActiveStreamsForScaleDown;
+
     /**
      * Resolve effective controller ownership mode using bound properties when present, or the
      * Spring environment directly before configuration properties binding runs.
@@ -174,6 +178,15 @@ public class ScaleProperties {
      */
     public int clampDynamicReplicas(final int replicaCount) {
         return Math.min(effectiveMaxReplicas(), Math.max(effectiveMinReplicas(), replicaCount));
+    }
+
+    /**
+     * Get the effective non-negative active-stream threshold for scale-down.
+     *
+     * @return non-negative active-stream ceiling
+     */
+    public long effectiveMaxActiveStreamsForScaleDown() {
+        return Math.max(0L, maxActiveStreamsForScaleDown);
     }
 
     /**
@@ -354,5 +367,41 @@ public class ScaleProperties {
      */
     public void setMaxMetricStalenessMs(final long maxMetricStalenessMs) {
         this.maxMetricStalenessMs = maxMetricStalenessMs;
+    }
+
+    /**
+     * isBlockScaleDownWithActiveStreams.
+     *
+     * @return whether active streams veto scale-down
+     */
+    public boolean isBlockScaleDownWithActiveStreams() {
+        return blockScaleDownWithActiveStreams;
+    }
+
+    /**
+     * setBlockScaleDownWithActiveStreams.
+     *
+     * @param blockScaleDownWithActiveStreams whether active streams veto scale-down
+     */
+    public void setBlockScaleDownWithActiveStreams(final boolean blockScaleDownWithActiveStreams) {
+        this.blockScaleDownWithActiveStreams = blockScaleDownWithActiveStreams;
+    }
+
+    /**
+     * getMaxActiveStreamsForScaleDown.
+     *
+     * @return maximum tolerated active streams during scale-down
+     */
+    public long getMaxActiveStreamsForScaleDown() {
+        return maxActiveStreamsForScaleDown;
+    }
+
+    /**
+     * setMaxActiveStreamsForScaleDown.
+     *
+     * @param maxActiveStreamsForScaleDown maximum tolerated active streams during scale-down
+     */
+    public void setMaxActiveStreamsForScaleDown(final long maxActiveStreamsForScaleDown) {
+        this.maxActiveStreamsForScaleDown = maxActiveStreamsForScaleDown;
     }
 }

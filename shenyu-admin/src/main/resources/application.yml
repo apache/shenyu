@@ -282,6 +282,13 @@ shenyu:
       scale-down-stabilization-ms: 300000
       startup-grace-ms: 120000
       max-metric-staleness-ms: 60000
+      # Opt-in dynamic scale-down guard (default false): set true only after gateway /metrics
+      # exposes shenyu_gateway_streams_active with namespace/pod labels and Admin has pods/list RBAC.
+      # Requires max-metric-staleness-ms >> Prometheus scrape_interval (recommended >= 2x; default 60000ms).
+      # Threshold 0 keeps dynamic scale-down paused while any SSE/WebSocket stream stays active
+      # (explicit fixed/time-window policies do not consult this guard).
+      block-scale-down-with-active-streams: false
+      max-active-streams-for-scale-down: 0
     prometheus:
       url: http://localhost:9090
       queries:

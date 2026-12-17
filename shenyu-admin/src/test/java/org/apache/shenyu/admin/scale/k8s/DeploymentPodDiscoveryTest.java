@@ -228,6 +228,113 @@ public final class DeploymentPodDiscoveryTest {
         assertEquals(LookupStatus.UNAVAILABLE, discovery.listActivePodsForQuery().status());
     }
 
+    @Test
+    public void testListPodNamesForScaleDownEnforcesGraceSlackAndExactReplicaCount() throws Exception {
+        final V1Deployment deployment = deploymentWithSimpleSelector();
+        final OffsetDateTime withinSlack = OffsetDateTime.ofInstant(now.minusSeconds(30), ZoneOffset.UTC);
+        final OffsetDateTime overdueSlack = OffsetDateTime.ofInstant(now.minusSeconds(61), ZoneOffset.UTC);
+
+        when(coreV1Api.listNamespacedPod(
+                eq(DEPLOY_NAMESPACE), isNull(), isNull(), isNull(), isNull(),
+                eq("app=gateway"), eq(500), isNull(), isNull(), isNull(), isNull(), isNull()))
+                .thenReturn(new V1PodList().items(List.of(
+                        ownedPod("gateway-6b9f7b5c8d-aaa11", DEPLOY_NAME, "6b9f7b5c8d", "Running", null),
+                        ownedPod("gateway-6b9f7b5c8d-term1", DEPLOY_NAME, "6b9f7b5c8d", "Running", withinSlack))))
+                .thenReturn(new V1PodList().items(List.of(
+                        ownedPod("gateway-6b9f7b5c8d-aaa11", DEPLOY_NAME, "6b9f7b5c8d", "Running", null),
+                        ownedPod("gateway-6b9f7b5c8d-stuck", DEPLOY_NAME, "6b9f7b5c8d", "Running", overdueSlack))));
+
+        assertTrue(discovery.listPodNamesForScaleDown(deployment, 1).isEmpty());
+        final Optional<Set<String>> allowed = discovery.listPodNamesForScaleDown(deployment, 1);
+        assertTrue(allowed.isPresent());
+        assertEquals(Set.of("gateway-6b9f7b5c8d-aaa11"), allowed.get());
+        assertTrue(discovery.listPodNamesForScaleDown(deployment, 2).isEmpty());
+    }
+
+    @Test
+    public void testScaleDownAlwaysListsFreshPodsEvenInsideRoundScope() throws Exception {
+        final V1Deployment deployment = deploymentWithSimpleSelector();
+        when(appsV1Api.readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null)).thenReturn(deployment);
+        when(coreV1Api.listNamespacedPod(
+                eq(DEPLOY_NAMESPACE), isNull(), isNull(), isNull(), isNull(),
+                eq("app=gateway"), eq(500), isNull(), isNull(), isNull(), isNull(), isNull()))
+                .thenReturn(new V1PodList().items(List.of(
+                        ownedPod("gateway-oldhash111-pod1", DEPLOY_NAME, "oldhash111", "Running", null),
+                        ownedPod("gateway-oldhash111-pod2", DEPLOY_NAME, "oldhash111", "Running", null))))
+                .thenReturn(new V1PodList().items(List.of(
+                        ownedPod("gateway-newhash222-pod1", DEPLOY_NAME, "newhash222", "Running", null),
+                        ownedPod("gateway-newhash222-pod2", DEPLOY_NAME, "newhash222", "Running", null))))
+                .thenReturn(new V1PodList().items(List.of(
+                        ownedPod("gateway-newhash222-pod1", DEPLOY_NAME, "newhash222", "Running", null))));
+
+        try (DeploymentPodDiscovery.RoundScope ignored = discovery.openRoundScope()) {
+            final PodSnapshot queried = discovery.listActivePodsForQuery();
+            assertEquals(Set.of("gateway-oldhash111-pod1", "gateway-oldhash111-pod2"), queried.activePodNames());
+            assertEquals(queried, discovery.listActivePodsForQuery());
+
+            final Optional<Set<String>> scaleDownPods = discovery.listPodNamesForScaleDown(deployment, 2);
+            assertTrue(scaleDownPods.isPresent());
+            assertEquals(Set.of("gateway-newhash222-pod1", "gateway-newhash222-pod2"), scaleDownPods.get());
+
+            // Subsequent scale-down check still re-enumerates freshly rather than reusing cached snapshots.
+            assertTrue(discovery.listPodNamesForScaleDown(deployment, 2).isEmpty());
+        }
+
+        verify(coreV1Api, times(3)).listNamespacedPod(
+                eq(DEPLOY_NAMESPACE), isNull(), isNull(), isNull(), isNull(),
+                eq("app=gateway"), eq(500), isNull(), isNull(), isNull(), isNull(), isNull());
+    }
+
+    @Test
+    public void testOverdueTerminatingPodsAcrossPagesDoNotBlockActiveScaleDown() throws Exception {
+        final V1Deployment deployment = deploymentWithSimpleSelector();
+        final OffsetDateTime overdueDeadline = OffsetDateTime.ofInstant(now.minusSeconds(120), ZoneOffset.UTC);
+        when(coreV1Api.listNamespacedPod(
+                eq(DEPLOY_NAMESPACE), isNull(), isNull(), isNull(), isNull(),
+                eq("app=gateway"), eq(500), isNull(), isNull(), isNull(), isNull(), isNull()))
+                .thenReturn(new V1PodList()
+                        .metadata(new V1ListMeta()._continue("page-2"))
+                        .items(List.of(
+                                ownedPod("gateway-6b9f7b5c8d-aaa11", DEPLOY_NAME, "6b9f7b5c8d", "Running", null),
+                                ownedPod("gateway-6b9f7b5c8d-stuck1", DEPLOY_NAME, "6b9f7b5c8d", "Running", overdueDeadline))));
+        when(coreV1Api.listNamespacedPod(
+                eq(DEPLOY_NAMESPACE), isNull(), isNull(), eq("page-2"), isNull(),
+                eq("app=gateway"), eq(500), isNull(), isNull(), isNull(), isNull(), isNull()))
+                .thenReturn(new V1PodList()
+                        .metadata(new V1ListMeta())
+                        .items(List.of(
+                                ownedPod("gateway-6b9f7b5c8d-stuck2", DEPLOY_NAME, "6b9f7b5c8d", "Running", overdueDeadline),
+                                ownedPod("gateway-6b9f7b5c8d-bbb22", DEPLOY_NAME, "6b9f7b5c8d", "Running", null))));
+
+        final Optional<Set<String>> scaleDownPods = discovery.listPodNamesForScaleDown(deployment, 2);
+        assertTrue(scaleDownPods.isPresent());
+        assertEquals(Set.of("gateway-6b9f7b5c8d-aaa11", "gateway-6b9f7b5c8d-bbb22"), scaleDownPods.get());
+        assertTrue(discovery.listPodNamesForScaleDown(null, 2).isEmpty());
+    }
+
+    @Test
+    public void testReadDeploymentFailureAndMissingCoreClientDoNotBlockFreshScaleDownDeployment() throws Exception {
+        final V1Deployment freshDeployment = deploymentWithSimpleSelector();
+        when(appsV1Api.readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null))
+                .thenThrow(new ApiException(500, "temporary error"));
+        when(coreV1Api.listNamespacedPod(
+                eq(DEPLOY_NAMESPACE), isNull(), isNull(), isNull(), isNull(),
+                eq("app=gateway"), eq(500), isNull(), isNull(), isNull(), isNull(), isNull()))
+                .thenReturn(new V1PodList().items(List.of(
+                        ownedPod("gateway-6b9f7b5c8d-aaa11", DEPLOY_NAME, "6b9f7b5c8d", "Running", null))));
+
+        try (DeploymentPodDiscovery.RoundScope ignored = discovery.openRoundScope()) {
+            assertEquals(LookupStatus.UNAVAILABLE, discovery.listActivePodsForQuery().status());
+            final Optional<Set<String>> scaleDownPods = discovery.listPodNamesForScaleDown(freshDeployment, 1);
+            assertTrue(scaleDownPods.isPresent());
+            assertEquals(Set.of("gateway-6b9f7b5c8d-aaa11"), scaleDownPods.get());
+        }
+
+        final DeploymentPodDiscovery noCore = new DeploymentPodDiscovery(
+                Optional.of(appsV1Api), Optional.empty(), deploymentProperties, scaleProperties);
+        assertTrue(noCore.listPodNamesForScaleDown(freshDeployment, 1).isEmpty());
+    }
+
     private V1Deployment deploymentWithSelector() {
         return new V1Deployment()
                 .metadata(new V1ObjectMeta().name(DEPLOY_NAME))

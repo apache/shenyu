@@ -33,6 +33,7 @@ import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery;
 import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery.LookupStatus;
 import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery.PodSnapshot;
+import org.apache.shenyu.admin.scale.monitor.MetricSampleGuards;
 import org.apache.shenyu.admin.scale.monitor.RateLimitedWarnLogger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,14 +41,18 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.IllegalFormatException;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -67,11 +72,23 @@ public class PrometheusMetricsProvider implements MetricsProvider {
 
     private static final int MAX_GET_QUERY_LENGTH = 2048;
 
+    private static final int SECONDS_SCALE = 3;
+
+    private static final String ACTIVE_STREAMS_METRIC = "active_streams";
+
+    private static final String POD_PROTOCOL_SEPARATOR = "/";
+
+    private static final String PROTOCOL_SSE = "sse";
+
+    private static final String PROTOCOL_WEBSOCKET = "websocket";
+
     private static final String DEPLOYMENT_POD_SUFFIX_REGEX = "-[a-z0-9]{1,10}-[a-z0-9]{5}";
 
     private static final String RE2_META_CHARS = ".+*?()|[]{}^$";
 
     private static final String WARN_KEY_TRUNCATION_FALLBACK = "truncation-fallback";
+
+    private static final String WARN_KEY_ACTIVE_STREAMS_INCOMPLETE = "active-streams-incomplete";
 
     private static final String RESULT_TYPE_SCALAR = "scalar";
 
@@ -132,6 +149,26 @@ public class PrometheusMetricsProvider implements MetricsProvider {
         if (Objects.isNull(query)) {
             return null;
         }
+        JsonNode jsonNode = executeRawQuery(metricName, query);
+        return Objects.nonNull(jsonNode) ? parseMetricData(metricName, jsonNode) : null;
+    }
+
+    /**
+     * Query built-in per-Pod active SSE and WebSocket stream telemetry in one Prometheus request
+     * and verify that every expected active Pod reported both protocols cleanly.
+     *
+     * @param expectedPods sorted non-empty set of expected active Deployment Pod names
+     * @return complete aggregated {@link MetricData}, or {@code null} when telemetry is unavailable or incomplete
+     */
+    public MetricData getCompleteActiveStreamsData(final Set<String> expectedPods) {
+        if (!hasValidCompleteActiveStreamsInputs(expectedPods)) {
+            return null;
+        }
+        JsonNode jsonNode = executeRawQuery(ACTIVE_STREAMS_METRIC, buildCompleteActiveStreamsQuery());
+        return Objects.nonNull(jsonNode) ? parseCompleteActiveStreamsResponse(jsonNode, expectedPods) : null;
+    }
+
+    private JsonNode executeRawQuery(final String metricName, final String query) {
         HttpUrl baseUrl = HttpUrl.parse(prometheusProperties.getUrl());
         if (Objects.isNull(baseUrl)) {
             LOG.error("Invalid Prometheus URL: {}", prometheusProperties.getUrl());
@@ -155,12 +192,183 @@ public class PrometheusMetricsProvider implements MetricsProvider {
                 LOG.error("Failed to fetch metrics from Prometheus for {}: {}", metricName, response.message());
                 return null;
             }
-            JsonNode jsonNode = objectMapper.readTree(response.body().string());
-            return parseMetricData(metricName, jsonNode);
+            return objectMapper.readTree(response.body().string());
         } catch (IOException e) {
             LOG.error("Failed to get metric data for {}. cause: {}", metricName, e.getMessage());
             return null;
         }
+    }
+
+    private boolean hasValidCompleteActiveStreamsInputs(final Set<String> expectedPods) {
+        boolean hasNamespace = Objects.nonNull(deploymentProperties) && StringUtils.isNotBlank(deploymentProperties.getNamespace());
+        boolean hasUrl = Objects.nonNull(prometheusProperties) && StringUtils.isNotBlank(prometheusProperties.getUrl());
+        if (Objects.isNull(expectedPods) || expectedPods.isEmpty() || !hasNamespace || !hasUrl) {
+            LOG.warn("Missing expected Pods, namespace, or Prometheus URL for complete active_streams verification");
+            return false;
+        }
+        for (String pod : expectedPods) {
+            if (StringUtils.isBlank(pod)) {
+                LOG.warn("Blank Pod name encountered in expected active_streams Pod set");
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private String buildCompleteActiveStreamsQuery() {
+        String escapedNamespace = escapePromQlLiteral(deploymentProperties.getNamespace(), '\'');
+        String baseSelector = String.format(Locale.ROOT,
+                "shenyu_gateway_streams_active{namespace='%s', protocol=~'%s|%s'}",
+                escapedNamespace, PROTOCOL_SSE, PROTOCOL_WEBSOCKET);
+        long maxStalenessMs = scaleProperties.getMaxMetricStalenessMs();
+        if (maxStalenessMs <= 0L) {
+            return baseSelector;
+        }
+        String stalenessSec = BigDecimal.valueOf(maxStalenessMs, SECONDS_SCALE).stripTrailingZeros().toPlainString();
+        return String.format(Locale.ROOT,
+                "(%s) and ((time() - timestamp(%s)) <= %s) and ((timestamp(%s) - time()) <= %d)",
+                baseSelector, baseSelector, stalenessSec, baseSelector, MetricSampleGuards.MAX_FUTURE_SKEW_SECONDS);
+    }
+
+    private static String escapePromQlLiteral(final String literal, final char quoteChar) {
+        StringBuilder sb = new StringBuilder(literal.length() * 2);
+        for (int i = 0; i < literal.length(); i++) {
+            char ch = literal.charAt(i);
+            if (ch == '\\' || ch == quoteChar) {
+                sb.append('\\').append(ch);
+            } else {
+                sb.append(ch);
+            }
+        }
+        return sb.toString();
+    }
+
+    private MetricData parseCompleteActiveStreamsResponse(final JsonNode jsonNode, final Set<String> expectedPods) {
+        JsonNode resultNode = validateVectorResultNode(ACTIVE_STREAMS_METRIC, jsonNode);
+        if (Objects.isNull(resultNode)) {
+            return null;
+        }
+        boolean warned = hasWarnings(ACTIVE_STREAMS_METRIC, jsonNode);
+        SampleAccumulator accumulator = new SampleAccumulator();
+        if (!collectExpectedSeries(resultNode, expectedPods, accumulator)) {
+            return null;
+        }
+        return aggregateCompleteActiveStreams(
+                expectedPods, accumulator.deduplicated, accumulator.earliestSampleTime, warned);
+    }
+
+    private JsonNode validateVectorResultNode(final String metricName, final JsonNode jsonNode) {
+        JsonNode statusNode = jsonNode.get("status");
+        if (Objects.isNull(statusNode) || !"success".equals(statusNode.asText())) {
+            LOG.error("Failed to fetch metric: {}", metricName);
+            return null;
+        }
+        JsonNode dataObject = jsonNode.path("data");
+        String resultType = dataObject.path("resultType").asText("");
+        if (!resultType.isEmpty() && !RESULT_TYPE_VECTOR.equals(resultType)) {
+            LOG.warn("Unsupported Prometheus resultType '{}' for {}", resultType, metricName);
+            return null;
+        }
+        JsonNode resultNode = dataObject.path("result");
+        if (!resultNode.isArray() || resultNode.isEmpty()) {
+            warnLogger.warn(WARN_KEY_ACTIVE_STREAMS_INCOMPLETE,
+                    "No active_streams series returned by Prometheus for expected Pods");
+            return null;
+        }
+        return resultNode;
+    }
+
+    private boolean collectExpectedSeries(final JsonNode resultNode,
+                                          final Set<String> expectedPods,
+                                          final SampleAccumulator accumulator) {
+        for (JsonNode series : resultNode) {
+            if (!recordExpectedSeriesEntry(series, expectedPods, accumulator)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean recordExpectedSeriesEntry(final JsonNode series,
+                                                     final Set<String> expectedPods,
+                                                     final SampleAccumulator accumulator) {
+        JsonNode metricLabels = series.path("metric");
+        String pod = metricLabels.path("pod").asText("");
+        String protocol = metricLabels.path("protocol").asText("");
+        if (!isExpectedPodProtocol(pod, protocol, expectedPods)) {
+            return true;
+        }
+        JsonNode valueNode = series.path("value");
+        if (!valueNode.isArray() || valueNode.size() < 2) {
+            LOG.warn("Invalid active_streams sample tuple for pod={}, protocol={}", pod, protocol);
+            return false;
+        }
+        return appendValidatedSample(pod, protocol, valueNode, accumulator);
+    }
+
+    private static boolean isExpectedPodProtocol(final String pod,
+                                                 final String protocol,
+                                                 final Set<String> expectedPods) {
+        boolean validProtocol = PROTOCOL_SSE.equals(protocol) || PROTOCOL_WEBSOCKET.equals(protocol);
+        return expectedPods.contains(pod) && validProtocol;
+    }
+
+    private static boolean appendValidatedSample(final String pod,
+                                                 final String protocol,
+                                                 final JsonNode valueNode,
+                                                 final SampleAccumulator accumulator) {
+        ParsedSample sample = parseSampleTuple(
+                ACTIVE_STREAMS_METRIC + ":" + pod + POD_PROTOCOL_SEPARATOR + protocol, valueNode, true, true);
+        if (Objects.isNull(sample)) {
+            return false;
+        }
+        if (isEarlierSample(sample.sampleTime(), accumulator.earliestSampleTime)) {
+            accumulator.earliestSampleTime = sample.sampleTime();
+        }
+        accumulator.deduplicated.merge(new PodProtocolKey(pod, protocol), sample.value(), Math::max);
+        return true;
+    }
+
+    private static boolean isEarlierSample(final Instant candidate, final Instant currentEarliest) {
+        return Objects.isNull(currentEarliest) || candidate.isBefore(currentEarliest);
+    }
+
+    private MetricData aggregateCompleteActiveStreams(final Set<String> expectedPods,
+                                                      final Map<PodProtocolKey, Double> deduplicated,
+                                                      final Instant earliestSampleTime,
+                                                      final boolean warned) {
+        if (deduplicated.isEmpty()) {
+            warnLogger.warn(WARN_KEY_ACTIVE_STREAMS_INCOMPLETE,
+                    "No active_streams samples matched expected Pods {}", expectedPods);
+            return null;
+        }
+        List<String> missing = collectMissingPodProtocols(expectedPods, deduplicated);
+        if (!missing.isEmpty()) {
+            warnLogger.warn(WARN_KEY_ACTIVE_STREAMS_INCOMPLETE,
+                    "Skipping scale-down: incomplete active_streams telemetry (missing or stale {} for expected Pods {})",
+                    missing, expectedPods);
+            return null;
+        }
+        warnLogger.clear(WARN_KEY_ACTIVE_STREAMS_INCOMPLETE);
+        double total = 0.0D;
+        for (Double val : deduplicated.values()) {
+            total += val;
+        }
+        return Double.isFinite(total) ? new MetricData(ACTIVE_STREAMS_METRIC, total, earliestSampleTime, warned) : null;
+    }
+
+    private static List<String> collectMissingPodProtocols(final Set<String> expectedPods,
+                                                             final Map<PodProtocolKey, Double> deduplicated) {
+        List<String> missing = new ArrayList<>();
+        for (String pod : new TreeSet<>(expectedPods)) {
+            if (!deduplicated.containsKey(new PodProtocolKey(pod, PROTOCOL_SSE))) {
+                missing.add(pod + POD_PROTOCOL_SEPARATOR + PROTOCOL_SSE);
+            }
+            if (!deduplicated.containsKey(new PodProtocolKey(pod, PROTOCOL_WEBSOCKET))) {
+                missing.add(pod + POD_PROTOCOL_SEPARATOR + PROTOCOL_WEBSOCKET);
+            }
+        }
+        return missing;
     }
 
     private String formatQuery(final String metricName, final String queryTemplate) {
@@ -336,27 +544,49 @@ public class PrometheusMetricsProvider implements MetricsProvider {
     }
 
     private MetricData buildMetricData(final String metricName, final JsonNode valueNode, final boolean warned) {
+        boolean requireTimestamp = scaleProperties.getMaxMetricStalenessMs() > 0L;
+        ParsedSample sample = parseSampleTuple(metricName, valueNode, requireTimestamp, false);
+        return Objects.nonNull(sample)
+                ? new MetricData(metricName, sample.value(), sample.sampleTime(), warned)
+                : null;
+    }
+
+    private static ParsedSample parseSampleTuple(final String metricName,
+                                                 final JsonNode valueNode,
+                                                 final boolean requireTimestamp,
+                                                 final boolean requireNonNegative) {
         try {
             Instant sampleTime = parseSampleTime(valueNode.get(0));
-            if (Objects.isNull(sampleTime) && scaleProperties.getMaxMetricStalenessMs() > 0L) {
+            if (Objects.isNull(sampleTime) && requireTimestamp) {
                 LOG.warn("Missing Prometheus sample timestamp for metric: {}", metricName);
                 return null;
             }
-            JsonNode rawValueNode = valueNode.get(1);
-            if (Objects.isNull(rawValueNode) || (!rawValueNode.isNumber() && !rawValueNode.isTextual())) {
-                LOG.error("Invalid metric value node for: {}", metricName);
+            Double value = parseFiniteValue(valueNode.get(1), metricName);
+            if (Objects.isNull(value)) {
                 return null;
             }
-            double value = Double.parseDouble(rawValueNode.asText());
-            if (!Double.isFinite(value)) {
-                LOG.warn("Non-finite metric value {} for: {}", value, metricName);
+            if (requireNonNegative && value < 0.0D) {
+                LOG.warn("Negative metric value {} for: {}", value, metricName);
                 return null;
             }
-            return new MetricData(metricName, value, sampleTime, warned);
+            return new ParsedSample(sampleTime, value);
         } catch (NumberFormatException e) {
             LOG.error("Failed to parse metric value for: {}", metricName);
             return null;
         }
+    }
+
+    private static Double parseFiniteValue(final JsonNode rawValueNode, final String metricName) {
+        if (Objects.isNull(rawValueNode) || (!rawValueNode.isNumber() && !rawValueNode.isTextual())) {
+            LOG.error("Invalid metric value node for: {}", metricName);
+            return null;
+        }
+        double value = Double.parseDouble(rawValueNode.asText());
+        if (!Double.isFinite(value)) {
+            LOG.warn("Non-finite metric value {} for: {}", value, metricName);
+            return null;
+        }
+        return value;
     }
 
     private static JsonNode extractSingleValuePair(final String metricName, final JsonNode dataObject) {
@@ -404,5 +634,18 @@ public class PrometheusMetricsProvider implements MetricsProvider {
     }
 
     private record PodRewritePlan(RewriteStatus status, String template, char quoteChar) {
+    }
+
+    private record PodProtocolKey(String pod, String protocol) {
+    }
+
+    private record ParsedSample(Instant sampleTime, double value) {
+    }
+
+    private static final class SampleAccumulator {
+
+        private final Map<PodProtocolKey, Double> deduplicated = new HashMap<>();
+
+        private Instant earliestSampleTime;
     }
 }

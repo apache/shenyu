@@ -192,7 +192,7 @@ class PrometheusMetricsProviderTest {
         String longDeploy = "shenyu-gateway-edge-production-canary-very-long-name-v1.0";
         deploy.setName(longDeploy);
         when(discovery.listActivePodsForQuery()).thenReturn(new PodSnapshot(
-                LookupStatus.OK, Set.of("pod.a", "pod-b")));
+                LookupStatus.OK, Set.of("pod.a", "pod-b"), false));
         assertNotNull(provider.getMetricData("cpu_usage"));
         assertEquals("GET", capturedMethod.get());
         assertTrue(capturedQuery.get().contains("pod=~'pod-b|pod\\\\.a'")
@@ -202,16 +202,16 @@ class PrometheusMetricsProviderTest {
         for (int i = 0; i < 40; i++) {
             manyPods.add(longDeploy.substring(0, 50) + "-" + String.format("%05d", i));
         }
-        when(discovery.listActivePodsForQuery()).thenReturn(new PodSnapshot(LookupStatus.OK, manyPods));
+        when(discovery.listActivePodsForQuery()).thenReturn(new PodSnapshot(LookupStatus.OK, manyPods, false));
         assertNotNull(provider.getMetricData("cpu_usage"));
         assertEquals("POST", capturedMethod.get());
 
         capturedQuery.set(null);
-        when(discovery.listActivePodsForQuery()).thenReturn(new PodSnapshot(LookupStatus.OK, Set.of()));
+        when(discovery.listActivePodsForQuery()).thenReturn(new PodSnapshot(LookupStatus.OK, Set.of(), false));
         assertNull(provider.getMetricData("cpu_usage"));
         assertNull(capturedQuery.get());
 
-        when(discovery.listActivePodsForQuery()).thenReturn(new PodSnapshot(LookupStatus.UNAVAILABLE, Set.of()));
+        when(discovery.listActivePodsForQuery()).thenReturn(new PodSnapshot(LookupStatus.UNAVAILABLE, Set.of(), false));
         assertNotNull(provider.getMetricData("cpu_usage"));
         assertTrue(capturedQuery.get().contains(
                 "pod=~'shenyu-gateway-edge-production-canary-very-long-name-v1\\\\.0.*'"));
@@ -264,7 +264,7 @@ class PrometheusMetricsProviderTest {
 
             deploy.setName("b".repeat(47));
             when(discovery.listActivePodsForQuery()).thenReturn(new PodSnapshot(
-                    LookupStatus.OK, Set.of("b".repeat(47) + "-pod\\a")));
+                    LookupStatus.OK, Set.of("b".repeat(47) + "-pod\\a"), false));
             assertNotNull(provider.getMetricData("cpu_usage"));
             assertTrue(capturedQuery.get().contains("pod=~'" + "b".repeat(47) + "-pod\\\\\\\\a'"));
 
@@ -320,6 +320,99 @@ class PrometheusMetricsProviderTest {
             assertNull(capturedQuery.get(), "partially rewritable templates must fail closed without calling Prometheus");
         } finally {
             server.stop(0);
+        }
+    }
+
+    @Test
+    void shouldVerifyPerPodProtocolCompletenessAndDeduplicateInSingleQuery() throws IOException {
+        AtomicReference<String> capturedQuery = new AtomicReference<>();
+        AtomicReference<String> responseJson = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/query", exchange -> {
+            String rawQuery = exchange.getRequestURI().getRawQuery();
+            capturedQuery.set(URLDecoder.decode(rawQuery.substring(rawQuery.indexOf("query=") + 6), StandardCharsets.UTF_8));
+            byte[] payload = responseJson.get().getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, payload.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(payload);
+            }
+        });
+        server.start();
+        try {
+            PrometheusProperties prom = new PrometheusProperties();
+            prom.setUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            DeploymentProperties deploy = deployment();
+            deploy.setNamespace("shenyu'prod");
+            ScaleProperties scale = new ScaleProperties();
+            scale.setMaxMetricStalenessMs(60_000L);
+            PrometheusMetricsProvider provider = new PrometheusMetricsProvider(
+                    prom, deploy, scale, mock(DeploymentPodDiscovery.class));
+            Set<String> expectedPods = Set.of("gw-pod-1", "gw-pod-2");
+
+            responseJson.set("{\"status\":\"success\",\"warnings\":[\"partial scrape\"],"
+                    + "\"data\":{\"resultType\":\"vector\",\"result\":["
+                    + "{\"metric\":{\"pod\":\"gw-pod-1\",\"protocol\":\"sse\",\"job\":\"a\"},\"value\":[1700000100,\"2\"]},"
+                    + "{\"metric\":{\"pod\":\"gw-pod-1\",\"protocol\":\"sse\",\"job\":\"b\"},\"value\":[1700000102,\"3\"]},"
+                    + "{\"metric\":{\"pod\":\"gw-pod-1\",\"protocol\":\"websocket\"},\"value\":[1700000101,\"0\"]},"
+                    + "{\"metric\":{\"pod\":\"gw-pod-2\",\"protocol\":\"sse\"},\"value\":[1700000103,\"0\"]},"
+                    + "{\"metric\":{\"pod\":\"gw-pod-2\",\"protocol\":\"websocket\"},\"value\":[1700000104,\"1\"]},"
+                    + "{\"metric\":{\"pod\":\"gateway-canary-1\",\"protocol\":\"sse\"},\"value\":[1700000104,\"99\"]}"
+                    + "]}}");
+            MetricData complete = provider.getCompleteActiveStreamsData(expectedPods);
+            assertNotNull(complete);
+            assertEquals(4.0D, complete.value());
+            assertEquals(Instant.ofEpochSecond(1_700_000_100L), complete.sampleTime());
+            assertTrue(complete.hasWarnings());
+            assertEquals(
+                    "(shenyu_gateway_streams_active{namespace='shenyu\\'prod', protocol=~'sse|websocket'})"
+                            + " and ((time() - timestamp(shenyu_gateway_streams_active{namespace='shenyu\\'prod', protocol=~'sse|websocket'})) <= 60)"
+                            + " and ((timestamp(shenyu_gateway_streams_active{namespace='shenyu\\'prod', protocol=~'sse|websocket'}) - time()) <= 60)",
+                    capturedQuery.get());
+
+            assertCompleteActiveStreamsFailsOnInvalidPayloads(
+                    provider, expectedPods, scale, capturedQuery, responseJson);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private void assertCompleteActiveStreamsFailsOnInvalidPayloads(final PrometheusMetricsProvider provider,
+                                                                  final Set<String> expectedPods,
+                                                                  final ScaleProperties scale,
+                                                                  final AtomicReference<String> capturedQuery,
+                                                                  final AtomicReference<String> responseJson) {
+        // Disabled / negative staleness omits timestamp(...) filter while still requiring completeness & strict JSON types + valid timestamps
+        for (long disabledStaleness : new long[]{0L, -1L}) {
+            scale.setMaxMetricStalenessMs(disabledStaleness);
+            responseJson.set("{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":["
+                    + "{\"metric\":{\"pod\":\"gw-pod-1\",\"protocol\":\"sse\"},\"value\":[1700000100,\"0\"]},"
+                    + "{\"metric\":{\"pod\":\"gw-pod-1\",\"protocol\":\"websocket\"},\"value\":[1700000100,\"0\"]},"
+                    + "{\"metric\":{\"pod\":\"gw-pod-2\",\"protocol\":\"sse\"},\"value\":[1700000100,\"0\"]}"
+                    + "]}}");
+            assertNull(provider.getCompleteActiveStreamsData(expectedPods));
+            assertEquals("shenyu_gateway_streams_active{namespace='shenyu\\'prod', protocol=~'sse|websocket'}",
+                    capturedQuery.get());
+
+            for (String invalidTimestamp : new String[]{"null", "\"NaN\"", "\"Infinity\"", "{\"bad\":1}"}) {
+                responseJson.set("{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":["
+                        + "{\"metric\":{\"pod\":\"gw-pod-1\",\"protocol\":\"sse\"},\"value\":[" + invalidTimestamp + ",\"0\"]},"
+                        + "{\"metric\":{\"pod\":\"gw-pod-1\",\"protocol\":\"websocket\"},\"value\":[1700000100,\"0\"]},"
+                        + "{\"metric\":{\"pod\":\"gw-pod-2\",\"protocol\":\"sse\"},\"value\":[1700000100,\"0\"]},"
+                        + "{\"metric\":{\"pod\":\"gw-pod-2\",\"protocol\":\"websocket\"},\"value\":[1700000100,\"0\"]}"
+                        + "]}}");
+                assertNull(provider.getCompleteActiveStreamsData(expectedPods));
+            }
+        }
+
+        // Malformed value[1] types, negative, or non-finite values fail closed
+        for (String invalidVal : new String[]{"{\"bad\":1}", "true", "\"NaN\"", "\"Infinity\"", "\"-1\""}) {
+            responseJson.set("{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":["
+                    + "{\"metric\":{\"pod\":\"gw-pod-1\",\"protocol\":\"sse\"},\"value\":[1700000100," + invalidVal + "]},"
+                    + "{\"metric\":{\"pod\":\"gw-pod-1\",\"protocol\":\"websocket\"},\"value\":[1700000100,\"0\"]},"
+                    + "{\"metric\":{\"pod\":\"gw-pod-2\",\"protocol\":\"sse\"},\"value\":[1700000100,\"0\"]},"
+                    + "{\"metric\":{\"pod\":\"gw-pod-2\",\"protocol\":\"websocket\"},\"value\":[1700000100,\"0\"]}"
+                    + "]}}");
+            assertNull(provider.getCompleteActiveStreamsData(expectedPods));
         }
     }
 

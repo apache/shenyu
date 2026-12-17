@@ -41,8 +41,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -57,6 +59,8 @@ public final class KubernetesScalerTest {
     @Mock
     private AppsV1Api appsV1Api;
 
+    private ActiveStreamsScaleDownGuard activeStreamsScaleDownGuard;
+
     private KubernetesScaler kubernetesScaler;
 
     @BeforeEach
@@ -64,7 +68,9 @@ public final class KubernetesScalerTest {
         final DeploymentProperties deploymentProperties = new DeploymentProperties();
         deploymentProperties.setName(DEPLOY_NAME);
         deploymentProperties.setNamespace(DEPLOY_NAMESPACE);
-        kubernetesScaler = new KubernetesScaler(Optional.of(appsV1Api), deploymentProperties, adminScaleProperties());
+        activeStreamsScaleDownGuard = permissiveGuard();
+        kubernetesScaler = new KubernetesScaler(
+                Optional.of(appsV1Api), deploymentProperties, adminScaleProperties(), activeStreamsScaleDownGuard);
     }
 
     /**
@@ -118,16 +124,24 @@ public final class KubernetesScalerTest {
      */
     @Test
     public void testScaleByNumWithoutClientIsSafeNoOp() {
-        final KubernetesScaler clientlessScaler = new KubernetesScaler(Optional.empty(), props(), adminScaleProperties());
+        final KubernetesScaler clientlessScaler = new KubernetesScaler(
+                Optional.empty(), props(), adminScaleProperties(), activeStreamsScaleDownGuard);
 
         assertFalse(clientlessScaler.scaleByNum(3));
     }
 
     @Test
     public void testScaleByActionWithoutClientIsSafeNoOp() {
-        final KubernetesScaler clientlessScaler = new KubernetesScaler(Optional.empty(), props(), adminScaleProperties());
+        final KubernetesScaler clientlessScaler = new KubernetesScaler(
+                Optional.empty(), props(), adminScaleProperties(), activeStreamsScaleDownGuard);
 
         assertDoesNotThrow(() -> clientlessScaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP)));
+    }
+
+    private ActiveStreamsScaleDownGuard permissiveGuard() {
+        final ActiveStreamsScaleDownGuard guard = mock(ActiveStreamsScaleDownGuard.class);
+        when(guard.isScaleDownAllowed(any(), anyInt())).thenReturn(true);
+        return guard;
     }
 
     private ScaleProperties adminScaleProperties() {

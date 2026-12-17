@@ -42,7 +42,7 @@ When `shenyu-admin` evaluates built-in `shenyu.k8s.prometheus.queries.*` rules i
 Required Admin RBAC:
 
 - Always required: `get` on `apps/deployments`, and `get` / `update` on `apps/deployments/scale`.
-- Conditionally required (when `deployment.name` exceeds 46 characters): `list` on core `pods`.
+- Conditionally required (when `deployment.name` exceeds 46 characters or `block-scale-down-with-active-streams` is `true`): `list` on core `pods`.
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -58,8 +58,23 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments/scale"]
     verbs: ["get", "update"]
-  # Conditionally required when deployment.name > 46 chars
+  # Conditionally required when deployment.name > 46 chars or block-scale-down-with-active-streams=true
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["list"]
 ```
+
+## Active-Stream Scale-Down Guard
+
+Operators terminating long-lived SSE or WebSocket gateway sessions prematurely on scale-down can opt in to `shenyu.k8s.scale.block-scale-down-with-active-streams: true` (default `false`):
+
+| Property | Default | Effect |
+| --- | --- | --- |
+| `shenyu.k8s.scale.block-scale-down-with-active-streams` | `false` | When `true`, dynamic scale-down verifies Pod and active-stream telemetry before scaling replicas down (after Deployment readiness and `minReplicas` checks pass). |
+| `shenyu.k8s.scale.max-active-streams-for-scale-down` | `0` | Maximum total active streams across all expected owned Pods before scale-down is vetoed (clamped to `>= 0`). With the default `0`, dynamic scale-down stays paused as long as any long-lived stream remains active. |
+
+Fail-closed verification rules before dynamic scale-down proceeds:
+
+- **Kubernetes Pod completeness**: Before scaling down, Admin freshly enumerates owned Pods (`pods/list` RBAC required regardless of Deployment name length), blocks if any owned non-terminal Pod is still terminating within `deletionTimestamp + 60s` (overdue terminating Pods beyond `60s` are ignored with a rate-limited `WARN` so stuck deletions do not wedge scale-down forever), and requires the active owned Pod count to equal Deployment `spec.replicas`.
+- **Single-query PromQL protocol completeness & freshness**: Admin queries `shenyu_gateway_streams_active{namespace='<namespace>', protocol=~'sse|websocket'}` (appending inline `time() - timestamp(...) <= max-metric-staleness-ms` and `timestamp(...) - time() <= 60s` filters whenever `max-metric-staleness-ms > 0`), deduplicates duplicate `(pod, protocol)` targets via `max`, and requires both `sse` and `websocket` samples for every expected Pod with no warnings and within freshness/future-skew limits. When this guard is enabled, set `max-metric-staleness-ms` significantly higher than your Prometheus `scrape_interval` (recommended `>= 2x`, because Prometheus defaults to `1m`, which otherwise sits on the boundary of the default `60000ms` staleness limit).
+- **Cooldown preservation & manual override scope**: When the guard blocks a dynamic scale-down, Kubernetes scaling is skipped without advancing the scale-down stabilization window (re-evaluated on subsequent monitoring ticks). Fixed-replica and time-window actions do not consult the active-stream guard.

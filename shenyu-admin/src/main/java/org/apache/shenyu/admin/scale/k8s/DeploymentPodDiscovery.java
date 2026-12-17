@@ -39,6 +39,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -52,7 +55,7 @@ import java.util.TreeSet;
 /**
  * Discovers active Kubernetes Pods owned by the target gateway Deployment,
  * caching results within an evaluation tick and filtering by label selector,
- * ReplicaSet ownerReference, terminal phase, and deletion timestamp.
+ * ReplicaSet ownerReference, terminal phase, and bounded termination grace.
  */
 @Component
 public class DeploymentPodDiscovery {
@@ -62,6 +65,10 @@ public class DeploymentPodDiscovery {
     private static final int MAX_POD_LIST_PAGES = 100;
 
     private static final int POD_LIST_PAGE_LIMIT = 500;
+
+    private static final long TERMINATION_OVERDUE_SLACK_SECONDS = 60L;
+
+    private static final Duration TERMINATION_OVERDUE_SLACK = Duration.ofSeconds(TERMINATION_OVERDUE_SLACK_SECONDS);
 
     private static final String PHASE_SUCCEEDED = "Succeeded";
 
@@ -85,6 +92,10 @@ public class DeploymentPodDiscovery {
 
     private static final String WARN_KEY_LIST_FAILED = "list-pods-failed";
 
+    private static final String WARN_KEY_REPLICA_MISMATCH = "replica-mismatch";
+
+    private static final String WARN_KEY_OVERDUE_TERMINATING = "overdue-terminating";
+
     private final AppsV1Api appsV1Api;
 
     private final CoreV1Api coreV1Api;
@@ -92,6 +103,8 @@ public class DeploymentPodDiscovery {
     private final DeploymentProperties deploymentProperties;
 
     private final ScaleProperties scaleProperties;
+
+    private final Clock clock;
 
     private final RateLimitedWarnLogger warnLogger;
 
@@ -114,8 +127,8 @@ public class DeploymentPodDiscovery {
         this.coreV1Api = Objects.requireNonNull(coreV1Api, "coreV1Api must not be null").orElse(null);
         this.deploymentProperties = Objects.requireNonNull(deploymentProperties, "deploymentProperties must not be null");
         this.scaleProperties = Objects.requireNonNull(scaleProperties, "scaleProperties must not be null");
-        this.warnLogger = new RateLimitedWarnLogger(
-                LOG, Objects.nonNull(clock) ? clock : Clock.systemUTC(), RateLimitedWarnLogger.DEFAULT_WARN_INTERVAL);
+        this.clock = Objects.nonNull(clock) ? clock : Clock.systemUTC();
+        this.warnLogger = new RateLimitedWarnLogger(LOG, this.clock, RateLimitedWarnLogger.DEFAULT_WARN_INTERVAL);
     }
 
     /**
@@ -148,6 +161,40 @@ public class DeploymentPodDiscovery {
             return roundState.snapshot;
         }
         return fetchPodsForQuery();
+    }
+
+    /**
+     * Resolve expected active Deployment Pod names freshly from Kubernetes for pre-scale-down
+     * completeness verification.
+     *
+     * @param deployment target Deployment read for scale-down status gating
+     * @param expectedReplicas Deployment spec.replicas
+     * @return unmodifiable set of owned active Pod names matching {@code expectedReplicas},
+     *         or {@link Optional#empty()} when lookup failed, a Pod is actively terminating,
+     *         or the active count does not match {@code expectedReplicas}
+     */
+    public Optional<Set<String>> listPodNamesForScaleDown(final V1Deployment deployment, final int expectedReplicas) {
+        if (Objects.isNull(deployment)) {
+            return Optional.empty();
+        }
+        PodSnapshot snapshot = enumerateOwnedPods(deployment);
+        if (Objects.isNull(snapshot) || snapshot.status() != LookupStatus.OK) {
+            return Optional.empty();
+        }
+        if (snapshot.hasBlockingTerminatingPod()) {
+            LOG.debug("Skipping scale-down for {}/{}: an owned Pod is still terminating within grace period",
+                    deploymentProperties.getNamespace(), deploymentProperties.getName());
+            return Optional.empty();
+        }
+        Set<String> names = snapshot.activePodNames();
+        if (names.isEmpty() || names.size() != expectedReplicas) {
+            warnLogger.warn(WARN_KEY_REPLICA_MISMATCH,
+                    "Deployment {}/{} owned active Pod count ({}) does not match spec.replicas ({}); skipping scale-down",
+                    deploymentProperties.getNamespace(), deploymentProperties.getName(), names.size(), expectedReplicas);
+            return Optional.empty();
+        }
+        warnLogger.clear(WARN_KEY_REPLICA_MISMATCH);
+        return Optional.of(names);
     }
 
     private PodSnapshot fetchPodsForQuery() {
@@ -193,6 +240,13 @@ public class DeploymentPodDiscovery {
     }
 
     private PodSnapshot enumerateOwnedPods(final V1Deployment deployment) {
+        if (Objects.isNull(coreV1Api)) {
+            warnLogger.warn(WARN_KEY_MISSING_CLIENT,
+                    "CoreV1Api client is unavailable for {}/{}; ensure pods/list RBAC is granted",
+                    deploymentProperties.getNamespace(), deploymentProperties.getName());
+            return PodSnapshot.unavailable();
+        }
+        warnLogger.clear(WARN_KEY_MISSING_CLIENT);
         String labelSelector = Objects.nonNull(deployment.getSpec())
                 ? formatLabelSelector(deployment.getSpec().getSelector())
                 : null;
@@ -206,17 +260,18 @@ public class DeploymentPodDiscovery {
     }
 
     private PodSnapshot collectOwnedPodSnapshot(final String labelSelector) {
-        Set<String> activePodNames = new TreeSet<>();
+        PodScanState state = new PodScanState(clock.instant());
         String continueToken = null;
         for (int page = 0; page < MAX_POD_LIST_PAGES; page++) {
             V1PodList podList = listPodsPage(labelSelector, continueToken);
-            if (Objects.isNull(podList) || !appendOwnedPods(podList.getItems(), activePodNames)) {
+            if (Objects.isNull(podList) || !appendOwnedPods(podList.getItems(), state)) {
                 return PodSnapshot.unavailable();
             }
             String nextToken = nextContinueToken(podList.getMetadata());
             if (StringUtils.isBlank(nextToken)) {
                 warnLogger.clear(WARN_KEY_LIST_FAILED);
-                return new PodSnapshot(LookupStatus.OK, Collections.unmodifiableSet(activePodNames));
+                reportOverdueTerminatingPods(state.overduePodNames);
+                return new PodSnapshot(LookupStatus.OK, Collections.unmodifiableSet(state.activePodNames), state.blockingTerminating);
             }
             if (Objects.equals(continueToken, nextToken)) {
                 warnLogger.warn(WARN_KEY_LIST_FAILED,
@@ -261,13 +316,13 @@ public class DeploymentPodDiscovery {
         }
     }
 
-    private boolean appendOwnedPods(final List<V1Pod> pods, final Set<String> activePodNames) {
+    private boolean appendOwnedPods(final List<V1Pod> pods, final PodScanState state) {
         if (Objects.isNull(pods)) {
             return true;
         }
         String deploymentName = deploymentProperties.getName();
         for (V1Pod pod : pods) {
-            if (!isOwnedByDeployment(pod, deploymentName) || isTerminalOrTerminatingPod(pod)) {
+            if (!isOwnedByDeployment(pod, deploymentName) || isTerminalPod(pod)) {
                 continue;
             }
             String podName = Objects.nonNull(pod.getMetadata()) ? pod.getMetadata().getName() : null;
@@ -277,9 +332,36 @@ public class DeploymentPodDiscovery {
                         deploymentProperties.getNamespace());
                 return false;
             }
-            activePodNames.add(podName);
+            if (!classifyDeletionState(pod, podName, state)) {
+                state.activePodNames.add(podName);
+            }
         }
         return true;
+    }
+
+    private boolean classifyDeletionState(final V1Pod pod, final String podName, final PodScanState state) {
+        OffsetDateTime deletionTimestamp = pod.getMetadata().getDeletionTimestamp();
+        if (Objects.isNull(deletionTimestamp)) {
+            return false;
+        }
+        // Kubernetes sets deletionTimestamp to deletion request time + terminationGracePeriodSeconds.
+        if (!state.now.isAfter(deletionTimestamp.toInstant().plus(TERMINATION_OVERDUE_SLACK))) {
+            state.blockingTerminating = true;
+        } else {
+            state.overduePodNames.add(podName);
+        }
+        return true;
+    }
+
+    private void reportOverdueTerminatingPods(final Set<String> overduePodNames) {
+        if (overduePodNames.isEmpty()) {
+            warnLogger.clear(WARN_KEY_OVERDUE_TERMINATING);
+            return;
+        }
+        warnLogger.warn(WARN_KEY_OVERDUE_TERMINATING,
+                "Ignoring overdue terminating Pod(s) {} for {}/{} (slack={}s)",
+                overduePodNames, deploymentProperties.getNamespace(),
+                deploymentProperties.getName(), TERMINATION_OVERDUE_SLACK_SECONDS);
     }
 
     private static boolean isOwnedByDeployment(final V1Pod pod, final String deploymentName) {
@@ -315,11 +397,7 @@ public class DeploymentPodDiscovery {
                 && replicaSetName.equals(owner.getName());
     }
 
-    private static boolean isTerminalOrTerminatingPod(final V1Pod pod) {
-        V1ObjectMeta metadata = Objects.nonNull(pod) ? pod.getMetadata() : null;
-        if (Objects.nonNull(metadata) && Objects.nonNull(metadata.getDeletionTimestamp())) {
-            return true;
-        }
+    private static boolean isTerminalPod(final V1Pod pod) {
         V1PodStatus status = Objects.nonNull(pod) ? pod.getStatus() : null;
         String phase = Objects.nonNull(status) ? status.getPhase() : null;
         return PHASE_SUCCEEDED.equals(phase) || PHASE_FAILED.equals(phase);
@@ -406,15 +484,18 @@ public class DeploymentPodDiscovery {
     }
 
     /**
-     * Result of enumerating Deployment-owned Pods for query matching.
+     * Result of enumerating Deployment-owned Pods.
      *
      * @param status lookup status
      * @param activePodNames sorted active non-terminal, non-terminating Pod names
+     * @param hasBlockingTerminatingPod whether a non-overdue terminating Pod is present
      */
-    public record PodSnapshot(LookupStatus status, Set<String> activePodNames) {
+    public record PodSnapshot(LookupStatus status,
+                              Set<String> activePodNames,
+                              boolean hasBlockingTerminatingPod) {
 
         private static PodSnapshot unavailable() {
-            return new PodSnapshot(LookupStatus.UNAVAILABLE, Set.of());
+            return new PodSnapshot(LookupStatus.UNAVAILABLE, Set.of(), false);
         }
     }
 
@@ -431,5 +512,20 @@ public class DeploymentPodDiscovery {
     private static final class RoundState {
 
         private PodSnapshot snapshot;
+    }
+
+    private static final class PodScanState {
+
+        private final Set<String> activePodNames = new TreeSet<>();
+
+        private final Set<String> overduePodNames = new TreeSet<>();
+
+        private final Instant now;
+
+        private boolean blockingTerminating;
+
+        private PodScanState(final Instant now) {
+            this.now = now;
+        }
     }
 }
