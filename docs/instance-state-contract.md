@@ -82,7 +82,9 @@ The HTTP descriptor selects GET or HEAD, one origin-relative path and one expect
 | `failureThreshold`, `successThreshold` | 2 each | 1–10 |
 | `concurrency` | 1 per selector | 1–4, with an additional limit of 8 concurrent checks per gateway |
 | `maxBackoffMillis` | Greater of 30,000 and the interval | Interval through 300,000 |
-| `freshnessMillis` | Greater of 15,000 and twice the interval | Interval through 600,000 |
+| `freshnessMillis` | Greater of 15,000 and twice the interval | Up to 600,000. Minimum depends on `successThreshold`. |
+
+With `successThreshold` set to 1, the minimum freshness is `intervalMillis`. For consecutive successes, freshness must exceed `intervalMillis + timeoutMillis + 100` to allow one scheduler tick and the next probe to finish before the previous result expires. For example, an interval of 1,000 ms and a timeout of 200 ms require at least 1,301 ms. If scheduling is delayed beyond the freshness window, the gateway still excludes the member until fresh results meet the threshold.
 
 A Divide config can require up to 16 selectors with up to 16 exact target addresses per selector. Upstreams outside that selector's allowlist or lacking the matching declaration remain ineligible. The HTTP check consumes only the response headers within a bounded deadline. Repeated failures double the delay up to the configured ceiling. Saturation leaves work due for a later scheduling turn. A successful result resets the delay. Deadlines use a monotonic clock.
 

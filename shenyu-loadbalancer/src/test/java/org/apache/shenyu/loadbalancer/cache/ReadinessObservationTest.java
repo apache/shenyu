@@ -35,6 +35,24 @@ class ReadinessObservationTest {
     private final ReadinessObservation state = new ReadinessObservation(ENDPOINT, "http://127.0.0.1:8080", POLICY, null);
 
     @Test
+    void recoverAtMinimumFreshnessAndDiscardExpiredEvidence() {
+        ReadinessProbePolicy policy = ReadinessProbePolicy.parse("""
+                {"readinessProbes":[{"selectorId":"one","targets":["127.0.0.1:8080"],"probe":{"type":"TCP"},
+                "intervalMillis":1000,"timeoutMillis":200,"freshnessMillis":1301}]}
+                """).get("one");
+        ReadinessObservation member = new ReadinessObservation(ENDPOINT, "http://127.0.0.1:8080", policy, null);
+        record(member, true, 0);
+        assertFalse(member.admits(0));
+        record(member, true, 1300);
+        assertTrue(member.admits(1300));
+        assertFalse(member.admits(2601));
+        record(member, true, 2601);
+        assertFalse(member.admits(2601));
+        record(member, true, 3901);
+        assertTrue(member.admits(3901));
+    }
+
+    @Test
     void admitRecoverAndExpireIndependentOfPoolUpdates() {
         assertFalse(state.admits(0));
         record(true, 0);
@@ -76,9 +94,13 @@ class ReadinessObservationTest {
     }
 
     private void record(final boolean success, final long time) {
+        record(state, success, time);
+    }
+
+    private static void record(final ReadinessObservation member, final boolean success, final long time) {
         try (ReadinessCheck check = new ReadinessCheck()) {
-            state.begin(check);
-            state.record(check, success, time);
+            member.begin(check);
+            member.record(check, success, time);
         }
     }
 }

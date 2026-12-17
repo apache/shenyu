@@ -87,6 +87,10 @@ public class ShenyuClientHttpRegistryController {
     @PostMapping(RegistrationProtocol.URI_PATH)
     @ResponseBody
     public String registerURI(@RequestBody final URIRegisterDTO uriRegisterDTO) {
+        return publishUriEvent(uriRegisterDTO);
+    }
+
+    private String publishUriEvent(final URIRegisterDTO uriRegisterDTO) {
         if (Objects.isNull(uriRegisterDTO.getNamespaceId())) {
             uriRegisterDTO.setNamespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID);
         }
@@ -159,15 +163,7 @@ public class ShenyuClientHttpRegistryController {
     @PostMapping(RegistrationProtocol.OFFLINE_PATH)
     @ResponseBody
     public String offline(@RequestBody final URIRegisterDTO offlineDTO) {
-        if (Objects.isNull(offlineDTO.getNamespaceId())) {
-            offlineDTO.setNamespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID);
-        }
-        machineAccessPolicy.requireRegister(offlineDTO.getNamespaceId());
-        if (Objects.nonNull(registrationFencingGuard)) {
-            registrationFencingGuard.assertLegacyUriWriteByAddress(offlineDTO.getNamespaceId(), offlineDTO.getHost(), offlineDTO.getPort());
-        }
-        publisher.publish(offlineDTO);
-        return RegistrationProtocol.SUCCESS;
+        return publishUriEvent(offlineDTO);
     }
 
     public void checkClientNamespaceExist(final String namespaceId) {

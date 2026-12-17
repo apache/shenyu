@@ -42,6 +42,8 @@ public record ReadinessProbePolicy(Set<InetSocketAddress> targets, String probe,
 
     public static final String CAPABILITY = "readinessProbe";
 
+    public static final int SCHEDULER_TICK_MILLIS = 100;
+
     private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
@@ -139,12 +141,15 @@ public record ReadinessProbePolicy(Set<InetSocketAddress> targets, String probe,
         probe.fields().forEachRemaining(e -> fields.put(e.getKey(), e.getValue().textValue()));
         String declaration = descriptor(fields);
         int interval = number(entry, "intervalMillis", DEFAULT_INTERVAL_MILLIS, MIN_INTERVAL_MILLIS, MAX_INTERVAL_MILLIS);
-        return new ReadinessProbePolicy(Set.copyOf(endpoints), declaration, interval,
-                number(entry, "timeoutMillis", DEFAULT_TIMEOUT_MILLIS, MIN_TIMEOUT_MILLIS, Math.min(interval, MAX_TIMEOUT_MILLIS)),
-                number(entry, "successThreshold", 2, 1, MAX_THRESHOLD), number(entry, "failureThreshold", 2, 1, MAX_THRESHOLD),
+        int timeout = number(entry, "timeoutMillis", DEFAULT_TIMEOUT_MILLIS, MIN_TIMEOUT_MILLIS, Math.min(interval, MAX_TIMEOUT_MILLIS));
+        int successes = number(entry, "successThreshold", 2, 1, MAX_THRESHOLD);
+        // A result expires at equality. The next probe is scheduled from completion of the previous one.
+        int minFreshness = successes == 1 ? interval : interval + SCHEDULER_TICK_MILLIS + timeout + 1;
+        return new ReadinessProbePolicy(Set.copyOf(endpoints), declaration, interval, timeout, successes,
+                number(entry, "failureThreshold", 2, 1, MAX_THRESHOLD),
                 number(entry, "concurrency", 1, 1, MAX_CONCURRENCY),
                 number(entry, "maxBackoffMillis", Math.max(interval, DEFAULT_BACKOFF_MILLIS), interval, MAX_BACKOFF_MILLIS),
-                number(entry, "freshnessMillis", Math.max(interval * 2, DEFAULT_FRESHNESS_MILLIS), interval, MAX_FRESHNESS_MILLIS));
+                number(entry, "freshnessMillis", Math.max(interval * 2, DEFAULT_FRESHNESS_MILLIS), minFreshness, MAX_FRESHNESS_MILLIS));
     }
 
     private static int number(final JsonNode entry, final String name, final int fallback, final int min, final int max) {

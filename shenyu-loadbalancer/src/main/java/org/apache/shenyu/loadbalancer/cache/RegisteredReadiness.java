@@ -47,8 +47,6 @@ final class RegisteredReadiness implements AutoCloseable {
 
     private static final int GLOBAL_CONCURRENCY = 8;
 
-    private static final int TICK_MILLIS = 100;
-
     private final LongSupplier millis;
 
     private volatile Map<String, Selector> selectors = Map.of();
@@ -89,7 +87,7 @@ final class RegisteredReadiness implements AutoCloseable {
             workers = new ThreadPoolExecutor(0, GLOBAL_CONCURRENCY, 1, TimeUnit.MINUTES, new SynchronousQueue<>(),
                     ShenyuThreadFactory.create("registered-readiness", true));
             timer = Executors.newSingleThreadScheduledExecutor(ShenyuThreadFactory.create("registered-readiness-timer", true));
-            timer.scheduleWithFixedDelay(this::tick, TICK_MILLIS, TICK_MILLIS, TimeUnit.MILLISECONDS);
+            timer.scheduleWithFixedDelay(this::tick, ReadinessProbePolicy.SCHEDULER_TICK_MILLIS, ReadinessProbePolicy.SCHEDULER_TICK_MILLIS, TimeUnit.MILLISECONDS);
         }
     }
 

@@ -33,6 +33,11 @@ class ReadinessProbePolicyTest {
 
     private static final String POLICY = "{\"selectorId\":\"one\",\"targets\":[\"127.0.0.1:9090\"],\"probe\":{\"type\":\"TCP\"}}";
 
+    private static final String TIMED_POLICY = """
+            {"readinessProbes":[{"selectorId":"one","targets":["127.0.0.1:9090"],"probe":{"type":"TCP"},
+            "intervalMillis":1000,"timeoutMillis":200,"successThreshold":%d,"freshnessMillis":%d}]}
+            """;
+
     @Test
     void parseOptionalPoliciesAndLegacyFields() {
         assertTrue(ReadinessProbePolicy.parse(null).isEmpty());
@@ -44,6 +49,18 @@ class ReadinessProbePolicyTest {
         assertEquals("TCP", policy.probe());
         assertTrue(policy.targets().contains(ReadinessProbePolicy.address("127.0.0.1:9090")));
         assertEquals(ReadinessProbePolicy.address("[::1]:8080"), ReadinessProbePolicy.address("::1:8080"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1000, 1200, 1300})
+    void rejectFreshnessThatExpiresBeforeTheNextSuccess(final int freshness) {
+        assertThrows(IllegalArgumentException.class, () -> ReadinessProbePolicy.parse(TIMED_POLICY.formatted(2, freshness)));
+    }
+
+    @Test
+    void allowOneSuccessOrTimeForTheNextProbeAndSchedulerTick() {
+        assertEquals(1000, ReadinessProbePolicy.parse(TIMED_POLICY.formatted(1, 1000)).get("one").freshnessMillis());
+        assertEquals(1301, ReadinessProbePolicy.parse(TIMED_POLICY.formatted(2, 1301)).get("one").freshnessMillis());
     }
 
     @ParameterizedTest
