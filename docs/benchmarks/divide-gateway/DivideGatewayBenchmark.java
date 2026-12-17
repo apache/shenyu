@@ -330,9 +330,10 @@ public final class DivideGatewayBenchmark {
     }
 
     private static void load(final int port, final int count, final int rate, final Path output, final int matchingRules) throws Exception {
+        int stride = tenantStride(matchingRules);
         // Check the warmup responses too, so measurements cannot hide incorrect routing.
         for (int index = 0; index < 100; index++) {
-            MatchSample warmup = sampleFor(matchingRules, index);
+            MatchSample warmup = sampleFor(matchingRules, index, stride);
             HttpResponse<String> response = CLIENT.send(warmup.request(port), HttpResponse.BodyHandlers.ofString());
             if (matchingRules >= 0 && !successful(response, warmup.expectedRule())) {
                 throw new IllegalStateException("warmup failed: " + response.statusCode() + " expected rule " + warmup.expectedRule() + " received "
@@ -360,7 +361,7 @@ public final class DivideGatewayBenchmark {
             }
             concurrent.acquire();
             long sent = System.nanoTime();
-            MatchSample input = sampleFor(matchingRules, sample);
+            MatchSample input = sampleFor(matchingRules, sample, stride);
             CLIENT.sendAsync(input.request(port), HttpResponse.BodyHandlers.ofString()).whenComplete((response, error) -> {
                 long finished = System.nanoTime();
                 latency[sample] = finished - sent;
@@ -387,7 +388,7 @@ public final class DivideGatewayBenchmark {
                 if (scheduledLatency[index] < latency[index]) {
                     throw new IllegalStateException("request " + index + " was sent before its scheduled arrival");
                 }
-                samples.add(index + "," + sampleFor(matchingRules, index).expectedRule() + "," + verified[index] + "," + latency[index] + "," + scheduledLatency[index]);
+                samples.add(index + "," + sampleFor(matchingRules, index, stride).expectedRule() + "," + verified[index] + "," + latency[index] + "," + scheduledLatency[index]);
             }
             Files.write(Path.of(output + ".samples.csv"), samples);
             result.put("rules", matchingRules);
@@ -404,14 +405,17 @@ public final class DivideGatewayBenchmark {
         Files.writeString(output, GSON.toJson(result));
     }
 
-    private static MatchSample sampleFor(final int matchingRules, final int index) {
+    private static int tenantStride(final int matchingRules) {
+        // A unit stride is coprime to every tenant count, even when the count is a multiple of 97.
+        return (matchingRules - 1) % TENANT_STRIDE == 0 ? 1 : TENANT_STRIDE;
+    }
+
+    private static MatchSample sampleFor(final int matchingRules, final int index, final int stride) {
         if (matchingRules <= 0) {
             return new MatchSample("/test", null, "");
         }
         int group = index / (MIXED_CONDITIONS ? MIXED_CASES : 2);
         int tenantCount = matchingRules - 1;
-        // The prime stride repeats a subset when it divides the tenant count.
-        int stride = tenantCount % TENANT_STRIDE == 0 ? 1 : TENANT_STRIDE;
         String tenant = "tenant-" + (1 + ((long) group * stride) % tenantCount);
         if (!MIXED_CONDITIONS) {
             return index % 2 == 0 ? new MatchSample("/test", null, "fallback") : new MatchSample("/test", tenant, tenant);
