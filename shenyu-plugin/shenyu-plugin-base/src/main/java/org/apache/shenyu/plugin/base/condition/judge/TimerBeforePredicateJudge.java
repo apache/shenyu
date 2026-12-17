@@ -23,6 +23,7 @@ import org.apache.shenyu.spi.Join;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
+import java.time.format.DateTimeParseException;
 
 /**
  * Timer before predicate judge.
@@ -36,6 +37,15 @@ public class TimerBeforePredicateJudge implements PredicateJudge {
         if (!StringUtils.hasLength(paramName)) {
             return LocalDateTime.now().isBefore(DateUtils.parseLocalDateTime(conditionData.getParamValue().trim()));
         }
-        return DateUtils.parseLocalDateTime(realData).isBefore(DateUtils.parseLocalDateTime(conditionData.getParamValue().trim()));
+        if (!StringUtils.hasLength(realData)) {
+            // PredicateJudgeFactory answers a blank request value before a judge runs; a direct caller gets the same
+            return false;
+        }
+        LocalDateTime configuredTime = DateUtils.parseLocalDateTime(conditionData.getParamValue().trim());
+        try {
+            return DateUtils.parseLocalDateTime(realData).isBefore(configuredTime);
+        } catch (DateTimeParseException e) {
+            return false;
+        }
     }
 }

@@ -22,6 +22,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.ShenyuAiMessage;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.ShenyuAiRequest;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiUpstreamUsageTap;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import reactor.core.publisher.Flux;
@@ -52,9 +53,33 @@ public final class OpenAiChat implements AiProxyProtocol {
 
     private static final String FIELD_MAX_COMPLETION_TOKENS = "max_completion_tokens";
 
+    private static final String FIELD_TEMPERATURE = "temperature";
+
+    private final AiStreamCompletionProperties.Mode completionMode;
+
+    public OpenAiChat() {
+        this(AiStreamCompletionProperties.Mode.COMPATIBILITY);
+    }
+
+    public OpenAiChat(final AiStreamCompletionProperties.Mode completionMode) {
+        this.completionMode = Objects.requireNonNull(completionMode);
+    }
+
     @Override
     public String name() {
         return NAME;
+    }
+
+    @Override
+    public AiProtocolResponseInspector responseInspector() {
+        return (response, observation, stream) -> new AiUpstreamUsageTap(
+                observation, response.getHeaders(), stream,
+                response.getStatusCode() >= 200 && response.getStatusCode() < 300).attach(response);
+    }
+
+    @Override
+    public boolean isExactResponseCacheCompatible() {
+        return true;
     }
 
     @Override
@@ -83,6 +108,42 @@ public final class OpenAiChat implements AiProxyProtocol {
         request.setMessages(readMessages(payload));
 
         return request;
+    }
+
+    @Override
+    public ObjectNode prepareOutgoingRequest(final ObjectNode payload, final AiProtocolRequestOverrides overrides) {
+        Objects.requireNonNull(payload, "OpenAI Chat payload is required");
+        Objects.requireNonNull(overrides, "OpenAI Chat request overrides are required");
+        if (Objects.nonNull(overrides.temperature())) {
+            payload.put(FIELD_TEMPERATURE, overrides.temperature());
+        }
+        if (Objects.nonNull(overrides.maxTokens())) {
+            if (overrides.maxTokens() <= 0) {
+                throw new IllegalArgumentException("AI maxTokens must be positive");
+            }
+            payload.remove(FIELD_MAX_TOKENS);
+            payload.remove(FIELD_MAX_COMPLETION_TOKENS);
+            payload.put(FIELD_MAX_TOKENS, overrides.maxTokens());
+        }
+        if (overrides.streamUsage() && payload.path(FIELD_STREAM).asBoolean()) {
+            enableStreamUsage(payload);
+        }
+        return payload;
+    }
+
+    private void enableStreamUsage(final ObjectNode payload) {
+        JsonNode current = payload.get("stream_options");
+        ObjectNode streamOptions;
+        if (Objects.isNull(current) || current.isNull()) {
+            streamOptions = payload.putObject("stream_options");
+        } else if (current.isObject()) {
+            streamOptions = (ObjectNode) current;
+        } else {
+            throw new ShenyuException("OpenAI Chat field 'stream_options' must be an object");
+        }
+        if (!streamOptions.has("include_usage")) {
+            streamOptions.put("include_usage", true);
+        }
     }
 
     private void validateRequest(
@@ -250,6 +311,6 @@ public final class OpenAiChat implements AiProxyProtocol {
         Map<String, List<String>> headers = new LinkedHashMap<>(response.getHeaders());
         headers.keySet().removeIf(name -> name.equalsIgnoreCase("Content-Length") || name.equalsIgnoreCase("Content-Type"));
         headers.put("Content-Type", List.of("text/event-stream"));
-        return new AiUpstreamResponse(response.getStatusCode(), headers, OpenAiChatSse.encode(response.getBody()));
+        return new AiUpstreamResponse(response.getStatusCode(), headers, OpenAiChatSse.encode(response.getBody(), completionMode));
     }
 }

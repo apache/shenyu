@@ -55,6 +55,8 @@ public class WebSocketUpstreamDataHandler extends AbstractDiscoveryUpstreamDataH
                     .weight(u.getWeight())
                     .warmup(props.getWarmup())
                     .healthCheckEnabled(props.isHealthCheckEnabled())
+                    .draining(props.isDraining())
+                    .ready(props.isReady())
                     .status(0 == u.getStatus())
                     .timestamp(Optional.ofNullable(u.getDateCreated()).map(Timestamp::getTime).orElse(System.currentTimeMillis()))
                     .build();
@@ -68,7 +70,7 @@ public class WebSocketUpstreamDataHandler extends AbstractDiscoveryUpstreamDataH
 
     @Override
     protected void submitUpstreamData(final String selectorId, final List<Upstream> upstreamList) {
-        UpstreamCacheManager.getInstance().submit(selectorId, upstreamList);
+        UpstreamCacheManager.getInstance().submitDiscovery(selectorId, upstreamList);
     }
 
     @Override

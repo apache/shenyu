@@ -52,7 +52,11 @@ public final class RemoteCatalogLifecycle {
 
     private final List<String> cleanupFailures = new ArrayList<>();
 
+    private final Set<RemoteMcpEndpoint> cleanupQuarantine = Collections.newSetFromMap(new IdentityHashMap<>());
+
     private final int maxGenerations;
+
+    private final boolean resourcesEnabled;
 
     private final int refreshConcurrency;
 
@@ -69,7 +73,16 @@ public final class RemoteCatalogLifecycle {
      * @param maxGenerations trusted maxGenerations value
      */
     public RemoteCatalogLifecycle(final int maxGenerations) {
-        this(maxGenerations, 1);
+        this(maxGenerations, 1, false);
+    }
+
+    /**
+     * Remote Catalog Lifecycle with serialized refresh.
+     * @param maxGenerations trusted generation budget
+     * @param resourcesEnabled opt in to resource discovery
+     */
+    public RemoteCatalogLifecycle(final int maxGenerations, final boolean resourcesEnabled) {
+        this(maxGenerations, 1, resourcesEnabled);
     }
 
     /**
@@ -78,6 +91,16 @@ public final class RemoteCatalogLifecycle {
      * @param refreshConcurrency bounded parallel target refresh; 1 retains the historical serialized discovery
      */
     public RemoteCatalogLifecycle(final int maxGenerations, final int refreshConcurrency) {
+        this(maxGenerations, refreshConcurrency, false);
+    }
+
+    /**
+     * Remote Catalog Lifecycle with independent refresh and resource discovery settings.
+     * @param maxGenerations trusted generation budget
+     * @param refreshConcurrency bounded parallel target refresh, from 1 to 8
+     * @param resourcesEnabled opt in to resource discovery
+     */
+    public RemoteCatalogLifecycle(final int maxGenerations, final int refreshConcurrency, final boolean resourcesEnabled) {
         if (maxGenerations < 2 || maxGenerations > 16) {
             throw new IllegalArgumentException("Generation budget");
         }
@@ -85,6 +108,7 @@ public final class RemoteCatalogLifecycle {
             throw new IllegalArgumentException("Refresh concurrency budget");
         }
         this.maxGenerations = maxGenerations;
+        this.resourcesEnabled = resourcesEnabled;
         this.refreshConcurrency = refreshConcurrency;
     }
 
@@ -145,7 +169,7 @@ public final class RemoteCatalogLifecycle {
                     .timeout(Duration.ofSeconds(5))
                     .map(directory -> {
                         synchronized (lock) {
-                            if (closed || candidate.retired || !stillCurrent.getAsBoolean() || !cleanupFailures.isEmpty()) {
+                            if (closed || candidate.retired || !stillCurrent.getAsBoolean()) {
                                 throw new CatalogUnavailableException();
                             }
                             candidate.directory = directory;
@@ -165,7 +189,7 @@ public final class RemoteCatalogLifecycle {
             if (!stillCurrent.getAsBoolean()) {
                 return null;
             }
-            if (closed || Objects.nonNull(updatingGeneration) || !cleanupFailures.isEmpty() || generations.size() >= maxGenerations) {
+            if (closed || Objects.nonNull(updatingGeneration) || generations.size() >= maxGenerations || cleanupQuarantine.size() >= 16) {
                 throw new CatalogUnavailableException();
             }
             Generation candidate = new Generation(++sequence);
@@ -190,7 +214,7 @@ public final class RemoteCatalogLifecycle {
                 Mono.defer(() -> {
                     RemoteMcpEndpoint client;
                     synchronized (lock) {
-                        if (closed || candidate.retired || !generations.contains(candidate) || !cleanupFailures.isEmpty()) {
+                        if (closed || candidate.retired || !generations.contains(candidate)) {
                             return Mono.error(new CatalogUnavailableException());
                         }
                         // Managed factories are local, non-blocking constructors; allocation and ownership are atomic.
@@ -202,13 +226,27 @@ public final class RemoteCatalogLifecycle {
                         if (owners.containsKey(client)) {
                             return Mono.error(new IllegalStateException("Client already owned"));
                         }
+                        if (cleanupQuarantine.contains(client)) {
+                            return Mono.error(new IllegalStateException("Quarantined client reuse"));
+                        }
                         candidate.clients.add(client);
                         owners.put(client, candidate);
+                        client.recoveryGuard(() -> {
+                            synchronized (lock) {
+                                return !closed && !candidate.retired && generations.contains(candidate);
+                            }
+                        });
                     }
                     return client
                         .initialize()
                         .switchIfEmpty(Mono.error(new IllegalStateException("Empty handshake")))
-                        .map(ignored -> new RemoteToolDirectory.Target(config.name(), client::listTools, client::callTool, client::callRaw));
+                        .map(handshake -> {
+                            RemoteResourceDirectory.Target resources = resourcesEnabled && Objects.nonNull(handshake.capabilities().resources())
+                                    ? new RemoteResourceDirectory.Target(config.name(), client::listResources, client::listResourceTemplates, client::readResource) : null;
+                            Function<String, Mono<McpSchema.ListToolsResult>> tools = Objects.nonNull(handshake.capabilities().tools())
+                                    ? client::listTools : ignored -> Mono.just(new McpSchema.ListToolsResult(List.of(), null));
+                            return new RemoteToolDirectory.Target(config.name(), tools, client::callTool, client::callRaw, resources);
+                        });
                 }),
                 refreshConcurrency
             )
@@ -326,10 +364,14 @@ public final class RemoteCatalogLifecycle {
                                 client ->
                                     Mono.defer(client::closeGracefully)
                                         .timeout(Duration.ofSeconds(2))
+                                        .retry(1)
                                         .onErrorResume(error -> {
                                             synchronized (lock) {
                                                 generation.cleanupFailed = true;
-                                                cleanupFailures.add("generation " + generation.version + ": " + error.getClass().getSimpleName());
+                                                if (cleanupFailures.size() < 16) {
+                                                    cleanupFailures.add("generation " + generation.version + ": " + error.getClass().getSimpleName());
+                                                }
+                                                cleanupQuarantine.add(client);
                                             }
                                             return Mono.empty();
                                         }),
@@ -338,13 +380,10 @@ public final class RemoteCatalogLifecycle {
                             .then()
                             .doOnTerminate(() -> {
                                 synchronized (lock) {
-                                    // Failed closes stay quarantined and consume budget, never silently reused.
-                                    if (!generation.cleanupFailed) {
-                                        generations.remove(generation);
-                                        for (RemoteMcpEndpoint client : clients) {
-                                            owners.remove(client);
-                                        }
-                                    }
+                                    // A failed close stays quarantined, but successful siblings and the completed
+                                    // generation are released so one endpoint cannot consume the whole budget.
+                                    generations.remove(generation);
+                                    owners.keySet().removeAll(clients);
                                     signalDrain();
                                 }
                             })
@@ -386,8 +425,11 @@ public final class RemoteCatalogLifecycle {
      */
     public Diagnostics diagnosticsState() {
         synchronized (lock) {
-            return new Diagnostics(closed, Objects.nonNull(updatingGeneration), generations.size(), owners.size(),
-                    generations.stream().mapToInt(g -> g.references).sum(), Objects.isNull(current) ? 0L : current.version, cleanupFailures);
+            return new Diagnostics(closed, Objects.nonNull(updatingGeneration), generations.size(), owners.size() + cleanupQuarantine.size(),
+                    generations.stream().mapToInt(g -> g.references).sum(),
+                    generations.stream().flatMap(g -> g.clients.stream()).mapToInt(RemoteMcpEndpoint::pending).sum()
+                            + cleanupQuarantine.stream().mapToInt(RemoteMcpEndpoint::pending).sum(),
+                    Objects.isNull(current) ? 0L : current.version, cleanupFailures);
         }
     }
 
@@ -437,15 +479,31 @@ public final class RemoteCatalogLifecycle {
                 signalDrain();
             }
             return closeIdle()
+                .then(Mono.defer(this::retryQuarantined))
                 .then(
                     Mono.defer(() -> {
                         synchronized (lock) {
-                            return cleanupFailures.isEmpty() ? drained.asMono() : Mono.error(new IllegalStateException("Client cleanup failed"));
+                            return cleanupQuarantine.isEmpty()
+                                    ? drained.asMono()
+                                    : Mono.error(new IllegalStateException("Client cleanup failed"));
                         }
                     })
                 )
                 .timeout(Duration.ofSeconds(6));
         });
+    }
+
+    private Mono<Void> retryQuarantined() {
+        List<RemoteMcpEndpoint> clients;
+        synchronized (lock) {
+            clients = List.copyOf(cleanupQuarantine);
+        }
+        return Flux.fromIterable(clients).flatMap(client -> Mono.defer(client::closeGracefully)
+                .timeout(Duration.ofSeconds(2)).doOnSuccess(ignored -> {
+                    synchronized (lock) {
+                        cleanupQuarantine.remove(client);
+                    }
+                }).onErrorComplete(), 8).then();
     }
 
     private void signalDrain() {
@@ -455,7 +513,7 @@ public final class RemoteCatalogLifecycle {
     }
 
     /** Immutable lifecycle diagnostics; map export is retained for existing management consumers. */
-    public record Diagnostics(boolean closed, boolean updating, int generations, int clients, int references,
+    public record Diagnostics(boolean closed, boolean updating, int generations, int clients, int references, int pending,
                               long currentVersion, List<String> cleanupFailures) {
         public Diagnostics {
             cleanupFailures = List.copyOf(cleanupFailures);
@@ -467,7 +525,7 @@ public final class RemoteCatalogLifecycle {
          */
         public Map<String, Object> toMap() {
             return Map.of("closed", closed, "updating", updating, "generations", generations, "clients", clients,
-                    "references", references, "currentVersion", currentVersion, "cleanupFailures", cleanupFailures);
+                    "references", references, "pending", pending, "currentVersion", currentVersion, "cleanupFailures", cleanupFailures);
         }
     }
 

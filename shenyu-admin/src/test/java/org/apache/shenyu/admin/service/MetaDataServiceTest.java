@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.service;
 
 import com.google.common.collect.Lists;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.MetaDataMapper;
 import org.apache.shenyu.admin.mapper.NamespaceMapper;
 import org.apache.shenyu.admin.model.dto.MetaDataDTO;
@@ -34,11 +35,17 @@ import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
+import org.apache.shiro.authz.UnauthorizedException;
+import org.apache.shiro.subject.Subject;
+import org.apache.shiro.util.ThreadContext;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -50,21 +57,26 @@ import org.springframework.context.ApplicationEventPublisher;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Objects;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -98,6 +110,9 @@ public final class MetaDataServiceTest {
     @Mock
     private NamespaceMapper namespaceMapper;
 
+    @Mock
+    private Subject subject;
+
     @BeforeAll
     public static void beforeClass() {
         loggerSpy = spy(LoggerFactory.getLogger(MetaDataServiceImpl.class));
@@ -110,6 +125,16 @@ public final class MetaDataServiceTest {
         loggerFactoryMockedStatic.close();
     }
 
+    @BeforeEach
+    public void setUp() {
+        ThreadContext.bind(subject);
+    }
+
+    @AfterEach
+    public void tearDown() {
+        ThreadContext.unbindSubject();
+    }
+
     /**
      * Test case for saveOrUpdateMetaData().
      */
@@ -120,6 +145,28 @@ public final class MetaDataServiceTest {
     }
 
     /**
+     * Test case for re-registering disabled metadata keeps it disabled on the gateway.
+     */
+    @Test
+    public void testSaveOrUpdateMetaDataKeepsExistingEnabledStatus() {
+        MetaDataDO exist = MetaDataDO.builder().id("1").enabled(false).namespaceId(SYS_DEFAULT_NAMESPACE_ID).build();
+        MetaDataRegisterDTO registerDTO = new MetaDataRegisterDTO();
+        registerDTO.setPath("/svc/m1");
+        registerDTO.setEnabled(true);
+
+        metaDataService.saveOrUpdateMetaData(exist, registerDTO);
+
+        ArgumentCaptor<MetaDataDO> doCaptor = ArgumentCaptor.forClass(MetaDataDO.class);
+        verify(metaDataMapper).update(doCaptor.capture());
+        Assertions.assertFalse(doCaptor.getValue().getEnabled());
+        ArgumentCaptor<DataChangedEvent> captor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(captor.capture());
+        List<?> source = (List<?>) captor.getValue().getSource();
+        Assertions.assertEquals(1, source.size());
+        Assertions.assertFalse(((MetaData) source.get(0)).getEnabled());
+    }
+
+    /**
      * Test case for createOrUpdate.<br>
      * Note that the following methods have dependencies before and after.
      */
@@ -127,6 +174,218 @@ public final class MetaDataServiceTest {
     public void testCreateOrUpdate() {
         testCreateOrUpdateForInsert();
         testCreateOrUpdateForUpdate();
+    }
+
+    /**
+     * Test case for an add-only subject creating metadata with a blank id.
+     */
+    @Test
+    public void testAddOnlyPermissionAllowsCreateWithBlankId() {
+        MetaDataDTO dto = new MetaDataDTO();
+        dto.setId(" ");
+        dto.setPath("path");
+        dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        when(metaDataMapper.pathExisted("path", SYS_DEFAULT_NAMESPACE_ID)).thenReturn(null);
+        when(metaDataMapper.insert(any())).thenReturn(1);
+
+        assertEquals(ShenyuResultMessage.CREATE_SUCCESS, metaDataService.createOrUpdate(dto));
+
+        verify(subject).checkPermission("system:meta:add");
+        verify(subject, never()).checkPermission("system:meta:edit");
+        verify(metaDataMapper).insert(any());
+    }
+
+
+    /**
+     * A path change must publish a DELETE for the old path so path-based sync
+     * centers remove the stale node.
+     */
+    @Test
+    public void testPathChangePublishesDeleteForOldPath() {
+        MetaDataDTO dto = new MetaDataDTO();
+        dto.setId("id");
+        dto.setPath("/a/y");
+        dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        MetaDataDO before = MetaDataDO.builder().id("id").path("/a/x").enabled(true).build();
+        when(metaDataMapper.pathExistedExclude("/a/y", SYS_DEFAULT_NAMESPACE_ID, Collections.singletonList("id"))).thenReturn(null);
+        when(metaDataMapper.selectById("id")).thenReturn(before);
+        when(metaDataMapper.update(any())).thenReturn(1);
+
+        metaDataService.createOrUpdate(dto);
+
+        final org.mockito.ArgumentCaptor<DataChangedEvent> eventCaptor =
+                org.mockito.ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher, org.mockito.Mockito.times(2)).publishEvent(eventCaptor.capture());
+        final DataChangedEvent deleteEvent = eventCaptor.getAllValues().stream()
+                .filter(e -> Objects.nonNull(e.getSource()) && e.getSource().size() == 1
+                        && e.getSource().get(0) instanceof MetaData
+                        && "/a/x".equals(((MetaData) e.getSource().get(0)).getPath()))
+                .findFirst().orElse(null);
+        assertNotNull(deleteEvent, "a DELETE event for the old path must be published");
+        final MetaData removed = (MetaData) deleteEvent.getSource().get(0);
+        org.junit.jupiter.api.Assertions.assertEquals("/a/x", removed.getPath(), "the DELETE must carry the old path");
+    }
+
+    /**
+     * Test case for an edit-only subject updating existing metadata.
+     */
+    @Test
+    public void testEditOnlyPermissionAllowsUpdate() {
+        MetaDataDTO dto = new MetaDataDTO();
+        dto.setId("id");
+        dto.setPath("path");
+        dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        MetaDataDO current = MetaDataDO.builder().id("id").enabled(true).build();
+        when(metaDataMapper.pathExistedExclude("path", SYS_DEFAULT_NAMESPACE_ID, Collections.singletonList("id"))).thenReturn(null);
+        when(metaDataMapper.selectById("id")).thenReturn(current);
+        when(metaDataMapper.update(any())).thenReturn(1);
+
+        assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, metaDataService.createOrUpdate(dto));
+
+        verify(subject).checkPermission("system:meta:edit");
+        verify(subject, never()).checkPermission("system:meta:add");
+        verify(metaDataMapper).update(any());
+    }
+
+    /**
+     * Test case for an edit-only subject attempting to create metadata.
+     */
+    @Test
+    public void testEditOnlyPermissionCannotCreate() {
+        MetaDataDTO dto = new MetaDataDTO();
+        doThrow(new UnauthorizedException()).when(subject).checkPermission("system:meta:add");
+
+        assertThrows(UnauthorizedException.class, () -> metaDataService.createOrUpdate(dto));
+
+        verifyNoInteractions(metaDataMapper, eventPublisher, publisher);
+    }
+
+    /**
+     * Test case for an add-only subject attempting to update a missing metadata id.
+     */
+    @Test
+    public void testAddOnlyPermissionCannotUpdateMissingMetadata() {
+        MetaDataDTO dto = new MetaDataDTO();
+        dto.setId("missing");
+        doThrow(new UnauthorizedException()).when(subject).checkPermission("system:meta:edit");
+
+        assertThrows(UnauthorizedException.class, () -> metaDataService.createOrUpdate(dto));
+
+        verifyNoInteractions(metaDataMapper, eventPublisher, publisher);
+    }
+
+    /**
+     * Test case for a subject without either metadata write permission.
+     */
+    @Test
+    public void testNoPermissionRejectsCreateAndUpdate() {
+        doThrow(new UnauthorizedException()).when(subject).checkPermission(anyString());
+        MetaDataDTO create = new MetaDataDTO();
+        MetaDataDTO update = new MetaDataDTO();
+        update.setId("id");
+
+        assertThrows(UnauthorizedException.class, () -> metaDataService.createOrUpdate(create));
+        assertThrows(UnauthorizedException.class, () -> metaDataService.createOrUpdate(update));
+
+        verifyNoInteractions(metaDataMapper, eventPublisher, publisher);
+    }
+
+    /**
+     * Test case for update publishes sibling methods whose rpc_ext changed.
+     */
+    @Test
+    public void testUpdatePublishesSiblingRpcExtChanges() {
+        final String newRpcExt = "{\"timeout\":3000}";
+        MetaDataDTO dto = new MetaDataDTO();
+        dto.setId("id1");
+        dto.setPath("/svc/m1");
+        dto.setServiceName("svc");
+        dto.setMethodName("m1");
+        dto.setRpcExt(newRpcExt);
+        dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        MetaDataDO current = MetaDataDO.builder().id("id1").path("/svc/m1").serviceName("svc").methodName("m1")
+                .rpcExt("{}").enabled(true).namespaceId(SYS_DEFAULT_NAMESPACE_ID).build();
+        MetaDataDO staleSibling = MetaDataDO.builder().id("id2").path("/svc/m2").serviceName("svc").methodName("m2")
+                .rpcExt("{}").enabled(true).namespaceId(SYS_DEFAULT_NAMESPACE_ID).build();
+        MetaDataDO syncedSibling = MetaDataDO.builder().id("id3").path("/svc/m3").serviceName("svc").methodName("m3")
+                .rpcExt(newRpcExt).enabled(true).namespaceId(SYS_DEFAULT_NAMESPACE_ID).build();
+        when(metaDataMapper.pathExistedExclude("/svc/m1", SYS_DEFAULT_NAMESPACE_ID, Collections.singletonList("id1"))).thenReturn(null);
+        when(metaDataMapper.selectById("id1")).thenReturn(current);
+        when(metaDataMapper.update(any())).thenReturn(1);
+        when(metaDataMapper.findByServiceNameAndMethodAndNamespaceId("svc", null, SYS_DEFAULT_NAMESPACE_ID))
+                .thenReturn(Arrays.asList(current, staleSibling, syncedSibling));
+
+        assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, metaDataService.createOrUpdate(dto));
+
+        verify(metaDataMapper, times(2)).update(any());
+        ArgumentCaptor<DataChangedEvent> captor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(captor.capture());
+        List<?> source = (List<?>) captor.getValue().getSource();
+        List<String> paths = source.stream().map(o -> ((MetaData) o).getPath()).collect(Collectors.toList());
+        Assertions.assertEquals(Arrays.asList("/svc/m1", "/svc/m2"), paths);
+        source.forEach(o -> Assertions.assertEquals(newRpcExt, ((MetaData) o).getRpcExt()));
+    }
+
+    /**
+     * Test case for no events when the current metadata update returns zero.
+     */
+    @Test
+    public void testUpdateDoesNotPublishWhenCurrentUpdateReturnsZero() {
+        MetaDataDTO dto = new MetaDataDTO();
+        dto.setId("id1");
+        dto.setPath("/svc/m1");
+        dto.setServiceName("svc");
+        dto.setMethodName("m1");
+        dto.setRpcExt("{\"timeout\":3000}");
+        dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        MetaDataDO current = MetaDataDO.builder().id("id1").path("/svc/m1").serviceName("svc").methodName("m1")
+                .rpcExt("{}").enabled(true).namespaceId(SYS_DEFAULT_NAMESPACE_ID).build();
+        when(metaDataMapper.pathExistedExclude("/svc/m1", SYS_DEFAULT_NAMESPACE_ID, Collections.singletonList("id1"))).thenReturn(null);
+        when(metaDataMapper.selectById("id1")).thenReturn(current);
+        when(metaDataMapper.update(any())).thenReturn(0);
+
+        metaDataService.createOrUpdate(dto);
+
+        verify(metaDataMapper).update(any());
+        verify(metaDataMapper, never()).findByServiceNameAndMethodAndNamespaceId(any(), any(), any());
+        verifyNoInteractions(eventPublisher, publisher);
+    }
+
+    /**
+     * Test case for excluding a sibling whose metadata update returns zero from the event.
+     */
+    @Test
+    public void testUpdateDoesNotPublishSiblingWhenUpdateReturnsZero() {
+        final String newRpcExt = "{\"timeout\":3000}";
+        MetaDataDTO dto = new MetaDataDTO();
+        dto.setId("id1");
+        dto.setPath("/svc/m1");
+        dto.setServiceName("svc");
+        dto.setMethodName("m1");
+        dto.setRpcExt(newRpcExt);
+        dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        MetaDataDO current = MetaDataDO.builder().id("id1").path("/svc/m1").serviceName("svc").methodName("m1")
+                .rpcExt("{}").enabled(true).namespaceId(SYS_DEFAULT_NAMESPACE_ID).build();
+        MetaDataDO sibling = MetaDataDO.builder().id("id2").path("/svc/m2").serviceName("svc").methodName("m2")
+                .rpcExt("{}").enabled(true).namespaceId(SYS_DEFAULT_NAMESPACE_ID).build();
+        when(metaDataMapper.pathExistedExclude("/svc/m1", SYS_DEFAULT_NAMESPACE_ID, Collections.singletonList("id1"))).thenReturn(null);
+        when(metaDataMapper.selectById("id1")).thenReturn(current);
+        when(metaDataMapper.update(any())).thenReturn(1, 0);
+        when(metaDataMapper.findByServiceNameAndMethodAndNamespaceId("svc", null, SYS_DEFAULT_NAMESPACE_ID))
+                .thenReturn(Arrays.asList(current, sibling));
+
+        metaDataService.createOrUpdate(dto);
+
+        verify(metaDataMapper, times(2)).update(any());
+        verify(publisher).onUpdated(any(MetaDataDO.class), any(MetaDataDO.class));
+        ArgumentCaptor<DataChangedEvent> captor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(captor.capture());
+        List<?> source = captor.getValue().getSource();
+        Assertions.assertEquals(1, source.size());
+        MetaData changed = (MetaData) source.get(0);
+        Assertions.assertEquals("id1", changed.getId());
+        Assertions.assertEquals("/svc/m1", changed.getPath());
+        Assertions.assertEquals(newRpcExt, changed.getRpcExt());
     }
 
     /**
@@ -291,6 +550,79 @@ public final class MetaDataServiceTest {
     }
 
     @Test
+    public void testImportDataSkipsDuplicatePathsWithinBatch() {
+        when(metaDataMapper.selectAll()).thenReturn(Collections.emptyList());
+        MetaDataDTO first = createImportMetaDataDTO("id1", "/order/create");
+        MetaDataDTO second = createImportMetaDataDTO("id2", "/user/info");
+        MetaDataDTO duplicate = createImportMetaDataDTO("id3", "/order/create");
+        List<MetaDataDTO> metaDataDTOList = Lists.newArrayList(first, second, duplicate);
+        when(metaDataMapper.pathExisted("/order/create", SYS_DEFAULT_NAMESPACE_ID))
+                .thenReturn(null)
+                .thenReturn(true);
+        when(metaDataMapper.pathExisted("/user/info", SYS_DEFAULT_NAMESPACE_ID))
+                .thenReturn(null);
+        given(metaDataMapper.insert(any())).willReturn(1);
+
+        ConfigImportResult result = metaDataService.importData(metaDataDTOList);
+
+        assertNotNull(result);
+        Assertions.assertEquals(2, result.getSuccessCount());
+        Assertions.assertEquals("import fail meta: /order/create", result.getFailMessage());
+        verify(metaDataMapper, times(2)).insert(any(MetaDataDO.class));
+    }
+
+    @Test
+    public void testImportDataDoesNotCountFailedInsert() {
+        when(metaDataMapper.selectAll()).thenReturn(Collections.emptyList());
+        MetaDataDTO item = createImportMetaDataDTO("id1", "/order/create");
+        when(metaDataMapper.pathExisted("/order/create", SYS_DEFAULT_NAMESPACE_ID)).thenReturn(null);
+        given(metaDataMapper.insert(any())).willReturn(0);
+
+        ConfigImportResult result = metaDataService.importData(Collections.singletonList(item));
+
+        assertNotNull(result);
+        Assertions.assertEquals(0, result.getSuccessCount());
+    }
+
+    @Test
+    public void testImportDataAllowsSamePathAcrossDifferentNamespaces() {
+        MetaDataDO existingOtherNamespace = MetaDataDO.builder()
+                .id("existing")
+                .appName("appName")
+                .path("/order/create")
+                .namespaceId("ns-existing")
+                .build();
+        when(metaDataMapper.selectAll()).thenReturn(Collections.singletonList(existingOtherNamespace));
+        MetaDataDTO firstNamespace = createImportMetaDataDTO("id1", "/order/create", "ns-1");
+        MetaDataDTO secondNamespace = createImportMetaDataDTO("id2", "/order/create", "ns-2");
+        MetaDataDTO duplicateFirstNamespace = createImportMetaDataDTO("id3", "/order/create", "ns-1");
+        List<MetaDataDTO> metaDataDTOList = Lists.newArrayList(firstNamespace, secondNamespace, duplicateFirstNamespace);
+        when(metaDataMapper.pathExisted("/order/create", "ns-1")).thenReturn(null);
+        when(metaDataMapper.pathExisted("/order/create", "ns-2")).thenReturn(null);
+        given(metaDataMapper.insert(any())).willReturn(1);
+
+        ConfigImportResult result = metaDataService.importData(metaDataDTOList);
+
+        assertNotNull(result);
+        Assertions.assertEquals(2, result.getSuccessCount());
+        Assertions.assertEquals("import fail meta: /order/create", result.getFailMessage());
+        verify(metaDataMapper, times(2)).insert(any(MetaDataDO.class));
+    }
+
+    private MetaDataDTO createImportMetaDataDTO(final String id, final String path) {
+        return createImportMetaDataDTO(id, path, SYS_DEFAULT_NAMESPACE_ID);
+    }
+
+    private MetaDataDTO createImportMetaDataDTO(final String id, final String path, final String namespaceId) {
+        MetaDataDTO dto = new MetaDataDTO();
+        dto.setId(id);
+        dto.setAppName("appName");
+        dto.setPath(path);
+        dto.setNamespaceId(namespaceId);
+        return dto;
+    }
+
+    @Test
     public void testFindByPath() {
         final MetaDataDO metaDataDO1 = MetaDataDO.builder()
                 .id("id1")
@@ -425,13 +757,13 @@ public final class MetaDataServiceTest {
         metaDataDTO1.setAppName("appName123");
         metaDataDTO1.setPath("appName123");
         final MetaDataDTO metaDataDTO2 = new MetaDataDTO();
-        metaDataDTO1.setId("id234");
-        metaDataDTO1.setAppName("appName234");
-        metaDataDTO1.setPath("appName234");
+        metaDataDTO2.setId("id234");
+        metaDataDTO2.setAppName("appName234");
+        metaDataDTO2.setPath("appName234");
         final MetaDataDTO metaDataDTO3 = new MetaDataDTO();
-        metaDataDTO1.setId("id345");
-        metaDataDTO1.setAppName("appName345");
-        metaDataDTO1.setPath("appName345");
+        metaDataDTO3.setId("id345");
+        metaDataDTO3.setAppName("appName345");
+        metaDataDTO3.setPath("appName345");
         return Lists.newArrayList(metaDataDTO1, metaDataDTO2, metaDataDTO3);
     }
 }

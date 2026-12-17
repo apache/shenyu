@@ -107,6 +107,14 @@ public final class ExceptionHandlersTest {
     }
 
     @Test
+    public void testWrappedUnauthorizedExceptionHandler() {
+        ShenyuException shenyuException = new ShenyuAdminException(new UnauthorizedException("Permission denied"));
+        ShenyuAdminResult result = exceptionHandlersUnderTest.handleShenyuException(shenyuException);
+        Assertions.assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, result.getCode().intValue());
+        Assertions.assertEquals(ShenyuResultMessage.TOKEN_HAS_NO_PERMISSION, result.getMessage());
+    }
+
+    @Test
     public void testServerExceptionHandlerByDuplicateKeyException() {
         DuplicateKeyException duplicateKeyException = new DuplicateKeyException("Test duplicateKeyException message!");
         ShenyuAdminResult result = exceptionHandlersUnderTest.handleDuplicateKeyException(duplicateKeyException);
@@ -148,7 +156,7 @@ public final class ExceptionHandlersTest {
         when(exception.getBindingResult()).thenReturn(bindingResult);
         List<FieldError> fieldErrors = spy(Collections.emptyList());
         when(bindingResult.getFieldErrors()).thenReturn(fieldErrors);
-        ShenyuAdminResult result = exceptionHandlersUnderTest.handleMethodArgumentNotValidException(exception);
+        ShenyuAdminResult result = exceptionHandlersUnderTest.handleMethodArgumentNotValidException(exception).getBody();
         Assertions.assertEquals(result.getCode().intValue(), CommonErrorCode.ERROR);
         MatcherAssert.assertThat(result.getMessage(), containsString("Request error! invalid argument"));
     }

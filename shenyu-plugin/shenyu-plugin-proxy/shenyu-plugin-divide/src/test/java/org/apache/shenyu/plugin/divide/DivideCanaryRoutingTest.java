@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.divide;
 
+import org.apache.commons.lang3.SerializationUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
@@ -28,12 +29,16 @@ import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.api.context.CanaryContext;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
+import org.apache.shenyu.plugin.base.utils.LoadbalancerUtils;
+import org.apache.shenyu.plugin.base.utils.UpstreamLabelUtils;
+import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.apache.shenyu.plugin.divide.canary.CanaryDecision;
 import org.apache.shenyu.plugin.divide.canary.CanaryDecisionService;
 import org.apache.shenyu.plugin.divide.canary.DefaultCanaryDecisionService;
@@ -52,18 +57,26 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.io.Serializable;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -114,6 +127,135 @@ class DivideCanaryRoutingTest {
     }
 
     @Test
+    void testSyncedRuleSharesOnlyTheResolvedPartitionAcrossRequests() {
+        rule.setHandle(GsonUtils.getGson().toJson(handle));
+        new DividePluginDataHandler().handlerRule(rule);
+        Upstream canary = upstream("canary:8080", config.getCanaryLabels());
+        Upstream stable = upstream("stable:8080", config.getStableLabels());
+        UpstreamRoutingContext canaryPartition;
+        UpstreamRoutingContext stablePartition;
+        try (MockedStatic<UpstreamCacheManager> cache = cache(List.of(stable, canary))) {
+            ServerWebExchange first = exchange(null);
+            assertDomain(first, "http://canary:8080");
+            canaryPartition = first.getAttribute(UpstreamRoutingContext.ATTRIBUTE);
+            assertNotNull(canaryPartition);
+            ServerWebExchange second = exchange(null);
+            assertDomain(second, "http://canary:8080");
+            assertSame(canaryPartition, second.getAttribute(UpstreamRoutingContext.ATTRIBUTE));
+            assertNotSame(first.getAttribute(Constants.SHENYU_CANARY_CONTEXT), second.getAttribute(Constants.SHENYU_CANARY_CONTEXT));
+            when(decisions.decide(any(), anyString(), any())).thenReturn(CanaryDecision.STABLE);
+            ServerWebExchange direct = exchange(null);
+            assertDomain(direct, "http://stable:8080");
+            stablePartition = direct.getAttribute(UpstreamRoutingContext.ATTRIBUTE);
+            assertNotNull(stablePartition);
+            assertNotSame(canaryPartition, stablePartition);
+        }
+        when(decisions.decide(any(), anyString(), any())).thenReturn(CanaryDecision.CANARY);
+        try (MockedStatic<UpstreamCacheManager> cache = cache(List.of(stable))) {
+            ServerWebExchange fallback = exchange(null);
+            assertDomain(fallback, "http://stable:8080");
+            assertSame(stablePartition, fallback.getAttribute(UpstreamRoutingContext.ATTRIBUTE));
+        }
+
+        config.setCanaryLabels(Map.of("release", "next"));
+        rule.setHandle(GsonUtils.getGson().toJson(handle));
+        new DividePluginDataHandler().handlerRule(rule);
+        Upstream next = upstream("next:8080", config.getCanaryLabels());
+        List<Upstream> nodes = List.of(stable, canary, next);
+        try (MockedStatic<UpstreamCacheManager> cache = cache(nodes)) {
+            ServerWebExchange updated = exchange(null);
+            assertDomain(updated, "http://next:8080");
+            UpstreamRoutingContext newPartition = updated.getAttribute(UpstreamRoutingContext.ATTRIBUTE);
+            assertEquals(List.of(next), newPartition.filter(selector.getId(), nodes));
+            assertEquals(List.of(canary), canaryPartition.filter(selector.getId(), nodes));
+            assertTrue(canaryPartition.filter("another-selector", nodes).isEmpty());
+        }
+    }
+
+    @Test
+    void testSyncedLabelsRetainTheirSerializedForm() {
+        rule.setHandle(GsonUtils.getGson().toJson(handle));
+        new DividePluginDataHandler().handlerRule(rule);
+        CanaryConfig synced = DividePluginDataHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(rule)).getCanary();
+        assertEquals(config.getStableLabels(), SerializationUtils.roundtrip((Serializable) synced.getStableLabels()));
+        assertEquals(config.getCanaryLabels(), SerializationUtils.roundtrip((Serializable) synced.getCanaryLabels()));
+    }
+
+    @Test
+    void testDecisionServiceCanChangeSyncedLabelsWithoutChangingEarlierRequests() {
+        rule.setHandle(GsonUtils.getGson().toJson(handle));
+        new DividePluginDataHandler().handlerRule(rule);
+        Upstream east = upstream("east:8080", config.getCanaryLabels());
+        Upstream west = upstream("west:8080", Map.of("release", "canary", "region", "west"));
+        List<Upstream> nodes = List.of(east, west);
+        try (MockedStatic<UpstreamCacheManager> cache = cache(nodes)) {
+            ServerWebExchange first = exchange(null);
+            assertDomain(first, "http://east:8080");
+            plugin = new DividePlugin((exchange, ruleId, current) -> {
+                current.getCanaryLabels().put("region", "west");
+                return CanaryDecision.CANARY;
+            });
+            ServerWebExchange second = exchange(null);
+            assertDomain(second, "http://west:8080");
+            UpstreamRoutingContext before = first.getAttribute(UpstreamRoutingContext.ATTRIBUTE);
+            UpstreamRoutingContext after = second.getAttribute(UpstreamRoutingContext.ATTRIBUTE);
+            assertEquals(List.of(east), before.filter(selector.getId(), nodes));
+            assertEquals(List.of(west), after.filter(selector.getId(), nodes));
+        }
+    }
+
+    @Test
+    void testRegisteredPoolRefreshesAfterLabelOnlyDiscoveryUpdate() {
+        config.setPercentage(100);
+        config.setFallbackPolicy("STABLE");
+        rule.setHandle(GsonUtils.getGson().toJson(handle));
+        new DividePluginDataHandler().handlerRule(rule);
+        Upstream canary = upstream("moving:8080", Map.of("release", "canary", "region", "east"));
+        Upstream stable = upstream("stable:8080", Map.of("release", "stable"));
+        canary.setHealthCheckEnabled(false);
+        stable.setHealthCheckEnabled(false);
+        UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        manager.submit(selector.getId(), List.of(canary, stable));
+        assertDomain(exchange(null), "http://moving:8080");
+        Upstream moved = upstream("moving:8080", Map.of("release", "canary", "region", "west"));
+        moved.setHealthCheckEnabled(false);
+        manager.submit(selector.getId(), List.of(moved, stable));
+        assertDomain(exchange(null), "http://stable:8080");
+        manager.submit(selector.getId(), List.of());
+        ServerWebExchange empty = exchange(null);
+        StepVerifier.create(plugin.doExecute(empty, current -> Mono.empty(), selector, rule)).verifyComplete();
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, empty.getResponse().getStatusCode());
+    }
+
+    @Test
+    void testBreakerFilteringPreservesRealCachedSubset() {
+        config.setPercentage(100);
+        rule.setHandle(GsonUtils.getGson().toJson(handle));
+        new DividePluginDataHandler().handlerRule(rule);
+        Upstream blocked = upstream("cached-blocked:8080", config.getCanaryLabels());
+        Upstream available = upstream("cached-available:8080", config.getCanaryLabels());
+        blocked.setHealthCheckEnabled(false);
+        available.setHealthCheckEnabled(false);
+        UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        manager.submit(selector.getId(), List.of(blocked, available));
+        List<Upstream> snapshot = manager.findUpstreamListByLabels(selector.getId(), config.getCanaryLabels());
+        assertThrows(UnsupportedOperationException.class, snapshot::clear);
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        String key = UpstreamCircuitBreaker.buildKey(selector.getId(), blocked);
+        try {
+            for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD; i++) {
+                breaker.recordFailure(key);
+            }
+            assertDomain(exchange(null), "http://cached-available:8080");
+            assertDomain(exchange(null), "http://cached-available:8080");
+            assertSame(snapshot, manager.findUpstreamListByLabels(selector.getId(), config.getCanaryLabels()));
+            assertEquals(List.of(blocked, available), snapshot);
+        } finally {
+            breaker.reset(key);
+        }
+    }
+
+    @Test
     void testAllLabelsMustMatchAndBackendFailureDoesNotFallback() {
         Upstream canary = upstream("canary:8080", Map.of("release", "canary", "region", "east", "extra", "value"));
         Upstream wrongRegion = upstream("other:8080", Map.of("release", "canary", "region", "west"));
@@ -131,9 +273,15 @@ class DivideCanaryRoutingTest {
 
     @Test
     void testEmptyCanaryPoolFallsBackToStable() {
+        ServerWebExchange exchange = exchange(null);
         try (MockedStatic<UpstreamCacheManager> cache = cache(List.of(upstream("stable:8080", Map.of("release", "stable"))))) {
-            assertDomain(exchange(null), "http://stable:8080");
+            assertDomain(exchange, "http://stable:8080");
         }
+        CanaryContext observation = exchange.getAttribute(Constants.SHENYU_CANARY_CONTEXT);
+        assertEquals("canary", observation.getIntendedPartition());
+        assertEquals("stable", observation.getActualPartition());
+        assertEquals(CanaryContext.CANARY_POOL_EMPTY, observation.getFallbackReason());
+        assertNull(observation.getRejectReason());
     }
 
     @Test
@@ -154,9 +302,45 @@ class DivideCanaryRoutingTest {
     }
 
     @Test
-    void testNoHealthyUpstreamDoesNotDecide() {
-        assertRejected(List.of());
-        verifyNoInteractions(decisions);
+    void testNoHealthyUpstreamRecordsTheIntendedPartition() {
+        ServerWebExchange exchange = exchange(null);
+        try (MockedStatic<UpstreamCacheManager> cache = cache(List.of())) {
+            StepVerifier.create(plugin.doExecute(exchange, current -> Mono.error(new AssertionError("must reject before forwarding")), selector, rule)).verifyComplete();
+        }
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, exchange.getResponse().getStatusCode());
+        CanaryContext observation = exchange.getAttribute(Constants.SHENYU_CANARY_CONTEXT);
+        assertEquals("canary", observation.getIntendedPartition());
+        assertNull(observation.getActualPartition());
+        assertEquals(CanaryContext.STABLE_POOL_EMPTY, observation.getRejectReason());
+        assertNull(observation.getFallbackReason());
+        verify(decisions).decide(exchange, rule.getId(), config);
+    }
+
+    @Test
+    void testRoutingCallbackIsOptionalAndCannotBreakForwarding() {
+        ServerWebExchange exchange = exchange(null);
+        exchange.getAttributes().put(Constants.METRICS_CANARY, (Consumer<CanaryContext>) observation -> {
+            assertEquals("canary", observation.getActualPartition());
+            assertTrue(observation.getDecisionDurationNanos() >= 0);
+            throw new IllegalStateException("reporter unavailable");
+        });
+        try (MockedStatic<UpstreamCacheManager> cache = cache(List.of(upstream("canary:8080", Map.of("release", "canary", "region", "east"))))) {
+            assertDomain(exchange, "http://canary:8080");
+        }
+    }
+
+    @Test
+    void testFallbackWithoutASelectedUpstreamIsRejected() {
+        ServerWebExchange exchange = exchange(null);
+        try (MockedStatic<UpstreamCacheManager> cache = cache(List.of(upstream("stable:8080", Map.of("release", "stable"))));
+                MockedStatic<LoadbalancerUtils> balancing = mockStatic(LoadbalancerUtils.class)) {
+            balancing.when(() -> LoadbalancerUtils.getForExchange(any(), any(), any())).thenReturn(null);
+            StepVerifier.create(plugin.doExecute(exchange, current -> Mono.error(new AssertionError("must not forward")), selector, rule)).verifyComplete();
+        }
+        CanaryContext observation = exchange.getAttribute(Constants.SHENYU_CANARY_CONTEXT);
+        assertNull(observation.getActualPartition());
+        assertNull(observation.getFallbackReason());
+        assertEquals(CanaryContext.NO_UPSTREAM_SELECTED, observation.getRejectReason());
     }
 
     @Test
@@ -277,6 +461,11 @@ class DivideCanaryRoutingTest {
         verifyNoInteractions(chain);
         assertNull(exchange.getAttribute(Constants.HTTP_DOMAIN));
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, exchange.getResponse().getStatusCode());
+        CanaryContext observation = exchange.getAttribute(Constants.SHENYU_CANARY_CONTEXT);
+        assertNotNull(observation);
+        assertNull(observation.getActualPartition());
+        assertNull(observation.getFallbackReason());
+        assertNotNull(observation.getRejectReason());
     }
 
     private void assertDomain(final ServerWebExchange exchange, final String domain) {
@@ -286,7 +475,8 @@ class DivideCanaryRoutingTest {
 
     private MockedStatic<UpstreamCacheManager> cache(final List<Upstream> upstreams) {
         UpstreamCacheManager manager = mock(UpstreamCacheManager.class);
-        when(manager.findAllUpstreamListBySelectorId(selector.getId())).thenReturn(upstreams);
+        when(manager.findUpstreamListByLabels(eq(selector.getId()), any()))
+                .thenAnswer(invocation -> List.copyOf(UpstreamLabelUtils.filter(upstreams, invocation.getArgument(1))));
         List<Upstream> gray = upstreams.stream().filter(Upstream::isGray).toList();
         when(manager.findUpstreamListBySelectorId(selector.getId())).thenReturn(gray.isEmpty() ? upstreams : gray);
         MockedStatic<UpstreamCacheManager> cache = mockStatic(UpstreamCacheManager.class);

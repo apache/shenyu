@@ -41,6 +41,11 @@ class OpenAiResponsesTest {
     private final OpenAiResponses protocol = new OpenAiResponses();
 
     @Test
+    void doesNotSupportExactResponseCachingByDefault() {
+        assertFalse(protocol.isExactResponseCacheCompatible());
+    }
+
+    @Test
     void detectsResponsesWithoutAmbiguousChatRequests() throws Exception {
         assertEquals(OpenAiResponses.NAME, protocol.name());
         assertFalse(protocol.matches(null));
@@ -78,5 +83,21 @@ class OpenAiResponsesTest {
                 "{\"input\":\"hi\",\"max_output_tokens\":99999999999}")) {
             assertThrows(ShenyuException.class, () -> protocol.decodeRequest(body, (ObjectNode) MAPPER.readTree(body)));
         }
+    }
+
+    @Test
+    void preparesResponsesSpecificOutgoingFields() throws Exception {
+        ObjectNode payload = (ObjectNode) MAPPER.readTree("{\"input\":\"hi\",\"max_output_tokens\":10}");
+
+        ObjectNode prepared = protocol.prepareOutgoingRequest(payload,
+                new AiProtocolRequestOverrides(0.2, 32, true));
+
+        assertEquals(0.2, prepared.path("temperature").asDouble());
+        assertEquals(32, prepared.path("max_output_tokens").asInt());
+        assertFalse(prepared.has("stream"));
+        assertFalse(prepared.has("max_completion_tokens"));
+        assertFalse(prepared.has("stream_options"));
+        assertThrows(IllegalArgumentException.class, () -> protocol.prepareOutgoingRequest(payload,
+                new AiProtocolRequestOverrides(null, 0, true)));
     }
 }

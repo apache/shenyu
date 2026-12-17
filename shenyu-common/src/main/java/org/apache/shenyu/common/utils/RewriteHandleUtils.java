@@ -17,15 +17,21 @@
 
 package org.apache.shenyu.common.utils;
 
+import com.google.re2j.Pattern;
+import com.google.re2j.PatternSyntaxException;
 import org.apache.commons.lang3.StringUtils;
-
-import java.util.regex.Pattern;
-import java.util.regex.PatternSyntaxException;
 
 /**
  * The utils that tell whether a rewrite expression can be applied.
  */
 public final class RewriteHandleUtils {
+
+    /**
+     * A named-group replacement that would previously have used the legacy placeholder path.
+     */
+    public static final int GUARDED_REGEX = -2;
+
+    private static final int REGEX = -1;
 
     private static final String INVALID_REGEX = "invalid regular expression: ";
 
@@ -35,19 +41,23 @@ public final class RewriteHandleUtils {
     }
 
     /**
-     * Explain why a rewrite expression cannot be applied.
+     * Check the syntax of a regex rewrite pattern and replacement.
      *
-     * <p>The plugin expands the replacement with {@link String#replaceAll(String, String)}, so the
-     * replacement is a template in which a dollar sign references a regex group. The configured
-     * expression is validated on its own first: appending the empty alternative that makes the
-     * dry-run match would turn a trailing backslash into an escaped pipe and hide an invalid
-     * expression. The dry-run that follows only validates the replacement template. An incomplete
-     * expression and the placeholder mode, where both values contain a left brace, are always
-     * applicable because the plugin skips them or substitutes them literally.</p>
+     * <p>The plugin expands the replacement with the re2j engine, so this check compiles with
+     * re2j as well: a rule the plugin cannot apply is reported here instead of being silently
+     * skipped at request time. The replacement is a template in which a dollar sign references
+     * a regex group, and the configured expression is validated on its own first. The dry-run
+     * then prefixes an empty alternative so the replacement is parsed even when the pattern
+     * cannot match empty input. An incomplete expression or a legacy path-placeholder rule
+     * skips this regex replacement check.
+     * To reference a named regex group, use {@code ${name}}. A bare {@code {name}} can select
+     * legacy substitution when the pattern also contains braces, rather than referencing
+     * the named group.</p>
      *
      * @param regex the configured regular expression
      * @param replace the configured replacement template
-     * @return {@code null} when the plugin can apply the expression, otherwise the reason why it cannot
+     * @return {@code null} if validation finds no regex or replacement error, or does not apply to the rule;
+     *     otherwise the validation error
      */
     public static String applicabilityProblem(final String regex, final String replace) {
         if (isSkipped(regex, replace)) {
@@ -56,18 +66,39 @@ public final class RewriteHandleUtils {
         try {
             Pattern.compile(regex);
         } catch (PatternSyntaxException ex) {
-            return INVALID_REGEX + ex.getDescription();
+            return INVALID_REGEX + ex.getMessage();
         }
         try {
-            // the trailing empty alternative makes the empty input match, so the replacement is parsed too
-            Pattern.compile(regex + "|").matcher("").replaceAll(replace);
+            Pattern.compile("|" + regex).matcher("").replaceAll(replace);
             return null;
+        } catch (PatternSyntaxException ex) {
+            return INVALID_REGEX + ex.getMessage();
         } catch (IllegalArgumentException | IndexOutOfBoundsException ex) {
             return INVALID_REPLACEMENT + ex.getMessage();
         }
     }
 
+    /**
+     * Select the rewrite path and locate the start of a legacy path placeholder.
+     *
+     * @param regex the nonblank rewrite expression
+     * @param replace the nonblank replacement
+     * @return the legacy placeholder index, {@link #GUARDED_REGEX} for a named replacement
+     *     that needs a match check, or a negative value for ordinary regex replacement
+     */
+    public static int pathPlaceholderStart(final String regex, final String replace) {
+        final int start = regex.indexOf('{');
+        if (start < 0 || !replace.contains("{")) {
+            return REGEX;
+        }
+        // Legacy path rules substitute the suffix beginning at the first brace, even after a literal dollar sign.
+        if (regex.contains("(?<") && replace.contains("${") && !replace.contains(regex.substring(start))) {
+            return GUARDED_REGEX;
+        }
+        return start;
+    }
+
     private static boolean isSkipped(final String regex, final String replace) {
-        return StringUtils.isAnyBlank(regex, replace) || replace.contains("{") && regex.contains("{");
+        return StringUtils.isAnyBlank(regex, replace) || pathPlaceholderStart(regex, replace) >= 0;
     }
 }

@@ -18,17 +18,28 @@
 package org.apache.shenyu.admin.listener.http;
 
 import jakarta.servlet.AsyncContext;
+import jakarta.servlet.AsyncEvent;
 import jakarta.servlet.http.HttpServletRequest;
 import org.apache.shenyu.admin.config.properties.HttpSyncProperties;
+import org.apache.shenyu.admin.config.properties.InstanceRetentionProperties;
 import org.apache.shenyu.admin.listener.AbstractDataChangedListener;
 import org.apache.shenyu.admin.listener.ConfigDataCache;
 import org.apache.shenyu.admin.model.event.instance.InstanceInfoReportEvent;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
+import org.apache.shenyu.admin.model.vo.InstanceInfoVO;
+import org.apache.shenyu.admin.model.vo.NamespaceVO;
+import org.apache.shenyu.admin.service.AppAuthService;
+import org.apache.shenyu.admin.service.InstanceInfoService;
+import org.apache.shenyu.admin.service.NamespaceService;
+import org.apache.shenyu.admin.service.SelectorService;
+import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
+import org.apache.shenyu.admin.service.impl.InstanceCheckService;
 import org.apache.shenyu.admin.service.publish.InstanceInfoReportEventPublisher;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.InstanceTypeConstants;
 import org.apache.shenyu.common.dto.AppAuthData;
+import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.dto.PluginData;
@@ -37,6 +48,8 @@ import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
+import org.apache.shenyu.common.enums.InstanceStatusEnum;
+import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -56,6 +69,7 @@ import org.springframework.mock.web.MockHttpServletResponse;
 
 import java.io.UnsupportedEncodingException;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -64,10 +78,22 @@ import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 
 /**
  * The TestCase for {@link HttpLongPollingDataChangedListener}.
@@ -101,6 +127,7 @@ public final class HttpLongPollingDataChangedListenerTest {
     public void setUp() {
         Mockito.when(httpSyncProperties.getRefreshInterval()).thenReturn(Duration.ofSeconds(30));
         Mockito.when(httpSyncProperties.getNotifyBatchSize()).thenReturn(100);
+        Mockito.when(httpSyncProperties.getHeartbeatInterval()).thenReturn(10000L);
         Mockito.when(applicationContext.getBean(InstanceInfoReportEventPublisher.class))
                 .thenReturn(instanceInfoReportEventPublisher);
         SpringBeanUtils.getInstance().setApplicationContext(applicationContext);
@@ -224,16 +251,12 @@ public final class HttpLongPollingDataChangedListenerTest {
      * test Constructor.
      */
     @Test
-    public void testConstructor() {
+    public void testConstructor() throws Exception {
         assertNotNull(listener);
-        try {
-            Field schedulerField = HttpLongPollingDataChangedListener.class.getDeclaredField("scheduler");
-            schedulerField.setAccessible(true);
-            Object scheduler = schedulerField.get(listener);
-            assertNotNull(scheduler);
-        } catch (Exception e) {
-            // expected
-        }
+        Field schedulerField = HttpLongPollingDataChangedListener.class.getDeclaredField("scheduler");
+        schedulerField.setAccessible(true);
+        Object scheduler = schedulerField.get(listener);
+        assertNotNull(scheduler);
     }
 
     /**
@@ -243,13 +266,9 @@ public final class HttpLongPollingDataChangedListenerTest {
     public void testCompareChangedGroupInvalidParams() throws Exception {
         // Only set PLUGIN with invalid value; all other group params are null → first null triggers exception
         this.httpServletRequest.setParameter(ConfigGroupEnum.PLUGIN.name(), "invalid");
-        try {
-            invokeCompareChangedGroup(this.httpServletRequest);
-        } catch (Exception e) {
-            assertNotNull(e.getCause());
-            // The first group without a valid param will trigger the exception
-            assertNotNull(e.getCause().getMessage());
-        }
+        InvocationTargetException ex = assertThrows(InvocationTargetException.class, () -> invokeCompareChangedGroup(this.httpServletRequest));
+        // The first group without a valid param (APP_AUTH) will trigger the exception
+        assertEquals("group param invalid:null", ex.getCause().getMessage());
     }
 
     /**
@@ -262,12 +281,8 @@ public final class HttpLongPollingDataChangedListenerTest {
         setAllGroupParamsDefault(this.httpServletRequest);
         // Override PLUGIN with invalid value (only one comma-part)
         this.httpServletRequest.setParameter(ConfigGroupEnum.PLUGIN.name(), "invalid");
-        try {
-            invokeCompareChangedGroup(this.httpServletRequest);
-        } catch (Exception e) {
-            assertNotNull(e.getCause());
-            assertEquals("group param invalid:invalid", e.getCause().getMessage());
-        }
+        InvocationTargetException ex = assertThrows(InvocationTargetException.class, () -> invokeCompareChangedGroup(this.httpServletRequest));
+        assertEquals("group param invalid:invalid", ex.getCause().getMessage());
         clearAllGroupsInCache(DEFAULT_NAMESPACE);
     }
 
@@ -391,6 +406,146 @@ public final class HttpLongPollingDataChangedListenerTest {
         } finally {
             clearAllGroupsInCache(namespaceId);
             clearAllGroupsInCache(otherNamespaceId);
+        }
+    }
+
+    @Test
+    public void testFetchConfigMissingGroupLoadsOnceUnderConcurrency() throws Exception {
+        String namespaceId = "ns-concurrent-miss";
+        AtomicInteger loadCount = new AtomicInteger();
+        HttpLongPollingDataChangedListener concurrentListener = new HttpLongPollingDataChangedListener(httpSyncProperties) {
+            @Override
+            protected ConfigDataCache loadMissingGroupCache(final ConfigGroupEnum groupKey, final String ns) {
+                loadCount.incrementAndGet();
+                return putCacheIfAbsent(groupKey, List.of(), ns);
+            }
+        };
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        CountDownLatch startGate = new CountDownLatch(1);
+        try {
+            List<Future<ConfigData<?>>> futures = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                futures.add(pool.submit(() -> {
+                    startGate.await(5, TimeUnit.SECONDS);
+                    return concurrentListener.fetchConfig(ConfigGroupEnum.APP_AUTH, namespaceId);
+                }));
+            }
+            startGate.countDown();
+            for (Future<ConfigData<?>> future : futures) {
+                ConfigData<?> data = future.get(5, TimeUnit.SECONDS);
+                assertNotNull(data);
+                assertTrue(data.getData().isEmpty());
+            }
+            assertEquals(1, loadCount.get());
+        } finally {
+            pool.shutdownNow();
+            clearAllGroupsInCache(namespaceId);
+        }
+    }
+
+    @Test
+    public void testColdFetchRaceWithConcurrentSelectorUpdatePreservesNewerSnapshot() throws Exception {
+        String namespaceId = "ns-cold-fetch-selector-race";
+        HttpSyncProperties syncProperties = new HttpSyncProperties();
+        HttpLongPollingDataChangedListener target = new HttpLongPollingDataChangedListener(syncProperties);
+        AppAuthService appAuthService = Mockito.mock(AppAuthService.class);
+        SelectorService selectorService = Mockito.mock(SelectorService.class);
+        injectListenerField(target, "appAuthService", appAuthService);
+        injectListenerField(target, "selectorService", selectorService);
+
+        SelectorData oldSelector = SelectorData.builder().id("old-selector").namespaceId(namespaceId).build();
+        final SelectorData newSelector = SelectorData.builder().id("new-selector").namespaceId(namespaceId).build();
+        Mockito.when(selectorService.listAllByNamespaceId(namespaceId)).thenReturn(List.of(oldSelector));
+        target.onSelectorChanged(List.of(oldSelector), DataEventTypeEnum.CREATE);
+
+        CountDownLatch coldFetchEntered = new CountDownLatch(1);
+        CountDownLatch releaseColdFetch = new CountDownLatch(1);
+        Mockito.when(appAuthService.listAllByNamespaceId(namespaceId)).thenAnswer(invocation -> {
+            coldFetchEntered.countDown();
+            assertTrue(releaseColdFetch.await(5, TimeUnit.SECONDS));
+            return List.of();
+        });
+        Mockito.when(selectorService.listAllByNamespaceId(namespaceId)).thenReturn(List.of(newSelector));
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<ConfigData<?>> coldFetchFuture = pool.submit(() -> target.fetchConfig(ConfigGroupEnum.APP_AUTH, namespaceId));
+            assertTrue(coldFetchEntered.await(5, TimeUnit.SECONDS));
+
+            Future<?> selectorUpdateFuture = pool.submit(() ->
+                    target.onSelectorChanged(List.of(newSelector), DataEventTypeEnum.UPDATE));
+            releaseColdFetch.countDown();
+
+            ConfigData<?> authConfig = coldFetchFuture.get(5, TimeUnit.SECONDS);
+            selectorUpdateFuture.get(5, TimeUnit.SECONDS);
+
+            ConfigData<?> finalSelector = target.fetchConfig(ConfigGroupEnum.SELECTOR, namespaceId);
+            assertNotNull(authConfig);
+            assertTrue(authConfig.getData().isEmpty());
+            assertEquals(1, finalSelector.getData().size());
+            assertEquals("new-selector", ((SelectorData) finalSelector.getData().get(0)).getId());
+            Mockito.verify(selectorService, Mockito.times(2)).listAllByNamespaceId(namespaceId);
+        } finally {
+            pool.shutdownNow();
+            target.destroy();
+            clearAllGroupsInCache(namespaceId);
+        }
+    }
+
+    @Test
+    public void testCompareChangedGroupLoadsMissingCacheForExistingNamespace() throws Exception {
+        String namespaceId = "ns-longpoll-miss";
+        NamespaceService namespaceService = Mockito.mock(NamespaceService.class);
+        Mockito.when(namespaceService.findByNamespaceId(namespaceId)).thenReturn(new NamespaceVO());
+        AtomicInteger loadCount = new AtomicInteger();
+        HttpLongPollingDataChangedListener target = new HttpLongPollingDataChangedListener(httpSyncProperties) {
+            @Override
+            protected ConfigDataCache loadMissingGroupCache(final ConfigGroupEnum groupKey, final String ns) {
+                loadCount.incrementAndGet();
+                return putCacheIfAbsent(groupKey, List.of(), ns);
+            }
+        };
+        injectListenerField(target, "namespaceService", namespaceService);
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setParameter("namespaceId", namespaceId);
+        setAllGroupParamsForNamespace(request, namespaceId);
+        try {
+            List<ConfigGroupEnum> changed = invokeCompareChangedGroup(target, request);
+            assertEquals(ConfigGroupEnum.values().length, changed.size());
+            assertEquals(ConfigGroupEnum.values().length, loadCount.get());
+            invokeCompareChangedGroup(target, request);
+            assertEquals(ConfigGroupEnum.values().length, loadCount.get());
+        } finally {
+            clearAllGroupsInCache(namespaceId);
+        }
+    }
+
+    @Test
+    public void testCompareChangedGroupRejectsUnknownNamespaceWithoutPollutingCache() throws Exception {
+        String unknownNamespace = "ns-does-not-exist";
+        NamespaceService namespaceService = Mockito.mock(NamespaceService.class);
+        Mockito.when(namespaceService.findByNamespaceId(unknownNamespace)).thenReturn(null);
+        AtomicInteger loadCount = new AtomicInteger();
+        HttpLongPollingDataChangedListener target = new HttpLongPollingDataChangedListener(httpSyncProperties) {
+            @Override
+            protected ConfigDataCache loadMissingGroupCache(final ConfigGroupEnum groupKey, final String ns) {
+                loadCount.incrementAndGet();
+                return putCacheIfAbsent(groupKey, List.of(), ns);
+            }
+        };
+        injectListenerField(target, "namespaceService", namespaceService);
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setParameter("namespaceId", unknownNamespace);
+        setAllGroupParamsForNamespace(request, unknownNamespace);
+        try {
+            InvocationTargetException ex = assertThrows(InvocationTargetException.class,
+                    () -> invokeCompareChangedGroup(target, request));
+            assertTrue(ex.getTargetException() instanceof ShenyuException);
+            assertEquals("namespace is not exist", ex.getTargetException().getMessage());
+            assertEquals(0, loadCount.get());
+            assertNull(getCache().get(HttpLongPollingDataChangedListener.buildCacheKey(unknownNamespace, ConfigGroupEnum.APP_AUTH.name())));
+        } finally {
+            clearAllGroupsInCache(unknownNamespace);
         }
     }
 
@@ -636,14 +791,9 @@ public final class HttpLongPollingDataChangedListenerTest {
      */
     @Test
     public void testDataChangeTaskEmptyClients() throws Exception {
-        Class<?> dataChangeTaskClass = Class.forName("org.apache.shenyu.admin.listener.http.HttpLongPollingDataChangedListener$DataChangeTask");
-        java.lang.reflect.Constructor<?> constructor = dataChangeTaskClass.getDeclaredConstructor(
-                HttpLongPollingDataChangedListener.class, ConfigGroupEnum.class, String.class);
-        constructor.setAccessible(true);
-        Object dataChangeTask = constructor.newInstance(listener, ConfigGroupEnum.PLUGIN, "testNamespace");
-
-        Method runMethod = dataChangeTaskClass.getMethod("run");
-        runMethod.invoke(dataChangeTask);
+        HttpLongPollingDataChangedListener.DataChangeTask dataChangeTask =
+                listener.new DataChangeTask(ConfigGroupEnum.PLUGIN, "testNamespace");
+        dataChangeTask.run();
         // no exception = pass, clients map is empty for this namespace
     }
 
@@ -664,31 +814,16 @@ public final class HttpLongPollingDataChangedListenerTest {
         Mockito.when(asyncContext.getRequest()).thenReturn(req);
         Mockito.when(asyncContext.getResponse()).thenReturn(resp);
 
-        Class<?> longPollingClientClass = Class.forName(
-                "org.apache.shenyu.admin.listener.http.HttpLongPollingDataChangedListener$LongPollingClient");
-        java.lang.reflect.Constructor<?> clientCtor = longPollingClientClass.getDeclaredConstructor(
-                HttpLongPollingDataChangedListener.class, AsyncContext.class, String.class, long.class, String.class);
-        clientCtor.setAccessible(true);
-        Object client = clientCtor.newInstance(listener, asyncContext, "127.0.0.1", 1L, namespaceId);
+        HttpLongPollingDataChangedListener.LongPollingClient client =
+                listener.new LongPollingClient(asyncContext, "127.0.0.1", 1L, namespaceId);
 
-        BlockingQueue<Object> queue = new ArrayBlockingQueue<>(1024);
+        BlockingQueue<HttpLongPollingDataChangedListener.LongPollingClient> queue = new ArrayBlockingQueue<>(1024);
         queue.add(client);
+        listener.getClientsMap().put(namespaceId, queue);
 
-        Field clientsMapField = HttpLongPollingDataChangedListener.class.getDeclaredField("clientsMap");
-        clientsMapField.setAccessible(true);
-        java.util.Map<String, BlockingQueue<Object>> clientsMap =
-                (java.util.Map<String, BlockingQueue<Object>>) clientsMapField.get(listener);
-        clientsMap.put(namespaceId, queue);
-
-        Class<?> dataChangeTaskClass = Class.forName(
-                "org.apache.shenyu.admin.listener.http.HttpLongPollingDataChangedListener$DataChangeTask");
-        java.lang.reflect.Constructor<?> taskCtor = dataChangeTaskClass.getDeclaredConstructor(
-                HttpLongPollingDataChangedListener.class, ConfigGroupEnum.class, String.class);
-        taskCtor.setAccessible(true);
-        Object dataChangeTask = taskCtor.newInstance(listener, ConfigGroupEnum.PLUGIN, namespaceId);
-
-        Method runMethod = dataChangeTaskClass.getMethod("run");
-        runMethod.invoke(dataChangeTask);
+        HttpLongPollingDataChangedListener.DataChangeTask dataChangeTask =
+                listener.new DataChangeTask(ConfigGroupEnum.PLUGIN, namespaceId);
+        dataChangeTask.run();
 
         Mockito.verify(asyncContext).complete();
         clearAllGroupsInCache(DEFAULT_NAMESPACE);
@@ -706,12 +841,7 @@ public final class HttpLongPollingDataChangedListenerTest {
 
         populateAllGroupsInCache(DEFAULT_NAMESPACE, "sameMd5");
 
-        BlockingQueue<Object> queue = new ArrayBlockingQueue<>(1024);
-        Class<?> longPollingClientClass = Class.forName(
-                "org.apache.shenyu.admin.listener.http.HttpLongPollingDataChangedListener$LongPollingClient");
-        java.lang.reflect.Constructor<?> clientCtor = longPollingClientClass.getDeclaredConstructor(
-                HttpLongPollingDataChangedListener.class, AsyncContext.class, String.class, long.class, String.class);
-        clientCtor.setAccessible(true);
+        BlockingQueue<HttpLongPollingDataChangedListener.LongPollingClient> queue = new ArrayBlockingQueue<>(1024);
 
         for (int i = 0; i < 3; i++) {
             AsyncContext asyncContext = Mockito.mock(AsyncContext.class);
@@ -720,25 +850,16 @@ public final class HttpLongPollingDataChangedListenerTest {
             setAllGroupParamsDefault(req);
             Mockito.when(asyncContext.getRequest()).thenReturn(req);
             Mockito.when(asyncContext.getResponse()).thenReturn(resp);
-            Object client = clientCtor.newInstance(listener, asyncContext, "127.0.0." + i, 1L, namespaceId);
+            HttpLongPollingDataChangedListener.LongPollingClient client =
+                    listener.new LongPollingClient(asyncContext, "127.0.0." + i, 1L, namespaceId);
             queue.add(client);
         }
 
-        Field clientsMapField = HttpLongPollingDataChangedListener.class.getDeclaredField("clientsMap");
-        clientsMapField.setAccessible(true);
-        java.util.Map<String, BlockingQueue<Object>> clientsMap =
-                (java.util.Map<String, BlockingQueue<Object>>) clientsMapField.get(listener);
-        clientsMap.put(namespaceId, queue);
+        listener.getClientsMap().put(namespaceId, queue);
 
-        Class<?> dataChangeTaskClass = Class.forName(
-                "org.apache.shenyu.admin.listener.http.HttpLongPollingDataChangedListener$DataChangeTask");
-        java.lang.reflect.Constructor<?> taskCtor = dataChangeTaskClass.getDeclaredConstructor(
-                HttpLongPollingDataChangedListener.class, ConfigGroupEnum.class, String.class);
-        taskCtor.setAccessible(true);
-        Object dataChangeTask = taskCtor.newInstance(listener, ConfigGroupEnum.PLUGIN, namespaceId);
-
-        Method runMethod = dataChangeTaskClass.getMethod("run");
-        runMethod.invoke(dataChangeTask);
+        HttpLongPollingDataChangedListener.DataChangeTask dataChangeTask =
+                listener.new DataChangeTask(ConfigGroupEnum.PLUGIN, namespaceId);
+        dataChangeTask.run();
         clearAllGroupsInCache(DEFAULT_NAMESPACE);
     }
 
@@ -755,19 +876,11 @@ public final class HttpLongPollingDataChangedListenerTest {
         Mockito.when(asyncContext.getRequest()).thenReturn(req);
         Mockito.when(asyncContext.getResponse()).thenReturn(this.httpServletResponse);
 
-        Class<?> longPollingClientClass = Class.forName(
-                "org.apache.shenyu.admin.listener.http.HttpLongPollingDataChangedListener$LongPollingClient");
-        java.lang.reflect.Constructor<?> constructor = longPollingClientClass.getDeclaredConstructor(
-                HttpLongPollingDataChangedListener.class, AsyncContext.class, String.class, long.class, String.class);
-        constructor.setAccessible(true);
-        Object longPollingClient = constructor.newInstance(listener, asyncContext, "127.0.0.1", 30000L, "testNamespace");
+        HttpLongPollingDataChangedListener.LongPollingClient longPollingClient =
+                listener.new LongPollingClient(asyncContext, "127.0.0.1", 30000L, "testNamespace");
 
-        Method runMethod = longPollingClientClass.getMethod("run");
-        runMethod.invoke(longPollingClient);
-
-        Method sendResponseMethod = longPollingClientClass.getDeclaredMethod("sendResponse", List.class);
-        sendResponseMethod.setAccessible(true);
-        sendResponseMethod.invoke(longPollingClient, List.of(ConfigGroupEnum.PLUGIN));
+        longPollingClient.run();
+        longPollingClient.sendResponse(List.of(ConfigGroupEnum.PLUGIN));
 
         Mockito.verify(asyncContext).complete();
         clearAllGroupsInCache(DEFAULT_NAMESPACE);
@@ -781,17 +894,11 @@ public final class HttpLongPollingDataChangedListenerTest {
         AsyncContext asyncContext = Mockito.mock(AsyncContext.class);
         Mockito.when(asyncContext.getResponse()).thenReturn(this.httpServletResponse);
 
-        Class<?> longPollingClientClass = Class.forName(
-                "org.apache.shenyu.admin.listener.http.HttpLongPollingDataChangedListener$LongPollingClient");
-        java.lang.reflect.Constructor<?> constructor = longPollingClientClass.getDeclaredConstructor(
-                HttpLongPollingDataChangedListener.class, AsyncContext.class, String.class, long.class, String.class);
-        constructor.setAccessible(true);
-        Object longPollingClient = constructor.newInstance(listener, asyncContext, "127.0.0.1", 30000L, "testNamespace");
+        HttpLongPollingDataChangedListener.LongPollingClient longPollingClient =
+                listener.new LongPollingClient(asyncContext, "127.0.0.1", 30000L, "testNamespace");
 
         // asyncTimeoutFuture is null (run() not called), sendResponse should still work
-        Method sendResponseMethod = longPollingClientClass.getDeclaredMethod("sendResponse", List.class);
-        sendResponseMethod.setAccessible(true);
-        sendResponseMethod.invoke(longPollingClient, List.of(ConfigGroupEnum.PLUGIN));
+        longPollingClient.sendResponse(List.of(ConfigGroupEnum.PLUGIN));
 
         Mockito.verify(asyncContext).complete();
     }
@@ -804,6 +911,264 @@ public final class HttpLongPollingDataChangedListenerTest {
         Method method = HttpLongPollingDataChangedListener.class.getDeclaredMethod("afterInitialize");
         method.setAccessible(true);
         method.invoke(listener);
+    }
+
+    /**
+     * Demonstrates issue #7693: a healthy long-polling client held past 20 seconds
+     * without heartbeat refreshes triggers a false offline status in InstanceCheckService.
+     */
+    @Test
+    public void documentationReproduceFalseOfflineTimeoutBeforeFix() throws Exception {
+        InstanceInfoService instanceInfoService = Mockito.mock(InstanceInfoService.class);
+        InstanceCheckService instanceCheckService = new InstanceCheckService(instanceInfoService, Mockito.mock(RegistrationFencingGuard.class),
+                new InstanceRetentionProperties());
+
+        Mockito.doAnswer(invocation -> {
+            InstanceInfoReportEvent event = invocation.getArgument(0);
+            instanceCheckService.onInstanceInfoReport(event);
+            return null;
+        }).when(instanceInfoReportEventPublisher).publish(any(InstanceInfoReportEvent.class));
+
+        populateAllGroupsInCache(DEFAULT_NAMESPACE, "sameMd5");
+
+        HttpServletRequest mockRequest = Mockito.mock(HttpServletRequest.class);
+        final AsyncContext asyncContext = Mockito.mock(AsyncContext.class);
+        for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
+            Mockito.when(mockRequest.getParameter(group.name())).thenReturn("sameMd5,500");
+        }
+        Mockito.when(mockRequest.getParameter("namespaceId")).thenReturn(DEFAULT_NAMESPACE);
+        Mockito.when(mockRequest.getHeader("X-Forwarded-For")).thenReturn(null);
+        Mockito.when(mockRequest.getHeader(X_REAL_IP)).thenReturn("127.0.0.1");
+        Mockito.when(mockRequest.getHeader("X-Real-PORT")).thenReturn("8080");
+        Mockito.when(mockRequest.getHeader("bootstrapInstanceInfo")).thenReturn("info");
+        Mockito.when(mockRequest.startAsync()).thenReturn(asyncContext);
+        Mockito.when(asyncContext.getRequest()).thenReturn(mockRequest);
+        Mockito.when(asyncContext.getResponse()).thenReturn(this.httpServletResponse);
+
+        // Request arrives at t=0
+        listener.doLongPolling(mockRequest, this.httpServletResponse);
+
+        String instanceKey = "127.0.0.1:8080@" + InstanceTypeConstants.BOOTSTRAP_INSTANCE_TYPE + "#" + DEFAULT_NAMESPACE;
+        InstanceInfoVO vo = instanceCheckService.getInstanceHealthBeatInfo(instanceKey);
+        assertNotNull(vo);
+        assertEquals(InstanceStatusEnum.ONLINE.getCode(), vo.getInstanceState());
+
+        // Simulate 25 seconds elapsed during long-polling hold without heartbeat refresh
+        vo.setLastHeartBeatTime(System.currentTimeMillis() - 25000L);
+
+        Method doCheckMethod = InstanceCheckService.class.getDeclaredMethod("doCheck");
+        doCheckMethod.setAccessible(true);
+        doCheckMethod.invoke(instanceCheckService);
+
+        // Without held refresh, the instance is falsely marked OFFLINE
+        assertEquals(InstanceStatusEnum.OFFLINE.getCode(), vo.getInstanceState());
+
+        clearAllGroupsInCache(DEFAULT_NAMESPACE);
+    }
+
+    /**
+     * Verifies that active held long-polling requests refresh liveness,
+     * ensuring the healthy instance stays ONLINE during holds.
+     */
+    @Test
+    public void testHeldLongPollingRefreshesLiveness() throws Exception {
+        InstanceInfoService instanceInfoService = Mockito.mock(InstanceInfoService.class);
+        InstanceCheckService instanceCheckService = new InstanceCheckService(instanceInfoService, Mockito.mock(RegistrationFencingGuard.class),
+                new InstanceRetentionProperties());
+
+        Mockito.doAnswer(invocation -> {
+            InstanceInfoReportEvent event = invocation.getArgument(0);
+            instanceCheckService.onInstanceInfoReport(event);
+            return null;
+        }).when(instanceInfoReportEventPublisher).publish(any(InstanceInfoReportEvent.class));
+
+        final String namespaceId = "testNamespaceHeld";
+        populateAllGroupsInCache(namespaceId, "sameMd5");
+
+        AsyncContext asyncContext = Mockito.mock(AsyncContext.class);
+        MockHttpServletRequest req = new MockHttpServletRequest();
+        setAllGroupParamsForNamespace(req, namespaceId);
+        Mockito.when(asyncContext.getRequest()).thenReturn(req);
+        Mockito.when(asyncContext.getResponse()).thenReturn(this.httpServletResponse);
+
+        HttpLongPollingDataChangedListener.LongPollingClient client =
+                listener.new LongPollingClient(asyncContext, "127.0.0.1", "8080", "info", 60000L, namespaceId);
+
+        // Run client to register in clientsMap and start hold
+        client.run();
+        assertNotNull(client.getHeartbeatFuture());
+
+        // Liveness refresh runs during hold
+        client.refreshLiveness();
+
+        String instanceKey = "127.0.0.1:8080@" + InstanceTypeConstants.BOOTSTRAP_INSTANCE_TYPE + "#" + namespaceId;
+        InstanceInfoVO vo = instanceCheckService.getInstanceHealthBeatInfo(instanceKey);
+        assertNotNull(vo);
+        assertEquals(InstanceStatusEnum.ONLINE.getCode(), vo.getInstanceState());
+
+        // Simulate time advancing towards timeout
+        vo.setLastHeartBeatTime(System.currentTimeMillis() - 19000L);
+
+        // Subsequent liveness refresh during hold updates lastHeartBeatTime
+        client.refreshLiveness();
+
+        // Verify lastHeartBeatTime was updated to current time
+        assertTrue(System.currentTimeMillis() - vo.getLastHeartBeatTime() < 5000L);
+
+        // Check instance status with doCheck
+        Method doCheckMethod = InstanceCheckService.class.getDeclaredMethod("doCheck");
+        doCheckMethod.setAccessible(true);
+        doCheckMethod.invoke(instanceCheckService);
+
+        // Instance remains ONLINE!
+        assertEquals(InstanceStatusEnum.ONLINE.getCode(), vo.getInstanceState());
+
+        // Clean up client
+        client.cleanUp();
+
+        clearAllGroupsInCache(namespaceId);
+    }
+
+    /**
+     * Verifies that the scheduler periodically publishes heartbeat events during the hold.
+     */
+    @Test
+    public void testScheduledHeartbeatRefreshesLivenessAutomatically() throws Exception {
+        Mockito.when(httpSyncProperties.getHeartbeatInterval()).thenReturn(10000L);
+
+        final String namespaceId = "testNamespaceAutoHeartbeat";
+        populateAllGroupsInCache(namespaceId, "sameMd5");
+
+        AsyncContext asyncContext = Mockito.mock(AsyncContext.class);
+        MockHttpServletRequest req = new MockHttpServletRequest();
+        setAllGroupParamsForNamespace(req, namespaceId);
+        Mockito.when(asyncContext.getRequest()).thenReturn(req);
+        Mockito.when(asyncContext.getResponse()).thenReturn(this.httpServletResponse);
+
+        HttpLongPollingDataChangedListener.LongPollingClient client =
+                listener.new LongPollingClient(asyncContext, "127.0.0.1", "8080", "info", 60000L, namespaceId);
+
+        client.run();
+
+        ScheduledFuture<?> heartbeatFuture = client.getHeartbeatFuture();
+        assertNotNull(heartbeatFuture);
+        assertFalse(heartbeatFuture.isCancelled());
+        assertFalse(heartbeatFuture.isDone());
+
+        // Assert on the scheduled future's initial delay deterministically without wall-clock sleep
+        long remainingDelay = heartbeatFuture.getDelay(TimeUnit.MILLISECONDS);
+        assertTrue(remainingDelay > 0 && remainingDelay <= 10000L);
+
+        // Verify scheduled refresh task publishes heartbeat event deterministically
+        client.refreshLiveness();
+        Mockito.verify(instanceInfoReportEventPublisher).publish(any(InstanceInfoReportEvent.class));
+
+        client.cleanUp();
+        assertTrue(heartbeatFuture.isCancelled());
+
+        clearAllGroupsInCache(namespaceId);
+    }
+
+    /**
+     * Verifies that when a long-poll request completes, all resources and futures are cleanly cleaned up.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testCleanUpWhenRequestCompletes() throws Exception {
+        final String namespaceId = "testNamespaceCleanupComplete";
+        populateAllGroupsInCache(namespaceId, "sameMd5");
+
+        AsyncContext asyncContext = Mockito.mock(AsyncContext.class);
+        MockHttpServletRequest req = new MockHttpServletRequest();
+        setAllGroupParamsForNamespace(req, namespaceId);
+        Mockito.when(asyncContext.getRequest()).thenReturn(req);
+        Mockito.when(asyncContext.getResponse()).thenReturn(this.httpServletResponse);
+
+        HttpLongPollingDataChangedListener.LongPollingClient client =
+                listener.new LongPollingClient(asyncContext, "127.0.0.1", "8080", "info", 60000L, namespaceId);
+
+        client.run();
+
+        assertTrue(listener.getClientsMap().get(namespaceId).contains(client));
+
+        // Complete request with sendResponse
+        client.sendResponse(List.of(ConfigGroupEnum.PLUGIN));
+
+        // Client should be marked completed and removed from clientsMap
+        assertTrue(client.isCompleted());
+        assertFalse(listener.getClientsMap().get(namespaceId).contains(client));
+
+        ScheduledFuture<?> heartbeatFuture = client.getHeartbeatFuture();
+        assertNotNull(heartbeatFuture);
+        assertTrue(heartbeatFuture.isCancelled());
+
+        clearAllGroupsInCache(namespaceId);
+    }
+
+    /**
+     * Verifies that when a client unexpectedly disconnects or times out,
+     * AsyncListener callbacks trigger immediate cleanup and prevent further reports.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testCleanUpOnUnexpectedDisconnect() throws Exception {
+        final String namespaceId = "testNamespaceDisconnect";
+        populateAllGroupsInCache(namespaceId, "sameMd5");
+
+        AsyncContext asyncContext = Mockito.mock(AsyncContext.class);
+        MockHttpServletRequest req = new MockHttpServletRequest();
+        setAllGroupParamsForNamespace(req, namespaceId);
+        Mockito.when(asyncContext.getRequest()).thenReturn(req);
+        Mockito.when(asyncContext.getResponse()).thenReturn(this.httpServletResponse);
+
+        HttpLongPollingDataChangedListener.LongPollingClient client =
+                listener.new LongPollingClient(asyncContext, "127.0.0.1", "8080", "info", 60000L, namespaceId);
+
+        client.run();
+
+        assertTrue(listener.getClientsMap().get(namespaceId).contains(client));
+
+        // Simulate unexpected disconnect / error from servlet container
+        client.onError(new AsyncEvent(asyncContext));
+
+        assertTrue(client.isCompleted());
+        assertFalse(listener.getClientsMap().get(namespaceId).contains(client));
+
+        ScheduledFuture<?> heartbeatFuture = client.getHeartbeatFuture();
+        assertNotNull(heartbeatFuture);
+        assertTrue(heartbeatFuture.isCancelled());
+
+        // Subsequent refresh or sendResponse does not execute
+        Mockito.clearInvocations(instanceInfoReportEventPublisher);
+        client.refreshLiveness();
+        Mockito.verifyNoInteractions(instanceInfoReportEventPublisher);
+
+        clearAllGroupsInCache(namespaceId);
+    }
+
+    /**
+     * Verifies that when client port is '0', no heartbeat future is scheduled.
+     */
+    @Test
+    public void testClientPortZeroDoesNotScheduleHeartbeat() throws Exception {
+        final String namespaceId = "testNamespacePortZero";
+        populateAllGroupsInCache(namespaceId, "sameMd5");
+
+        AsyncContext asyncContext = Mockito.mock(AsyncContext.class);
+        MockHttpServletRequest req = new MockHttpServletRequest();
+        setAllGroupParamsForNamespace(req, namespaceId);
+        Mockito.when(asyncContext.getRequest()).thenReturn(req);
+        Mockito.when(asyncContext.getResponse()).thenReturn(this.httpServletResponse);
+
+        HttpLongPollingDataChangedListener.LongPollingClient client =
+                listener.new LongPollingClient(asyncContext, "127.0.0.1", "0", "info", 60000L, namespaceId);
+
+        client.run();
+
+        assertNull(client.getHeartbeatFuture());
+
+        client.cleanUp();
+        clearAllGroupsInCache(namespaceId);
     }
 
     // ---- helper methods ----
@@ -865,10 +1230,24 @@ public final class HttpLongPollingDataChangedListenerTest {
 
     @SuppressWarnings("unchecked")
     private List<ConfigGroupEnum> invokeCompareChangedGroup(final HttpServletRequest request) throws Exception {
+        return invokeCompareChangedGroup(listener, request);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<ConfigGroupEnum> invokeCompareChangedGroup(final HttpLongPollingDataChangedListener target,
+                                                            final HttpServletRequest request) throws Exception {
         Method method = HttpLongPollingDataChangedListener.class.getDeclaredMethod(
                 "compareChangedGroup", HttpServletRequest.class);
         method.setAccessible(true);
-        return (List<ConfigGroupEnum>) method.invoke(listener, request);
+        return (List<ConfigGroupEnum>) method.invoke(target, request);
+    }
+
+    private void injectListenerField(final HttpLongPollingDataChangedListener target,
+                                     final String fieldName,
+                                     final Object value) throws Exception {
+        Field field = AbstractDataChangedListener.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        field.set(target, value);
     }
 
     private void invokeGenerateResponse(final jakarta.servlet.http.HttpServletResponse response,
@@ -904,7 +1283,7 @@ public final class HttpLongPollingDataChangedListenerTest {
 
         private ConfigDataCache seedCache(final String namespaceId, final String id) {
             PluginData data = PluginData.builder().id(id).namespaceId(namespaceId).build();
-            updateCache(ConfigGroupEnum.PLUGIN, List.of(data), namespaceId);
+            updateCache(ConfigGroupEnum.PLUGIN, () -> List.of(data), namespaceId);
             return CACHE.get(buildCacheKey(namespaceId, ConfigGroupEnum.PLUGIN.name()));
         }
 

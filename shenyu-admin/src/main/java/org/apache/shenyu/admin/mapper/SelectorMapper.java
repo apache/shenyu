@@ -52,12 +52,20 @@ public interface SelectorMapper extends ExistProvider {
     SelectorDO selectById(String id);
 
     /**
-     * Lock a selector for discovery registration.
+     * Select a selector while holding the database row lock.
      *
      * @param id selector id
      * @return selector
      */
     SelectorDO selectByIdForUpdate(String id);
+
+    /**
+     * select selector namespace id by id.
+     *
+     * @param id primary key.
+     * @return namespace id, or null when the selector does not exist
+     */
+    String selectNamespaceIdById(String id);
 
     /**
      * Lock a selector without locking other selectors of the same plugin.
@@ -69,7 +77,6 @@ public interface SelectorMapper extends ExistProvider {
      */
     SelectorDO findByNameAndPluginNameAndNamespaceIdForUpdate(@Param("name") String name,
             @Param("pluginName") String pluginName, @Param("namespaceId") String namespaceId);
-
 
     /**
      * Select selector by a list of ids.
@@ -104,6 +111,15 @@ public interface SelectorMapper extends ExistProvider {
      * @return the list
      */
     List<SelectorDO> findByPluginIdsAndNamespaceId(@Param("list") List<String> pluginIds, String namespaceId);
+
+    /**
+     * Read the current selectors while validating related AI policy changes.
+     *
+     * @param pluginIds plugin ids
+     * @param namespaceId namespace
+     * @return locked selectors
+     */
+    List<SelectorDO> findByPluginIdsAndNamespaceIdForUpdate(@Param("list") List<String> pluginIds, @Param("namespaceId") String namespaceId);
 
     /**
      * Find list by plugin id.

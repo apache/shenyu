@@ -28,6 +28,7 @@ import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.loadbalancer.entity.UpstreamIdentity;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -38,7 +39,9 @@ import java.util.Set;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * this is upstream .
@@ -51,6 +54,8 @@ public final class UpstreamCacheManager {
 
     // Include unhealthy configured gray nodes so legacy traffic never falls back to ordinary nodes.
     private static final Map<String, Boolean> LEGACY_GRAY_SELECTORS = Maps.newConcurrentMap();
+
+    private final UpstreamLabelCache labelCache = new UpstreamLabelCache();
 
     private UpstreamCheckTask task;
 
@@ -77,12 +82,11 @@ public final class UpstreamCacheManager {
     private Integer printInterval;
 
     private UpstreamCacheManager() {
-        initHealthCheck();
+        this(Optional.ofNullable(Singleton.INST.<ShenyuConfig>get(ShenyuConfig.class)).orElseGet(ShenyuConfig::new).getUpstreamCheck());
+        scheduleHealthCheck();
     }
 
-    private void initHealthCheck() {
-        ShenyuConfig shenyuConfig = Optional.ofNullable(Singleton.INST.get(ShenyuConfig.class)).orElse(new ShenyuConfig());
-        UpstreamCheck upstreamCheck = shenyuConfig.getUpstreamCheck();
+    UpstreamCacheManager(final UpstreamCheck upstreamCheck) {
         checkEnable = upstreamCheck.getEnabled();
         poolSize = upstreamCheck.getPoolSize();
         checkTimeout = upstreamCheck.getTimeout();
@@ -92,11 +96,10 @@ public final class UpstreamCacheManager {
         printEnable = upstreamCheck.getPrintEnabled();
         printInterval = upstreamCheck.getPrintInterval();
         createTask();
-        scheduleHealthCheck();
     }
 
     private void createTask() {
-        task = new UpstreamCheckTask(checkInterval);
+        task = new UpstreamCheckTask(checkInterval, selectorId -> labelCache.refresh(selectorId, task.getHealthySnapshot(selectorId)));
         task.setPoolSize(poolSize);
         task.setCheckTimeout(checkTimeout);
         task.setHealthyThreshold(healthyThreshold);
@@ -125,10 +128,17 @@ public final class UpstreamCacheManager {
     }
 
     /**
-     * Find upstream list by selector id list.
+     * Find upstream list by selector id.
+     *
+     * <p>Returns the read-only snapshot published by the health-check task on
+     * configuration and health-state updates, so the request path does not copy
+     * the healthy list per lookup. Legacy gray-exclusive selectors instead get a
+     * filtered view narrowed to their gray upstreams. Callers must not mutate the
+     * returned list either way; elements keep the same shared-instance semantics
+     * as before.</p>
      *
      * @param selectorId the selector id
-     * @return the list
+     * @return the healthy upstreams for the selector, or null when it has no entry
      */
     public List<Upstream> findUpstreamListBySelectorId(final String selectorId) {
         List<Upstream> upstreamList = findAllUpstreamListBySelectorId(selectorId);
@@ -142,12 +152,64 @@ public final class UpstreamCacheManager {
      * Find all healthy upstreams for rules that select their own label partition.
      * The regular lookup retains the legacy gray-exclusive policy, including for failover.
      *
+     * <p>Returns the same read-only snapshot that backs
+     * {@link #findUpstreamListBySelectorId} before gray narrowing, so the canary
+     * path also avoids a per-request copy. Callers must not mutate the returned
+     * list; elements keep the same shared-instance semantics as before.</p>
+     *
      * @param selectorId selector identifier
-     * @return a snapshot of all healthy upstreams, or null when the selector has no healthy pool
+     * @return a read-only snapshot of all healthy upstreams, or null when the selector has no healthy pool
      */
     public List<Upstream> findAllUpstreamListBySelectorId(final String selectorId) {
-        List<Upstream> upstreamList = task.getHealthyUpstream().get(selectorId);
-        return Objects.isNull(upstreamList) ? null : new ArrayList<>(upstreamList);
+        return task.getHealthySnapshot(selectorId);
+    }
+
+    /**
+     * Find a read-only label subset without copying cached matches on the request path.
+     * Unregistered predicates (including an old in-flight rule) are filtered without being cached.
+     *
+     * @param selectorId selector identifier
+     * @param labels exact labels that must all match
+     * @return a read-only list of matching healthy upstreams, retaining shared upstream identities
+     */
+    public List<Upstream> findUpstreamListByLabels(final String selectorId, final Map<String, String> labels) {
+        List<Upstream> cached = labelCache.get(selectorId, labels);
+        return Objects.nonNull(cached) ? cached
+                : List.copyOf(UpstreamLabelCache.filter(task.getHealthySnapshot(selectorId), labels));
+    }
+
+    /**
+     * Replace an owner's configured label predicates; identical predicates share one subset.
+     *
+     * @param selectorId selector identifier
+     * @param owner rule cache key
+     * @param predicates configured label predicates
+     */
+    public void registerLabelSubsets(final String selectorId, final String owner, final Collection<Map<String, String>> predicates) {
+        task.withLock(() -> labelCache.register(selectorId, owner, predicates, task.getHealthyUpstreamListBySelectorId(selectorId)));
+    }
+
+    /**
+     * Release an owner's predicates when its rule is deleted or no longer uses label routing.
+     *
+     * @param selectorId selector identifier
+     * @param owner rule cache key
+     */
+    public void unregisterLabelSubsets(final String selectorId, final String owner) {
+        if (Objects.isNull(selectorId)) {
+            return;
+        }
+        task.withLock(() -> labelCache.unregister(selectorId, owner, task.getHealthyUpstreamListBySelectorId(selectorId)));
+    }
+
+    /**
+     * Release selector registrations. An empty discovery snapshot must retain registrations,
+     * so this is separate from removing the selector's current upstreams.
+     *
+     * @param selectorId selector identifier
+     */
+    public void removeLabelSubsets(final String selectorId) {
+        task.withLock(() -> labelCache.remove(selectorId));
     }
 
     /**
@@ -156,9 +218,43 @@ public final class UpstreamCacheManager {
      * @param key the key
      */
     public void removeByKey(final String key) {
-        UPSTREAM_MAP.remove(key);
-        LEGACY_GRAY_SELECTORS.remove(key);
-        task.triggerRemoveAll(key);
+        task.withBatch(() -> {
+            UPSTREAM_MAP.remove(key);
+            LEGACY_GRAY_SELECTORS.remove(key);
+            task.triggerRemoveAll(key);
+        });
+    }
+
+    /**
+     * Submit discovery changes, preserving the cached instance when its protocol changes.
+     *
+     * @param selectorId the selector id
+     * @param upstreamList the discovery upstream changes
+     */
+    public void submitDiscovery(final String selectorId, final List<Upstream> upstreamList) {
+        task.withBatch(() -> {
+            if (Objects.nonNull(upstreamList) && !upstreamList.isEmpty()) {
+                refreshDiscoveryProtocols(selectorId, upstreamList);
+            }
+            doSubmit(selectorId, upstreamList);
+        });
+    }
+
+    private void refreshDiscoveryProtocols(final String selectorId, final List<Upstream> upstreamList) {
+        Map<String, Integer> changesByUrl = new HashMap<>();
+        upstreamList.forEach(upstream -> changesByUrl.merge(upstream.getUrl(), 1, Integer::sum));
+        Map<String, List<Upstream>> cachedByUrl = new HashMap<>();
+        Stream.of(task.getHealthyUpstream(), task.getUnhealthyUpstream())
+                .flatMap(pool -> pool.getOrDefault(selectorId, List.of()).stream())
+                .forEach(cached -> cachedByUrl.computeIfAbsent(cached.getUrl(), k -> new ArrayList<>()).add(cached));
+        upstreamList.stream().filter(Upstream::isStatus).forEach(upstream -> {
+            // Explicit additions/deletions and multiple protocols retain their protocol + URL identities.
+            List<Upstream> sameUrlCached = cachedByUrl.getOrDefault(upstream.getUrl(), List.of());
+            if (changesByUrl.get(upstream.getUrl()) == 1 && sameUrlCached.size() == 1
+                    && !Objects.equals(sameUrlCached.get(0).getProtocol(), upstream.getProtocol())) {
+                sameUrlCached.get(0).setProtocol(upstream.getProtocol());
+            }
+        });
     }
 
     /**
@@ -168,6 +264,10 @@ public final class UpstreamCacheManager {
      * @param upstreamList the upstream list
      */
     public void submit(final String selectorId, final List<Upstream> upstreamList) {
+        task.withBatch(() -> doSubmit(selectorId, upstreamList));
+    }
+
+    private void doSubmit(final String selectorId, final List<Upstream> upstreamList) {
         List<Upstream> actualUpstreamList = Objects.isNull(upstreamList) ? Lists.newArrayList() : upstreamList;
 
         // Check if the list is empty first to avoid unnecessary processing
@@ -179,18 +279,53 @@ public final class UpstreamCacheManager {
         LEGACY_GRAY_SELECTORS.put(selectorId, actualUpstreamList.stream().anyMatch(Upstream::isGray));
         initializeUpstreamHealthStatus(actualUpstreamList);
 
+        Predicate<Upstream> admitted = upstream -> !upstream.isDraining() && upstream.isReady();
         Map<Boolean, List<Upstream>> partitionedUpstreams = actualUpstreamList.stream()
-                .collect(Collectors.partitioningBy(Upstream::isStatus));
-        List<Upstream> validUpstreamList = partitionedUpstreams.get(true);
-        List<Upstream> offlineUpstreamList = partitionedUpstreams.get(false);
+                .collect(Collectors.partitioningBy(upstream -> upstream.isStatus() && admitted.test(upstream)));
+        final List<Upstream> validUpstreamList = partitionedUpstreams.get(true);
+        final List<Upstream> excludedUpstreamList = actualUpstreamList.stream()
+                .filter(admitted.negate()).collect(Collectors.toList());
+        final List<Upstream> offlineUpstreamList = partitionedUpstreams.get(false).stream()
+                .filter(admitted).collect(Collectors.toList());
         List<Upstream> existUpstreamList = MapUtils.computeIfAbsent(UPSTREAM_MAP, selectorId, k -> Lists.newArrayList());
 
+        removeStaleUpstreams(selectorId, actualUpstreamList, existUpstreamList);
         updateUpstreamMetadata(selectorId, actualUpstreamList, existUpstreamList);
         processOfflineUpstreams(selectorId, offlineUpstreamList, existUpstreamList);
         processValidUpstreams(selectorId, validUpstreamList, existUpstreamList);
+        processExcludedUpstreams(selectorId, excludedUpstreamList);
 
         List<Upstream> healthyUpstreamList = task.getHealthyUpstreamListBySelectorId(selectorId);
         UPSTREAM_MAP.put(selectorId, Objects.isNull(healthyUpstreamList) ? Lists.newArrayList() : healthyUpstreamList);
+    }
+
+    private void removeStaleUpstreams(final String selectorId, final List<Upstream> actualUpstreamList,
+                                      final List<Upstream> existUpstreamList) {
+        Set<UpstreamIdentity> actualIdentities = actualUpstreamList.stream()
+                .map(Upstream::identity)
+                .collect(Collectors.toSet());
+        for (Upstream existUp : Lists.newArrayList(existUpstreamList)) {
+            if (!actualIdentities.contains(existUp.identity())) {
+                task.triggerRemoveOne(selectorId, existUp);
+                existUpstreamList.remove(existUp);
+            }
+        }
+        List<Upstream> healthyList = task.getHealthyUpstream().get(selectorId);
+        if (Objects.nonNull(healthyList)) {
+            for (Upstream healthyUp : Lists.newArrayList(healthyList)) {
+                if (!actualIdentities.contains(healthyUp.identity())) {
+                    task.removeFromMap(task.getHealthyUpstream(), selectorId, healthyUp);
+                }
+            }
+        }
+        List<Upstream> unhealthyList = task.getUnhealthyUpstream().get(selectorId);
+        if (Objects.nonNull(unhealthyList)) {
+            for (Upstream unhealthyUp : Lists.newArrayList(unhealthyList)) {
+                if (!actualIdentities.contains(unhealthyUp.identity())) {
+                    task.removeFromMap(task.getUnhealthyUpstream(), selectorId, unhealthyUp);
+                }
+            }
+        }
     }
 
     private void updateUpstreamMetadata(final String selectorId, final List<Upstream> upstreams, final List<Upstream> existingHealthy) {
@@ -200,8 +335,13 @@ public final class UpstreamCacheManager {
             Upstream cached = existing.get(upstream.identity());
             if (Objects.nonNull(cached)) {
                 cached.setMetadata(Collections.unmodifiableMap(new HashMap<>(upstream.getMetadata())));
-                cached.setLabels(upstream.getLabels());
+                if (!cached.getLabels().equals(upstream.getLabels())) {
+                    cached.setLabels(upstream.getLabels());
+                    task.markHealthyUpstreamChanged(selectorId);
+                }
                 cached.setGray(upstream.isGray());
+                cached.setDraining(upstream.isDraining());
+                cached.setReady(upstream.isReady());
             }
         });
     }
@@ -217,6 +357,11 @@ public final class UpstreamCacheManager {
 
     private void processOfflineUpstreams(final String selectorId, final List<Upstream> offlineUpstreamList,
                                          final List<Upstream> existUpstreamList) {
+        if (!checkEnable) {
+            // Without local probes, only a subsequent online update can re-admit an offline node.
+            offlineUpstreamList.forEach(upstream -> task.triggerRemoveOne(selectorId, upstream));
+            return;
+        }
         Map<UpstreamIdentity, Upstream> currentUnhealthyMap = getCurrentUnhealthyMap(selectorId);
         Set<UpstreamIdentity> existUpstreamSet = existUpstreamList.stream().map(Upstream::identity).collect(Collectors.toSet());
 
@@ -234,6 +379,13 @@ public final class UpstreamCacheManager {
         });
     }
 
+    private void processExcludedUpstreams(final String selectorId, final List<Upstream> excludedUpstreamList) {
+        // A draining or not-ready upstream leaves both health pools, so no new selection
+        // returns it and no probe can restore it; it stays in the configured set, and a
+        // later sync without the marker re-admits it through the regular paths (#8042).
+        excludedUpstreamList.forEach(excludedUp -> task.triggerRemoveOne(selectorId, excludedUp));
+    }
+
     private void processValidUpstreams(final String selectorId, final List<Upstream> validUpstreamList,
                                        final List<Upstream> existUpstreamList) {
         if (validUpstreamList.isEmpty()) {
@@ -241,6 +393,7 @@ public final class UpstreamCacheManager {
         }
 
         updateExistingUpstreams(validUpstreamList, existUpstreamList);
+        updateExistingUpstreams(validUpstreamList, task.getUnhealthyUpstream().getOrDefault(selectorId, List.of()));
         addNewUpstreams(selectorId, validUpstreamList, existUpstreamList);
     }
 
@@ -252,6 +405,7 @@ public final class UpstreamCacheManager {
             Upstream matchedExistUp = existUpstreamMap.get(validUp.identity());
             if (Objects.nonNull(matchedExistUp)) {
                 matchedExistUp.setWeight(validUp.getWeight());
+                matchedExistUp.setWarmup(validUp.getWarmup());
                 matchedExistUp.setHealthCheckEnabled(validUp.isHealthCheckEnabled());
                 if (!matchedExistUp.isHealthCheckEnabled()) {
                     matchedExistUp.setHealthy(true);

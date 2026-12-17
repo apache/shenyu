@@ -34,6 +34,11 @@ public class HttpSyncProperties {
     private boolean enabled = true;
 
     /**
+     * Send compact DISCOVER_UPSTREAM data only to fetch requests advertising compact-v1. Disabled by default.
+     */
+    private boolean compactDiscoveryPayload;
+
+    /**
      * Periodically refresh the config data interval from the database, default: 5 minutes.
      */
     private Duration refreshInterval = Duration.ofMinutes(5);
@@ -58,6 +63,29 @@ public class HttpSyncProperties {
      * one key never rebuilds concurrently.
      */
     private int cacheRebuildThreads = 1;
+
+    /**
+     * The heartbeat interval in milliseconds for liveness refresh during long-polling holds, default: 10000ms.
+     */
+    private long heartbeatInterval = 10000L;
+
+    /**
+     * Whether to send the compact HTTP Discovery representation.
+     *
+     * @return true when enabled
+     */
+    public boolean isCompactDiscoveryPayload() {
+        return compactDiscoveryPayload;
+    }
+
+    /**
+     * Configure compact HTTP Discovery negotiation.
+     *
+     * @param compactDiscoveryPayload whether to send compact snapshots
+     */
+    public void setCompactDiscoveryPayload(final boolean compactDiscoveryPayload) {
+        this.compactDiscoveryPayload = compactDiscoveryPayload;
+    }
 
     /**
      * Get the fixed coalescing window.
@@ -176,5 +204,23 @@ public class HttpSyncProperties {
      */
     public void setNotifyBatchSize(final int notifyBatchSize) {
         this.notifyBatchSize = notifyBatchSize;
+    }
+
+    /**
+     * Gets the value of heartbeatInterval.
+     *
+     * @return the value of heartbeatInterval
+     */
+    public long getHeartbeatInterval() {
+        return heartbeatInterval;
+    }
+
+    /**
+     * Sets the heartbeatInterval.
+     *
+     * @param heartbeatInterval heartbeatInterval
+     */
+    public void setHeartbeatInterval(final long heartbeatInterval) {
+        this.heartbeatInterval = heartbeatInterval;
     }
 }

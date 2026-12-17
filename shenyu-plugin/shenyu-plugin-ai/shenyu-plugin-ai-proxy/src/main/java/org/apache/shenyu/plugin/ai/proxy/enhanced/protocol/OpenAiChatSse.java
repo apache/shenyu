@@ -17,27 +17,37 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced.protocol;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
+import org.apache.shenyu.common.metrics.AiRequestObservation;
+import org.apache.shenyu.common.metrics.AiStreamCompletion;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
+import java.time.Duration;
 import java.util.Iterator;
+import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 
 /**
  * Incremental OpenAI Chat SSE framing. Only the current event is buffered.
  */
 final class OpenAiChatSse {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final JsonFactory JSON = new JsonFactory();
 
     private static final int MAX_EVENT_BYTES = 5 * 1024 * 1024;
+
+    private static final Duration HTTP_END_GRACE = Duration.ofMillis(10);
+
+    private final Sinks.Empty<Void> terminalMarker = Sinks.empty();
 
     private final ByteArrayOutputStream line = new ByteArrayOutputStream();
 
@@ -45,16 +55,40 @@ final class OpenAiChatSse {
 
     private boolean carriageReturn;
 
-    private boolean done;
+    private volatile boolean done;
 
     private int eventBytes;
 
+    private final AiStreamCompletionProperties.Mode mode;
+
+    private final AiRequestObservation.Attempt observation;
+
+    private OpenAiChatSse(final AiStreamCompletionProperties.Mode mode, final AiRequestObservation.Attempt observation) {
+        this.mode = mode;
+        this.observation = observation;
+    }
+
     static Flux<byte[]> encode(final Flux<byte[]> source) {
-        return Flux.defer(() -> {
-            OpenAiChatSse decoder = new OpenAiChatSse();
-            return source.concatMapIterable(decoder::accept, 1)
-                    .takeUntil(bytes -> java.util.Arrays.equals(bytes, "data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8)))
-                    .concatWith(Flux.defer(() -> Flux.fromIterable(decoder.finish())));
+        return encode(source, AiStreamCompletionProperties.Mode.COMPATIBILITY);
+    }
+
+    static Flux<byte[]> encode(final Flux<byte[]> source, final AiStreamCompletionProperties.Mode mode) {
+        return Flux.deferContextual(context -> {
+            OpenAiChatSse decoder = new OpenAiChatSse(mode, context.getOrDefault(AiRequestObservation.Attempt.REACTOR_KEY, null));
+            decoder.framing(AiStreamCompletion.Framing.NONE);
+            // Forward [DONE] immediately, but let the HTTP end arrive so the pool can reuse the connection.
+            // Cancel on the first trailing chunk or the deadline, whichever comes first.
+            return source.takeUntilOther(decoder.terminalMarker.asMono().then(Mono.delay(HTTP_END_GRACE)))
+                    .takeWhile(bytes -> !decoder.done)
+                    .onErrorComplete(error -> decoder.done)
+                    .concatMapIterable(decoder::accept, 1)
+                    .concatWith(Flux.defer(() -> Flux.fromIterable(decoder.finish())))
+                    .doOnError(ignored -> decoder.framing(AiStreamCompletion.Framing.NONE))
+                    .doOnCancel(() -> {
+                        if (!decoder.done) {
+                            decoder.framing(AiStreamCompletion.Framing.NONE);
+                        }
+                    });
         });
     }
 
@@ -62,12 +96,12 @@ final class OpenAiChatSse {
         return () -> new EventIterator(bytes);
     }
 
-    private void readLine(final List<byte[]> events) {
+    private byte[] readLine() {
         String text = line.toString(StandardCharsets.UTF_8);
         line.reset();
         if (text.isEmpty()) {
-            dispatch(events);
             eventBytes = 0;
+            return dispatch();
         } else if ("data".equals(text) || text.startsWith("data:")) {
             String value = "data".equals(text) ? "" : text.substring(5);
             if (value.startsWith(" ")) {
@@ -75,42 +109,61 @@ final class OpenAiChatSse {
             }
             data.append(value).append('\n');
         }
+        return null;
     }
 
-    private void dispatch(final List<byte[]> events) {
+    private byte[] dispatch() {
         if (data.isEmpty()) {
-            return;
+            return null;
         }
         String payload = data.substring(0, data.length() - 1);
         data.setLength(0);
         if ("[DONE]".equals(payload)) {
             done = true;
+            framing(AiStreamCompletion.Framing.PASSTHROUGH_MARKER);
+            terminalMarker.tryEmitEmpty();
         } else {
-            try {
-                JsonNode parsed = MAPPER.readTree(payload);
-                if (!parsed.isObject()) {
+            try (JsonParser parser = JSON.createParser(payload)) {
+                if (parser.nextToken() != JsonToken.START_OBJECT) {
                     throw new IllegalArgumentException("Expected a JSON object");
                 }
-            } catch (Exception error) {
+                // Validate the whole event, including nested values, without building a tree for data we forward unchanged.
+                parser.skipChildren();
+                if (Objects.nonNull(parser.nextToken())) {
+                    throw new IllegalArgumentException("Unexpected trailing content");
+                }
+            } catch (IOException | IllegalArgumentException error) {
                 throw new AiProxyException(AiProxyException.Kind.PROTOCOL, "Malformed AI stream event", error);
             }
         }
         // Use one data line per payload line to retain valid SSE framing for multiline JSON.
-        events.add(("data: " + payload.replace("\n", "\ndata: ") + "\n\n").getBytes(StandardCharsets.UTF_8));
+        return ("data: " + payload.replace("\n", "\ndata: ") + "\n\n").getBytes(StandardCharsets.UTF_8);
     }
 
     private List<byte[]> finish() {
-        List<byte[]> events = new ArrayList<>();
-        if (!done) {
-            if (line.size() > 0) {
-                readLine(events);
-            }
-            dispatch(events);
-            if (!done) {
-                events.add("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
-            }
+        if (done) {
+            return List.of();
         }
-        return events;
+        if (mode == AiStreamCompletionProperties.Mode.STRICT) {
+            framing(AiStreamCompletion.Framing.NONE);
+            throw new AiProxyException(AiProxyException.Kind.PROTOCOL, "AI stream ended without a terminal marker", null);
+        }
+        if (line.size() > 0) {
+            readLine();
+        }
+        byte[] tail = dispatch();
+        if (done) {
+            return List.of(tail);
+        }
+        framing(AiStreamCompletion.Framing.SYNTHESIZED_MARKER);
+        byte[] marker = "data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8);
+        return Objects.isNull(tail) ? List.of(marker) : List.of(tail, marker);
+    }
+
+    private void framing(final AiStreamCompletion.Framing value) {
+        if (Objects.nonNull(observation)) {
+            observation.streamFraming(value);
+        }
     }
 
     private final class EventIterator implements Iterator<byte[]> {
@@ -127,10 +180,9 @@ final class OpenAiChatSse {
 
         @Override
         public boolean hasNext() {
-            if (java.util.Objects.nonNull(next)) {
+            if (Objects.nonNull(next)) {
                 return true;
             }
-            List<byte[]> events = new ArrayList<>(1);
             while (index < bytes.length && !done) {
                 byte value = bytes[index++];
                 if (carriageReturn && value == '\n') {
@@ -142,10 +194,9 @@ final class OpenAiChatSse {
                     throw new AiProxyException(AiProxyException.Kind.PROTOCOL, "AI stream event exceeds the size limit", null);
                 }
                 if (value == '\r' || value == '\n') {
-                    readLine(events);
+                    next = readLine();
                     carriageReturn = value == '\r';
-                    if (!events.isEmpty()) {
-                        next = events.get(0);
+                    if (Objects.nonNull(next)) {
                         return true;
                     }
                 } else {

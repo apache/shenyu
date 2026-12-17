@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.discovery;
 
 import com.google.gson.JsonObject;
+import com.sun.net.httpserver.HttpServer;
 import jakarta.annotation.Resource;
 import org.apache.curator.test.TestingServer;
 import org.apache.shenyu.admin.AbstractSpringIntegrationTest;
@@ -54,7 +55,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.InputStream;
 import java.io.IOException;
-import java.net.ServerSocket;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -116,7 +117,7 @@ public class ZookeeperClientDiscoveryIntegrationTest extends AbstractSpringInteg
 
     private final List<ShenyuInstanceRegisterRepository> clients = new CopyOnWriteArrayList<>();
 
-    private final List<ServerSocket> backends = new CopyOnWriteArrayList<>();
+    private final List<HttpServer> backends = new CopyOnWriteArrayList<>();
 
     private final List<DiscoverySyncData> snapshots = new CopyOnWriteArrayList<>();
 
@@ -130,8 +131,8 @@ public class ZookeeperClientDiscoveryIntegrationTest extends AbstractSpringInteg
             websocket.abort();
         }
         clients.forEach(this::stopInstance);
-        for (ServerSocket backend : backends) {
-            backend.close();
+        for (HttpServer backend : backends) {
+            backend.stop(0);
         }
         List<DiscoveryDO> discoveries = registeredDiscoveries();
         discoveries.forEach(discovery -> processorHolder.chooseProcessor(discovery.getDiscoveryType()).removeDiscovery(discovery));
@@ -274,26 +275,26 @@ public class ZookeeperClientDiscoveryIntegrationTest extends AbstractSpringInteg
 
     @Test
     public void testBlockedSelectorDoesNotBlockAnotherSelectorOfTheSamePlugin() throws Exception {
-        createSelector("a");
-        createSelector("b");
+        createSelector("lock-a");
+        createSelector("lock-b");
         ExecutorService writers = Executors.newFixedThreadPool(2);
         AtomicReference<Future<?>> blocked = new AtomicReference<>();
         try {
             new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
-                jdbcTemplate.queryForObject("SELECT id FROM selector WHERE id='zk-6525-a' FOR UPDATE", String.class);
+                jdbcTemplate.queryForObject("SELECT id FROM selector WHERE id='zk-6525-lock-a' FOR UPDATE", String.class);
                 CountDownLatch started = new CountDownLatch(1);
                 blocked.set(writers.submit(() -> {
                     started.countDown();
-                    registerUri("a", 19190);
+                    registerUri("lock-a", 19190);
                 }));
                 assertDoesNotThrow(() -> assertTrue(started.await(5, TimeUnit.SECONDS)));
                 assertThrows(TimeoutException.class, () -> blocked.get().get(250, TimeUnit.MILLISECONDS));
-                Future<?> independent = writers.submit(() -> registerUri("b", 19191));
+                Future<?> independent = writers.submit(() -> registerUri("lock-b", 19191));
                 assertDoesNotThrow(() -> independent.get(5, TimeUnit.SECONDS));
             });
             blocked.get().get(15, TimeUnit.SECONDS);
-            awaitUpstreams("a", List.of("127.0.0.1:19190"));
-            awaitUpstreams("b", List.of("127.0.0.1:19191"));
+            awaitUpstreams("lock-a", List.of("127.0.0.1:19190"));
+            awaitUpstreams("lock-b", List.of("127.0.0.1:19191"));
         } finally {
             writers.shutdownNow();
             assertTrue(writers.awaitTermination(10, TimeUnit.SECONDS));
@@ -337,8 +338,20 @@ public class ZookeeperClientDiscoveryIntegrationTest extends AbstractSpringInteg
 
     private ShenyuInstanceRegisterRepository startInstance(final TestingServer server, final String app, final int port) throws Exception {
         // The Admin health checker remains active while testing registry removal.
-        // Keep registered backends reachable so health eviction cannot replace that event.
-        backends.add(new ServerSocket(port));
+        // Answer document pulls too: a listening socket alone blocks the registry event thread.
+        HttpServer backend = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
+        backend.createContext("/", exchange -> {
+            byte[] document = "{\"openapi\":\"3.0.3\",\"info\":{\"title\":\"Discovery fixture\",\"version\":\"1\"},\"paths\":{}}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, document.length);
+            try (java.io.OutputStream output = exchange.getResponseBody()) {
+                output.write(document);
+            } finally {
+                exchange.close();
+            }
+        });
+        backends.add(backend);
+        backend.start();
         String appName = "zk-6525-" + app;
         Properties properties = new Properties();
         properties.setProperty("name", appName);

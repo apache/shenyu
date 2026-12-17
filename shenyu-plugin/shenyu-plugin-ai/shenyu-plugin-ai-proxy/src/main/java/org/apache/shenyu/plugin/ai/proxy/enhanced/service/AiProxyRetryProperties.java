@@ -18,7 +18,10 @@
 package org.apache.shenyu.plugin.ai.proxy.enhanced.service;
 
 import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Objects;
+import java.util.Map;
 
 /**
  * Retry properties and backoff calculation for AI upstream requests.
@@ -32,6 +35,18 @@ public final class AiProxyRetryProperties {
     private int streamingMaxRetries = 1;
 
     private Duration initialBackoff = Duration.ofSeconds(1);
+
+    private Duration maxBackoff = Duration.ofSeconds(30);
+
+    private double jitterFraction = 0.2d;
+
+    private Duration maxRetryAfter = Duration.ofSeconds(60);
+
+    private Duration requestDeadline = Duration.ofMinutes(5);
+
+    private ReplayProperties replay = new ReplayProperties();
+
+    private CredentialFailureFallbackProperties credentialFailureFallback = new CredentialFailureFallbackProperties();
 
     /**
      * Create retry properties with defaults.
@@ -50,6 +65,64 @@ public final class AiProxyRetryProperties {
         setMaxRetries(maxRetries);
         setStreamingMaxRetries(streamingMaxRetries);
         setInitialBackoff(initialBackoff);
+    }
+
+    /**
+     * Create retry properties for deterministic tests.
+     *
+     * @param maxRetries maximum retries for non-streaming requests
+     * @param streamingMaxRetries maximum retries before a streaming response emits data
+     * @param initialBackoff initial backoff for non-streaming retries
+     * @param maxBackoff maximum backoff after exponential growth
+     * @param jitterFraction maximum jitter as a fraction of the calculated delay
+     * @param maxRetryAfter maximum accepted Retry-After delay
+     * @param requestDeadline shared deadline for all attempts and delays
+     */
+    public AiProxyRetryProperties(final int maxRetries, final int streamingMaxRetries,
+                                  final Duration initialBackoff, final Duration maxBackoff,
+                                  final double jitterFraction, final Duration maxRetryAfter,
+                                  final Duration requestDeadline) {
+        this(maxRetries, streamingMaxRetries, initialBackoff);
+        setMaxBackoff(maxBackoff);
+        setJitterFraction(jitterFraction);
+        setMaxRetryAfter(maxRetryAfter);
+        setRequestDeadline(requestDeadline);
+    }
+
+    /**
+     * Get the startup-scoped credential failure declarations.
+     *
+     * @return credential failure fallback settings
+     */
+    public CredentialFailureFallbackProperties getCredentialFailureFallback() {
+        return credentialFailureFallback;
+    }
+
+    /**
+     * Set credential failure fallback settings, validated together when the engine is created.
+     *
+     * @param credentialFailureFallback settings
+     */
+    public void setCredentialFailureFallback(final CredentialFailureFallbackProperties credentialFailureFallback) {
+        this.credentialFailureFallback = Objects.requireNonNull(credentialFailureFallback, "credentialFailureFallback must not be null");
+    }
+
+    /**
+     * Get replay-safety policy.
+     *
+     * @return replay policy
+     */
+    public ReplayProperties getReplay() {
+        return replay;
+    }
+
+    /**
+     * Set replay-safety policy.
+     *
+     * @param replay replay policy
+     */
+    public void setReplay(final ReplayProperties replay) {
+        this.replay = Objects.requireNonNull(replay, "replay must not be null");
     }
 
     /**
@@ -109,19 +182,89 @@ public final class AiProxyRetryProperties {
         this.initialBackoff = initialBackoff;
     }
 
-    int maxRetries(final boolean stream) {
-        return stream ? streamingMaxRetries : maxRetries;
+    /**
+     * Get maximum retry backoff.
+     *
+     * @return maximum retry backoff
+     */
+    public Duration getMaxBackoff() {
+        return maxBackoff;
     }
 
-    Duration retryDelay(final boolean stream, final int retryIndex) {
-        if (retryIndex < 0 || retryIndex >= MAX_EXPONENTIAL_RETRIES) {
-            throw new IllegalArgumentException(
-                    "retryIndex must be between 0 and " + (MAX_EXPONENTIAL_RETRIES - 1));
+    /**
+     * Set maximum retry backoff.
+     *
+     * @param maxBackoff maximum retry backoff
+     */
+    public void setMaxBackoff(final Duration maxBackoff) {
+        if (Objects.isNull(maxBackoff) || maxBackoff.isNegative()) {
+            throw new IllegalArgumentException("maxBackoff must not be null or negative");
         }
-        if (stream) {
-            return Duration.ZERO;
+        this.maxBackoff = maxBackoff;
+    }
+
+    /**
+     * Get maximum jitter fraction.
+     *
+     * @return maximum jitter fraction from zero to one
+     */
+    public double getJitterFraction() {
+        return jitterFraction;
+    }
+
+    /**
+     * Set maximum jitter fraction.
+     *
+     * @param jitterFraction fraction from zero to one
+     */
+    public void setJitterFraction(final double jitterFraction) {
+        if (jitterFraction < 0d || jitterFraction > 1d || Double.isNaN(jitterFraction)) {
+            throw new IllegalArgumentException("jitterFraction must be between 0 and 1");
         }
-        return initialBackoff.multipliedBy(1L << retryIndex);
+        this.jitterFraction = jitterFraction;
+    }
+
+    /**
+     * Get maximum accepted Retry-After delay.
+     *
+     * @return maximum Retry-After delay
+     */
+    public Duration getMaxRetryAfter() {
+        return maxRetryAfter;
+    }
+
+    /**
+     * Set maximum accepted Retry-After delay.
+     *
+     * @param maxRetryAfter maximum Retry-After delay
+     */
+    public void setMaxRetryAfter(final Duration maxRetryAfter) {
+        if (Objects.isNull(maxRetryAfter) || maxRetryAfter.isNegative()) {
+            throw new IllegalArgumentException("maxRetryAfter must not be null or negative");
+        }
+        this.maxRetryAfter = maxRetryAfter;
+    }
+
+    /**
+     * Get shared deadline for primary retries, delays and fallback.
+     *
+     * @return shared request deadline
+     */
+    public Duration getRequestDeadline() {
+        return requestDeadline;
+    }
+
+    /**
+     * Set shared deadline for primary retries, delays and fallback.
+     *
+     * @param requestDeadline shared request deadline
+     */
+    public void setRequestDeadline(final Duration requestDeadline) {
+        if (Objects.isNull(requestDeadline) || requestDeadline.isZero()
+                || requestDeadline.isNegative()) {
+            throw new IllegalArgumentException("requestDeadline must be positive");
+        }
+        this.requestDeadline = requestDeadline;
     }
 
     private int requireRetryCount(final int value, final String name) {
@@ -130,5 +273,153 @@ public final class AiProxyRetryProperties {
                     name + " must be between 0 and " + MAX_EXPONENTIAL_RETRIES);
         }
         return value;
+    }
+
+    /**
+     * Replay-safety controls. ShenYu remains conservative unless a provider explicitly
+     * declares an operation replay-safe.
+     */
+    public static class ReplayProperties {
+
+        private ReplayMode responseStatus = ReplayMode.CONSERVATIVE;
+
+        private ReplayMode definiteTransport = ReplayMode.CONSERVATIVE;
+
+        private ReplayMode ambiguousTransport = ReplayMode.CONSERVATIVE;
+
+        private Map<String, ReplayMode> operations = new LinkedHashMap<>();
+
+        public ReplayMode getResponseStatus() {
+            return responseStatus;
+        }
+
+        public void setResponseStatus(final ReplayMode responseStatus) {
+            this.responseStatus = Objects.requireNonNull(responseStatus, "responseStatus must not be null");
+        }
+
+        public ReplayMode getDefiniteTransport() {
+            return definiteTransport;
+        }
+
+        public void setDefiniteTransport(final ReplayMode definiteTransport) {
+            this.definiteTransport = Objects.requireNonNull(definiteTransport, "definiteTransport must not be null");
+        }
+
+        public ReplayMode getAmbiguousTransport() {
+            return ambiguousTransport;
+        }
+
+        public void setAmbiguousTransport(final ReplayMode ambiguousTransport) {
+            this.ambiguousTransport = Objects.requireNonNull(ambiguousTransport, "ambiguousTransport must not be null");
+        }
+
+        public Map<String, ReplayMode> getOperations() {
+            return operations;
+        }
+
+        public void setOperations(final Map<String, ReplayMode> operations) {
+            Objects.requireNonNull(operations, "operations must not be null");
+            operations.forEach((operation, mode) -> {
+                if (Objects.isNull(operation) || operation.isBlank()) {
+                    throw new IllegalArgumentException("operation must not be null or blank");
+                }
+                if (Objects.isNull(mode)) {
+                    throw new IllegalArgumentException("operations value must not be null");
+                }
+            });
+            this.operations = new LinkedHashMap<>(operations);
+        }
+
+    }
+
+    /**
+     * Opt-in declarations compiled into an immutable policy when the engine is created.
+     */
+    public static final class CredentialFailureFallbackProperties {
+
+        private boolean enabled;
+
+        private List<CredentialFailureDeclaration> declarations = List.of();
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(final boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public List<CredentialFailureDeclaration> getDeclarations() {
+            return declarations;
+        }
+
+        public void setDeclarations(final List<CredentialFailureDeclaration> declarations) {
+            this.declarations = Objects.requireNonNull(declarations, "credential failure declarations must not be null");
+        }
+    }
+
+    /**
+     * Operator assertion that one exact upstream error field value denotes a credential failure.
+     */
+    public static final class CredentialFailureDeclaration {
+
+        private String endpoint;
+
+        private String protocol;
+
+        private int status;
+
+        private String type = "error.code";
+
+        private String value;
+
+        public String getEndpoint() {
+            return endpoint;
+        }
+
+        public void setEndpoint(final String endpoint) {
+            this.endpoint = endpoint;
+        }
+
+        public String getProtocol() {
+            return protocol;
+        }
+
+        public void setProtocol(final String protocol) {
+            this.protocol = protocol;
+        }
+
+        public int getStatus() {
+            return status;
+        }
+
+        public void setStatus(final int status) {
+            this.status = status;
+        }
+
+        public String getType() {
+            return type;
+        }
+
+        public void setType(final String type) {
+            this.type = type;
+        }
+
+        public String getValue() {
+            return value;
+        }
+
+        public void setValue(final String value) {
+            this.value = value;
+        }
+    }
+
+    /**
+     * How a failed attempt may be replayed.
+     */
+    public enum ReplayMode {
+        NEVER,
+        CONSERVATIVE,
+        PROVIDER_DECLARED
     }
 }

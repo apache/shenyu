@@ -252,13 +252,13 @@ data:
     
     shenyu:
       selectorMatchCache:
-        ## selector L1 cache
+        ## selector match cache
         cache:
           enabled: false
           initialCapacity: 10000 # initial capacity in cache
           maximumSize: 10000 # max size in cache
       ruleMatchCache:
-        ## rule L1 cache
+        ## rule match cache
         cache:
           enabled: true
           initialCapacity: 10000 # initial capacity in cache
@@ -499,6 +499,8 @@ data:
   application-admin-sync-etcd.yml: |
     shenyu:
       sync:
+        websocket:
+          enabled: false
         etcd:
           url: http://shenyu-etcd:2379
 
@@ -548,6 +550,8 @@ data:
 
   application-bootstrap-sync-zookeeper.yml: |
     shenyu:
+      heartbeat:
+        enabled: false
       sync:
         zookeeper:
           url: shenyu-zookeeper:2181
@@ -557,6 +561,9 @@ data:
   application-bootstrap-sync-etcd.yml: |
     shenyu:
       sync:
+        websocket:
+          # Override the inherited URL. The WebSocket starter's @ConditionalOnProperty skips the bean for the literal "false".
+          urls: "false"
         etcd:
           url: http://shenyu-etcd:2379
 

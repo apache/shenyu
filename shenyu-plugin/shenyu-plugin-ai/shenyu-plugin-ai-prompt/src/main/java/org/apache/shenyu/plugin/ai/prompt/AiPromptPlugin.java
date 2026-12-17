@@ -28,11 +28,13 @@ import org.apache.shenyu.common.dto.convert.rule.AiPromptHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.Singleton;
+import org.apache.shenyu.plugin.ai.common.view.AiRequestViewOperations;
 import org.apache.shenyu.plugin.ai.prompt.handler.AiPromptPluginDataHandler;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.exception.ResponsiveException;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
+import org.apache.shenyu.plugin.base.utils.AiPassthroughPolicy;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.base.utils.ServerWebExchangeUtils;
 import org.slf4j.Logger;
@@ -76,10 +78,20 @@ public class AiPromptPlugin extends AbstractShenyuPlugin {
             aiPromptConfig.setAppend(aiPromptHandle.getAppend());
         }
         
+        AiPassthroughPolicy.markIncompatible(exchange);
         final AiPromptConfig finalAiPromptConfig = aiPromptConfig;
         return ServerWebExchangeUtils.rewriteRequestBody(exchange,
                         messageReaders,
-                        originalBody -> Mono.just(decorateBody(originalBody, finalAiPromptConfig))
+                        originalBody -> {
+                            // the first holder of the wire body publishes its bounded view once
+                            AiRequestViewOperations.ensurePublished(exchange, originalBody, null);
+                            final String decoratedBody = decorateBody(originalBody, finalAiPromptConfig);
+                            if (!Objects.equals(decoratedBody, originalBody)) {
+                                // only a real mutation creates a new generation
+                                AiRequestViewOperations.ensurePublished(exchange, decoratedBody, PluginEnum.AI_PROMPT.getName());
+                            }
+                            return Mono.just(decoratedBody);
+                        }
                 ).flatMap(chain::execute)
                 .onErrorResume(error -> {
                     if (error instanceof ResponsiveException) {

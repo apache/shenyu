@@ -36,6 +36,14 @@ public interface AgentMcpRemoteCatalog {
      */
     Mono<ObjectNode> withSnapshot(Function<Snapshot, Mono<ObjectNode>> operation);
 
+    /** Return the closeable request-admission controller owned by this catalog.
+     * @return controller implementation
+     */
+    default AgentMcpResourceAdmission admission() {
+        return AgentMcpResourceAdmission.NOOP;
+    }
+
+
     /** Distinguishes an unavailable catalog from unexpected gateway failures. */
     final class CatalogUnavailableException extends IllegalStateException {
 
@@ -66,6 +74,24 @@ public interface AgentMcpRemoteCatalog {
          * @return metadata copies; no credentials
          */
         Map<String, ObjectNode> definitions();
+
+        /**
+         * Return request-owned resource metadata for this same pinned generation.
+         * @return namespaced resource definitions, empty for tools-only adapters
+         */
+        default Map<String, ObjectNode> resourceDefinitions() {
+            return Map.of();
+        }
+
+        /**
+         * Read an authorized namespaced resource without changing target generation.
+         * @param uri exposed resource identifier
+         * @param context trusted resource-specific grants and deadline
+         * @return native resource result
+         */
+        default Mono<ObjectNode> readResource(final String uri, final AgentMcpExecutionContext context) {
+            return Mono.error(new SecurityException("Resource is not available"));
+        }
 
         /**
          * Invoke a permitted exposed name and preserve its native remote result.

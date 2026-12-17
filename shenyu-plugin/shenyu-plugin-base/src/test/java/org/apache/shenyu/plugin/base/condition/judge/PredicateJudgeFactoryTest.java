@@ -17,12 +17,16 @@
 
 package org.apache.shenyu.plugin.base.condition.judge;
 
+import com.github.benmanes.caffeine.cache.Cache;
 import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.enums.OperatorEnum;
 import org.apache.shenyu.common.enums.ParamTypeEnum;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -96,6 +100,21 @@ public final class PredicateJudgeFactoryTest {
     }
 
     @Test
+    public void testRegexPatternIsCached() throws ReflectiveOperationException {
+        Field cacheField = RegexPredicateJudge.class.getDeclaredField("PATTERN_CACHE");
+        cacheField.setAccessible(true);
+        Cache<?, ?> cache = (Cache<?, ?>) cacheField.get(null);
+        cache.invalidateAll();
+        conditionData.setOperator(OperatorEnum.REGEX.getAlias());
+        conditionData.setParamValue("[/a-zA-Z0-9]+");
+
+        assertTrue(PredicateJudgeFactory.judge(conditionData, "/http/test"));
+        assertTrue(PredicateJudgeFactory.judge(conditionData, "/http/test"));
+
+        assertEquals(1, cache.estimatedSize());
+    }
+
+    @Test
     public void testTimerBeforeJudge() {
         conditionData.setOperator(OperatorEnum.TIME_BEFORE.getAlias());
         //Because the realData can't be empty, so the realDate must fill in the values
@@ -119,11 +138,43 @@ public final class PredicateJudgeFactoryTest {
     }
 
     @Test
+    public void testNamedTimeJudgeWithAMissingRequestValueIsNoMatch() {
+        conditionData.setParamName("request-time");
+        conditionData.setParamValue(MAX_TIME);
+        // a request that carries no value for the parameter is no match; no time judge runs for it
+        conditionData.setOperator(OperatorEnum.TIME_BEFORE.getAlias());
+        assertFalse(PredicateJudgeFactory.judge(conditionData, null));
+        assertFalse(PredicateJudgeFactory.judge(conditionData, " "));
+        conditionData.setOperator(OperatorEnum.TIME_AFTER.getAlias());
+        assertFalse(PredicateJudgeFactory.judge(conditionData, null));
+        assertFalse(PredicateJudgeFactory.judge(conditionData, " "));
+    }
+
+    @Test
     public void testTimerAfterJudgeWithEmptyParamName() {
         conditionData.setOperator(OperatorEnum.TIME_AFTER.getAlias());
         conditionData.setParamName("");
         conditionData.setParamValue(FIRST_TIME);
         assertTrue(PredicateJudgeFactory.judge(conditionData, "/http/"));
+    }
+
+    @Test
+    public void testClockBasedTimeConditionsWithoutRequestValue() {
+        conditionData.setParamType(ParamTypeEnum.HEADER.getName());
+        conditionData.setOperator(OperatorEnum.TIME_BEFORE.getAlias());
+        conditionData.setParamValue(MAX_TIME);
+        assertTrue(PredicateJudgeFactory.judge(conditionData, null));
+
+        conditionData.setOperator(OperatorEnum.TIME_AFTER.getAlias());
+        conditionData.setParamName("");
+        conditionData.setParamValue(FIRST_TIME);
+        assertTrue(PredicateJudgeFactory.judge(conditionData, ""));
+
+        conditionData.setParamName("X-Date");
+        assertFalse(PredicateJudgeFactory.judge(conditionData, ""));
+        conditionData.setOperator(OperatorEnum.TIME_BEFORE.getAlias());
+        conditionData.setParamValue(MAX_TIME);
+        assertFalse(PredicateJudgeFactory.judge(conditionData, null));
     }
 
     @Test

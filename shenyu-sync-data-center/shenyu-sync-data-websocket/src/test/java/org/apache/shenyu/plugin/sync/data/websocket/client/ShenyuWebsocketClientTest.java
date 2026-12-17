@@ -19,6 +19,8 @@ package org.apache.shenyu.plugin.sync.data.websocket.client;
 
 import org.apache.shenyu.common.constant.RunningModeConstants;
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.dto.RuleData;
+import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.WebsocketData;
 import org.apache.shenyu.common.dto.WebsocketSyncFrame;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
@@ -28,6 +30,7 @@ import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.timer.TimerTask;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
+import org.apache.shenyu.plugin.sync.data.websocket.LegacyPluginDataSubscriber;
 import org.apache.shenyu.plugin.sync.data.websocket.handler.WebsocketDataHandler;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
@@ -47,6 +50,7 @@ import java.lang.reflect.Method;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -139,11 +143,98 @@ public class ShenyuWebsocketClientTest {
     }
 
     @Test
+    void testReconnectReappliesTheSameRuleUpdate() {
+        ShenyuWebsocketClient client = spy(shenyuWebsocketClient);
+        doNothing().when(client).send(anyString());
+        WebsocketData<RuleData> update = new WebsocketData<>();
+        update.setEventType(DataEventTypeEnum.UPDATE.name());
+        update.setGroupType(ConfigGroupEnum.RULE.name());
+        update.setData(List.of(RuleData.builder().id("rule-before-reconnect").selectorId("selector").pluginName("divide").build()));
+        String json = GsonUtils.getInstance().toJson(update);
+
+        ServerHandshake handshake = mock(ServerHandshake.class);
+        client.onOpen(handshake);
+        client.onMessage(json);
+        client.onMessage(json);
+        verify(pluginDataSubscriber).onRuleSubscribe(any(RuleData.class));
+
+        client.onClose(1006, "disconnected", true);
+        client.onOpen(handshake);
+        client.onMessage(json);
+        verify(pluginDataSubscriber, times(2)).onRuleSubscribe(any(RuleData.class));
+    }
+
+    @Test
+    void testRejectedRuleUpdateReplaysWithoutClosingConnection() {
+        ShenyuWebsocketClient client = spy(shenyuWebsocketClient);
+        doAnswer(invocation -> {
+            InitialSyncApplication.reportFailure(new IllegalStateException("rule rejected"));
+            return null;
+        }).doNothing().when(pluginDataSubscriber).onRuleSubscribe(any(RuleData.class));
+        RuleData rule = RuleData.builder().id("replayed-rule").selectorId("selector").pluginName("divide").build();
+        WebsocketData<RuleData> update = new WebsocketData<>(ConfigGroupEnum.RULE.name(), DataEventTypeEnum.UPDATE.name(), List.of(rule));
+        String json = GsonUtils.getInstance().toJson(update);
+
+        client.onMessage(json);
+        client.onMessage(json);
+        client.onMessage(json);
+
+        verify(client, never()).close();
+        verify(pluginDataSubscriber, times(2)).onRuleSubscribe(rule);
+    }
+
+    @Test
+    void testRejectedSelectorUpdateReplaysWithoutClosingConnection() {
+        ShenyuWebsocketClient client = spy(shenyuWebsocketClient);
+        doAnswer(invocation -> {
+            InitialSyncApplication.reportFailure(new IllegalStateException("selector rejected"));
+            return null;
+        }).doNothing().when(pluginDataSubscriber).onSelectorSubscribe(any(SelectorData.class));
+        SelectorData selector = SelectorData.builder().id("replayed-selector").pluginName("divide").build();
+        WebsocketData<SelectorData> update = new WebsocketData<>(ConfigGroupEnum.SELECTOR.name(), DataEventTypeEnum.UPDATE.name(), List.of(selector));
+        String json = GsonUtils.getInstance().toJson(update);
+
+        client.onMessage(json);
+        client.onMessage(json);
+        client.onMessage(json);
+
+        verify(client, never()).close();
+        verify(pluginDataSubscriber, times(2)).onSelectorSubscribe(any(SelectorData.class));
+    }
+
+    @Test
     public void testOnMessage() {
         doNothing().when(pluginDataSubscriber).onPluginRefresh(any());
         String json = GsonUtils.getInstance().toJson(websocketData);
         shenyuWebsocketClient.onMessage(json);
         verify(pluginDataSubscriber).onPluginRefresh(any());
+    }
+
+    @Test
+    void testOrdinaryNamespaceSnapshotKeepsLegacySubscriberCompatible() {
+        ShenyuWebsocketClient client = createSyncTestClient();
+        LegacyPluginDataSubscriber subscriber = new LegacyPluginDataSubscriber();
+        setField(client, "namespaceId", "namespace-a");
+        setField(client, "websocketDataHandler", new WebsocketDataHandler(subscriber,
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
+                Collections.emptyList(), Collections.emptyList()));
+
+        // Ordinary namespace sync and config import both publish this namespace REFRESH frame.
+        sendNamespaceSnapshot(client, ConfigGroupEnum.PLUGIN,
+                PluginData.builder().name("legacy-plugin").namespaceId("namespace-a").build());
+        sendNamespaceSnapshot(client, ConfigGroupEnum.SELECTOR,
+                SelectorData.builder().id("legacy-selector").pluginName("divide")
+                        .namespaceId("namespace-a").sort(1).build());
+        sendNamespaceSnapshot(client, ConfigGroupEnum.RULE,
+                RuleData.builder().id("legacy-rule").selectorId("legacy-selector").pluginName("divide")
+                        .namespaceId("namespace-a").sort(1).build());
+
+        assertEquals(0, ((AtomicInteger) getField(client, "consecutiveSyncFailures")).get());
+        assertEquals(List.of(
+                "PLUGIN:all", "PLUGIN:self:legacy-plugin", "PLUGIN:subscribe:legacy-plugin",
+                "SELECTOR:all", "SELECTOR:self:legacy-selector", "SELECTOR:subscribe:legacy-selector",
+                "RULE:all", "RULE:self:legacy-rule", "RULE:subscribe:legacy-rule"), subscriber.getCalls());
+        verify(client, never()).close();
     }
 
     @Test
@@ -549,6 +640,14 @@ public class ShenyuWebsocketClientTest {
     }
 
     // ---------- sync failure recovery tests ----------
+
+    private void sendNamespaceSnapshot(final ShenyuWebsocketClient client, final ConfigGroupEnum group, final Object row) {
+        WebsocketData<Object> snapshot =
+                new WebsocketData<>(group.name(), DataEventTypeEnum.REFRESH.name(), List.of(row));
+        snapshot.setNamespaceId("namespace-a");
+        snapshot.setFullSnapshot(true);
+        client.onMessage(GsonUtils.getInstance().toJson(snapshot));
+    }
 
     private WebsocketDataHandler getHandler(final ShenyuWebsocketClient client) {
         return (WebsocketDataHandler) getField(client, "websocketDataHandler");

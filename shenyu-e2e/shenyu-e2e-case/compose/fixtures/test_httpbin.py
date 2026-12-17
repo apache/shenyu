@@ -71,6 +71,32 @@ class HttpbinTest(unittest.TestCase):
         self.assertEqual(404, response.status)
         response.read()
 
+    def test_order_lookup_returns_the_requested_id(self):
+        self.connection.request("GET", "/http/order/findById?id=123")
+        response = self.connection.getresponse()
+        self.assertEqual(200, response.status)
+        self.assertEqual({"id": "123"}, json.loads(response.read()))
+        self.connection.request("GET", "/http/order/findById")
+        response = self.connection.getresponse()
+        self.assertEqual(400, response.status)
+        response.read()
+
+    def test_save_order_returns_the_gateway_response_contract(self):
+        self.connection.request("POST", "/http/order/save", body='{"id":123,"name":"test"}',
+                                headers={"Content-Type": "application/json"})
+        response = self.connection.getresponse()
+        self.assertEqual(200, response.status)
+        self.assertEqual({"id": 123, "name": "hello world save order"}, json.loads(response.read()))
+
+    def test_save_order_rejects_invalid_bodies(self):
+        for body in ('{"name":"test"}', '{', 'null'):
+            with self.subTest(body=body):
+                self.connection.request("POST", "/http/order/save", body=body,
+                                        headers={"Content-Type": "application/json"})
+                response = self.connection.getresponse()
+                self.assertEqual(400, response.status)
+                self.assertEqual({"error": "an order id is required"}, json.loads(response.read()))
+
     def test_compose_uses_healthy_local_upstream(self):
         directory = Path(__file__).resolve().parent
         compose = directory.parent
@@ -91,6 +117,27 @@ class HttpbinTest(unittest.TestCase):
                 self.assertEqual(directory / "httpbin.py", Path(mount["source"]))
                 self.assertTrue(mount["read_only"])
                 self.assertIn("/anything", fixture["healthcheck"]["test"][-1])
+
+    def test_mysql_healthchecks_use_the_application_tcp_port(self):
+        compose = Path(__file__).resolve().parent.parent
+        files = sorted((compose / "storage").glob("*.yml"))
+        files += sorted((compose / "sync").glob("*.yml"))
+        checked_services = 0
+        for path in files:
+            result = subprocess.run(
+                ["docker", "compose", "-f", str(path), "config", "--format", "json"],
+                check=True, capture_output=True, text=True,
+            )
+            for name, service in json.loads(result.stdout)["services"].items():
+                if service["image"].startswith("mysql:"):
+                    checked_services += 1
+                    with self.subTest(compose=path.name, service=name):
+                        command = service["healthcheck"]["test"]
+                        self.assertIn("-h", command)
+                        self.assertEqual("127.0.0.1", command[command.index("-h") + 1])
+                        self.assertIn("-P", command)
+                        self.assertEqual("3306", command[command.index("-P") + 1])
+        self.assertGreater(checked_services, 0, "No MySQL services were checked")
 
 
 if __name__ == "__main__":

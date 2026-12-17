@@ -21,8 +21,18 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.modelcontextprotocol.spec.McpSchema;
 import reactor.core.publisher.Mono;
 
+import java.util.function.BooleanSupplier;
+
 /** Exclusively owned remote session with request-scoped cancellation. */
 public interface RemoteMcpEndpoint {
+    /**
+     * Fence future session recovery to the owning catalog generation.
+     * @param valid whether the captured configuration is still authorized
+     */
+    default void recoveryGuard(final BooleanSupplier valid) {
+        // Endpoints without session recovery do not need an additional fence.
+    }
+
     /**
      * Negotiate the fixed outbound protocol.
      * @return initialization result
@@ -35,6 +45,33 @@ public interface RemoteMcpEndpoint {
      * @return one page
      */
     Mono<McpSchema.ListToolsResult> listTools(String cursor);
+
+    /**
+     * Fetch one resource page; legacy endpoint adapters fail closed until implemented.
+     * @param cursor opaque cursor or null
+     * @return native resource page
+     */
+    default Mono<ObjectNode> listResources(final String cursor) {
+        return Mono.error(new UnsupportedOperationException("Resources are not supported"));
+    }
+
+    /**
+     * Fetch one simple resource-template page.
+     * @param cursor opaque cursor or null
+     * @return native template page
+     */
+    default Mono<ObjectNode> listResourceTemplates(final String cursor) {
+        return Mono.error(new UnsupportedOperationException("Resource templates are not supported"));
+    }
+
+    /**
+     * Read a previously authorized upstream resource identifier.
+     * @param uri original resource identifier, not a destination
+     * @return native contents
+     */
+    default Mono<ObjectNode> readResource(final String uri) {
+        return Mono.error(new UnsupportedOperationException("Resource reads are not supported"));
+    }
 
     /**
      * Invoke and decode the SDK business result model.

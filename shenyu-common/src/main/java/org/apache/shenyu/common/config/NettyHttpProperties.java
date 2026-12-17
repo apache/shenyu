@@ -34,6 +34,8 @@ public class NettyHttpProperties {
 
     private Boolean accessLog = false;
 
+    private Integer additionalHttpPort;
+
     private ServerSocketChannelProperties serverSocketChannel = new ServerSocketChannelProperties();
 
     private SocketChannelProperties socketChannel = new SocketChannelProperties();
@@ -167,6 +169,24 @@ public class NettyHttpProperties {
      */
     public void setAccessLog(final Boolean accessLog) {
         this.accessLog = accessLog;
+    }
+
+    /**
+     * Get the optional HTTP port served alongside HTTPS.
+     *
+     * @return additional HTTP port, or null when disabled
+     */
+    public Integer getAdditionalHttpPort() {
+        return additionalHttpPort;
+    }
+
+    /**
+     * Set the optional HTTP port served alongside HTTPS.
+     *
+     * @param additionalHttpPort HTTP port, with zero selecting an ephemeral port
+     */
+    public void setAdditionalHttpPort(final Integer additionalHttpPort) {
+        this.additionalHttpPort = additionalHttpPort;
     }
 
     /**
@@ -402,6 +422,8 @@ public class NettyHttpProperties {
 
         private List<SslCrtAndKeyFile> certificates;
 
+        private Integer reloadIntervalSeconds = 0;
+
         /**
          * Get default kubernetes secret namespace.
          *
@@ -482,6 +504,22 @@ public class NettyHttpProperties {
          */
         public void setCertificates(final List<SslCrtAndKeyFile> certificates) {
             this.certificates = certificates;
+        }
+
+        /**
+         * get the interval in seconds for re-reading manual certificate files, zero disables it.
+         * @return reload interval seconds
+         */
+        public Integer getReloadIntervalSeconds() {
+            return reloadIntervalSeconds;
+        }
+
+        /**
+         * set the interval in seconds for re-reading manual certificate files, zero disables it.
+         * @param reloadIntervalSeconds reload interval seconds
+         */
+        public void setReloadIntervalSeconds(final Integer reloadIntervalSeconds) {
+            this.reloadIntervalSeconds = reloadIntervalSeconds;
         }
     }
 }

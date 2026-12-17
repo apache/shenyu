@@ -173,6 +173,7 @@ CREATE TABLE "public"."dashboard_user" (
   "role" int4 NOT NULL,
   "enabled" int2 NOT NULL,
   "client_id" varchar(32) COLLATE "pg_catalog"."default",
+  "token_version" int4 NOT NULL DEFAULT 0,
   "date_created" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone),
   "date_updated" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone)
 )
@@ -182,13 +183,14 @@ COMMENT ON COLUMN "public"."dashboard_user"."user_name" IS 'user name';
 COMMENT ON COLUMN "public"."dashboard_user"."password" IS 'user password';
 COMMENT ON COLUMN "public"."dashboard_user"."role" IS 'role';
 COMMENT ON COLUMN "public"."dashboard_user"."enabled" IS 'delete or not (0 close, 1 open) ';
+COMMENT ON COLUMN "public"."dashboard_user"."token_version" IS 'token version used to revoke issued JWTs';
 COMMENT ON COLUMN "public"."dashboard_user"."date_created" IS 'create time';
 COMMENT ON COLUMN "public"."dashboard_user"."date_updated" IS 'update time';
 
 -- ----------------------------
 -- Records of dashboard_user
 -- ----------------------------
-INSERT INTO "public"."dashboard_user" VALUES ('1', 'admin', '$2b$12$VRoSQ/.z8C/ldOO9TBfclesgVQ8BxyQK/4Rg/e.DNCisEd.gSyCBG', 1, 1, null, '2022-05-25 18:08:01', '2022-05-25 18:08:01');
+INSERT INTO "public"."dashboard_user" ("id", "user_name", "password", "role", "enabled", "client_id", "date_created", "date_updated") VALUES ('1', 'admin', '$2b$12$VRoSQ/.z8C/ldOO9TBfclesgVQ8BxyQK/4Rg/e.DNCisEd.gSyCBG', 1, 1, null, '2022-05-25 18:08:01', '2022-05-25 18:08:01');
 
 -- ----------------------------
 -- Table structure for data_permission
@@ -1000,6 +1002,7 @@ INSERT INTO "public"."plugin_handle" VALUES ('1529403902775136291', '2', 'model'
 INSERT INTO "public"."plugin_handle" VALUES ('1529403902775136292', '6', 'register', 'register', 2, 3, 1, NULL, '2022-05-25 18:08:01', '2022-05-25 18:08:01');
 INSERT INTO "public"."plugin_handle" VALUES ('1529403902775136293', '4', 'algorithmName', 'algorithmName', 3, 2, 1, '{"required":"1","defaultValue":"slidingWindow","rule":""}', '2022-05-25 18:08:01', '2022-05-25 18:08:01');
 INSERT INTO "public"."plugin_handle" VALUES ('1529403902775136294', '4', 'keyResolverName', 'keyResolverName', 3, 2, 4, '{"required":"1","defaultValue":"WHOLE_KEY_RESOLVER","rule":""}', '2022-05-25 18:08:01', '2022-05-25 18:08:01');
+INSERT INTO "public"."plugin_handle" VALUES ('1890000000000000001', '4', 'backendFailurePolicy', 'backendFailurePolicy', 3, 2, 5, '{"required":"0","defaultValue":"ALLOW","rule":""}', '2026-10-30 00:00:00', '2026-10-30 00:00:00');
 INSERT INTO "public"."plugin_handle" VALUES ('1529403902775136295', '5', 'upstreamHost', 'host', 2, 1, 0, NULL, '2022-05-25 18:08:01', '2022-05-25 18:08:01');
 INSERT INTO "public"."plugin_handle" VALUES ('1529403902775136296', '5', 'protocol', 'protocol', 2, 1, 2, '{"required":"0","defaultValue":"","placeholder":"http://","rule":""}', '2022-05-25 18:08:01', '2022-05-25 18:08:01');
 INSERT INTO "public"."plugin_handle" VALUES ('1529403902775136297', '5', 'upstreamUrl', 'ip:port', 2, 1, 1, '{"required":"1","placeholder":"","rule":""}', '2022-05-25 18:08:01', '2022-05-25 18:08:01');
@@ -1010,6 +1013,7 @@ INSERT INTO "public"."plugin_handle" VALUES ('1529403902775136301', '5', 'status
 INSERT INTO "public"."plugin_handle" VALUES ('1529403902779330560', '5', 'loadBalance', 'loadStrategy', 3, 2, 0, NULL, '2022-05-25 18:08:01', '2022-05-25 18:08:01');
 INSERT INTO "public"."plugin_handle" VALUES ('1529403902779330561', '5', 'retry', 'retryCount', 1, 2, 1, NULL, '2022-05-25 18:08:01', '2022-05-25 18:08:01');
 INSERT INTO "public"."plugin_handle" VALUES ('1529403902779330562', '5', 'timeout', 'timeout', 1, 2, 2, '{"defaultValue":"3000","rule":""}', '2022-05-25 18:08:01', '2022-05-25 18:08:01');
+INSERT INTO "public"."plugin_handle" VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}', '2026-11-24 00:00:00', '2026-11-24 00:00:00');
 INSERT INTO "public"."plugin_handle" VALUES ('1529403902779330563', '5', 'multiSelectorHandle', 'multiSelectorHandle', 3, 3, 0, NULL, '2022-05-25 18:08:01', '2022-05-25 18:08:01');
 INSERT INTO "public"."plugin_handle" VALUES ('1529403902779330564', '5', 'multiRuleHandle', 'multiRuleHandle', 3, 3, 1, NULL, '2022-05-25 18:08:01', '2022-05-25 18:08:01');
 INSERT INTO "public"."plugin_handle" VALUES ('1529403902779330565', '5', 'headerMaxSize', 'headerMaxSize', 1, 2, 3, '{"defaultValue":"10240","rule":""}', '2022-05-25 18:08:01', '2022-05-25 18:08:01');
@@ -1895,6 +1899,8 @@ INSERT INTO "public"."shenyu_dict" VALUES ('1529403902796107817', 'paramType', '
 INSERT INTO "public"."shenyu_dict" VALUES ('1529403902796107818', 'paramType', 'PARAM_TYPE', 'req_method', 'req_method', 'req_method', 7, 1, '2022-05-25 18:08:02', '2022-05-25 18:08:02');
 INSERT INTO "public"."shenyu_dict" VALUES ('1529403902796107819', 'keyResolverName', 'WHOLE_KEY_RESOLVER', 'whole', 'WHOLE_KEY_RESOLVER', 'Rate limit by all request', 0, 1, '2022-05-25 18:08:02', '2022-05-25 18:08:02');
 INSERT INTO "public"."shenyu_dict" VALUES ('1529403902796107820', 'keyResolverName', 'REMOTE_ADDRESS_KEY_RESOLVER', 'remoteAddress', 'REMOTE_ADDRESS_KEY_RESOLVER', 'Rate limit by remote address', 1, 1, '2022-05-25 18:08:02', '2022-05-25 18:08:02');
+INSERT INTO "public"."shenyu_dict" VALUES ('1890000000000000002', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_ALLOW', 'ALLOW', 'ALLOW', 'Allow requests when the Redis backend fails', 0, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00');
+INSERT INTO "public"."shenyu_dict" VALUES ('1890000000000000003', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_REJECT', 'REJECT', 'REJECT', 'Reject requests when the Redis backend fails', 1, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00');
 INSERT INTO "public"."shenyu_dict" VALUES ('1529403902796107821', 'automaticTransitionFromOpenToHalfOpenEnabled', 'AUTOMATIC_HALF_OPEN', 'open', 'true', '', 1, 1, '2022-05-25 18:08:02', '2022-05-25 18:08:02');
 INSERT INTO "public"."shenyu_dict" VALUES ('1529403902796107822', 'automaticTransitionFromOpenToHalfOpenEnabled', 'AUTOMATIC_HALF_OPEN', 'close', 'false', '', 2, 1, '2022-05-25 18:08:02', '2022-05-25 18:08:02');
 INSERT INTO "public"."shenyu_dict" VALUES ('1529403902796107823', 'paramType', 'PARAM_TYPE', 'domain', 'domain', 'domain', 8, 1, '2022-05-25 18:08:02', '2022-05-25 18:08:02');
@@ -2620,6 +2626,30 @@ COMMENT ON COLUMN "public"."namespace_user_rel"."user_id" IS 'user_id';
 COMMENT ON COLUMN "public"."namespace_user_rel"."date_created" IS 'create time';
 COMMENT ON COLUMN "public"."namespace_user_rel"."date_updated" IS 'update time';
 
+-- ----------------------------
+-- Table structure for namespace_user_role
+-- ----------------------------
+DROP TABLE IF EXISTS "public"."namespace_user_role";
+CREATE TABLE "public"."namespace_user_role" (
+  "id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "namespace_id" varchar(50) COLLATE "pg_catalog"."default" NOT NULL,
+  "user_id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "role_id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "date_created" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone),
+  "date_updated" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone)
+)
+;
+COMMENT ON COLUMN "public"."namespace_user_role"."id" IS 'primary key id';
+COMMENT ON COLUMN "public"."namespace_user_role"."namespace_id" IS 'namespace_id';
+COMMENT ON COLUMN "public"."namespace_user_role"."user_id" IS 'user primary key';
+COMMENT ON COLUMN "public"."namespace_user_role"."role_id" IS 'role primary key';
+COMMENT ON COLUMN "public"."namespace_user_role"."date_created" IS 'create time';
+COMMENT ON COLUMN "public"."namespace_user_role"."date_updated" IS 'update time';
+COMMENT ON TABLE "public"."namespace_user_role" IS 'namespace user and role bind table';
+ALTER TABLE "public"."namespace_user_role" ADD CONSTRAINT "namespace_user_role_pkey" PRIMARY KEY ("id");
+CREATE UNIQUE INDEX "uk_namespace_user_role_ns_user_role" ON "public"."namespace_user_role" USING btree ("namespace_id", "user_id", "role_id");
+CREATE INDEX "idx_namespace_user_role_user_ns" ON "public"."namespace_user_role" USING btree ("user_id", "namespace_id");
+
 INSERT INTO "public"."resource" VALUES ('1844026099075534849', '1346775491550474240', 'aiProxy', 'aiProxy', '/plug/aiProxy', 'aiProxy', 1, 0, 'pic-center', 0, 0, '', 1, '2022-05-25 18:02:58', '2022-05-25 18:02:58');
 INSERT INTO "public"."resource" VALUES ('1844026099075534850', '1844026099075534849', 'SHENYU.BUTTON.PLUGIN.SELECTOR.ADD', '', '', '', 2, 0, '', 1, 0, 'plugin:aiProxySelector:add', 1, '2022-05-25 18:02:58', '2022-05-25 18:02:58');
 INSERT INTO "public"."resource" VALUES ('1844026099075534851', '1844026099075534849', 'SHENYU.BUTTON.PLUGIN.SELECTOR.QUERY', '', '', '', 2, 0, '', 1, 0, 'plugin:aiProxySelector:query', 1, '2022-05-25 18:02:58', '2022-05-25 18:02:58');
@@ -2669,6 +2699,11 @@ INSERT INTO "public"."plugin_handle" VALUES ('1899802529972371604', '50', 'fallb
 INSERT INTO "public"."plugin_handle" VALUES ('1899802529972371605', '50', 'fallbackModel', 'fallbackModel', 2, 1, 13, '{"required":"0","placeholder":"gpt-4.1","rule":""}', '2024-01-02 17:20:50.233', '2024-01-02 17:20:50.233');
 INSERT INTO "public"."plugin_handle" VALUES ('1899802529972371606', '50', 'fallbackTemperature', 'fallbackTemperature', 1, 1, 14, '{"required":"0"}', '2024-01-02 17:20:50.233', '2024-01-02 17:20:50.233');
 INSERT INTO "public"."plugin_handle" VALUES ('1899802529972371607', '50', 'fallbackMaxTokens', 'fallbackMaxTokens', 1, 1, 15, '{"required":"0"}', '2024-01-02 17:20:50.233', '2024-01-02 17:20:50.233');
+-- Add AI Proxy selector fields for vendor-native requests.
+INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj")
+VALUES ('1898454000000000001', '50', 'mode', 'mode', 2, 1, 16, '{"required":"0","defaultValue":"converted","placeholder":"converted / passthrough","rule":""}');
+INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj")
+VALUES ('1898454000000000002', '50', 'stripPrefix', 'stripPrefix', 2, 1, 17, '{"required":"0","placeholder":"/claude","rule":""}');
 INSERT INTO "public"."plugin_handle" VALUES ('1722804548510507350', '66', 'provider', 'provider', 3, 3, 0, '{"required":"0","rule":""}', '2025-03-12 06:01:49.725', '2025-03-12 06:07:49.856');
 INSERT INTO "public"."plugin_handle" VALUES ('1722804548510507351', '66', 'baseUrl', 'baseUrl', 2, 3, 1, '{"required":"0","rule":""}', '2025-03-12 06:02:04.155', '2025-03-12 06:02:04.155');
 INSERT INTO "public"."plugin_handle" VALUES ('1722804548510507352', '66', 'apiKey', 'apiKey', 2, 3, 2, '{"required":"0","rule":""}', '2025-03-12 06:02:18.707', '2025-03-12 06:02:18.707');
@@ -2702,7 +2737,7 @@ COMMENT ON COLUMN "public"."instance_info"."instance_ip" IS 'instance_ip';
 COMMENT ON COLUMN "public"."instance_info"."instance_port" IS 'instance_port';
 COMMENT ON COLUMN "public"."instance_info"."instance_type" IS 'instance_type';
 COMMENT ON COLUMN "public"."instance_info"."instance_info" IS 'instance_info';
-COMMENT ON COLUMN "public"."instance_info"."instance_state" IS 'instance_state';
+COMMENT ON COLUMN "public"."instance_info"."instance_state" IS '0-deleted 1-online 2-offline';
 COMMENT ON COLUMN "public"."instance_info"."date_created" IS 'create time';
 COMMENT ON COLUMN "public"."instance_info"."date_updated" IS 'update time';
 COMMENT ON COLUMN "public"."instance_info"."last_heart_beat_time" IS 'last heart beat time';
@@ -2751,7 +2786,7 @@ INSERT INTO "public"."shenyu_dict" VALUES ('1679002911061737581', 'preRole', 'RO
 INSERT INTO "public"."shenyu_dict" VALUES ('1679002911061737582', 'postRole', 'ROLE_TYPE_SYSTEM', 'SYSTEM', 'system', 'system', 0, 1, '2024-02-07 14:31:49', '2024-02-07 14:31:49');
 INSERT INTO "public"."shenyu_dict" VALUES ('1679002911061737583', 'postRole', 'ROLE_TYPE_USER', 'USER', 'user', 'user', 1, 1, '2024-02-07 14:31:49', '2024-02-07 14:31:49');
 
-INSERT INTO "public"."namespace_plugin_rel" ("id","namespace_id","plugin_id", "config", "sort", "enabled", "date_created", "date_updated") VALUES ('1801816010882822189','649330b6-c2d7-4edc-be8e-8a54df9eb385','52', NULL, 171, 0, '2022-05-25 18:02:53.000', '2022-05-25 18:02:53.000');
+INSERT INTO "public"."namespace_plugin_rel" ("id","namespace_id","plugin_id", "config", "sort", "enabled", "date_created", "date_updated") VALUES ('1801816010882822189','649330b6-c2d7-4edc-be8e-8a54df9eb385','52', NULL, 170, 0, '2022-05-25 18:02:53.000', '2022-05-25 18:02:53.000');
 
 
 INSERT INTO "public"."resource" VALUES ('1844026099075534859', '1346775491550474240', 'aiTokenLimiter', 'aiTokenLimiter', '/plug/aiTokenLimiter', 'aiTokenLimiter', 1, 0, 'pic-center', 0, 0, '', 1, '2022-05-25 18:02:58', '2022-05-25 18:02:58');
@@ -2821,8 +2856,8 @@ INSERT INTO "public"."permission" VALUES ('1697146860569742759', '13463585604272
 INSERT INTO "public"."permission" VALUES ('1697146860569742760', '1346358560427216896', '1844026099075564868', '2023-08-31 07:18:37', '2023-08-31 07:18:37');
 
 INSERT INTO "public"."plugin" VALUES ('61', 'mcpServer', NULL, 'MCP', 180, 0, '2023-12-20 18:02:53', '2023-12-20 18:02:53', NULL);
-INSERT INTO "public"."plugin" VALUES ('68', 'agentGateway', NULL, 'Ai', 198, 0, '2026-09-19 00:00:00', '2026-09-19 00:00:00', NULL);
-INSERT INTO "public"."namespace_plugin_rel" VALUES ('1960000000000001030','649330b6-c2d7-4edc-be8e-8a54df9eb385','68', NULL, 198, 0, '2026-09-19 00:00:00.000', '2026-09-19 00:00:00.000');
+INSERT INTO "public"."plugin" VALUES ('68', 'agentGateway', NULL, 'Ai', 169, 0, '2026-09-19 00:00:00', '2026-09-19 00:00:00', NULL);
+INSERT INTO "public"."namespace_plugin_rel" VALUES ('1960000000000001030','649330b6-c2d7-4edc-be8e-8a54df9eb385','68', NULL, 169, 0, '2026-09-19 00:00:00.000', '2026-09-19 00:00:00.000');
 INSERT INTO "public"."namespace_plugin_rel" VALUES ('1801816010882832189', '649330b6-c2d7-4edc-be8e-8a54df9eb385', '61', NULL, 180, 0, '2022-05-25 18:02:53.000', '2022-05-25 18:02:53.000');
 INSERT INTO "public"."plugin_handle" VALUES ('1942847622591684608', '61', 'messageEndpoint', 'messageEndpoint', 2, 1, 0, '{"required":"0","defaultValue":"/message","rule":""}', '2025-07-09 07:25:44.249', '2025-07-09 07:25:44.249');
 INSERT INTO "public"."plugin_handle" VALUES ('1960000000000001000', '68', 'trafficType', 'trafficType', 2, 2, 0, '{"required":"1","defaultValue":"LLM","rule":""}', '2026-09-19 00:00:00', '2026-09-19 00:00:00');
@@ -2910,6 +2945,27 @@ INSERT INTO "public"."permission" VALUES ('1953049887387303905', '13463585604272
 
 -- insert data for the sensitive word plugin
 INSERT INTO "public"."plugin" VALUES ('67', 'sensitiveWord', NULL, 'Ai', 197, 0, '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000', NULL);
+INSERT INTO "public"."plugin" VALUES ('69', 'piiDetection', NULL, 'Ai', 196, 0, '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000', NULL);
+INSERT INTO "public"."plugin" VALUES ('70', 'shadow', NULL, 'Proxy', 207, 0, '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000', NULL);
+INSERT INTO "public"."namespace_plugin_rel" VALUES ('1960000000000001041', '649330b6-c2d7-4edc-be8e-8a54df9eb385', '69', NULL, 196, 0, '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."plugin_handle" VALUES ('1960000000000001042', '69', 'detectors', 'detectors', 2, 2, 0, '{"required":"0","placeholder":"builtin detector types separated by commas, empty enables all of them","rule":""}', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."plugin_handle" VALUES ('1960000000000001043', '69', 'customPatterns', 'customPatterns', 2, 2, 1, '{"required":"0","placeholder":"one TYPE=REGEX entry per line","rule":""}', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."plugin_handle" VALUES ('1960000000000001044', '69', 'actions', 'actions', 2, 2, 2, '{"required":"0","placeholder":"type overrides as TYPE=ACTION separated by commas","rule":""}', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."plugin_handle" VALUES ('1960000000000001045', '69', 'defaultAction', 'defaultAction', 2, 2, 3, '{"required":"0","defaultValue":"REDACT","rule":""}', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."plugin_handle" VALUES ('1960000000000001046', '69', 'scope', 'scope', 2, 2, 4, '{"required":"0","defaultValue":"request","placeholder":"request, response or request,response","rule":""}', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."plugin_handle" VALUES ('1960000000000001047', '69', 'maxBodySize', 'maxBodySize', 1, 2, 5, '{"required":"0","defaultValue":"1048576","placeholder":"the largest body that is scanned, in bytes, 0 means unlimited","rule":""}', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."plugin_handle" VALUES ('1960000000000001048', '69', 'failClosed', 'failClosed', 3, 2, 6, '{"required":"0","defaultValue":"false","rule":""}', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."plugin_handle" VALUES ('1960000000000001049', '69', 'detectorTimeoutMs', 'detectorTimeoutMs', 1, 2, 7, '{"required":"0","defaultValue":"500","rule":""}', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000001031', '1346775491550474240', 'piiDetection', 'piiDetection', '/plug/piiDetection', 'piiDetection', 1, 0, 'pic-center', 0, 0, '', 1, '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000001032', '1960000000000001031', 'SHENYU.BUTTON.PLUGIN.SELECTOR.ADD', '', '', '', 2, 0, '', 1, 0, 'plugin:piiDetectionSelector:add', 1, '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000001033', '1960000000000001031', 'SHENYU.BUTTON.PLUGIN.SELECTOR.QUERY', '', '', '', 2, 0, '', 1, 0, 'plugin:piiDetectionSelector:query', 1, '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000001034', '1960000000000001031', 'SHENYU.BUTTON.PLUGIN.SELECTOR.EDIT', '', '', '', 2, 0, '', 1, 0, 'plugin:piiDetectionSelector:edit', 1, '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000001035', '1960000000000001031', 'SHENYU.BUTTON.PLUGIN.SELECTOR.DELETE', '', '', '', 2, 0, '', 1, 0, 'plugin:piiDetectionSelector:delete', 1, '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000001036', '1960000000000001031', 'SHENYU.BUTTON.PLUGIN.RULE.ADD', '', '', '', 2, 0, '', 1, 0, 'plugin:piiDetectionRule:add', 1, '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000001037', '1960000000000001031', 'SHENYU.BUTTON.PLUGIN.RULE.QUERY', '', '', '', 2, 0, '', 1, 0, 'plugin:piiDetectionRule:query', 1, '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000001038', '1960000000000001031', 'SHENYU.BUTTON.PLUGIN.RULE.EDIT', '', '', '', 2, 0, '', 1, 0, 'plugin:piiDetectionRule:edit', 1, '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000001039', '1960000000000001031', 'SHENYU.BUTTON.PLUGIN.RULE.DELETE', '', '', '', 2, 0, '', 1, 0, 'plugin:piiDetectionRule:delete', 1, '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000001040', '1960000000000001031', 'SHENYU.BUTTON.PLUGIN.SYNCHRONIZE', '', '', '', 2, 0, '', 1, 0, 'plugin:piiDetection:modify', 1, '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
 INSERT INTO "public"."plugin_handle" VALUES ('1942847622591684609', '67', 'url', 'url', 2, 3, 0, '{"required":"0","rule":""}', '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
 INSERT INTO "public"."plugin_handle" VALUES ('1942847622591684610', '67', 'password', 'password', 2, 3, 1, '{"required":"0","rule":""}', '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
 INSERT INTO "public"."plugin_handle" VALUES ('1942847622591684611', '67', 'database', 'database', 1, 3, 2, '{"required":"0","defaultValue":"0","rule":""}', '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
@@ -2925,6 +2981,16 @@ INSERT INTO "public"."plugin_handle" VALUES ('1942847622591684620', '67', 'failC
 INSERT INTO "public"."plugin_handle" VALUES ('1942847622591684621', '67', 'words', 'words', 2, 2, 3, '{"required":"0","placeholder":"words separated by commas or by new lines","rule":""}', '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
 INSERT INTO "public"."plugin_handle" VALUES ('1942847622591684622', '67', 'maxBodySize', 'maxBodySize', 1, 2, 4, '{"required":"0","defaultValue":"0","placeholder":"the largest body that is scanned, in bytes, 0 means unlimited","rule":""}', '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
 INSERT INTO "public"."resource" VALUES ('1953048313980116905', '1346775491550474240', 'sensitiveWord', 'sensitiveWord', '/plug/sensitiveWord', 'sensitiveWord', 1, 0, 'pic-center', 0, 0, '', 1, '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000002001', '1346775491550474240', 'shadow', 'shadow', '/plug/shadow', 'shadow', 1, 0, 'pic-center', 0, 0, '', 1, '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000002002', '1960000000000002001', 'SHENYU.BUTTON.PLUGIN.SELECTOR.ADD', '', '', '', 2, 0, '', 1, 0, 'plugin:shadowSelector:add', 1, '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000002003', '1960000000000002001', 'SHENYU.BUTTON.PLUGIN.SELECTOR.QUERY', '', '', '', 2, 0, '', 1, 0, 'plugin:shadowSelector:query', 1, '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000002004', '1960000000000002001', 'SHENYU.BUTTON.PLUGIN.SELECTOR.EDIT', '', '', '', 2, 0, '', 1, 0, 'plugin:shadowSelector:edit', 1, '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000002005', '1960000000000002001', 'SHENYU.BUTTON.PLUGIN.SELECTOR.DELETE', '', '', '', 2, 0, '', 1, 0, 'plugin:shadowSelector:delete', 1, '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000002006', '1960000000000002001', 'SHENYU.BUTTON.PLUGIN.RULE.ADD', '', '', '', 2, 0, '', 1, 0, 'plugin:shadowRule:add', 1, '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000002007', '1960000000000002001', 'SHENYU.BUTTON.PLUGIN.RULE.QUERY', '', '', '', 2, 0, '', 1, 0, 'plugin:shadowRule:query', 1, '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000002008', '1960000000000002001', 'SHENYU.BUTTON.PLUGIN.RULE.EDIT', '', '', '', 2, 0, '', 1, 0, 'plugin:shadowRule:edit', 1, '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000002009', '1960000000000002001', 'SHENYU.BUTTON.PLUGIN.RULE.DELETE', '', '', '', 2, 0, '', 1, 0, 'plugin:shadowRule:delete', 1, '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."resource" VALUES ('1960000000000002010', '1960000000000002001', 'SHENYU.BUTTON.PLUGIN.SYNCHRONIZE', '', '', '', 2, 0, '', 1, 0, 'plugin:shadow:modify', 1, '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
 INSERT INTO "public"."resource" VALUES ('1953048313980116906', '1953048313980116905', 'SHENYU.BUTTON.PLUGIN.SELECTOR.ADD', '', '', '', 2, 0, '', 1, 0, 'plugin:sensitiveWordSelector:add', 1, '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
 INSERT INTO "public"."resource" VALUES ('1953048313980116907', '1953048313980116905', 'SHENYU.BUTTON.PLUGIN.SELECTOR.QUERY', '', '', '', 2, 0, '', 1, 0, 'plugin:sensitiveWordSelector:query', 1, '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
 INSERT INTO "public"."resource" VALUES ('1953048313980116908', '1953048313980116905', 'SHENYU.BUTTON.PLUGIN.SELECTOR.EDIT', '', '', '', 2, 0, '', 1, 0, 'plugin:sensitiveWordSelector:edit', 1, '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
@@ -2937,6 +3003,16 @@ INSERT INTO "public"."resource" VALUES ('1953048313980116914', '1953048313980116
 INSERT INTO "public"."shenyu_dict" VALUES ('1679002911061737584', 'failClosed', 'FAIL_CLOSED', 'open', 'true', '', 1, 1, '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
 INSERT INTO "public"."shenyu_dict" VALUES ('1679002911061737585', 'failClosed', 'FAIL_CLOSED', 'close', 'false', '', 2, 1, '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
 INSERT INTO "public"."permission" VALUES ('1953049887387303965', '1346358560427216896', '1953048313980116905', '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000001051', '1346358560427216896', '1960000000000001031', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000001052', '1346358560427216896', '1960000000000001032', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000001053', '1346358560427216896', '1960000000000001033', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000001054', '1346358560427216896', '1960000000000001034', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000001055', '1346358560427216896', '1960000000000001035', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000001056', '1346358560427216896', '1960000000000001036', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000001057', '1346358560427216896', '1960000000000001037', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000001058', '1346358560427216896', '1960000000000001038', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000001059', '1346358560427216896', '1960000000000001039', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000001060', '1346358560427216896', '1960000000000001040', '2026-10-24 00:00:00.000', '2026-10-24 00:00:00.000');
 INSERT INTO "public"."permission" VALUES ('1953049887387303966', '1346358560427216896', '1953048313980116906', '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
 INSERT INTO "public"."permission" VALUES ('1953049887387303967', '1346358560427216896', '1953048313980116907', '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
 INSERT INTO "public"."permission" VALUES ('1953049887387303968', '1346358560427216896', '1953048313980116908', '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
@@ -2947,3 +3023,86 @@ INSERT INTO "public"."permission" VALUES ('1953049887387303972', '13463585604272
 INSERT INTO "public"."permission" VALUES ('1953049887387303973', '1346358560427216896', '1953048313980116913', '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
 INSERT INTO "public"."permission" VALUES ('1953049887387303974', '1346358560427216896', '1953048313980116914', '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
 INSERT INTO "public"."namespace_plugin_rel" VALUES ('1907261515594055681', '649330b6-c2d7-4edc-be8e-8a54df9eb385', '67', NULL, 197, 0, '2026-09-21 00:00:00.000', '2026-09-21 00:00:00.000');
+INSERT INTO "public"."namespace_plugin_rel" VALUES ('1960000000000003000', '649330b6-c2d7-4edc-be8e-8a54df9eb385', '70', NULL, 207, 0, '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+
+-- app auth lifecycle idempotency records (no credential copies stored)
+CREATE TABLE "public"."app_auth_request" (
+  "id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "caller_key" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "namespace_id" varchar(64) COLLATE "pg_catalog"."default" NOT NULL,
+  "request_id" varchar(64) COLLATE "pg_catalog"."default" NOT NULL,
+  "request_hash" varchar(64) COLLATE "pg_catalog"."default",
+  "auth_id" varchar(255) COLLATE "pg_catalog"."default",
+  "state" varchar(16) COLLATE "pg_catalog"."default" NOT NULL,
+  "revoked_reason" varchar(500) COLLATE "pg_catalog"."default",
+  "date_created" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone),
+  "date_updated" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone)
+)
+;
+CREATE UNIQUE INDEX "uk_app_auth_request" ON "public"."app_auth_request" USING btree ("caller_key", "namespace_id", "request_id");
+CREATE INDEX "idx_app_auth_request_auth" ON "public"."app_auth_request" USING btree ("auth_id");
+
+-- Admin-only import ownership; no runtime synchronization or backend credentials.
+DROP TABLE IF EXISTS "public"."agent_gateway_import";
+CREATE TABLE "public"."agent_gateway_import" (
+  "id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "rule_id" varchar(128) COLLATE "pg_catalog"."default" NOT NULL,
+  "namespace_id" varchar(50) COLLATE "pg_catalog"."default" NOT NULL,
+  "manifest" text COLLATE "pg_catalog"."default" NOT NULL,
+  "date_created" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone),
+  "date_updated" timestamp(6) NOT NULL DEFAULT timezone('UTC-8'::text, (now())::timestamp(0) without time zone),
+  PRIMARY KEY ("id")
+)
+;
+CREATE UNIQUE INDEX "uk_agent_gateway_import_rule" ON "public"."agent_gateway_import" USING btree ("rule_id");
+
+-- app auth lifecycle button resources
+INSERT INTO "public"."resource" (id, parent_id, title, name, url, component, resource_type, sort, icon, is_leaf, is_route, perms, status, date_created, date_updated) VALUES ('1953048313980116921', '1346777766301888512', 'SHENYU.BUTTON.AUTHEN.LIFECYCLE.APPLY', '', '', '', 2, 21, '', 1, 0, 'system:authen:lifecycleApply', 1, '2026-10-20 00:00:00', '2026-10-20 00:00:00');
+INSERT INTO "public"."resource" (id, parent_id, title, name, url, component, resource_type, sort, icon, is_leaf, is_route, perms, status, date_created, date_updated) VALUES ('1953048313980116922', '1346777766301888512', 'SHENYU.BUTTON.AUTHEN.LIFECYCLE.RESULT', '', '', '', 2, 22, '', 1, 0, 'system:authen:lifecycleResult', 1, '2026-10-20 00:00:00', '2026-10-20 00:00:00');
+INSERT INTO "public"."resource" (id, parent_id, title, name, url, component, resource_type, sort, icon, is_leaf, is_route, perms, status, date_created, date_updated) VALUES ('1953048313980116923', '1346777766301888512', 'SHENYU.BUTTON.AUTHEN.LIFECYCLE.REVOKE', '', '', '', 2, 23, '', 1, 0, 'system:authen:lifecycleRevoke', 1, '2026-10-20 00:00:00', '2026-10-20 00:00:00');
+INSERT INTO "public"."resource" (id, parent_id, title, name, url, component, resource_type, sort, icon, is_leaf, is_route, perms, status, date_created, date_updated) VALUES ('1953048313980116924', '1346777766301888512', 'SHENYU.BUTTON.AUTHEN.LIFECYCLE.REPLACEPATHS', '', '', '', 2, 24, '', 1, 0, 'system:authen:lifecycleReplacePaths', 1, '2026-10-20 00:00:00', '2026-10-20 00:00:00');
+
+-- grant the lifecycle buttons to the admin role (CI native-sql matrix requires every resource to have an admin permission)
+INSERT INTO "public"."permission" VALUES ('1953048313980117951', '1346358560427216896', '1953048313980116921', '2026-10-20 00:00:00', '2026-10-20 00:00:00');
+INSERT INTO "public"."permission" VALUES ('1953048313980117952', '1346358560427216896', '1953048313980116922', '2026-10-20 00:00:00', '2026-10-20 00:00:00');
+INSERT INTO "public"."permission" VALUES ('1953048313980117953', '1346358560427216896', '1953048313980116923', '2026-10-20 00:00:00', '2026-10-20 00:00:00');
+INSERT INTO "public"."permission" VALUES ('1953048313980117954', '1346358560427216896', '1953048313980116924', '2026-10-20 00:00:00', '2026-10-20 00:00:00');
+INSERT INTO "public"."permission" VALUES ('1960000000000003001', '1346358560427216896', '1960000000000002001', '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000003002', '1346358560427216896', '1960000000000002002', '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000003003', '1346358560427216896', '1960000000000002003', '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000003004', '1346358560427216896', '1960000000000002004', '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000003005', '1346358560427216896', '1960000000000002005', '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000003006', '1346358560427216896', '1960000000000002006', '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000003007', '1346358560427216896', '1960000000000002007', '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000003008', '1346358560427216896', '1960000000000002008', '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000003009', '1346358560427216896', '1960000000000002009', '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+INSERT INTO "public"."permission" VALUES ('1960000000000003010', '1346358560427216896', '1960000000000002010', '2026-11-28 00:00:00.000', '2026-11-28 00:00:00.000');
+CREATE TABLE IF NOT EXISTS "public"."registration_fencing_target" (
+    "id" varchar(128) NOT NULL PRIMARY KEY,
+    "date_created" timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "date_updated" timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "domain_id" varchar(128) NOT NULL,
+    "namespace_id" varchar(64) NOT NULL,
+    "selector_id" varchar(128) NOT NULL,
+    "plugin_id" varchar(128) NOT NULL,
+    "protocol" varchar(32) NOT NULL,
+    "host" varchar(255) NOT NULL,
+    "port" integer NOT NULL,
+    "principal_id" varchar(128) NOT NULL,
+    "enabled" smallint NOT NULL,
+    "state" varchar(16) NOT NULL,
+    "generation" bigint NOT NULL,
+    "owner_startup_id" varchar(64),
+    "session_id" varchar(128),
+    "last_sequence" bigint NOT NULL,
+    "last_payload" text,
+    "last_result" text,
+    "last_request_id" varchar(64),
+    "last_request_payload" text,
+    "retired_startups" text,
+    CONSTRAINT "uk_registration_fencing_target_address" UNIQUE ("selector_id", "host", "port")
+);
+CREATE INDEX IF NOT EXISTS idx_registration_fencing_target_address
+    ON "public"."registration_fencing_target" ("namespace_id", "host", "port");
+CREATE INDEX IF NOT EXISTS idx_fencing_domain_session
+    ON "public"."registration_fencing_target" ("domain_id", "session_id");

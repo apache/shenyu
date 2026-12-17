@@ -145,6 +145,27 @@ public class DivideUpstreamDataHandlerTest {
         assertEquals(false, upstream.isHealthCheckEnabled());
     }
 
+    @Test
+    public void handlerDiscoveryUpdatesProtocolAndPropsTest() {
+        final DiscoveryUpstreamData original = DiscoveryUpstreamData.builder().url("mock-update:8080").protocol("http://").status(0).weight(10)
+                .props("{\"warmup\":\"10\",\"healthCheckEnabled\":\"false\",\"az\":\"old\"}").build();
+        when(discoverySyncData.getUpstreamDataList()).thenReturn(List.of(original));
+        divideUpstreamDataHandler.handlerDiscoveryUpstreamData(discoverySyncData);
+        final Upstream cached = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("handler").get(0);
+        final DiscoveryUpstreamData updated = DiscoveryUpstreamData.builder().url(original.getUrl()).protocol("https://").status(0).weight(20)
+                .props("{\"warmup\":\"30\",\"healthCheckEnabled\":\"false\",\"az\":\"new\"}").build();
+        when(discoverySyncData.getUpstreamDataList()).thenReturn(List.of(updated));
+
+        divideUpstreamDataHandler.handlerDiscoveryUpstreamData(discoverySyncData);
+
+        final List<Upstream> after = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("handler");
+        assertEquals(1, after.size());
+        assertSame(cached, after.get(0));
+        assertEquals("https://", cached.getProtocol());
+        assertEquals(30, cached.getWarmup());
+        assertEquals("new", cached.getMetadata().get("az"));
+    }
+
     /**
      * Plugin named test.
      */
@@ -306,6 +327,28 @@ public class DivideUpstreamDataHandlerTest {
         assertNull(manager.findAllUpstreamListBySelectorId("handler"));
         publish(List.of(ordinary));
         assertEquals(1, manager.findUpstreamListBySelectorId("handler").size());
+    }
+
+    @Test
+    public void testDrainingUpstreamIsNotSelectable() {
+        publish(List.of(instance("sibling:8080", "{}"), instance("draining:8080", "{\"draining\":true}")));
+        List<Upstream> upstreams = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("handler");
+        assertEquals(1, upstreams.size());
+        assertEquals("sibling:8080", upstreams.get(0).getUrl());
+        // draining travels through props into the loadbalancer entity, not through status
+        publish(List.of(instance("sibling:8080", "{}"), instance("draining:8080", "{}")));
+        assertEquals(2, UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("handler").size());
+    }
+
+    @Test
+    public void testNotReadyUpstreamIsNotSelectable() {
+        publish(List.of(instance("sibling:8080", "{}"), instance("starting:8080", "{\"notReady\":true}")));
+        List<Upstream> upstreams = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("handler");
+        assertEquals(1, upstreams.size());
+        assertEquals("sibling:8080", upstreams.get(0).getUrl());
+        // readiness travels through props into the loadbalancer entity, not through status
+        publish(List.of(instance("sibling:8080", "{}"), instance("starting:8080", "{}")));
+        assertEquals(2, UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("handler").size());
     }
 
     private DiscoveryUpstreamData instance(final String url, final String props) {
