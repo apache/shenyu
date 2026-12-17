@@ -131,6 +131,8 @@ public class GsonUtilsTest {
         });
 
         assertEquals("", GsonUtils.getInstance().toGetParam(""));
+        assertEquals("", GsonUtils.getInstance().toGetParam("{}"));
+        assertEquals("", GsonUtils.getInstance().toGetParam(" "));
     }
 
     /**
