@@ -51,11 +51,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -69,7 +69,7 @@ public class HttpUtils {
 
     private static final int READ_BUFFER_SIZE = 8192;
 
-    private Map<String, List<Cookie>> cookieStore = new HashMap<>();
+    private Map<String, List<Cookie>> cookieStore = new ConcurrentHashMap<>();
 
     private OkHttpClient httpClient;
 
@@ -411,7 +411,9 @@ public class HttpUtils {
      * @param cookieStore cookieStore
      */
     public void setCookieStore(final Map<String, List<Cookie>> cookieStore) {
-        this.cookieStore = cookieStore;
+        this.cookieStore = Objects.isNull(cookieStore)
+                ? new ConcurrentHashMap<>()
+                : new ConcurrentHashMap<>(cookieStore);
     }
 
     /**

@@ -22,6 +22,7 @@ import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
 import java.net.URISyntaxException;
 import java.nio.charset.Charset;
@@ -30,9 +31,17 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import okhttp3.Cookie;
+import okhttp3.CookieJar;
 import okhttp3.FormBody;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
@@ -523,6 +532,76 @@ public class HttpUtilsTest {
                 return new Buffer().write(bytes);
             }
         };
+    }
+
+    @Test
+    public void cookieStoreShouldKeepEveryEntryUnderConcurrentSaves() throws Exception {
+        HttpUtils httpUtils = new HttpUtils();
+        CookieJar cookieJar = getCookieJar(httpUtils);
+        int threadCount = 8;
+        int savesPerThread = 1000;
+        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<?>> futures = new ArrayList<>();
+        for (int thread = 0; thread < threadCount; thread++) {
+            final int threadIndex = thread;
+            futures.add(executor.submit(() -> {
+                try {
+                    start.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+                for (int i = 0; i < savesPerThread; i++) {
+                    String host = hostName(threadIndex, i);
+                    HttpUrl url = HttpUrl.parse("http://" + host + "/");
+                    Cookie cookie = Cookie.parse(url, "id=" + host + "; Path=/");
+                    cookieJar.saveFromResponse(url, List.of(cookie));
+                }
+                return null;
+            }));
+        }
+        start.countDown();
+        try {
+            for (Future<?> future : futures) {
+                future.get(30, TimeUnit.SECONDS);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+        for (int thread = 0; thread < threadCount; thread++) {
+            for (int i = 0; i < savesPerThread; i++) {
+                String host = hostName(thread, i);
+                HttpUrl url = HttpUrl.parse("http://" + host + "/");
+                List<Cookie> cookies = cookieJar.loadForRequest(url);
+                Assertions.assertEquals(1, cookies.size(), "missing cookie for " + host);
+                Assertions.assertEquals(host, cookies.get(0).value());
+            }
+        }
+    }
+
+    @Test
+    public void setCookieStoreShouldRetainProvidedCookies() throws Exception {
+        HttpUtils httpUtils = new HttpUtils();
+        HttpUrl url = HttpUrl.parse("http://example.com/");
+        Cookie cookie = Cookie.parse(url, "token=abc; Path=/");
+        Map<String, List<Cookie>> initialStore = new HashMap<>();
+        initialStore.put(url.host(), List.of(cookie));
+        httpUtils.setCookieStore(initialStore);
+
+        List<Cookie> loaded = getCookieJar(httpUtils).loadForRequest(url);
+        Assertions.assertEquals(1, loaded.size());
+        Assertions.assertEquals("abc", loaded.get(0).value());
+    }
+
+    private static CookieJar getCookieJar(final HttpUtils httpUtils) throws ReflectiveOperationException {
+        Field httpClientField = HttpUtils.class.getDeclaredField("httpClient");
+        httpClientField.setAccessible(true);
+        return ((OkHttpClient) httpClientField.get(httpUtils)).cookieJar();
+    }
+
+    private static String hostName(final int threadIndex, final int saveIndex) {
+        return "host-" + threadIndex + "-" + saveIndex + ".example.com";
     }
 
     @Test
