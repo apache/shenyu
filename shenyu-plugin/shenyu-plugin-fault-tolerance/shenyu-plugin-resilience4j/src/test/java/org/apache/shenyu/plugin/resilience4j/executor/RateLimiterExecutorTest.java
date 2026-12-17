@@ -87,9 +87,7 @@ public final class RateLimiterExecutorTest {
     public void nullFallbackPropagatesErrorTest() {
         String id = "ratelimiter-null-fallback";
         registeredIds.add(id);
-        Resilience4JConf conf = mock(Resilience4JConf.class);
-        when(conf.getId()).thenReturn(id);
-        when(conf.getRateLimiterConfig()).thenReturn(RateLimiterConfig.ofDefaults());
+        Resilience4JConf conf = new Resilience4JConf(id, null, RateLimiterConfig.ofDefaults(), null, null);
 
         StepVerifier.create(ratelimiterExecutor.run(Mono.error(new IllegalStateException("boom")), null, conf))
                 .expectError(IllegalStateException.class)

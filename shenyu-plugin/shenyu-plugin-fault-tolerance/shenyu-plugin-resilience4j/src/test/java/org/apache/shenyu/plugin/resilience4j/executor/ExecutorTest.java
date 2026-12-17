@@ -33,6 +33,7 @@ import org.apache.shenyu.plugin.resilience4j.conf.Resilience4JConf;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
@@ -58,8 +59,11 @@ public final class ExecutorTest {
 
     private MockServerWebExchange exchange;
 
+    private ApplicationContext previousApplicationContext;
+
     @BeforeEach
     public void setUp() {
+        previousApplicationContext = SpringBeanUtils.getInstance().getApplicationContext();
         ConfigurableApplicationContext context = mock(ConfigurableApplicationContext.class);
         when(context.getBean(ShenyuResult.class)).thenReturn(new DefaultShenyuResult());
         SpringBeanUtils.getInstance().setApplicationContext(context);
@@ -74,7 +78,7 @@ public final class ExecutorTest {
 
     @AfterEach
     public void tearDown() {
-        SpringBeanUtils.getInstance().setApplicationContext(null);
+        SpringBeanUtils.getInstance().setApplicationContext(previousApplicationContext);
     }
 
     @Test
