@@ -79,6 +79,22 @@ class AiExecutionCoordinatorBudgetTest {
     }
 
     @Test
+    void theAttemptReportsTheBudgetItWasAdmittedAgainst() {
+        final Sink sink = new Sink();
+        final AiRequestObservation observation = observation(sink);
+
+        StepVerifier.create(coordinator().execute(request(), response -> Mono.empty())
+                        .contextWrite(context -> context.put(AiRequestObservation.REACTOR_KEY, observation)))
+                .verifyComplete();
+
+        assertEquals(1, sink.attempts.size());
+        final AiBudgetFacts facts = sink.attempts.get(0).budgetFacts();
+        assertNotNull(facts, "the attempt must report the budget it was admitted against");
+        assertEquals(Long.valueOf(BUDGET.toMillis()), facts.timeoutBudgetMillis());
+        assertNotNull(facts.remainingBudgetMillis());
+    }
+
+    @Test
     void theInitialBudgetIsPublishedOnlyOnce() {
         final Sink sink = new Sink();
         final AiRequestObservation observation = observation(sink);
