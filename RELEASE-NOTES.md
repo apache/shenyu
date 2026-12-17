@@ -125,6 +125,21 @@
   picker, the tcp proxy and the java sdk rebuild their `Upstream` objects on every
   call and remain weight-based for both algorithms.
 
+- Websocket rules now apply `timeout` to the upstream connection and upgrade only.
+  The deadline ends as soon as the upgrade succeeds, so an established session is
+  never closed at a fixed age. The deadline is opt-in end to end: the handle default
+  and the Admin rule-form default (in the init schemas and the upgrade scripts) are
+  now zero (disabled), so a rule whose stored handle never carried `timeout` keeps
+  its previous behavior; a stored positive value bounds the handshake, and a
+  non-positive value disables it. A failed upgrade that is not a timeout (refused,
+  TLS error, non-101) closes the downstream session with `1011` and a reason, like
+  the timeout path. A separate opt-in `idleTimeout` (milliseconds, zero disables)
+  closes a session that moved no message in either direction for the configured
+  period, with close code 1001 and an explicit reason; the default keeps long-lived
+  idle sessions open. Admin rejects negative values and values above the bounds
+  (10 minutes for `timeout`, 24 hours for `idleTimeout`), which would otherwise
+  overflow the gateway's duration conversion. (#8474)
+
 - In `DividePlugin`, `headerMaxSize` now accounts for the complete HTTP header
   field section: header names, field values, line framing (`: ` and CRLF),
   and section-terminating CRLF. Previously only header values were counted. Existing

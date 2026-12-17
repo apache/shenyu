@@ -131,3 +131,8 @@ CREATE INDEX idx_namespace_user_role_user_ns ON `namespace_user_role` (user_id, 
 -- Optional Divide response-body idle interval in milliseconds.
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`, `date_created`, `date_updated`)
 VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}', '2026-11-24 00:00:00', '2026-11-24 00:00:00');
+-- Add the opt-in websocket session idle timeout selector.
+INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`, `date_created`, `date_updated`)
+VALUES ('1890000000000000005', '26', 'idleTimeout', 'idleTimeout', 1, 2, 3, '{"required":"0","defaultValue":"0","rule":""}', '2026-11-18 00:00:00', '2026-11-18 00:00:00');
+-- Align the websocket timeout form default with the opt-in handle default.
+UPDATE `plugin_handle` SET `ext_obj` = '{"defaultValue":"0","rule":""}' WHERE `plugin_id` = '26' AND `field` = 'timeout';
