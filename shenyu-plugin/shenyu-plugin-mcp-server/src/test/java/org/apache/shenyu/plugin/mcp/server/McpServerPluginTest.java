@@ -20,8 +20,10 @@ package org.apache.shenyu.plugin.mcp.server;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.enums.ParamTypeEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
@@ -53,6 +55,7 @@ import reactor.test.StepVerifier;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -326,6 +329,42 @@ class McpServerPluginTest {
                 assertEquals(HttpStatus.NOT_FOUND, messageExchange.getResponse().getStatusCode());
                 assertNull(ShenyuMcpExchangeHolder.get(sessionId));
             }
+        } finally {
+            McpServerPluginDataHandler.CACHED_SERVER.get().getAllCache().clear();
+        }
+    }
+
+    /**
+     * A selector whose handle names no message endpoint serves the default one: a JSON-RPC POST to it is
+     * routed to the message endpoint, as it is for a selector which names the endpoint.
+     */
+    @Test
+    void testSelectorHandleWithoutMessageEndpointServesTheDefaultMessageEndpoint() {
+        final ShenyuMcpServerManager manager = new ShenyuMcpServerManager();
+        final McpServerPlugin plugin = new McpServerPlugin(manager,
+                HandlerStrategies.withDefaults().messageReaders());
+        ConditionData condition = new ConditionData();
+        condition.setParamType(ParamTypeEnum.URI.getName());
+        condition.setParamValue("/mcp/**");
+        SelectorData selectorData = new SelectorData();
+        selectorData.setId("selector-default-endpoint");
+        selectorData.setConditionList(Collections.singletonList(condition));
+        selectorData.setHandle("{}");
+        when(selector.getId()).thenReturn("selector-default-endpoint");
+
+        try {
+            new McpServerPluginDataHandler(manager).handlerSelector(selectorData);
+
+            final MockServerWebExchange messageExchange = MockServerWebExchange.from(MockServerHttpRequest
+                    .post("/mcp/message?sessionId=missing-session")
+                    .header("Content-Type", "application/json")
+                    .build());
+            messageExchange.getAttributes().put(Constants.CONTEXT, new ShenyuContext());
+
+            StepVerifier.create(plugin.doExecute(messageExchange, chain, selector, rule))
+                    .verifyComplete();
+
+            assertEquals(HttpStatus.NOT_FOUND, messageExchange.getResponse().getStatusCode());
         } finally {
             McpServerPluginDataHandler.CACHED_SERVER.get().getAllCache().clear();
         }
