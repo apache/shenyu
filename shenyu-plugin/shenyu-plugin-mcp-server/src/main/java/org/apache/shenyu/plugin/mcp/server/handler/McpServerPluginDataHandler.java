@@ -57,8 +57,6 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
     public static final Supplier<CommonHandleCache<String, ShenyuMcpServerTool>> CACHED_TOOL = new BeanHolder<>(
             CommonHandleCache::new);
 
-    private static final String DEFAULT_MESSAGE_ENDPOINT = "{\"messageEndpoint\":\"/message\"}";
-
     private static final String SLASH = "/";
 
     private static final String STAR = "/**";
@@ -94,7 +92,14 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
         if (StringUtils.isBlank(path)) {
             return;
         }
-        ShenyuMcpServer shenyuMcpServer = GsonUtils.getInstance().fromJson(StringUtils.isBlank(selectorData.getHandle()) ? DEFAULT_MESSAGE_ENDPOINT : selectorData.getHandle(), ShenyuMcpServer.class);
+        ShenyuMcpServer shenyuMcpServer = StringUtils.isBlank(selectorData.getHandle())
+                ? ShenyuMcpServer.newInstance()
+                : GsonUtils.getInstance().fromJson(selectorData.getHandle(), ShenyuMcpServer.class);
+        // a handle which names no message endpoint takes the default one, as a blank handle does: the plugin
+        // compares the request URI with the endpoint, which fails for null and matches every URI when blank
+        if (StringUtils.isBlank(shenyuMcpServer.getMessageEndpoint())) {
+            shenyuMcpServer.setMessageEndpoint(ShenyuMcpServer.DEFAULT_MESSAGE_ENDPOINT);
+        }
         shenyuMcpServer.setPath(path);
         // when the selector moves to another path, close the server registered for the old
         // one, otherwise its routes and transports stay alive under the previous endpoint

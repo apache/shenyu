@@ -93,6 +93,20 @@ class McpServerPluginDataHandlerTest {
     }
 
     @Test
+    void selectorHandleWithoutMessageEndpointTakesTheDefaultOne() {
+        String[] handles = {"{}", "{\"messageEndpoint\":\"\"}", "  "};
+        for (int index = 0; index < handles.length; index++) {
+            SelectorData selector = restartSelector();
+            selector.setId("default-endpoint-" + index);
+            selector.setHandle(handles[index]);
+            dataHandler.handlerSelector(selector);
+            assertEquals("/message",
+                    McpServerPluginDataHandler.CACHED_SERVER.get().obtainHandle(selector.getId()).getMessageEndpoint(),
+                    "handle " + handles[index]);
+        }
+    }
+
+    @Test
     void deletedRulesAreNotReplayedWhenSelectorsArrive() {
         RuleData rule = restartRule();
         dataHandler.handlerRule(rule);
