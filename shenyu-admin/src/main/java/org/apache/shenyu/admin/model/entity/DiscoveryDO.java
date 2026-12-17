@@ -47,7 +47,7 @@ public final class DiscoveryDO extends BaseDO {
                        final String pluginName, final String props) {
         this.discoveryName = discoveryName;
         this.discoveryType = discoveryType;
-        this.discoveryLevel = discoveryLevel;
+        this.discoveryLevel = level;
         this.serverList = serverList;
         this.pluginName = pluginName;
         this.props = props;
