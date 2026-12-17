@@ -409,7 +409,10 @@ public final class DivideGatewayBenchmark {
             return new MatchSample("/test", null, "");
         }
         int group = index / (MIXED_CONDITIONS ? MIXED_CASES : 2);
-        String tenant = "tenant-" + (1 + ((long) group * TENANT_STRIDE) % (matchingRules - 1));
+        int tenantCount = matchingRules - 1;
+        // The prime stride repeats a subset when it divides the tenant count.
+        int stride = tenantCount % TENANT_STRIDE == 0 ? 1 : TENANT_STRIDE;
+        String tenant = "tenant-" + (1 + ((long) group * stride) % tenantCount);
         if (!MIXED_CONDITIONS) {
             return index % 2 == 0 ? new MatchSample("/test", null, "fallback") : new MatchSample("/test", tenant, tenant);
         }

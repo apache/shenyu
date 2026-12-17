@@ -83,6 +83,9 @@ A mismatched query value, a query alone and a header alone must each select
 `fallback`. Only the first request in each group should match a tenant.
 The direct control still sends plain requests. The configured rule count
 includes the fallback. A short sample visits only a subset of the tenants.
+Each group advances by 97 tenants, or by one if the tenant count is a
+multiple of 97. For example, with 98 rules (97 tenants and one fallback),
+194 header-only requests or 388 mixed requests cover all 97 tenant rules.
 
 Raw per-request CSV, per-run JSON, process logs and the summary CSV are saved
 under the Divide module's `target/matching-<timestamp>/` directory. The
