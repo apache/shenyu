@@ -254,7 +254,7 @@ test('legacy issue manager delegates PR commands and enforces collaborator permi
     const prRun = runIssueManager(t, {
         action: 'created',
         issue: {number: 42, user: {login: 'author'}, pull_request: {}},
-        comment: {body, user: {login: 'maintainer'}},
+        comment: {body: body + '\n/approve\n/lock\n/remove bug', user: {login: 'maintainer'}},
     }, WRITE_PERMISSION_RESPONSE);
     assert.equal(prRun.requests.length, 0);
 
@@ -335,6 +335,8 @@ test('legacy issue manager blocks unauthorized commands, protected labels, and f
                 '/remove triage/confirmed',
                 '/remove TRIAGE/needs-info',
                 '/remove needs-issue',
+                '/remove approved',
+                '/remove APPROVED',
                 '/triage',
                 '/remove bug',
                 '```',
@@ -351,11 +353,12 @@ test('legacy issue manager blocks unauthorized commands, protected labels, and f
     const writeAllowed = runIssueManager(t, {
         action: 'created',
         issue: {number: 42, user: {login: 'author'}},
-        comment: {body: '/approve\n/lock\n/remove status: accepted\n/remove triage/confirmed', user: {login: 'committer'}},
+        comment: {body: '/approve\n/remove approved\n/lock\n/remove status: accepted\n/remove triage/confirmed', user: {login: 'committer'}},
     }, WRITE_PERMISSION_RESPONSE);
     const writeMutations = writeAllowed.requests.filter(request => !request.includes('/collaborators/'));
-    assert.equal(writeMutations.length, 2);
+    assert.equal(writeMutations.length, 3);
     assert.ok(writeMutations.some(request => request.includes('/labels') && request.includes('"approved"')));
+    assert.ok(writeMutations.some(request => request.includes('-X DELETE') && request.includes('/labels/approved')));
     assert.ok(writeMutations.some(request => request.includes('/lock')));
 
     for (const invalidResponse of [

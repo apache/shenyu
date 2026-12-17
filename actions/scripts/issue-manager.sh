@@ -282,14 +282,6 @@ all_targets_are_commenter() {
 process_command() {
   local line
   line="$(trim "$1")"
-  # Do not replay PR commands owned by the dedicated created-comment workflows.
-  if [ "$IS_PULL_REQUEST" = true ]; then
-    case "$line" in
-      \/assign|\/assign[[:space:]]*|\/unassign|\/unassign[[:space:]]*|\/close|\/reopen|\/lgtm|\/unlgtm|\/cc|\/cc[[:space:]]*|\/uncc|\/uncc[[:space:]]*|\/hold|\/unhold|\/retest|\/classify|\/classify[[:space:]]*)
-        return
-        ;;
-    esac
-  fi
   case "$line" in
     \/accept|\/accept[[:space:]]*|\/unaccept|\/unaccept[[:space:]]*|\/confirm|\/confirm[[:space:]]*|\/unconfirm|\/unconfirm[[:space:]]*|\/classify|\/classify[[:space:]]*|\/triage|\/triage[[:space:]]*)
       return
@@ -385,6 +377,12 @@ process_command() {
         echo "Error: /remove requires a label name (e.g., /remove bug)" >&2
       elif is_protected_label "$lbl"; then
         echo "Refusing to remove protected governance label: $lbl" >&2
+      elif [ "$(to_lower "$lbl")" = "approved" ]; then
+        if has_write_permission; then
+          remove_label "$lbl"
+        else
+          echo "Unauthorized /remove approved by ${COMMENT_USER}; ignoring." >&2
+        fi
       elif has_triage_permission; then
         remove_label "$lbl"
       else
@@ -476,6 +474,9 @@ process_command() {
 }
 
 main() {
+  if [ "$IS_PULL_REQUEST" = true ]; then
+    return 0
+  fi
   local in_code_block=false line trimmed
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"

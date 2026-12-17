@@ -24,12 +24,12 @@ on:
 
 jobs:
   execute:
+    if: ${{ !github.event.issue.pull_request }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       issues: write
-      pull-requests: write
     concurrency:
       group: issue-manager-${{ github.event.issue.number }}
       cancel-in-progress: false
