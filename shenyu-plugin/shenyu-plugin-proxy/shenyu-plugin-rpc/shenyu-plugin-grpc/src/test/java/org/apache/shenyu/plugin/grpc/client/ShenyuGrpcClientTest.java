@@ -24,9 +24,11 @@ import com.google.protobuf.DynamicMessage;
 import io.grpc.CallOptions;
 import io.grpc.ClientCall;
 import io.grpc.ManagedChannel;
+import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.Server;
 import io.grpc.ServerServiceDefinition;
+import io.grpc.Status;
 import io.grpc.netty.NettyChannelBuilder;
 import io.grpc.netty.NettyServerBuilder;
 import io.grpc.stub.ClientCallStreamObserver;
@@ -56,6 +58,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -155,6 +158,48 @@ public final class ShenyuGrpcClientTest {
         assertEquals("gRPC client is retired", failure.getCause().getMessage());
         verify(channel).shutdown();
         verify(channel, never()).newCall(any(), any());
+        assertEquals(0, client.activeCalls());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testCancelledInvocationHoldsLeaseUntilTransportCloses() {
+        ManagedChannel channel = mock(ManagedChannel.class);
+        ClientCall<DynamicMessage, DynamicMessage> transport = mock(ClientCall.class);
+        AtomicReference<ClientCall.Listener<DynamicMessage>> listener = new AtomicReference<>();
+        doReturn(transport).when(channel).newCall(any(), any());
+        doAnswer(invocation -> {
+            listener.set(invocation.getArgument(0));
+            return null;
+        }).when(transport).start(any(), any());
+        ShenyuGrpcClient client = new ShenyuGrpcClient(channel);
+        ShenyuGrpcCallRequest request = newCallParams(MethodDescriptor.MethodType.UNARY, newRequestList());
+        request.setChannel(channel);
+
+        ListenableFuture<Void> invocation = client.invoke(request);
+        assertEquals(1, client.activeCalls());
+        invocation.cancel(true);
+        verify(transport).cancel(any(), any());
+        assertEquals(1, client.activeCalls());
+
+        listener.get().onClose(Status.CANCELLED, new Metadata());
+        listener.get().onClose(Status.CANCELLED, new Metadata());
+        assertEquals(0, client.activeCalls());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testFailedTransportStartReleasesLease() {
+        ManagedChannel channel = mock(ManagedChannel.class);
+        ClientCall<DynamicMessage, DynamicMessage> transport = mock(ClientCall.class);
+        doReturn(transport).when(channel).newCall(any(), any());
+        doThrow(new IllegalStateException("start failed")).when(transport).start(any(), any());
+        ShenyuGrpcClient client = new ShenyuGrpcClient(channel);
+        ShenyuGrpcCallRequest request = newCallParams(MethodDescriptor.MethodType.UNARY, newRequestList());
+        request.setChannel(channel);
+
+        assertThrows(IllegalStateException.class, () -> client.invoke(request));
+        assertEquals(0, client.activeCalls());
     }
 
     @Test
@@ -309,6 +354,7 @@ public final class ShenyuGrpcClientTest {
                 final CallOptions options = CallOptions.DEFAULT.withDeadlineAfter(20, TimeUnit.SECONDS);
                 final CompletableFuture<ShenyuGrpcResponse> result = client.call(metaData, options, null, MethodDescriptor.MethodType.UNARY);
                 final StreamObserver<DynamicMessage> observer = received.get(5, TimeUnit.SECONDS);
+                assertEquals(1, client.activeCalls());
 
                 client.close();
                 assertTrue(channel.isShutdown());
@@ -320,6 +366,7 @@ public final class ShenyuGrpcClientTest {
                 observer.onNext(response);
                 observer.onCompleted();
                 assertEquals(List.of(Map.of("result", "drained")), result.get(5, TimeUnit.SECONDS).getResults());
+                assertEquals(0, client.activeCalls());
                 assertTrue(channel.awaitTermination(5, TimeUnit.SECONDS));
             } finally {
                 channel.shutdownNow();

@@ -8,9 +8,9 @@ This plugin is developed and tested with the following SDK versions:
 
 | Dependency | Version |
 |------------|---------|
-| MCP SDK (io.modelcontextprotocol.sdk:mcp-bom) | 0.17.0 |
+| MCP SDK (io.modelcontextprotocol.sdk:mcp-bom) | 0.18.3 |
 | Spring AI (org.springframework.ai:spring-ai-bom) | 1.1.8 |
-| Spring Boot | 3.3.1 |
+| Spring Boot | 3.5.16 |
 
 ### Supported Protocols
 
@@ -19,7 +19,7 @@ This plugin is developed and tested with the following SDK versions:
 
 ### Known Limitations
 
-1. **Session Management**: Uses reflection to access SDK internal fields for Session ID retrieval; SDK version upgrades may affect compatibility
+1. **Session management**: Tool callbacks use the public `McpSyncServerExchange.sessionId()` API. Only explicit legacy access to a concrete session requires SDK field reflection.
 2. **Tool Call Timeout**: Default 60 seconds, configurable via `requestTemplate.timeout`
 3. **CORS Support**: Configure allowed headers via `shenyu.cross.allowedHeaders`
 

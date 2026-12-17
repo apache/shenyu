@@ -26,6 +26,7 @@ import io.prometheus.client.hotspot.DefaultExports;
 import io.prometheus.jmx.JmxCollector;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.config.ShenyuConfig.MetricsConfig;
+import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.plugin.metrics.spi.MetricsRegister;
 import org.apache.shenyu.plugin.metrics.spi.MetricsService;
 import org.apache.shenyu.spi.Join;
@@ -69,12 +70,16 @@ public final class PrometheusMetricsService implements MetricsService {
 
     @Override
     public synchronized void stop() {
-        if (Objects.nonNull(server)) {
-            server.close();
+        GatewayRuntimeMetrics.setTrackingEnabled(false);
+        try {
+            if (Objects.nonNull(server)) {
+                server.close();
+            }
+        } finally {
             server = null;
+            // Keep the shared registry and the reporter-owned metrics available across restarts.
+            unregisterOwnedCollectors();
         }
-        // Keep the shared registry and the reporter-owned metrics available across restarts.
-        unregisterOwnedCollectors();
     }
 
     /**
@@ -110,6 +115,7 @@ public final class PrometheusMetricsService implements MetricsService {
         register(config);
         try {
             server = new HTTPServer(inetSocketAddress, registry, true);
+            GatewayRuntimeMetrics.setTrackingEnabled(true);
             LOG.info(String.format("Prometheus metrics HTTP server `%s:%s` start success.", inetSocketAddress.getHostString(), inetSocketAddress.getPort()));
         } catch (final IOException ex) {
             unregisterOwnedCollectors();
@@ -133,6 +139,7 @@ public final class PrometheusMetricsService implements MetricsService {
         registerCollector(new LoggingQueueMetricsCollector());
         registerCollector(new AgentCatalogMetricsCollector());
         registerCollector(new AgentAdmissionMetricsCollector());
+        registerCollector(new GatewayAutoscalingMetricsCollector());
         try {
             String jmxConfig = config.getJmxConfig();
             if (!"null".equals(jmxConfig) && StringUtils.isNotEmpty(jmxConfig)) {
@@ -212,4 +219,3 @@ public final class PrometheusMetricsService implements MetricsService {
         }
     }
 }
-

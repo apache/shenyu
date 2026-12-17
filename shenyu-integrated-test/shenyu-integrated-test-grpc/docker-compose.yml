@@ -34,29 +34,17 @@ services:
       retries: 30
       start_period: 5s
 
-  shenyu-examples-grpc:
-    deploy:
-      resources:
-        limits:
-          memory: 2048M
-    container_name: shenyu-examples-grpc
-    image: shenyu-examples-grpc:latest
-    restart: always
-    environment:
-      - shenyu.register.serverLists=http://shenyu-admin:9095
+  grpc-fixture:
+    image: shenyu-grpc-test-fixture:local
+    build:
+      context: ../../shenyu-e2e/shenyu-e2e-case/compose/fixtures/grpc
     healthcheck:
-      test: [ "CMD-SHELL", "wget -q -O - http://localhost:55290/grpc/actuator/health | grep UP || exit 1" ]
-      timeout: 2s
-      retries: 3
-      start_period: 5s
-    ports:
-      - "55290:55290"
-      - "8080:8080"
+      test: ["CMD", "python", "-c", "import grpc; grpc.channel_ready_future(grpc.insecure_channel('127.0.0.1:38080')).result(timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
     networks:
       - shenyu
-    depends_on:
-      shenyu-integrated-test-grpc:
-        condition: service_healthy
 
   shenyu-integrated-test-grpc:
     container_name: shenyu-integrated-test-grpc

@@ -17,8 +17,8 @@
 
 package org.apache.shenyu.common.cache;
 
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 
@@ -30,10 +30,10 @@ public class MemorySafeLRUMapTest {
     public void testPut() {
         MemorySafeLRUMap<String, String> lru = new MemorySafeLRUMap<>(1 << 10, 16);
         lru.put("1", "1");
-        Assert.assertEquals(1, lru.size());
+        Assertions.assertEquals(1, lru.size());
         lru.put("2", "2");
         lru.put("3", "3");
-        Assert.assertEquals(3, lru.size());
+        Assertions.assertEquals(3, lru.size());
     }
 
     @Test
@@ -49,14 +49,14 @@ public class MemorySafeLRUMapTest {
             }
         };
         lru.put(1, 1);
-        Assert.assertEquals(1, lru.size());
+        Assertions.assertEquals(1, lru.size());
         lru.put(2, 2);
         lru.put(3, 3);
-        Assert.assertEquals(1, lru.size());
+        Assertions.assertEquals(1, lru.size());
         final Map.Entry<Integer, Integer> entry = lru.entrySet().iterator().next();
         final Integer key = entry.getKey();
         final Integer value = entry.getValue();
-        Assert.assertEquals(3, (int) key);
-        Assert.assertEquals(3, (int) value);
+        Assertions.assertEquals(3, (int) key);
+        Assertions.assertEquals(3, (int) value);
     }
 }

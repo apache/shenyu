@@ -27,6 +27,7 @@ import org.apache.shenyu.common.utils.Singleton;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.loadbalancer.entity.UpstreamIdentity;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -40,6 +41,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * this is upstream .
@@ -80,12 +82,11 @@ public final class UpstreamCacheManager {
     private Integer printInterval;
 
     private UpstreamCacheManager() {
-        initHealthCheck();
+        this(Optional.ofNullable(Singleton.INST.<ShenyuConfig>get(ShenyuConfig.class)).orElseGet(ShenyuConfig::new).getUpstreamCheck());
+        scheduleHealthCheck();
     }
 
-    private void initHealthCheck() {
-        ShenyuConfig shenyuConfig = Optional.ofNullable(Singleton.INST.get(ShenyuConfig.class)).orElse(new ShenyuConfig());
-        UpstreamCheck upstreamCheck = shenyuConfig.getUpstreamCheck();
+    UpstreamCacheManager(final UpstreamCheck upstreamCheck) {
         checkEnable = upstreamCheck.getEnabled();
         poolSize = upstreamCheck.getPoolSize();
         checkTimeout = upstreamCheck.getTimeout();
@@ -95,7 +96,6 @@ public final class UpstreamCacheManager {
         printEnable = upstreamCheck.getPrintEnabled();
         printInterval = upstreamCheck.getPrintInterval();
         createTask();
-        scheduleHealthCheck();
     }
 
     private void createTask() {
@@ -226,6 +226,38 @@ public final class UpstreamCacheManager {
     }
 
     /**
+     * Submit discovery changes, preserving the cached instance when its protocol changes.
+     *
+     * @param selectorId the selector id
+     * @param upstreamList the discovery upstream changes
+     */
+    public void submitDiscovery(final String selectorId, final List<Upstream> upstreamList) {
+        task.withBatch(() -> {
+            if (Objects.nonNull(upstreamList) && !upstreamList.isEmpty()) {
+                refreshDiscoveryProtocols(selectorId, upstreamList);
+            }
+            doSubmit(selectorId, upstreamList);
+        });
+    }
+
+    private void refreshDiscoveryProtocols(final String selectorId, final List<Upstream> upstreamList) {
+        Map<String, Integer> changesByUrl = new HashMap<>();
+        upstreamList.forEach(upstream -> changesByUrl.merge(upstream.getUrl(), 1, Integer::sum));
+        Map<String, List<Upstream>> cachedByUrl = new HashMap<>();
+        Stream.of(task.getHealthyUpstream(), task.getUnhealthyUpstream())
+                .flatMap(pool -> pool.getOrDefault(selectorId, List.of()).stream())
+                .forEach(cached -> cachedByUrl.computeIfAbsent(cached.getUrl(), k -> new ArrayList<>()).add(cached));
+        upstreamList.stream().filter(Upstream::isStatus).forEach(upstream -> {
+            // Explicit additions/deletions and multiple protocols retain their protocol + URL identities.
+            List<Upstream> sameUrlCached = cachedByUrl.getOrDefault(upstream.getUrl(), List.of());
+            if (changesByUrl.get(upstream.getUrl()) == 1 && sameUrlCached.size() == 1
+                    && !Objects.equals(sameUrlCached.get(0).getProtocol(), upstream.getProtocol())) {
+                sameUrlCached.get(0).setProtocol(upstream.getProtocol());
+            }
+        });
+    }
+
+    /**
      * Submit .
      *
      * @param selectorId   the selector id
@@ -325,6 +357,11 @@ public final class UpstreamCacheManager {
 
     private void processOfflineUpstreams(final String selectorId, final List<Upstream> offlineUpstreamList,
                                          final List<Upstream> existUpstreamList) {
+        if (!checkEnable) {
+            // Without local probes, only a subsequent online update can re-admit an offline node.
+            offlineUpstreamList.forEach(upstream -> task.triggerRemoveOne(selectorId, upstream));
+            return;
+        }
         Map<UpstreamIdentity, Upstream> currentUnhealthyMap = getCurrentUnhealthyMap(selectorId);
         Set<UpstreamIdentity> existUpstreamSet = existUpstreamList.stream().map(Upstream::identity).collect(Collectors.toSet());
 
@@ -356,6 +393,7 @@ public final class UpstreamCacheManager {
         }
 
         updateExistingUpstreams(validUpstreamList, existUpstreamList);
+        updateExistingUpstreams(validUpstreamList, task.getUnhealthyUpstream().getOrDefault(selectorId, List.of()));
         addNewUpstreams(selectorId, validUpstreamList, existUpstreamList);
     }
 
@@ -367,6 +405,7 @@ public final class UpstreamCacheManager {
             Upstream matchedExistUp = existUpstreamMap.get(validUp.identity());
             if (Objects.nonNull(matchedExistUp)) {
                 matchedExistUp.setWeight(validUp.getWeight());
+                matchedExistUp.setWarmup(validUp.getWarmup());
                 matchedExistUp.setHealthCheckEnabled(validUp.isHealthCheckEnabled());
                 if (!matchedExistUp.isHealthCheckEnabled()) {
                     matchedExistUp.setHealthy(true);

@@ -69,8 +69,10 @@ import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.service.permission.PluginDataPermissionChecker;
 import org.apache.shenyu.admin.service.publish.SelectorEventPublisher;
+import org.apache.shenyu.admin.service.support.AiPassthroughSelectorGuard;
 import org.apache.shenyu.admin.transfer.ConditionTransfer;
 import org.apache.shenyu.admin.transfer.DiscoveryTransfer;
+import org.apache.shenyu.admin.utils.DiscoveryPropsMasker;
 import org.apache.shenyu.admin.utils.SelectorUtil;
 import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shenyu.common.constant.AdminConstants;
@@ -142,6 +144,8 @@ public class SelectorServiceImpl implements SelectorService {
 
     private final PluginDataPermissionChecker pluginDataPermissionChecker;
 
+    private final AiPassthroughSelectorGuard aiPassthroughSelectorGuard;
+
     public SelectorServiceImpl(final SelectorMapper selectorMapper,
                                final SelectorConditionMapper selectorConditionMapper,
                                final PluginMapper pluginMapper,
@@ -168,6 +172,7 @@ public class SelectorServiceImpl implements SelectorService {
         this.dataPermissionChecker = dataPermissionChecker;
         this.registrationFencingGuard = registrationFencingGuard;
         this.pluginDataPermissionChecker = pluginDataPermissionChecker;
+        this.aiPassthroughSelectorGuard = new AiPassthroughSelectorGuard(pluginMapper, selectorMapper, selectorConditionMapper);
     }
 
     @Override
@@ -205,8 +210,10 @@ public class SelectorServiceImpl implements SelectorService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public String registerDefault(final SelectorDTO selectorDTO) {
         SelectorDO selectorDO = SelectorDO.buildSelectorDO(selectorDTO);
+        aiPassthroughSelectorGuard.validate(selectorDO, selectorDO, selectorDTO.getSelectorConditions());
         if (StringUtils.isEmpty(selectorDTO.getId())) {
             selectorMapper.insertSelective(selectorDO);
             createCondition(selectorDO.getId(), selectorDTO.getSelectorConditions());
@@ -249,8 +256,10 @@ public class SelectorServiceImpl implements SelectorService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public int create(final SelectorDTO selectorDTO) {
         SelectorDO selectorDO = SelectorDO.buildSelectorDO(selectorDTO);
+        aiPassthroughSelectorGuard.validate(selectorDO, selectorDO, selectorDTO.getSelectorConditions());
         final int selectorCount = selectorMapper.insertSelective(selectorDO);
         selectorDTO.setId(selectorDO.getId());
         createCondition(selectorDO.getId(), selectorDTO.getSelectorConditions());
@@ -276,6 +285,9 @@ public class SelectorServiceImpl implements SelectorService {
         }
 
         SelectorDO selectorDO = SelectorDO.buildSelectorDO(selectorDTO);
+        if (Objects.equals(before.getNamespaceId(), selectorDO.getNamespaceId())) {
+            aiPassthroughSelectorGuard.validate(selectorDO, before, selectorDTO.getSelectorConditions());
+        }
         final int selectorCount = selectorMapper.updateSelective(selectorDO);
         if (selectorCount <= 0) {
             // the id matches but the stored namespace differs: the update intentionally
@@ -294,7 +306,7 @@ public class SelectorServiceImpl implements SelectorService {
                         .paramType(selectorConditionDO.getParamType())
                         .paramValue(selectorConditionDO.getParamValue())
                         .build()).collect(Collectors.toList());
-        List<RuleConditionDTO> currentCondition = selectorDTO.getSelectorConditions().stream().map(selectorConditionDTO ->
+        List<RuleConditionDTO> currentCondition = CollectionUtils.emptyIfNull(selectorDTO.getSelectorConditions()).stream().map(selectorConditionDTO ->
                 SelectorConditionDTO.builder()
                         .selectorId(selectorConditionDTO.getSelectorId())
                         .operator(selectorConditionDTO.getOperator())
@@ -321,6 +333,7 @@ public class SelectorServiceImpl implements SelectorService {
     public int updateSelective(final SelectorDO selectorDO) {
         registrationFencingGuard.assertSelectorWriteAllowed(selectorDO.getId());
         final SelectorDO before = selectorMapper.selectById(selectorDO.getId());
+        aiPassthroughSelectorGuard.validate(selectorDO, before, null);
         final int updateCount = selectorMapper.updateSelective(selectorDO);
         if (updateCount > 0) {
             selectorEventPublisher.onUpdated(selectorDO, before);
@@ -338,6 +351,7 @@ public class SelectorServiceImpl implements SelectorService {
         if (Objects.isNull(before)) {
             return 0;
         }
+        aiPassthroughSelectorGuard.validate(selectorDO, before, null);
         final int updateCount = selectorMapper.updateSelective(selectorDO);
         if (updateCount > 0) {
             selectorEventPublisher.onUpdated(selectorDO, before);
@@ -464,6 +478,8 @@ public class SelectorServiceImpl implements SelectorService {
             String discoveryId = discoveryHandlerDO.getDiscoveryId();
             DiscoveryDO discoveryDO = discoveryMapper.selectById(discoveryId);
             DiscoveryVO discoveryVO = DiscoveryTransfer.INSTANCE.mapToVo(discoveryDO);
+            // mask registry credentials on the read boundary; mapToVo stays plaintext for export
+            discoveryVO = maskReadProps(discoveryVO);
             selectorVO.setDiscoveryVO(discoveryVO);
             List<DiscoveryUpstreamDO> discoveryUpstreamDOS = discoveryUpstreamMapper.selectByDiscoveryHandlerId(discoveryHandlerDO.getId());
             Optional.ofNullable(discoveryUpstreamDOS).ifPresent(list -> {
@@ -478,6 +494,17 @@ public class SelectorServiceImpl implements SelectorService {
     public SelectorDO findByNameAndNamespaceId(final String name, final String namespaceId) {
         List<SelectorDO> doList = selectorMapper.selectByNameAndNamespaceId(name, namespaceId);
         return CollectionUtils.isNotEmpty(doList) ? doList.get(0) : null;
+    }
+
+    /**
+     * Mask the credential values of a read response VO. The transfer mapping itself stays
+     * plaintext because the export paths share it and must carry real credentials.
+     */
+    private static DiscoveryVO maskReadProps(final DiscoveryVO discoveryVO) {
+        if (Objects.nonNull(discoveryVO)) {
+            discoveryVO.setProps(DiscoveryPropsMasker.mask(discoveryVO.getProps()));
+        }
+        return discoveryVO;
     }
 
     @Override
@@ -723,6 +750,7 @@ public class SelectorServiceImpl implements SelectorService {
             registrationFencingGuard.assertSelectorWriteAllowed(selectorDO.getId());
             SelectorDO before = JsonUtils.jsonToObject(JsonUtils.toJson(selectorDO), SelectorDO.class);
             selectorDO.setEnabled(enabled);
+            aiPassthroughSelectorGuard.validate(SelectorDO.builder().id(id).enabled(enabled).build(), before, null);
             if (selectorMapper.updateEnable(id, enabled) > 0) {
                 List<SelectorConditionDO> conditionList = selectorConditionMapper.selectByQuery(new SelectorConditionQuery(selectorDO.getId()));
                 List<SelectorConditionDTO> selectorConditions = conditionList.stream().map(item -> {
@@ -753,7 +781,8 @@ public class SelectorServiceImpl implements SelectorService {
     }
 
     private void createCondition(final String selectorId, final List<SelectorConditionDTO> selectorConditions) {
-        for (SelectorConditionDTO condition : selectorConditions) {
+        // a full-flow selector carries no conditions when the request leaves the member out
+        for (SelectorConditionDTO condition : CollectionUtils.emptyIfNull(selectorConditions)) {
             condition.setSelectorId(selectorId);
             selectorConditionMapper.insertSelective(SelectorConditionDO.buildSelectorConditionDO(condition));
         }
@@ -782,6 +811,7 @@ public class SelectorServiceImpl implements SelectorService {
 
     private int createForImport(final SelectorDTO selectorDTO, final List<SelectorData> importedSelectors) {
         SelectorDO selectorDO = SelectorDO.buildSelectorDO(selectorDTO);
+        aiPassthroughSelectorGuard.validate(selectorDO, selectorDO, selectorDTO.getSelectorConditions());
         final int selectorCount = selectorMapper.insertSelective(selectorDO);
         selectorDTO.setId(selectorDO.getId());
         createCondition(selectorDO.getId(), selectorDTO.getSelectorConditions());

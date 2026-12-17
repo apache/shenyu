@@ -45,7 +45,19 @@ public final class AiRequestObservation {
 
     private int attempts;
 
+    /**
+     * Retries that actually started. Counted when an attempt is accepted, so a
+     * suppressed, blocked or cancelled decision never contributes. It stays null
+     * until the first attempt starts, so a request that never reached an
+     * observable execution path reports no count rather than a count of zero.
+     */
+    private Integer retryCount;
+
     private AiUsage usage = AiUsage.UNKNOWN;
+
+    private AiUsageSummary usageTotals = AiUsageSummary.EMPTY;
+
+    private final AiUsageSummary.Aggregator usageAggregator = new AiUsageSummary.Aggregator(AiUsageSummary.EMPTY);
 
     private AiStreamCompletion completion = AiStreamCompletion.NOT_INSPECTED;
 
@@ -64,6 +76,12 @@ public final class AiRequestObservation {
      * The response write path itself terminated with an error. Guarded by the observation monitor.
      */
     private boolean downstreamWriteFailed;
+
+    /**
+     * Elapsed milliseconds from the start of the logical request until the response bytes were
+     * handed to the downstream write path. Null when the response was never handed over.
+     */
+    private Long downstreamFlushMillis;
 
     public AiRequestObservation(final AiCallObserver observer, final AgentRequestContext context) {
         this(observer, context, AgentRuntimeMetrics.NOOP);
@@ -146,6 +164,19 @@ public final class AiRequestObservation {
     }
 
     /**
+     * Record the moment the response bytes were handed to the downstream write path.
+     *
+     * <p>The measurement is the gateway-side handover, not the moment the client received the
+     * bytes, which the gateway cannot observe. The first handover wins, because a later write
+     * into the same response path is not the handover of the response.</p>
+     */
+    public synchronized void downstreamFlushed() {
+        if (!completed && Objects.isNull(downstreamFlushMillis)) {
+            downstreamFlushMillis = elapsed(started);
+        }
+    }
+
+    /**
      * Allocate state exactly when an upstream attempt starts, not when preparing it.
      * @param target trusted context updated with the actual selected target
      * @param kind reason for the attempt
@@ -156,16 +187,38 @@ public final class AiRequestObservation {
      */
     public synchronized Attempt startAttempt(final AgentRequestContext target, final AiAttemptEvent.Kind kind,
                                              final String provider, final String protocol, final boolean streaming) {
+        return startAttempt(target, kind, new AiAttemptRoute(provider, protocol, null, null, null), streaming);
+    }
+
+    /**
+     * Allocate state exactly when an upstream attempt starts, retaining full route attribution.
+     *
+     * @param target trusted context updated with the actual selected target
+     * @param kind reason for the attempt
+     * @param route client/target protocol and model facts
+     * @param streaming actual mode
+     * @return isolated attempt state
+     */
+    public synchronized Attempt startAttempt(final AgentRequestContext target, final AiAttemptEvent.Kind kind,
+                                             final AiAttemptRoute route, final boolean streaming) {
         if (completed) {
-            Attempt ignored = new Attempt(this, context, attempts, kind, provider, protocol, streaming);
+            Attempt ignored = new Attempt(this, context, attempts, kind, route, streaming);
             ignored.completed = true;
             return ignored;
         }
         updateContext(target);
-        // a new attempt owns a new response write path, so write evidence never carries over
+        // A new attempt owns a new response write path, so write evidence never carries over.
         downstreamDisconnected = false;
         downstreamWriteFailed = false;
-        active = new Attempt(this, context, ++attempts, kind, provider, protocol, streaming);
+        active = new Attempt(this, context, ++attempts, kind, route, streaming);
+        // The first attempt marks the request as observably executed: from here on a
+        // zero retry count is a real fact rather than an absence.
+        if (Objects.isNull(retryCount)) {
+            retryCount = 0;
+        }
+        if (kind == AiAttemptEvent.Kind.RETRY) {
+            retryCount++;
+        }
         usage = AiUsage.UNKNOWN;
         completion = AiStreamCompletion.NOT_INSPECTED;
         return active;
@@ -188,7 +241,8 @@ public final class AiRequestObservation {
             attemptEvent = Objects.isNull(active) ? null : active.freeze(signal, terminalOutcome(active.status, error));
             final AiCallOutcome outcome = interrupted(signal, Objects.nonNull(error), httpStatus)
                     ? AiCallOutcome.CANCELLED : terminalOutcome(httpStatus, error);
-            terminalEvent = new AiTerminalEvent(context, outcome, httpStatus, elapsed(started), attempts, usage, completion);
+            terminalEvent = new AiTerminalEvent(context, outcome, httpStatus, elapsed(started), attempts, usage, usageTotals, completion,
+                    retryCount, downstreamFlushMillis);
         }
         recordAttempt(attemptEvent);
         AgentRuntimeMetrics.safely(() -> metrics.finished(AgentRuntimeMetrics.Traffic.LLM,
@@ -307,11 +361,9 @@ public final class AiRequestObservation {
 
         private final AiAttemptEvent.Kind kind;
 
-        private final String provider;
+        private final AiAttemptRoute route;
 
-        private final String protocol;
-
-        private final boolean streaming;
+        private boolean streaming;
 
         private final long started = System.nanoTime();
 
@@ -321,23 +373,107 @@ public final class AiRequestObservation {
 
         private AiStreamCompletion completion = AiStreamCompletion.NOT_INSPECTED;
 
+        private Long headersMillis;
+
+        private Long firstByteMillis;
+
         private boolean completed;
 
-        private Attempt(final AiRequestObservation owner, final AgentRequestContext context, final int number, final AiAttemptEvent.Kind kind,
-                        final String provider, final String protocol, final boolean streaming) {
+        private AiCallOutcome frozenOutcome;
+
+        private Attempt(final AiRequestObservation owner, final AgentRequestContext context, final int number,
+                        final AiAttemptEvent.Kind kind, final AiAttemptRoute route, final boolean streaming) {
             this.owner = owner;
             this.context = context;
             this.number = number;
             this.kind = kind;
-            this.provider = provider;
-            this.protocol = protocol;
+            this.route = route;
             this.streaming = streaming;
+        }
+
+        public AiAttemptRoute route() {
+            return route;
+        }
+
+        /**
+         * The one-based sequence of this attempt within its logical request.
+         *
+         * @return the attempt sequence
+         */
+        public int number() {
+            return number;
+        }
+
+        /**
+         * The selection phase that produced this attempt.
+         *
+         * @return the attempt kind
+         */
+        public AiAttemptEvent.Kind kind() {
+            return kind;
+        }
+
+        /**
+         * The upstream status of this attempt, or null when no response was received.
+         *
+         * <p>A caller that reports the attempt outcome needs the status that was actually
+         * received, so the value is readable without waiting for the attempt to freeze.</p>
+         *
+         * @return the upstream status, or null
+         */
+        public Integer httpStatus() {
+            synchronized (owner) {
+                return status;
+            }
         }
 
         public void status(final int value) {
             synchronized (owner) {
                 if (!completed) {
                     status = value;
+                    recordHeadersBoundary();
+                }
+            }
+        }
+
+        /**
+         * Record the actual response mode when it was not determined from the request body.
+         * @param value upstream status
+         * @param eventStream whether the response is an SSE stream
+         */
+        public void response(final int value, final boolean eventStream) {
+            synchronized (owner) {
+                if (!completed) {
+                    status = value;
+                    streaming = eventStream;
+                    recordHeadersBoundary();
+                }
+            }
+        }
+
+        /**
+         * Record the moment the upstream response headers arrived.
+         *
+         * <p>The headers arrive once, so the first observation wins: a later status change is a
+         * different fact and must not push the boundary forward.</p>
+         */
+        private void recordHeadersBoundary() {
+            if (Objects.isNull(headersMillis)) {
+                headersMillis = elapsed(started);
+            }
+        }
+
+        /**
+         * Record the moment the first upstream body byte arrived.
+         *
+         * <p>The boundary is measured on the raw upstream bytes, before any conversion or
+         * encoding, because protocol conversion happens between the upstream response and the
+         * downstream write. The first byte wins: a later byte is not the first one.</p>
+         */
+        public void firstUpstreamByte() {
+            synchronized (owner) {
+                if (!completed && Objects.isNull(firstByteMillis)) {
+                    firstByteMillis = elapsed(started);
                 }
             }
         }
@@ -393,12 +529,30 @@ public final class AiRequestObservation {
             owner.recordAttempt(event);
         }
 
+        /**
+         * The outcome this attempt was frozen with, or null while it is still running.
+         *
+         * <p>A caller that reports the attempt elsewhere, such as a tracer, reads this
+         * outcome rather than deriving one from the terminal signal alone, because the
+         * attempt outcome also depends on the upstream status: a rate limited or server
+         * error response is not a successful attempt even though the upstream exchange
+         * itself completed.</p>
+         *
+         * @return the outcome of the attempt, or null while the attempt is still running
+         */
+        public AiCallOutcome outcome() {
+            synchronized (owner) {
+                return frozenOutcome;
+            }
+        }
+
         private AiAttemptEvent freeze(final SignalType signal, final AiCallOutcome error) {
             if (completed) {
                 return null;
             }
             completed = true;
             owner.usage = usage;
+            owner.usageTotals = owner.usageAggregator.add(usage).build();
             final AiStreamCompletion.Evidence evidence = completion.evidence();
             // a truncated stream, a malformed partial event or a transport failure is a stronger
             // fact than "the source was cancelled": keep it and keep the matching classification
@@ -407,7 +561,7 @@ public final class AiRequestObservation {
             final boolean failed = Objects.nonNull(error) && error != AiCallOutcome.SUCCESS;
             final boolean interrupted = !failedStream && owner.interrupted(signal, failed, status);
             if (interrupted && (evidence == AiStreamCompletion.Evidence.PENDING
-                    || evidence == AiStreamCompletion.Evidence.UNKNOWN)) {
+                        || evidence == AiStreamCompletion.Evidence.UNKNOWN)) {
                 completion = new AiStreamCompletion(AiStreamCompletion.Evidence.SOURCE_CANCELLED, completion.framing());
             }
             owner.completion = completion;
@@ -422,7 +576,9 @@ public final class AiRequestObservation {
             } else {
                 outcome = terminalOutcome(status, error);
             }
-            return new AiAttemptEvent(context, number, kind, provider, protocol, streaming, outcome, status, elapsed(started), usage, completion);
+            frozenOutcome = outcome;
+            return new AiAttemptEvent(context, number, kind, route, streaming, outcome, status, elapsed(started), usage, completion,
+                    new AiAttemptTiming(headersMillis, firstByteMillis));
         }
     }
 }

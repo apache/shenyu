@@ -17,8 +17,10 @@
 
 package org.apache.shenyu.admin.model.dto;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
+import org.apache.shenyu.common.utils.DateUtils;
 
 import java.sql.Timestamp;
 import java.util.List;
@@ -60,7 +62,8 @@ public record DiscoverySyncPayload(String selectorId, String pluginName, String 
      * @param weight load-balancing weight
      * @param props opaque plugin metadata
      */
-    public record UpstreamPayload(Timestamp dateCreated, String protocol, String url, int status, int weight, String props) {
+    public record UpstreamPayload(@JsonFormat(pattern = DateUtils.DATE_FORMAT_DATETIME) Timestamp dateCreated,
+                                  String protocol, String url, int status, int weight, String props) {
 
         private static UpstreamPayload from(final DiscoveryUpstreamData data) {
             return Objects.isNull(data) ? null : new UpstreamPayload(data.getDateCreated(), data.getProtocol(),

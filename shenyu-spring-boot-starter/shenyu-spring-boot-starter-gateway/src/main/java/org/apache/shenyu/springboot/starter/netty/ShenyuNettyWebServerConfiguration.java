@@ -22,6 +22,7 @@ import io.netty.channel.WriteBufferWaterMark;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.shenyu.common.config.NettyHttpProperties;
 import org.apache.shenyu.common.exception.ShenyuException;
+import org.apache.shenyu.common.config.ssl.FileCertificateSource;
 import org.apache.shenyu.common.config.ssl.ShenyuSniAsyncMapping;
 import org.apache.shenyu.common.config.ssl.SslCrtAndKeyFile;
 import org.apache.shenyu.common.config.ssl.TlsCertificateCatalog;
@@ -41,6 +42,7 @@ import reactor.netty.tcp.SslProvider;
 import reactor.netty.tcp.TcpSslContextSpec;
 
 import java.io.ByteArrayInputStream;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -103,6 +105,29 @@ public class ShenyuNettyWebServerConfiguration {
     public TlsCertificateManager tlsCertificateManager(final ShenyuSniAsyncMapping shenyuSniAsyncMapping,
                                                        final TlsCertificateCatalog catalog) {
         return new TlsCertificateManager(shenyuSniAsyncMapping, catalog);
+    }
+
+    /**
+     * Bounded reloader for manual certificate files.
+     *
+     * @param properties the properties
+     * @param certificateManager the shared certificate manager
+     * @return the file certificate reloader
+     */
+    @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(value = {"shenyu.netty.http.web-server-factory-enabled", "shenyu.netty.http.sni.enabled"}, havingValue = "true")
+    public FileCertificateReloader fileCertificateReloader(final ObjectProvider<NettyHttpProperties> properties,
+                                                           final TlsCertificateManager certificateManager) {
+        NettyHttpProperties nettyHttpProperties = Optional.ofNullable(properties.getIfAvailable()).orElse(new NettyHttpProperties());
+        NettyHttpProperties.SniProperties sniProperties = nettyHttpProperties.getSni();
+        List<FileCertificateSource> sources = new ArrayList<>();
+        if (MANUAL_MOD.equals(sniProperties.getMod()) && CollectionUtils.isNotEmpty(sniProperties.getCertificates())) {
+            for (SslCrtAndKeyFile certificate : sniProperties.getCertificates()) {
+                sources.add(new FileCertificateSource(certificate.getDomain(), certificate.getKeyCertChainFile(), certificate.getKeyFile()));
+            }
+        }
+        int intervalSeconds = Objects.isNull(sniProperties.getReloadIntervalSeconds()) ? 0 : sniProperties.getReloadIntervalSeconds();
+        return new FileCertificateReloader(intervalSeconds, sources, certificateManager);
     }
 
     /**

@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.service;
 
 
 import org.apache.shenyu.common.metrics.AiCallObserver;
+import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiExactResponseCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
@@ -31,6 +32,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiAttemptExe
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiCallObservationScope;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiExecutionState;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.failure.AiStatusFailureClassifier;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptTracer;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptEventEmitter;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOrchestrator;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiExecutionCoordinator;
@@ -40,6 +42,8 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiStatus
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.planning.AiExchangePlanner;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.planning.AiPreparedExchange;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
+import org.springframework.core.io.buffer.DataBuffer;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.Objects;
@@ -67,11 +71,14 @@ public final class AiProxyEngine {
 
     private final AiCallObservationScope observationScope;
 
+    private final AiPassthroughExecutor passthroughExecutor;
+
     private AiProxyEngine(final Builder builder) {
         this.exchangePlanner = new AiExchangePlanner(
                 builder.protocols, builder.providers, builder.routeResolver);
-        AiAttemptExecutor attemptExecutor = new AiAttemptExecutor(builder.transport);
+        AiAttemptExecutor attemptExecutor = new AiAttemptExecutor(builder.transport, builder.tracer);
         AiRetrySettings retrySettings = new AiRetrySettings(builder.retryProperties);
+        this.passthroughExecutor = new AiPassthroughExecutor(builder.transport, builder.retryProperties, retrySettings, builder.tracer);
         AiAttemptEventEmitter eventEmitter = new AiAttemptEventEmitter(builder.attemptListener);
         AiStatusFailureClassifier statusFailureClassifier = new AiStatusFailureClassifier(
                 builder.retryProperties.getCredentialFailureFallback(), builder.protocols);
@@ -96,6 +103,20 @@ public final class AiProxyEngine {
     public static Builder builder(final AiProxyProtocolFactory protocols, final AiProxyProviderFactory providers,
                                   final AiProtocolRouteResolver routeResolver, final AiProxyTransport transport) {
         return new Builder(protocols, providers, routeResolver, transport);
+    }
+
+    /**
+     * Stream a native upload, retry eligible rate limits, and own the final downstream write.
+     * @param request trusted destination and end-to-end client headers
+     * @param upload original inbound body
+     * @param protocol client protocol identified without consuming the upload
+     * @param observation logical invocation
+     * @param writer downstream response consumer
+     * @return completion of the exchange
+     */
+    public Mono<Void> forwardNative(final AiUpstreamRequest request, final Flux<DataBuffer> upload, final String protocol,
+                                    final AiRequestObservation observation, final Function<AiUpstreamResponse, Mono<Void>> writer) {
+        return passthroughExecutor.forwardNative(request, upload, protocol, observation, writer);
     }
 
     /**
@@ -154,6 +175,8 @@ public final class AiProxyEngine {
 
         private AiExactResponseCache responseCache;
 
+        private AiAttemptTracer tracer = AiAttemptTracer.noop();
+
         private Builder(final AiProxyProtocolFactory protocols, final AiProxyProviderFactory providers,
                         final AiProtocolRouteResolver routeResolver, final AiProxyTransport transport) {
             this.protocols = Objects.requireNonNull(protocols, "protocols must not be null");
@@ -203,6 +226,17 @@ public final class AiProxyEngine {
          */
         public Builder responseCache(final AiExactResponseCache responseCache) {
             this.responseCache = responseCache;
+            return this;
+        }
+
+        /**
+         * Configure the optional attempt tracer.
+         *
+         * @param tracer attempt tracer, or null to create no span at all
+         * @return this builder
+         */
+        public Builder tracer(final AiAttemptTracer tracer) {
+            this.tracer = AiAttemptTracer.orNoop(tracer);
             return this;
         }
 

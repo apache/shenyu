@@ -19,6 +19,8 @@ package org.apache.shenyu.admin.mapper;
 
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.shenyu.admin.AbstractSpringIntegrationTest;
+import org.apache.shenyu.admin.disruptor.RegisterClientServerDisruptorPublisher;
+import org.apache.shenyu.admin.model.bean.UpstreamInstance;
 import org.apache.shenyu.admin.model.dto.ApiDTO;
 import org.apache.shenyu.admin.model.entity.ApiDO;
 import org.apache.shenyu.admin.model.entity.TagDO;
@@ -27,12 +29,18 @@ import org.apache.shenyu.admin.model.query.ApiQuery;
 import org.apache.shenyu.admin.model.page.CommonPager;
 import org.apache.shenyu.admin.model.vo.ApiVO;
 import org.apache.shenyu.admin.service.ApiService;
+import org.apache.shenyu.admin.service.manager.DocManager;
+import org.apache.shenyu.common.enums.ApiHttpMethodEnum;
+import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.common.utils.UUIDUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
 import jakarta.annotation.Resource;
@@ -40,6 +48,7 @@ import java.sql.Timestamp;
 import java.util.Collections;
 import java.util.List;
 
+import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -47,6 +56,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * Test cases for ApiMapper.
@@ -60,7 +71,13 @@ public final class ApiMapperTest extends AbstractSpringIntegrationTest {
     private ApiService apiService;
 
     @Resource
+    private DocManager docManager;
+
+    @Resource
     private TagMapper tagMapper;
+
+    @Resource
+    private JdbcTemplate jdbc;
 
     private final ApiDO apiDO = buildApiDO();
 
@@ -68,6 +85,44 @@ public final class ApiMapperTest extends AbstractSpringIntegrationTest {
     public void before() {
         int count = apiMapper.insert(apiDO);
         assertEquals(1, count);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "' ' | multipart/form-data | application/json",
+        "'\"consumes\":[\"application/x-www-form-urlencoded\"],\"produces\":[\"text/plain\"],' | application/x-www-form-urlencoded | text/plain",
+        "'\"consumes\":[],\"produces\":[],' | */* | */*",
+        "'\"consumes\":[],' | */* | application/json"
+    })
+    @Transactional
+    void testSwagger2MediaTypesAtRegistration(final String operationMediaTypes, final String consume, final String produce) {
+        final String document = """
+                {"swagger":"2.0","info":{"title":"Media types","version":"1"},
+                 "consumes":["multipart/form-data"],"produces":["application/json"],
+                 "paths":{"/files":{"post":{%s
+                   "responses":{"200":{"description":"OK"}}}}}}
+                """.formatted(operationMediaTypes);
+        UpstreamInstance upstream = new UpstreamInstance();
+        upstream.setContextPath("/swagger2-media-test");
+        upstream.setIp("127.0.0.1");
+        upstream.setPort(8190);
+        upstream.setScheme("http");
+        // The registration also publishes a metadata event. That reaches the disruptor singleton, which is outside the
+        // rollback of this test: it registers the selector, rule and metadata on its own thread, and it has no provider
+        // once the test of the publisher has torn it down. The media types come from the row of this transaction.
+        RegisterClientServerDisruptorPublisher publisher = mock(RegisterClientServerDisruptorPublisher.class);
+        try (MockedStatic<RegisterClientServerDisruptorPublisher> singleton = mockStatic(RegisterClientServerDisruptorPublisher.class)) {
+            singleton.when(RegisterClientServerDisruptorPublisher::getInstance).thenReturn(publisher);
+            docManager.addDocInfo(upstream, document, "", result -> { });
+        }
+
+        List<ApiDO> registered = apiMapper.selectByApiPathHttpMethodRpcType(
+                "/swagger2-media-test/files", ApiHttpMethodEnum.POST.getValue(), RpcTypeEnum.HTTP.getName());
+        assertEquals(1, registered.size());
+        ApiVO detail = apiService.findById(registered.get(0).getId());
+        assertNotNull(detail);
+        assertEquals(consume, detail.getConsume());
+        assertEquals(produce, detail.getProduce());
     }
 
     @ParameterizedTest
@@ -91,6 +146,43 @@ public final class ApiMapperTest extends AbstractSpringIntegrationTest {
         assertEquals("edited historical API", stored.getApiDesc());
         assertEquals("new owner", stored.getApiOwner());
         assertEquals(1, stored.getState());
+    }
+
+    @Test
+    @Transactional
+    public void testRegistrationCleanupDeletesDuplicateRulesOnlyInRegisteredSelector() {
+        String context = "/cleanup-" + apiDO.getId();
+        String path = context + "/orders";
+        apiDO.setContextPath(context);
+        apiDO.setApiPath(path);
+        apiDO.setRpcType("http");
+        apiMapper.updateByPrimaryKeySelective(apiDO);
+        String target = insertSelector(context);
+        String other = insertSelector(context + "-other");
+        insertRule(target, path);
+        insertRule(target, path);
+        String unrelated = insertRule(other, path);
+        String sibling = insertRule(target, path + "/detail");
+
+        assertEquals(1, apiService.deleteByApiPathHttpMethodRpcType(path, apiDO.getHttpMethod(), "http"));
+
+        assertEquals(List.of(sibling), jdbc.queryForList("SELECT id FROM rule WHERE selector_id = ?", String.class, target));
+        assertEquals(List.of(unrelated), jdbc.queryForList("SELECT id FROM rule WHERE selector_id = ?", String.class, other));
+    }
+
+    private String insertSelector(final String name) {
+        String id = UUIDUtils.getInstance().generateShortUuid();
+        assertEquals(1, jdbc.update("INSERT INTO selector (id, plugin_id, selector_name, match_mode, selector_type, sort_code,"
+                + " enabled, logged, continued, match_restful, namespace_id) SELECT ?, id, ?, 1, 1, 1, true, false, true, false, ? FROM plugin WHERE name = 'divide'",
+                id, name, SYS_DEFAULT_NAMESPACE_ID));
+        return id;
+    }
+
+    private String insertRule(final String selectorId, final String name) {
+        String id = UUIDUtils.getInstance().generateShortUuid();
+        jdbc.update("INSERT INTO rule (id, selector_id, rule_name, match_mode, sort_code, enabled, logged, match_restful, namespace_id)"
+                + " VALUES (?, ?, ?, 1, 1, true, false, false, ?)", id, selectorId, name, SYS_DEFAULT_NAMESPACE_ID);
+        return id;
     }
 
     @Test
