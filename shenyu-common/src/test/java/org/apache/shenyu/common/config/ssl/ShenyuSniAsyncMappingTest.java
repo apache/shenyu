@@ -59,6 +59,17 @@ class ShenyuSniAsyncMappingTest {
     }
 
     @Test
+    void shouldPreferExactDomainOverWildcardWhenBothMatch() throws IOException {
+        ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
+        SslProvider exact = provider();
+        SslProvider wildcard = provider();
+        mapping.addSslProvider("api.example.com", exact);
+        mapping.addSslProvider("*.example.com", wildcard);
+
+        assertSame(exact, resolve(mapping, "api.example.com").getNow());
+    }
+
+    @Test
     void shouldMatchWildcardDomains() throws IOException {
         ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
         mapping.addSslProvider("*.example.com", provider());
