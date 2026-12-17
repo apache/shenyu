@@ -21,6 +21,7 @@ import org.apache.shenyu.admin.model.entity.ScaleRuleDO;
 import org.apache.shenyu.admin.scale.collector.PrometheusMetricsProvider;
 import org.apache.shenyu.admin.scale.collector.provider.MetricData;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
+import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery;
 import org.apache.shenyu.admin.scale.monitor.observer.Observer;
 import org.apache.shenyu.admin.scale.monitor.observer.RuleObservation;
 import org.apache.shenyu.admin.scale.monitor.subject.cache.ScaleRuleCache;
@@ -49,14 +50,18 @@ public class MetricsMonitor implements Subject {
 
     private final ScaleProperties scaleProperties;
 
+    private final DeploymentPodDiscovery podDiscovery;
+
     public MetricsMonitor(final PrometheusMetricsProvider metricsProvider,
                           final ScaleRuleCache scaleRuleCache,
                           final List<Observer> observers,
-                          final ScaleProperties scaleProperties) {
+                          final ScaleProperties scaleProperties,
+                          final DeploymentPodDiscovery podDiscovery) {
         this.metricsProvider = metricsProvider;
         this.scaleRuleCache = scaleRuleCache;
         this.observers = new ArrayList<>(observers);
         this.scaleProperties = Objects.requireNonNull(scaleProperties, "scaleProperties must not be null");
+        this.podDiscovery = Objects.requireNonNull(podDiscovery, "podDiscovery must not be null");
     }
 
     @Override
@@ -110,9 +115,11 @@ public class MetricsMonitor implements Subject {
             return;
         }
         List<RuleObservation> observations = new ArrayList<>(sortedRules.size());
-        for (ScaleRuleDO rule : sortedRules) {
-            MetricData metricData = fetchMetricData(rule.getMetricName());
-            observations.add(new RuleObservation(rule, metricData));
+        try (DeploymentPodDiscovery.RoundScope ignored = podDiscovery.openRoundScope()) {
+            for (ScaleRuleDO rule : sortedRules) {
+                MetricData metricData = fetchMetricData(rule.getMetricName());
+                observations.add(new RuleObservation(rule, metricData));
+            }
         }
         notifyObservers(observations);
     }
