@@ -24,7 +24,7 @@ proposes transferring its registry, data-sync, Admin listener and gateway starte
 [plugin-store](https://github.com/apache/shenyu-plugin-store), extending [#7306](https://github.com/apache/shenyu/issues/7306).
 The separate deprecation PR publishes the advance notice and this guide while
 retaining all four modules for that release. No removal release has been selected.
-The separate removal PR can be reviewed in advance and must not be merged in that deprecation release.
+This removal PR can be reviewed in advance and must not be merged in that deprecation release.
 
 | Stage | Required action |
 | --- | --- |
@@ -32,7 +32,7 @@ The separate removal PR can be reviewed in advance and must not be merged in tha
 | Deprecation release | Ship this notice and migration guide in a core release while retaining all four in-tree modules. Record that released version publicly. |
 | Receiving parity | Build/test all four modules together in plugin-store, verify external SPI loading and unchanged sync/registry configuration. |
 | Publication | Announce compatible core/store versions, publish external artifacts before cutover, and reserve one publisher per Maven group/artifact/version. |
-| Later core release | After the deprecation release has shipped, merge the separate removal, update the release inventory, and announce the rollback window. |
+| Later core release | After the deprecation release has shipped, merge this removal PR, update the release inventory, and announce the rollback window. |
 
 Do not treat creating PRs, merging documentation, or producing local snapshot JARs
 as completing the dev-list decision, a released deprecation cycle, or artifact publication.
