@@ -38,13 +38,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public final class PiiProtocolProfilesTest {
 
     @Test
-    public void testSelectByShape() {
+    public void testSelectByProtocolId() {
         assertEquals(OpenAiChatProfile.ID,
-                PiiProtocolProfiles.select(parse("{\"messages\":[]}")).id());
+                PiiProtocolProfiles.select(parse("{\"messages\":[]}"), OpenAiChatProfile.ID).id());
         assertEquals(OpenAiResponsesProfile.ID,
-                PiiProtocolProfiles.select(parse("{\"input\":\"hi\"}")).id());
-        assertNull(PiiProtocolProfiles.select(parse("{\"tools\":[]}")));
-        assertNull(PiiProtocolProfiles.select(null));
+                PiiProtocolProfiles.select(parse("{\"input\":\"hi\"}"), OpenAiResponsesProfile.ID).id());
+        assertNull(PiiProtocolProfiles.select(parse("{\"tools\":[]}"), OpenAiChatProfile.ID));
+        assertNull(PiiProtocolProfiles.select(null, OpenAiChatProfile.ID));
+    }
+
+    @Test
+    public void testUnknownOrNullProtocolIdIsUnsupported() {
+        assertNull(PiiProtocolProfiles.select(parse("{\"messages\":[]}"), null));
+        assertNull(PiiProtocolProfiles.select(parse("{\"input\":\"hi\"}"), null));
+        assertNull(PiiProtocolProfiles.select(parse("{\"messages\":[]}"), "other-protocol"));
     }
 
     @Test
@@ -125,17 +132,22 @@ public final class PiiProtocolProfilesTest {
 
     @Test
     public void testMalformedRequestExtractionShapesAreUnsupported() {
-        String[] payloads = {
+        String[] chatPayloads = {
                 "{\"messages\":\"bad\"}", "{\"messages\":null}", "{\"messages\":[42]}",
                 "{\"messages\":[{}]}", "{\"messages\":[{\"content\":123}]}",
                 "{\"messages\":[{\"content\":[\"bad\"]}]}",
                 "{\"messages\":[{\"content\":[{\"type\":\"text\"}]}]}",
                 "{\"messages\":[{\"content\":[{\"text\":false}]}]}",
+        };
+        for (String payload : chatPayloads) {
+            assertNull(PiiProtocolProfiles.select(parse(payload), OpenAiChatProfile.ID), payload);
+        }
+        String[] responsesPayloads = {
                 "{\"input\":123}", "{\"input\":null}", "{\"input\":[{}]}",
                 "{\"input\":[{\"type\":\"message\",\"content\":{}}]}",
         };
-        for (String payload : payloads) {
-            assertNull(PiiProtocolProfiles.select(parse(payload)), payload);
+        for (String payload : responsesPayloads) {
+            assertNull(PiiProtocolProfiles.select(parse(payload), OpenAiResponsesProfile.ID), payload);
         }
     }
 
@@ -161,8 +173,10 @@ public final class PiiProtocolProfilesTest {
         assertEquals(OpenAiChatProfile.ID, PiiProtocolProfiles.selectResponse(chat).id());
         assertTrue(new OpenAiChatProfile().responseSlots(chat).isEmpty());
         assertEquals(OpenAiResponsesProfile.ID,
-                PiiProtocolProfiles.select(parse("{\"input\":[{\"type\":\"function_call_output\",\"output\":\"ok\"}]}")).id());
-        assertEquals(OpenAiChatProfile.ID, PiiProtocolProfiles.select(parse("{\"messages\":[{\"content\":[]}]}")).id());
+                PiiProtocolProfiles.select(parse("{\"input\":[{\"type\":\"function_call_output\",\"output\":\"ok\"}]}"),
+                        OpenAiResponsesProfile.ID).id());
+        assertEquals(OpenAiChatProfile.ID,
+                PiiProtocolProfiles.select(parse("{\"messages\":[{\"content\":[]}]}"), OpenAiChatProfile.ID).id());
     }
 
     @Test
@@ -170,7 +184,7 @@ public final class PiiProtocolProfilesTest {
         JsonObject root = parse("{\"messages\":[{\"role\":\"assistant\",\"content\":null,"
                 + "\"tool_calls\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\","
                 + "\"arguments\":\"{\\\"phone\\\":\\\"13800138000\\\"}\"}}]}]}");
-        assertEquals(OpenAiChatProfile.ID, PiiProtocolProfiles.select(root).id());
+        assertEquals(OpenAiChatProfile.ID, PiiProtocolProfiles.select(root, OpenAiChatProfile.ID).id());
         List<PiiTextSlot> slots = new OpenAiChatProfile().requestSlots(root);
         // the arguments are parsed, so the slot is the decoded value, not the raw JSON member
         assertEquals(1, slots.size());
@@ -187,7 +201,7 @@ public final class PiiProtocolProfilesTest {
         JsonObject root = parse("{\"messages\":[{\"role\":\"user\",\"content\":["
                 + "{\"type\":\"document\",\"source\":{\"type\":\"text\",\"media_type\":\"text/plain\","
                 + "\"data\":\"My SSN is 13800138000\"}}]}]}");
-        assertEquals(OpenAiChatProfile.ID, PiiProtocolProfiles.select(root).id());
+        assertEquals(OpenAiChatProfile.ID, PiiProtocolProfiles.select(root, OpenAiChatProfile.ID).id());
         List<PiiTextSlot> slots = new OpenAiChatProfile().requestSlots(root);
         assertEquals(1, slots.size());
         assertEquals("My SSN is 13800138000", slots.get(0).text());
@@ -306,9 +320,9 @@ public final class PiiProtocolProfilesTest {
     @Test
     public void testNonStringAndSerializedScalarArgumentsAreUnsupported() {
         assertNull(PiiProtocolProfiles.select(parse("{\"messages\":[{\"role\":\"assistant\","
-                + "\"tool_calls\":[{\"type\":\"function\",\"function\":{\"arguments\":{\"quantity\":42}}}]}]}")));
+                + "\"tool_calls\":[{\"type\":\"function\",\"function\":{\"arguments\":{\"quantity\":42}}}]}]}"), OpenAiChatProfile.ID));
         assertNull(PiiProtocolProfiles.select(parse("{\"messages\":[{\"role\":\"assistant\","
-                + "\"function_call\":{\"name\":\"f\",\"arguments\":null}}]}")));
+                + "\"function_call\":{\"name\":\"f\",\"arguments\":null}}]}"), OpenAiChatProfile.ID));
         assertNull(PiiProtocolProfiles.selectResponse(parse("{\"output\":[{\"type\":\"function_call\","
                 + "\"arguments\":\"42\"}]}")));
     }
@@ -318,15 +332,15 @@ public final class PiiProtocolProfilesTest {
         // a non blank arguments member that is not parseable JSON cannot have its decoded
         // values scanned, so it is malformed and follows the failure policy instead of leaking
         assertNull(PiiProtocolProfiles.select(parse("{\"messages\":[{\"role\":\"assistant\",\"content\":null,"
-                + "\"tool_calls\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\"}}]}]}")));
+                + "\"tool_calls\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\"}}]}]}"), OpenAiChatProfile.ID));
         assertNull(PiiProtocolProfiles.select(parse("{\"messages\":[{\"role\":\"assistant\","
-                + "\"function_call\":{\"name\":\"f\",\"arguments\":\"}\"}}]}")));
+                + "\"function_call\":{\"name\":\"f\",\"arguments\":\"}\"}}]}"), OpenAiChatProfile.ID));
         assertNull(PiiProtocolProfiles.selectResponse(parse("{\"output\":[{\"type\":\"function_call\","
                 + "\"name\":\"f\",\"arguments\":\"{\"}]}")));
         // a blank arguments member carries no text and stays a supported, textless call
         assertEquals(OpenAiChatProfile.ID, PiiProtocolProfiles.select(parse("{\"messages\":[{\"role\":\"assistant\","
                 + "\"content\":null,\"tool_calls\":[{\"type\":\"function\",\"function\":{\"name\":\"f\","
-                + "\"arguments\":\"\"}}]}]}")).id());
+                + "\"arguments\":\"\"}}]}]}"), OpenAiChatProfile.ID).id());
     }
 
     @Test
@@ -366,7 +380,7 @@ public final class PiiProtocolProfilesTest {
                 + "{\"type\":\"file\",\"file\":{\"file_data\":\""
                 + "data:text/plain;base64," + wrapped.replace("\r", "\\r").replace("\n", "\\n")
                 + "\"}}]}]}");
-        assertEquals(OpenAiChatProfile.ID, PiiProtocolProfiles.select(root).id());
+        assertEquals(OpenAiChatProfile.ID, PiiProtocolProfiles.select(root, OpenAiChatProfile.ID).id());
         List<PiiTextSlot> slots = new OpenAiChatProfile().requestSlots(root);
         assertEquals(1, slots.size());
         assertEquals(text, slots.get(0).text());
@@ -379,7 +393,7 @@ public final class PiiProtocolProfilesTest {
         assertTrue(urlSafe.contains("-") || urlSafe.contains("_"));
         JsonObject root = parse("{\"messages\":[{\"role\":\"user\",\"content\":["
                 + "{\"type\":\"file\",\"file\":{\"file_data\":\"data:text/plain;base64," + urlSafe + "\"}}]}]}");
-        assertEquals(OpenAiChatProfile.ID, PiiProtocolProfiles.select(root).id());
+        assertEquals(OpenAiChatProfile.ID, PiiProtocolProfiles.select(root, OpenAiChatProfile.ID).id());
         List<PiiTextSlot> slots = new OpenAiChatProfile().requestSlots(root);
         assertEquals(1, slots.size());
         assertEquals(text, slots.get(0).text());
@@ -390,7 +404,7 @@ public final class PiiProtocolProfilesTest {
         String encoded = Base64.getEncoder().encodeToString("café".getBytes(StandardCharsets.ISO_8859_1));
         JsonObject root = parse("{\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":["
                 + "{\"type\":\"file\",\"file\":{\"file_data\":\"data:text/plain;base64," + encoded + "\"}}]}]}");
-        assertNull(PiiProtocolProfiles.select(root));
+        assertNull(PiiProtocolProfiles.select(root, OpenAiResponsesProfile.ID));
     }
 
     @Test
@@ -399,14 +413,14 @@ public final class PiiProtocolProfilesTest {
         // so a fail closed rule rejects it instead of leaking it
         String corrupt = "data:text/plain;base64,!!!!not-base64!!!!";
         assertNull(PiiProtocolProfiles.select(parse("{\"messages\":[{\"role\":\"user\",\"content\":["
-                + "{\"type\":\"file\",\"file\":{\"file_data\":\"" + corrupt + "\"}}]}]}")));
+                + "{\"type\":\"file\",\"file\":{\"file_data\":\"" + corrupt + "\"}}]}]}"), OpenAiChatProfile.ID));
         assertNull(PiiProtocolProfiles.select(parse("{\"input\":[{\"type\":\"message\",\"role\":\"user\","
-                + "\"content\":[{\"type\":\"file\",\"file\":{\"file_data\":\"" + corrupt + "\"}}]}]}")));
+                + "\"content\":[{\"type\":\"file\",\"file\":{\"file_data\":\"" + corrupt + "\"}}]}]}"), OpenAiResponsesProfile.ID));
         assertNull(PiiProtocolProfiles.selectResponse(parse("{\"choices\":[{\"message\":{\"role\":\"user\","
                 + "\"content\":[{\"type\":\"file\",\"file\":{\"file_data\":\"" + corrupt + "\"}}]}}]}")));
         // an undecodable binary media type stays out of scope and therefore valid
         assertEquals(OpenAiChatProfile.ID, PiiProtocolProfiles.select(parse("{\"messages\":[{\"role\":\"user\","
-                + "\"content\":[{\"type\":\"file\",\"file\":{\"file_data\":\"data:image/png;base64,!!!!\"}}]}]}"))
+                + "\"content\":[{\"type\":\"file\",\"file\":{\"file_data\":\"data:image/png;base64,!!!!\"}}]}]}"), OpenAiChatProfile.ID)
                 .id());
     }
 
