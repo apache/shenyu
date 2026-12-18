@@ -30,6 +30,7 @@ import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -46,6 +47,8 @@ public class SelectorDataRefresh extends AbstractDataRefresh<SelectorData> {
     private final PluginDataSubscriber pluginDataSubscriber;
 
     private final String namespaceId;
+
+    private final Object snapshotLock = new Object();
 
     public SelectorDataRefresh(final PluginDataSubscriber pluginDataSubscriber) {
         this(pluginDataSubscriber, Constants.SYS_DEFAULT_NAMESPACE_ID);
@@ -69,19 +72,6 @@ public class SelectorDataRefresh extends AbstractDataRefresh<SelectorData> {
 
     @Override
     protected boolean updateCacheIfNeed(final ConfigData<SelectorData> result) {
-        // A partial or foreign snapshot cannot authoritatively remove local selectors.
-        for (SelectorData selector : ListUtils.emptyIfNull(result.getData())) {
-            if (Objects.isNull(selector) || StringUtils.isBlank(selector.getId()) || StringUtils.isBlank(selector.getPluginName())) {
-                LOG.warn("Ignoring HTTP selector snapshot with a missing selector id or plugin name");
-                return false;
-            }
-            if (StringUtils.isBlank(selector.getNamespaceId())) {
-                selector.setNamespaceId(namespaceId);
-            } else if (!namespaceId.equals(selector.getNamespaceId())) {
-                LOG.warn("Ignoring HTTP selector snapshot for a different namespace");
-                return false;
-            }
-        }
         return updateCacheIfNeed(result, ConfigGroupEnum.SELECTOR);
     }
 
@@ -92,17 +82,54 @@ public class SelectorDataRefresh extends AbstractDataRefresh<SelectorData> {
 
     @Override
     public Boolean refresh(final JsonObject data) {
-        if (!data.has(ConfigGroupEnum.SELECTOR.name())) {
+        final JsonObject group = convert(data);
+        if (Objects.isNull(group)) {
+            return false;
+        }
+        final ConfigData<SelectorData> snapshot = fromJson(group);
+        if (!prepareSnapshot(snapshot)) {
             return false;
         }
         // A newer snapshot must not recreate a selector while its previous removal is still running.
-        synchronized (this) {
-            return super.refresh(data);
+        synchronized (snapshotLock) {
+            if (!updateCacheIfNeed(snapshot)) {
+                return false;
+            }
+            refresh(snapshot.getData());
+            return true;
         }
     }
 
     @Override
     protected void refresh(final List<SelectorData> data) {
         pluginDataSubscriber.applySelectorDataSnapshot(namespaceId, ListUtils.emptyIfNull(data));
+    }
+
+    private boolean prepareSnapshot(final ConfigData<SelectorData> snapshot) {
+        final List<SelectorData> rows = ListUtils.emptyIfNull(snapshot.getData());
+        final List<SelectorData> selectors = new ArrayList<>(rows.size());
+        for (SelectorData row : rows) {
+            // A response for a different namespace cannot establish which local selectors were removed.
+            if (Objects.nonNull(row) && StringUtils.isNotBlank(row.getNamespaceId()) && !namespaceId.equals(row.getNamespaceId())) {
+                LOG.warn("Ignoring HTTP selector snapshot for a different namespace");
+                return false;
+            }
+            if (Objects.isNull(row) || StringUtils.isAnyBlank(row.getId(), row.getPluginName())) {
+                continue;
+            }
+            if (StringUtils.isBlank(row.getNamespaceId())) {
+                row.setNamespaceId(namespaceId);
+            }
+            selectors.add(row);
+        }
+        if (selectors.size() != rows.size()) {
+            LOG.warn("Skipping {} malformed HTTP selector rows", rows.size() - selectors.size());
+            // An unusable payload must not be mistaken for an explicit clear.
+            if (selectors.isEmpty()) {
+                return false;
+            }
+        }
+        snapshot.setData(selectors);
+        return true;
     }
 }

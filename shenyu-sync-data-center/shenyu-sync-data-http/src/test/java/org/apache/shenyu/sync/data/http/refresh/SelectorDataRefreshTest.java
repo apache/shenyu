@@ -30,6 +30,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -42,6 +44,7 @@ import java.util.concurrent.TimeoutException;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -152,6 +155,44 @@ public final class SelectorDataRefreshTest {
         assertTrue(factory.executor(snapshot("legacy", 1, List.of(selector("legacy", null)))));
 
         verify(subscriber).applySelectorDataSnapshot(namespace, List.of(selector("legacy", namespace)));
+    }
+
+    @Test
+    public void testMixedSnapshotRemovesAbsentSelectorAndAppliesValidRows() {
+        final String namespace = "orders-dev";
+        final List<SelectorData> active = new ArrayList<>();
+        final PluginDataSubscriber subscriber = new PluginDataSubscriber() {
+            @Override
+            public void refreshSelectorDataNamespace(final String namespaceId) {
+                assertThat(namespaceId, is(namespace));
+                active.clear();
+            }
+
+            @Override
+            public void onSelectorSubscribe(final SelectorData data) {
+                active.add(data);
+            }
+        };
+        final SelectorDataRefresh refresh = new SelectorDataRefresh(subscriber, namespace);
+        final SelectorData removed = selector("removed", namespace);
+        final SelectorData kept = selector("kept", namespace);
+        assertTrue(refresh.refresh(snapshot("first", 1, List.of(removed, kept))));
+        assertThat(active, is(List.of(removed, kept)));
+
+        final SelectorData missingPlugin = SelectorData.builder().id("broken").pluginName(" ").build();
+        final JsonObject mixed = snapshot("mixed", 2, Arrays.asList(null, kept, selector(" ", namespace), missingPlugin, selector("added", null)));
+        assertTrue(refresh.refresh(mixed));
+        assertThat(active, is(List.of(kept, selector("added", namespace))));
+        assertThat(refresh.cacheConfigData().getMd5(), is("mixed"));
+        assertFalse(refresh.refresh(mixed));
+        assertFalse(refresh.refresh(snapshot("stale", 1, List.of(removed))));
+    }
+
+    @Test
+    public void testVersionCheckDoesNotChangeLegacyRowNamespace() {
+        final SelectorData legacy = selector("legacy", null);
+        assertTrue(mockSelectorDataRefresh.updateCacheIfNeed(new ConfigData<>("first", 1, List.of(legacy))));
+        assertNull(legacy.getNamespaceId());
     }
 
     @Test
