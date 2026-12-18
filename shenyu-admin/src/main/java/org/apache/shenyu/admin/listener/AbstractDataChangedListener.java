@@ -217,7 +217,7 @@ public abstract class AbstractDataChangedListener implements DataChangedListener
                 .filter(Objects::nonNull)
                 .anyMatch(p -> StringUtils.equalsIgnoreCase(p.getName(), PluginEnum.AI_PROXY.getName()));
         if (containsAiProxy) {
-            this.updateAiProxyApiKeyCache(namespaceId);
+            this.refreshCache(ConfigGroupEnum.AI_PROXY_API_KEY, namespaceId, () -> this.updateAiProxyApiKeyCache(namespaceId));
         }
     }
 
@@ -276,6 +276,27 @@ public abstract class AbstractDataChangedListener implements DataChangedListener
      * @param eventType the event type
      */
     protected void afterProxySelectorChanged(final List<ProxySelectorData> changed, final DataEventTypeEnum eventType, final String namespaceId) {
+    }
+
+    @Override
+    public void onAiProxyApiKeyChanged(final List<ProxyApiKeyData> changed, final DataEventTypeEnum eventType) {
+        if (CollectionUtils.isEmpty(changed)) {
+            return;
+        }
+        groupByNamespace(changed, ProxyApiKeyData::getNamespaceId, ConfigGroupEnum.AI_PROXY_API_KEY).forEach((namespaceId, namespaceChanged) -> {
+            this.refreshCache(ConfigGroupEnum.AI_PROXY_API_KEY, namespaceId, () -> this.updateAiProxyApiKeyCache(namespaceId));
+            this.afterAiProxyApiKeyChanged(namespaceChanged, eventType, namespaceId);
+        });
+    }
+
+    /**
+     * After AI proxy API key changed.
+     *
+     * @param changed   the changed
+     * @param eventType the event type
+     * @param namespaceId the namespaceId
+     */
+    protected void afterAiProxyApiKeyChanged(final List<ProxyApiKeyData> changed, final DataEventTypeEnum eventType, final String namespaceId) {
     }
 
     /**
