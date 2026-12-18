@@ -363,6 +363,18 @@ public final class UpstreamCheckServiceTest {
     }
 
     @Test
+    public void testCheckAndSubmitWithMalformedPortAddsZombie() {
+        final DivideUpstream divideUpstream = DivideUpstream.builder()
+                .upstreamUrl("127.0.0.1:notaport")
+                .upstreamHost("127.0.0.1")
+                .build();
+
+        assertTrue(upstreamCheckService.checkAndSubmit("malformedSelector", divideUpstream));
+        assertFalse(upstreamMap.containsKey("malformedSelector"));
+        assertEquals(1, zombieSet.size());
+    }
+
+    @Test
     public void testSubmitWithHealthCheckDisabled() {
         ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1,
                 ShenyuThreadFactory.create("scheduled-upstream-task", false));
