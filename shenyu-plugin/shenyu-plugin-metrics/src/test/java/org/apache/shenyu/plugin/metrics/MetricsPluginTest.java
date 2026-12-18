@@ -126,6 +126,31 @@ public class MetricsPluginTest {
     }
 
     @Test
+    public void testResilience4jCallbackAcceptsRawStatusCode() {
+        MetricsRegister metricsRegister = Mockito.mock(MetricsRegister.class);
+        MetricsReporter.register(metricsRegister);
+        try {
+            Mockito.when(chain.execute(ArgumentMatchers.any())).thenReturn(Mono.empty());
+            ShenyuContext shenyuContext = Mockito.mock(ShenyuContext.class);
+            Mockito.lenient().when(shenyuContext.getRpcType()).thenReturn(RpcTypeEnum.HTTP.getName());
+            ServerWebExchange metricsExchange = createExchange("/api/user", shenyuContext);
+            StepVerifier.create(metricsPlugin.execute(metricsExchange, chain)).expectSubscription().verifyComplete();
+            Consumer<HttpStatusCode> callback = metricsExchange.getAttribute(Constants.METRICS_RESILIENCE4J);
+            Assertions.assertNotNull(callback);
+            // a raw upstream status must not fail the cast inside the stored callback
+            callback.accept(HttpStatusCode.valueOf(520));
+            callback.accept(HttpStatus.TOO_MANY_REQUESTS);
+            callback.accept(HttpStatus.INTERNAL_SERVER_ERROR);
+            Mockito.verify(metricsRegister, Mockito.times(1))
+                    .counterIncrement(LabelNames.RESILIENCE4J_REQUEST_RESTRICT_TOTAL, null, 1L);
+            Mockito.verify(metricsRegister, Mockito.times(1))
+                    .counterIncrement(LabelNames.RESILIENCE4J_REQUEST_CIRCUITBREAKER_TOTAL, null, 1L);
+        } finally {
+            MetricsReporter.clean();
+        }
+    }
+
+    @Test
     public void testMcpCallbackUsesOnlyBoundedOutcomes() {
         MetricsRegister metricsRegister = Mockito.mock(MetricsRegister.class);
         MetricsReporter.register(metricsRegister);

@@ -62,6 +62,8 @@ public final class DivideEligibilityEvidence {
 
     private final String namespace;
 
+    private final UpstreamCircuitBreaker breaker;
+
     private final SecretKey key;
 
     private final Map<String, SelectorSample> recent = new LinkedHashMap<>();
@@ -79,12 +81,30 @@ public final class DivideEligibilityEvidence {
      * @param namespace gateway namespace
      */
     public DivideEligibilityEvidence(final String namespace) {
+        this(namespace, UpstreamCircuitBreaker.getInstance());
+    }
+
+    /**
+     * Create the store using the gateway's configured breaker.
+     * @param namespace gateway namespace
+     * @param breaker the breaker used for request admission
+     */
+    public DivideEligibilityEvidence(final String namespace, final UpstreamCircuitBreaker breaker) {
         this.namespace = namespace;
+        this.breaker = breaker;
         try {
             key = KeyGenerator.getInstance(MAC_ALGORITHM).generateKey();
         } catch (GeneralSecurityException ex) {
             throw new IllegalStateException("Diagnostic reference generation unavailable", ex);
         }
+    }
+
+    /**
+     * The breaker observed by this evidence store.
+     * @return the gateway's upstream circuit breaker
+     */
+    public UpstreamCircuitBreaker getBreaker() {
+        return breaker;
     }
 
     /**
@@ -217,7 +237,7 @@ public final class DivideEligibilityEvidence {
             if (interrupted.getAsBoolean()) {
                 return false;
             }
-            UpstreamCircuitBreaker.Admission admission = UpstreamCircuitBreaker.getInstance().inspectAdmission(member.breakerKey());
+            UpstreamCircuitBreaker.Admission admission = breaker.inspectAdmission(member.breakerKey());
             DiscoveryFacts discovery = new DiscoveryFacts(member.ready(), member.draining(), sample.appliedAt());
             Row row = new Row(sample.reference(), member.reference(), discovery, scan.membership(member.identity()), admission);
             if (interrupted.getAsBoolean() || !accept.test(row)) {

@@ -79,7 +79,6 @@ public class MetricsPlugin implements ShenyuPlugin {
             MetricsReporter.counterIncrement(LabelNames.AGENT_MCP_CALLS_TOTAL, labels);
             MetricsReporter.recordTime(LabelNames.AGENT_MCP_CALL_LATENCY, labels, millis);
         });
-        // Sentinel passes the raw response status, which can be a code without an HttpStatus constant such as 499 or 520.
         exchange.getAttributes().put(Constants.METRICS_SENTINEL, (Consumer<HttpStatusCode>) status -> {
             if (Objects.equals(HttpStatus.TOO_MANY_REQUESTS, status)) {
                 MetricsReporter.counterIncrement(LabelNames.SENTINEL_REQUEST_RESTRICT_TOTAL);
@@ -87,19 +86,19 @@ public class MetricsPlugin implements ShenyuPlugin {
                 MetricsReporter.counterIncrement(LabelNames.SENTINEL_REQUEST_CIRCUITBREAKER_TOTAL);
             }
         });
-        exchange.getAttributes().put(Constants.METRICS_RESILIENCE4J, (Consumer<HttpStatus>) status -> {
+        exchange.getAttributes().put(Constants.METRICS_RESILIENCE4J, (Consumer<HttpStatusCode>) status -> {
             if (Objects.equals(HttpStatus.TOO_MANY_REQUESTS, status)) {
                 MetricsReporter.counterIncrement(LabelNames.RESILIENCE4J_REQUEST_RESTRICT_TOTAL);
             } else if (Objects.equals(HttpStatus.INTERNAL_SERVER_ERROR, status)) {
                 MetricsReporter.counterIncrement(LabelNames.RESILIENCE4J_REQUEST_CIRCUITBREAKER_TOTAL);
             }
         });
-        exchange.getAttributes().put(Constants.METRICS_HYSTRIX, (Consumer<HttpStatus>) status -> {
+        exchange.getAttributes().put(Constants.METRICS_HYSTRIX, (Consumer<HttpStatusCode>) status -> {
             if (Objects.equals(HttpStatus.INTERNAL_SERVER_ERROR, status)) {
                 MetricsReporter.counterIncrement(LabelNames.HYSTRIX_REQUEST_CIRCUITBREAKER_TOTAL);
             }
         });
-        exchange.getAttributes().put(Constants.METRICS_RATE_LIMITER, (Consumer<HttpStatus>) status -> {
+        exchange.getAttributes().put(Constants.METRICS_RATE_LIMITER, (Consumer<HttpStatusCode>) status -> {
             if (Objects.nonNull(status) && HttpStatus.TOO_MANY_REQUESTS.equals(status)) {
                 MetricsReporter.counterIncrement(LabelNames.RATELIMITER_REQUEST_RESTRICT_TOTAL);
             }
