@@ -252,7 +252,7 @@ class GatewayFailureMappingTest {
     @Test
     void timeoutAfterCommitAndCancellationRetainDiagnosticsWithoutAnotherWrite() {
         start(List.of());
-        Logger logger = (Logger) LoggerFactory.getLogger(GlobalErrorHandler.class);
+        Logger logger = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
         ListAppender<ILoggingEvent> events = new ListAppender<>();
         events.start();
         logger.addAppender(events);
@@ -271,7 +271,8 @@ class GatewayFailureMappingTest {
                 }
                 events.list.clear();
                 StepVerifier.create(new GlobalErrorHandler().handle(exchange, failure)).expectErrorMatches(value -> value == failure).verify();
-                assertTrue(events.list.stream().anyMatch(event -> java.util.Objects.nonNull(event.getThrowableProxy())
+                assertTrue(events.list.stream().anyMatch(event -> GlobalErrorHandler.class.getName().equals(event.getLoggerName())
+                        && java.util.Objects.nonNull(event.getThrowableProxy())
                         && event.getThrowableProxy().getClassName().equals(failure.getClass().getName())));
                 assertEquals(committed ? HttpStatus.OK : null, exchange.getResponse().getStatusCode());
                 if (committed) {
