@@ -19,7 +19,9 @@ package org.apache.shenyu.sync.data.http.refresh;
 
 import com.google.gson.JsonObject;
 import com.google.gson.reflect.TypeToken;
-import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.collections4.ListUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
@@ -29,6 +31,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The type Selector data refresh.
@@ -42,8 +45,15 @@ public class SelectorDataRefresh extends AbstractDataRefresh<SelectorData> {
 
     private final PluginDataSubscriber pluginDataSubscriber;
 
+    private final String namespaceId;
+
     public SelectorDataRefresh(final PluginDataSubscriber pluginDataSubscriber) {
+        this(pluginDataSubscriber, Constants.SYS_DEFAULT_NAMESPACE_ID);
+    }
+
+    SelectorDataRefresh(final PluginDataSubscriber pluginDataSubscriber, final String namespaceId) {
         this.pluginDataSubscriber = pluginDataSubscriber;
+        this.namespaceId = StringUtils.defaultIfBlank(namespaceId, Constants.SYS_DEFAULT_NAMESPACE_ID);
     }
 
     @Override
@@ -59,6 +69,19 @@ public class SelectorDataRefresh extends AbstractDataRefresh<SelectorData> {
 
     @Override
     protected boolean updateCacheIfNeed(final ConfigData<SelectorData> result) {
+        // A partial or foreign snapshot cannot authoritatively remove local selectors.
+        for (SelectorData selector : ListUtils.emptyIfNull(result.getData())) {
+            if (Objects.isNull(selector) || StringUtils.isBlank(selector.getId()) || StringUtils.isBlank(selector.getPluginName())) {
+                LOG.warn("Ignoring HTTP selector snapshot with a missing selector id or plugin name");
+                return false;
+            }
+            if (StringUtils.isBlank(selector.getNamespaceId())) {
+                selector.setNamespaceId(namespaceId);
+            } else if (!namespaceId.equals(selector.getNamespaceId())) {
+                LOG.warn("Ignoring HTTP selector snapshot for a different namespace");
+                return false;
+            }
+        }
         return updateCacheIfNeed(result, ConfigGroupEnum.SELECTOR);
     }
 
@@ -68,12 +91,18 @@ public class SelectorDataRefresh extends AbstractDataRefresh<SelectorData> {
     }
 
     @Override
-    protected void refresh(final List<SelectorData> data) {
-        pluginDataSubscriber.refreshSelectorDataAll();
-        if (CollectionUtils.isEmpty(data)) {
-            LOG.info("clear all selector cache, old cache");
-            return;
+    public Boolean refresh(final JsonObject data) {
+        if (!data.has(ConfigGroupEnum.SELECTOR.name())) {
+            return false;
         }
-        data.forEach(pluginDataSubscriber::onSelectorSubscribe);
+        // A newer snapshot must not recreate a selector while its previous removal is still running.
+        synchronized (this) {
+            return super.refresh(data);
+        }
+    }
+
+    @Override
+    protected void refresh(final List<SelectorData> data) {
+        pluginDataSubscriber.applySelectorDataSnapshot(namespaceId, ListUtils.emptyIfNull(data));
     }
 }
