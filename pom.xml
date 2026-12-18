@@ -217,7 +217,8 @@
         <caffeine.version>2.9.3</caffeine.version>
         <httpasyncclient.version>4.1.5</httpasyncclient.version>
         <asm.version>9.2</asm.version>
-        <apollo.version>2.6.0-SNAPSHOT</apollo.version>
+        <!-- Temporary source build of apolloconfig/apollo-java#152. See .github/scripts/install-apollo.sh. -->
+        <apollo.version>2.6.0-shenyu-b2299494b99ab2117da17a05874c2a11caed6d91</apollo.version>
         <resilience.version>1.7.1</resilience.version>
         <sentinel.version>1.8.3</sentinel.version>
         <protobuf-java.version>3.25.5</protobuf-java.version>

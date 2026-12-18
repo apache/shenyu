@@ -156,6 +156,7 @@ jobs:
           python3 .github/scripts/check-client-boundary.py --trees
       - name: Check resolved registry dependency boundaries
         run: |
+          bash .github/scripts/install-apollo.sh
           python3 .github/scripts/test-registry-dependencies.py
           REGISTRY_MODULES="$(python3 .github/scripts/check-registry-dependencies.py --modules)"
           bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -pl "$REGISTRY_MODULES" -am package dependency:tree \
@@ -223,6 +224,7 @@ jobs:
         env:
           MODULES: ${{ needs.changes.outputs.modules }}
         run: |
+          bash .github/scripts/install-apollo.sh
           module_args=()
           if [[ -n "$MODULES" ]]; then
             module_args=(-pl "$MODULES" -am)
@@ -251,6 +253,7 @@ jobs:
         env:
           RELEASE_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_candidate || false }}
         run: |
+          bash .github/scripts/install-apollo.sh
           release_args=(-Prelease -Dmaven.javadoc.skip=true -DskipRemoteResources=true)
           if [[ "$RELEASE_CANDIDATE" == "true" ]]; then
             python3 - <<'PYTHON'

@@ -110,6 +110,7 @@ jobs:
       - name: Build with Maven
         shell: bash
         run: |
+          bash .github/scripts/install-apollo.sh
           exec bash .github/scripts/maven-with-retry.sh ./mvnw -B -T 1C clean install -Prelease,docker -Dmaven.javadoc.skip=true -Dmaven.test.skip=true
       - name: Resolve required example projects
         id: examples
