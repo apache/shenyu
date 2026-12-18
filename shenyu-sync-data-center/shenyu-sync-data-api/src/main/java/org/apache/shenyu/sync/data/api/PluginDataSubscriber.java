@@ -36,6 +36,15 @@ public interface PluginDataSubscriber {
     }
     
     /**
+     * Install the current complete plugin row read from an authoritative configuration store.
+     *
+     * @param pluginData authoritative plugin data
+     */
+    default void onPluginSnapshotRow(final PluginData pluginData) {
+        onSubscribe(pluginData);
+    }
+
+    /**
      * Un subscribe plugin data.
      *
      * @param pluginData the plugin data

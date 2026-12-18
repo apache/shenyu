@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution;
 
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiAttemptRoute;
@@ -91,6 +92,7 @@ public final class AiAttemptExecutor {
                                    final AiAttemptResponseHandler responseHandler) {
         Objects.requireNonNull(responseHandler, "responseHandler must not be null");
         return Mono.deferContextual(view -> {
+            prepared.checkPromptModel(view.getOrDefault(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE, null));
             // The request is checked before the attempt is registered. A provider builds the
             // upstream request through a public extension point, so it can reach the transport
             // with a request the transport cannot send, and the transport can refuse it on its

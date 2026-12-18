@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.listener.websocket;
 
+import org.apache.shenyu.admin.service.prompt.PromptRegistryPolicy;
 import jakarta.servlet.ServletContext;
 import jakarta.servlet.http.HttpSession;
 import jakarta.websocket.HandshakeResponse;
@@ -72,6 +73,12 @@ public class WebsocketConfigurator extends ServerEndpointConfig.Configurator imp
         if (!getMachineAccessPolicy().tryScopedHandshake(getHeader(request.getHeaders(), Constants.X_ACCESS_TOKEN), namespaceId)) {
             checkSyncToken(request);
         }
+        boolean capable = Constants.PROMPT_REGISTRY_V1.equals(getHeader(request.getHeaders(), Constants.X_SHENYU_PROMPT_REGISTRY));
+        PromptRegistryPolicy policy = SpringBeanUtils.getInstance().getBean(PromptRegistryPolicy.class);
+        if (Objects.nonNull(policy) && Objects.nonNull(namespaceId) && policy.getNamespaces().containsKey(namespaceId) && !capable) {
+            throw new ShenyuException("Gateway lacks the required prompt registry capability");
+        }
+        sec.getUserProperties().put(Constants.X_SHENYU_PROMPT_REGISTRY, capable);
         sec.getUserProperties().put(WebsocketListener.CLIENT_IP_NAME, httpSession.getAttribute(WebsocketListener.CLIENT_IP_NAME));
         sec.getUserProperties().put(Constants.CLIENT_PORT_NAME, httpSession.getAttribute(Constants.CLIENT_PORT_NAME));
         sec.getUserProperties().put(Constants.SHENYU_NAMESPACE_ID, namespaceId);

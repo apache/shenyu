@@ -51,7 +51,7 @@ class AgentInvocationAuditBridgeTest {
     @Test
     void reusesTerminalIdempotenceAndKeepsAttemptIdentity() {
         List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
-        AgentRequestContext initial = context("one");
+        AgentRequestContext initial = context("one").withPromptRevision("summary", "r7");
         AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, records::add), initial);
         AiRequestObservation.Attempt primary = observation.startAttempt(observation.getContext().withTarget("primary", "chat", null),
                 AiAttemptEvent.Kind.PRIMARY, new AiAttemptRoute("openai", "openai-responses", "openai-chat", "client-model", "upstream-model"), false);
@@ -71,6 +71,8 @@ class AgentInvocationAuditBridgeTest {
         assertEquals(List.of(1, 2), records.stream().filter(event -> event.getAttempt().isPresent()).map(event -> event.getAttempt().orElseThrow()).toList());
         assertEquals(1, records.stream().filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL).count());
         assertTrue(records.stream().allMatch(event -> event.getApiKeyId().orElseThrow().equals("key-id-one")));
+        assertTrue(records.stream().allMatch(event -> event.getPromptId().orElseThrow().equals("summary")));
+        assertTrue(records.stream().allMatch(event -> event.getPromptVersion().orElseThrow().equals("r7")));
         assertNull(initial.getTarget());
         assertEquals("primary", records.get(0).getTarget().orElseThrow());
         assertEquals("fallback", records.get(1).getTarget().orElseThrow());

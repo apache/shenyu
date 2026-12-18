@@ -48,7 +48,7 @@ import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_
 /**
  * AbstractNodeDataChangedListener.
  */
-public abstract class AbstractNodeDataChangedListener implements DataChangedListener {
+public abstract class AbstractNodeDataChangedListener implements GatewayDataChangedListener {
 
     private static final Logger LOG = LoggerFactory.getLogger(AbstractNodeDataChangedListener.class);
 

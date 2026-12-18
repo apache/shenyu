@@ -92,6 +92,18 @@ public class WebsocketDataHandler {
      * @param eventType the event type
      */
     public void executor(final ConfigGroupEnum type, final String json, final String eventType) {
+        executor(type, json, eventType, null);
+    }
+
+    /**
+     * Apply a plugin delivery using the namespace of the negotiated registry-capable connection.
+     *
+     * @param type configuration group
+     * @param json serialized rows
+     * @param eventType delivery type
+     * @param connectionNamespace trusted connection namespace for a registry-capable plugin group
+     */
+    public void executor(final ConfigGroupEnum type, final String json, final String eventType, final String connectionNamespace) {
         final String fingerprint = fingerprintOf(json, eventType);
         PayloadApplication previous = lastApplications.get(type);
         if (Objects.nonNull(previous) && previous.matchesAppliedOrPending(fingerprint)) {
@@ -99,7 +111,7 @@ public class WebsocketDataHandler {
             return;
         }
         try {
-            lastApplications.put(type, new PayloadApplication(fingerprint, apply(type, json, eventType)));
+            lastApplications.put(type, new PayloadApplication(fingerprint, apply(type, json, eventType, connectionNamespace)));
         } catch (RuntimeException ex) {
             // The failed payload may have modified the cache before throwing.
             if (Objects.nonNull(previous)) {
@@ -109,7 +121,7 @@ public class WebsocketDataHandler {
         }
     }
 
-    private CompletableFuture<Boolean> apply(final ConfigGroupEnum type, final String json, final String eventType) {
+    private CompletableFuture<Boolean> apply(final ConfigGroupEnum type, final String json, final String eventType, final String connectionNamespace) {
         DataHandler handler = handlers.get(type);
         if ((ConfigGroupEnum.RULE == type || ConfigGroupEnum.SELECTOR == type) && DataEventTypeEnum.UPDATE.name().equals(eventType)) {
             CompletableFuture<Void> completion = InitialSyncApplication.observe(() -> handler.handle(json, eventType));
@@ -120,7 +132,11 @@ public class WebsocketDataHandler {
             // A rejected ordinary rule or selector update stays replayable on the same connection.
             return completion.handle((ignored, failure) -> Objects.isNull(failure));
         }
-        handler.handle(json, eventType);
+        if (ConfigGroupEnum.PLUGIN == type && Objects.nonNull(connectionNamespace)) {
+            ((PluginDataHandler) handler).handleScoped(json, eventType, connectionNamespace);
+        } else {
+            handler.handle(json, eventType);
+        }
         return APPLIED;
     }
 
