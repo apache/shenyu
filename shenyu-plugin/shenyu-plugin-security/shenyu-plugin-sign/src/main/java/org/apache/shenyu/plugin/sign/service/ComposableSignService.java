@@ -200,7 +200,14 @@ public class ComposableSignService implements SignService {
                                     final SignParameters signParameters,
                                     final BiFunction<String, SignParameters, String> signFunction) {
 
-        String sign = signFunction.apply(signKey, signParameters);
+        final String sign;
+        try {
+            sign = signFunction.apply(signKey, signParameters);
+        } catch (UnsupportedOperationException e) {
+            // The algorithm is named by the request, so one that cannot run fails the verification like a wrong value.
+            LOG.error("the sign algorithm of the request is not supported:{}", signParameters.getSignAlg());
+            return VerifyResult.fail(Constants.SIGN_PARAMS_ERROR);
+        }
 
         boolean result = Objects.equals(sign, signParameters.getSignature());
         if (!result) {

@@ -47,6 +47,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
@@ -54,6 +55,9 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.time.Duration;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -82,6 +86,10 @@ public final class Resilience4JPluginTest {
     private static final int PREVIOUS_LIMIT_FOR_PERIOD = 3;
 
     private static final int UPDATED_LIMIT_FOR_PERIOD = 7;
+
+    private static final int NON_STANDARD_STATUS = 520;
+
+    private static final String RESILIENCE4J_FALLBACK_URI = "/fallback/resilience4j";
 
     @Mock
     private ShenyuPluginChain chain;
@@ -279,6 +287,93 @@ public final class Resilience4JPluginTest {
             Resilience4JHandler.CACHED_HANDLE.get().removeHandle(key);
             Resilience4JRegistryFactory.remove(key);
         }
+    }
+
+    @Test
+    public void upstream500ReportsCircuitBreakerMetricTest() {
+        RuleData rule = circuitRule("upstream500Selector", "upstream500Rule", RESILIENCE4J_FALLBACK_URI);
+        AtomicReference<HttpStatusCode> observedStatus = new AtomicReference<>(HttpStatus.ACCEPTED);
+        AtomicInteger circuitBreakerCounter = new AtomicInteger();
+        exchange.getAttributes().put(Constants.METRICS_RESILIENCE4J, metricsCallback(observedStatus, circuitBreakerCounter));
+        resilience4JPlugin = new Resilience4JPlugin(new CombinedExecutor(), new RateLimiterExecutor());
+        when(chain.execute(exchange)).thenReturn(Mono.fromRunnable(
+                () -> exchange.getResponse().setStatusCode(HttpStatus.INTERNAL_SERVER_ERROR)));
+        try {
+            StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, mock(SelectorData.class), rule))
+                    .expectError(Resilience4JPlugin.CircuitBreakerStatusCodeException.class).verify();
+            // the response status is still cleared for the downstream error handler, but the metric observes the failure
+            assertNull(exchange.getResponse().getStatusCode());
+            assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, observedStatus.get());
+            assertEquals(1, circuitBreakerCounter.get());
+        } finally {
+            cleanUpCircuitRule(rule);
+        }
+    }
+
+    @Test
+    public void upstream500WithFallbackUriReportsCircuitBreakerMetricTest() {
+        RuleData rule = circuitRule("upstream500FallbackSelector", "upstream500FallbackRule", "http://localhost:8080/fallback");
+        AtomicReference<HttpStatusCode> observedStatus = new AtomicReference<>(HttpStatus.ACCEPTED);
+        AtomicInteger circuitBreakerCounter = new AtomicInteger();
+        exchange.getAttributes().put(Constants.METRICS_RESILIENCE4J, metricsCallback(observedStatus, circuitBreakerCounter));
+        resilience4JPlugin = new Resilience4JPlugin(new CombinedExecutor(), new RateLimiterExecutor());
+        when(chain.execute(exchange)).thenReturn(Mono.fromRunnable(
+                () -> exchange.getResponse().setStatusCode(HttpStatus.INTERNAL_SERVER_ERROR)));
+        try {
+            StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, mock(SelectorData.class), rule))
+                    .expectError(Resilience4JPlugin.CircuitBreakerStatusCodeException.class).verify();
+            assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, observedStatus.get());
+            assertEquals(1, circuitBreakerCounter.get());
+        } finally {
+            cleanUpCircuitRule(rule);
+        }
+    }
+
+    @Test
+    public void upstreamNonStandardStatusReportsCircuitBreakerMetricTest() {
+        RuleData rule = circuitRule("upstreamRawStatusSelector", "upstreamRawStatusRule", RESILIENCE4J_FALLBACK_URI);
+        AtomicReference<HttpStatusCode> observedStatus = new AtomicReference<>(HttpStatus.ACCEPTED);
+        AtomicInteger circuitBreakerCounter = new AtomicInteger();
+        exchange.getAttributes().put(Constants.METRICS_RESILIENCE4J, metricsCallback(observedStatus, circuitBreakerCounter));
+        resilience4JPlugin = new Resilience4JPlugin(new CombinedExecutor(), new RateLimiterExecutor());
+        when(chain.execute(exchange)).thenReturn(Mono.fromRunnable(
+                () -> exchange.getResponse().setStatusCode(HttpStatusCode.valueOf(NON_STANDARD_STATUS))));
+        try {
+            StepVerifier.create(resilience4JPlugin.doExecute(exchange, chain, mock(SelectorData.class), rule))
+                    .expectError(Resilience4JPlugin.CircuitBreakerStatusCodeException.class).verify();
+            assertEquals(NON_STANDARD_STATUS, observedStatus.get().value());
+            assertEquals(0, circuitBreakerCounter.get());
+        } finally {
+            cleanUpCircuitRule(rule);
+        }
+    }
+
+    private static RuleData circuitRule(final String selectorId, final String ruleId, final String fallbackUri) {
+        RuleData rule = new RuleData();
+        rule.setSelectorId(selectorId);
+        rule.setId(ruleId);
+        Resilience4JHandle handle = new Resilience4JHandle();
+        handle.setCircuitEnable(Constants.CIRCUIT_ENABLE);
+        handle.setFallbackUri(fallbackUri);
+        Resilience4JHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(rule), handle);
+        return rule;
+    }
+
+    private static void cleanUpCircuitRule(final RuleData rule) {
+        String key = CacheKeyUtils.INST.getKey(rule);
+        Resilience4JHandler.CACHED_HANDLE.get().removeHandle(key);
+        Resilience4JRegistryFactory.remove(key);
+    }
+
+    private static Consumer<HttpStatusCode> metricsCallback(final AtomicReference<HttpStatusCode> observedStatus,
+                                                            final AtomicInteger circuitBreakerCounter) {
+        return status -> {
+            observedStatus.set(status);
+            if (Objects.equals(HttpStatus.TOO_MANY_REQUESTS, status)
+                    || Objects.equals(HttpStatus.INTERNAL_SERVER_ERROR, status)) {
+                circuitBreakerCounter.incrementAndGet();
+            }
+        };
     }
 
     private void assertDefaultRuleLimiterClearedBy(final String selectorId, final Consumer<SelectorData> selectorChange) {

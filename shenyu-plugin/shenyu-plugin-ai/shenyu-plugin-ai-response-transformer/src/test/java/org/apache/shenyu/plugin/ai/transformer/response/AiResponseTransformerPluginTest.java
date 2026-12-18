@@ -550,6 +550,12 @@ class AiResponseTransformerPluginTest {
         assertEquals("no-cache", headers.getFirst("Cache-Control"));
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {3, 4, 5, 6})
+    void testExtractBodyFromAiResponseWithEmptyOrIncompleteCodeBlock(final int markerLength) {
+        assertNull(AiResponseTransformerPlugin.extractBodyFromAiResponse("`".repeat(markerLength)));
+    }
+
     @Test
     void testExtractBodyFromAiResponseWithNoBody() {
         String aiResponse = "HTTP/1.1 204 No Content\nContent-Type: application/json\n\n";

@@ -26,12 +26,15 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptEv
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptIdentity;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptTracer;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiObservationSupport;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiUpstreamBodyObserver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOutcome;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOutcome.Decision;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.planning.AiPreparedExchange;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -58,6 +61,26 @@ public final class AiAttemptExecutor {
                                    final AiAttemptResponseHandler responseHandler) {
         Objects.requireNonNull(responseHandler, "responseHandler must not be null");
         return Mono.deferContextual(view -> {
+            // The request is checked before the attempt is registered. A provider builds the
+            // upstream request through a public extension point, so it can reach the transport
+            // with a request the transport cannot send, and the transport can refuse it on its
+            // own limits. Either refusal happens before anything is sent, so it must not leave
+            // an attempt behind.
+            //
+            // The refusal is reported as an outcome rather than as an error signal. A refusal
+            // that leaves an attempt behind is a transport failure that happened after the
+            // attempt started; a refusal that leaves no attempt behind never started one, so
+            // the retry policy must not see it. Reporting it as an error would let the
+            // orchestrator classify it, and a transport that reports a retryable kind would
+            // then be asked again and again while the upstream request count stayed zero.
+            //
+            // The check runs before the attempt is registered and before the span is started,
+            // so a refused request leaves neither an attempt record nor a span behind.
+            try {
+                transport.precheck(prepared.request());
+            } catch (RuntimeException refused) {
+                return Mono.just(new AiAttemptOutcome.Transition(Decision.PROPAGATE_ERROR, refused, Map.of()));
+            }
             AgentRequestContext target = lifecycle.observation().getContext()
                     .withTarget(prepared.selectedModel(), prepared.operation().name(), null);
             AiRequestObservation.Attempt observation = lifecycle.observation().startAttempt(
@@ -107,8 +130,9 @@ public final class AiAttemptExecutor {
                                                   final AiRequestObservation.Attempt observation,
                                                   final AiAttemptResponseHandler responseHandler) {
         observation.status(response.getStatusCode());
+        AiUpstreamResponse observed = AiUpstreamBodyObserver.observe(response, observation);
         AiUpstreamResponse inspected = prepared.upstreamResponseInspector()
-                .inspect(response, observation, prepared.stream());
+                .inspect(observed, observation, prepared.stream());
         return responseHandler.handle(inspected, observation);
     }
 
