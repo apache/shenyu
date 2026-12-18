@@ -64,6 +64,19 @@ public final class S05OpenApiParamReproTest {
                 "@RequestParam(\"name\") @Deprecated -> " + describe(parameters));
     }
 
+    @Test
+    public void queryAnnotationAfterOtherAnnotationsShouldProduceSingleQueryParameter() throws Exception {
+        Method method = Controller.class.getMethod("queryAnnotationNotFirst", String.class, String.class);
+        List<Parameter> parameters = OpenApiUtils.generateRequestDocParameters("/test/order", method);
+
+        assertEquals(1, parameters.size(),
+                "@Deprecated @RequestParam(\"name\") + non-query parameter -> " + describe(parameters));
+        assertEquals("name", parameters.get(0).getName(),
+                "@Deprecated @RequestParam(\"name\") + non-query parameter -> " + describe(parameters));
+        assertEquals("query", parameters.get(0).getIn(),
+                "@Deprecated @RequestParam(\"name\") + non-query parameter -> " + describe(parameters));
+    }
+
     private String describe(final List<Parameter> parameters) {
         return parameters.stream()
                 .map(parameter -> "name='" + parameter.getName() + "',in='" + parameter.getIn()
@@ -87,6 +100,12 @@ public final class S05OpenApiParamReproTest {
 
         @RequestMapping("/multi")
         public String multiAnnotated(@RequestParam("name") @Deprecated final String name) {
+            return "";
+        }
+
+        @RequestMapping("/order")
+        public String queryAnnotationNotFirst(@Deprecated @RequestParam("name") final String name,
+                                              final String ignored) {
             return "";
         }
     }
