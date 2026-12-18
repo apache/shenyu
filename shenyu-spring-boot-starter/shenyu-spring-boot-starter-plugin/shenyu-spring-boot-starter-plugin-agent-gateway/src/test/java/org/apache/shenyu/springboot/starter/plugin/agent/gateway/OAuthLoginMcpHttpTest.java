@@ -55,25 +55,25 @@ class OAuthLoginMcpHttpTest {
     @ValueSource(strings = {"json", "sse"})
     void loginSessionHasTrustedToolsAndRetainsCsrfProtection(final String mode) {
         try (Fixture fixture = new Fixture(mode)) {
-            fixture.call("tools/call", "read-a", null).expectStatus().isForbidden();
+            fixture.call("tools/call", "read-a", null).expectStatus().isForbidden().expectBody(Void.class);
             fixture.login();
             assertEquals(1, fixture.tokenExchanges.get());
             assertEquals(1, fixture.userInfoRequests.get());
-            fixture.call("tools/call", "read-a", null).expectStatus().isForbidden();
+            fixture.call("tools/call", "read-a", null).expectStatus().isForbidden().expectBody(Void.class);
             assertEquals(0, fixture.gateway.calls());
             String csrf = fixture.csrf();
             fixture.call("tools/list", "", csrf).expectStatus().isOk().expectBody(String.class).value(body -> {
                 assertTrue(body.contains("\"name\":\"read-a\""));
                 assertTrue(!body.contains("\"name\":\"blocked\""));
             });
-            fixture.call("tools/call", "blocked", csrf).expectStatus().isForbidden();
+            fixture.call("tools/call", "blocked", csrf).expectStatus().isForbidden().expectBody(Void.class);
             fixture.call("tools/call", "read-a", csrf).expectStatus().isOk().expectBody(String.class).value(body -> {
                 assertTrue(body.contains("\"tenant\":\"tenant-login\""));
                 assertTrue(body.contains("\"subject\":\"login-service\""));
             });
             assertEquals(1, fixture.gateway.calls());
             fixture.gateway.revokeTools();
-            fixture.call("tools/call", "read-a", csrf).expectStatus().isForbidden();
+            fixture.call("tools/call", "read-a", csrf).expectStatus().isForbidden().expectBody(Void.class);
             assertEquals(1, fixture.gateway.calls());
         }
     }
@@ -83,9 +83,9 @@ class OAuthLoginMcpHttpTest {
     void invalidAuthorizationStateDoesNotCreateIdentity(final String mode) {
         try (Fixture fixture = new Fixture(mode)) {
             fixture.client.get().uri("/login/oauth2/code/trusted?code=fixture-code&state=forged")
-                    .exchange().expectStatus().is3xxRedirection();
+                    .exchange().expectStatus().is3xxRedirection().expectBody(Void.class);
             assertEquals(0, fixture.tokenExchanges.get());
-            fixture.call("tools/call", "read-a", "forged").expectStatus().isForbidden();
+            fixture.call("tools/call", "read-a", "forged").expectStatus().isForbidden().expectBody(Void.class);
             assertEquals(0, fixture.gateway.calls());
         }
     }

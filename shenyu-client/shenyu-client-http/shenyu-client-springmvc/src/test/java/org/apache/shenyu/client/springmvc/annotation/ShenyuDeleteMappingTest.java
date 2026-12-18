@@ -29,6 +29,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 
 import java.lang.reflect.Method;
+import java.util.List;
 import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  * Test for {@link ShenyuDeleteMapping}.
  */
 @ExtendWith(MockitoExtension.class)
-@TestMethodOrder(MethodOrderer.Alphanumeric.class)
+@TestMethodOrder(MethodOrderer.MethodName.class)
 public class ShenyuDeleteMappingTest {
 
     private final SpringMvcClientTestBean springMvcClientTestBean = new SpringMvcClientTestBean();
@@ -60,8 +61,7 @@ public class ShenyuDeleteMappingTest {
             assertEquals(requestMapping.path()[0], "/{id}");
             ShenyuSpringMvcClient shenyuSpringMvcClient = AnnotatedElementUtils.findMergedAnnotation(method, ShenyuSpringMvcClient.class);
             assertNotNull(shenyuSpringMvcClient);
-            assertEquals(shenyuSpringMvcClient.value()[0], "/{id}");
-            assertEquals(shenyuSpringMvcClient.path()[0], "/{id}");
+            assertEquals(List.of("/{id}"), SpringMvcPaths.resolve(shenyuSpringMvcClient, requestMapping));
             assertEquals(shenyuSpringMvcClient.ruleName(), "divide");
             assertFalse(shenyuSpringMvcClient.enabled());
             assertEquals(shenyuSpringMvcClient.desc(), "it`s test.");

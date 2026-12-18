@@ -102,7 +102,7 @@ public class LogCollectUtils {
      * @return header JSON
      */
     public static String getHeaders(final HttpHeaders headers, final Set<String> maskedHeaders) {
-        Map<String, String> map = headers.entrySet().stream()
+        Map<String, String> map = headers.headerSet().stream()
                 .collect(Collectors.toMap(Map.Entry::getKey, entry -> isMaskedHeader(entry.getKey(), maskedHeaders) ? "***" : String.join(",", entry.getValue())));
         return JsonUtils.toJson(map);
     }

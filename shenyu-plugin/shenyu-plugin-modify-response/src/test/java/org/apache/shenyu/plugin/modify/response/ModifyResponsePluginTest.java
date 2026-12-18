@@ -191,7 +191,7 @@ public final class ModifyResponsePluginTest {
 
         StepVerifier.create(decorator.writeWith(Mono.just(dataBuffer))).verifyComplete();
 
-        assertFalse(response.getHeaders().containsKey("X-Old"));
+        assertFalse(response.getHeaders().containsHeader("X-Old"));
         assertEquals(Arrays.asList("abc", "def"), response.getHeaders().get("X-New"));
     }
 
@@ -206,7 +206,7 @@ public final class ModifyResponsePluginTest {
 
         StepVerifier.create(decorator.writeWith(Mono.just(dataBuffer))).verifyComplete();
 
-        assertFalse(response.getHeaders().containsKey("X-New"));
+        assertFalse(response.getHeaders().containsHeader("X-New"));
     }
 
     @Test

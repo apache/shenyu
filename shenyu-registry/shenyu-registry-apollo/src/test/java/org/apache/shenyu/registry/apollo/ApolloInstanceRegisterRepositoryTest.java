@@ -99,8 +99,8 @@ public final class ApolloInstanceRegisterRepositoryTest {
     }
 
     private void publishChange(final String key, final String oldValue, final String newValue, final PropertyChangeType type) {
-        ConfigChange change = new ConfigChange("application", key, oldValue, newValue, type);
-        listener.onChange(new ConfigChangeEvent("application", Collections.singletonMap(key, change)));
+        ConfigChange change = new ConfigChange("shenyu", "application", key, oldValue, newValue, type);
+        listener.onChange(new ConfigChangeEvent("shenyu", "application", Collections.singletonMap(key, change)));
     }
 
     private String instanceJson(final String host, final int port) {

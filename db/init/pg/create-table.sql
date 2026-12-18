@@ -2401,6 +2401,7 @@ CREATE TABLE "public"."shenyu_lock" (
     "region" VARCHAR(100) NOT NULL,
     "client_id" CHAR(36),
     "created_date" TIMESTAMP WITH TIME ZONE NOT NULL,
+    "expired_after" TIMESTAMP NOT NULL,
     CONSTRAINT shenyu_lock_pk PRIMARY KEY ("lock_key", "region")
 );
 COMMENT ON COLUMN "public"."shenyu_lock"."lock_key" IS 'lock_key';

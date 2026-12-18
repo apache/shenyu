@@ -8,9 +8,14 @@ This plugin is developed and tested with the following SDK versions:
 
 | Dependency | Version |
 |------------|---------|
-| MCP SDK (io.modelcontextprotocol.sdk:mcp-bom) | 0.18.3 |
+| MCP SDK (io.modelcontextprotocol.sdk:mcp-bom) | 1.1.5 |
 | Spring AI (org.springframework.ai:spring-ai-bom) | 1.1.8 |
-| Spring Boot | 3.5.16 |
+| Spring Boot | 4.2.0 |
+
+Browser clients must list their exact origin (scheme, host and optional port)
+in `shenyu.cross.allowedOrigin.origins`. A wildcard does not grant MCP access.
+An untrusted Origin returns HTTP 403. Clients without Origin still require the
+configured authentication.
 
 ### Supported Protocols
 

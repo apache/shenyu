@@ -62,7 +62,7 @@ public final class HttpRouteDeadlineTest {
         HttpRouteResponseHeaders.apply(exchange, () -> headers.add(HttpHeaders.SET_COOKIE, "late=1"));
 
         Assertions.assertEquals(List.of("Origin"), headers.get(HttpHeaders.VARY));
-        Assertions.assertFalse(headers.containsKey(HttpHeaders.SET_COOKIE));
+        Assertions.assertFalse(headers.containsHeader(HttpHeaders.SET_COOKIE));
     }
 
     @Test

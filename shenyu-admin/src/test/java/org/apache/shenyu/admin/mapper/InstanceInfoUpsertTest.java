@@ -203,6 +203,8 @@ public final class InstanceInfoUpsertTest {
     @Test
     void migrationRetainsLatestCompleteRowsAndRejectsDuplicates() {
         jdbc.execute("ALTER TABLE instance_info DROP CONSTRAINT uk_instance_info_identity");
+        jdbc.execute("CREATE TABLE SHENYU_LOCK (LOCK_KEY CHAR(36), REGION VARCHAR(100), CLIENT_ID CHAR(36), CREATED_DATE TIMESTAMP NOT NULL, PRIMARY KEY (LOCK_KEY, REGION))");
+        jdbc.update("INSERT INTO SHENYU_LOCK VALUES ('old-lock', 'DEFAULT', 'old-admin', CURRENT_TIMESTAMP)");
         jdbc.execute("CREATE TABLE selector (loged INT)");
         jdbc.execute("CREATE TABLE rule (loged INT, handle VARCHAR(1024))");
         jdbc.execute("CREATE TABLE dashboard_user (id VARCHAR(128))");
@@ -227,6 +229,7 @@ public final class InstanceInfoUpsertTest {
         assertNotNull(root);
         new ResourceDatabasePopulator(new FileSystemResource(root.resolve("db/upgrade/2.7.2-upgrade-2.7.3-h2.sql")))
                 .execute(Objects.requireNonNull(jdbc.getDataSource()));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM SHENYU_LOCK WHERE LOCK_KEY = 'old-lock' AND EXPIRED_AFTER < CURRENT_TIMESTAMP", Integer.class));
         assertEquals(Set.of("latest-heartbeat", "tie-z", "other"), mapper.selectAll().stream().map(InstanceInfoDO::getId).collect(Collectors.toSet()));
         InstanceInfoDO retained = mapper.selectById("latest-heartbeat");
         assertEquals(200, retained.getLastHeartBeatTime());

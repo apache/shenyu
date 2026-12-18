@@ -191,7 +191,7 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
 
     private HttpHeaders filterHeaders(final HttpHeaders headers) {
         HttpHeaders filtered = new HttpHeaders();
-        headers.entrySet().stream()
+        headers.headerSet().stream()
                 .filter(entry -> !entry.getKey().toLowerCase()
                         .startsWith("sec-websocket"))
                 .forEach(header -> filtered.addAll(header.getKey(),

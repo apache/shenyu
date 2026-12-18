@@ -216,10 +216,10 @@ public class RequestPluginTest {
         HttpHeaders httpHeaders = request.getHeaders();
         assertNotNull(httpHeaders);
         assertEquals(Arrays.asList("oldValue", "addValue"), httpHeaders.get("addKey"));
-        assertTrue(checkMapSizeAndEqualVal(httpHeaders, "newKey", "oldValue"));
-        assertTrue(checkMapSizeAndEqualVal(httpHeaders, "setKey", "newValue"));
-        assertFalse(httpHeaders.containsKey("removeKey"));
-        assertTrue(httpHeaders.containsKey(HttpHeaders.COOKIE));
+        assertTrue(checkMapSizeAndEqualVal(httpHeaders.asMultiValueMap(), "newKey", "oldValue"));
+        assertTrue(checkMapSizeAndEqualVal(httpHeaders.asMultiValueMap(), "setKey", "newValue"));
+        assertFalse(httpHeaders.containsHeader("removeKey"));
+        assertTrue(httpHeaders.containsHeader(HttpHeaders.COOKIE));
 
         LinkedMultiValueMap<String, String> cookies = getCookieMapFromHeader(httpHeaders);
         assertEquals(Arrays.asList("oldValue", "addValue"), cookies.get("addKey"));
@@ -403,7 +403,7 @@ public class RequestPluginTest {
         ArgumentCaptor<ServerWebExchange> captor = ArgumentCaptor.forClass(ServerWebExchange.class);
         Mockito.verify(chain).execute(captor.capture());
         ServerHttpRequest result = captor.getValue().getRequest();
-        MultiValueMap<String, String> values = "header".equals(type) ? result.getHeaders() : result.getQueryParams();
+        MultiValueMap<String, String> values = "header".equals(type) ? result.getHeaders().asMultiValueMap() : result.getQueryParams();
         assertEquals(Arrays.asList("existing", "first", "second"), values.get(target));
         assertFalse(values.containsKey(source));
     }

@@ -29,6 +29,8 @@ import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.mcp.server.handler.McpServerPluginDataHandler;
 import org.apache.shenyu.plugin.mcp.server.holder.ShenyuMcpExchangeHolder;
 import org.apache.shenyu.plugin.mcp.server.manager.ShenyuMcpServerManager;
+import org.apache.shenyu.plugin.mcp.server.transport.McpOriginPolicy;
+import org.apache.shenyu.plugin.mcp.server.transport.McpSessionPolicy;
 import org.apache.shenyu.plugin.mcp.server.model.ShenyuMcpServer;
 import org.apache.shenyu.plugin.mcp.server.transport.ShenyuSseServerTransportProvider;
 import org.junit.jupiter.api.AfterEach;
@@ -56,6 +58,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -191,50 +194,79 @@ class McpServerPluginTest {
     }
 
     @Test
+    void rejectsOriginsBeforeSseOrStreamableSessionHandling() {
+        try (ShenyuMcpServerManager manager = inspectorManager()) {
+            McpServerPlugin plugin = new McpServerPlugin(manager, HandlerStrategies.withDefaults().messageReaders());
+            for (MockServerHttpRequest request : List.of(
+                    MockServerHttpRequest.get("/mcp").header("Origin", "null").build(),
+                    MockServerHttpRequest.post("/mcp/rpc").header("Origin", "http://untrusted.example").build(),
+                    MockServerHttpRequest.post("/mcp/streamablehttp").header("Origin", "http://localhost:6274", "http://localhost:6274").build(),
+                    MockServerHttpRequest.options("/mcp/streamablehttp").header("Origin", "http://localhost:6274/").build())) {
+                MockServerWebExchange exchange = MockServerWebExchange.from(request);
+                exchange.getAttributes().put(Constants.CONTEXT, new ShenyuContext());
+                exchange.getResponse().getHeaders().setAccessControlAllowOrigin("http://untrusted.example");
+                StepVerifier.create(plugin.doExecute(exchange, chain, selector, rule)).verifyComplete();
+                assertEquals(HttpStatus.FORBIDDEN, exchange.getResponse().getStatusCode());
+                assertNull(exchange.getResponse().getHeaders().getAccessControlAllowOrigin());
+            }
+        }
+    }
+
+    private ShenyuMcpServerManager inspectorManager() {
+        ShenyuMcpServerManager manager = new ShenyuMcpServerManager(null, McpSessionPolicy.unlimited(),
+                new McpOriginPolicy(Set.of("http://localhost:6274")));
+        manager.getOrCreateMcpServerTransport("/mcp", "/rpc");
+        manager.getOrCreateStreamableHttpTransport("/mcp/streamablehttp");
+        return manager;
+    }
+
+    @Test
     void testPreflightWithConfiguredAllowHeaders() {
-        final McpServerPlugin plugin = new McpServerPlugin(shenyuMcpServerManager,
-                HandlerStrategies.withDefaults().messageReaders(), "Content-Type, XRequest, Authorization");
-        final MockServerWebExchange webExchange = MockServerWebExchange.from(MockServerHttpRequest
-                .options("/mcp/streamablehttp")
-                .header("Origin", "http://localhost:6274")
-                .header("Access-Control-Request-Headers", "xrequest, authorization")
-                .build());
-        webExchange.getAttributes().put(Constants.CONTEXT, new ShenyuContext());
-        webExchange.getResponse().getHeaders().setVary(List.of("Accept-Encoding"));
-        when(shenyuMcpServerManager.canRoute("/mcp/streamablehttp")).thenReturn(true);
+        try (ShenyuMcpServerManager manager = inspectorManager()) {
+            final McpServerPlugin plugin = new McpServerPlugin(manager,
+                    HandlerStrategies.withDefaults().messageReaders(), "Content-Type, XRequest, Authorization");
+            final MockServerWebExchange webExchange = MockServerWebExchange.from(MockServerHttpRequest
+                    .options("/mcp/streamablehttp")
+                    .header("Origin", "http://localhost:6274")
+                    .header("Access-Control-Request-Headers", "xrequest, authorization")
+                    .build());
+            webExchange.getAttributes().put(Constants.CONTEXT, new ShenyuContext());
+            webExchange.getResponse().getHeaders().setVary(List.of("Accept-Encoding"));
 
-        StepVerifier.create(plugin.doExecute(webExchange, chain, selector, rule))
-                .verifyComplete();
+            StepVerifier.create(plugin.doExecute(webExchange, chain, selector, rule))
+                    .verifyComplete();
 
-        assertEquals(HttpStatus.OK, webExchange.getResponse().getStatusCode());
-        assertEquals("http://localhost:6274",
-                webExchange.getResponse().getHeaders().getFirst("Access-Control-Allow-Origin"));
-        assertEquals("POST, OPTIONS",
-                webExchange.getResponse().getHeaders().getFirst("Access-Control-Allow-Methods"));
-        assertEquals("Content-Type, XRequest, Authorization",
-                webExchange.getResponse().getHeaders().getFirst("Access-Control-Allow-Headers"));
-        assertTrue(webExchange.getResponse().getHeaders().getVary().contains("Accept-Encoding"));
-        assertTrue(webExchange.getResponse().getHeaders().getVary().contains("Origin"));
-        assertTrue(webExchange.getResponse().getHeaders().getVary().contains("Access-Control-Request-Headers"));
+            assertEquals(HttpStatus.OK, webExchange.getResponse().getStatusCode());
+            assertEquals("http://localhost:6274",
+                    webExchange.getResponse().getHeaders().getFirst("Access-Control-Allow-Origin"));
+            assertEquals("POST, OPTIONS",
+                    webExchange.getResponse().getHeaders().getFirst("Access-Control-Allow-Methods"));
+            assertEquals("Content-Type, XRequest, Authorization",
+                    webExchange.getResponse().getHeaders().getFirst("Access-Control-Allow-Headers"));
+            assertTrue(webExchange.getResponse().getHeaders().getVary().contains("Accept-Encoding"));
+            assertTrue(webExchange.getResponse().getHeaders().getVary().contains("Origin"));
+            assertTrue(webExchange.getResponse().getHeaders().getVary().contains("Access-Control-Request-Headers"));
+        }
     }
 
     @Test
     void testPreflightWithFallbackAllowHeaders() {
-        final McpServerPlugin plugin = new McpServerPlugin(shenyuMcpServerManager,
-                HandlerStrategies.withDefaults().messageReaders());
-        final MockServerWebExchange webExchange = MockServerWebExchange.from(MockServerHttpRequest
-                .options("/mcp/streamablehttp")
-                .header("Origin", "http://localhost:6274")
-                .header("Access-Control-Request-Headers", "xrequest")
-                .build());
-        webExchange.getAttributes().put(Constants.CONTEXT, new ShenyuContext());
-        when(shenyuMcpServerManager.canRoute("/mcp/streamablehttp")).thenReturn(true);
+        try (ShenyuMcpServerManager manager = inspectorManager()) {
+            final McpServerPlugin plugin = new McpServerPlugin(manager,
+                    HandlerStrategies.withDefaults().messageReaders());
+            final MockServerWebExchange webExchange = MockServerWebExchange.from(MockServerHttpRequest
+                    .options("/mcp/streamablehttp")
+                    .header("Origin", "http://localhost:6274")
+                    .header("Access-Control-Request-Headers", "xrequest")
+                    .build());
+            webExchange.getAttributes().put(Constants.CONTEXT, new ShenyuContext());
 
-        StepVerifier.create(plugin.doExecute(webExchange, chain, selector, rule))
-                .verifyComplete();
+            StepVerifier.create(plugin.doExecute(webExchange, chain, selector, rule))
+                    .verifyComplete();
 
-        final String allowHeaders = webExchange.getResponse().getHeaders().getFirst("Access-Control-Allow-Headers");
-        assertTrue(allowHeaders.toLowerCase(Locale.ROOT).contains("xrequest"));
+            final String allowHeaders = webExchange.getResponse().getHeaders().getFirst("Access-Control-Allow-Headers");
+            assertTrue(allowHeaders.toLowerCase(Locale.ROOT).contains("xrequest"));
+        }
     }
 
     /**

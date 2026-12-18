@@ -28,7 +28,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -38,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Answers.CALLS_REAL_METHODS;
 
 @ExtendWith(SpringExtension.class)
-@MockBean(ConfigService.class)
+@MockitoBean(types = ConfigService.class)
 @EnableAutoConfiguration
 @SpringBootTest(
         classes = {
@@ -53,7 +53,7 @@ import static org.mockito.Answers.CALLS_REAL_METHODS;
                 "shenyu.sync.apollo.namespace=application"
 
         })
-@MockBean(name = "shenyuConfig", value = ShenyuConfig.class, answer = CALLS_REAL_METHODS)
+@MockitoBean(name = "shenyuConfig", types = ShenyuConfig.class, answers = CALLS_REAL_METHODS)
 class ApolloSyncDataConfigurationTest {
 
     @Autowired

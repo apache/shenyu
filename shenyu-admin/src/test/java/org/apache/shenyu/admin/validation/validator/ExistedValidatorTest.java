@@ -24,7 +24,7 @@ import org.apache.shenyu.admin.validation.annotation.Existed;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.context.ConfigurableApplicationContext;
+import org.mockito.MockedStatic;
 
 import java.io.Serializable;
 
@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -41,20 +42,23 @@ import static org.mockito.Mockito.when;
  */
 public final class ExistedValidatorTest {
 
-    private ConfigurableApplicationContext applicationContext;
+    private MockedStatic<SpringBeanUtils> springBeans;
+
+    private SpringBeanUtils beans;
 
     private ConstraintValidatorContext context;
 
     @BeforeEach
     public void setUp() {
-        applicationContext = mock(ConfigurableApplicationContext.class);
+        beans = mock(SpringBeanUtils.class);
         context = mock(ConstraintValidatorContext.class);
-        SpringBeanUtils.getInstance().setApplicationContext(applicationContext);
+        springBeans = mockStatic(SpringBeanUtils.class);
+        springBeans.when(SpringBeanUtils::getInstance).thenReturn(beans);
     }
 
     @AfterEach
     public void tearDown() {
-        SpringBeanUtils.getInstance().setApplicationContext(null);
+        springBeans.close();
     }
 
     @Test
@@ -64,13 +68,14 @@ public final class ExistedValidatorTest {
         validator.initialize(annotation);
 
         assertTrue(validator.isValid(null, context));
-        verifyNoInteractions(applicationContext);
+        springBeans.verifyNoInteractions();
+        verifyNoInteractions(beans);
     }
 
     @Test
     public void testDefaultExistedAndReverseBehavior() {
         TestExistProvider provider = mock(TestExistProvider.class);
-        when(applicationContext.getBean(TestExistProvider.class)).thenReturn(provider);
+        when(beans.getBean(TestExistProvider.class)).thenReturn(provider);
         when(provider.existed("id-1")).thenReturn(Boolean.TRUE);
         when(provider.existed("id-2")).thenReturn(Boolean.FALSE);
 
@@ -88,7 +93,7 @@ public final class ExistedValidatorTest {
     @Test
     public void testCustomProviderMethodNameInvocation() {
         TestExistProvider provider = mock(TestExistProvider.class);
-        when(applicationContext.getBean(TestExistProvider.class)).thenReturn(provider);
+        when(beans.getBean(TestExistProvider.class)).thenReturn(provider);
         when(provider.customExists("key-1")).thenReturn(Boolean.TRUE);
 
         ExistedValidator validator = new ExistedValidator();

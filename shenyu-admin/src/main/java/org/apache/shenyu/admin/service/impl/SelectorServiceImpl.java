@@ -91,7 +91,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
-import org.springframework.data.util.CastUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -188,7 +187,7 @@ public class SelectorServiceImpl implements SelectorService {
         doConditionPreProcessing(condition);
         PageHelper.startPage(pageCondition.getPageNum(), pageCondition.getPageSize());
         condition.init();
-        final Page<SelectorDO> doList = CastUtils.cast(selectorMapper.selectByCondition(condition));
+        final Page<SelectorDO> doList = (Page<SelectorDO>) selectorMapper.selectByCondition(condition);
         PageInfo<SelectorVO> doPageInfo = doList.toPageInfo(SelectorVO::buildSelectorVO);
         for (SelectorVO selector : doPageInfo.getList()) {
             selector.setMatchModeName(MatchModeEnum.getMatchModeByCode(selector.getMatchMode()));

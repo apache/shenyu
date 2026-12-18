@@ -102,7 +102,7 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
      * @param allowedEndpoints trusted allowedEndpoints value
      * @param localNames trusted localNames value
      * @param credentials trusted credentials value
-     * @param source complete trusted plugin configuration
+     * @param admission shared resource admission controller
      */
     public ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames,
                                    final RemoteServiceCredentialResolver credentials,

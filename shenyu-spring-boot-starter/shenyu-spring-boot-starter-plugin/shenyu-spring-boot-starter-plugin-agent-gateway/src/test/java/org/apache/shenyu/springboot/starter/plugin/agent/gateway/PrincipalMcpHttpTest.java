@@ -30,7 +30,7 @@ import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.security.oauth2.jwt.NimbusReactiveJwtDecoder;
-import org.springframework.security.oauth2.server.resource.introspection.NimbusReactiveOpaqueTokenIntrospector;
+import org.springframework.security.oauth2.server.resource.introspection.SpringReactiveOpaqueTokenIntrospector;
 import org.springframework.security.web.server.WebFilterChainProxy;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -76,7 +76,7 @@ class PrincipalMcpHttpTest {
             ResourceMcpTestFixture.assertResources((method, uri) -> fixture.request(missing, method, uri).exchange(), false);
             for (Object invalid : List.of("local_status", List.of("*"), List.of(42))) {
                 String malformed = fixture.token(Map.of("resource_grants", invalid));
-                fixture.request(malformed, "resources/list", "").exchange().expectStatus().isUnauthorized();
+                fixture.request(malformed, "resources/list", "").exchange().expectStatus().isUnauthorized().expectBody(Void.class);
             }
         }
     }
@@ -90,8 +90,8 @@ class PrincipalMcpHttpTest {
                 assertTrue(body.contains("\"name\":\"read-a\""));
                 assertTrue(!body.contains("\"name\":\"blocked\"") && !body.contains("\"name\":\"outside\""));
             });
-            fixture.request(token, "tools/call", "blocked").exchange().expectStatus().isForbidden();
-            fixture.request(token, "tools/call", "outside").exchange().expectStatus().isForbidden();
+            fixture.request(token, "tools/call", "blocked").exchange().expectStatus().isForbidden().expectBody(Void.class);
+            fixture.request(token, "tools/call", "outside").exchange().expectStatus().isForbidden().expectBody(Void.class);
             assertEquals(0, fixture.gateway.calls());
             fixture.request(token, "tools/call", "read-a").exchange().expectStatus().isOk().expectBody(String.class)
                     .value(body -> assertTrue(body.contains("\"tenant\":\"tenant-a\"")));
@@ -99,7 +99,7 @@ class PrincipalMcpHttpTest {
             fixture.gateway.revokeTools();
             fixture.request(token, "tools/list", "").exchange().expectStatus().isOk().expectBody(String.class)
                     .value(body -> assertTrue(body.contains("\"tools\":[]")));
-            fixture.request(token, "tools/call", "read-a").exchange().expectStatus().isForbidden();
+            fixture.request(token, "tools/call", "read-a").exchange().expectStatus().isForbidden().expectBody(Void.class);
             assertEquals(1, fixture.gateway.calls());
         }
     }
@@ -108,17 +108,17 @@ class PrincipalMcpHttpTest {
     @CsvSource({"jwt,json", "jwt,sse", "opaque-token,json", "opaque-token,sse"})
     void invalidOrConflictingIdentityNeverExecutesTool(final String source, final String mode) {
         try (Fixture fixture = new Fixture(source, mode)) {
-            fixture.request("invalid-token", "tools/call", "read-a").exchange().expectStatus().isUnauthorized();
-            fixture.request(fixture.token(Map.of("iss", "https://other.example")), "tools/call", "read-a").exchange().expectStatus().isUnauthorized();
-            fixture.request(fixture.token(Map.of("aud", List.of("wrong"))), "tools/call", "read-a").exchange().expectStatus().isUnauthorized();
-            fixture.request(fixture.token(Map.of("tenant_id", "")), "tools/call", "read-a").exchange().expectStatus().isUnauthorized();
+            fixture.request("invalid-token", "tools/call", "read-a").exchange().expectStatus().isUnauthorized().expectBody(Void.class);
+            fixture.request(fixture.token(Map.of("iss", "https://other.example")), "tools/call", "read-a").exchange().expectStatus().isUnauthorized().expectBody(Void.class);
+            fixture.request(fixture.token(Map.of("aud", List.of("wrong"))), "tools/call", "read-a").exchange().expectStatus().isUnauthorized().expectBody(Void.class);
+            fixture.request(fixture.token(Map.of("tenant_id", "")), "tools/call", "read-a").exchange().expectStatus().isUnauthorized().expectBody(Void.class);
             fixture.request(fixture.token(Map.of("scope", "inventory:read", "scp", List.of("other"))), "tools/call", "read-a")
-                    .exchange().expectStatus().isUnauthorized();
-            fixture.request(fixture.token(Map.of("tool_grants", List.of("*"))), "tools/call", "read-a").exchange().expectStatus().isUnauthorized();
+                    .exchange().expectStatus().isUnauthorized().expectBody(Void.class);
+            fixture.request(fixture.token(Map.of("tool_grants", List.of("*"))), "tools/call", "read-a").exchange().expectStatus().isUnauthorized().expectBody(Void.class);
             String token = fixture.token(Map.of("scope", "inventory:read"));
-            fixture.request(token, "tools/call", "read-a", "/a", "key-a").exchange().expectStatus().isUnauthorized();
+            fixture.request(token, "tools/call", "read-a", "/a", "key-a").exchange().expectStatus().isUnauthorized().expectBody(Void.class);
             assertEquals(0, fixture.gateway.calls());
-            fixture.request(token, "tools/call", "read-a").exchange().expectStatus().isOk();
+            fixture.request(token, "tools/call", "read-a").exchange().expectStatus().isOk().expectBody(Void.class);
             assertEquals(1, fixture.gateway.calls());
         }
     }
@@ -152,16 +152,16 @@ class PrincipalMcpHttpTest {
             if ("jwt".equals(source)) {
                 Instant now = Instant.now();
                 String expired = fixture.token(Map.of("iat", now.minusSeconds(300), "exp", now.minusSeconds(120)));
-                fixture.request(expired, "tools/call", "read-a").exchange().expectStatus().isUnauthorized();
+                fixture.request(expired, "tools/call", "read-a").exchange().expectStatus().isUnauthorized().expectBody(Void.class);
                 JwtClaimsSet claims = JwtClaimsSet.builder().issuedAt(now).expiresAt(now.plusSeconds(120))
                         .issuer(ISSUER).subject("service").audience(List.of("mcp")).claim("tenant_id", "tenant-a").claim("scope", "inventory:read").build();
                 String forged = new NimbusJwtEncoder(new ImmutableSecret<>("untrusted-signature-key-at-least-32-bytes".getBytes(StandardCharsets.UTF_8)))
                         .encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
-                fixture.request(forged, "tools/call", "read-a").exchange().expectStatus().isUnauthorized();
+                fixture.request(forged, "tools/call", "read-a").exchange().expectStatus().isUnauthorized().expectBody(Void.class);
             } else {
                 String revoked = fixture.token(Map.of("scope", "inventory:read"));
                 fixture.tokens.remove(revoked);
-                fixture.request(revoked, "tools/call", "read-a").exchange().expectStatus().isUnauthorized();
+                fixture.request(revoked, "tools/call", "read-a").exchange().expectStatus().isUnauthorized().expectBody(Void.class);
             }
             assertEquals(0, fixture.gateway.calls());
         }
@@ -248,7 +248,8 @@ class PrincipalMcpHttpTest {
                 security.oauth2ResourceServer(resource -> resource.jwt(jwt -> jwt.jwtDecoder(decoder)));
                 resolver = new AgentGatewayPluginConfiguration.JwtPrincipalConfiguration().agentGatewayPrincipalJwtResolver(policy);
             } else {
-                var inspector = new NimbusReactiveOpaqueTokenIntrospector("http://127.0.0.1:" + introspection.port() + "/introspect", "fixture-client", "fixture-secret");
+                var inspector = SpringReactiveOpaqueTokenIntrospector.withIntrospectionUri("http://127.0.0.1:" + introspection.port() + "/introspect")
+                        .clientId("fixture-client").clientSecret("fixture-secret").build();
                 security.oauth2ResourceServer(resource -> resource.opaqueToken(opaque -> opaque.introspector(inspector)));
                 resolver = new AgentGatewayPluginConfiguration.OpaquePrincipalConfiguration().agentGatewayPrincipalOpaqueResolver(policy);
             }

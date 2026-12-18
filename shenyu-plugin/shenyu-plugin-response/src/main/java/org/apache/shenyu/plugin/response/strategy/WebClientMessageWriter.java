@@ -123,14 +123,14 @@ public class WebClientMessageWriter implements MessageWriter {
         // cookies are also headers, and adding them will result in duplicate headers
         HttpHeaders httpHeaders = fluxResponseEntity.getHeaders();
         // if the client response has cors header remove cors header from response that crossfilter put
-        if (CORS_HEADERS.stream().anyMatch(httpHeaders::containsKey)) {
+        if (CORS_HEADERS.stream().anyMatch(httpHeaders::containsHeader)) {
             CORS_HEADERS.forEach(header -> response.getHeaders().remove(header));
         }
         // shenyu transfer the cookies so the withCredentials from request is the true,
         // the Access-Control-Allow-Origin cannot use "*", so use the shenyu crossFilter pushed data
         // and the ACCESS_CONTROL_ALLOW_CREDENTIALS must set true
         // https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Access-Control-Allow-Credentials
-        if (httpHeaders.containsKey(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN)) {
+        if (httpHeaders.containsHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN)) {
             HttpHeaders temp = new HttpHeaders();
             temp.putAll(httpHeaders);
             temp.remove(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN);

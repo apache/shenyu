@@ -271,7 +271,7 @@ abstract class AbstractAiProxyTransport implements AiProxyTransport {
         final Flux<byte[]> bytes = enforceTotalStreamDuration(enforceStreamingIdleTimeout(rawBody))
                 .onErrorMap(error -> !(error instanceof AiTransportException),
                         error -> toTransportException("AI upstream body failed", error, true));
-        return Mono.just(new AiUpstreamResponse(status, headers, enforceMaxResponseBytes(bytes)));
+        return Mono.just(new AiUpstreamResponse(status, headers.asMultiValueMap(), enforceMaxResponseBytes(bytes)));
     }
 
     private Throwable uploadFailure(final Throwable failure) {

@@ -8,14 +8,17 @@
 
 | 依赖 | 版本 |
 |------|------|
-| MCP SDK (io.modelcontextprotocol.sdk:mcp-bom) | 0.18.3 |
+| MCP SDK (io.modelcontextprotocol.sdk:mcp-bom) | 1.1.5 |
 | Spring AI (org.springframework.ai:spring-ai-bom) | 1.1.8 |
-| Spring Boot | 3.5.16 |
+| Spring Boot | 4.2.0 |
+
+浏览器客户端须在 `shenyu.cross.allowedOrigin.origins` 中配置完整来源，包含协议、主机和可选端口。
+通配符不授予 MCP 访问权。未授权来源返回 HTTP 403。无 Origin 的客户端仍须满足已配置的认证要求。
 
 ### 支持的协议
 
 - **SSE (Server-Sent Events)**: `/sse` 端点，支持长连接会话
-- **Streamable HTTP**: 统一端点，支持 GET (SSE 流) 和 POST (消息) 请求
+- **Streamable HTTP**: 统一端点，使用 POST 发送 MCP 消息
 
 ### 已知限制
 

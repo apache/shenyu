@@ -100,7 +100,7 @@ public class OAuth2PluginTest {
         ArgumentCaptor<ServerWebExchange> captor = ArgumentCaptor.forClass(ServerWebExchange.class);
         verify(chain, times(1)).execute(captor.capture());
         assertEquals("Bearer token", captor.getValue().getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION));
-        assertFalse(request.getHeaders().containsKey(HttpHeaders.AUTHORIZATION));
+        assertFalse(request.getHeaders().containsHeader(HttpHeaders.AUTHORIZATION));
     }
 
     @Test
@@ -137,6 +137,6 @@ public class OAuth2PluginTest {
     private void assertChainExecutedWithoutAuthorization() {
         ArgumentCaptor<ServerWebExchange> captor = ArgumentCaptor.forClass(ServerWebExchange.class);
         verify(chain, times(1)).execute(captor.capture());
-        assertFalse(captor.getValue().getRequest().getHeaders().containsKey(HttpHeaders.AUTHORIZATION));
+        assertFalse(captor.getValue().getRequest().getHeaders().containsHeader(HttpHeaders.AUTHORIZATION));
     }
 }
