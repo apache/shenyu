@@ -190,6 +190,9 @@ public class GsonUtils {
             return EMPTY;
         }
         final Map<String, String> map = toStringMap(json);
+        if (MapUtils.isEmpty(map)) {
+            return EMPTY;
+        }
         StringBuilder stringBuilder = new StringBuilder();
         map.forEach((k, v) -> {
             try {
