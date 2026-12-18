@@ -380,7 +380,15 @@ public class SelectorServiceImpl implements SelectorService {
     }
 
     private int deleteSelectors(final List<String> ids) {
+        // the lookup takes a non-empty set, and an empty batch has nothing to delete
+        if (CollectionUtils.isEmpty(ids)) {
+            return 0;
+        }
         final List<SelectorDO> selectors = selectorMapper.selectByIdSet(new TreeSet<>(ids));
+        // the plugin lookup takes a non-empty list, and nothing is left to delete or unbind without a selector
+        if (CollectionUtils.isEmpty(selectors)) {
+            return 0;
+        }
         List<PluginDO> pluginDOS = new ArrayList<>(pluginMapper.selectByIds(ListUtil.map(selectors, SelectorDO::getPluginId)));
         selectors.forEach(selector -> registrationFencingGuard.assertSelectorWriteAllowed(selector.getId()));
         unbindDiscovery(selectors, pluginDOS);
