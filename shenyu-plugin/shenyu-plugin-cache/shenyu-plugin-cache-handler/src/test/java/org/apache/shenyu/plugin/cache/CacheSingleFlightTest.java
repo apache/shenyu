@@ -638,6 +638,7 @@ class CacheSingleFlightTest {
     private static MockServerWebExchange request(final String language) {
         return MockServerWebExchange.from(MockServerHttpRequest.get(URI).header(HttpHeaders.ACCEPT_LANGUAGE, language).build());
     }
+
     /**
      * A cache whose first store lands only when its gate is released, modelling an asynchronous backend.
      */
