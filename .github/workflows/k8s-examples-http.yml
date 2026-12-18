@@ -90,6 +90,7 @@ jobs:
         if: steps.cases.outputs.run_k8s_examples == 'true'
         shell: bash
         run: |
+          bash .github/scripts/install-apollo.sh
           ./mvnw -B -T 1C clean install -Prelease,docker -Dmaven.javadoc.skip=true -Dmaven.test.skip=true
       - name: Build k8s Cluster
         if: steps.cases.outputs.run_k8s_examples == 'true'
