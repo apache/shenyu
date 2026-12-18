@@ -518,6 +518,21 @@ public final class UpstreamCircuitBreakerTest {
     }
 
     @Test
+    public void testResetSelectorClearsOnlyThatSelectorsState() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, 100000L);
+        String first = UpstreamCircuitBreaker.buildKey("selector-a", Upstream.builder().url("http://a:8080").build());
+        String second = UpstreamCircuitBreaker.buildKey("selector-b", Upstream.builder().url("http://b:8080").build());
+        breaker.recordFailure(first);
+        breaker.recordFailure(second);
+
+        breaker.resetSelector("selector-a");
+
+        assertFalse(breaker.isBlocking(first));
+        assertTrue(breaker.isBlocking(second));
+        breaker.reset(second);
+    }
+
+    @Test
     public void testMultipleKeysAreIndependent() {
         UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, 100000L);
         List<String> keys = List.of("selector-a:http://a:8080", "selector-b:http://b:8080");

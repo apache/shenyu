@@ -263,8 +263,14 @@ shenyu:
   k8s:
     scale:
       enabled: false
+      # Mutually exclusive replica writer: DISABLED | EXTERNAL (HPA/KEDA) | ADMIN
+      # Omit to derive from enabled (false -> DISABLED, true -> ADMIN). Set EXTERNAL when HPA/KEDA owns replicas.
+      # controller: EXTERNAL
       monitor-interval: 10000
       pool-size: 6
+      min-replicas: 1
+      # Upper bound for explicit fixed/time-window policies (0 = uncapped above min-replicas); dynamic policy defaults to 20 when 0.
+      max-replicas: 0
     prometheus:
       url: http://localhost:9090
       queries:

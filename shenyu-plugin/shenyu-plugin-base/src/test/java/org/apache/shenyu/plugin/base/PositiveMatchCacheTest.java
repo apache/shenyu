@@ -120,12 +120,67 @@ class PositiveMatchCacheTest {
         assertSame(generic, plugin.rule);
         execute(true);
         assertSame(special, plugin.rule);
-        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN, "/x"));
+        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", "/x"));
         MatchDataCache.getInstance().cleanRuleDataData();
         execute(true);
         assertSame(special, plugin.rule);
         execute(false);
         assertSame(generic, plugin.rule);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void largeRuleSetMatchesByHeaderWithOrWithoutCaching(final boolean cacheEnabled) {
+        config.getSelectorMatchCache().getCache().setEnabled(cacheEnabled);
+        config.getRuleMatchCache().getCache().setEnabled(cacheEnabled);
+        BaseDataCache cache = BaseDataCache.getInstance();
+        cache.cacheSelectData(selector("selector", List.of(uriCondition()), true));
+        cache.cacheRuleData(rule("fallback", List.of(uriCondition())));
+        for (int index = 1; index < 100; index++) {
+            String tenant = "tenant-" + index;
+            cache.cacheRuleData(rule(tenant, List.of(uriCondition(), condition("header", "X-Tenant", tenant))));
+        }
+
+        for (int pass = 0; pass < 2; pass++) {
+            for (int index = 1; index < 100; index++) {
+                assertMatchedRule("unconfigured", "fallback");
+                String tenant = "tenant-" + index;
+                assertMatchedRule(tenant, tenant);
+            }
+        }
+
+        int executions = plugin.executions;
+        plugin.execute(MockServerWebExchange.from(MockServerHttpRequest.get("/unmatched").header("X-Tenant", "tenant-99")),
+                exchange -> Mono.empty()).block();
+        assertEquals(executions, plugin.executions);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void matchingRequiresBothTenantHeaderAndQuery(final boolean cacheEnabled) {
+        config.getSelectorMatchCache().getCache().setEnabled(cacheEnabled);
+        config.getRuleMatchCache().getCache().setEnabled(cacheEnabled);
+        BaseDataCache cache = BaseDataCache.getInstance();
+        cache.cacheSelectData(selector("selector", List.of(uriCondition()), true));
+        cache.cacheRuleData(rule("fallback", List.of(uriCondition())));
+        cache.cacheRuleData(rule("special", List.of(uriCondition(), dynamicCondition("header"), dynamicCondition("query"))));
+
+        assertMatchedRule(MockServerHttpRequest.get("/x?tenant=a").header("X-Tenant", "a").build(), "special");
+        assertMatchedRule(MockServerHttpRequest.get("/x?tenant=b").header("X-Tenant", "a").build(), "fallback");
+        assertMatchedRule(MockServerHttpRequest.get("/x?tenant=a").build(), "fallback");
+        assertMatchedRule("a", "fallback");
+        assertMatchedRule(MockServerHttpRequest.get("/x?tenant=a").header("X-Tenant", "a").build(), "special");
+    }
+
+    private void assertMatchedRule(final String tenant, final String expectedRule) {
+        assertMatchedRule(MockServerHttpRequest.get("/x").header("X-Tenant", tenant).build(), expectedRule);
+    }
+
+    private void assertMatchedRule(final MockServerHttpRequest request, final String expectedRule) {
+        int executions = plugin.executions;
+        plugin.execute(MockServerWebExchange.from(request), exchange -> Mono.empty()).block();
+        assertEquals(executions + 1, plugin.executions);
+        assertEquals(expectedRule, plugin.rule.getId());
     }
 
     @ParameterizedTest
@@ -152,7 +207,7 @@ class PositiveMatchCacheTest {
         }
         execute(false);
         assertSame(generic, MatchDataCache.getInstance().obtainSelectorData(PLUGIN, "/x"));
-        assertSame(genericRule, MatchDataCache.getInstance().obtainRuleData(PLUGIN, "/x"));
+        assertSame(genericRule, MatchDataCache.getInstance().obtainRuleData(PLUGIN, generic.getId(), "/x"));
         execute(true);
         assertSame(generic, plugin.selector);
         assertSame(genericRule, plugin.rule);
@@ -174,7 +229,7 @@ class PositiveMatchCacheTest {
 
         assertWinner(ruleStage, false, "generic");
         assertWinner(ruleStage, true, sortFirst ? "generic" : "specific");
-        assertNull(ruleStage ? MatchDataCache.getInstance().obtainRuleData(PLUGIN, "/x")
+        assertNull(ruleStage ? MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", "/x")
                 : MatchDataCache.getInstance().obtainSelectorData(PLUGIN, "/x"));
     }
 
@@ -292,17 +347,17 @@ class PositiveMatchCacheTest {
         MatchDataCache cache = MatchDataCache.getInstance();
 
         execute(false);
-        assertSame(original, cache.obtainRuleData(PLUGIN, "/x"));
+        assertSame(original, cache.obtainRuleData(PLUGIN, "selector", "/x"));
 
         RuleData updated = rule(original.getId(), conditions);
         updated.setSort(5);
         CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(), config.getSelectorMatchCache(), config.getRuleMatchCache());
         subscriber.onRuleSubscribe(updated);
-        assertNull(cache.obtainRuleData(PLUGIN, "/x"));
+        assertNull(cache.obtainRuleData(PLUGIN, "selector", "/x"));
 
         execute(false);
         assertSame(updated, plugin.rule);
-        assertSame(updated, cache.obtainRuleData(PLUGIN, "/x"));
+        assertSame(updated, cache.obtainRuleData(PLUGIN, "selector", "/x"));
     }
 
     @ParameterizedTest

@@ -17,8 +17,8 @@
 
 package org.apache.shenyu.common.cache;
 
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -40,9 +40,9 @@ public class WindowTinyLFUMapTest {
         String key2 = new String("abc");
         map.put(key1, "1");
         map.put(key2, "1");
-        Assert.assertEquals(2, map.size());
-        Assert.assertEquals(key1, key2);
-        Assert.assertNull(map.get("abc"));
+        Assertions.assertEquals(2, map.size());
+        Assertions.assertEquals(key1, key2);
+        Assertions.assertNull(map.get("abc"));
     }
     
     @Test
@@ -53,8 +53,8 @@ public class WindowTinyLFUMapTest {
         String key2 = new String("abc");
         map.put(key1, "1");
         map.put(key2, "1");
-        Assert.assertEquals(map.get(key1), map.get(key2));
-        Assert.assertEquals(1, map.size());
+        Assertions.assertEquals(map.get(key1), map.get(key2));
+        Assertions.assertEquals(1, map.size());
     }
     
     /**
@@ -97,7 +97,7 @@ public class WindowTinyLFUMapTest {
         for (Thread worker : workers) {
             worker.join();
         }
-        Assert.assertEquals(1, constructions.get());
-        Assert.assertEquals(1, results.stream().distinct().count());
+        Assertions.assertEquals(1, constructions.get());
+        Assertions.assertEquals(1, results.stream().distinct().count());
     }
 }

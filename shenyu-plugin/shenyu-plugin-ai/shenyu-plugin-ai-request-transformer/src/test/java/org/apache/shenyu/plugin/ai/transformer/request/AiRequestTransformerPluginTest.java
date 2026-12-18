@@ -60,6 +60,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.any;
@@ -432,6 +433,71 @@ class AiRequestTransformerPluginTest {
 
         assertEquals("/original", forwardedUri.getPath());
         assertEquals("old=1", forwardedUri.getQuery());
+    }
+
+    @Test
+    void testTransformedHeadersAreAppliedAndUsedForBodyConversion() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test")
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .header("X-Original", "stale")
+                .body("{\"original\":true}"));
+        RuleData rule = new RuleData();
+        rule.setId("transformed-headers-rule-id");
+        rule.setSelectorId("test-selector-id");
+        AtomicReference<HttpHeaders> downstreamHeaders = new AtomicReference<>();
+        AtomicReference<String> downstreamBody = new AtomicReference<>();
+        ShenyuPluginChain capturingChain = downstream -> {
+            downstreamHeaders.set(downstream.getRequest().getHeaders());
+            return DataBufferUtils.join(downstream.getRequest().getBody())
+                    .map(buffer -> {
+                        try {
+                            return buffer.toString(StandardCharsets.UTF_8);
+                        } finally {
+                            DataBufferUtils.release(buffer);
+                        }
+                    })
+                    .defaultIfEmpty("")
+                    .doOnNext(downstreamBody::set)
+                    .then();
+        };
+        String aiResponse = "POST /test HTTP/1.1\n"
+                + "Content-Type: application/x-www-form-urlencoded\n"
+                + "X-Transformed: yes\n\n"
+                + "{\"name\":\"shenyu\"}";
+
+        invokeWithModel(exchange, Flux.just(aiResponse), capturingChain, rule,
+            result -> StepVerifier.create(result).verifyComplete());
+
+        assertEquals("yes", downstreamHeaders.get().getFirst("X-Transformed"));
+        assertNull(downstreamHeaders.get().getFirst("X-Original"));
+        assertEquals(MediaType.APPLICATION_FORM_URLENCODED, downstreamHeaders.get().getContentType());
+        assertEquals("name=shenyu", downstreamBody.get());
+    }
+
+    @Test
+    void testTransformationFailurePreservesOriginalHeadersOnFallback() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test")
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .header("X-Original", "keep")
+                .body("{\"original\":true}"));
+        RuleData rule = new RuleData();
+        rule.setId("fallback-headers-rule-id");
+        rule.setSelectorId("test-selector-id");
+        AtomicReference<HttpHeaders> downstreamHeaders = new AtomicReference<>();
+        ShenyuPluginChain capturingChain = downstream -> {
+            downstreamHeaders.set(downstream.getRequest().getHeaders());
+            return Mono.empty();
+        };
+        String malformedBodyResponse = "POST /test HTTP/1.1\n"
+                + "Content-Type: application/json\n"
+                + "X-Transformed: should-not-leak\n\n"
+                + "{not-json}";
+
+        invokeWithModel(exchange, Flux.just(malformedBodyResponse), capturingChain, rule,
+            result -> StepVerifier.create(result).verifyComplete());
+
+        assertEquals("keep", downstreamHeaders.get().getFirst("X-Original"));
+        assertNull(downstreamHeaders.get().getFirst("X-Transformed"));
     }
 
     /**

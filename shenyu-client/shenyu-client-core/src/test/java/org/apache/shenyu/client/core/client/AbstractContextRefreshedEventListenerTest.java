@@ -434,6 +434,20 @@ public final class AbstractContextRefreshedEventListenerTest {
     }
 
     @Test
+    public void testApiDocWildcardSuperPathWithoutSeparatorKeepsNoPrefix() {
+        TestListener listener = newListener(defaultProps(), null);
+        listener.superPath = "**";
+        listener.beans.put("apiDocController", new ApiDocController());
+        listener.sextet = sextet();
+
+        listener.onApplicationEvent(new ContextRefreshedEvent(contextWithApiDocBeans()));
+
+        ArgumentCaptor<ApiDocRegisterDTO> captor = ArgumentCaptor.forClass(ApiDocRegisterDTO.class);
+        verify(repository, timeout(PUBLISH_TIMEOUT_MILLIS)).persistApiDoc(captor.capture());
+        assertEquals("/testContext/doc", captor.getValue().getApiPath());
+    }
+
+    @Test
     public void testApiDocWithoutRegisteredMetadataUsesEmptyExt() {
         TestListener listener = newListener(defaultProps(), null);
         listener.beans.put("methodController", new MethodController());
