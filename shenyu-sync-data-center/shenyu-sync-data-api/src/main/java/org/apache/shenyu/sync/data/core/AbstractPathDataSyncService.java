@@ -181,7 +181,7 @@ public abstract class AbstractPathDataSyncService implements SyncDataService {
     private void metaDataHandlerEvent(final String updatePath, final String updateData, final EventType eventType) {
         if (EventType.DELETE.equals(eventType)) {
             final String realPath = updatePath.substring(DefaultPathConstants.META_DATA.length() + 1);
-            final String decodedPath = URLDecoder.decode(realPath, StandardCharsets.UTF_8);
+            final String decodedPath = decodeMetaDataPath(realPath);
             // The write side joins the metadata path to its node parent, which turns a leading slash into the node
             // separator, so the node name cannot tell whether the stored path had one. Subscribers cached the path
             // of the node data as it was, and removing a record that is not cached removes nothing.
@@ -193,6 +193,15 @@ public abstract class AbstractPathDataSyncService implements SyncDataService {
         }
         Optional.ofNullable(updateData)
                 .ifPresent(e -> cacheMetaData(GsonUtils.getInstance().fromJson(updateData, MetaData.class)));
+    }
+
+    private static String decodeMetaDataPath(final String path) {
+        try {
+            return URLDecoder.decode(path, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException ex) {
+            LOG.warn("Failed to decode metadata path, using raw path: {}", path, ex);
+            return path;
+        }
     }
 
     private static MetaData metadataAt(final String path) {
