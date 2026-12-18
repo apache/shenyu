@@ -17,10 +17,13 @@
 
 package org.apache.shenyu.admin.listener;
 
+import jakarta.servlet.AsyncContext;
+import jakarta.servlet.http.HttpServletRequest;
 import org.apache.shenyu.admin.config.properties.HttpSyncProperties;
 import org.apache.shenyu.admin.listener.http.HttpLongPollingDataChangedListener;
 import org.apache.shenyu.admin.service.AiProxyApiKeyService;
 import org.apache.shenyu.admin.service.NamespacePluginService;
+import org.apache.shenyu.common.constant.InstanceTypeConstants;
 import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.ProxyApiKeyData;
@@ -30,13 +33,19 @@ import org.apache.shenyu.common.enums.PluginEnum;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Collections;
 import java.util.Objects;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -74,6 +83,14 @@ public final class S03AiProxyKeyCacheReproTest {
                 .thenReturn(Collections.singletonList(newKey));
         when(namespacePluginService.listAll(NAMESPACE)).thenReturn(Collections.emptyList());
         listener.updateAiProxyApiKeyCache(NAMESPACE);
+        for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
+            if (group == ConfigGroupEnum.AI_PROXY_API_KEY) {
+                continue;
+            }
+            String cacheKey = HttpLongPollingDataChangedListener.buildCacheKey(NAMESPACE, group.name());
+            AbstractDataChangedListener.CACHE.put(cacheKey,
+                    new ConfigDataCache(cacheKey, "[]", "seed-" + group.name(), System.currentTimeMillis(), NAMESPACE));
+        }
     }
 
     @AfterEach
@@ -81,14 +98,16 @@ public final class S03AiProxyKeyCacheReproTest {
         if (Objects.nonNull(listener)) {
             listener.destroy();
         }
-        AbstractDataChangedListener.CACHE.remove(HttpLongPollingDataChangedListener.buildCacheKey(
-                NAMESPACE, ConfigGroupEnum.AI_PROXY_API_KEY.name()));
-        AbstractDataChangedListener.CACHE.remove(HttpLongPollingDataChangedListener.buildCacheKey(
-                NAMESPACE, ConfigGroupEnum.PLUGIN.name()));
+        for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
+            AbstractDataChangedListener.CACHE.remove(HttpLongPollingDataChangedListener.buildCacheKey(
+                    NAMESPACE, group.name()));
+        }
     }
 
     @Test
-    public void aiProxyApiKeyChangedShouldRefreshHttpLongPollingCache() {
+    public void aiProxyApiKeyChangedShouldRefreshHttpLongPollingCache() throws Exception {
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AsyncContext client = registerLongPollClient(response);
         ProxyApiKeyData before = cachedKey();
 
         listener.onAiProxyApiKeyChanged(Collections.singletonList(newKey), DataEventTypeEnum.UPDATE);
@@ -97,10 +116,13 @@ public final class S03AiProxyKeyCacheReproTest {
         assertEquals("new-proxy-key", after.getProxyApiKey(),
                 "HTTP long-polling cache was not refreshed by AI_PROXY_API_KEY event: before="
                         + before.getProxyApiKey() + ", after=" + after.getProxyApiKey());
+        assertNotified(client, response, "AI_PROXY_API_KEY");
     }
 
     @Test
-    public void aiProxyPluginChangedShouldAlsoRefreshApiKeyCache() {
+    public void aiProxyPluginChangedShouldAlsoRefreshApiKeyCache() throws Exception {
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AsyncContext client = registerLongPollClient(response);
         PluginData aiProxyPlugin = PluginData.builder().id("p1").name(PluginEnum.AI_PROXY.getName())
                 .namespaceId(NAMESPACE).enabled(true).build();
 
@@ -110,6 +132,37 @@ public final class S03AiProxyKeyCacheReproTest {
         assertEquals("new-proxy-key", after.getProxyApiKey(),
                 "HTTP long-polling afterPluginChanged did not refresh the AI proxy API key cache: cached="
                         + after.getProxyApiKey());
+        assertNotified(client, response, "AI_PROXY_API_KEY");
+    }
+
+    private AsyncContext registerLongPollClient(final MockHttpServletResponse response) throws Exception {
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getParameter("namespaceId")).thenReturn(NAMESPACE);
+        for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
+            ConfigDataCache cache = AbstractDataChangedListener.CACHE.get(
+                    HttpLongPollingDataChangedListener.buildCacheKey(NAMESPACE, group.name()));
+            when(request.getParameter(group.name()))
+                    .thenReturn(cache.getMd5() + "," + cache.getLastModifyTime());
+        }
+        when(request.getHeader("X-Real-PORT")).thenReturn("");
+        when(request.getHeader(InstanceTypeConstants.BOOTSTRAP_INSTANCE_INFO)).thenReturn("");
+        when(request.getRemoteAddr()).thenReturn("127.0.0.1");
+        AsyncContext context = mock(AsyncContext.class);
+        when(context.getRequest()).thenReturn(request);
+        when(context.getResponse()).thenReturn(response);
+        when(request.startAsync()).thenReturn(context);
+        listener.doLongPolling(request, response);
+        ScheduledExecutorService scheduler =
+                (ScheduledExecutorService) ReflectionTestUtils.getField(listener, "scheduler");
+        scheduler.submit(() -> { }).get(5, TimeUnit.SECONDS);
+        return context;
+    }
+
+    private void assertNotified(final AsyncContext client, final MockHttpServletResponse response,
+                                final String expectedGroup) throws Exception {
+        verify(client, timeout(5000L)).complete();
+        assertTrue(response.getContentAsString().contains(expectedGroup),
+                "Long-polling client was not notified for " + expectedGroup + ": " + response.getContentAsString());
     }
 
     private ProxyApiKeyData cachedKey() {
