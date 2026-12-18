@@ -19,7 +19,6 @@ package org.apache.shenyu.sdk.spring.factory;
 
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
 import org.apache.shenyu.sdk.core.util.Types;
-import org.apache.shenyu.sdk.core.util.Util;
 import org.apache.shenyu.sdk.spring.ShenyuClientFactoryBean;
 import org.springframework.context.ResourceLoaderAware;
 
@@ -64,10 +63,16 @@ public interface Contract extends ResourceLoaderAware {
             checkState(targetType.getInterfaces().length <= 1, "Only single inheritance supported: %s",
                     targetType.getSimpleName());
             final Map<Method, RequestTemplate> result = new LinkedHashMap<>();
+            // Method.isDefault() is the right predicate here: the handler
+            // dispatches default methods through the same check, and a synthetic
+            // bridge default would fail the unreflectSpecial lookup in
+            // ShenyuClientInvocationHandler anyway. Util.isDefault remains as a
+            // deprecated public utility for 2.7.2 binary compatibility, but this
+            // loop does not need its wider modifier predicate.
             for (final Method method : targetType.getMethods()) {
                 if (method.getDeclaringClass() == Object.class
                         || (method.getModifiers() & Modifier.STATIC) != 0
-                        || Util.isDefault(method)) {
+                        || method.isDefault()) {
                     continue;
                 }
                 final RequestTemplate parseRequestTemplate = parseRequestTemplate(method, shenyuClientFactoryBean);
