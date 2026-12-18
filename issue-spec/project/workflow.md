@@ -21,7 +21,11 @@ maintainer-applied `status: accepted` label.
   (`dependabot[bot]`, `renovate[bot]`), and PRs carrying `issuespec:exempt` are
   exempt from the `status: accepted` check.
 - Soft-landing triage labels are managed automatically by an isolated `triage`
-  job in `issue-spec-policy.yml` alongside a single updatable reminder comment:
+  job in `issue-spec-policy.yml` alongside a single updatable reminder comment
+  (scoped to the PRs discovered by each PR or linked-issue event, without bulk-
+  scanning untouched historical PRs; set repository variable
+  `ISSUESPEC_TRIAGE_DRY_RUN=true` or switch `TRIAGE_MODE` to `'dry-run'` to
+  log planned triage actions without modifying PR labels or comments):
   - `status: needs-issue`: missing/unparseable issue reference, or linked only
     to closed/rejected (`status: invalid`, `status: wontfix`, `type: duplicate`)
     issues. During Stage 1 observation, `.github/workflows/close-needs-issue.yml`

@@ -123,7 +123,7 @@ function fixture(t, options = {}) {
     f.prepare = mode => policy.prepare({...args(), mode});
     f.finish = () => policy.finish({...args(), binary: '/trusted/issue-spec', tool: f.tool});
     f.run = async mode => { await f.prepare(mode); return f.finish(); };
-    f.syncTriage = () => policy.syncTriage({github: f.github, context: f.context, core: f.core, number: 42});
+    f.syncTriage = dryRun => policy.syncTriage({github: f.github, context: f.context, core: f.core, number: 42, dryRun});
     return f;
 }
 
@@ -442,11 +442,12 @@ test('extracts same-repository linked issues from PR title and visible body line
             'Fixes #998',
             '```',
             'Related to #202, https://github.com/apache/shenyu/issues/203 and apache/shenyu#204.',
-            'Fixes other/repo#500 https://github.com/apache/other/issues/501 https://github.com/apache/shenyu/pull/502',
-            'Fixes https://github.com/apache/shenyu/issues/503#issuecomment-1',
+            'Ref https://github.com/apache/shenyu/issues/205#issuecomment-9',
+            'Fixes other/repo#500 https://github.com/apache/other/issues/501#issuecomment-9 https://github.com/apache/shenyu/pull/502',
+            'Fixes https://github.com/apache/shenyu/issues/503#other',
             'Fixes #NUMBER',
         ].join('\n'),
-    }, repo), [201, 202, 203, 204]);
+    }, repo), [201, 202, 203, 204, 205]);
 });
 
 test('confirmed-issue gate enforces open status: accepted issues and supports exemptions', async t => {
@@ -553,6 +554,25 @@ test('syncTriage manages soft-landing labels and one updatable reminder comment'
     const res5 = await staleLightweight.syncTriage();
     assert.equal(res5.removedStaleLightweight, true);
     assert.equal(staleLightweight.calls.find(call => call.name === 'remove-label').args.name, 'issuespec:lightweight');
+
+    const requiredConflict = fixture(t, {
+        labels: ['issuespec:required', 'issuespec:lightweight'],
+        files: [{filename: '.github/workflows/ci.yml'}],
+    });
+    requiredConflict.comments[42] = [{id: 88, body: policy.REMINDER_MARKER + '\nold'}];
+    const res6 = await requiredConflict.syncTriage();
+    assert.equal(res6.requiredLightweight, true);
+    assert.equal(res6.removedStaleLightweight, true);
+    assert.equal(res6.commentAction, 'updated');
+    assert.match(requiredConflict.calls.find(call => call.name === 'update-comment').args.body, /issuespec:required/);
+
+    const dryRunTriage = fixture(t, {body: light.replace('Fixes #201\n', '')});
+    const res7 = await dryRunTriage.syncTriage('true');
+    assert.equal(res7.dryRun, true);
+    assert.equal(res7.labelActions.needsIssue, 'would-add');
+    assert.equal(res7.commentAction, 'would-create');
+    assert.equal(dryRunTriage.calls.filter(call => ['add-labels', 'remove-label', 'create-comment', 'update-comment'].includes(call.name)).length, 0);
+    assert.match(dryRunTriage.summaries[0], /Mode: `dry-run`/);
 });
 
 test('repository rollout retains required checks and tests the checker in unprivileged CI', () => {

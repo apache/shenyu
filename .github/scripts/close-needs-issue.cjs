@@ -90,7 +90,9 @@ async function run({github, context, core, dryRun = true, staleDays = DEFAULT_ST
 
     const needsIssueCount = pulls.filter(pr => hasLabel(pr, NEEDS_ISSUE_LABEL)).length;
     const awaitingCount = pulls.filter(pr => hasLabel(pr, AWAITING_CONFIRMATION_LABEL)).length;
-    const candidates = pulls.filter(pr => isStaleNeedsIssuePr(pr, cutoffMillis)).slice(0, MAX_CLOSES_PER_RUN);
+    const allCandidates = pulls.filter(pr => isStaleNeedsIssuePr(pr, cutoffMillis));
+    const candidates = allCandidates.slice(0, MAX_CLOSES_PER_RUN);
+    const truncated = allCandidates.length > candidates.length;
     const closed = [];
 
     for (const pr of candidates) {
@@ -112,12 +114,15 @@ async function run({github, context, core, dryRun = true, staleDays = DEFAULT_ST
         core.info(`Closed stale ${NEEDS_ISSUE_LABEL} PR #${pr.number}.`);
     }
 
+    const truncationNote = truncated
+        ? ` (capped at ${candidates.length} per run; ${allCandidates.length - candidates.length} more deferred)`
+        : '';
     const summary = [
         `Mode: \`${isDryRun ? 'dry-run' : 'enforce'}\`. Threshold: \`${days}\` days.`,
         `Open \`${BASE_BRANCH}\` PRs scanned: ${pulls.length}.`,
         `- Carrying \`${NEEDS_ISSUE_LABEL}\`: ${needsIssueCount}`,
         `- Carrying \`${AWAITING_CONFIRMATION_LABEL}\` (not fast-closed): ${awaitingCount}`,
-        `- Stale \`${NEEDS_ISSUE_LABEL}\` candidates: ${candidates.length}`,
+        `- Stale \`${NEEDS_ISSUE_LABEL}\` candidates: ${allCandidates.length}${truncationNote}`,
         `- Closed in this run: ${closed.length}`,
         ...(candidates.length ? ['', 'Candidates: ' + candidates.map(pr => '#' + pr.number).join(', ')] : []),
     ].join('\n');
@@ -129,6 +134,8 @@ async function run({github, context, core, dryRun = true, staleDays = DEFAULT_ST
         scanned: pulls.length,
         needsIssueCount,
         awaitingCount,
+        totalCandidates: allCandidates.length,
+        truncated,
         candidates: candidates.map(pr => pr.number),
         closed,
     };

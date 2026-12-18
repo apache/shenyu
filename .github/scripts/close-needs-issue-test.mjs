@@ -106,3 +106,14 @@ test('enforce mode posts explanation comment and closes eligible stale status: n
     assert.equal(close.args.pull_number, 10);
     assert.equal(close.args.state, 'closed');
 });
+
+test('reports unsliced stale count and truncation notice when candidates exceed per-run cap', async () => {
+    const pulls = Array.from({length: 55}, (_, index) =>
+        pr(100 + index, ['status: needs-issue'], '2026-12-01T00:00:00Z'));
+    const f = fixture(pulls);
+    const result = await f.run({dryRun: true, staleDays: 7});
+    assert.equal(result.totalCandidates, 55);
+    assert.equal(result.truncated, true);
+    assert.equal(result.candidates.length, 50);
+    assert.match(f.summaries[0], /Stale `status: needs-issue` candidates: 55 \(capped at 50 per run; 5 more deferred\)/);
+});
