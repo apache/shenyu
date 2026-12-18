@@ -36,6 +36,7 @@ import org.apache.shenyu.plugin.mcp.server.transport.ShenyuSseServerTransportPro
 import org.apache.shenyu.plugin.mcp.server.transport.ShenyuStreamableHttpServerTransportProvider;
 import org.apache.shenyu.plugin.mcp.server.transport.SseEventFormatter;
 import org.apache.shenyu.plugin.mcp.server.transport.MessageHandlingResult;
+import org.apache.shenyu.plugin.mcp.server.transport.McpOriginPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
@@ -186,6 +187,9 @@ public class McpServerPlugin extends AbstractShenyuPlugin {
             }
         }
 
+        if (shenyuMcpServerManager.rejectsOrigin(exchange.getRequest().getHeaders())) {
+            return McpOriginPolicy.forbidden(exchange);
+        }
         LOG.debug("Handling MCP request for URI: {}", uri);
 
         // Create server request for processing
@@ -661,7 +665,10 @@ public class McpServerPlugin extends AbstractShenyuPlugin {
     }
 
     private void setCorsHeaders(final ServerWebExchange exchange, final String allowMethods) {
-        exchange.getResponse().getHeaders().set("Access-Control-Allow-Origin", resolveAllowOrigin(exchange));
+        String origin = exchange.getRequest().getHeaders().getOrigin();
+        if (Objects.nonNull(origin)) {
+            exchange.getResponse().getHeaders().setAccessControlAllowOrigin(origin);
+        }
         exchange.getResponse().getHeaders().set("Access-Control-Allow-Headers", resolveAllowHeaders(exchange));
         exchange.getResponse().getHeaders().set("Access-Control-Allow-Methods", allowMethods);
         mergeVaryHeaders(exchange);
@@ -669,11 +676,6 @@ public class McpServerPlugin extends AbstractShenyuPlugin {
 
     private String resolveAllowMethods(final String uri) {
         return isStreamableHttpProtocol(uri) ? CORS_STREAMABLE_ALLOW_METHODS : CORS_ALLOW_METHODS;
-    }
-
-    private String resolveAllowOrigin(final ServerWebExchange exchange) {
-        final String origin = exchange.getRequest().getHeaders().getFirst("Origin");
-        return Objects.nonNull(origin) && !origin.isBlank() ? origin : "*";
     }
 
     private String resolveAllowHeaders(final ServerWebExchange exchange) {

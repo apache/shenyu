@@ -99,8 +99,8 @@ class AgentGatewayOpenApiRoutingTest {
             String id = query.split("&")[0].substring(3);
             assertEquals(value, URLDecoder.decode(id, StandardCharsets.UTF_8));
             assertEquals(optional, query.contains("&verbose=true"));
-            assertFalse(child.getRequest().getHeaders().containsKey("Authorization"));
-            assertFalse(child.getRequest().getHeaders().containsKey("Mcp-Name"));
+            assertFalse(child.getRequest().getHeaders().containsHeader("Authorization"));
+            assertFalse(child.getRequest().getHeaders().containsHeader("Mcp-Name"));
             if ("POST".equals(method)) {
                 return DataBufferUtils.join(child.getRequest().getBody()).flatMap(buffer -> {
                     String json = buffer.toString(StandardCharsets.UTF_8);

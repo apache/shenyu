@@ -590,7 +590,7 @@ public class ShenyuToolCallback implements ToolCallback {
     private void configureContentType(final ServerHttpRequest.Builder requestBuilder, final String method) {
         requestBuilder.headers(headers -> {
             if (isRequestBodyMethod(method)) {
-                if (!headers.containsKey(HttpHeaders.CONTENT_TYPE)) {
+                if (!headers.containsHeader(HttpHeaders.CONTENT_TYPE)) {
                     headers.setContentType(MediaType.APPLICATION_JSON);
                 }
             } else {

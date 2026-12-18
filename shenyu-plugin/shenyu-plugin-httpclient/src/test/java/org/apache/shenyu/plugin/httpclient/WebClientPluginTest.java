@@ -281,7 +281,7 @@ public final class WebClientPluginTest {
         assertEquals(expected, captor.getValue().headers().get("X-Duplicate"));
         assertEquals(expected, exchange.getResponse().getHeaders().get("X-Duplicate"));
         assertEquals(List.of("first", "last", "last"), exchange.getRequest().getHeaders().get("X-Duplicate"));
-        assertFalse(captor.getValue().headers().containsKey(HttpHeaders.HOST));
+        assertFalse(captor.getValue().headers().containsHeader(HttpHeaders.HOST));
         assertEquals("preserved", exchange.getResponse().getHeaders().getFirst("X-Gateway"));
     }
 

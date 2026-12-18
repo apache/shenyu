@@ -29,6 +29,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 
 import java.lang.reflect.Method;
+import java.util.List;
 import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  * Test for {@link ShenyuPatchMapping}.
  */
 @ExtendWith(MockitoExtension.class)
-@TestMethodOrder(MethodOrderer.Alphanumeric.class)
+@TestMethodOrder(MethodOrderer.MethodName.class)
 public class ShenyuPatchMappingTest {
 
     private final SpringMvcClientTestBean springMvcClientTestBean = new SpringMvcClientTestBean();
@@ -60,8 +61,7 @@ public class ShenyuPatchMappingTest {
             assertEquals(requestMapping.path()[0], "/patch");
             ShenyuSpringMvcClient shenyuSpringMvcClient = AnnotatedElementUtils.findMergedAnnotation(method, ShenyuSpringMvcClient.class);
             assertNotNull(shenyuSpringMvcClient);
-            assertEquals(shenyuSpringMvcClient.value()[0], "/patch");
-            assertEquals(shenyuSpringMvcClient.path()[0], "/patch");
+            assertEquals(List.of("/patch"), SpringMvcPaths.resolve(shenyuSpringMvcClient, requestMapping));
             assertEquals(shenyuSpringMvcClient.ruleName(), "divide");
             assertFalse(shenyuSpringMvcClient.enabled());
             assertEquals(shenyuSpringMvcClient.desc(), "it`s test.");

@@ -26,8 +26,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
+import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.Collections;
+import java.util.Objects;
 
 import io.micrometer.core.instrument.Metrics;
 
@@ -41,7 +43,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
-import org.springframework.boot.autoconfigure.web.ServerProperties;
+import org.springframework.boot.web.server.autoconfigure.ServerProperties;
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -115,6 +117,23 @@ public class HttpClientPluginConfigurationTest {
                     assertThat(properties.getSsl().getCloseNotifyFlushTimeout(), is(Duration.ofMillis(3000)));
                     assertThat(properties.getSsl().getCloseNotifyReadTimeout(), is(Duration.ZERO));
                 });
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(ints = 18848)
+    void proxyPortFollowsClientConfiguration(final Integer port) {
+        HttpClientProperties properties = new HttpClientProperties();
+        properties.getProxy().setHost("127.0.0.1");
+        properties.getProxy().setPort(port);
+        HttpClientFactory factory = new HttpClientFactory(properties, null, new ServerProperties());
+        HttpClient client = factory.createInstance();
+        try {
+            InetSocketAddress address = (InetSocketAddress) client.configuration().proxyProviderSupplier().get().getProxyAddress();
+            assertThat(address.getPort(), is(Objects.requireNonNullElse(port, 0)));
+        } finally {
+            factory.destroyInstance(client);
+        }
     }
 
     @Test

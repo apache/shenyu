@@ -23,14 +23,19 @@ import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.mcp.server.McpServerPlugin;
 import org.apache.shenyu.plugin.mcp.server.handler.McpServerPluginDataHandler;
 import org.apache.shenyu.plugin.mcp.server.manager.ShenyuMcpServerManager;
+import org.apache.shenyu.plugin.mcp.server.transport.McpOriginPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.codec.ServerCodecConfigurer;
+import org.springframework.web.server.WebFilter;
 
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * The type Mock plugin configuration.
@@ -41,25 +46,24 @@ public class McpServerPluginConfiguration {
     
     private static final Logger LOGGER = LoggerFactory.getLogger(McpServerPluginConfiguration.class);
     
-//    /**
-//     * Health filter.
-//     *
-//     * @param dispatcherHandler   the dispatcher handler
-//     * @param shenyuMcpServerManager the shenyu mcp server manager
-//     * @return the web filter
-//     */
-//    @Bean
-//    @Order(-99)
-//    public WebFilter mcpFilter(final DispatcherHandler dispatcherHandler,
-//                               final ShenyuMcpServerManager shenyuMcpServerManager) {
-//        return new McpServerFilter(dispatcherHandler, shenyuMcpServerManager);
-//    }
-//
-//    @Bean
-//    public RouterFunction<ServerResponse> dynamicRouter(final ShenyuMcpServerManager shenyuMcpServerManager) {
-//        return RouterFunctions.route(RequestPredicates.all(), shenyuMcpServerManager::dispatch);
-//    }
-    
+    /**
+     * Reject untrusted preflight requests before the global CrossFilter can complete OPTIONS.
+     *
+     * @param manager current MCP routes and origin policy
+     * @return filter scoped to registered MCP paths
+     */
+    @Bean
+    @Order(-101)
+    public WebFilter mcpOriginFilter(final ShenyuMcpServerManager manager) {
+        return (exchange, chain) -> {
+            if (manager.rejectsOrigin(exchange.getRequest().getHeaders())
+                    && manager.canRoute(exchange.getRequest().getURI().getRawPath())) {
+                return McpOriginPolicy.forbidden(exchange);
+            }
+            return chain.filter(exchange);
+        };
+    }
+
     /**
      * Shenyu mcp server manager.
      *
@@ -69,7 +73,10 @@ public class McpServerPluginConfiguration {
      */
     @Bean(destroyMethod = "close")
     public ShenyuMcpServerManager shenyuMcpServerManager(final ShenyuConfig shenyuConfig, final McpSessionProperties sessionProperties) {
-        return new ShenyuMcpServerManager(resolveCorsAllowedHeaders(shenyuConfig), sessionProperties.policy());
+        Set<String> origins = Optional.ofNullable(shenyuConfig).map(ShenyuConfig::getCross)
+                .map(ShenyuConfig.CrossFilterConfig::getAllowedOrigin)
+                .map(ShenyuConfig.CrossFilterConfig.AllowedOriginConfig::getOrigins).orElse(Set.of());
+        return new ShenyuMcpServerManager(resolveCorsAllowedHeaders(shenyuConfig), sessionProperties.policy(), new McpOriginPolicy(origins));
     }
 
     /**

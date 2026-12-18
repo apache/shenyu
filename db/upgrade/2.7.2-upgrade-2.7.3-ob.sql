@@ -176,3 +176,9 @@ CREATE INDEX idx_namespace_user_role_user_ns ON `namespace_user_role` (user_id, 
 -- Optional Divide response-body idle interval in milliseconds.
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`, `date_created`, `date_updated`)
 VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}', '2026-11-24 00:00:00', '2026-11-24 00:00:00');
+
+-- Stop all Admin instances before upgrading. Spring Integration 7 stores the expiry in UTC.
+-- Retain existing lock keys but mark their former owners' leases as expired.
+ALTER TABLE SHENYU_LOCK ADD COLUMN EXPIRED_AFTER DATETIME(6);
+UPDATE SHENYU_LOCK SET EXPIRED_AFTER = TIMESTAMP '1970-01-01 00:00:00' WHERE EXPIRED_AFTER IS NULL;
+ALTER TABLE SHENYU_LOCK MODIFY COLUMN EXPIRED_AFTER DATETIME(6) NOT NULL;

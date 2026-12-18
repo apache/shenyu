@@ -344,7 +344,7 @@ public class TracingPluginConfiguration {
         try {
             return UriComponentsBuilder.fromUriString(endpoint)
                     .userInfo(null)
-                    .query(null)
+                    .replaceQuery(null)
                     .fragment(null)
                     .build()
                     .toUriString();

@@ -20,12 +20,14 @@ package org.apache.shenyu.admin.config;
 import org.apache.shenyu.admin.config.properties.RegistrationFencingProperties;
 import org.apache.shenyu.register.common.protocol.RegistrationProtocol;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
+import org.springframework.web.filter.UrlHandlerFilter;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
-import org.springframework.web.servlet.config.annotation.PathMatchConfigurer;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
-import org.springframework.web.util.pattern.PathPatternParser;
 
 /**
  * web handler.
@@ -65,10 +67,14 @@ public class WebConfiguration implements WebMvcConfigurer {
                 .allowedMethods("*");
     }
 
-    @Override
-    public void configurePathMatch(final PathMatchConfigurer configurer) {
-        final PathPatternParser parser = new PathPatternParser();
-        parser.setMatchOptionalTrailingSeparator(true);
-        configurer.setPatternParser(parser);
+    /**
+     * Normalize trailing slashes before authentication and MVC path matching.
+     *
+     * @return the trailing slash filter
+     */
+    @Bean
+    @Order(Ordered.HIGHEST_PRECEDENCE + 1)
+    public UrlHandlerFilter trailingSlashFilter() {
+        return UrlHandlerFilter.trailingSlashHandler("/**").wrapRequest().build();
     }
 }

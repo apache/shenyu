@@ -98,7 +98,7 @@ class BodyWriterExchangeTest {
         final ServerHttpRequest request = new BodyWriterExchange(exchange, "{\"name\":\"Ada\"}").getRequest();
 
         assertNotEquals(999, request.getHeaders().getContentLength());
-        assertFalse(request.getHeaders().containsKey(HttpHeaders.TRANSFER_ENCODING));
+        assertFalse(request.getHeaders().containsHeader(HttpHeaders.TRANSFER_ENCODING));
         final MultiValueMap<String, String> fields = readForm(request);
         assertNotNull(fields);
         assertEquals("Ada", fields.getFirst("name"));

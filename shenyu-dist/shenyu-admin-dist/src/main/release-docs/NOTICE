@@ -59,10 +59,10 @@ permitted.
 
 ========================================================================
 Bundled resources:
-  aopalliance-repackaged-3.0.6.jar / META-INF/NOTICE.md
-  hk2-api-3.0.6.jar / META-INF/NOTICE.md
-  hk2-locator-3.0.6.jar / META-INF/NOTICE.md
-  hk2-utils-3.0.6.jar / META-INF/NOTICE.md
+  aopalliance-repackaged-4.0.3.jar / META-INF/NOTICE.md
+  hk2-api-4.0.3.jar / META-INF/NOTICE.md
+  hk2-locator-4.0.3.jar / META-INF/NOTICE.md
+  hk2-utils-4.0.3.jar / META-INF/NOTICE.md
 ========================================================================
 
 # Notices for Eclipse GlassFish
@@ -123,10 +123,10 @@ permitted.
 
 ========================================================================
 Bundled resources:
-  attoparser-2.0.7.RELEASE.jar / META-INF/NOTICE.txt
+  attoparser-2.0.10.RELEASE.jar / META-INF/NOTICE.txt
 ========================================================================
 
-Copyright (c) 2012-2022, The ATTOPARSER team (https://www.attoparser.org)
+Copyright (c) 2012-2026 Attoparser (https://www.attoparser.org)
  
    Licensed under the Apache License, Version 2.0 (the "License");
    you may not use this file except in compliance with the License.
@@ -153,7 +153,7 @@ The Apache Software Foundation (http://www.apache.org/).
 
 ========================================================================
 Bundled resources:
-  classmate-1.7.3.jar / META-INF/NOTICE
+  classmate-1.8.0.jar / META-INF/NOTICE
 ========================================================================
 
 Java ClassMate library was originally written by Tatu Saloranta (tatu.saloranta@iki.fi)
@@ -179,11 +179,11 @@ The Apache Software Foundation (https://www.apache.org/).
 
 ========================================================================
 Bundled resources:
-  commons-codec-1.18.0.jar / META-INF/NOTICE.txt
+  commons-codec-1.22.1.jar / META-INF/NOTICE.txt
 ========================================================================
 
 Apache Commons Codec
-Copyright 2002-2025 The Apache Software Foundation
+Copyright 2002-2026 The Apache Software Foundation
 
 This product includes software developed at
 The Apache Software Foundation (https://www.apache.org/).
@@ -278,14 +278,14 @@ The Apache Software Foundation (https://www.apache.org/).
 
 ========================================================================
 Bundled resources:
-  commons-logging-1.2.jar / META-INF/NOTICE.txt
+  commons-logging-1.4.0.jar / META-INF/NOTICE.txt
 ========================================================================
 
 Apache Commons Logging
-Copyright 2003-2014 The Apache Software Foundation
+Copyright 2001-2026 The Apache Software Foundation
 
 This product includes software developed at
-The Apache Software Foundation (http://www.apache.org/).
+The Apache Software Foundation (https://www.apache.org/).
 
 ========================================================================
 Bundled resources:
@@ -466,6 +466,33 @@ from the source code management (SCM) system project uses.
 
 ========================================================================
 Bundled resources:
+  jackson-databind-3.1.8.jar / META-INF/NOTICE
+========================================================================
+
+# Jackson JSON processor
+
+Jackson is a high-performance, Free/Open Source JSON processing library.
+It was originally written by Tatu Saloranta (tatu.saloranta@iki.fi), and has
+been in development since 2007.
+It is currently developed by a community of developers.
+
+## Copyright
+
+Copyright 2007-, Tatu Saloranta (tatu.saloranta@iki.fi)
+
+## Licensing
+
+Jackson 3.x core and extension components are licensed under Apache License 2.0
+To find the details that apply to this artifact see the accompanying LICENSE file.
+
+## Credits
+
+A list of contributors may be found from CREDITS file, which is included
+in some artifacts (usually source distributions); but is always available
+from the source code management (SCM) system project uses.
+
+========================================================================
+Bundled resources:
   jackson-core-2.21.7.jar / META-INF/NOTICE
 ========================================================================
 
@@ -488,6 +515,54 @@ To find the details that apply to this artifact see the accompanying LICENSE fil
 ## Credits
 
 A list of contributors may be found from CREDITS(-2.x) file, which is included
+in some artifacts (usually source distributions); but is always available
+from the source code management (SCM) system project uses.
+
+## FastDoubleParser
+
+jackson-core bundles a shaded copy of FastDoubleParser <https://github.com/wrandelshofer/FastDoubleParser>.
+That code is available under an MIT license <https://github.com/wrandelshofer/FastDoubleParser/blob/main/LICENSE>
+under the following copyright.
+
+Copyright © 2023 Werner Randelshofer, Switzerland. MIT License.
+
+See FastDoubleParser-LICENSE and also FastDoubleParser-ThirdParty-LICENSE for details of other source code
+included in FastDoubleParser and the licenses and copyrights that apply to that code.
+
+## Schubfach
+
+jackson-core bundles a copy of the Schubfach number writing code <https://github.com/c4f7fcce9cb06515/Schubfach>.
+That code is available under an MIT license <https://github.com/c4f7fcce9cb06515/Schubfach/blob/master/todec/LICENSE>
+under the following copyright.
+
+Copyright 2018-2020 Raffaello Giulietti
+
+See Schubfach-LICENSE.
+
+========================================================================
+Bundled resources:
+  jackson-core-3.1.8.jar / META-INF/NOTICE
+========================================================================
+
+# Jackson JSON processor
+
+Jackson is a high-performance, Free/Open Source JSON processing library.
+It was originally written by Tatu Saloranta (tatu.saloranta@iki.fi), and has
+been in development since 2007.
+It is currently developed by a community of developers.
+
+## Copyright
+
+Copyright 2007-, Tatu Saloranta (tatu.saloranta@iki.fi)
+
+## Licensing
+
+Jackson 3.x core and extension components are licensed under Apache License 2.0
+To find the details that apply to this artifact see the accompanying LICENSE file.
+
+## Credits
+
+A list of contributors may be found from CREDITS file, which is included
 in some artifacts (usually source distributions); but is always available
 from the source code management (SCM) system project uses.
 
@@ -663,38 +738,42 @@ permitted.
 
 ========================================================================
 Bundled resources:
-  jakarta.annotation-api-2.1.1.jar / META-INF/NOTICE.md
+  jakarta.annotation-api-3.0.0.jar / META-INF/NOTICE.md
 ========================================================================
 
 # Notices for Jakarta Annotations
 
 This content is produced and maintained by the Jakarta Annotations project.
 
- * Project home: https://projects.eclipse.org/projects/ee4j.ca
+* Project home: https://projects.eclipse.org/projects/ee4j.ca
 
 ## Trademarks
 
-Jakarta Annotations is a trademark of the Eclipse Foundation.
+Jakarta Annotations™ is a trademark of the Eclipse Foundation.
+
+## Copyright
+
+All content is the property of the respective authors or their employers. For
+more information regarding authorship of content, please consult the listed
+source code repository logs.
 
 ## Declared Project Licenses
 
 This program and the accompanying materials are made available under the terms
 of the Eclipse Public License v. 2.0 which is available at
-http://www.eclipse.org/legal/epl-2.0. This Source Code may also be made
+https://www.eclipse.org/legal/epl-2.0. This Source Code may also be made
 available under the following Secondary Licenses when the conditions for such
-availability set forth in the Eclipse Public License v. 2.0 are satisfied: GNU
-General Public License, version 2 with the GNU Classpath Exception which is
-available at https://www.gnu.org/software/classpath/license.html.
+availability set forth in the Eclipse Public License v. 2.0 are satisfied:
+GPL-2.0 with Classpath-exception-2.0 which is available at
+https://openjdk.java.net/legal/gplv2+ce.html.
 
-SPDX-License-Identifier: EPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0
+SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only with Classpath-exception-2.0
 
 ## Source Code
 
 The project maintains the following source code repositories:
 
- * https://github.com/eclipse-ee4j/common-annotations-api
-
-## Third-party Content
+* https://github.com/jakartaee/common-annotations-api
 
 ## Cryptography
 
@@ -754,7 +833,7 @@ None
 
 ========================================================================
 Bundled resources:
-  jakarta.mail-2.0.5.jar / META-INF/NOTICE.md
+  angus-mail-2.0.5.jar / META-INF/NOTICE.md
 ========================================================================
 
 # Notices for Jakarta Mail
@@ -808,7 +887,7 @@ permitted.
 
 ========================================================================
 Bundled resources:
-  jakarta.ws.rs-api-3.1.0.jar / META-INF/NOTICE.md
+  jakarta.ws.rs-api-4.0.0.jar / META-INF/NOTICE.md
 ========================================================================
 
 # Notices for Jakarta RESTful Web Services
@@ -844,7 +923,7 @@ SPDX-License-Identifier: EPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0
 
 The project maintains the following source code repositories:
 
-* https://github.com/eclipse-ee4j/jaxrs-api
+* https://github.com/jakartaee/rest
 
 ## Third-party Content
 
@@ -927,10 +1006,128 @@ permitted.
 
 ========================================================================
 Bundled resources:
-  jersey-apache-connector-3.1.11.jar / META-INF/NOTICE.md
-  jersey-client-3.1.11.jar / META-INF/NOTICE.md
-  jersey-common-3.1.11.jar / META-INF/NOTICE.md
-  jersey-hk2-3.1.11.jar / META-INF/NOTICE.md
+  jersey-apache-connector-3.0.5.jar / META-INF/NOTICE.md
+========================================================================
+
+# Notice for Jersey 
+This content is produced and maintained by the Eclipse Jersey project.
+
+*  Project home: https://projects.eclipse.org/projects/ee4j.jersey
+
+## Trademarks
+Eclipse Jersey is a trademark of the Eclipse Foundation.
+
+## Copyright
+
+All content is the property of the respective authors or their employers. For
+more information regarding authorship of content, please consult the listed
+source code repository logs.
+
+## Declared Project Licenses
+
+This program and the accompanying materials are made available under the terms
+of the Eclipse Public License v. 2.0 which is available at
+http://www.eclipse.org/legal/epl-2.0. This Source Code may also be made
+available under the following Secondary Licenses when the conditions for such
+availability set forth in the Eclipse Public License v. 2.0 are satisfied: GNU
+General Public License, version 2 with the GNU Classpath Exception which is
+available at https://www.gnu.org/software/classpath/license.html.
+
+SPDX-License-Identifier: EPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0
+
+## Source Code
+The project maintains the following source code repositories:
+
+* https://github.com/eclipse-ee4j/jersey
+
+## Third-party Content
+
+Angular JS, v1.6.6
+* License MIT (http://www.opensource.org/licenses/mit-license.php)
+* Project: http://angularjs.org
+* Coyright: (c) 2010-2017 Google, Inc.
+
+aopalliance Version 1
+* License: all the source code provided by AOP Alliance is Public Domain.
+* Project: http://aopalliance.sourceforge.net
+* Copyright: Material in the public domain is not protected by copyright
+
+Bean Validation API 3.0.0
+* License: Apache License, 2.0
+* Project: http://beanvalidation.org/1.1/
+* Copyright: 2009, Red Hat, Inc. and/or its affiliates, and individual contributors
+* by the @authors tag.
+
+Hibernate Validator CDI, 7.0.0.Final
+* License: Apache License, 2.0
+* Project: https://beanvalidation.org/
+* Repackaged in org.glassfish.jersey.server.validation.internal.hibernate
+
+Bootstrap v3.3.7
+* License: MIT license (https://github.com/twbs/bootstrap/blob/master/LICENSE)
+* Project: http://getbootstrap.com
+* Copyright: 2011-2016 Twitter, Inc
+
+Google Guava Version 18.0
+* License: Apache License, 2.0
+* Copyright (C) 2009 The Guava Authors
+
+javax.inject Version: 1
+* License: Apache License, 2.0
+* Copyright (C) 2009 The JSR-330 Expert Group
+
+Javassist Version 3.25.0-GA
+* License: Apache License, 2.0
+* Project: http://www.javassist.org/
+* Copyright (C) 1999- Shigeru Chiba. All Rights Reserved.
+
+Jackson JAX-RS Providers Version 2.13.3
+* License: Apache License, 2.0
+* Project: https://github.com/FasterXML/jackson-jaxrs-providers
+* Copyright: (c) 2009-2022 FasterXML, LLC. All rights reserved unless otherwise indicated.
+
+jQuery v1.12.4
+* License: jquery.org/license
+* Project: jquery.org
+* Copyright: (c) jQuery Foundation
+
+jQuery Barcode plugin 0.3
+* License: MIT & GPL (http://www.opensource.org/licenses/mit-license.php & http://www.gnu.org/licenses/gpl.html)
+* Project:  http://www.pasella.it/projects/jQuery/barcode
+* Copyright: (c) 2009 Antonello Pasella antonello.pasella@gmail.com
+
+JSR-166 Extension - JEP 266
+* License: CC0
+* No copyright
+* Written by Doug Lea with assistance from members of JCP JSR-166 Expert Group and released to the public domain, as explained at http://creativecommons.org/publicdomain/zero/1.0/
+
+KineticJS, v4.7.1
+* License: MIT license (http://www.opensource.org/licenses/mit-license.php)
+* Project: http://www.kineticjs.com, https://github.com/ericdrowell/KineticJS
+* Copyright: Eric Rowell
+
+org.objectweb.asm Version 9.3
+* License: Modified BSD (https://asm.ow2.io/license.html)
+* Copyright (c) 2000-2011 INRIA, France Telecom. All rights reserved.
+
+org.osgi.core version 6.0.0
+* License: Apache License, 2.0
+* Copyright (c) OSGi Alliance (2005, 2008). All Rights Reserved.
+
+org.glassfish.jersey.server.internal.monitoring.core
+* License: Apache License, 2.0
+* Copyright (c) 2015-2018 Oracle and/or its affiliates. All rights reserved.
+* Copyright 2010-2013 Coda Hale and Yammer, Inc.
+
+W3.org documents
+* License: W3C License
+* Copyright: Copyright (c) 1994-2001 World Wide Web Consortium, (Massachusetts Institute of Technology, Institut National de Recherche en Informatique et en Automatique, Keio University). All Rights Reserved. http://www.w3.org/Consortium/Legal/
+
+========================================================================
+Bundled resources:
+  jersey-client-4.0.3.jar / META-INF/NOTICE.md
+  jersey-common-4.0.3.jar / META-INF/NOTICE.md
+  jersey-hk2-4.0.3.jar / META-INF/NOTICE.md
 ========================================================================
 
 # Notice for Jersey
@@ -976,13 +1173,13 @@ aopalliance Version 1
 * Project: http://aopalliance.sourceforge.net
 * Copyright: Material in the public domain is not protected by copyright
 
-Bean Validation API 3.0.2
+Bean Validation API 3.1.1
 * License: Apache License, 2.0
 * Project: https://projects.eclipse.org/projects/ee4j.bean-validation
 * Copyright: 2009, Red Hat, Inc. and/or its affiliates, and individual contributors
 * by the @authors tag.
 
-Hibernate Validator CDI, 8.0.2.Final
+Hibernate Validator CDI, 8.0.5.Final
 * License: Apache License, 2.0
 * Project: https://beanvalidation.org/
 * Repackaged in org.glassfish.jersey.server.validation.internal.hibernate
@@ -1000,15 +1197,20 @@ jakarta.inject Version: 2.0.1
 * License: Apache License, 2.0
 * Copyright (C) 2009, 2021 The JSR-330 Expert Group
 
-Javassist Version 3.30.2-GA
+Javassist Version 3.33.0-GA
 * License: Apache License, 2.0
 * Project: http://www.javassist.org/
 * Copyright (C) 1999- Shigeru Chiba. All Rights Reserved.
 
-Jackson JAX-RS Providers Version 2.18.0
+Jackson JAX-RS Providers Version 2.22.3
 * License: Apache License, 2.0
 * Project: https://github.com/FasterXML/jackson-jaxrs-providers
 * Copyright: (c) 2009-2024 FasterXML, LLC. All rights reserved unless otherwise indicated.
+
+Jackson Jakarta RS Providers Version 3.1.1
+* License: Apache License, 2.0
+* Project: https://github.com/FasterXML/jackson-jakarta-rs-providers
+* Copyright: (c) 2009-2026 FasterXML, LLC. All rights reserved unless otherwise indicated.
 
 jQuery v3.7.1
 * License: jquery.org/license
@@ -1030,7 +1232,7 @@ KineticJS, v4.7.1
 * Project: http://www.kineticjs.com, https://github.com/ericdrowell/KineticJS
 * Copyright: Eric Rowell
 
-org.objectweb.asm Version 9.8
+org.objectweb.asm Version 9.10.1
 * License: Modified BSD (https://asm.ow2.io/license.html)
 * Copyright (c) 2000-2011 INRIA, France Telecom. All rights reserved.
 
@@ -1084,11 +1286,11 @@ The Apache Software Foundation (http://www.apache.org/).
 
 ========================================================================
 Bundled resources:
-  micrometer-commons-1.15.12.jar / META-INF/NOTICE
-  micrometer-core-1.15.12.jar / META-INF/NOTICE
-  micrometer-jakarta9-1.15.12.jar / META-INF/NOTICE
-  micrometer-observation-1.15.12.jar / META-INF/NOTICE
-  micrometer-registry-prometheus-1.15.12.jar / META-INF/NOTICE
+  micrometer-commons-1.18.0.jar / META-INF/NOTICE
+  micrometer-core-1.18.0.jar / META-INF/NOTICE
+  micrometer-jakarta9-1.18.0.jar / META-INF/NOTICE
+  micrometer-observation-1.18.0.jar / META-INF/NOTICE
+  micrometer-registry-prometheus-1.18.0.jar / META-INF/NOTICE
 ========================================================================
 
 Micrometer
@@ -1219,7 +1421,7 @@ Refactored SqlBuilder class (SQL, AbstractSQL)
 
 ========================================================================
 Bundled resources:
-  mybatis-spring-3.0.5.jar / META-INF/NOTICE
+  mybatis-spring-4.1.0.jar / META-INF/NOTICE
 ========================================================================
 
 MyBatis Spring
@@ -1265,68 +1467,12 @@ Spring Framework
 
 ========================================================================
 Bundled resources:
-  nacos-client-2.2.4.jar / META-INF/NOTICE.txt
-========================================================================
-
-The Netty Project
-                            =================
-
-Please visit the Netty web site for more information:
-
-  * http://netty.io/
-
-Copyright 2016 The Netty Project
-
-The Netty Project licenses this file to you under the Apache License,
-version 2.0 (the "License"); you may not use this file except in compliance
-with the License. You may obtain a copy of the License at:
-
-  http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
-WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
-License for the specific language governing permissions and limitations
-under the License.
-
--------------------------------------------------------------------------------
-This product contains a forked and modified version of Tomcat Native
-
-  * LICENSE:
-    * license/LICENSE.tomcat-native.txt (Apache License 2.0)
-  * HOMEPAGE:
-    * http://tomcat.apache.org/native-doc/
-    * https://svn.apache.org/repos/asf/tomcat/native/
-
-This product contains the Maven wrapper scripts from 'Maven Wrapper', that provides an easy way to ensure a user has everything necessary to run the Maven build.
-
-  * LICENSE:
-    * license/LICENSE.mvn-wrapper.txt (Apache License 2.0)
-  * HOMEPAGE:
-    * https://github.com/takari/maven-wrapper
-
-This product contains small piece of code to support AIX, taken from netbsd.
-
-  * LICENSE:
-    * license/LICENSE.aix-netbsd.txt (OpenSSL License)
-  * HOMEPAGE:
-    * https://ftp.netbsd.org/pub/NetBSD/NetBSD-current/src/crypto/external/bsd/openssl/dist
-
-
-This product contains code from boringssl.
-
-  * LICENSE (Combination ISC and OpenSSL license)
-    * license/LICENSE.boringssl.txt (Combination ISC and OpenSSL license)
-  * HOMEPAGE:
-    * https://boringssl.googlesource.com/boringssl/
-
-========================================================================
-Bundled resources:
-  netty-tcnative-boringssl-static-2.0.84.Final-linux-aarch_64.jar / META-INF/NOTICE.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-linux-x86_64.jar / META-INF/NOTICE.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-osx-aarch_64.jar / META-INF/NOTICE.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-osx-x86_64.jar / META-INF/NOTICE.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-windows-x86_64.jar / META-INF/NOTICE.txt
+  grpc-netty-shaded-1.84.1.jar / META-INF/NOTICE.txt
+  netty-tcnative-boringssl-static-2.0.85.Final-linux-aarch_64.jar / META-INF/NOTICE.txt
+  netty-tcnative-boringssl-static-2.0.85.Final-linux-x86_64.jar / META-INF/NOTICE.txt
+  netty-tcnative-boringssl-static-2.0.85.Final-osx-aarch_64.jar / META-INF/NOTICE.txt
+  netty-tcnative-boringssl-static-2.0.85.Final-osx-x86_64.jar / META-INF/NOTICE.txt
+  netty-tcnative-boringssl-static-2.0.85.Final-windows-x86_64.jar / META-INF/NOTICE.txt
 ========================================================================
 
 The Netty Project
@@ -1507,18 +1653,18 @@ Portions of the number-to-string code are subject to the following:
 
 ========================================================================
 Bundled resources:
-  shiro-cache-2.2.1.jar / META-INF/NOTICE
-  shiro-config-core-2.2.1.jar / META-INF/NOTICE
-  shiro-config-ogdl-2.2.1.jar / META-INF/NOTICE
-  shiro-core-2.2.1-jakarta.jar / META-INF/NOTICE
-  shiro-crypto-cipher-2.2.1.jar / META-INF/NOTICE
-  shiro-crypto-core-2.2.1.jar / META-INF/NOTICE
-  shiro-crypto-hash-2.2.1.jar / META-INF/NOTICE
-  shiro-event-2.2.1.jar / META-INF/NOTICE
-  shiro-lang-2.2.1.jar / META-INF/NOTICE
-  shiro-spring-2.2.1-jakarta.jar / META-INF/NOTICE
-  shiro-spring-boot-starter-2.2.1-jakarta.jar / META-INF/NOTICE
-  shiro-web-2.2.1-jakarta.jar / META-INF/NOTICE
+  shiro-cache-3.0.2.jar / META-INF/NOTICE
+  shiro-config-core-3.0.2.jar / META-INF/NOTICE
+  shiro-config-ogdl-3.0.2.jar / META-INF/NOTICE
+  shiro-core-3.0.2.jar / META-INF/NOTICE
+  shiro-crypto-cipher-3.0.2.jar / META-INF/NOTICE
+  shiro-crypto-core-3.0.2.jar / META-INF/NOTICE
+  shiro-crypto-hash-3.0.2.jar / META-INF/NOTICE
+  shiro-event-3.0.2.jar / META-INF/NOTICE
+  shiro-lang-3.0.2.jar / META-INF/NOTICE
+  shiro-spring-3.0.2.jar / META-INF/NOTICE
+  shiro-spring-boot-starter-3.0.2.jar / META-INF/NOTICE
+  shiro-web-3.0.2.jar / META-INF/NOTICE
 ========================================================================
 
 Apache Shiro
@@ -1539,8 +1685,8 @@ Project  (http://www.springframework.org).
 
 ========================================================================
 Bundled resources:
-  shiro-hashes-argon2-2.2.1.jar / META-INF/NOTICE
-  shiro-hashes-bcrypt-2.2.1.jar / META-INF/NOTICE
+  shiro-hashes-argon2-3.0.2.jar / META-INF/NOTICE
+  shiro-hashes-bcrypt-3.0.2.jar / META-INF/NOTICE
 ========================================================================
 
 Apache Shiro
@@ -1564,7 +1710,7 @@ Project  (http://www.springframework.org).
 
 ========================================================================
 Bundled resources:
-  shiro-spring-boot-web-starter-2.2.1-jakarta.jar / META-INF/NOTICE
+  shiro-spring-boot-web-starter-3.0.2.jar / META-INF/NOTICE
 ========================================================================
 
 Apache Shiro :: Support :: Spring Boot Web
@@ -1576,23 +1722,22 @@ The Apache Software Foundation (http://www.apache.org/).
 
 ========================================================================
 Bundled resources:
-  spring-aop-6.2.19.jar / META-INF/notice.txt
-  spring-beans-6.2.19.jar / META-INF/notice.txt
-  spring-context-6.2.19.jar / META-INF/notice.txt
-  spring-context-support-6.2.19.jar / META-INF/notice.txt
-  spring-core-6.2.19.jar / META-INF/notice.txt
-  spring-expression-6.2.19.jar / META-INF/notice.txt
-  spring-jcl-6.2.19.jar / META-INF/notice.txt
-  spring-jdbc-6.2.19.jar / META-INF/notice.txt
-  spring-messaging-6.2.19.jar / META-INF/notice.txt
-  spring-tx-6.2.19.jar / META-INF/notice.txt
-  spring-web-6.2.19.jar / META-INF/notice.txt
-  spring-webmvc-6.2.19.jar / META-INF/notice.txt
-  spring-websocket-6.2.19.jar / META-INF/notice.txt
+  spring-aop-7.1.0.jar / META-INF/notice.txt
+  spring-beans-7.1.0.jar / META-INF/notice.txt
+  spring-context-7.1.0.jar / META-INF/notice.txt
+  spring-context-support-7.1.0.jar / META-INF/notice.txt
+  spring-core-7.1.0.jar / META-INF/notice.txt
+  spring-expression-7.1.0.jar / META-INF/notice.txt
+  spring-jdbc-7.1.0.jar / META-INF/notice.txt
+  spring-messaging-7.1.0.jar / META-INF/notice.txt
+  spring-tx-7.1.0.jar / META-INF/notice.txt
+  spring-web-7.1.0.jar / META-INF/notice.txt
+  spring-webmvc-7.1.0.jar / META-INF/notice.txt
+  spring-websocket-7.1.0.jar / META-INF/notice.txt
 ========================================================================
 
-Spring Framework 6.2.19
-Copyright (c) 2002-2026 Pivotal, Inc.
+Spring Framework 7.1.0
+Copyright (c) 2002-2026 Broadcom Inc.
 
 This product is licensed to you under the Apache License, Version 2.0
 (the "License"). You may not use this product except in compliance with
@@ -1605,25 +1750,47 @@ subcomponent's license, as noted in the license.txt file.
 
 ========================================================================
 Bundled resources:
-  spring-boot-3.5.16.jar / META-INF/NOTICE.txt
-  spring-boot-actuator-3.5.16.jar / META-INF/NOTICE.txt
-  spring-boot-actuator-autoconfigure-3.5.16.jar / META-INF/NOTICE.txt
-  spring-boot-autoconfigure-3.5.16.jar / META-INF/NOTICE.txt
-  spring-boot-starter-3.5.16.jar / META-INF/NOTICE.txt
-  spring-boot-starter-actuator-3.5.16.jar / META-INF/NOTICE.txt
-  spring-boot-starter-integration-3.5.16.jar / META-INF/NOTICE.txt
-  spring-boot-starter-jdbc-3.5.16.jar / META-INF/NOTICE.txt
-  spring-boot-starter-json-3.5.16.jar / META-INF/NOTICE.txt
-  spring-boot-starter-logging-3.5.16.jar / META-INF/NOTICE.txt
-  spring-boot-starter-mail-3.5.16.jar / META-INF/NOTICE.txt
-  spring-boot-starter-thymeleaf-3.5.16.jar / META-INF/NOTICE.txt
-  spring-boot-starter-tomcat-3.5.16.jar / META-INF/NOTICE.txt
-  spring-boot-starter-validation-3.5.16.jar / META-INF/NOTICE.txt
-  spring-boot-starter-web-3.5.16.jar / META-INF/NOTICE.txt
-  spring-boot-starter-websocket-3.5.16.jar / META-INF/NOTICE.txt
+  spring-boot-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-actuator-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-actuator-autoconfigure-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-autoconfigure-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-health-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-http-converter-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-integration-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-jackson-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-jackson2-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-jdbc-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-mail-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-micrometer-metrics-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-micrometer-observation-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-persistence-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-servlet-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-sql-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-starter-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-starter-actuator-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-starter-integration-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-starter-jackson-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-starter-jdbc-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-starter-logging-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-starter-mail-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-starter-micrometer-metrics-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-starter-thymeleaf-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-starter-tomcat-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-starter-tomcat-runtime-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-starter-validation-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-starter-web-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-starter-webmvc-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-starter-websocket-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-thymeleaf-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-tomcat-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-transaction-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-validation-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-web-server-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-webmvc-4.2.0.jar / META-INF/NOTICE.txt
+  spring-boot-websocket-4.2.0.jar / META-INF/NOTICE.txt
 ========================================================================
 
-Spring Boot 3.5.16
+Spring Boot 4.2.0
 Copyright (c) 2012-2026 VMware, Inc.
 
 This product is licensed to you under the Apache License, Version 2.0
@@ -1632,11 +1799,11 @@ the License.
 
 ========================================================================
 Bundled resources:
-  spring-data-commons-3.5.13.jar / notice.txt
+  spring-data-commons-4.2.0.jar / META-INF/notice.txt
 ========================================================================
 
-Spring Data Commons 3.5.13 (2025.0.13)
-Copyright (c) [2010-2021] Pivotal Software, Inc.
+Spring Data Commons 4.2.0 (2026.1.0)
+Copyright (c) [2010-2026] Pivotal Software, Inc.
 
 This product is licensed to you under the Apache License, Version 2.0 (the "License").
 You may not use this product except in compliance with the License.
@@ -1648,11 +1815,11 @@ conditions of the subcomponent's license, as noted in the LICENSE file.
 
 ========================================================================
 Bundled resources:
-  spring-data-ldap-3.5.13.jar / notice.txt
+  spring-data-ldap-4.2.0.jar / META-INF/notice.txt
 ========================================================================
 
-Spring Data LDAP 3.5.13 (2025.0.13)
-Copyright (c) [2010-2021] Pivotal Software, Inc.
+Spring Data LDAP 4.2.0 (2026.1.0)
+Copyright (c) [2010-2026] Pivotal Software, Inc.
 
 This product is licensed to you under the Apache License, Version 2.0 (the "License").
 You may not use this product except in compliance with the License.
@@ -1664,12 +1831,12 @@ conditions of the subcomponent's license, as noted in the LICENSE file.
 
 ========================================================================
 Bundled resources:
-  spring-integration-core-6.5.10.jar / META-INF/notice.txt
-  spring-integration-jdbc-6.5.10.jar / META-INF/notice.txt
-  spring-integration-zookeeper-6.5.10.jar / META-INF/notice.txt
+  spring-integration-core-7.2.0.jar / META-INF/notice.txt
+  spring-integration-jdbc-7.2.0.jar / META-INF/notice.txt
+  spring-integration-zookeeper-7.2.0.jar / META-INF/notice.txt
 ========================================================================
 
-Spring Integration Framework 6.5.10
+Spring Integration Framework 7.2.0
 Copyright (c) 2009-2026 Broadcom, Inc.
 
 This product is licensed to you under the Apache License, Version 2.0
@@ -1694,7 +1861,6 @@ the License.
 
 ========================================================================
 Bundled resources:
-  swagger-annotations-2.2.34.jar / META-INF/NOTICE
   swagger-annotations-jakarta-2.2.47.jar / META-INF/NOTICE
 ========================================================================
 
@@ -1705,7 +1871,6 @@ Copy of the Apache 2.0 license can be found in `LICENSE` file.
 
 ========================================================================
 Bundled resources:
-  swagger-core-2.2.34.jar / META-INF/NOTICE
   swagger-core-jakarta-2.2.47.jar / META-INF/NOTICE
 ========================================================================
 
@@ -1716,7 +1881,6 @@ Copy of the Apache 2.0 license can be found in `LICENSE` file.
 
 ========================================================================
 Bundled resources:
-  swagger-models-2.2.47.jar / META-INF/NOTICE
   swagger-models-jakarta-2.2.47.jar / META-INF/NOTICE
 ========================================================================
 
@@ -1727,7 +1891,7 @@ Copy of the Apache 2.0 license can be found in `LICENSE` file.
 
 ========================================================================
 Bundled resources:
-  thymeleaf-spring6-3.1.5.RELEASE.jar / META-INF/NOTICE.txt
+  thymeleaf-spring6-3.1.7.RELEASE.jar / META-INF/NOTICE.txt
 ========================================================================
 
 Copyright (c) 2011-2026 Thymeleaf (http://www.thymeleaf.org)
@@ -1746,7 +1910,7 @@ Copyright (c) 2011-2026 Thymeleaf (http://www.thymeleaf.org)
 
 ========================================================================
 Bundled resources:
-  tomcat-embed-core-10.1.61.jar / META-INF/NOTICE
+  tomcat-embed-core-11.0.27.jar / META-INF/NOTICE
 ========================================================================
 
 Apache Tomcat
@@ -1783,8 +1947,8 @@ http://www.oracle.com/webfolder/technetwork/jsc/xml/ns/javaee/index.html
 
 ========================================================================
 Bundled resources:
-  tomcat-embed-el-10.1.61.jar / META-INF/NOTICE
-  tomcat-embed-websocket-10.1.61.jar / META-INF/NOTICE
+  tomcat-embed-el-11.0.27.jar / META-INF/NOTICE
+  tomcat-embed-websocket-11.0.27.jar / META-INF/NOTICE
 ========================================================================
 
 Apache Tomcat
@@ -1795,10 +1959,10 @@ The Apache Software Foundation (http://www.apache.org/).
 
 ========================================================================
 Bundled resources:
-  unbescape-1.1.6.RELEASE.jar / META-INF/NOTICE.txt
+  unbescape-1.1.8.RELEASE.jar / META-INF/NOTICE.txt
 ========================================================================
 
-Copyright (c) 2014-2017, The UNBESCAPE team (http://www.unbescape.org)
+Copyright (c) 2014-2026 Unbescape (https://www.unbescape.org)
  
    Licensed under the Apache License, Version 2.0 (the "License");
    you may not use this file except in compliance with the License.
@@ -1857,11 +2021,176 @@ Bundled resources:
      - software copyright (c) 1999, Sun Microsystems., http://www.sun.com.
      - software copyright (c) 2000 World Wide Web Consortium, http://www.w3.org
 
+========================================================================
+Bundled resources:
+  jakarta.mail-api-2.1.3.jar / META-INF/NOTICE.md
+========================================================================
+
+# Notices for Jakarta Mail
+
+This content is produced and maintained by the Jakarta Mail project.
+
+* Project home: https://projects.eclipse.org/projects/ee4j.mail
+
+## Trademarks
+
+Jakarta Mail is a trademark of the Eclipse Foundation.
+
+## Copyright
+
+All content is the property of the respective authors or their employers. For
+more information regarding authorship of content, please consult the listed
+source code repository logs.
+
+## Declared Project Licenses
+
+This program and the accompanying materials are made available under the terms
+of the Eclipse Public License v. 2.0 which is available at
+https://www.eclipse.org/legal/epl-2.0. This Source Code may also be made
+available under the following Secondary Licenses when the conditions for such
+availability set forth in the Eclipse Public License v. 2.0 are satisfied:
+(secondary) GPL-2.0 with Classpath-exception-2.0 which is available at
+https://openjdk.java.net/legal/gplv2+ce.html.
+
+SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only with Classpath-exception-2.0
+
+## Source Code
+
+The project maintains the following source code repositories:
+
+* https://github.com/jakartaee/mail-api
+* https://github.com/jakartaee/mail-tck
+* https://github.com/jakartaee/mail-spec
+
+## Third-party Content
+
+This project leverages the following third party content.
+
+Apache Ant (1.9.6)
+
+* License: Apache License, 2.0, W3C License, Public Domain
+
+commons-lang3 (3.5)
+
+* License: Apache-2.0
+
+font-awesome (4.7.0)
+
+* License: OFL-1.1 AND MIT
+
+jsoup (1.10.2)
+
+* License: MIT
+
+JTHarness (5.0)
+
+* License: GPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0
+
+normalize.css (3.0.2)
+
+* License: MIT
+
+SigTest (4.0)
+
+* License: (GPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0)
+* Project: https://wiki.openjdk.java.net/display/CodeTools/sigtest
+* Source: http://hg.openjdk.java.net/code-tools/sigtest/file/c57f97e2ac2f
+
+## Cryptography
+
+Content may contain encryption software. The country in which you are currently
+may have restrictions on the import, possession, and use, and/or re-export to
+another country, of encryption software. BEFORE using any encryption software,
+please check the country's laws, regulations and policies concerning the import,
+possession, or use, and re-export of encryption software, to see if this is
+permitted.
+
+========================================================================
+Bundled resources:
+  osgi-resource-locator-3.0.0.jar / META-INF/NOTICE.md
+========================================================================
+
+# Notices for Eclipse GlassFish
+
+This content is produced and maintained by the Eclipse GlassFish project.
+
+* Project home: https://projects.eclipse.org/projects/ee4j.glassfish
+
+## Trademarks
+
+Eclipse GlassFish, and GlassFish are trademarks of the Eclipse Foundation.
+
+## Copyright
+
+All content is the property of the respective authors or their employers. For
+more information regarding authorship of content, please consult the listed
+source code repository logs.
+
+## Declared Project Licenses
+
+This program and the accompanying materials are made available under the terms
+of the Eclipse Public License v. 2.0 which is available at
+http://www.eclipse.org/legal/epl-2.0. This Source Code may also be made
+available under the following Secondary Licenses when the conditions for such
+availability set forth in the Eclipse Public License v. 2.0 are satisfied: GNU
+General Public License, version 2 with the GNU Classpath Exception which is
+available at https://www.gnu.org/software/classpath/license.html.
+
+SPDX-License-Identifier: EPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0
+
+## Source Code
+
+The project maintains the following source code repositories:
+
+* https://github.com/eclipse-ee4j/glassfish-ha-api
+* https://github.com/eclipse-ee4j/glassfish-logging-annotation-processor
+* https://github.com/eclipse-ee4j/glassfish-shoal
+* https://github.com/eclipse-ee4j/glassfish-cdi-porting-tck
+* https://github.com/eclipse-ee4j/glassfish-jsftemplating
+* https://github.com/eclipse-ee4j/glassfish-hk2-extra
+
+## Third-party Content
+
+This project leverages the following third party content.
+
+None
+
+## Cryptography
+
+Content may contain encryption software. The country in which you are currently
+may have restrictions on the import, possession, and use, and/or re-export to
+another country, of encryption software. BEFORE using any encryption software,
+please check the country's laws, regulations and policies concerning the import,
+possession, or use, and re-export of encryption software, to see if this is
+permitted.
+
+========================================================================
+Bundled resources:
+  prometheus-metrics-config-1.10.0.jar / META-INF/NOTICE
+  prometheus-metrics-core-1.10.0.jar / META-INF/NOTICE
+  prometheus-metrics-exposition-formats-1.10.0.jar / META-INF/NOTICE
+  prometheus-metrics-exposition-textformats-1.10.0.jar / META-INF/NOTICE
+  prometheus-metrics-model-1.10.0.jar / META-INF/NOTICE
+  prometheus-metrics-tracer-common-1.10.0.jar / META-INF/NOTICE
+========================================================================
+
+Prometheus instrumentation library for JVM applications
+Copyright 2012-2015 The Prometheus Authors
+
+This product includes software developed at
+Boxever Ltd. (http://www.boxever.com/).
+
+This product includes software developed at
+SoundCloud Ltd. (http://soundcloud.com/).
+
+This product includes software developed as part of the
+Ocelli project by Netflix Inc. (https://github.com/Netflix/ocelli/).
+
 Additional upstream notices for bundled dependencies.
 
 
 ========================================================================
-Netty 4.1.139.Final / upstream NOTICE.txt
+Netty 4.2.20.Final / upstream NOTICE.txt
 ========================================================================
 
 The Netty Project
@@ -2128,8 +2457,23 @@ decompression for Java., which can be obtained at:
   * HOMEPAGE:
     * https://github.com/hyperxpro/Brotli4j
 
+This product is statically linked against Quiche.
+
+ * LICENSE:
+    * license/LICENSE.quiche.txt (BSD2)
+  * HOMEPAGE:
+    * https://github.com/cloudflare/quiche
+
+
+This product is statically linked against boringssl.
+
+  * LICENSE
+    * license/LICENSE.boringssl.txt (Apache License 2.0)
+  * HOMEPAGE:
+    * https://boringssl.googlesource.com/boringssl/
+
 ========================================================================
-Netty 4.1.139.Final / upstream license/NOTICE.harmony.txt
+Netty 4.2.20.Final / upstream license/NOTICE.harmony.txt
 ========================================================================
 
 Apache Harmony
@@ -2162,4 +2506,3 @@ Swagger UI 5.32.2 / upstream NOTICE
 
 swagger-ui
 Copyright 2020-2021 SmartBear Software Inc.
-

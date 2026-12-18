@@ -22,6 +22,7 @@ import com.google.common.collect.Lists;
 import io.modelcontextprotocol.server.McpAsyncServer;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpServerFeatures.AsyncToolSpecification;
+import io.modelcontextprotocol.server.McpSyncServerExchange;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpServerSession;
 import org.apache.shenyu.plugin.mcp.server.callback.ShenyuToolCallback;
@@ -29,13 +30,18 @@ import org.apache.shenyu.plugin.mcp.server.definition.ShenyuToolDefinition;
 import org.apache.shenyu.plugin.mcp.server.transport.ShenyuSseServerTransportProvider;
 import org.apache.shenyu.plugin.mcp.server.transport.ShenyuStreamableHttpServerTransportProvider;
 import org.apache.shenyu.plugin.mcp.server.transport.McpSessionPolicy;
+import org.apache.shenyu.plugin.mcp.server.transport.McpOriginPolicy;
+import org.springframework.http.HttpHeaders;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.ai.mcp.McpToolUtils;
+import org.springframework.ai.chat.model.ToolContext;
+import org.springframework.ai.util.json.JsonParser;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.stereotype.Component;
 import org.springframework.util.AntPathMatcher;
 import org.springframework.web.reactive.function.server.HandlerFunction;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.time.Duration;
 import java.util.Collections;
@@ -86,6 +92,8 @@ public class ShenyuMcpServerManager implements AutoCloseable {
 
     private final McpSessionPolicy sessionPolicy;
 
+    private final McpOriginPolicy originPolicy;
+
     private boolean closed;
 
     /**
@@ -127,8 +135,30 @@ public class ShenyuMcpServerManager implements AutoCloseable {
      * @param sessionPolicy per-transport capacity and idle policy
      */
     public ShenyuMcpServerManager(final String corsAllowedHeaders, final McpSessionPolicy sessionPolicy) {
+        this(corsAllowedHeaders, sessionPolicy, McpOriginPolicy.NO_BROWSER_ORIGINS);
+    }
+
+    /**
+     * Create a manager with explicit browser origins and session limits.
+     *
+     * @param corsAllowedHeaders configured CORS headers
+     * @param sessionPolicy per-transport session limits
+     * @param originPolicy trusted MCP origins
+     */
+    public ShenyuMcpServerManager(final String corsAllowedHeaders, final McpSessionPolicy sessionPolicy, final McpOriginPolicy originPolicy) {
+        this.originPolicy = Objects.requireNonNull(originPolicy);
         this.corsAllowedHeaders = corsAllowedHeaders;
         this.sessionPolicy = Objects.requireNonNull(sessionPolicy);
+    }
+
+    /**
+     * Check the MCP origin before reading the request or binding a session.
+     *
+     * @param headers request headers
+     * @return whether this origin must be rejected
+     */
+    public boolean rejectsOrigin(final HttpHeaders headers) {
+        return originPolicy.rejects(headers);
     }
 
     /**
@@ -289,6 +319,7 @@ public class ShenyuMcpServerManager implements AutoCloseable {
                 .objectMapper(objectMapper)
                 .endpoint(originalUri)
                 .allowedHeaders(corsAllowedHeaders)
+                .originPolicy(originPolicy)
                 .sessionPolicy(sessionPolicy)
                 .build();
 
@@ -429,14 +460,12 @@ public class ShenyuMcpServerManager implements AutoCloseable {
         McpAsyncServer sharedServer = sharedServerMap.get(normalizedPath);
         if (Objects.nonNull(sharedServer)) {
             try {
-                for (AsyncToolSpecification asyncToolSpecification : McpToolUtils.toAsyncToolSpecifications(shenyuToolCallback)) {
-                    // Bound the wait for the shared MCP server.
-                    sharedServer.addTool(asyncToolSpecification)
-                            .timeout(TOOL_OPERATION_TIMEOUT)
-                            .doOnSuccess(v -> LOG.debug("Successfully added tool '{}' to server for path: {}", name, normalizedPath))
-                            .doOnError(e -> LOG.error("Failed to add tool '{}' to server for path: {}: {}", name, normalizedPath, e.getMessage()))
-                            .block();
-                }
+                // Bound the wait for the shared MCP server.
+                sharedServer.addTool(toolSpecification(shenyuToolCallback))
+                        .timeout(TOOL_OPERATION_TIMEOUT)
+                        .doOnSuccess(v -> LOG.debug("Successfully added tool '{}' to server for path: {}", name, normalizedPath))
+                        .doOnError(e -> LOG.error("Failed to add tool '{}' to server for path: {}: {}", name, normalizedPath, e.getMessage()))
+                        .block();
 
                 Set<String> protocols = getSupportedProtocols(normalizedPath);
                 LOG.info("Added tool '{}' to shared server for path: {} (available across protocols: {})",
@@ -448,6 +477,24 @@ public class ShenyuMcpServerManager implements AutoCloseable {
         } else {
             LOG.warn("No shared server found for path: {}", normalizedPath);
         }
+    }
+
+    private static AsyncToolSpecification toolSpecification(final ShenyuToolCallback callback) {
+        ToolDefinition definition = callback.getToolDefinition();
+        McpSchema.Tool tool = McpSchema.Tool.builder()
+                .name(definition.name())
+                .description(definition.description())
+                .inputSchema(JsonParser.fromJson(definition.inputSchema(), McpSchema.JsonSchema.class))
+                .build();
+        return new AsyncToolSpecification(tool, (exchange, request) -> Mono.fromCallable(() -> {
+            try {
+                ToolContext context = new ToolContext(Map.of("exchange", new McpSyncServerExchange(exchange)));
+                String result = callback.call(JsonParser.toJson(request.arguments()), context);
+                return McpSchema.CallToolResult.builder().addTextContent(result).isError(false).build();
+            } catch (Exception e) {
+                return McpSchema.CallToolResult.builder().addTextContent("Tool execution failed").isError(true).build();
+            }
+        }).subscribeOn(Schedulers.boundedElastic()));
     }
 
     /**

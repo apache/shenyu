@@ -377,9 +377,9 @@ class AiProxyPluginTest {
                 "X-Hop", List.of("remove"), "Transfer-Encoding", List.of("chunked"), "X-End", List.of("keep")), Flux.just(bytes("ok")))));
         StepVerifier.create(execute(plugin)).verifyComplete();
         assertEquals("keep", exchange.getResponse().getHeaders().getFirst("X-End"));
-        assertFalse(exchange.getResponse().getHeaders().containsKey("Connection"));
-        assertFalse(exchange.getResponse().getHeaders().containsKey("X-Hop"));
-        assertFalse(exchange.getResponse().getHeaders().containsKey("Transfer-Encoding"));
+        assertFalse(exchange.getResponse().getHeaders().containsHeader("Connection"));
+        assertFalse(exchange.getResponse().getHeaders().containsHeader("X-Hop"));
+        assertFalse(exchange.getResponse().getHeaders().containsHeader("Transfer-Encoding"));
     }
 
     @Test

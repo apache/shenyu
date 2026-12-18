@@ -687,7 +687,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
             return 0L;
         }
         long headerSize = 0L;
-        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+        for (Map.Entry<String, List<String>> entry : headers.headerSet()) {
             // Uses UTF-8 byte counting conservatively across HTTP/1.1 and HTTP/2 without protocol branching.
             int nameSize = entry.getKey().getBytes(StandardCharsets.UTF_8).length;
             List<String> values = entry.getValue();

@@ -70,6 +70,7 @@ public final class MockRequestHeaderMigrationTest {
                     .header("{\"X-Legacy\":\"汉字\"}").body("legacy-body").dateCreated(time).dateUpdated(time).build();
             mapper.insert(record);
 
+            statement.execute("CREATE TABLE SHENYU_LOCK (LOCK_KEY CHAR(36), REGION VARCHAR(100), CLIENT_ID CHAR(36), CREATED_DATE TIMESTAMP NOT NULL, PRIMARY KEY (LOCK_KEY, REGION))");
             statement.execute("CREATE TABLE selector (loged INT, handle VARCHAR(1024))");
             statement.execute("CREATE TABLE dashboard_user (id VARCHAR(128))");
             statement.execute("CREATE TABLE rule (loged INT, handle VARCHAR(1024))");

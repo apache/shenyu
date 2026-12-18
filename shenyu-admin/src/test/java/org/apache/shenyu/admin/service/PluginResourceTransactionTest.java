@@ -24,7 +24,7 @@ import org.apache.shenyu.admin.model.entity.PluginDO;
 import org.apache.shenyu.admin.model.event.plugin.PluginCreatedEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -48,7 +48,7 @@ public final class PluginResourceTransactionTest extends AbstractSpringIntegrati
     @Resource
     private JdbcTemplate jdbcTemplate;
 
-    @SpyBean
+    @MockitoSpyBean
     private ResourceMapper resourceMapper;
 
     private String resourceId;

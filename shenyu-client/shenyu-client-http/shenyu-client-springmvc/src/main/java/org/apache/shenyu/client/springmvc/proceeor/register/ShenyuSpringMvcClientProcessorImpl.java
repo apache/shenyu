@@ -21,6 +21,8 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.client.core.register.ApiBean;
 import org.apache.shenyu.client.core.register.matcher.BaseAnnotationApiProcessor;
 import org.apache.shenyu.client.springmvc.annotation.ShenyuSpringMvcClient;
+import org.apache.shenyu.client.springmvc.annotation.SpringMvcPaths;
+import org.springframework.web.bind.annotation.RequestMapping;
 
 import java.util.Objects;
 
@@ -34,12 +36,13 @@ public class ShenyuSpringMvcClientProcessorImpl extends BaseAnnotationApiProcess
     
     @Override
     public void process(final ApiBean apiBean, final ShenyuSpringMvcClient annotation) {
-        apiBean.setBeanPath(annotation.path()[0]);
+        String path = SpringMvcPaths.resolve(annotation, apiBean.getAnnotation(RequestMapping.class)).stream().findFirst().orElse("");
+        apiBean.setBeanPath(path);
         apiBean.addProperties("desc", annotation.desc());
         if (StringUtils.isNotBlank(apiBean.getPropertiesValue("rule"))) {
             apiBean.addProperties("rule", annotation.ruleName());
         }
-        apiBean.addProperties("value", annotation.value()[0]);
+        apiBean.addProperties("value", path);
         apiBean.addProperties(ApiBean.ENABLED_PROPERTY, Objects.toString(annotation.enabled()));
         apiBean.addProperties("registerMetaData", Objects.toString(annotation.registerMetaData()));
         if (!annotation.registerMetaData()) {
@@ -55,10 +58,11 @@ public class ShenyuSpringMvcClientProcessorImpl extends BaseAnnotationApiProcess
     
     @Override
     public void process(final ApiBean.ApiDefinition definition, final ShenyuSpringMvcClient annotation) {
-        definition.setMethodPath(annotation.path()[0]);
+        String path = SpringMvcPaths.resolve(annotation, definition.getAnnotation(RequestMapping.class)).stream().findFirst().orElse("");
+        definition.setMethodPath(path);
         definition.addProperties("desc", annotation.desc());
         definition.addProperties("rule", annotation.ruleName());
-        definition.addProperties("value", annotation.value()[0]);
+        definition.addProperties("value", path);
         definition.addProperties(ApiBean.ENABLED_PROPERTY, Objects.toString(annotation.enabled()));
         definition.addProperties("registerMetaData", Objects.toString(annotation.registerMetaData()));
         if (!annotation.registerMetaData()) {

@@ -79,9 +79,9 @@ work (#8350); a session capacity/idle limit does not bound each output queue.
 
 ## SDK compatibility and rollback
 
-The parent BOM selects MCP Java SDK `0.18.3` with Spring AI `1.1.8` and Spring
-Boot `3.5.16` on Java 17 or later. Keep the SDK and its JSON and WebFlux
-modules aligned. Protocol versions are negotiated by each transport independently.
+The parent BOM selects MCP Java SDK `1.1.5` with Spring AI `1.1.8` and Spring
+Boot `4.2.0` on Java 17 or later. Keep mcp-core and mcp-json-jackson2 aligned.
+ShenYu provides the WebFlux transports. Protocol versions are negotiated by each transport independently.
 
 - Tool callbacks read the ID through `McpSyncServerExchange.sessionId()`.
   The existing `McpSessionHelper.getSession(...)` method returns a concrete

@@ -23,7 +23,10 @@ import org.apache.shenyu.client.core.register.ClientRegisterConfig;
 import org.apache.shenyu.client.core.register.ClientRegisterConfigImpl;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.register.common.config.ShenyuClientConfig;
+import org.apache.shenyu.client.springmvc.annotation.ShenyuGetMapping;
+import org.apache.shenyu.client.springmvc.annotation.ShenyuRequestMapping;
 import org.apache.shenyu.client.springmvc.annotation.ShenyuSpringMvcClient;
+import org.apache.shenyu.client.springmvc.proceeor.register.ShenyuSpringMvcClientProcessorImpl;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.register.client.api.ShenyuClientRegisterRepository;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
@@ -33,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -66,6 +70,27 @@ public class SpringMvcApiMetaRegisterTest {
         beansExtractor.addSupportedApiDefinitionAnnotations(ShenyuSpringMvcClient.class);
     }
     
+    @Test
+    void composedPathsReachRegistration() throws Exception {
+        ApiBean bean = createSimpleApiBean(ComposedController.class);
+        new ShenyuSpringMvcClientProcessorImpl().process(bean);
+        assertThat(bean.getBeanPath(), equalTo("/orders"));
+        assertThat(bean.getPropertiesValue("value"), equalTo("/orders"));
+        ApiBean.ApiDefinition method = bean.getApiDefinitions().get(0);
+        assertThat(method.getMethodPath(), equalTo("/by-id"));
+        assertThat(method.getPropertiesValue("value"), equalTo("/by-id"));
+        springMvcApiMetaRegister.register(bean);
+        assertThat(collectSortedPaths(), equalTo(List.of(
+                "/testContext/orders/by-id", "/testContext/orders/by-name",
+                "/testContext/purchases/by-id", "/testContext/purchases/by-name")));
+    }
+
+    @Test
+    void standaloneClientDoesNotExposeRoutes() throws Exception {
+        assertThat(AnnotatedElementUtils.findMergedAnnotation(ClientOnly.class, RequestMapping.class), nullValue());
+        assertThat(AnnotatedElementUtils.findMergedAnnotation(ClientOnly.class.getMethod("hidden"), RequestMapping.class), nullValue());
+    }
+
     @Test
     void testAnnotatedClass() throws Exception {
         
@@ -151,6 +176,21 @@ public class SpringMvcApiMetaRegisterTest {
                 "/testContext/legacy/foo",
                 "/testContext/v1/bar",
                 "/testContext/v1/foo")));
+    }
+
+    @Test
+    void directClientAliasesPreserveExplicitGatewayPaths() throws Exception {
+        ApiBean bean = createSimpleApiBean(TestApiBeanShenyuMultiPath.class);
+        ShenyuSpringMvcClient client = bean.getAnnotation(ShenyuSpringMvcClient.class);
+        assertThat(client.value(), equalTo(new String[]{"/v1", "/legacy"}));
+        assertThat(client.path(), equalTo(client.value()));
+        ApiBean.ApiDefinition method = bean.getApiDefinitions().get(0);
+        ShenyuSpringMvcClient methodClient = method.getAnnotation(ShenyuSpringMvcClient.class);
+        assertThat(methodClient.path(), equalTo(new String[]{"/foo", "/bar"}));
+        assertThat(methodClient.value(), equalTo(methodClient.path()));
+        new ShenyuSpringMvcClientProcessorImpl().process(bean);
+        assertThat(bean.getBeanPath(), equalTo("/v1"));
+        assertThat(method.getMethodPath(), equalTo("/foo"));
     }
 
     @Test
@@ -303,7 +343,7 @@ public class SpringMvcApiMetaRegisterTest {
     static class TestApiBeanShenyuMultiPath {
         
         @RequestMapping("/nativeMethod")
-        @ShenyuSpringMvcClient({"/foo", "/bar"})
+        @ShenyuSpringMvcClient(path = {"/foo", "/bar"})
         public String testMethod() {
             return "";
         }
@@ -385,5 +425,22 @@ public class SpringMvcApiMetaRegisterTest {
             return RpcTypeEnum.HTTP;
         }
     }
-    
+
+    @RestController
+    @ShenyuRequestMapping({"/orders", "/purchases"})
+    static class ComposedController {
+
+        @ShenyuGetMapping(path = {"/by-id", "/by-name"})
+        public String get() {
+            return "";
+        }
+    }
+
+    @ShenyuSpringMvcClient("/private")
+    static class ClientOnly {
+
+        @ShenyuSpringMvcClient("/hidden")
+        public void hidden() {
+        }
+    }
 }

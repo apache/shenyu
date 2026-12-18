@@ -20,16 +20,15 @@ package org.apache.shenyu.bootstrap;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.config.YamlPropertiesFactoryBean;
-import org.springframework.boot.autoconfigure.web.ServerProperties;
-import org.springframework.boot.autoconfigure.web.reactive.WebFluxProperties;
-import org.springframework.boot.autoconfigure.web.reactive.WebSessionIdResolverAutoConfiguration;
-import org.springframework.boot.context.properties.bind.Binder;
-import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
+import org.springframework.boot.web.context.reactive.AnnotationConfigReactiveWebApplicationContext;
+import org.springframework.boot.webflux.autoconfigure.WebSessionIdResolverAutoConfiguration;
+import org.springframework.core.env.PropertiesPropertySource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.server.reactive.ReactorHttpHandlerAdapter;
 import org.springframework.web.server.adapter.HttpWebHandlerAdapter;
 import org.springframework.web.server.session.DefaultWebSessionManager;
+import org.springframework.web.server.session.WebSessionIdResolver;
 import reactor.core.publisher.Mono;
 import reactor.netty.DisposableServer;
 import reactor.netty.http.client.HttpClient;
@@ -55,7 +54,7 @@ class GatewaySessionCookieTest {
 
     @Test
     void testBackendSessionCookieSurvivesGatewaySessionAccess() {
-        Tuple2<List<String>, String> response = request(serverProperties(null), "SESSION=backend-session", false);
+        Tuple2<List<String>, String> response = request(sessionIdResolver(null), "SESSION=backend-session", false);
 
         assertEquals("backend-session", response.getT2());
         assertTrue(response.getT1().stream().anyMatch(cookie -> cookie.startsWith("SESSION=backend-renewed")));
@@ -64,7 +63,7 @@ class GatewaySessionCookieTest {
 
     @Test
     void testExpiredGatewaySessionOnlyClearsGatewayCookie() {
-        Tuple2<List<String>, String> response = request(serverProperties(null),
+        Tuple2<List<String>, String> response = request(sessionIdResolver(null),
                 "SHENYU_SESSION=expired-gateway; SESSION=backend-session", false);
 
         assertEquals("backend-session", response.getT2());
@@ -74,7 +73,7 @@ class GatewaySessionCookieTest {
 
     @Test
     void testNewGatewaySessionUsesItsOwnCookie() {
-        Tuple2<List<String>, String> response = request(serverProperties(null), "SESSION=backend-session", true);
+        Tuple2<List<String>, String> response = request(sessionIdResolver(null), "SESSION=backend-session", true);
 
         assertEquals("backend-session", response.getT2());
         assertTrue(response.getT1().stream().anyMatch(cookie -> cookie.startsWith("SHENYU_SESSION=") && !cookie.contains("Max-Age=0")));
@@ -82,7 +81,7 @@ class GatewaySessionCookieTest {
 
     @Test
     void testExplicitCookieNameOverrideIsHonored() {
-        Tuple2<List<String>, String> response = request(serverProperties("CUSTOM_GATEWAY_SESSION"), "SESSION=backend-session", true);
+        Tuple2<List<String>, String> response = request(sessionIdResolver("CUSTOM_GATEWAY_SESSION"), "SESSION=backend-session", true);
 
         assertTrue(response.getT1().stream().anyMatch(cookie -> cookie.startsWith("CUSTOM_GATEWAY_SESSION=")));
         assertFalse(response.getT1().stream().anyMatch(cookie -> cookie.startsWith("SHENYU_SESSION=")));
@@ -90,24 +89,29 @@ class GatewaySessionCookieTest {
 
     @Test
     void testLegacySharedNameReproducesBackendSessionDeletion() {
-        Tuple2<List<String>, String> response = request(serverProperties("SESSION"), "SESSION=backend-session", false);
+        Tuple2<List<String>, String> response = request(sessionIdResolver("SESSION"), "SESSION=backend-session", false);
 
         assertTrue(response.getT1().stream().anyMatch(cookie -> cookie.startsWith("SESSION=;") && cookie.contains("Max-Age=0")));
     }
 
-    private ServerProperties serverProperties(final String cookieName) {
+    private WebSessionIdResolver sessionIdResolver(final String cookieName) {
         YamlPropertiesFactoryBean yaml = new YamlPropertiesFactoryBean();
         yaml.setResources(new ClassPathResource("application.yml"));
         Properties properties = Objects.requireNonNull(yaml.getObject());
         if (Objects.nonNull(cookieName)) {
             properties.setProperty("server.reactive.session.cookie.name", cookieName);
         }
-        return new Binder(new MapConfigurationPropertySource(properties)).bind("server", ServerProperties.class).get();
+        try (AnnotationConfigReactiveWebApplicationContext context = new AnnotationConfigReactiveWebApplicationContext()) {
+            context.getEnvironment().getPropertySources().addFirst(new PropertiesPropertySource("bootstrap", properties));
+            context.register(WebSessionIdResolverAutoConfiguration.class);
+            context.refresh();
+            return context.getBean(WebSessionIdResolver.class);
+        }
     }
 
-    private Tuple2<List<String>, String> request(final ServerProperties properties, final String cookies, final boolean startSession) {
+    private Tuple2<List<String>, String> request(final WebSessionIdResolver resolver, final String cookies, final boolean startSession) {
         DefaultWebSessionManager sessions = new DefaultWebSessionManager();
-        sessions.setSessionIdResolver(new WebSessionIdResolverAutoConfiguration(properties, new WebFluxProperties()).webSessionIdResolver());
+        sessions.setSessionIdResolver(resolver);
         HttpWebHandlerAdapter handler = new HttpWebHandlerAdapter(exchange -> exchange.getSession().flatMap(session -> {
             if (startSession) {
                 session.getAttributes().put("gateway-authentication", "active");

@@ -216,3 +216,9 @@ comment on column NAMESPACE_USER_ROLE.date_updated
 -- Optional Divide response-body idle interval in milliseconds.
 INSERT INTO plugin_handle (ID, PLUGIN_ID, FIELD, LABEL, DATA_TYPE, TYPE, SORT, EXT_OBJ)
 VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}');
+
+-- Stop all Admin instances before upgrading. Spring Integration 7 stores the expiry in UTC.
+-- Retain existing lock keys but mark their former owners' leases as expired.
+ALTER TABLE SHENYU_LOCK ADD (EXPIRED_AFTER TIMESTAMP);
+UPDATE SHENYU_LOCK SET EXPIRED_AFTER = TIMESTAMP '1970-01-01 00:00:00' WHERE EXPIRED_AFTER IS NULL;
+ALTER TABLE SHENYU_LOCK MODIFY (EXPIRED_AFTER NOT NULL);

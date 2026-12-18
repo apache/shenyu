@@ -29,7 +29,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.boot.web.server.WebServer;
-import org.springframework.boot.web.context.WebServerInitializedEvent;
+import org.springframework.boot.web.server.context.WebServerInitializedEvent;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.mockito.Mockito.lenient;
@@ -79,10 +79,10 @@ public final class ApplicationStartListenerTest {
 
     @Test
     void testIgnoresManagementServerEvent() {
-        final org.springframework.boot.web.servlet.context.ServletWebServerInitializedEvent servletEvent =
-                mock(org.springframework.boot.web.servlet.context.ServletWebServerInitializedEvent.class);
-        final org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext managementContext =
-                mock(org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext.class);
+        final org.springframework.boot.web.server.servlet.context.ServletWebServerInitializedEvent servletEvent =
+                mock(org.springframework.boot.web.server.servlet.context.ServletWebServerInitializedEvent.class);
+        final org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext managementContext =
+                mock(org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext.class);
         lenient().when(servletEvent.getWebServer()).thenReturn(webServer);
         when(servletEvent.getApplicationContext()).thenReturn(managementContext);
         when(managementContext.getServerNamespace()).thenReturn("management");

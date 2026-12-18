@@ -224,8 +224,8 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
     private Mono<Optional<AiResponseCacheScope>> cacheScope(final ServerWebExchange exchange, final SelectorData selector, final RuleData rule) {
         if (Objects.isNull(cacheScopeResolver) || !org.springframework.http.HttpMethod.POST.equals(exchange.getRequest().getMethod())
                 || !exchange.getRequest().getCookies().isEmpty()
-                || exchange.getRequest().getHeaders().containsKey("Cache-Control")
-                || exchange.getRequest().getHeaders().containsKey("Pragma")) {
+                || exchange.getRequest().getHeaders().containsHeader("Cache-Control")
+                || exchange.getRequest().getHeaders().containsHeader("Pragma")) {
             return Mono.just(Optional.empty());
         }
         return Mono.defer(() -> cacheScopeResolver.resolve(exchange, selector.getId(), rule.getId()))
