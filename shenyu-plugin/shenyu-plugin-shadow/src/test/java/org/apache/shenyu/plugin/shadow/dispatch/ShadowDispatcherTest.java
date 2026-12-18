@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.web.reactive.function.client.WebClient;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -95,12 +96,19 @@ public final class ShadowDispatcherTest {
 
     private final HoldingResponseTransformer holdingTransformer = new HoldingResponseTransformer(shadowRelease);
 
+    private final WebClient webClient = ShadowWebClientFactory.create();
+
     private WireMockServer server;
 
     @BeforeEach
     public void setUp() {
         server = new WireMockServer(options().dynamicPort().extensions(holdingTransformer));
         server.start();
+        // Keep lazy HTTP client and WireMock initialization outside the shadow request timeout.
+        String warmupPath = "/warmup";
+        server.stubFor(get(urlEqualTo(warmupPath)).willReturn(aResponse().withStatus(204)));
+        webClient.get().uri(server.baseUrl() + warmupPath).retrieve().toBodilessEntity().block(Duration.ofSeconds(10));
+        server.resetAll();
     }
 
     @AfterEach
@@ -264,7 +272,7 @@ public final class ShadowDispatcherTest {
     }
 
     private ShadowDispatcher dispatcher(final ShadowHandle handle, final RecordingReporter reporter) {
-        return new ShadowDispatcher(ShadowWebClientFactory.create(), handle, "selector_rule", reporter);
+        return new ShadowDispatcher(webClient, handle, "selector_rule", reporter);
     }
 
     private ShadowHandle handle() {

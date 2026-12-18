@@ -108,8 +108,25 @@ public class Resilience4JPlugin extends AbstractShenyuPlugin {
                                                      final ServerWebExchange exchange, final String uri) {
         return throwable -> executor.fallback(exchange, UriUtils.createUri(uri), throwable).doFinally(monoV -> {
             final Consumer<HttpStatusCode> consumer = exchange.getAttribute(Constants.METRICS_RESILIENCE4J);
-            Optional.ofNullable(consumer).ifPresent(c -> c.accept(exchange.getResponse().getStatusCode()));
+            Optional.ofNullable(consumer).ifPresent(c -> c.accept(observedStatus(exchange, throwable)));
         });
+    }
+
+    /**
+     * The status the METRICS_RESILIENCE4J callback observes for a failed request.
+     * {@link #combined} clears the response status before throwing, so fall back to the
+     * status carried by the thrown {@link HttpStatusCodeException} when the response has none.
+     *
+     * @param exchange the exchange
+     * @param throwable the failure that triggered the fallback
+     * @return the observed status, or null when unknown
+     */
+    private static HttpStatusCode observedStatus(final ServerWebExchange exchange, final Throwable throwable) {
+        HttpStatusCode status = exchange.getResponse().getStatusCode();
+        if (Objects.isNull(status) && throwable instanceof HttpStatusCodeException) {
+            return ((HttpStatusCodeException) throwable).getStatusCode();
+        }
+        return status;
     }
 
     @Override
