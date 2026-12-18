@@ -32,11 +32,23 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -52,8 +64,9 @@ public final class RuleDataRefreshTest {
 
     @BeforeEach
     @AfterEach
-    void clearRuleSnapshot() {
+    void clearSnapshots() {
         AbstractDataRefresh.GROUP_CACHE.remove(ConfigGroupEnum.RULE);
+        AbstractDataRefresh.GROUP_CACHE.remove(ConfigGroupEnum.SELECTOR);
     }
 
     @Test
@@ -130,6 +143,60 @@ public final class RuleDataRefreshTest {
         assertTrue(factory.executor(snapshot("empty", 1, Collections.emptyList())));
 
         verify(subscriber).applyRuleDataSnapshot(namespace, Collections.emptyList());
+    }
+
+    @Test
+    public void testConcurrentRuleSnapshotsApplyInVersionOrderWithoutBlockingOtherGroups() throws Exception {
+        final PluginDataSubscriber subscriber = mock(PluginDataSubscriber.class);
+        final String namespace = Constants.SYS_DEFAULT_NAMESPACE_ID;
+        final DataRefreshFactory factory = new DataRefreshFactory(subscriber, List.of(), List.of(), List.of(), List.of(), List.of(), namespace);
+        final CountDownLatch applying = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        final CountDownLatch started = new CountDownLatch(1);
+        final List<String> applied = new CopyOnWriteArrayList<>();
+        doAnswer(invocation -> {
+            final List<RuleData> rows = invocation.getArgument(1);
+            final String name = rows.get(0).getName();
+            if ("older".equals(name)) {
+                applying.countDown();
+                assertTrue(release.await(10, TimeUnit.SECONDS));
+            }
+            applied.add(name);
+            return null;
+        }).when(subscriber).applyRuleDataSnapshot(eq(namespace), anyList());
+
+        final JsonObject older = snapshot("v2", 2, List.of(rule("older")));
+        final JsonObject newer = snapshot("v3", 3, List.of(rule("newer")));
+        final JsonObject selectors = new JsonObject();
+        selectors.add(ConfigGroupEnum.SELECTOR.name(), GsonUtils.getGson().toJsonTree(new ConfigData<>("selectors", 1, List.of())));
+        final ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            final Future<Boolean> first = executor.submit(() -> factory.executor(older));
+            assertTrue(applying.await(5, TimeUnit.SECONDS));
+            assertTrue(executor.submit(() -> factory.executor(selectors)).get(2, TimeUnit.SECONDS));
+            final Future<Boolean> second = executor.submit(() -> {
+                started.countDown();
+                return factory.executor(newer);
+            });
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class, () -> second.get(500, TimeUnit.MILLISECONDS));
+            assertThat(factory.cacheConfigData(ConfigGroupEnum.RULE).getMd5(), is("v2"));
+            release.countDown();
+            assertTrue(first.get(5, TimeUnit.SECONDS));
+            assertTrue(second.get(5, TimeUnit.SECONDS));
+            assertThat(factory.cacheConfigData(ConfigGroupEnum.RULE).getMd5(), is("v3"));
+            assertFalse(factory.executor(newer));
+            assertFalse(factory.executor(older));
+            assertThat(applied, is(List.of("older", "newer")));
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private RuleData rule(final String name) {
+        return RuleData.builder().id("orders").name(name).selectorId("selector").pluginName("divide").namespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID).build();
     }
 
     private JsonObject snapshot(final String digest, final long timestamp, final List<RuleData> data) {

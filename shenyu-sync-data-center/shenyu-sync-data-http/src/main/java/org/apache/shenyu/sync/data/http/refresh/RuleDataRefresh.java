@@ -70,6 +70,18 @@ public class RuleDataRefresh extends AbstractDataRefresh<RuleData> {
     }
 
     @Override
+    public Boolean refresh(final JsonObject data) {
+        // The factory visits every group, so unrelated responses must not wait for rule callbacks.
+        if (!data.has(ConfigGroupEnum.RULE.name())) {
+            return false;
+        }
+        // Keep version selection and synchronous application in the same order across Admin polls.
+        synchronized (this) {
+            return super.refresh(data);
+        }
+    }
+
+    @Override
     protected void refresh(final List<RuleData> data) {
         pluginDataSubscriber.applyRuleDataSnapshot(namespaceId, Objects.isNull(data) ? Collections.emptyList() : data);
     }
