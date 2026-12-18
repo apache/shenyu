@@ -88,12 +88,25 @@ function isClosedPullRequest(pullRequest) {
     return pullRequest.state === 'closed';
 }
 
+function isWriteCapability(access) {
+    if (!access || typeof access !== 'object') {
+        return false;
+    }
+    const flags = access.user?.permissions;
+    if (flags && typeof flags === 'object') {
+        return flags.admin === true || flags.maintain === true || flags.push === true;
+    }
+    const role = String(access.role_name ?? access.user?.role_name ?? '').toLowerCase();
+    const perm = String(access.permission ?? '').toLowerCase();
+    return ['write', 'maintain', 'admin'].includes(perm) || ['write', 'maintain', 'admin'].includes(role);
+}
+
 async function hasWritePermission(context, github) {
     const {data: access} = await github.rest.repos.getCollaboratorPermissionLevel({
         ...context.repo,
         username: context.payload.comment.user.login,
     });
-    return ['write', 'maintain', 'admin'].includes(access.permission);
+    return isWriteCapability(access);
 }
 
 async function authorize(pullRequest, context, github) {
