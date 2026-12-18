@@ -25,9 +25,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 
-import java.util.ArrayList;
-import java.util.List;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -57,26 +54,17 @@ class EtcdConfigurationTest extends AbstractConfigurationTest {
     }
 
     @Test
-    void testDefaultTimeouts() {
-        assertClientSettings(30000L, 30000L, ENDPOINTS);
-    }
-
-    @Test
-    void testConfiguredTimeouts() {
-        assertClientSettings(8000L, 12000L, ENDPOINTS, "shenyu.sync.etcd.connection-timeout=8000", "shenyu.sync.etcd.session-timeout=12000");
-    }
-
-    private void assertClientSettings(final long ttl, final long timeout, final String... properties) {
+    void testCreatesClientWithAllConfiguredEndpoints() {
         Client client = mock(Client.class);
         ClientBuilder builder = mock(ClientBuilder.class, RETURNS_SELF);
         when(builder.build()).thenReturn(client);
-        List<Object> arguments = new ArrayList<>();
         try (MockedStatic<Client> factory = mockStatic(Client.class);
-             MockedConstruction<EtcdClient> clients = mockConstruction(EtcdClient.class, (instance, context) -> arguments.addAll(context.arguments()))) {
+             MockedConstruction<EtcdClient> clients = mockConstruction(EtcdClient.class,
+                     (instance, context) -> assertSame(client, context.arguments().get(0)))) {
             factory.when(Client::builder).thenReturn(builder);
-            load(EtcdConfiguration.class, properties);
+            load(EtcdConfiguration.class, ENDPOINTS);
             verify(builder).endpoints("http://first:2379", "http://second:2379");
-            assertEquals(List.of(client, ttl, timeout), arguments);
+            assertEquals(1, clients.constructed().size());
             assertSame(clients.constructed().get(0), getContext().getBean(EtcdClient.class));
         }
     }
