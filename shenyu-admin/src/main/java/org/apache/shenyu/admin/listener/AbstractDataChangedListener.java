@@ -210,15 +210,24 @@ public abstract class AbstractDataChangedListener implements DataChangedListener
      */
     protected void afterPluginChanged(final List<PluginData> changed, final DataEventTypeEnum eventType, final String namespaceId) {
         // When AI Proxy plugin is synchronized, also refresh proxy apikey cache so it is included in the same sync cycle
-        if (CollectionUtils.isEmpty(changed)) {
-            return;
-        }
-        boolean containsAiProxy = changed.stream()
-                .filter(Objects::nonNull)
-                .anyMatch(p -> StringUtils.equalsIgnoreCase(p.getName(), PluginEnum.AI_PROXY.getName()));
-        if (containsAiProxy) {
+        if (containsAiProxyPlugin(changed)) {
             this.refreshCache(ConfigGroupEnum.AI_PROXY_API_KEY, namespaceId, () -> this.updateAiProxyApiKeyCache(namespaceId));
         }
+    }
+
+    /**
+     * Whether the changed plugins contain AI Proxy.
+     *
+     * @param changed the changed plugins
+     * @return true when AI Proxy is present
+     */
+    protected boolean containsAiProxyPlugin(final List<PluginData> changed) {
+        if (CollectionUtils.isEmpty(changed)) {
+            return false;
+        }
+        return changed.stream()
+                .filter(Objects::nonNull)
+                .anyMatch(p -> StringUtils.equalsIgnoreCase(p.getName(), PluginEnum.AI_PROXY.getName()));
     }
 
     @Override
