@@ -19,11 +19,21 @@ package org.apache.shenyu.web.observation;
 
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.dto.RuleData;
+import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.enums.SelectorTypeEnum;
 import org.apache.shenyu.common.metrics.PluginObservationEvent;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
+import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
+import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.web.handler.ShenyuWebHandler;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
@@ -193,6 +203,47 @@ class PluginObservationManagerTest {
     }
 
     @Test
+    void realBasePluginMatchingDecisionFlowsThroughRegisteredAdapter() throws Exception {
+        ConfigurableApplicationContext context = Mockito.mock(ConfigurableApplicationContext.class);
+        Mockito.when(context.getBean(ShenyuConfig.class)).thenReturn(new ShenyuConfig());
+        SpringBeanUtils.getInstance().setApplicationContext(context);
+        BaseDataCache.getInstance().cachePluginData(PluginData.builder().name("SHENYU").enabled(true).build());
+        BaseDataCache.getInstance().cacheSelectData(SelectorData.builder().id("s1").pluginName("SHENYU")
+                .enabled(true).matchRestful(false).logged(true)
+                .type(SelectorTypeEnum.FULL_FLOW.getCode()).continued(true).sort(1).build());
+        BaseDataCache.getInstance().cacheRuleData(RuleData.builder().id("r1").pluginName("SHENYU").selectorId("s1")
+                .enabled(true).logged(true).matchRestful(false).sort(1).build());
+        List<PluginObservationEvent> events = new CopyOnWriteArrayList<>();
+        CountDownLatch matchingExported = new CountDownLatch(1);
+        try (var observer = new PluginObservationManager(32, 1, 128, 1048576, event -> {
+            events.add(event);
+            if (event.kind() == PluginObservationEvent.Kind.MATCHING) {
+                matchingExported.countDown();
+            }
+        })) {
+            ShenyuWebHandler handler = handler(observer, new MatchingPlugin());
+            MockServerWebExchange exchange = exchange();
+            exchange.getAttributes().put(Constants.CONTEXT, Mockito.mock(ShenyuContext.class));
+            handler.handle(exchange).block();
+            assertTrue(matchingExported.await(5, TimeUnit.SECONDS));
+            List<PluginObservationEvent> matching = events.stream()
+                    .filter(event -> event.kind() == PluginObservationEvent.Kind.MATCHING).toList();
+            assertEquals(1, matching.size());
+            PluginObservationEvent.Matching summary = matching.get(0).matching();
+            assertEquals(PluginObservationEvent.Decision.FULL_FLOW_RULE, summary.decision());
+            assertEquals("SHENYU", summary.plugin());
+            assertEquals("s1", summary.selector());
+            assertEquals("r1", summary.rule());
+            assertEquals(PluginObservationEvent.Cache.MISS, summary.selectorCache());
+            assertEquals(PluginObservationEvent.Cache.NOT_CONSULTED, summary.ruleCache());
+        } finally {
+            BaseDataCache.getInstance().cleanPluginData();
+            BaseDataCache.getInstance().cleanSelectorData();
+            BaseDataCache.getInstance().cleanRuleData();
+        }
+    }
+
+    @Test
     void slowAndThrowingExportersCannotBlockRequestsAndDropsAreObservable() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -318,6 +369,25 @@ class PluginObservationManagerTest {
 
     private ShenyuPlugin plugin(final BiFunction<ServerWebExchange, ShenyuPluginChain, Mono<Void>> behavior) {
         return new FixturePlugin(behavior);
+    }
+
+    private static final class MatchingPlugin extends AbstractShenyuPlugin {
+
+        @Override
+        protected Mono<Void> doExecute(final ServerWebExchange serverExchange, final ShenyuPluginChain pluginChain,
+                                       final SelectorData selector, final RuleData rule) {
+            return pluginChain.execute(serverExchange);
+        }
+
+        @Override
+        public int getOrder() {
+            return 20;
+        }
+
+        @Override
+        public String named() {
+            return "SHENYU";
+        }
     }
 
     private static class FixturePlugin implements ShenyuPlugin {

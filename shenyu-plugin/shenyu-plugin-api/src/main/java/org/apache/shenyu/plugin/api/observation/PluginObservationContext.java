@@ -20,6 +20,7 @@ package org.apache.shenyu.plugin.api.observation;
 import org.apache.shenyu.common.metrics.PluginObservationEvent;
 import org.springframework.web.server.ServerWebExchange;
 
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** Internal correlation bridge shared by the legacy chain and actual matching adapter. */
@@ -28,6 +29,8 @@ public final class PluginObservationContext {
     public static final String KEY = PluginObservationContext.class.getName();
 
     private static final AtomicInteger ACTIVE = new AtomicInteger();
+
+    private static final ThreadLocal<ServerWebExchange> EXECUTING = new ThreadLocal<>();
 
     private PluginObservationContext() {
     }
@@ -40,6 +43,38 @@ public final class PluginObservationContext {
     /** Release one owner at shutdown. */
     public static void deactivate() {
         ACTIVE.decrementAndGet();
+    }
+
+    /**
+     * Bind the exchange whose plugin construction is currently executing synchronously.
+     * @param exchange framework-owned exchange
+     * @return previous binding, restored by {@link #exit(ServerWebExchange)}
+     */
+    public static ServerWebExchange enter(final ServerWebExchange exchange) {
+        ServerWebExchange previous = EXECUTING.get();
+        EXECUTING.set(exchange);
+        return previous;
+    }
+
+    /**
+     * Restore the previous synchronous exchange binding.
+     * @param previous binding returned by {@link #enter(ServerWebExchange)}
+     */
+    public static void exit(final ServerWebExchange previous) {
+        if (Objects.isNull(previous)) {
+            EXECUTING.remove();
+        } else {
+            EXECUTING.set(previous);
+        }
+    }
+
+    /**
+     * Read the invocation for the synchronously executing exchange, if any.
+     * @return invocation or null; no event/matching allocation on the disabled path
+     */
+    public static Invocation current() {
+        ServerWebExchange exchange = EXECUTING.get();
+        return Objects.isNull(exchange) ? null : current(exchange);
     }
 
     /**

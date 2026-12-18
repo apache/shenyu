@@ -64,10 +64,12 @@ invocations. Fork still restarts an independent cursor over the plugin snapshot
 and shares the exchange/body/response; callers need their existing recursion
 guard and cannot infer parallel isolation.
 
-The common chain reports entry/skip, not selector/rule success. The optional
-matching adapter uses the same internal invocation and delivery boundary; it
-must report decisions actually made rather than rerun predicates. Plugins outside
-that adapter retain unknown matching facts.
+The common chain reports entry/skip, not selector/rule success. When enabled,
+the matching adapter registers the existing `SelectorRuleMatchObserver`,
+correlates its synchronous decision with the sampled invocation currently
+constructing the plugin, and records the branch, selected IDs and cache
+resolutions actually reported by `AbstractShenyuPlugin` without rerunning
+predicates. Plugins outside that adapter retain unknown matching facts.
 
 ## Bounds and failure isolation
 
@@ -102,9 +104,9 @@ labels. The histogram is named publisher_inclusive_millis deliberately.
 Real default-chain fixtures cover controlled asynchronous completion, returned
 publisher errors, synchronous construction failure, cancellation, skip,
 short-circuit, unchanged construction hooks, repeated roots, supported fork
-dispatch, sampling, saturated/throwing exporters and truncation. Existing chain,
-gateway starter, diagnostic and MetricsReporter checks are retained. Matching
-correctness remains with the actual-matching adapter and existing base tests.
+dispatch, sampling, saturated/throwing exporters and truncation. Real base-plugin
+matching decisions are verified through the registered adapter, while matching
+correctness remains with the existing base tests.
 
 PluginObservationBenchmark is a standalone same-workload root probe with three
 pass-through plugins, root timing/hooks and no network or DTO matching. Baseline

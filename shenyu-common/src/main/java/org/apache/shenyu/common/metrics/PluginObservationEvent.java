@@ -35,10 +35,18 @@ import java.util.Objects;
 public record PluginObservationEvent(long requestId, long invocationId, long subscriptionId, String plugin, String implementation,
                                      String traceId, Kind kind, Outcome outcome, long elapsedNanos, Matching matching) {
 
+    public static final int PLUGIN_MAX_LENGTH = 64;
+
+    public static final int IMPLEMENTATION_MAX_LENGTH = 256;
+
+    public static final int TRACE_MAX_LENGTH = 128;
+
+    public static final int ID_MAX_LENGTH = 128;
+
     public PluginObservationEvent {
-        plugin = bounded(plugin, 64);
-        implementation = bounded(implementation, 256);
-        traceId = bounded(traceId, 128);
+        plugin = bounded(plugin, PLUGIN_MAX_LENGTH);
+        implementation = bounded(implementation, IMPLEMENTATION_MAX_LENGTH);
+        traceId = bounded(traceId, TRACE_MAX_LENGTH);
         Objects.requireNonNull(kind);
         Objects.requireNonNull(outcome);
         elapsedNanos = Math.max(0, elapsedNanos);
@@ -86,9 +94,9 @@ public record PluginObservationEvent(long requestId, long invocationId, long sub
      */
     public record Matching(String plugin, String selector, String rule, Decision decision, Cache selectorCache, Cache ruleCache) {
         public Matching {
-            plugin = bounded(plugin, 64);
-            selector = bounded(selector, 128);
-            rule = bounded(rule, 128);
+            plugin = bounded(plugin, PLUGIN_MAX_LENGTH);
+            selector = bounded(selector, ID_MAX_LENGTH);
+            rule = bounded(rule, ID_MAX_LENGTH);
             Objects.requireNonNull(decision);
             Objects.requireNonNull(selectorCache);
             Objects.requireNonNull(ruleCache);

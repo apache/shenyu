@@ -21,6 +21,7 @@ import org.apache.shenyu.common.metrics.PluginObservationEvent;
 import org.apache.shenyu.common.metrics.PluginObservationSink;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.observation.PluginObservationContext;
+import org.apache.shenyu.plugin.base.match.SelectorRuleMatchObserverHolder;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 
@@ -41,6 +42,22 @@ public final class PluginObservationManager implements AutoCloseable {
 
     private static final Identity OTHER = new Identity("other", "UNKNOWN");
 
+    private static final int MIN_CAPACITY = 1;
+
+    private static final int MAX_CAPACITY = 8192;
+
+    private static final int MIN_RECORDS = 2;
+
+    private static final int MAX_RECORDS = 4096;
+
+    private static final int MIN_BYTES = 16384;
+
+    private static final int MAX_BYTES = 4194304;
+
+    private static final int BYTES_PER_EVENT = 8192;
+
+    private static final int MAX_IDENTITIES = 63;
+
     private final boolean enabled;
 
     private final int sampleEvery;
@@ -52,6 +69,8 @@ public final class PluginObservationManager implements AutoCloseable {
     private final PluginObservationSink sink;
 
     private final Thread worker;
+
+    private final AutoCloseable matchingRegistration;
 
     private final AtomicBoolean closed = new AtomicBoolean();
 
@@ -72,6 +91,7 @@ public final class PluginObservationManager implements AutoCloseable {
         queue = null;
         sink = PluginObservationSink.NOOP;
         worker = null;
+        matchingRegistration = null;
     }
 
     /**
@@ -84,19 +104,20 @@ public final class PluginObservationManager implements AutoCloseable {
      */
     public PluginObservationManager(final int capacity, final int sampleEvery, final int maxRecords, final int maxBytes,
                                     final PluginObservationSink sink) {
-        if (capacity < 1 || capacity > 8192 || sampleEvery < 1 || maxRecords < 2 || maxRecords > 4096
-                || maxBytes < 16384 || maxBytes > 4194304) {
+        if (capacity < MIN_CAPACITY || capacity > MAX_CAPACITY || sampleEvery < 1 || maxRecords < MIN_RECORDS
+                || maxRecords > MAX_RECORDS || maxBytes < MIN_BYTES || maxBytes > MAX_BYTES) {
             throw new IllegalArgumentException("Invalid plugin observation bounds");
         }
         this.enabled = true;
         this.sampleEvery = sampleEvery;
-        eventLimit = Math.min(maxRecords, maxBytes / 8192);
+        eventLimit = Math.min(maxRecords, maxBytes / BYTES_PER_EVENT);
         queue = new ArrayBlockingQueue<>(capacity);
         this.sink = Objects.requireNonNull(sink);
         worker = new Thread(this::consume, "shenyu-plugin-observer");
         worker.setDaemon(true);
         worker.setContextClassLoader(null);
         PluginObservationContext.activate();
+        matchingRegistration = SelectorRuleMatchObserverHolder.register(new PluginObservationMatchingAdapter());
         worker.start();
     }
 
@@ -117,13 +138,14 @@ public final class PluginObservationManager implements AutoCloseable {
             return;
         }
         for (ShenyuPlugin plugin : plugins) {
-            if (identities.size() >= 63) {
+            if (identities.size() >= MAX_IDENTITIES) {
                 return;
             }
             String type = plugin.getClass().getName();
             String label = plugin.getClass().getSimpleName();
-            identities.putIfAbsent(type, new Identity(PluginObservationEvent.bounded(label.isEmpty() ? "anonymous" : label, 64),
-                    PluginObservationEvent.bounded(type, 256)));
+            identities.putIfAbsent(type, new Identity(
+                    PluginObservationEvent.bounded(label.isEmpty() ? "anonymous" : label, PluginObservationEvent.PLUGIN_MAX_LENGTH),
+                    PluginObservationEvent.bounded(type, PluginObservationEvent.IMPLEMENTATION_MAX_LENGTH)));
         }
     }
 
@@ -174,6 +196,11 @@ public final class PluginObservationManager implements AutoCloseable {
     @Override
     public void close() {
         if (enabled && closed.compareAndSet(false, true)) {
+            try {
+                matchingRegistration.close();
+            } catch (Exception ignored) {
+                // The registration token only clears its own slot and never throws in practice.
+            }
             PluginObservationContext.deactivate();
             queue.clear();
             worker.interrupt();
@@ -208,7 +235,7 @@ public final class PluginObservationManager implements AutoCloseable {
          */
         public Span span(final ShenyuPlugin plugin, final String trace) {
             return new Span(this, sequence.incrementAndGet(), identities.getOrDefault(plugin.getClass().getName(), OTHER),
-                    PluginObservationEvent.bounded(trace, 128));
+                    PluginObservationEvent.bounded(trace, PluginObservationEvent.TRACE_MAX_LENGTH));
         }
 
         private void record(final Span span, final long subscription, final PluginObservationEvent.Kind kind,

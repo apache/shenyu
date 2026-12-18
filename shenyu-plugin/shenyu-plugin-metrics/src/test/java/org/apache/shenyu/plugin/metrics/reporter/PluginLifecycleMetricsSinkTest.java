@@ -37,4 +37,20 @@ class PluginLifecycleMetricsSinkTest {
             metrics.verifyNoMoreInteractions();
         }
     }
+
+    @Test
+    void exportsMatchingDecisionsWithoutCorrelationOrConfigurationIdsAsLabels() {
+        PluginObservationEvent.Matching matching = new PluginObservationEvent.Matching("Fixture", "selector-id", "rule-id",
+                PluginObservationEvent.Decision.SELECTED, PluginObservationEvent.Cache.POSITIVE_HIT, PluginObservationEvent.Cache.MISS);
+        PluginObservationEvent event = new PluginObservationEvent(999, 123, 0, "Fixture", "external.Plugin", "SECRET_TRACE",
+                PluginObservationEvent.Kind.MATCHING, PluginObservationEvent.Outcome.NONE, 0, matching);
+        try (MockedStatic<MetricsReporter> metrics = mockStatic(MetricsReporter.class)) {
+            new PluginLifecycleMetricsSink().accept(event);
+            metrics.verify(() -> MetricsReporter.counterIncrement(PluginLifecycleMetricsSink.EVENTS,
+                    new String[]{"Fixture", "matching", "none"}, 1));
+            metrics.verify(() -> MetricsReporter.counterIncrement(PluginLifecycleMetricsSink.MATCHES,
+                    new String[]{"Fixture", "SELECTED", "POSITIVE_HIT", "MISS"}, 1));
+            metrics.verifyNoMoreInteractions();
+        }
+    }
 }

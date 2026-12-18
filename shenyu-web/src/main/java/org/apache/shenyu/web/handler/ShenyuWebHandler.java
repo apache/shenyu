@@ -568,6 +568,7 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
             }
             applyCachePolicy(plugin, exchange);
             Object previous = exchange.getAttributes().put(PluginObservationContext.KEY, span);
+            ServerWebExchange previousExchange = PluginObservationContext.enter(exchange);
             try {
                 final Mono<Void> result;
                 try {
@@ -583,6 +584,7 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
                 span.constructed(PluginObservationEvent.Kind.CONSTRUCTION_ERROR);
                 throw failure;
             } finally {
+                PluginObservationContext.exit(previousExchange);
                 if (Objects.isNull(previous)) {
                     exchange.getAttributes().remove(PluginObservationContext.KEY);
                 } else {
