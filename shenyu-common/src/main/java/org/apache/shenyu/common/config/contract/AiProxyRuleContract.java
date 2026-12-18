@@ -27,11 +27,11 @@ public final class AiProxyRuleContract implements ConfigurationContractProvider 
 
     private static final ConfigurationContract CONTRACT = new ConfigurationContract("aiProxy", ConfigurationScope.RULE, "1", false,
             ConfigurationContract.UnknownFields.SEMANTIC_VALIDATOR,
-            Map.of("generationOverrides", field(ConfigurationContract.Type.OBJECT, "Explicit opt-in; absent/null/empty block inherits Selector defaults"),
-                    "generationOverrides.model", field(ConfigurationContract.Type.STRING, "Nonblank model up to 256 characters; null restores request model"),
-                    "generationOverrides.temperature", field(ConfigurationContract.Type.NUMBER, "Finite number in [0,2]; null restores request/default"),
-                    "generationOverrides.maxTokens", field(ConfigurationContract.Type.INTEGER, "Positive int; null restores request/default"),
-                    "generationOverrides.stream", field(ConfigurationContract.Type.BOOLEAN, "Default only; explicit client stream takes precedence; null clears default")),
+            Map.of("generationOverrides", field(ConfigurationContract.Type.OBJECT),
+                    "generationOverrides.model", field(ConfigurationContract.Type.STRING),
+                    "generationOverrides.temperature", field(ConfigurationContract.Type.NUMBER),
+                    "generationOverrides.maxTokens", field(ConfigurationContract.Type.INTEGER),
+                    "generationOverrides.stream", field(ConfigurationContract.Type.BOOLEAN)),
             Map.of("legacyRoot", "Valid existing root fields remain ignored", "precedence", "Plugin < Selector < Rule; explicit client stream wins",
                     "nullField", "Clear this configured generation default", "missingField", "Inherit Selector/Plugin",
                     "protectedFields", "Reject unknown nested fields, including provider/protocol/credentials/URL/fallback/body patches",
@@ -52,7 +52,7 @@ public final class AiProxyRuleContract implements ConfigurationContractProvider 
         }
     }
 
-    private static ConfigurationContract.Field field(final ConfigurationContract.Type type, final String description) {
-        return new ConfigurationContract.Field(type, false, true, null, "", false, null, null, List.of(), description);
+    private static ConfigurationContract.Field field(final ConfigurationContract.Type type) {
+        return new ConfigurationContract.Field(type, false, true, null, "", false, null, null, List.of());
     }
 }

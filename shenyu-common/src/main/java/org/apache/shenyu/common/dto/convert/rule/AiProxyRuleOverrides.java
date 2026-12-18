@@ -40,6 +40,20 @@ public record AiProxyRuleOverrides(Set<Setting> specified, String model, Double 
 
     public static final AiProxyRuleOverrides NONE = new AiProxyRuleOverrides(Set.of(), null, null, null, null);
 
+    private static final int MAX_SOURCE_LENGTH = 65536;
+
+    private static final int MAX_STRING_LENGTH = 65536;
+
+    private static final int MAX_GENERATION_FIELDS = 4;
+
+    private static final int MAX_MODEL_LENGTH = 256;
+
+    private static final double MAX_TEMPERATURE = 2.0;
+
+    private static final int MAX_NESTING_DEPTH = 32;
+
+    private static final int MAX_NUMBER_LENGTH = 1000;
+
     private static final ObjectMapper MAPPER = mapper();
 
     public AiProxyRuleOverrides {
@@ -55,7 +69,7 @@ public record AiProxyRuleOverrides(Set<Setting> specified, String model, Double 
         if (Objects.isNull(source) || source.isBlank()) {
             return NONE;
         }
-        if (source.length() > 65536) {
+        if (source.length() > MAX_SOURCE_LENGTH) {
             throw invalid();
         }
         final JsonNode root;
@@ -74,7 +88,7 @@ public record AiProxyRuleOverrides(Set<Setting> specified, String model, Double 
         if (Objects.isNull(block) || block.isNull()) {
             return NONE;
         }
-        if (!block.isObject() || block.size() > 4) {
+        if (!block.isObject() || block.size() > MAX_GENERATION_FIELDS) {
             throw invalid();
         }
         EnumSet<Setting> present = EnumSet.noneOf(Setting.class);
@@ -102,7 +116,7 @@ public record AiProxyRuleOverrides(Set<Setting> specified, String model, Double 
         if (!value(value)) {
             return null;
         }
-        if (!value.isTextual() || value.textValue().isBlank() || value.textValue().length() > 256
+        if (!value.isTextual() || value.textValue().isBlank() || value.textValue().length() > MAX_MODEL_LENGTH
                 || !value.textValue().equals(value.textValue().trim()) || value.textValue().chars().anyMatch(Character::isISOControl)) {
             throw invalid();
         }
@@ -113,7 +127,7 @@ public record AiProxyRuleOverrides(Set<Setting> specified, String model, Double 
         if (!value(value)) {
             return null;
         }
-        if (!value.isNumber() || !Double.isFinite(value.doubleValue()) || value.doubleValue() < 0 || value.doubleValue() > 2) {
+        if (!value.isNumber() || !Double.isFinite(value.doubleValue()) || value.doubleValue() < 0 || value.doubleValue() > MAX_TEMPERATURE) {
             throw invalid();
         }
         return value.doubleValue();
@@ -140,7 +154,8 @@ public record AiProxyRuleOverrides(Set<Setting> specified, String model, Double 
     private static ObjectMapper mapper() {
         ObjectMapper mapper = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
                 .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-        mapper.getFactory().setStreamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(32).maxStringLength(65536).maxNumberLength(1000).build());
+        mapper.getFactory().setStreamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(MAX_NESTING_DEPTH)
+                .maxStringLength(MAX_STRING_LENGTH).maxNumberLength(MAX_NUMBER_LENGTH).build());
         return mapper;
     }
 
