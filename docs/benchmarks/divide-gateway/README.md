@@ -64,7 +64,7 @@ resolve the dependency plugin prefix, use the pinned goal:
 ```
 
 The fixture keeps one loopback upstream and one custom-flow selector. It
-generates 100, 1,000 and 10,000 exact-path and header rules using deterministic
+generates 100, 1,000 and 10,000 URI-condition and header rules using deterministic
 IDs, alternates requests with and without a tenant header on the same path,
 and checks the selected rule and response body for every warmup and measured
 request. At each size only the selector/rule cache setting changes between
