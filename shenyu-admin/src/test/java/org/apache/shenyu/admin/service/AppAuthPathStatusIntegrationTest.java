@@ -38,7 +38,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -75,7 +75,7 @@ public final class AppAuthPathStatusIntegrationTest extends AbstractSpringIntegr
     @Resource
     private PlatformTransactionManager transactionManager;
 
-    @MockBean(name = "authorizationPathStateListener")
+    @MockitoBean(name = "authorizationPathStateListener")
     private DataChangedListener listener;
 
     private final List<String> authIds = new ArrayList<>();

@@ -283,7 +283,7 @@ public class AiTokenLimiterPlugin extends AbstractShenyuPlugin {
         // Package-visible so tests can substitute a decoder and verify its lifecycle.
         GzipStreamDecoder createDecoder() {
             HttpHeaders headers = serverHttpResponse.getHeaders();
-            boolean isGzip = headers.containsKey(Constants.CONTENT_ENCODING)
+            boolean isGzip = headers.containsHeader(Constants.CONTENT_ENCODING)
                     && headers.getFirst(Constants.CONTENT_ENCODING)
                     .contains(Constants.HTTP_ACCEPT_ENCODING_GZIP);
             return isGzip ? new GzipStreamDecoder() : null;

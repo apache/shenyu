@@ -20,7 +20,7 @@ package org.apache.shenyu.plugin.mcp.server.transport;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.json.TypeRef;
-import io.modelcontextprotocol.json.jackson.JacksonMcpJsonMapper;
+import io.modelcontextprotocol.json.jackson2.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.spec.McpError;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpServerSession;
@@ -331,14 +331,14 @@ public class ShenyuSseServerTransportProvider implements McpServerTransportProvi
         }
 
         if (request.queryParam("sessionId").isEmpty()) {
-            return ServerResponse.badRequest().bodyValue(new McpError("Session ID missing in message endpoint"));
+            return ServerResponse.badRequest().bodyValue(McpError.builder(McpSchema.ErrorCodes.INVALID_REQUEST).message("Session ID missing in message endpoint").build());
         }
 
         McpServerSession session = sessions.get(request.queryParam("sessionId").get());
 
         if (Objects.isNull(session)) {
             return ServerResponse.status(HttpStatus.NOT_FOUND)
-                    .bodyValue(new McpError("Session not found: " + request.queryParam("sessionId").get()));
+                    .bodyValue(McpError.builder(McpSchema.ErrorCodes.INVALID_REQUEST).message("Session not found: " + request.queryParam("sessionId").get()).build());
         }
 
         return request.bodyToMono(String.class).flatMap(body -> {
@@ -350,11 +350,11 @@ public class ShenyuSseServerTransportProvider implements McpServerTransportProvi
                     // - the error is signalled on the SSE connection
                     // return ServerResponse.ok().build();
                     return ServerResponse.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                            .bodyValue(new McpError(error.getMessage()));
+                            .bodyValue(McpError.builder(McpSchema.ErrorCodes.INTERNAL_ERROR).message("Error processing message").build());
                 });
             } catch (IllegalArgumentException | IOException e) {
                 LOGGER.error("Failed to deserialize message: {}", e.getMessage());
-                return ServerResponse.badRequest().bodyValue(new McpError("Invalid message format"));
+                return ServerResponse.badRequest().bodyValue(McpError.builder(McpSchema.ErrorCodes.PARSE_ERROR).message("Invalid message format").build());
             }
         });
     }

@@ -41,7 +41,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.reactivestreams.Publisher;
-import org.springframework.boot.autoconfigure.web.ServerProperties;
+import org.springframework.boot.web.server.autoconfigure.ServerProperties;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.core.io.buffer.DataBuffer;
@@ -162,7 +162,10 @@ class HttpClientStreamIdleTimeoutTest {
         AtomicReference<ByteBuf> firstChunk = new AtomicReference<>();
         StringBuilder downstream = new StringBuilder();
         exchange.getResponse().setWriteHandler(chunks -> chunks.doOnNext(buffer -> {
-            firstChunk.set(((NettyDataBuffer) buffer).getNativeBuffer());
+            // Keep the first slice alive so its pooled parent cannot be recycled before the timeout assertion.
+            if (Objects.isNull(firstChunk.get())) {
+                firstChunk.set(((NettyDataBuffer) buffer).getNativeBuffer().retain());
+            }
             downstream.append(readAndRelease(buffer));
         }).then());
         Mono<Void> transfer = plugin.execute(exchange, current -> {
@@ -174,7 +177,7 @@ class HttpClientStreamIdleTimeoutTest {
             assertTrue(exchange.getResponse().isCommitted());
             assertEquals(HttpStatus.OK, exchange.getResponse().getStatusCode());
             assertEquals("first", downstream.toString());
-            assertEquals(0, firstChunk.get().refCnt());
+            assertTrue(firstChunk.get().release(), "only the test reference should remain after timeout");
         } else {
             ResponseStatusException error = assertThrows(ResponseStatusException.class, () -> transfer.block(TEST_TIMEOUT));
             assertTrue(hasCause(error, StreamIdleTimeoutException.class));

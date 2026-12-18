@@ -19,12 +19,12 @@ package org.apache.shenyu.plugin.mcp.server.utils;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.github.victools.jsonschema.generator.SchemaVersion;
 import io.micrometer.common.util.StringUtils;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.shenyu.plugin.mcp.server.model.McpServerToolParameter;
-import org.springframework.ai.util.json.JsonParser;
 import org.springframework.ai.util.json.schema.JsonSchemaGenerator.SchemaOption;
 
 import java.util.List;
@@ -33,7 +33,7 @@ import java.util.stream.Stream;
 public final class JsonSchemaUtil {
 
     public static String emptySchema(final SchemaOption... schemaOptions) {
-        ObjectNode schema = JsonParser.getObjectMapper().createObjectNode();
+        ObjectNode schema = JsonNodeFactory.instance.objectNode();
         schema.put("$schema", SchemaVersion.DRAFT_2020_12.getIdentifier());
         schema.put("type", "object");
         processSchemaOptions(schemaOptions, schema);
@@ -53,7 +53,7 @@ public final class JsonSchemaUtil {
             return emptySchema(schemaOptions);
         }
 
-        ObjectNode schema = JsonParser.getObjectMapper().createObjectNode();
+        ObjectNode schema = JsonNodeFactory.instance.objectNode();
         schema.put("$schema", SchemaVersion.DRAFT_2020_12.getIdentifier());
         schema.put("type", "object");
 

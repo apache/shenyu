@@ -31,7 +31,7 @@ import org.apache.shenyu.plugin.httpclient.config.UpstreamPoolGroupRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.config.AbstractFactoryBean;
-import org.springframework.boot.autoconfigure.web.ServerProperties;
+import org.springframework.boot.web.server.autoconfigure.ServerProperties;
 import org.springframework.boot.context.properties.PropertyMapper;
 import org.springframework.util.ClassUtils;
 import reactor.netty.http.Http11SslContextSpec;
@@ -115,7 +115,7 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
                     .type(ProxyProvider.Proxy.HTTP)
                     .host(proxy.getHost());
             PropertyMapper map = PropertyMapper.get();
-            map.from(proxy::getPort).whenNonNull().to(builder::port);
+            map.from(proxy::getPort).to(builder::port);
             map.from(proxy::getUsername).whenHasText()
                     .to(builder::username);
             map.from(proxy::getPassword).whenHasText()

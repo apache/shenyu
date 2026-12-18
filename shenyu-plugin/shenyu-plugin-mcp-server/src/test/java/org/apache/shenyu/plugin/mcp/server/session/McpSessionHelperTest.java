@@ -46,7 +46,7 @@ class McpSessionHelperTest {
     void retainsCompatibilityForExplicitSessionAccess() {
         final McpServerSession session = mock(McpServerSession.class);
         assertSame(session, McpSessionHelper.getSession(exchange(session)));
-        assertEquals("0.18.3", McpSessionHelper.getSupportedSdkVersion());
+        assertEquals("1.1.5", McpSessionHelper.getSupportedSdkVersion());
     }
 
     @Test

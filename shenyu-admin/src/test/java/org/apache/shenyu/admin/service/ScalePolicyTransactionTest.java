@@ -26,7 +26,7 @@ import org.apache.shenyu.admin.scale.scaler.cache.ScalePolicyCache;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -58,10 +58,10 @@ public class ScalePolicyTransactionTest extends AbstractSpringIntegrationTest {
     @Resource
     private PlatformTransactionManager transactionManager;
 
-    @MockBean
+    @MockitoBean
     private ScalePolicyCache policyCache;
 
-    @MockBean
+    @MockitoBean
     private ScaleService scaleService;
 
     @BeforeEach

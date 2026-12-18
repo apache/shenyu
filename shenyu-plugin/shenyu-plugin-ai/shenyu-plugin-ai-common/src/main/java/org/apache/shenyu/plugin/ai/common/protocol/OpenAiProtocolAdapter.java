@@ -20,29 +20,25 @@ package org.apache.shenyu.plugin.ai.common.protocol;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.openai.core.ObjectMappers;
+import com.openai.models.chat.completions.ChatCompletionCreateParams;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.ai.openai.api.OpenAiApi.ChatCompletionRequest;
 
 import java.util.Objects;
 
 /**
  * Adapts between OpenAI Chat Completions wire format and internal representations.
  *
- * <p>Note: deserialization into Spring AI's {@link ChatCompletionRequest} preserves fields
- * modeled by that class (messages, model, temperature, maxTokens, stream, tools, etc.).
- * Provider-specific extension fields not modeled by {@code ChatCompletionRequest} are dropped
- * during deserialization. For the OpenAI-compatible providers this plugin currently supports,
- * all required fields are covered.
+ * <p>The OpenAI SDK retains the stream flag and provider extensions as additional properties.
  */
 public final class OpenAiProtocolAdapter {
 
     private static final Logger LOG = LoggerFactory.getLogger(OpenAiProtocolAdapter.class);
 
-    private static final com.fasterxml.jackson.databind.ObjectMapper MAPPER =
-            new com.fasterxml.jackson.databind.ObjectMapper();
+    private static final com.fasterxml.jackson.databind.ObjectMapper MAPPER = ObjectMappers.jsonMapper();
 
     /**
      * OpenAI API field name constants.
@@ -83,27 +79,18 @@ public final class OpenAiProtocolAdapter {
     }
 
     /**
-     * Parse raw request body directly into ChatCompletionRequest, preserving fields
-     * modeled by Spring AI (including reasoning_content in assistant messages).
-     *
-     * <p>Spring AI's createRequest() loses reasoning_content, refusal, and annotations
-     * when reconstructing ChatCompletionMessage from AssistantMessage.
-     * This method avoids that loss by deserializing the raw JSON directly.
-     *
-     * <p>For max_tokens and max_completion_tokens: client values are preserved as-is;
- * only when the client omits both fields does the fallbackConfig value populate both,
- * ensuring compatibility with providers that require either field.
+     * Parse the raw request directly so assistant annotations and provider extensions survive.
      *
      * @param requestBody the raw JSON request body in OpenAI Chat Completions format
      * @param stream whether this is a streaming request (sets the stream field)
-     * @return a ChatCompletionRequest with modeled fields preserved from the original request
+     * @return the OpenAI request body
      */
-    public static ChatCompletionRequest toChatCompletionRequest(final String requestBody, final boolean stream) {
+    public static ChatCompletionCreateParams.Body toChatCompletionRequest(final String requestBody, final boolean stream) {
         return toChatCompletionRequest(requestBody, stream, null);
     }
 
     /**
-     * Parse raw request body directly into ChatCompletionRequest, preserving modeled fields.
+     * Parse the request body and apply the configured overrides.
      * When fallbackConfig is provided, its non-null fields (model, temperature, maxTokens)
      * override the client request values, matching the original ChatModel-based fallback behavior
      * where the fallback ChatModel's config takes precedence.
@@ -111,9 +98,9 @@ public final class OpenAiProtocolAdapter {
      * @param requestBody     the raw JSON request body in OpenAI Chat Completions format
      * @param stream          whether this is a streaming request
      * @param fallbackConfig  the fallback config whose non-null fields override client values
-     * @return a ChatCompletionRequest with modeled fields preserved
+     * @return the OpenAI request body
      */
-    public static ChatCompletionRequest toChatCompletionRequest(final String requestBody,
+    public static ChatCompletionCreateParams.Body toChatCompletionRequest(final String requestBody,
             final boolean stream, final AiCommonConfig fallbackConfig) {
         if (Objects.isNull(requestBody) || requestBody.isEmpty()) {
             throw new ShenyuException("Request body must not be empty");
@@ -140,10 +127,15 @@ public final class OpenAiProtocolAdapter {
         mutableRoot.put(FIELD_STREAM, stream);
 
         try {
-            return MAPPER.treeToValue(mutableRoot, ChatCompletionRequest.class);
+            ChatCompletionCreateParams.Body body = MAPPER.treeToValue(mutableRoot, ChatCompletionCreateParams.Body.class);
+            if ((mutableRoot.hasNonNull(FIELD_MAX_COMPLETION_TOKENS) && body.maxCompletionTokens().isEmpty())
+                    || (mutableRoot.hasNonNull(FIELD_MAX_TOKENS) && body.maxTokens().isEmpty())) {
+                throw new IllegalArgumentException("Invalid token limit");
+            }
+            return body;
         } catch (Exception e) {
-            LOG.error("[AiProxy] Failed to parse request body into ChatCompletionRequest", e);
-            throw new ShenyuException("Failed to parse request body into ChatCompletionRequest", e);
+            LOG.error("[AiProxy] Failed to parse request body into an OpenAI request", e);
+            throw new ShenyuException("Failed to parse request body into an OpenAI request", e);
         }
     }
 
