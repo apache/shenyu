@@ -271,12 +271,30 @@ shenyu:
       min-replicas: 1
       # Upper bound for explicit fixed/time-window policies (0 = uncapped above min-replicas); dynamic policy defaults to 20 when 0.
       max-replicas: 0
+      # Cooldowns and metric staleness guard in milliseconds (0 disables the window or age check).
+      # startup-grace-ms also arms scale-down grace after dynamic scale-up or a fixed/time-window policy apply.
+      # Scale-down requires every enabled rule with a valid minimum to read strictly below its floor,
+      # and vetoes if any enabled rule has unavailable or degraded metrics.
+      # Leave minimum blank if no floor is wanted (0 on non-negative metrics keeps scale-down paused).
+      # max-metric-staleness-ms: 0 disables sample age checks, not the 60000ms future-skew guard for scale-down.
+      # Clock skew (> 60000ms ahead logs WARN), sample staleness, and warnings veto scale-down only.
+      scale-up-stabilization-ms: 60000
+      scale-down-stabilization-ms: 300000
+      startup-grace-ms: 120000
+      max-metric-staleness-ms: 60000
+      # Opt-in dynamic scale-down guard (default false): set true only after gateway /metrics
+      # exposes shenyu_gateway_streams_active with namespace/pod labels and Admin has pods/list RBAC.
+      # Requires max-metric-staleness-ms >> Prometheus scrape_interval (recommended >= 2x; default 60000ms).
+      # Threshold 0 keeps dynamic scale-down paused while any SSE/WebSocket stream stays active
+      # (explicit fixed/time-window policies do not consult this guard).
+      block-scale-down-with-active-streams: false
+      max-active-streams-for-scale-down: 0
     prometheus:
       url: http://localhost:9090
       queries:
-        cpu_usage: "sum(rate(container_cpu_usage_seconds_total{namespace='%s', pod=~'%s.*'}[5m]))"
-        memory_usage: "sum(container_memory_usage_bytes{namespace='%s', pod=~'%s.*'})"
-        request_count: "sum(rate(http_requests_total{namespace='%s', pod=~'%s.*'}[1m]))"
+        cpu_usage: "sum(rate(container_cpu_usage_seconds_total{namespace='%s', pod=~'%s-[a-z0-9]{1,10}-[a-z0-9]{5}'}[5m]))"
+        memory_usage: "sum(container_memory_usage_bytes{namespace='%s', pod=~'%s-[a-z0-9]{1,10}-[a-z0-9]{5}'})"
+        request_count: "sum(rate(http_requests_total{namespace='%s', pod=~'%s-[a-z0-9]{1,10}-[a-z0-9]{5}'}[1m]))"
     deployment:
       name: "shenyu-bootstrap"
       namespace: "shenyu"
