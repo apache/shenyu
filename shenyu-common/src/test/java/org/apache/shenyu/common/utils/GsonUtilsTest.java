@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Arrays;
@@ -190,6 +191,24 @@ public class GsonUtilsTest {
         });
 
         assertNull(GsonUtils.getInstance().toObjectMap(null));
+    }
+
+    @Test
+    public void testToObjectMapPreservesIntegersOutsideLongRange() {
+        Map<String, Object> map = GsonUtils.getInstance().toObjectMap(
+                "{\"max\":9223372036854775807,\"min\":-9223372036854775808,"
+                        + "\"above\":9223372036854775808,\"below\":-9223372036854775809,"
+                        + "\"huge\":999999999999999999999999999999,\"decimal\":1.5,\"exponent\":1e3}");
+
+        assertEquals(Long.MAX_VALUE, map.get("max"));
+        assertEquals(Long.MIN_VALUE, map.get("min"));
+        assertEquals(new BigInteger("9223372036854775808"), map.get("above"));
+        assertEquals(new BigInteger("-9223372036854775809"), map.get("below"));
+        assertEquals(new BigInteger("999999999999999999999999999999"), map.get("huge"));
+        assertEquals(1.5D, map.get("decimal"));
+        assertEquals(1000.0D, map.get("exponent"));
+        assertEquals(Long.class, map.get("max").getClass());
+        assertEquals(BigInteger.class, map.get("above").getClass());
     }
 
     /**
