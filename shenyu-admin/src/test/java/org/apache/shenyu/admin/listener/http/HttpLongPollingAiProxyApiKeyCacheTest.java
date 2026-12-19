@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 
-package org.apache.shenyu.admin.listener;
+package org.apache.shenyu.admin.listener.http;
 
 import jakarta.servlet.AsyncContext;
 import jakarta.servlet.http.HttpServletRequest;
 import org.apache.shenyu.admin.config.properties.HttpSyncProperties;
-import org.apache.shenyu.admin.listener.http.HttpLongPollingDataChangedListener;
+import org.apache.shenyu.admin.listener.ConfigDataCache;
 import org.apache.shenyu.admin.service.AiProxyApiKeyService;
 import org.apache.shenyu.admin.service.NamespacePluginService;
 import org.apache.shenyu.common.constant.InstanceTypeConstants;
@@ -36,11 +36,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.Duration;
 import java.util.Collections;
 import java.util.Objects;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -49,13 +51,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Reproduction probe for S03: HTTP long polling never refreshes its AI_PROXY_API_KEY snapshot.
+ * Test cases for AI proxy API key cache refresh in {@link HttpLongPollingDataChangedListener}.
  */
-public final class S03AiProxyKeyCacheReproTest {
+public final class HttpLongPollingAiProxyApiKeyCacheTest {
 
-    private static final String NAMESPACE = "s03-repro-namespace";
+    private static final String NAMESPACE = "ai-proxy-key-cache-namespace";
 
-    private HttpLongPollingDataChangedListener listener;
+    private static final Duration REBUILD_WINDOW = Duration.ofMillis(10);
+
+    private TestListener listener;
 
     private AiProxyApiKeyService aiProxyApiKeyService;
 
@@ -67,11 +71,8 @@ public final class S03AiProxyKeyCacheReproTest {
 
     @BeforeEach
     public void setUp() {
-        listener = new HttpLongPollingDataChangedListener(new HttpSyncProperties());
         aiProxyApiKeyService = mock(AiProxyApiKeyService.class);
         namespacePluginService = mock(NamespacePluginService.class);
-        ReflectionTestUtils.setField(listener, "aiProxyApiKeyService", aiProxyApiKeyService);
-        ReflectionTestUtils.setField(listener, "namespacePluginService", namespacePluginService);
 
         oldKey = ProxyApiKeyData.builder().id("key-1").selectorId("selector-1").namespaceId(NAMESPACE)
                 .proxyApiKey("old-proxy-key").realApiKey("old-real-key").enabled(true).build();
@@ -82,14 +83,13 @@ public final class S03AiProxyKeyCacheReproTest {
                 .thenReturn(Collections.singletonList(oldKey))
                 .thenReturn(Collections.singletonList(newKey));
         when(namespacePluginService.listAll(NAMESPACE)).thenReturn(Collections.emptyList());
-        listener.updateAiProxyApiKeyCache(NAMESPACE);
+        listener = createListener(new HttpSyncProperties());
+        listener.refreshAiProxyApiKeyCache(NAMESPACE);
         for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
             if (group == ConfigGroupEnum.AI_PROXY_API_KEY) {
                 continue;
             }
-            String cacheKey = HttpLongPollingDataChangedListener.buildCacheKey(NAMESPACE, group.name());
-            AbstractDataChangedListener.CACHE.put(cacheKey,
-                    new ConfigDataCache(cacheKey, "[]", "seed-" + group.name(), System.currentTimeMillis(), NAMESPACE));
+            TestListener.seedCache(NAMESPACE, group);
         }
     }
 
@@ -99,8 +99,7 @@ public final class S03AiProxyKeyCacheReproTest {
             listener.destroy();
         }
         for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
-            AbstractDataChangedListener.CACHE.remove(HttpLongPollingDataChangedListener.buildCacheKey(
-                    NAMESPACE, group.name()));
+            TestListener.removeCache(NAMESPACE, group);
         }
     }
 
@@ -123,8 +122,7 @@ public final class S03AiProxyKeyCacheReproTest {
     public void aiProxyPluginChangedShouldAlsoRefreshApiKeyCache() throws Exception {
         MockHttpServletResponse response = new MockHttpServletResponse();
         AsyncContext client = registerLongPollClient(response);
-        PluginData aiProxyPlugin = PluginData.builder().id("p1").name(PluginEnum.AI_PROXY.getName())
-                .namespaceId(NAMESPACE).enabled(true).build();
+        PluginData aiProxyPlugin = aiProxyPlugin();
 
         listener.onPluginChanged(Collections.singletonList(aiProxyPlugin), DataEventTypeEnum.UPDATE);
 
@@ -135,12 +133,54 @@ public final class S03AiProxyKeyCacheReproTest {
         assertNotified(client, response, "AI_PROXY_API_KEY", "PLUGIN");
     }
 
+    @Test
+    public void aiProxyApiKeyChangedShouldRefreshCacheAndNotifyInCoalescedMode() throws Exception {
+        recreateListenerWithCoalescing();
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AsyncContext client = registerLongPollClient(response);
+
+        listener.onAiProxyApiKeyChanged(Collections.singletonList(newKey), DataEventTypeEnum.UPDATE);
+
+        assertNotified(client, response, "AI_PROXY_API_KEY");
+        assertEquals("new-proxy-key", cachedKey().getProxyApiKey());
+    }
+
+    @Test
+    public void aiProxyPluginChangedShouldRefreshApiKeyCacheInCoalescedMode() {
+        recreateListenerWithCoalescing();
+
+        listener.onPluginChanged(Collections.singletonList(aiProxyPlugin()), DataEventTypeEnum.UPDATE);
+
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(
+                () -> assertEquals("new-proxy-key", cachedKey().getProxyApiKey()));
+        verify(aiProxyApiKeyService, timeout(5000L).times(2)).listAllByNamespaceId(NAMESPACE);
+        verify(namespacePluginService, timeout(5000L)).listAll(NAMESPACE);
+    }
+
+    private TestListener createListener(final HttpSyncProperties properties) {
+        TestListener created = new TestListener(properties);
+        ReflectionTestUtils.setField(created, "aiProxyApiKeyService", aiProxyApiKeyService);
+        ReflectionTestUtils.setField(created, "namespacePluginService", namespacePluginService);
+        return created;
+    }
+
+    private void recreateListenerWithCoalescing() {
+        listener.destroy();
+        HttpSyncProperties properties = new HttpSyncProperties();
+        properties.setCacheRebuildWindow(REBUILD_WINDOW);
+        listener = createListener(properties);
+    }
+
+    private PluginData aiProxyPlugin() {
+        return PluginData.builder().id("p1").name(PluginEnum.AI_PROXY.getName())
+                .namespaceId(NAMESPACE).enabled(true).build();
+    }
+
     private AsyncContext registerLongPollClient(final MockHttpServletResponse response) throws Exception {
         HttpServletRequest request = mock(HttpServletRequest.class);
         when(request.getParameter("namespaceId")).thenReturn(NAMESPACE);
         for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
-            ConfigDataCache cache = AbstractDataChangedListener.CACHE.get(
-                    HttpLongPollingDataChangedListener.buildCacheKey(NAMESPACE, group.name()));
+            ConfigDataCache cache = TestListener.cacheOf(NAMESPACE, group);
             when(request.getParameter(group.name()))
                     .thenReturn(cache.getMd5() + "," + cache.getLastModifyTime());
         }
@@ -171,5 +211,30 @@ public final class S03AiProxyKeyCacheReproTest {
     private ProxyApiKeyData cachedKey() {
         ConfigData<?> config = listener.fetchConfig(ConfigGroupEnum.AI_PROXY_API_KEY, NAMESPACE);
         return (ProxyApiKeyData) config.getData().get(0);
+    }
+
+    private static final class TestListener extends HttpLongPollingDataChangedListener {
+
+        private TestListener(final HttpSyncProperties properties) {
+            super(properties);
+        }
+
+        private void refreshAiProxyApiKeyCache(final String namespaceId) {
+            updateAiProxyApiKeyCache(namespaceId);
+        }
+
+        private static ConfigDataCache cacheOf(final String namespaceId, final ConfigGroupEnum group) {
+            return CACHE.get(buildCacheKey(namespaceId, group.name()));
+        }
+
+        private static void seedCache(final String namespaceId, final ConfigGroupEnum group) {
+            String cacheKey = buildCacheKey(namespaceId, group.name());
+            CACHE.put(cacheKey, new ConfigDataCache(cacheKey, "[]", "seed-" + group.name(),
+                    System.currentTimeMillis(), namespaceId));
+        }
+
+        private static void removeCache(final String namespaceId, final ConfigGroupEnum group) {
+            CACHE.remove(buildCacheKey(namespaceId, group.name()));
+        }
     }
 }
