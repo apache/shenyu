@@ -64,12 +64,50 @@ resolve the dependency plugin prefix, use the pinned goal:
 ```
 
 The fixture keeps one loopback upstream and one custom-flow selector. It
-generates 100, 1,000 and 10,000 exact-path and header rules using deterministic
+generates 100, 1,000 and 10,000 URI-condition and header rules using deterministic
 IDs, alternates requests with and without a tenant header on the same path,
 and checks the selected rule and response body for every warmup and measured
 request. At each size only the selector/rule cache setting changes between
 paired runs. Alternating cache order reduces systematic process-start bias.
 The direct-upstream control uses the same target rate and response size.
+
+Use `-UriMode` to vary only the URI condition on each rule, including the
+fallback. The selector still checks `/test` for equality. The request path,
+tenant sequence and expected rules stay fixed across modes.
+
+| Mode | Rule operator | Value |
+| --- | --- | --- |
+| `exact` (default) | `=` | `/test` |
+| `prefix` | `startsWith` | `/te` |
+| `regex` | `regex` | `^/te[a-z]{2}$` |
+| `pathPattern` | `pathPattern` | `/te??` |
+
+For example, run `./docs/benchmarks/divide-gateway/run-matching.ps1 -UriMode regex -MixedConditions`.
+The summary CSV, per-run JSON and environment file record the mode.
+Every rule uses the same matching expression, so this compares repeated
+successful URI checks.
+It does not measure misses or the cost of many distinct patterns.
+
+To require both a tenant header and a query parameter, add `-MixedConditions`:
+
+```powershell
+./docs/benchmarks/divide-gateway/run-matching.ps1 -MixedConditions -Sizes 100,1000,10000 -Samples 1 -Requests 400 -Rate 100
+```
+
+For each tenant, four requests use the same `/test` path. Matching
+`X-Benchmark-Tenant` and `tenant` values must select that tenant's rule.
+A mismatched query value, a query alone and a header alone must each select
+`fallback`. Only the first request in each group should match a tenant.
+The direct control still sends plain requests. The configured rule count
+includes the fallback. A short sample visits only a subset of the tenants.
+Each group advances by 97 tenants, or by one if the tenant count is a
+multiple of 97. For example, with 98 rules (97 tenants and one fallback),
+194 header-only requests or 388 mixed requests cover all 97 tenant rules.
+Run one mixed cycle with both cache settings:
+
+```powershell
+./docs/benchmarks/divide-gateway/run-matching.ps1 -MixedConditions -Sizes 98 -Samples 1 -Requests 388 -Rate 100
+```
 
 Raw per-request CSV, per-run JSON, process logs and the summary CSV are saved
 under the Divide module's `target/matching-<timestamp>/` directory. The

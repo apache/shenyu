@@ -29,6 +29,7 @@ import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.AiModelRoutingPolicy;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiCallObserver;
+import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.apache.shenyu.common.metrics.AiTerminalEvent;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiModelTargetCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
@@ -197,6 +198,11 @@ class AiVirtualModelHttpTest {
         assertEquals(List.of(ALIAS, ALIAS), attempts.stream().map(AiAttemptEvent::requestedModel).toList());
         assertEquals(List.of("a-model", "b-model"), attempts.stream().map(AiAttemptEvent::resolvedModel).toList());
         assertEquals(List.of("a", "b"), attempts.stream().map(e -> e.context().getModelRoute().targetId()).toList());
+        assertNull(attempts.get(0).fallbackFacts());
+        assertEquals(new AiFallbackFacts("openai", "a-model", "DeepSeek", "b-model", AiFallbackFacts.Reason.UPSTREAM_STATUS),
+                attempts.get(1).fallbackFacts());
+        await().atMost(TIMEOUT).untilAsserted(() -> assertEquals(1, terminals.size()));
+        assertEquals(0, terminals.get(0).retryCount());
         assertEquals(ALIAS, terminals.get(0).context().getModelRoute().alias());
         assertEquals(1L, terminals.get(0).context().getModelRoute().revision());
         assertEquals(3, attempts.get(1).usage().totalTokens());
@@ -298,6 +304,9 @@ class AiVirtualModelHttpTest {
         assertEquals(List.of("a:/v1/chat/completions:a-model:Bearer a-key", "a:/v1/chat/completions:a-model:Bearer a-key"), calls);
         assertEquals(List.of(AiAttemptEvent.Kind.PRIMARY, AiAttemptEvent.Kind.RETRY), attempts.stream().map(AiAttemptEvent::kind).toList());
         assertTrue(attempts.stream().allMatch(event -> "a".equals(event.context().getModelRoute().targetId())));
+        assertNull(attempts.get(1).fallbackFacts());
+        await().atMost(TIMEOUT).untilAsserted(() -> assertEquals(1, terminals.size()));
+        assertEquals(1, terminals.get(0).retryCount());
     }
 
     @Test

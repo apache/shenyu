@@ -24,6 +24,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.dto.convert.rule.AiEvaluationRouteConfig;
 import org.apache.shenyu.common.dto.convert.rule.AiModelRoutingPolicy;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
@@ -31,6 +32,7 @@ import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiProxyApiKeyCache;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.evaluation.AiEvaluationSampler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProviderCapabilities;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactory;
@@ -58,6 +60,8 @@ public class AiProxyPluginHandler implements PluginDataHandler {
             "baseUrl.invalidSyntax", "baseUrl.invalidEndpoint", "provider.unregistered", "protocol.unregistered");
 
     private final CommonHandleCache<String, AiProxyHandle> selectorCachedHandle = new CommonHandleCache<>();
+
+    private final Map<String, String> warnedEvaluationRates = new ConcurrentHashMap<>();
 
     private final AiProxyProviderFactory providerFactory;
 
@@ -255,6 +259,7 @@ public class AiProxyPluginHandler implements PluginDataHandler {
         final AiProxyHandle aiProxyHandle;
         try {
             aiProxyHandle = parseSelectorHandle(raw, owner);
+            warnInvalidEvaluationRate(selectorData, aiProxyHandle);
         } catch (RuntimeException error) {
             clearSelectorHandle(selectorData, owner, key, routedSelectors.containsKey(owner) || raw.contains("modelRouting"));
             LOG.warn("AI proxy selector configuration rejected: selectorId={}", selectorData.getId());
@@ -349,8 +354,26 @@ public class AiProxyPluginHandler implements PluginDataHandler {
             credentials.remove(selectorData);
         }
         AiProxyApiKeyCache.getInstance().removeBySelectorId(selectorData.getId());
+        warnedEvaluationRates.remove(selectorData.getId());
         selectorCachedHandle
                 .removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));
+    }
+
+    private void warnInvalidEvaluationRate(final SelectorData selectorData, final AiProxyHandle handle) {
+        AiEvaluationRouteConfig evaluation = handle.getEvaluation();
+        if (Objects.isNull(evaluation)) {
+            return;
+        }
+        String rate = evaluation.getSampleRate();
+        if (AiEvaluationSampler.isValidRate(rate)) {
+            warnedEvaluationRates.remove(selectorData.getId());
+            return;
+        }
+        // log once per selector and bad value; the request path never throws for a bad rate
+        if (!rate.equals(warnedEvaluationRates.put(selectorData.getId(), rate))) {
+            LOG.warn("AI evaluation sampleRate '{}' of selector {} is outside [0, 1]; sampling stays disabled for this route",
+                    rate, selectorData.getId());
+        }
     }
 
     @Override

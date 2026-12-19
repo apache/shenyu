@@ -62,6 +62,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -116,8 +117,6 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
     private final HttpCacheRebuildCoordinator cacheRebuildCoordinator;
 
     private long heartbeatIntervalMs;
-
-    private final Map<String, String> lastNotifiedMd5 = new ConcurrentHashMap<>();
 
     private final HttpSyncProperties httpSyncProperties;
 
@@ -379,24 +378,35 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
     }
 
     private List<ConfigGroupEnum> compareChangedGroup(final HttpServletRequest request) {
+        return compareChangedGroup(request, true);
+    }
+
+    private List<ConfigGroupEnum> compareChangedGroup(final HttpServletRequest request, final boolean refreshStaleCache) {
         List<ConfigGroupEnum> changedGroup = new ArrayList<>(ConfigGroupEnum.values().length);
         String namespaceId = getNamespaceId(request);
         for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
-            // md5,lastModifyTime
-            String[] params = StringUtils.split(request.getParameter(group.name()), ',');
-            if (Objects.isNull(params) || params.length != 2) {
-                throw new ShenyuException("group param invalid:" + request.getParameter(group.name()));
-            }
+            String[] params = groupVersion(request, group);
             String clientMd5 = params[0];
-            long clientModifyTime = NumberUtils.toLong(params[1]);
 
-            ConfigDataCache serverCache = resolveServerCache(group, namespaceId);
-            // do check.
-            if (this.checkCacheDelayAndUpdate(serverCache, clientMd5, clientModifyTime)) {
+            ConfigDataCache serverCache = refreshStaleCache
+                    ? resolveServerCache(group, namespaceId) : CACHE.get(buildCacheKey(namespaceId, group.name()));
+            boolean changed = refreshStaleCache
+                    ? this.checkCacheDelayAndUpdate(serverCache, clientMd5, NumberUtils.toLong(params[1]))
+                    : isMd5Changed(serverCache, clientMd5);
+            if (changed) {
                 changedGroup.add(group);
             }
         }
         return changedGroup;
+    }
+
+    private static String[] groupVersion(final HttpServletRequest request, final ConfigGroupEnum group) {
+        String version = request.getParameter(group.name());
+        String[] parts = StringUtils.split(version, ',');
+        if (Objects.isNull(parts) || parts.length != 2) {
+            throw new ShenyuException("group param invalid:" + version);
+        }
+        return parts;
     }
 
     private ConfigDataCache resolveServerCache(final ConfigGroupEnum group, final String namespaceId) {
@@ -424,7 +434,7 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
      */
     private boolean checkCacheDelayAndUpdate(final ConfigDataCache serverCache, final String clientMd5, final long clientModifyTime) {
         // is the same, doesn't need to be updated
-        if (StringUtils.equals(clientMd5, serverCache.getMd5())) {
+        if (!isMd5Changed(serverCache, clientMd5)) {
             return false;
         }
         // if the md5 value is different, it is necessary to compare lastModifyTime.
@@ -443,18 +453,22 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
 
         ConfigDataCache latest = CACHE.get(configDataCacheKey);
         if (latest != serverCache) {
-            return !StringUtils.equals(clientMd5, latest.getMd5());
+            return isMd5Changed(latest, clientMd5);
         }
         Object refreshLock = refreshLocks.computeIfAbsent(serverCache.getNamespaceId(), key -> new Object());
         synchronized (refreshLock) {
             latest = CACHE.get(configDataCacheKey);
             if (latest != serverCache) {
-                return !StringUtils.equals(clientMd5, latest.getMd5());
+                return isMd5Changed(latest, clientMd5);
             }
             this.refreshLocalCache(serverCache.getNamespaceId());
             latest = CACHE.get(configDataCacheKey);
-            return !StringUtils.equals(clientMd5, latest.getMd5());
+            return isMd5Changed(latest, clientMd5);
         }
+    }
+
+    private static boolean isMd5Changed(final ConfigDataCache serverCache, final String clientMd5) {
+        return Objects.nonNull(serverCache) && !StringUtils.equals(clientMd5, serverCache.getMd5());
     }
 
     /**
@@ -537,23 +551,20 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
 
         @Override
         public void run() {
-            String cacheKey = buildCacheKey(namespaceId, groupKey.name());
-            ConfigDataCache cache = CACHE.get(cacheKey);
-            if (Objects.nonNull(cache) && StringUtils.equals(cache.getMd5(), lastNotifiedMd5.get(cacheKey))) {
-                return;
-            }
             BlockingQueue<LongPollingClient> namespaceClients = clientsMap.get(namespaceId);
             if (CollectionUtils.isEmpty(namespaceClients)) {
                 return;
             }
             List<LongPollingClient> targetClients = new ArrayList<>(namespaceClients.size());
-            namespaceClients.drainTo(targetClients);
-            if (targetClients.isEmpty()) {
-                return;
-            }
-            if (Objects.nonNull(cache)) {
-                lastNotifiedMd5.put(cacheKey, cache.getMd5());
-            }
+            ConfigDataCache published = CACHE.get(buildCacheKey(namespaceId, groupKey.name()));
+            // The previously notified digest may differ from what each waiting gateway fetched.
+            namespaceClients.removeIf(client -> {
+                if (Objects.nonNull(published) && StringUtils.equals(published.getMd5(), client.groupMd5s.get(groupKey))) {
+                    return false;
+                }
+                targetClients.add(client);
+                return true;
+            });
             if (targetClients.size() > httpSyncProperties.getNotifyBatchSize()) {
                 List<List<LongPollingClient>> partitionClients = Lists.partition(targetClients, httpSyncProperties.getNotifyBatchSize());
                 partitionClients.forEach(item -> scheduler.execute(() -> doRun(item)));
@@ -624,6 +635,8 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
          */
         private final AtomicBoolean isCompleted = new AtomicBoolean(false);
 
+        private final Map<ConfigGroupEnum, String> groupMd5s = new EnumMap<>(ConfigGroupEnum.class);
+
         /**
          * Instantiates a new Long polling client.
          *
@@ -670,21 +683,23 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
                 return;
             }
             try {
-                if (Objects.nonNull(cacheRebuildCoordinator)) {
-                    // Publication may race the request thread's first comparison. Registration and
-                    // notification share this scheduler, so recheck before entering the wait queue.
-                    List<ConfigGroupEnum> changedGroups = compareChangedGroup((HttpServletRequest) asyncContext.getRequest());
-                    if (CollectionUtils.isNotEmpty(changedGroups)) {
-                        sendResponse(changedGroups);
-                        return;
-                    }
+                // Publication may race the request thread's first comparison. Registration and
+                // notification share this scheduler, so recheck the published MD5s before waiting.
+                List<ConfigGroupEnum> changedGroups = compareChangedGroup((HttpServletRequest) asyncContext.getRequest(), false);
+                if (CollectionUtils.isNotEmpty(changedGroups)) {
+                    sendResponse(changedGroups);
+                    return;
+                }
+                HttpServletRequest request = (HttpServletRequest) asyncContext.getRequest();
+                for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
+                    groupMd5s.put(group, groupVersion(request, group)[0]);
                 }
                 BlockingQueue<LongPollingClient> namespaceClients = clientsMap.computeIfAbsent(
                         namespaceId, k -> new ArrayBlockingQueue<>(1024));
                 this.asyncTimeoutFuture = scheduler.schedule(() -> {
-                    List<ConfigGroupEnum> changedGroups = compareChangedGroup((HttpServletRequest) asyncContext.getRequest());
-                    sendResponse(changedGroups);
-                    log.debug("LongPollingClient {} ", GsonUtils.getInstance().toJson(changedGroups));
+                    List<ConfigGroupEnum> groupsAtTimeout = compareChangedGroup((HttpServletRequest) asyncContext.getRequest());
+                    sendResponse(groupsAtTimeout);
+                    log.debug("LongPollingClient {} ", GsonUtils.getInstance().toJson(groupsAtTimeout));
                 }, timeoutTime, TimeUnit.MILLISECONDS);
                 if (shouldReportInstance(port)) {
                     long interval = Objects.nonNull(httpSyncProperties) && httpSyncProperties.getHeartbeatInterval() > 0

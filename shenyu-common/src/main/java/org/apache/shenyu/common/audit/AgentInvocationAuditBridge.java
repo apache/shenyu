@@ -48,7 +48,7 @@ public final class AgentInvocationAuditBridge {
                 safely(() -> emit(audit, event.context(), event.outcome().name(), event.httpStatus(), AgentInvocationAuditEvent.logical()
                         .httpStatus(event.httpStatus()).elapsedMillis(event.elapsedMillis())
                         .usage(event.usage()).usageTotals(event.usageTotals()).retryCount(event.retryCount())
-                        .downstreamFlushMillis(event.downstreamFlushMillis())));
+                        .downstreamFlushMillis(event.downstreamFlushMillis()).budgetFacts(event.budgetFacts())));
                 if (Objects.nonNull(existing)) {
                     safely(() -> existing.record(event));
                 }
@@ -60,7 +60,8 @@ public final class AgentInvocationAuditBridge {
                         .httpStatus(event.httpStatus()).elapsedMillis(event.elapsedMillis())
                         .provider(event.provider()).clientProtocol(event.clientProtocol()).targetProtocol(event.targetProtocol())
                         .requestedModel(event.requestedModel()).resolvedModel(event.resolvedModel()).usage(event.usage())
-                        .timing(event.timing())));
+                        .timing(event.timing()).fallbackFacts(event.fallbackFacts())
+                        .budgetFacts(event.budgetFacts())));
                 if (Objects.nonNull(existing)) {
                     safely(() -> existing.recordAttempt(event));
                 }
@@ -112,14 +113,12 @@ public final class AgentInvocationAuditBridge {
     private static void emit(final AgentInvocationAuditObserver sink, final AgentRequestContext context,
                              final String outcome, final Integer status, final AgentInvocationAuditEvent.Builder builder) {
         sink.record(builder.requestId(context.getRequestId()).tenant(context.getTenant()).subject(context.getSubject()).apiKeyId(context.getApiKeyId())
-                .selectorId(context.getSelectorId()).ruleId(context.getRuleId()).target(auditTarget(context.getTarget())).modelRoute(auditRoute(context.getModelRoute()))
-                .configurationVersion(Objects.isNull(context.getConfigurationVersion()) ? "unknown" : context.getConfigurationVersion().toString())
-                .policyVersion("mcp".equals(context.getTrafficType()) ? "tool-grant-intersection-v1" : "agent-ai-admission-v1")
-                .decision("REJECTED".equals(outcome) || "RATE_LIMITED".equals(outcome)
-                        ? AgentInvocationAuditEvent.Decision.REJECTED : AgentInvocationAuditEvent.Decision.ALLOWED)
-                .outcome("ERROR".equals(outcome) ? "SERVER_ERROR" : outcome)
-                .reason("CANCELLED".equals(outcome) ? "DOWNSTREAM_CANCELLED" : "TIMEOUT".equals(outcome) ? "DEADLINE_EXCEEDED"
-                        : "TOOL_ERROR".equals(outcome) ? "TOOL_REPORTED_ERROR" : Objects.isNull(status) ? "NO_RESPONSE" : "HTTP_" + status)
+                .selectorId(context.getSelectorId()).ruleId(context.getRuleId()).target(auditTarget(context.getTarget()))
+                .modelRoute(auditRoute(context.getModelRoute()))
+                .configurationVersion(configurationVersion(context)).policyVersion(policyVersion(context))
+                .decision(decision(outcome))
+                .outcome(auditOutcome(outcome))
+                .reason(reason(outcome, status))
                 .build());
     }
 
@@ -128,6 +127,36 @@ public final class AgentInvocationAuditBridge {
             return null;
         }
         return Objects.nonNull(auditTarget(route.alias())) && Objects.nonNull(auditTarget(route.targetId())) ? route : null;
+    }
+
+    private static String configurationVersion(final AgentRequestContext context) {
+        return Objects.isNull(context.getConfigurationVersion()) ? "unknown" : context.getConfigurationVersion().toString();
+    }
+
+    private static String policyVersion(final AgentRequestContext context) {
+        return "mcp".equals(context.getTrafficType()) ? "tool-grant-intersection-v1" : "agent-ai-admission-v1";
+    }
+
+    private static AgentInvocationAuditEvent.Decision decision(final String outcome) {
+        return "REJECTED".equals(outcome) || "RATE_LIMITED".equals(outcome)
+                ? AgentInvocationAuditEvent.Decision.REJECTED : AgentInvocationAuditEvent.Decision.ALLOWED;
+    }
+
+    private static String auditOutcome(final String outcome) {
+        return "ERROR".equals(outcome) ? "SERVER_ERROR" : outcome;
+    }
+
+    private static String reason(final String outcome, final Integer status) {
+        if ("CANCELLED".equals(outcome)) {
+            return "DOWNSTREAM_CANCELLED";
+        }
+        if ("TIMEOUT".equals(outcome)) {
+            return "DEADLINE_EXCEEDED";
+        }
+        if ("TOOL_ERROR".equals(outcome)) {
+            return "TOOL_REPORTED_ERROR";
+        }
+        return Objects.isNull(status) ? "NO_RESPONSE" : "HTTP_" + status;
     }
 
     private static String auditTarget(final String value) {

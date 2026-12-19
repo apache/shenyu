@@ -90,6 +90,9 @@ final class AiPassthroughExecutor {
             int maxRetries = nativeStatusRetries(protocol);
             AiUploadReplayBuffer copy = new AiUploadReplayBuffer();
             long deadline = nativeTimeNanos() + retryProperties.getRequestDeadline().toNanos();
+            // The budget belongs to the logical request, so it is published once here, where
+            // the deadline is established, and it is never reset for an attempt.
+            observation.requestBudget(retryProperties.getRequestDeadline().toMillis());
             NativeCall call = new NativeCall(request, copy, protocol, observation, writer, maxRetries, deadline);
             return sendNative(view, call, maxRetries == 0 ? upload : copy.capture(upload), 0, null);
         });

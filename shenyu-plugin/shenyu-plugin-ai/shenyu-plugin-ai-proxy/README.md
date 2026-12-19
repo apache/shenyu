@@ -252,7 +252,7 @@ filter reads multipart form bodies before plugin execution.
 | Conversion losses | Produce structured diagnostics and enforce the `SAFE` loss policy | Classify failures and log diagnostic codes without request content or secrets |
 | Request context | Retain tool-name/type mappings needed for response restoration | Allocate one context per request and bind it to the matching response |
 | Streaming | Convert JSON chunks into protocol events and finalize conversion state | Parse/frame SSE bytes, validate content type, preserve backpressure and cancellation, enforce conversion limits |
-| Gateway execution | No networking or gateway policy | Configuration synchronization, selector/rule matching, credentials, endpoints, WebClient transport, HTTP status/headers, retries and fallback |
+| Gateway execution | No networking or gateway policy | Configuration synchronization, selector/rule matching, credentials, endpoints, Reactor Netty transport, HTTP status/headers, retries and fallback |
 | Billing and agents | Normalize usage; no charging or tool execution | Billing/quota policy remains a gateway concern; this change adds no billing system or agent/tool execution |
 
 Native request preparation belongs to the target protocol. Connect owns
@@ -623,6 +623,8 @@ does not establish that identity. Existing proxy-key admission still applies if 
 
 Tenant model routing uses converted mode. Admin rejects a selector that combines
 `modelRouting` with `mode: passthrough`, which forwards directly to a vendor.
+If a gateway receives both settings during synchronization, it rejects the
+request before contacting the vendor.
 
 Upgrade all serving gateways and the Admin database before enrolling a selector.
 Send the normal Admin selector update (`PUT /selector/{id}`), including its existing

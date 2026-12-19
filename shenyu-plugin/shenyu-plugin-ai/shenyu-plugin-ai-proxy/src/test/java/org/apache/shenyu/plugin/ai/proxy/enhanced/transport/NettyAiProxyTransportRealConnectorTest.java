@@ -21,8 +21,6 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.client.reactive.ReactorClientHttpConnector;
-import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 import reactor.netty.DisposableServer;
 import reactor.netty.http.client.HttpClient;
@@ -46,7 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * with a stub proves only that the transport handed the request over, so this test uses a
  * real server and counts the requests it receives.</p>
  */
-class WebClientAiProxyTransportRealConnectorTest {
+class NettyAiProxyTransportRealConnectorTest {
 
     private static final String POST = "POST";
 
@@ -178,11 +176,8 @@ class WebClientAiProxyTransportRealConnectorTest {
         return server;
     }
 
-    private WebClientAiProxyTransport transport() {
-        final WebClient webClient = WebClient.builder()
-                .clientConnector(new ReactorClientHttpConnector(HttpClient.create()))
-                .build();
-        return new WebClientAiProxyTransport(webClient, new AiProxyTransportProperties(), null);
+    private NettyAiProxyTransport transport() {
+        return new NettyAiProxyTransport(HttpClient.create(), new AiProxyTransportProperties());
     }
 
     private AiUpstreamRequest request(final String method, final URI uri, final Map<String, List<String>> headers) {

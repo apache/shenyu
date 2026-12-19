@@ -60,6 +60,9 @@ public final class AiExecutionCoordinator {
                     "AI request observation must be established");
             AiExecutionState.RequestDeadline requestDeadline = new AiExecutionState.RequestDeadline(
                     System.nanoTime() + retryProperties.getRequestDeadline().toNanos());
+            // The budget belongs to the logical request, so it is published once here, where
+            // the deadline is established, and it is never reset for an attempt.
+            observation.requestBudget(retryProperties.getRequestDeadline().toMillis());
             AiStructuredOutputPolicy structuredOutputPolicy =
                     AiStructuredOutputPolicy.of(request.primaryConfig().getStructuredOutput());
 

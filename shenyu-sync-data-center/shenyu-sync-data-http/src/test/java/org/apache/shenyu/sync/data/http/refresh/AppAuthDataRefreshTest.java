@@ -125,8 +125,11 @@ public final class AppAuthDataRefreshTest {
         assertEquals(List.of("appA", "appB"), subscriber.removed);
         assertFalse(subscriber.refreshed, "the retained app must not be torn down by a full clear");
 
-        assertFalse(dataRefresh.refresh(snapshot(1, "appA", "appB", "appC")), "an older snapshot is not applied again");
+        assertFalse(dataRefresh.refresh(snapshot(2, "appC")));
         assertEquals(Set.of("appC"), subscriber.appKeys);
+        assertTrue(dataRefresh.refresh(snapshot(1, "appA", "appB", "appC")), "a different digest wins even with an earlier Admin timestamp");
+        assertEquals(Set.of("appA", "appB", "appC"), subscriber.appKeys);
+        assertEquals(List.of("appA", "appB"), subscriber.removed);
     }
 
     @Test
