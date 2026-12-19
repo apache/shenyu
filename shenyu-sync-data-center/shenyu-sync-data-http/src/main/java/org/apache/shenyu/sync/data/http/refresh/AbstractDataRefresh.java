@@ -46,6 +46,8 @@ public abstract class AbstractDataRefresh<T> implements DataRefresh {
      */
     private static final Logger LOG = LoggerFactory.getLogger(AbstractDataRefresh.class);
 
+    private final Object snapshotLock = new Object();
+
     /**
      * Convert json object.
      *
@@ -71,19 +73,20 @@ public abstract class AbstractDataRefresh<T> implements DataRefresh {
 
     @Override
     public Boolean refresh(final JsonObject data) {
-        JsonObject jsonObject = convert(data);
+        final JsonObject jsonObject = convert(data);
         if (Objects.isNull(jsonObject)) {
             return false;
         }
 
-        boolean updated = false;
-        ConfigData<T> result = fromJson(jsonObject);
-        if (this.updateCacheIfNeed(result)) {
-            updated = true;
+        final ConfigData<T> result = fromJson(jsonObject);
+        // Keep the digest check and synchronous callbacks together so the next snapshot cannot overtake this one.
+        synchronized (snapshotLock) {
+            if (!updateCacheIfNeed(result)) {
+                return false;
+            }
             refresh(result.getData());
+            return true;
         }
-
-        return updated;
     }
 
     /**
