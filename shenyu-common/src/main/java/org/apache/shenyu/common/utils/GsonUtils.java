@@ -205,6 +205,9 @@ public class GsonUtils {
             }
         });
         final String r = stringBuilder.toString();
+        if (r.isEmpty()) {
+            return EMPTY;
+        }
         return r.substring(0, r.lastIndexOf(AND));
         
     }
