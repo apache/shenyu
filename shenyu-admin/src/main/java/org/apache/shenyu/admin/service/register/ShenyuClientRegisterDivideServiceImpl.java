@@ -137,6 +137,7 @@ public class ShenyuClientRegisterDivideServiceImpl extends AbstractContextPathRe
         // update db
         selectorService.updateSelectiveForRegistration(selectorDO);
         // publish change event.
+        getEventPublisher().publishEvent(new DataChangedEvent(ConfigGroupEnum.SELECTOR, DataEventTypeEnum.UPDATE, Collections.singletonList(selectorData)));
         doRemoveAndSendEvent(needToRemove, selectorDO, pluginName);
         return Constants.SUCCESS;
     }

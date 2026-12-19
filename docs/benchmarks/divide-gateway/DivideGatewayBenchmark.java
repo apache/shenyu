@@ -78,12 +78,14 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Supplier;
 
 /** Standalone, loopback-only HTTP gateway benchmark. See README.md beside this file. */
 public final class DivideGatewayBenchmark {
     private static final String SELECTOR = "gateway-benchmark";
     private static final String TENANT_HEADER = "X-Benchmark-Tenant";
     private static final boolean MIXED_CONDITIONS = Boolean.getBoolean("benchmark.mixedConditions");
+    private static final String URI_MODE = System.getProperty("benchmark.uriMode", "exact");
     private static final String TENANT_QUERY = "tenant";
     private static final int MIXED_CASES = 4;
     private static final int TENANT_STRIDE = 97;
@@ -281,11 +283,18 @@ public final class DivideGatewayBenchmark {
         DivideRuleHandle handle = new DivideRuleHandle();
         handle.setRetry(0);
         handle.setTimeout(60000);
+        Supplier<ConditionData> pathCondition = switch (URI_MODE) {
+            case "exact" -> () -> condition("uri", "/", "/test");
+            case "prefix" -> () -> condition("uri", "/", "startsWith", "/te");
+            case "regex" -> () -> condition("uri", "/", "regex", "^/te[a-z]{2}$");
+            case "pathPattern" -> () -> condition("uri", "/", "pathPattern", "/te??");
+            // Direct Java invocations bypass the PowerShell ValidateSet.
+            default -> throw new IllegalArgumentException("Unknown URI mode: " + URI_MODE);
+        };
         for (int index = 0; index < size; index++) {
             String id = index == 0 ? "fallback" : "tenant-" + index;
-            ConditionData path = condition("uri", "/", "/test");
             List<ConditionData> conditions = new ArrayList<>();
-            conditions.add(path);
+            conditions.add(pathCondition.get());
             if (index > 0) {
                 conditions.add(condition("header", TENANT_HEADER, id));
                 if (MIXED_CONDITIONS) {
@@ -300,10 +309,14 @@ public final class DivideGatewayBenchmark {
     }
 
     private static ConditionData condition(final String type, final String name, final String value) {
+        return condition(type, name, "=", value);
+    }
+
+    private static ConditionData condition(final String type, final String name, final String operator, final String value) {
         ConditionData result = new ConditionData();
         result.setParamType(type);
         result.setParamName(name);
-        result.setOperator("=");
+        result.setOperator(operator);
         result.setParamValue(value);
         return result;
     }
@@ -330,9 +343,10 @@ public final class DivideGatewayBenchmark {
     }
 
     private static void load(final int port, final int count, final int rate, final Path output, final int matchingRules) throws Exception {
+        int stride = tenantStride(matchingRules);
         // Check the warmup responses too, so measurements cannot hide incorrect routing.
         for (int index = 0; index < 100; index++) {
-            MatchSample warmup = sampleFor(matchingRules, index);
+            MatchSample warmup = sampleFor(matchingRules, index, stride);
             HttpResponse<String> response = CLIENT.send(warmup.request(port), HttpResponse.BodyHandlers.ofString());
             if (matchingRules >= 0 && !successful(response, warmup.expectedRule())) {
                 throw new IllegalStateException("warmup failed: " + response.statusCode() + " expected rule " + warmup.expectedRule() + " received "
@@ -360,7 +374,7 @@ public final class DivideGatewayBenchmark {
             }
             concurrent.acquire();
             long sent = System.nanoTime();
-            MatchSample input = sampleFor(matchingRules, sample);
+            MatchSample input = sampleFor(matchingRules, sample, stride);
             CLIENT.sendAsync(input.request(port), HttpResponse.BodyHandlers.ofString()).whenComplete((response, error) -> {
                 long finished = System.nanoTime();
                 latency[sample] = finished - sent;
@@ -387,10 +401,11 @@ public final class DivideGatewayBenchmark {
                 if (scheduledLatency[index] < latency[index]) {
                     throw new IllegalStateException("request " + index + " was sent before its scheduled arrival");
                 }
-                samples.add(index + "," + sampleFor(matchingRules, index).expectedRule() + "," + verified[index] + "," + latency[index] + "," + scheduledLatency[index]);
+                samples.add(index + "," + sampleFor(matchingRules, index, stride).expectedRule() + "," + verified[index] + "," + latency[index] + "," + scheduledLatency[index]);
             }
             Files.write(Path.of(output + ".samples.csv"), samples);
             result.put("rules", matchingRules);
+            result.put("uri_mode", URI_MODE);
         }
         Arrays.sort(latency);
         Arrays.sort(scheduledLatency);
@@ -404,12 +419,18 @@ public final class DivideGatewayBenchmark {
         Files.writeString(output, GSON.toJson(result));
     }
 
-    private static MatchSample sampleFor(final int matchingRules, final int index) {
+    private static int tenantStride(final int matchingRules) {
+        // A unit stride is coprime to every tenant count, even when the count is a multiple of 97.
+        return (matchingRules - 1) % TENANT_STRIDE == 0 ? 1 : TENANT_STRIDE;
+    }
+
+    private static MatchSample sampleFor(final int matchingRules, final int index, final int stride) {
         if (matchingRules <= 0) {
             return new MatchSample("/test", null, "");
         }
         int group = index / (MIXED_CONDITIONS ? MIXED_CASES : 2);
-        String tenant = "tenant-" + (1 + ((long) group * TENANT_STRIDE) % (matchingRules - 1));
+        int tenantCount = matchingRules - 1;
+        String tenant = "tenant-" + (1 + ((long) group * stride) % tenantCount);
         if (!MIXED_CONDITIONS) {
             return index % 2 == 0 ? new MatchSample("/test", null, "fallback") : new MatchSample("/test", tenant, tenant);
         }

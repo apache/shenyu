@@ -446,6 +446,9 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
     private SelectorData defaultMatchSelector(final ServerWebExchange exchange, final List<SelectorData> selectors, final String path) {
         Pair<Boolean, SelectorData> matchSelectorPair = matchSelector(exchange, selectors);
         SelectorData selectorData = matchSelectorPair.getRight();
+        if (Boolean.FALSE.equals(selectorMatchConfig.getCache().getEnabled())) {
+            return selectorData;
+        }
         if (Objects.nonNull(selectorData)) {
             // cache selector data
             if (matchSelectorPair.getLeft() && selectors.stream().filter(SelectorData::getEnabled)
@@ -467,6 +470,9 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
     private RuleData defaultMatchRule(final ServerWebExchange exchange, final List<RuleData> rules, final String selectorId, final String path) {
         Pair<Boolean, RuleData> matchRulePair = matchRule(exchange, rules);
         RuleData ruleData = matchRulePair.getRight();
+        if (Boolean.FALSE.equals(ruleMatchConfig.getCache().getEnabled())) {
+            return ruleData;
+        }
         if (Objects.nonNull(ruleData)) {
             // cache rule data
             if (matchRulePair.getLeft() && rules.stream().filter(RuleData::getEnabled)

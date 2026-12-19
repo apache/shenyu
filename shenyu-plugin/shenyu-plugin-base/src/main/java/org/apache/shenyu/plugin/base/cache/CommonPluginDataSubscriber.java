@@ -569,13 +569,13 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         } else if (data instanceof RuleData) {
             RuleData ruleData = (RuleData) data;
             BaseDataCache.getInstance().removeRuleData(ruleData);
-            if (StringUtils.isNotBlank(ruleData.getPluginName())) {
-                Optional.ofNullable(handlerMap.get(ruleData.getPluginName()))
-                        .ifPresent(handler -> handler.removeRule(ruleData));
-            }
-            if (ruleMatchCacheConfig.getCache().getEnabled()) {
-                MatchDataCache.getInstance().removeRuleData(ruleData.getPluginName(), ruleData.getId());
-                MatchDataCache.getInstance().removeEmptyRuleData(ruleData.getPluginName());
+            try {
+                if (StringUtils.isNotBlank(ruleData.getPluginName())) {
+                    Optional.ofNullable(handlerMap.get(ruleData.getPluginName()))
+                            .ifPresent(handler -> handler.removeRule(ruleData));
+                }
+            } finally {
+                invalidateRuleMatchCache(ruleData);
             }
         }
     }
@@ -617,9 +617,12 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
     }
 
     private void handleRuleData(final RuleData ruleData) {
-        Optional.ofNullable(handlerMap.get(ruleData.getPluginName()))
-                .ifPresent(handler -> handler.handlerRule(ruleData));
-        invalidateRuleMatchCache(ruleData);
+        try {
+            Optional.ofNullable(handlerMap.get(ruleData.getPluginName()))
+                    .ifPresent(handler -> handler.handlerRule(ruleData));
+        } finally {
+            invalidateRuleMatchCache(ruleData);
+        }
     }
 
     private void invalidateRuleMatchCache(final RuleData ruleData) {

@@ -80,5 +80,11 @@
         DELETE FROM agent_gateway_import
          WHERE rule_id = #{ruleId, jdbcType=VARCHAR}
            AND namespace_id = #{namespaceId, jdbcType=VARCHAR}
+           AND NOT EXISTS (
+               SELECT 1
+                 FROM rule
+                WHERE id = #{ruleId, jdbcType=VARCHAR}
+                  AND namespace_id = #{namespaceId, jdbcType=VARCHAR}
+           )
     </delete>
 </mapper>
