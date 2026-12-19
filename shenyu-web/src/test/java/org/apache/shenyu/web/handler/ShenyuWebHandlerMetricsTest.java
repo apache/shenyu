@@ -21,6 +21,7 @@ import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,6 +43,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
@@ -85,6 +87,27 @@ public final class ShenyuWebHandlerMetricsTest {
         assertEquals(0L, GatewayRuntimeMetrics.getInFlightRequests());
         assertEquals(0L, GatewayRuntimeMetrics.getActiveSseStreams());
         org.mockito.Mockito.verify(response, org.mockito.Mockito.never()).beforeCommit(any());
+    }
+
+    @Test
+    public void testRejectedDelegatedRouteReleasesParentRequestGauge() {
+        MockServerWebExchange parent = MockServerWebExchange.from(MockServerHttpRequest.get("/mcp"));
+        MockServerWebExchange child = MockServerWebExchange.from(MockServerHttpRequest.get("/orders"));
+        HttpToolDispatchGuard guard = mock(HttpToolDispatchGuard.class);
+        IllegalStateException denied = new IllegalStateException("route changed");
+        doThrow(denied).when(guard).checkRoute(child);
+        ShenyuWebHandler handler = new ShenyuWebHandler(
+                List.of(plugin((exchange, chain) -> {
+                    assertSame(parent, exchange);
+                    assertEquals(1L, GatewayRuntimeMetrics.getInFlightRequests());
+                    return chain.fork(guard).execute(child);
+                })),
+                mock(ShenyuLoaderService.class),
+                new ShenyuConfig());
+
+        assertSame(denied, assertThrows(IllegalStateException.class, () -> handler.handle(parent).block()));
+        assertEquals(0L, GatewayRuntimeMetrics.getInFlightRequests());
+        assertEquals(0L, GatewayRuntimeMetrics.getActiveSseStreams());
     }
 
     @Test

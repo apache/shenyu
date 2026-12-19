@@ -103,6 +103,9 @@ public class ScaleService {
      */
     public synchronized void start() {
         active = true;
+        if (scaleProperties.isAdminManaged()) {
+            metricsMonitor.onScalingStarted();
+        }
         executeScaling();
     }
 
@@ -236,6 +239,7 @@ public class ScaleService {
             applied = kubernetesScaler.scaleByNum(policy.getNum());
         }
         if (applied) {
+            metricsMonitor.onExternalScaleApplied();
             appliedTarget = target;
         }
     }

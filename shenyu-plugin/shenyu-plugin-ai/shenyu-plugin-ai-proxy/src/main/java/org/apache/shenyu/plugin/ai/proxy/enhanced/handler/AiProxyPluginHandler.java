@@ -23,6 +23,7 @@ import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.RuleData;
+import org.apache.shenyu.common.dto.convert.rule.AiEvaluationRouteConfig;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyRuleOverrides;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
@@ -30,6 +31,7 @@ import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiProxyApiKeyCache;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.evaluation.AiEvaluationSampler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyConfigValidator;
@@ -40,6 +42,7 @@ import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -56,6 +59,8 @@ public class AiProxyPluginHandler implements PluginDataHandler {
             "baseUrl.invalidSyntax", "baseUrl.invalidEndpoint", "provider.unregistered", "protocol.unregistered");
 
     private final CommonHandleCache<String, AiProxyHandle> selectorCachedHandle = new CommonHandleCache<>();
+
+    private final Map<String, String> warnedEvaluationRates = new ConcurrentHashMap<>();
 
     private final AiProxyProviderFactory providerFactory;
 
@@ -236,6 +241,7 @@ public class AiProxyPluginHandler implements PluginDataHandler {
         String key = CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE);
         try {
             AiProxyHandle handle = AiProxyHandle.fromSelectorHandle(selectorData.getHandle()).normalize();
+            warnInvalidEvaluationRate(selectorData, handle);
             if (Objects.nonNull(credentials)) {
                 credentials.update(selectorData, handle);
             }
@@ -274,6 +280,7 @@ public class AiProxyPluginHandler implements PluginDataHandler {
             credentials.remove(selectorData);
         }
         AiProxyApiKeyCache.getInstance().removeBySelectorId(selectorData.getId());
+        warnedEvaluationRates.remove(selectorData.getId());
         selectorCachedHandle
                 .removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));
         rules.entrySet().removeIf(entry -> Objects.equals(entry.getValue().selectorId(), selectorData.getId()));
@@ -307,6 +314,23 @@ public class AiProxyPluginHandler implements PluginDataHandler {
     public AiProxyRuleOverrides getRuleOverrides(final String selectorId, final String ruleId) {
         PublishedRule value = Objects.isNull(ruleId) ? null : rules.get(ruleId);
         return Objects.nonNull(value) && Objects.equals(selectorId, value.selectorId()) ? value.overrides() : AiProxyRuleOverrides.NONE;
+    }
+
+    private void warnInvalidEvaluationRate(final SelectorData selectorData, final AiProxyHandle handle) {
+        AiEvaluationRouteConfig evaluation = handle.getEvaluation();
+        if (Objects.isNull(evaluation)) {
+            return;
+        }
+        String rate = evaluation.getSampleRate();
+        if (AiEvaluationSampler.isValidRate(rate)) {
+            warnedEvaluationRates.remove(selectorData.getId());
+            return;
+        }
+        // log once per selector and bad value; the request path never throws for a bad rate
+        if (!rate.equals(warnedEvaluationRates.put(selectorData.getId(), rate))) {
+            LOG.warn("AI evaluation sampleRate '{}' of selector {} is outside [0, 1]; sampling stays disabled for this route",
+                    rate, selectorData.getId());
+        }
     }
 
     @Override

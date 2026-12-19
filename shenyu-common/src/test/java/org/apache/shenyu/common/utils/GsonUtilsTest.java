@@ -131,6 +131,25 @@ public class GsonUtilsTest {
         });
 
         assertEquals("", GsonUtils.getInstance().toGetParam(""));
+        assertEquals("", GsonUtils.getInstance().toGetParam("{}"));
+        assertEquals("", GsonUtils.getInstance().toGetParam(" "));
+    }
+
+    /**
+     * test method about {@link GsonUtils#toGetParam(String)} for an object without parameters.
+     */
+    @Test
+    public void testToGetParamOfAnEmptyObject() {
+        assertEquals("", GsonUtils.getInstance().toGetParam("{}"));
+        assertEquals("", GsonUtils.getInstance().toGetParam("  "));
+    }
+
+    /**
+     * test method about {@link GsonUtils#toGetParam(String)} for the JSON literal null, which carries no parameter either.
+     */
+    @Test
+    public void testToGetParamOfJsonNull() {
+        assertEquals("", GsonUtils.getInstance().toGetParam("null"));
     }
 
     /**

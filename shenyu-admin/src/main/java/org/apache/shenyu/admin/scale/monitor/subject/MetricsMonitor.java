@@ -20,8 +20,12 @@ package org.apache.shenyu.admin.scale.monitor.subject;
 import org.apache.shenyu.admin.model.entity.ScaleRuleDO;
 import org.apache.shenyu.admin.scale.collector.PrometheusMetricsProvider;
 import org.apache.shenyu.admin.scale.collector.provider.MetricData;
+import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.apache.shenyu.admin.scale.monitor.observer.Observer;
+import org.apache.shenyu.admin.scale.monitor.observer.RuleObservation;
 import org.apache.shenyu.admin.scale.monitor.subject.cache.ScaleRuleCache;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -29,8 +33,13 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 
+/**
+ * Monitors enabled scaling rules and dispatches complete tick observations to registered observers.
+ */
 @Component
 public class MetricsMonitor implements Subject {
+
+    private static final Logger LOG = LoggerFactory.getLogger(MetricsMonitor.class);
 
     private final List<Observer> observers;
 
@@ -38,12 +47,16 @@ public class MetricsMonitor implements Subject {
 
     private final ScaleRuleCache scaleRuleCache;
 
+    private final ScaleProperties scaleProperties;
+
     public MetricsMonitor(final PrometheusMetricsProvider metricsProvider,
                           final ScaleRuleCache scaleRuleCache,
-                          final List<Observer> observers) {
+                          final List<Observer> observers,
+                          final ScaleProperties scaleProperties) {
         this.metricsProvider = metricsProvider;
         this.scaleRuleCache = scaleRuleCache;
         this.observers = new ArrayList<>(observers);
+        this.scaleProperties = Objects.requireNonNull(scaleProperties, "scaleProperties must not be null");
     }
 
     @Override
@@ -57,27 +70,59 @@ public class MetricsMonitor implements Subject {
     }
 
     @Override
-    public void notifyObservers(final MetricData metricData, final ScaleRuleDO rule) {
+    public void notifyObservers(final List<RuleObservation> observations) {
         for (Observer observer : observers) {
-            observer.update(metricData, rule);
+            observer.updateRound(observations);
         }
     }
 
     /**
-     * monitor metrics.
+     * Notify registered observers that scaling lifecycle has started (arms cold-start grace window).
+     */
+    public void onScalingStarted() {
+        for (Observer observer : observers) {
+            observer.onScalingStarted();
+        }
+    }
+
+    /**
+     * Notify registered observers that a fixed or time-window policy was applied
+     * (arms the scale-down grace window without blocking urgent scale-up).
+     */
+    public void onExternalScaleApplied() {
+        for (Observer observer : observers) {
+            observer.onExternalScaleApplied();
+        }
+    }
+
+    /**
+     * Query all enabled rules for the current monitoring tick and evaluate them holistically.
      */
     public void monitorMetrics() {
+        if (!scaleProperties.isAdminManaged()) {
+            return;
+        }
         List<ScaleRuleDO> sortedRules = scaleRuleCache.getAllRules().stream()
-                .filter(rule -> rule.getStatus() == 1)
+                .filter(rule -> Integer.valueOf(1).equals(rule.getStatus()))
                 .sorted(Comparator.comparingInt(ScaleRuleDO::getSort))
                 .toList();
-
+        if (sortedRules.isEmpty()) {
+            return;
+        }
+        List<RuleObservation> observations = new ArrayList<>(sortedRules.size());
         for (ScaleRuleDO rule : sortedRules) {
-            MetricData metricData = metricsProvider.getMetricData(rule.getMetricName());
+            MetricData metricData = fetchMetricData(rule.getMetricName());
+            observations.add(new RuleObservation(rule, metricData));
+        }
+        notifyObservers(observations);
+    }
 
-            if (Objects.nonNull(metricData)) {
-                notifyObservers(metricData, rule);
-            }
+    private MetricData fetchMetricData(final String metricName) {
+        try {
+            return metricsProvider.getMetricData(metricName);
+        } catch (Exception ex) {
+            LOG.warn("Failed to collect metric {}: {}", metricName, ex.getMessage());
+            return null;
         }
     }
 }
