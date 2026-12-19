@@ -66,6 +66,14 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
 
     private static final String SESSION_HEADER = "MCP-Session-Id";
 
+    private static final String DELETE_METHOD = "DELETE";
+
+    private static final String CONTENT_TYPE_HEADER = "Content-Type";
+
+    private static final int HTTP_TOO_EARLY = 425;
+
+    private static final int HTTP_TOO_MANY_REQUESTS = 429;
+
     private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     private static final int MAX_REQUEST_BYTES = 8192;
@@ -408,11 +416,11 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
 
     private HttpRequest outboundRequest(final String method, final byte[] requestBytes, final String usedSession,
                                         final Map<String, String> traceHeaders) {
-        String httpMethod = "DELETE".equals(method) ? "DELETE" : "POST";
+        String httpMethod = DELETE_METHOD.equals(method) ? DELETE_METHOD : "POST";
         ApacheRemoteMcpTransport.ConfigurableRequest request = new ApacheRemoteMcpTransport.ConfigurableRequest(httpMethod, endpoint.getRawPath());
         request.setEntity(new org.apache.http.entity.ByteArrayEntity(requestBytes, org.apache.http.entity.ContentType.APPLICATION_JSON));
         request.setHeader("Host", endpoint.getHost() + ":" + endpoint.getPort());
-        request.setHeader("Content-Type", "application/json");
+        request.setHeader(CONTENT_TYPE_HEADER, "application/json");
         request.setHeader("Accept", "application/json, text/event-stream");
         request.setHeader("Authorization", authorization);
         request.setHeader("MCP-Protocol-Version", VERSION);
@@ -426,38 +434,68 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
     private ObjectNode decodeResponse(final ApacheRemoteHttpResponse response, final String method, final String id,
                                       final boolean notification, final SessionUse used) {
         observer.accept(Map.of("event", "http-response", "server", name, "method", method, "id", id,
-                "status", response.status(), "contentType", header(response, "Content-Type"), "bytes", response.body().length));
-        if (response.status() < 200 || response.status() >= 300) {
-            if (response.status() == HttpURLConnection.HTTP_NOT_FOUND && Objects.nonNull(used.id())) {
-                invalidateSession(used.id(), used.epoch());
-                throw new RemoteSessionExpiredException();
-            }
-            if (("initialize".equals(method) || "notifications/initialized".equals(method))
-                    && (response.status() == 408 || response.status() == 425 || response.status() == 429 || response.status() >= 500)) {
-                throw new RetryableHandshakeHttpException(response.status());
-            }
-            throw new IllegalStateException("Upstream HTTP " + response.status());
-        }
+                "status", response.status(), "contentType", header(response, CONTENT_TYPE_HEADER), "bytes", response.body().length));
+        validateResponseStatus(response, method, used);
         if ("initialize".equals(method)) {
-            String initialized = RemoteTransportPolicy.session(response.headers().getOrDefault(SESSION_HEADER.toLowerCase(Locale.ROOT), List.of()));
-            synchronized (sessionLock) {
-                session = initialized;
-                sessionEpoch++;
-                // DELETE only carries the ID, so a retry cannot distinguish a reissued binding.
-                if (Objects.nonNull(initialized) && initialized.equals(abandonedSession)) {
-                    abandonedSession = null;
-                    abandonedCleanup = null;
-                }
-            }
+            acceptInitializedSession(response);
         }
         if (notification) {
-            if (response.status() != 202 || response.body().length != 0) {
+            if (response.status() != HttpURLConnection.HTTP_ACCEPTED || response.body().length != 0) {
                 throw new IllegalArgumentException("Invalid notification acknowledgement");
             }
             return JSON.createObjectNode();
         }
-        String contentType = header(response, "Content-Type").split(";")[0].trim();
+        String contentType = header(response, CONTENT_TYPE_HEADER).split(";")[0].trim();
         ObjectNode envelope = decode(response.body(), contentType);
+        validateEnvelope(envelope, id);
+        synchronized (sessionLock) {
+            if (used.epoch() == sessionEpoch) {
+                lastUse = Instant.now();
+            }
+        }
+        return ((ObjectNode) envelope.get("result")).deepCopy();
+    }
+
+    private void validateResponseStatus(final ApacheRemoteHttpResponse response, final String method, final SessionUse used) {
+        if (!successfulStatus(response.status())) {
+            if (response.status() == HttpURLConnection.HTTP_NOT_FOUND && Objects.nonNull(used.id())) {
+                invalidateSession(used.id(), used.epoch());
+                throw new RemoteSessionExpiredException();
+            }
+            if (isHandshakeMethod(method) && retryableHandshakeStatus(response.status())) {
+                throw new RetryableHandshakeHttpException(response.status());
+            }
+            throw new IllegalStateException("Upstream HTTP " + response.status());
+        }
+    }
+
+    private static boolean successfulStatus(final int status) {
+        return status >= HttpURLConnection.HTTP_OK && status < HttpURLConnection.HTTP_MULT_CHOICE;
+    }
+
+    private static boolean isHandshakeMethod(final String method) {
+        return "initialize".equals(method) || "notifications/initialized".equals(method);
+    }
+
+    private static boolean retryableHandshakeStatus(final int status) {
+        return status == HttpURLConnection.HTTP_CLIENT_TIMEOUT || status == HTTP_TOO_EARLY
+                || status == HTTP_TOO_MANY_REQUESTS || status >= HttpURLConnection.HTTP_INTERNAL_ERROR;
+    }
+
+    private void acceptInitializedSession(final ApacheRemoteHttpResponse response) {
+        String initialized = RemoteTransportPolicy.session(response.headers().getOrDefault(SESSION_HEADER.toLowerCase(Locale.ROOT), List.of()));
+        synchronized (sessionLock) {
+            session = initialized;
+            sessionEpoch++;
+            // DELETE only carries the ID, so a retry cannot distinguish a reissued binding.
+            if (Objects.nonNull(initialized) && initialized.equals(abandonedSession)) {
+                abandonedSession = null;
+                abandonedCleanup = null;
+            }
+        }
+    }
+
+    private static void validateEnvelope(final ObjectNode envelope, final String id) {
         if (!"2.0".equals(envelope.path("jsonrpc").asText()) || !id.equals(envelope.path("id").asText())) {
             throw new IllegalArgumentException("Mismatched protocol response id");
         }
@@ -467,12 +505,6 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
         if (!envelope.path("result").isObject()) {
             throw new IllegalArgumentException("Invalid result shape");
         }
-        synchronized (sessionLock) {
-            if (used.epoch() == sessionEpoch) {
-                lastUse = Instant.now();
-            }
-        }
-        return ((ObjectNode) envelope.get("result")).deepCopy();
     }
 
     private static String header(final ApacheRemoteHttpResponse response, final String name) {
@@ -589,9 +621,9 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
     private Mono<Void> discardSession(final String expired) {
         return Mono.defer(() -> requestSignal(http.execute(
                 new HttpHost(route.endpoint().getHost(), route.endpoint().getPort(), route.endpoint().getScheme()),
-                outboundRequest("DELETE", new byte[0], expired, Map.of()), Duration.ofSeconds(2).toMillis())))
+                outboundRequest(DELETE_METHOD, new byte[0], expired, Map.of()), Duration.ofSeconds(2).toMillis())))
             .timeout(Duration.ofSeconds(2))
-            .flatMap(response -> response.status() == 404 || response.status() >= 200 && response.status() < 300
+            .flatMap(response -> response.status() == HttpURLConnection.HTTP_NOT_FOUND || successfulStatus(response.status())
                     ? Mono.<Void>empty()
                     : Mono.error(new IllegalStateException("Idle session cleanup HTTP " + response.status())));
     }

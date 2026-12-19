@@ -132,11 +132,10 @@ public record AgentGatewayAggregationConfig(String revision, List<Server> server
      * @param endpoint exact configured endpoint, never an Agent-supplied URL
      */
     public static void validateFixedEndpoint(final URI endpoint) {
-        if (Objects.isNull(endpoint) || Objects.isNull(endpoint.getHost()) || !literalIpv4(endpoint.getHost())
-                || !("https".equals(endpoint.getScheme()) || "http".equals(endpoint.getScheme()) && "127.0.0.1".equals(endpoint.getHost()))
-                || endpoint.getPort() < 1 || endpoint.getPort() > MAX_PORT || Objects.nonNull(endpoint.getRawUserInfo())
-                || Objects.nonNull(endpoint.getRawQuery()) || Objects.nonNull(endpoint.getRawFragment())
-                || !endpoint.normalize().equals(endpoint)) {
+        if (missingHost(endpoint)) {
+            throw new IllegalArgumentException("Invalid fixed-IP MCP Server endpoint");
+        }
+        if (!literalIpv4(endpoint.getHost()) || !fixedSchemeAllowed(endpoint) || invalidEndpointShape(endpoint)) {
             throw new IllegalArgumentException("Invalid fixed-IP MCP Server endpoint");
         }
         validatePath(endpoint);
@@ -151,14 +150,30 @@ public record AgentGatewayAggregationConfig(String revision, List<Server> server
     }
 
     private static void validateHttpsHostnameShape(final URI endpoint) {
-        if (Objects.isNull(endpoint) || Objects.isNull(endpoint.getHost()) || !endpoint.getHost().matches("(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.){0,5}[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-                || endpoint.getHost().length() > MAX_HOST_LENGTH || !"https".equals(endpoint.getScheme())
-                || endpoint.getPort() < 1 || endpoint.getPort() > MAX_PORT || Objects.nonNull(endpoint.getRawUserInfo())
-                || Objects.nonNull(endpoint.getRawQuery()) || Objects.nonNull(endpoint.getRawFragment())
-                || !endpoint.normalize().equals(endpoint)) {
+        if (missingHost(endpoint)) {
+            throw new IllegalArgumentException("Invalid controlled HTTPS hostname endpoint");
+        }
+        if (!endpoint.getHost().matches("(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.){0,5}[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+                || endpoint.getHost().length() > MAX_HOST_LENGTH || !"https".equals(endpoint.getScheme()) || invalidEndpointShape(endpoint)) {
             throw new IllegalArgumentException("Invalid controlled HTTPS hostname endpoint");
         }
         validatePath(endpoint);
+    }
+
+    private static boolean missingHost(final URI endpoint) {
+        return Objects.isNull(endpoint) || Objects.isNull(endpoint.getHost());
+    }
+
+    private static boolean fixedSchemeAllowed(final URI endpoint) {
+        return "https".equals(endpoint.getScheme()) || "http".equals(endpoint.getScheme()) && "127.0.0.1".equals(endpoint.getHost());
+    }
+
+    private static boolean invalidEndpointShape(final URI endpoint) {
+        return endpoint.getPort() < 1 || endpoint.getPort() > MAX_PORT || hasUriDecorations(endpoint) || !endpoint.normalize().equals(endpoint);
+    }
+
+    private static boolean hasUriDecorations(final URI endpoint) {
+        return Objects.nonNull(endpoint.getRawUserInfo()) || Objects.nonNull(endpoint.getRawQuery()) || Objects.nonNull(endpoint.getRawFragment());
     }
 
     private static void validatePath(final URI endpoint) {

@@ -65,15 +65,21 @@ final class RemoteTransportRoute {
         }
         try {
             InetAddress address = InetAddress.getByName(approvedAddress);
-            if (address.isAnyLocalAddress() || address.isLinkLocalAddress()
-                    || address.isMulticastAddress() || address.getHostAddress().startsWith("224.")
-                    || address.getHostAddress().startsWith("240.") || "255.255.255.255".equals(address.getHostAddress())) {
+            if (isUnapprovedAddress(address)) {
                 throw new IllegalArgumentException("Unapproved MCP address class");
             }
             return new RemoteTransportRoute(endpoint, address);
         } catch (UnknownHostException error) {
             throw new IllegalArgumentException("Invalid approved MCP address");
         }
+    }
+
+    private static boolean isUnapprovedAddress(final InetAddress address) {
+        return address.isAnyLocalAddress() || address.isLinkLocalAddress() || address.isMulticastAddress() || hasReservedPrefix(address);
+    }
+
+    private static boolean hasReservedPrefix(final InetAddress address) {
+        return address.getHostAddress().startsWith("224.") || address.getHostAddress().startsWith("240.") || "255.255.255.255".equals(address.getHostAddress());
     }
 
     URI endpoint() {
