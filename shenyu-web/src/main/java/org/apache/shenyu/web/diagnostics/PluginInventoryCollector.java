@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.web.diagnostics;
 
+import org.apache.shenyu.common.plugin.capability.PluginCapabilityDescriptor;
+import org.apache.shenyu.common.plugin.capability.PluginCapabilityRegistry;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.web.handler.ShenyuWebHandler;
@@ -27,8 +29,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -36,9 +40,10 @@ import java.util.stream.Collectors;
  *
  * <p>Installed plugin implementations are reported separately from the enabled legacy chain and
  * any active compiled graph plan so diagnostics never conflate installed plugins, inactive legacy
- * ordering, rejected candidate revisions, and the path actually serving traffic. Configuration
- * payloads remain summarized separately as redacted digests by
- * {@link EffectiveConfigDigestCollector}.</p>
+ * ordering, rejected candidate revisions, and the path actually serving traffic. Optional
+ * capability declarations and implementation versions are reported alongside the observed
+ * identity without loading or invoking plugin code. Configuration payloads remain summarized
+ * separately as redacted digests by {@link EffectiveConfigDigestCollector}.</p>
  */
 public final class PluginInventoryCollector implements SectionCollector {
 
@@ -50,11 +55,33 @@ public final class PluginInventoryCollector implements SectionCollector {
 
     private static final String SNAPSHOT_CONSISTENCY = "point-in-time-unlocked";
 
+    private static final String UNKNOWN = "UNKNOWN";
+
+    private static final String DECLARED = "DECLARED";
+
+    private static final String UNSPECIFIED = "UNSPECIFIED";
+
+    private static final String UNRESOLVED = "UNRESOLVED";
+
+    private static final String REQUEST_SELECTION_UNKNOWN = "UNKNOWN";
+
+    private static final String SCOPE = "observed LEGACY chain; not a complete installation catalog";
+
     private static final int MAX_GRAPH_PLUGINS = 128;
 
     private static final int MAX_IDENTIFIER_LENGTH = 128;
 
     private static final int MAX_REASON_LENGTH = 256;
+
+    private static final int MAX_INVENTORY_RECORDS = 64;
+
+    private static final int MAX_PLUGIN_NAME_LENGTH = 64;
+
+    private static final int MAX_CLASS_NAME_LENGTH = 256;
+
+    private static final int MAX_VERSION_LENGTH = 64;
+
+    private static final Pattern CONTROL_CHARS = Pattern.compile("[\\p{Cntrl}]");
 
     private final ShenyuWebHandler webHandler;
 
@@ -105,21 +132,35 @@ public final class PluginInventoryCollector implements SectionCollector {
                 .filter(Objects::nonNull)
                 .map(this::resolveName)
                 .collect(Collectors.toSet());
-        List<Map<String, Object>> legacyInventory = new ArrayList<>(enabledLegacy.size());
-        boolean complete = collectLegacy(enabledLegacy, legacyInventory, budget);
-        List<Map<String, Object>> installedInventory = new ArrayList<>(installed.size());
+        List<Map<String, Object>> legacyInventory = new ArrayList<>();
+        List<Map<String, Object>> installedInventory = new ArrayList<>();
+        int[] usedBytes = {0};
+        boolean complete = collectLegacy(enabledLegacy, legacyInventory, budget, usedBytes);
         if (complete) {
-            complete = collectInstalled(installed, enabledNames, installedInventory, budget);
+            complete = collectInstalled(installed, enabledNames, installedInventory, budget, usedBytes);
         }
         ExecutionPathSnapshot executionPath = resolveExecutionPath();
-        Map<String, Object> root = buildPayload(enabledLegacy, legacyInventory, installed, installedInventory, executionPath);
-        String redactedJson = redactor.redactJson(GsonUtils.getInstance().toJson(root));
-        byte[] payload = redactedJson.getBytes(StandardCharsets.UTF_8);
-        if (!complete) {
-            return DiagnosticSection.truncated(NAME, observedAt, elapsedMs(startNanos), payload,
-                    "budget exhausted during inventory");
+        while (true) {
+            Map<String, Object> root = buildPayload(enabledLegacy, legacyInventory, installed, installedInventory, executionPath);
+            String redactedJson = redactor.redactJson(GsonUtils.getInstance().toJson(root));
+            byte[] payload = redactedJson.getBytes(StandardCharsets.UTF_8);
+            if (payload.length <= budget.maxBytes()) {
+                if (!complete) {
+                    return DiagnosticSection.truncated(NAME, observedAt, elapsedMs(startNanos), payload,
+                            "inventory record, time or byte budget exhausted");
+                }
+                return DiagnosticSection.ok(NAME, observedAt, elapsedMs(startNanos), redactedJson);
+            }
+            complete = false;
+            if (!installedInventory.isEmpty()) {
+                installedInventory.remove(installedInventory.size() - 1);
+            } else if (!legacyInventory.isEmpty()) {
+                legacyInventory.remove(legacyInventory.size() - 1);
+            } else {
+                return DiagnosticSection.of(NAME, SectionStatus.TRUNCATED, observedAt, elapsedMs(startNanos),
+                        "inventory byte budget too small");
+            }
         }
-        return DiagnosticSection.ok(NAME, observedAt, elapsedMs(startNanos), redactedJson);
     }
 
     private List<ShenyuPlugin> resolveInstalled(final List<ShenyuPlugin> enabledLegacy) {
@@ -133,13 +174,20 @@ public final class PluginInventoryCollector implements SectionCollector {
 
     private boolean collectLegacy(final List<ShenyuPlugin> enabledLegacy,
                                   final List<Map<String, Object>> target,
-                                  final DiagnosticBudget budget) {
+                                  final DiagnosticBudget budget,
+                                  final int[] usedBytes) {
         for (ShenyuPlugin plugin : enabledLegacy) {
-            if (budget.shouldStop()) {
+            if (budget.shouldStop() || target.size() >= MAX_INVENTORY_RECORDS) {
                 return false;
             }
             if (Objects.nonNull(plugin)) {
-                target.add(describe(plugin));
+                Map<String, Object> entry = describe(plugin);
+                int entryBytes = encode(entry).length + 1;
+                if (usedBytes[0] + entryBytes > budget.maxBytes()) {
+                    return false;
+                }
+                target.add(entry);
+                usedBytes[0] += entryBytes;
             }
         }
         return true;
@@ -148,15 +196,21 @@ public final class PluginInventoryCollector implements SectionCollector {
     private boolean collectInstalled(final List<ShenyuPlugin> installed,
                                      final Set<String> enabledNames,
                                      final List<Map<String, Object>> target,
-                                     final DiagnosticBudget budget) {
+                                     final DiagnosticBudget budget,
+                                     final int[] usedBytes) {
         for (ShenyuPlugin plugin : installed) {
-            if (budget.shouldStop()) {
+            if (budget.shouldStop() || target.size() >= MAX_INVENTORY_RECORDS) {
                 return false;
             }
             if (Objects.nonNull(plugin)) {
                 Map<String, Object> entry = describe(plugin);
                 entry.put("enabledInLegacy", enabledNames.contains(resolveName(plugin)));
+                int entryBytes = encode(entry).length + 1;
+                if (usedBytes[0] + entryBytes > budget.maxBytes()) {
+                    return false;
+                }
                 target.add(entry);
+                usedBytes[0] += entryBytes;
             }
         }
         return true;
@@ -170,6 +224,9 @@ public final class PluginInventoryCollector implements SectionCollector {
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("count", enabledLegacy.size());
         root.put("collected", legacyInventory.size());
+        root.put("scope", SCOPE);
+        root.put("requestSelection", REQUEST_SELECTION_UNKNOWN);
+        root.put("pluginObservation", webHandler.observationStats());
         root.put("plugins", legacyInventory);
         root.put("installedCount", installed.size());
         root.put("installedCollected", installedInventory.size());
@@ -233,7 +290,7 @@ public final class PluginInventoryCollector implements SectionCollector {
         if (Objects.isNull(value) || value.isEmpty()) {
             return "";
         }
-        String scrubbed = redactor.redactText(value);
+        String scrubbed = CONTROL_CHARS.matcher(redactor.redactText(value)).replaceAll("_");
         if (scrubbed.length() <= maxLength) {
             return scrubbed;
         }
@@ -242,15 +299,36 @@ public final class PluginInventoryCollector implements SectionCollector {
 
     private Map<String, Object> describe(final ShenyuPlugin plugin) {
         Map<String, Object> entry = new LinkedHashMap<>();
-        entry.put("name", resolveName(plugin));
-        entry.put("class", plugin.getClass().getName());
+        String named = resolveName(plugin);
+        String implementation = plugin.getClass().getName();
+        entry.put("name", sanitizeBounded(named, MAX_PLUGIN_NAME_LENGTH));
+        entry.put("class", sanitizeBounded(implementation, MAX_CLASS_NAME_LENGTH));
         entry.put("order", plugin.getOrder());
+        entry.put("implementationVersion", implementationVersion(plugin));
+        Optional<PluginCapabilityDescriptor> declaration = PluginCapabilityRegistry.shared().find(named, implementation);
+        entry.put("declarationStatus", declaration.isPresent() ? DECLARED : UNKNOWN);
+        declaration.ifPresent(value -> {
+            entry.put("declaration", value);
+            entry.put("configurationReferenceStatus", Objects.isNull(value.configurationReference()) ? UNSPECIFIED : UNRESOLVED);
+        });
         return entry;
+    }
+
+    private String implementationVersion(final ShenyuPlugin plugin) {
+        return Optional.ofNullable(plugin.getClass().getPackage())
+                .map(Package::getImplementationVersion)
+                .filter(value -> !value.isBlank())
+                .map(value -> sanitizeBounded(value, MAX_VERSION_LENGTH))
+                .orElse(UNKNOWN);
     }
 
     private String resolveName(final ShenyuPlugin plugin) {
         String named = plugin.named();
         return Objects.isNull(named) || named.isEmpty() ? plugin.getClass().getSimpleName() : named;
+    }
+
+    private byte[] encode(final Object value) {
+        return GsonUtils.getInstance().toJson(value).getBytes(StandardCharsets.UTF_8);
     }
 
     private long elapsedMs(final long startNanos) {
