@@ -377,6 +377,8 @@ public final class AiRequestObservation {
 
         private Long firstByteMillis;
 
+        private AiFallbackFacts fallbackFacts;
+
         private boolean completed;
 
         private AiCallOutcome frozenOutcome;
@@ -487,6 +489,20 @@ public final class AiRequestObservation {
         }
 
         /**
+         * Record the fallback transition this attempt started. Only an attempt that actually
+         * started a fallback carries these facts; a suppressed or prepared-but-not-started
+         * fallback leaves them absent.
+         * @param value facts of the fallback transition, or null when this attempt started none
+         */
+        public void fallbackFacts(final AiFallbackFacts value) {
+            synchronized (owner) {
+                if (!completed) {
+                    fallbackFacts = value;
+                }
+            }
+        }
+
+        /**
          * Record raw upstream evidence separately from any converter or encoder output.
          * @param evidence bounded evidence
          */
@@ -578,7 +594,7 @@ public final class AiRequestObservation {
             }
             frozenOutcome = outcome;
             return new AiAttemptEvent(context, number, kind, route, streaming, outcome, status, elapsed(started), usage, completion,
-                    new AiAttemptTiming(headersMillis, firstByteMillis));
+                    new AiAttemptTiming(headersMillis, firstByteMillis), fallbackFacts);
         }
     }
 }
