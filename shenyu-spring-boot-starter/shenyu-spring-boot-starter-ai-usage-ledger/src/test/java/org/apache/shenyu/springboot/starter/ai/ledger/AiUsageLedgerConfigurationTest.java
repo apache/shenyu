@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.springboot.starter.ai.ledger;
 
+import org.apache.shenyu.common.ledger.LedgerPriceBook;
+import org.apache.shenyu.common.ledger.LedgerRecord;
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiUsage;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyPlugin;
@@ -30,6 +32,7 @@ import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAut
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import reactor.core.publisher.Mono;
 
+import java.util.StringJoiner;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -59,6 +62,49 @@ class AiUsageLedgerConfigurationTest {
         "retention=PT0S", "retention=P8D", "prices={}", "prices=[{}]", "prices=[] []", "namespace= "})
     void invalidDeploymentConfigurationFailsBeforeTraffic(final String option) {
         runner.withPropertyValues("shenyu.ai.usage-ledger.enabled=true", "shenyu.ai.usage-ledger." + option)
+                .run(context -> assertThat(context).hasFailed());
+    }
+
+    @Test
+    void priceConfigurationAcceptsItsScheduleLimit() {
+        StringJoiner schedules = new StringJoiner(",", "[", "]");
+        for (int index = 0; index < 64; index++) {
+            String revision = "version-" + index;
+            String model = "model-" + index;
+            schedules.add("{\"version\":\"" + revision + "\",\"source\":\"operator\",\"provider\":\"openai\","
+                    + "\"model\":\"" + model + "\",\"clientProtocol\":\"openai-chat\",\"currency\":\"USD\","
+                    + "\"from\":\"2026-10-01T00:00:00Z\",\"inputPerMillion\":2,\"outputPerMillion\":10}");
+        }
+        runner.withPropertyValues("shenyu.ai.usage-ledger.enabled=true", "shenyu.ai.usage-ledger.namespace=namespace",
+                "shenyu.ai.usage-ledger.prices=" + schedules)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    LedgerPriceBook book = context.getBean(LedgerPriceBook.class);
+                    LedgerRecord.Estimate estimate = book.estimate(LedgerTestFixtures.facts("tenant", "model-0"),
+                            LedgerTestFixtures.usage(3, 12), LedgerTestFixtures.NOW);
+                    assertEquals("version-0", estimate.priceVersion());
+                });
+        schedules.add("{\"version\":\"version-64\",\"source\":\"operator\",\"provider\":\"openai\","
+                + "\"model\":\"model-64\",\"clientProtocol\":\"openai-chat\",\"currency\":\"USD\","
+                + "\"from\":\"2026-10-01T00:00:00Z\",\"inputPerMillion\":2,\"outputPerMillion\":10}");
+        runner.withPropertyValues("shenyu.ai.usage-ledger.enabled=true", "shenyu.ai.usage-ledger.namespace=namespace",
+                "shenyu.ai.usage-ledger.prices=" + schedules)
+                .run(context -> assertThat(context).hasFailed());
+    }
+
+    @Test
+    void priceFieldsRemainRequiredKnownAndNumeric() {
+        String validPrice = "{\"version\":\"v1\",\"source\":\"operator\",\"provider\":\"openai\","
+                + "\"model\":\"main\",\"clientProtocol\":\"openai-chat\",\"currency\":\"USD\","
+                + "\"from\":\"2026-10-01T00:00:00Z\",\"inputPerMillion\":2,\"outputPerMillion\":10}";
+        assertInvalidPrice(validPrice.replace("\"source\":\"operator\",", ""));
+        assertInvalidPrice(validPrice.replace("\"from\":", "\"unexpected\":true,\"from\":"));
+        assertInvalidPrice(validPrice.replace("\"inputPerMillion\":2", "\"inputPerMillion\":\"2\""));
+    }
+
+    private void assertInvalidPrice(final String price) {
+        runner.withPropertyValues("shenyu.ai.usage-ledger.enabled=true", "shenyu.ai.usage-ledger.namespace=namespace",
+                "shenyu.ai.usage-ledger.prices=[" + price + "]")
                 .run(context -> assertThat(context).hasFailed());
     }
 

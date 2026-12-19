@@ -33,6 +33,14 @@ import java.util.function.LongSupplier;
 /** Finite volatile reference sink. Rejects new rows at capacity rather than evicting live dedup keys. */
 public final class InMemoryUsageLedger implements UsageLedgerStore {
 
+    private static final int MAX_CAPACITY = 32768;
+
+    private static final Duration MIN_RETENTION = Duration.ofMinutes(1);
+
+    private static final Duration MAX_RETENTION = Duration.ofDays(7);
+
+    private static final String SCOPE_REQUIRED_MESSAGE = "scope";
+
     private final int capacity;
 
     private final long retentionNanos;
@@ -58,7 +66,7 @@ public final class InMemoryUsageLedger implements UsageLedgerStore {
     }
 
     InMemoryUsageLedger(final int capacity, final Duration retention, final LongSupplier time) {
-        if (capacity < 1 || capacity > 32768 || retention.compareTo(Duration.ofMinutes(1)) < 0 || retention.compareTo(Duration.ofDays(7)) > 0) {
+        if (capacity < 1 || capacity > MAX_CAPACITY || retention.compareTo(MIN_RETENTION) < 0 || retention.compareTo(MAX_RETENTION) > 0) {
             throw new IllegalArgumentException("Invalid ledger capacity or retention");
         }
         this.capacity = capacity;
@@ -90,7 +98,7 @@ public final class InMemoryUsageLedger implements UsageLedgerStore {
 
     @Override
     public synchronized List<LedgerRecord> query(final Scope scope, final int limit) {
-        Objects.requireNonNull(scope, "scope");
+        Objects.requireNonNull(scope, SCOPE_REQUIRED_MESSAGE);
         if (limit < 1 || limit > MAX_QUERY_LIMIT) {
             throw new IllegalArgumentException("Ledger query limit must be between 1 and " + MAX_QUERY_LIMIT);
         }
@@ -109,7 +117,7 @@ public final class InMemoryUsageLedger implements UsageLedgerStore {
 
     @Override
     public synchronized LedgerRecord find(final Scope scope, final String id) {
-        Objects.requireNonNull(scope, "scope");
+        Objects.requireNonNull(scope, SCOPE_REQUIRED_MESSAGE);
         expire();
         Retained found = rows.get(id);
         return Objects.nonNull(found) && allowed(scope, found.row()) ? found.row() : null;
@@ -117,7 +125,7 @@ public final class InMemoryUsageLedger implements UsageLedgerStore {
 
     @Override
     public synchronized int delete(final Scope scope) {
-        Objects.requireNonNull(scope, "scope");
+        Objects.requireNonNull(scope, SCOPE_REQUIRED_MESSAGE);
         expire();
         int before = rows.size();
         rows.values().removeIf(retained -> allowed(scope, retained.row()));

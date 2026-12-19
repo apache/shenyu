@@ -25,9 +25,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 /** Atomic operator-owned fixed input/output prices, separate from all reservation counters. */
 public final class LedgerPriceBook {
+
+    private static final int MAX_ACTIVE_SCHEDULES = 64;
+
+    private static final int MAX_REVISIONS = 1024;
+
+    private static final int MAX_RATE_PRECISION = 18;
+
+    private static final int MIN_RATE_SCALE = -12;
+
+    private static final int MAX_RATE_SCALE = 12;
 
     private static final BigDecimal MILLION = new BigDecimal("1000000");
 
@@ -46,29 +57,50 @@ public final class LedgerPriceBook {
      */
     public synchronized void replace(final List<Price> replacement) {
         List<Price> copy = List.copyOf(replacement);
-        if (copy.size() > 64 || copy.stream().map(Price::version).distinct().count() != copy.size()) {
+        validateActiveSchedules(copy);
+        validateRevisionCapacity(copy);
+        validateImmutableRevisions(copy);
+        validateNoOverlappingRoutes(copy);
+        copy.forEach(price -> revisions.put(price.version(), price));
+        prices.set(copy);
+    }
+
+    private static void validateActiveSchedules(final List<Price> replacement) {
+        if (replacement.size() > MAX_ACTIVE_SCHEDULES || hasDuplicateVersions(replacement)) {
             throw new IllegalArgumentException("Invalid price schedule count or duplicate revision");
         }
-        if (java.util.stream.Stream.concat(revisions.keySet().stream(), copy.stream().map(Price::version)).distinct().count() > 1024) {
+    }
+
+    private static boolean hasDuplicateVersions(final List<Price> replacement) {
+        return replacement.stream().map(Price::version).distinct().count() != replacement.size();
+    }
+
+    private void validateRevisionCapacity(final List<Price> replacement) {
+        if (Stream.concat(revisions.keySet().stream(), replacement.stream().map(Price::version)).distinct().count() > MAX_REVISIONS) {
             throw new IllegalArgumentException("Price revision history is full");
         }
+    }
+
+    private void validateImmutableRevisions(final List<Price> replacement) {
         for (Price previous : revisions.values()) {
-            if (copy.stream().anyMatch(price -> price.version().equals(previous.version()) && !price.equals(previous))) {
+            if (hasRewrittenRevision(previous, replacement)) {
                 throw new IllegalArgumentException("A price revision must not be rewritten");
             }
         }
-        for (int i = 0; i < copy.size(); i++) {
-            for (int j = i + 1; j < copy.size(); j++) {
-                Price a = copy.get(i);
-                Price b = copy.get(j);
-                if (a.sameRoute(b) && (Objects.isNull(a.until()) || b.from().isBefore(a.until()))
-                        && (Objects.isNull(b.until()) || a.from().isBefore(b.until()))) {
+    }
+
+    private static boolean hasRewrittenRevision(final Price previous, final List<Price> replacement) {
+        return replacement.stream().anyMatch(price -> price.hasSameVersion(previous) && !price.equals(previous));
+    }
+
+    private static void validateNoOverlappingRoutes(final List<Price> replacement) {
+        for (int first = 0; first < replacement.size(); first++) {
+            for (int second = first + 1; second < replacement.size(); second++) {
+                if (replacement.get(first).overlapsRoute(replacement.get(second))) {
                     throw new IllegalArgumentException("Ambiguous effective price schedules");
                 }
             }
         }
-        copy.forEach(price -> revisions.put(price.version(), price));
-        prices.set(copy);
     }
 
     /**
@@ -79,25 +111,39 @@ public final class LedgerPriceBook {
      * @return immutable estimate and provenance, or unknown rather than zero
      */
     public LedgerRecord.Estimate estimate(final LedgerRecord.Facts facts, final LedgerRecord.Usage usage, final Instant asOf) {
-        Price selected = prices.get().stream().filter(price -> price.matches(facts, asOf)).findFirst().orElse(null);
+        Price selected = prices.get().stream().filter(price -> price.matchesRouteAndTime(facts, asOf)).findFirst().orElse(null);
         if (Objects.isNull(selected)) {
             return LedgerRecord.Estimate.unavailable(LedgerRecord.PriceStatus.UNKNOWN_PRICE, asOf);
         }
-        LedgerRecord.PriceStatus status;
-        BigDecimal amount = null;
-        if (usage.quality() != LedgerRecord.Quality.REPORTED && usage.quality() != LedgerRecord.Quality.ESTIMATED
-                || Objects.isNull(usage.inputTokens()) || Objects.isNull(usage.outputTokens())) {
-            status = LedgerRecord.PriceStatus.UNKNOWN_USAGE;
-        } else if (Objects.nonNull(usage.cachedInputTokens()) && usage.cachedInputTokens() > 0
-                || usage.categories().values().stream().anyMatch(value -> value > 0)) {
-            status = LedgerRecord.PriceStatus.UNSUPPORTED_CATEGORY;
-        } else {
-            status = LedgerRecord.PriceStatus.ESTIMATED;
-            amount = selected.inputPerMillion().multiply(BigDecimal.valueOf(usage.inputTokens()))
-                    .add(selected.outputPerMillion().multiply(BigDecimal.valueOf(usage.outputTokens()))).divide(MILLION);
-        }
+        LedgerRecord.PriceStatus status = determineUsagePriceStatus(usage);
+        BigDecimal amount = status == LedgerRecord.PriceStatus.ESTIMATED ? calculateAmount(selected, usage) : null;
         return new LedgerRecord.Estimate(status, amount, selected.currency(), selected.version(), selected.source(), selected.from(), selected.until(), asOf,
                 selected.inputPerMillion(), selected.outputPerMillion());
+    }
+
+    private static LedgerRecord.PriceStatus determineUsagePriceStatus(final LedgerRecord.Usage usage) {
+        if (!hasKnownTokenQuantities(usage)) {
+            return LedgerRecord.PriceStatus.UNKNOWN_USAGE;
+        }
+        if (hasUnsupportedCategories(usage)) {
+            return LedgerRecord.PriceStatus.UNSUPPORTED_CATEGORY;
+        }
+        return LedgerRecord.PriceStatus.ESTIMATED;
+    }
+
+    private static boolean hasKnownTokenQuantities(final LedgerRecord.Usage usage) {
+        return (usage.quality() == LedgerRecord.Quality.REPORTED || usage.quality() == LedgerRecord.Quality.ESTIMATED)
+                && Objects.nonNull(usage.inputTokens()) && Objects.nonNull(usage.outputTokens());
+    }
+
+    private static boolean hasUnsupportedCategories(final LedgerRecord.Usage usage) {
+        return Objects.nonNull(usage.cachedInputTokens()) && usage.cachedInputTokens() > 0
+                || usage.categories().values().stream().anyMatch(value -> value > 0);
+    }
+
+    private static BigDecimal calculateAmount(final Price selected, final LedgerRecord.Usage usage) {
+        return selected.inputPerMillion().multiply(BigDecimal.valueOf(usage.inputTokens()))
+                .add(selected.outputPerMillion().multiply(BigDecimal.valueOf(usage.outputTokens()))).divide(MILLION);
     }
 
     /**
@@ -120,24 +166,60 @@ public final class LedgerPriceBook {
                 LedgerRecord.required(value);
             }
             Currency.getInstance(currency);
+            validateInterval(from, until);
+            for (BigDecimal rate : new BigDecimal[]{inputPerMillion, outputPerMillion}) {
+                validateRate(rate);
+            }
+        }
+
+        private static void validateInterval(final Instant from, final Instant until) {
             Objects.requireNonNull(from, "from");
             if (Objects.nonNull(until) && !from.isBefore(until)) {
                 throw new IllegalArgumentException("Invalid price interval");
             }
-            for (BigDecimal rate : new BigDecimal[]{inputPerMillion, outputPerMillion}) {
-                if (Objects.isNull(rate) || rate.signum() < 0 || rate.precision() > 18 || rate.scale() < -12 || rate.scale() > 12) {
-                    throw new IllegalArgumentException("Invalid bounded price");
-                }
+        }
+
+        private static void validateRate(final BigDecimal rate) {
+            if (Objects.isNull(rate) || rate.signum() < 0 || !hasValidPrecision(rate) || !hasValidScale(rate)) {
+                throw new IllegalArgumentException("Invalid bounded price");
             }
+        }
+
+        private static boolean hasValidPrecision(final BigDecimal rate) {
+            return rate.precision() <= MAX_RATE_PRECISION;
+        }
+
+        private static boolean hasValidScale(final BigDecimal rate) {
+            return rate.scale() >= MIN_RATE_SCALE && rate.scale() <= MAX_RATE_SCALE;
+        }
+
+        private boolean hasSameVersion(final Price other) {
+            return version.equals(other.version);
         }
 
         private boolean sameRoute(final Price other) {
             return provider.equals(other.provider) && model.equals(other.model) && clientProtocol.equals(other.clientProtocol);
         }
 
-        private boolean matches(final LedgerRecord.Facts facts, final Instant when) {
-            return provider.equals(facts.provider()) && model.equals(facts.resolvedModel()) && clientProtocol.equals(facts.clientProtocol())
-                    && !when.isBefore(from) && (Objects.isNull(until) || when.isBefore(until));
+        private boolean overlapsRoute(final Price other) {
+            return sameRoute(other) && overlapsTime(other);
+        }
+
+        private boolean overlapsTime(final Price other) {
+            return (Objects.isNull(until) || other.from.isBefore(until))
+                    && (Objects.isNull(other.until) || from.isBefore(other.until));
+        }
+
+        private boolean matchesRouteAndTime(final LedgerRecord.Facts facts, final Instant when) {
+            return matchesRoute(facts) && isEffectiveAt(when);
+        }
+
+        private boolean matchesRoute(final LedgerRecord.Facts facts) {
+            return provider.equals(facts.provider()) && model.equals(facts.resolvedModel()) && clientProtocol.equals(facts.clientProtocol());
+        }
+
+        private boolean isEffectiveAt(final Instant when) {
+            return !when.isBefore(from) && (Objects.isNull(until) || when.isBefore(until));
         }
     }
 }

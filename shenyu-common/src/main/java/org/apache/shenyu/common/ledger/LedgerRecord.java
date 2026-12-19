@@ -51,6 +51,16 @@ public record LedgerRecord(String id, Kind kind, String originalId, String valua
                             int attemptNumber, String phase, Instant observedAt, Instant recordedAt, Facts facts,
                             Usage usage, Estimate estimate, String outcome, Integer httpStatus, int expectedAttempts, int schemaVersion, boolean streaming) {
 
+    private static final int MAX_FACT_LENGTH = 256;
+
+    private static final int MAX_USAGE_CATEGORIES = 32;
+
+    private static final int CURRENT_SCHEMA_VERSION = 1;
+
+    private static final String INVALID_ESTIMATE_COVERAGE = "Invalid estimate coverage";
+
+    private static final String INVALID_SEQUENCE_OR_REFERENCE = "Invalid ledger sequence or reference";
+
     public LedgerRecord {
         required(id);
         required(invocationId);
@@ -64,11 +74,30 @@ public record LedgerRecord(String id, Kind kind, String originalId, String valua
         optional(phase);
         optional(originalId);
         optional(valuationId);
-        if (schemaVersion != 1 || attemptNumber < 0 || expectedAttempts < 0
-                || kind == Kind.LOGICAL && attemptNumber != 0
-                || kind != Kind.LOGICAL && attemptNumber < 1
-                || kind == Kind.REVALUATION && (Objects.isNull(originalId) || Objects.isNull(valuationId))) {
-            throw new IllegalArgumentException("Invalid ledger sequence or reference");
+        validateSchemaVersion(schemaVersion);
+        validateAttemptNumber(kind, attemptNumber, expectedAttempts);
+        validateRevaluationReferences(kind, originalId, valuationId);
+    }
+
+    private static void validateSchemaVersion(final int schemaVersion) {
+        if (schemaVersion != CURRENT_SCHEMA_VERSION) {
+            throw new IllegalArgumentException(INVALID_SEQUENCE_OR_REFERENCE);
+        }
+    }
+
+    private static void validateAttemptNumber(final Kind kind, final int attemptNumber, final int expectedAttempts) {
+        if (attemptNumber < 0 || expectedAttempts < 0 || hasInvalidAttemptNumber(kind, attemptNumber)) {
+            throw new IllegalArgumentException(INVALID_SEQUENCE_OR_REFERENCE);
+        }
+    }
+
+    private static boolean hasInvalidAttemptNumber(final Kind kind, final int attemptNumber) {
+        return kind == Kind.LOGICAL && attemptNumber != 0 || kind != Kind.LOGICAL && attemptNumber < 1;
+    }
+
+    private static void validateRevaluationReferences(final Kind kind, final String originalId, final String valuationId) {
+        if (kind == Kind.REVALUATION && (Objects.isNull(originalId) || Objects.isNull(valuationId))) {
+            throw new IllegalArgumentException(INVALID_SEQUENCE_OR_REFERENCE);
         }
     }
 
@@ -78,14 +107,36 @@ public record LedgerRecord(String id, Kind kind, String originalId, String valua
      * @return whether the same original fact was redelivered
      */
     public boolean sameEvidence(final LedgerRecord other) {
+        return sameAttemptEvidence(other) && sameReferences(other) && sameRevaluationEstimate(other);
+    }
+
+    private boolean sameAttemptEvidence(final LedgerRecord other) {
+        return sameIdentityAndAttempt(other) && sameFactsAndUsage(other) && sameOutcomeAndCoverage(other);
+    }
+
+    private boolean sameIdentityAndAttempt(final LedgerRecord other) {
         return kind == other.kind && Objects.equals(invocationId, other.invocationId)
-                && attemptNumber == other.attemptNumber && Objects.equals(phase, other.phase)
-                && Objects.equals(facts, other.facts) && Objects.equals(usage, other.usage)
-                && Objects.equals(outcome, other.outcome) && Objects.equals(httpStatus, other.httpStatus)
-                && expectedAttempts == other.expectedAttempts && schemaVersion == other.schemaVersion && streaming == other.streaming
-                && Objects.equals(originalId, other.originalId)
-                && Objects.equals(valuationId, other.valuationId)
-                && (kind != Kind.REVALUATION || Objects.equals(estimate, other.estimate));
+                && attemptNumber == other.attemptNumber && Objects.equals(phase, other.phase);
+    }
+
+    private boolean sameFactsAndUsage(final LedgerRecord other) {
+        return Objects.equals(facts, other.facts) && Objects.equals(usage, other.usage);
+    }
+
+    private boolean sameOutcomeAndCoverage(final LedgerRecord other) {
+        return Objects.equals(outcome, other.outcome) && Objects.equals(httpStatus, other.httpStatus) && sameCoverage(other);
+    }
+
+    private boolean sameCoverage(final LedgerRecord other) {
+        return expectedAttempts == other.expectedAttempts && schemaVersion == other.schemaVersion && streaming == other.streaming;
+    }
+
+    private boolean sameReferences(final LedgerRecord other) {
+        return Objects.equals(originalId, other.originalId) && Objects.equals(valuationId, other.valuationId);
+    }
+
+    private boolean sameRevaluationEstimate(final LedgerRecord other) {
+        return kind != Kind.REVALUATION || Objects.equals(estimate, other.estimate);
     }
 
     /**
@@ -125,11 +176,26 @@ public record LedgerRecord(String id, Kind kind, String originalId, String valua
      * @return original fact or null
      */
     public static String optional(final String value) {
-        if (Objects.nonNull(value) && (value.isBlank() || value.length() > 256 || !value.equals(value.strip())
-                || value.chars().anyMatch(Character::isISOControl) || !StandardCharsets.UTF_8.newEncoder().canEncode(value))) {
+        if (Objects.nonNull(value) && hasInvalidFact(value)) {
             throw new IllegalArgumentException("Invalid bounded ledger fact");
         }
         return value;
+    }
+
+    private static boolean hasInvalidFact(final String value) {
+        return hasInvalidWhitespace(value) || hasInvalidLength(value) || hasInvalidCharacters(value);
+    }
+
+    private static boolean hasInvalidWhitespace(final String value) {
+        return value.isBlank() || !value.equals(value.strip());
+    }
+
+    private static boolean hasInvalidLength(final String value) {
+        return value.length() > MAX_FACT_LENGTH;
+    }
+
+    private static boolean hasInvalidCharacters(final String value) {
+        return value.chars().anyMatch(Character::isISOControl) || !StandardCharsets.UTF_8.newEncoder().canEncode(value);
     }
 
     /** Record ownership and counting purpose. */
@@ -197,31 +263,75 @@ public record LedgerRecord(String id, Kind kind, String originalId, String valua
         public Usage {
             Objects.requireNonNull(quality, "quality");
             Objects.requireNonNull(origin, "origin");
-            if (quality == Quality.REPORTED && origin != Origin.PROVIDER_REPORTED
-                    || quality == Quality.ESTIMATED && origin != Origin.GATEWAY_ESTIMATE
-                    || quality != Quality.REPORTED && quality != Quality.ESTIMATED && origin != Origin.UNKNOWN) {
+            validateOrigin(quality, origin);
+            categories = Map.copyOf(categories);
+            validateCategoryLimit(categories);
+            validateTokenQuantities(inputTokens, outputTokens, totalTokens, cachedInputTokens);
+            validateCategories(categories);
+            validateUnavailableQuantities(quality, hasTokenQuantities(inputTokens, outputTokens, totalTokens, cachedInputTokens),
+                    !categories.isEmpty());
+        }
+
+        private static void validateOrigin(final Quality quality, final Origin origin) {
+            if (!hasMatchingOrigin(quality, origin)) {
                 throw new IllegalArgumentException("Usage origin disagrees with quality");
             }
-            categories = Map.copyOf(categories);
-            if (categories.size() > 32) {
+        }
+
+        private static boolean hasMatchingOrigin(final Quality quality, final Origin origin) {
+            return hasReportedOrigin(quality, origin) || hasEstimatedOrigin(quality, origin) || hasUnavailableOrigin(quality, origin);
+        }
+
+        private static boolean hasReportedOrigin(final Quality quality, final Origin origin) {
+            return quality == Quality.REPORTED && origin == Origin.PROVIDER_REPORTED;
+        }
+
+        private static boolean hasEstimatedOrigin(final Quality quality, final Origin origin) {
+            return quality == Quality.ESTIMATED && origin == Origin.GATEWAY_ESTIMATE;
+        }
+
+        private static boolean hasUnavailableOrigin(final Quality quality, final Origin origin) {
+            return quality != Quality.REPORTED && quality != Quality.ESTIMATED && origin == Origin.UNKNOWN;
+        }
+
+        private static void validateCategoryLimit(final Map<String, Long> categories) {
+            if (categories.size() > MAX_USAGE_CATEGORIES) {
                 throw new IllegalArgumentException("Too many usage categories");
             }
+        }
+
+        private static void validateTokenQuantities(final Long inputTokens, final Long outputTokens,
+                                                    final Long totalTokens, final Long cachedInputTokens) {
             for (Long value : new Long[]{inputTokens, outputTokens, totalTokens, cachedInputTokens}) {
                 if (Objects.nonNull(value) && value < 0) {
                     throw new IllegalArgumentException("Negative usage");
                 }
             }
+        }
+
+        private static void validateCategories(final Map<String, Long> categories) {
             categories.forEach((name, value) -> {
                 required(name);
                 if (Objects.isNull(value) || value < 0) {
                     throw new IllegalArgumentException("Invalid usage category");
                 }
             });
-            if (quality != Quality.REPORTED && quality != Quality.ESTIMATED
-                    && (Objects.nonNull(inputTokens) || Objects.nonNull(outputTokens) || Objects.nonNull(totalTokens)
-                    || Objects.nonNull(cachedInputTokens) || !categories.isEmpty())) {
+        }
+
+        private static void validateUnavailableQuantities(final Quality quality, final boolean hasTokenQuantities, final boolean hasCategories) {
+            if (isUnavailable(quality) && (hasTokenQuantities || hasCategories)) {
                 throw new IllegalArgumentException("Unavailable usage cannot carry invented quantities");
             }
+        }
+
+        private static boolean isUnavailable(final Quality quality) {
+            return quality != Quality.REPORTED && quality != Quality.ESTIMATED;
+        }
+
+        private static boolean hasTokenQuantities(final Long inputTokens, final Long outputTokens,
+                                                  final Long totalTokens, final Long cachedInputTokens) {
+            return Objects.nonNull(inputTokens) || Objects.nonNull(outputTokens) || Objects.nonNull(totalTokens)
+                    || Objects.nonNull(cachedInputTokens);
         }
 
         /**
@@ -253,12 +363,42 @@ public record LedgerRecord(String id, Kind kind, String originalId, String valua
         public Estimate {
             Objects.requireNonNull(status, "status");
             Objects.requireNonNull(asOf, "asOf");
-            if (status == PriceStatus.ESTIMATED && (Objects.isNull(amount) || amount.signum() < 0
-                    || Objects.isNull(currency) || Objects.isNull(priceVersion) || Objects.isNull(priceSource) || Objects.isNull(effectiveFrom)
-                    || Objects.isNull(inputPerMillion) || Objects.isNull(outputPerMillion))
+            validateAmountCoverage(status, amount);
+            validateEstimatedProvenance(status, currency, priceVersion, priceSource, effectiveFrom);
+            validateEstimatedRates(status, inputPerMillion, outputPerMillion);
+        }
+
+        private static void validateAmountCoverage(final PriceStatus status, final BigDecimal amount) {
+            if (status == PriceStatus.ESTIMATED && hasInvalidAmount(amount)
                     || status != PriceStatus.ESTIMATED && Objects.nonNull(amount)) {
-                throw new IllegalArgumentException("Invalid estimate coverage");
+                throw new IllegalArgumentException(INVALID_ESTIMATE_COVERAGE);
             }
+        }
+
+        private static void validateEstimatedProvenance(final PriceStatus status, final String currency, final String priceVersion,
+                                                        final String priceSource, final Instant effectiveFrom) {
+            if (status == PriceStatus.ESTIMATED && hasMissingProvenance(currency, priceVersion, priceSource, effectiveFrom)) {
+                throw new IllegalArgumentException(INVALID_ESTIMATE_COVERAGE);
+            }
+        }
+
+        private static void validateEstimatedRates(final PriceStatus status, final BigDecimal inputPerMillion, final BigDecimal outputPerMillion) {
+            if (status == PriceStatus.ESTIMATED && hasMissingRates(inputPerMillion, outputPerMillion)) {
+                throw new IllegalArgumentException(INVALID_ESTIMATE_COVERAGE);
+            }
+        }
+
+        private static boolean hasInvalidAmount(final BigDecimal amount) {
+            return Objects.isNull(amount) || amount.signum() < 0;
+        }
+
+        private static boolean hasMissingProvenance(final String currency, final String priceVersion, final String priceSource,
+                                                    final Instant effectiveFrom) {
+            return Objects.isNull(currency) || Objects.isNull(priceVersion) || Objects.isNull(priceSource) || Objects.isNull(effectiveFrom);
+        }
+
+        private static boolean hasMissingRates(final BigDecimal inputPerMillion, final BigDecimal outputPerMillion) {
+            return Objects.isNull(inputPerMillion) || Objects.isNull(outputPerMillion);
         }
 
         /**

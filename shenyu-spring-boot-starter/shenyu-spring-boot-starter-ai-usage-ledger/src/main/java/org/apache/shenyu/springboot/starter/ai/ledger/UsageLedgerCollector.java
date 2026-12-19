@@ -32,12 +32,14 @@ import java.util.concurrent.atomic.LongAdder;
 /** Reuses the logging/audit bounded queue and its existing queue/drop instrumentation. */
 public final class UsageLedgerCollector extends AbstractLogCollector<UsageLedgerCollector.Client, UsageLedgerCollector.RowLog, GenericGlobalConfig> {
 
+    private static final int MAX_QUEUE_CAPACITY = 16384;
+
     private final GenericGlobalConfig config = new GenericGlobalConfig();
 
     private final Client client;
 
     public UsageLedgerCollector(final int queueCapacity, final UsageLedgerStore store) {
-        if (queueCapacity < 1 || queueCapacity > 16384) {
+        if (queueCapacity < 1 || queueCapacity > MAX_QUEUE_CAPACITY) {
             throw new IllegalArgumentException("Invalid ledger queue capacity");
         }
         config.setBufferQueueSize(queueCapacity);

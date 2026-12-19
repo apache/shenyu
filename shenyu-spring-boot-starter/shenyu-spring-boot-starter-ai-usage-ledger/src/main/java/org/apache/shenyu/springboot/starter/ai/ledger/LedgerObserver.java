@@ -31,6 +31,8 @@ import java.util.concurrent.atomic.LongAdder;
 /** Explicit composite observer, preserving each distinct application sink without duplicate ledger delivery. */
 public final class LedgerObserver implements AiCallObserver.Composite {
 
+    private static final int MAX_DELEGATES = 16;
+
     private final AiUsageLedgerRecorder recorder;
 
     private final List<AiCallObserver> delegates;
@@ -41,7 +43,7 @@ public final class LedgerObserver implements AiCallObserver.Composite {
         this.recorder = Objects.requireNonNull(recorder, "recorder");
         Set<AiCallObserver> distinct = Collections.newSetFromMap(new IdentityHashMap<>());
         this.delegates = delegates.stream().filter(distinct::add).toList();
-        if (this.delegates.size() > 16) {
+        if (this.delegates.size() > MAX_DELEGATES) {
             throw new IllegalArgumentException("Too many application observers");
         }
     }

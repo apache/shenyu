@@ -24,6 +24,7 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -89,55 +90,12 @@ public final class UsageLedgerService {
     }
 
     private Summary summary(final List<LedgerRecord> rows, final boolean completeRetainedView) {
-        List<LedgerRecord> attempts = rows.stream().filter(row -> row.kind() == LedgerRecord.Kind.ATTEMPT).toList();
-        List<LedgerRecord> logical = rows.stream().filter(row -> row.kind() == LedgerRecord.Kind.LOGICAL).toList();
-        BigInteger inputs = BigInteger.ZERO;
-        BigInteger outputs = BigInteger.ZERO;
-        int unknown = 0;
-        int estimated = 0;
-        int partialOutcomes = 0;
-        Map<String, Cost> costs = new LinkedHashMap<>();
-        Map<Attribution, Cost> attributed = new LinkedHashMap<>();
-        Map<String, Integer> actual = new LinkedHashMap<>();
-        for (LedgerRecord row : attempts) {
-            actual.merge(row.invocationId(), 1, Integer::sum);
-            LedgerRecord.Usage usage = row.usage();
-            if (usage.origin() == LedgerRecord.Origin.PROVIDER_REPORTED) {
-                if (Objects.nonNull(usage.inputTokens())) {
-                    inputs = inputs.add(BigInteger.valueOf(usage.inputTokens()));
-                }
-                if (Objects.nonNull(usage.outputTokens())) {
-                    outputs = outputs.add(BigInteger.valueOf(usage.outputTokens()));
-                }
-            } else if (usage.origin() == LedgerRecord.Origin.GATEWAY_ESTIMATE) {
-                estimated++;
-            }
-            if (Objects.isNull(usage.inputTokens()) || Objects.isNull(usage.outputTokens()) || usage.origin() != LedgerRecord.Origin.PROVIDER_REPORTED) {
-                unknown++;
-            }
-            if (!"SUCCESS".equals(row.outcome()) || row.streaming()) {
-                partialOutcomes++;
-            }
-            LedgerRecord.Estimate price = row.estimate();
-            String currency = Objects.requireNonNullElse(price.currency(), "UNPRICED");
-            costs.put(currency, addCost(costs.get(currency), row));
-            LedgerRecord.Facts facts = row.facts();
-            Attribution dimension = new Attribution(facts.namespace(), facts.tenant(), facts.application(), facts.feature(),
-                    facts.provider(), facts.resolvedModel(), facts.clientProtocol(), currency);
-            attributed.put(dimension, addCost(attributed.get(dimension), row));
-        }
-        Set<String> terminalIds = logical.stream().map(LedgerRecord::invocationId).collect(Collectors.toSet());
-        long missingTerminals = actual.keySet().stream().filter(id -> !terminalIds.contains(id)).count();
-        boolean coverage = completeRetainedView && missingTerminals == 0
-                && logical.stream().allMatch(row -> actual.getOrDefault(row.invocationId(), 0) == row.expectedAttempts());
-        long noOutbound = logical.stream().filter(row -> row.expectedAttempts() == 0).count();
-        boolean interrupted = logical.stream().anyMatch(row -> row.expectedAttempts() > 0 && !"SUCCESS".equals(row.outcome()));
-        return new Summary(logical.size(), attempts.size(), noOutbound, inputs, outputs, unknown, estimated,
-                !coverage || unknown > 0 || partialOutcomes > 0 || interrupted, Map.copyOf(costs),
-                attributed.entrySet().stream().map(entry -> new AttributedCost(entry.getKey(), entry.getValue())).toList());
+        SummaryAccumulator accumulator = new SummaryAccumulator(completeRetainedView);
+        rows.forEach(accumulator::add);
+        return accumulator.build();
     }
 
-    private Cost addCost(final Cost previous, final LedgerRecord row) {
+    private static Cost addCost(final Cost previous, final LedgerRecord row) {
         Cost prior = Objects.nonNull(previous) ? previous : new Cost(BigDecimal.ZERO, BigDecimal.ZERO, 0, 0, 0);
         LedgerRecord.Estimate price = row.estimate();
         boolean priced = price.status() == LedgerRecord.PriceStatus.ESTIMATED;
@@ -145,6 +103,118 @@ public final class UsageLedgerService {
         return new Cost(priced ? prior.knownEstimatedSubtotal().add(price.amount()) : prior.knownEstimatedSubtotal(),
                 priced && fallback ? prior.knownFallbackSubtotal().add(price.amount()) : prior.knownFallbackSubtotal(),
                 prior.unknownAttempts() + (priced ? 0 : 1), prior.unknownFallbackAttempts() + (!priced && fallback ? 1 : 0), prior.attempts() + 1);
+    }
+
+    private static final class SummaryAccumulator {
+
+        private final boolean completeRetainedView;
+
+        private final List<LedgerRecord> logical = new ArrayList<>();
+
+        private final Map<String, Integer> actual = new LinkedHashMap<>();
+
+        private final Map<String, Cost> costs = new LinkedHashMap<>();
+
+        private final Map<Attribution, Cost> attributed = new LinkedHashMap<>();
+
+        private BigInteger inputs = BigInteger.ZERO;
+
+        private BigInteger outputs = BigInteger.ZERO;
+
+        private int attempts;
+
+        private int unknown;
+
+        private int estimated;
+
+        private int partialOutcomes;
+
+        private SummaryAccumulator(final boolean completeRetainedView) {
+            this.completeRetainedView = completeRetainedView;
+        }
+
+        private void add(final LedgerRecord row) {
+            if (row.kind() == LedgerRecord.Kind.ATTEMPT) {
+                addAttempt(row);
+            } else if (row.kind() == LedgerRecord.Kind.LOGICAL) {
+                logical.add(row);
+            }
+        }
+
+        private void addAttempt(final LedgerRecord row) {
+            attempts++;
+            actual.merge(row.invocationId(), 1, Integer::sum);
+            addUsage(row.usage());
+            countPartialOutcome(row);
+            addCosts(row);
+        }
+
+        private void addUsage(final LedgerRecord.Usage usage) {
+            if (usage.origin() == LedgerRecord.Origin.PROVIDER_REPORTED) {
+                addReportedTokens(usage);
+            } else if (usage.origin() == LedgerRecord.Origin.GATEWAY_ESTIMATE) {
+                estimated++;
+            }
+            if (Objects.isNull(usage.inputTokens()) || Objects.isNull(usage.outputTokens())
+                    || usage.origin() != LedgerRecord.Origin.PROVIDER_REPORTED) {
+                unknown++;
+            }
+        }
+
+        private void addReportedTokens(final LedgerRecord.Usage usage) {
+            if (Objects.nonNull(usage.inputTokens())) {
+                inputs = inputs.add(BigInteger.valueOf(usage.inputTokens()));
+            }
+            if (Objects.nonNull(usage.outputTokens())) {
+                outputs = outputs.add(BigInteger.valueOf(usage.outputTokens()));
+            }
+        }
+
+        private void countPartialOutcome(final LedgerRecord row) {
+            if (!"SUCCESS".equals(row.outcome()) || row.streaming()) {
+                partialOutcomes++;
+            }
+        }
+
+        private void addCosts(final LedgerRecord row) {
+            String currency = Objects.requireNonNullElse(row.estimate().currency(), "UNPRICED");
+            costs.put(currency, addCost(costs.get(currency), row));
+            LedgerRecord.Facts facts = row.facts();
+            Attribution dimension = new Attribution(facts.namespace(), facts.tenant(), facts.application(), facts.feature(),
+                    facts.provider(), facts.resolvedModel(), facts.clientProtocol(), currency);
+            attributed.put(dimension, addCost(attributed.get(dimension), row));
+        }
+
+        private Summary build() {
+            return new Summary(logical.size(), attempts, noOutboundRequests(), inputs, outputs, unknown, estimated,
+                    possibleUnobservedConsumption(), Map.copyOf(costs),
+                    attributed.entrySet().stream().map(entry -> new AttributedCost(entry.getKey(), entry.getValue())).toList());
+        }
+
+        private long noOutboundRequests() {
+            return logical.stream().filter(row -> row.expectedAttempts() == 0).count();
+        }
+
+        private boolean possibleUnobservedConsumption() {
+            return !hasCompleteCoverage() || unknown > 0 || partialOutcomes > 0 || hasInterruptedRequest();
+        }
+
+        private boolean hasCompleteCoverage() {
+            return completeRetainedView && hasAllTerminals() && logical.stream().allMatch(this::hasExpectedAttempts);
+        }
+
+        private boolean hasAllTerminals() {
+            Set<String> terminalIds = logical.stream().map(LedgerRecord::invocationId).collect(Collectors.toSet());
+            return actual.keySet().stream().allMatch(terminalIds::contains);
+        }
+
+        private boolean hasExpectedAttempts(final LedgerRecord row) {
+            return actual.getOrDefault(row.invocationId(), 0) == row.expectedAttempts();
+        }
+
+        private boolean hasInterruptedRequest() {
+            return logical.stream().anyMatch(row -> row.expectedAttempts() > 0 && !"SUCCESS".equals(row.outcome()));
+        }
     }
 
     /**
