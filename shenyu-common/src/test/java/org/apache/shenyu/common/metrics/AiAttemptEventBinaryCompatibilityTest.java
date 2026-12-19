@@ -102,6 +102,20 @@ public final class AiAttemptEventBinaryCompatibilityTest {
     }
 
     /**
+     * The canonical constructor that reported the fallback transition facts stays alive,
+     * because a client that used it keeps a reference to that exact descriptor.
+     */
+    @Test
+    void theCanonicalConstructorThatReportedTheFallbackFactsStillExists() throws Exception {
+        final Constructor<AiAttemptEvent> constructor = AiAttemptEvent.class.getConstructor(
+                CONTEXT, int.class, KIND, ROUTE, boolean.class,
+                OUTCOME, Integer.class, long.class, USAGE, COMPLETION,
+                AiAttemptTiming.class, AiFallbackFacts.class);
+
+        assertNotNull(constructor);
+    }
+
+    /**
      * The previous canonical constructor reports no fallback facts, because the previous
      * release could not report them.
      */
@@ -135,8 +149,8 @@ public final class AiAttemptEventBinaryCompatibilityTest {
         assertTrue(Arrays.asList(names).containsAll(Arrays.asList(
                 "context", "attemptNumber", "kind", "route", "streaming",
                 "outcome", "httpStatus", "elapsedMillis", "usage", "completion",
-                "timing", "fallbackFacts")),
+                "timing", "fallbackFacts", "budgetFacts")),
                 "the components must keep their names: " + Arrays.toString(names));
-        assertEquals(12, components.length);
+        assertEquals(13, components.length);
     }
 }

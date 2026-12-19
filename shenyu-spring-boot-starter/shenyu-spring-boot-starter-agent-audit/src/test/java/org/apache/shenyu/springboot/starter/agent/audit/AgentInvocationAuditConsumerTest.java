@@ -18,6 +18,7 @@
 package org.apache.shenyu.springboot.starter.agent.audit;
 
 import org.apache.shenyu.common.audit.AgentInvocationAuditEvent;
+import org.apache.shenyu.common.metrics.AiBudgetFacts;
 import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.junit.jupiter.api.Test;
 
@@ -28,6 +29,33 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Proves that the diagnostic line reports the fallback facts only when the record carries them.
  */
 public final class AgentInvocationAuditConsumerTest {
+
+    @Test
+    void aRecordWithoutBudgetFactsDoesNotReportTheBudgetFields() {
+        final AgentInvocationAuditEvent event = AgentInvocationAuditEvent.logical()
+                .requestId("request")
+                .outcome("SUCCESS")
+                .reason("NONE")
+                .build();
+
+        final String line = AgentInvocationAuditConsumer.render(event);
+
+        assertFalse(line.contains("timeoutBudgetMs"), line);
+    }
+
+    @Test
+    void aRecordWithBudgetFactsReportsTheInitialBudget() {
+        final AgentInvocationAuditEvent event = AgentInvocationAuditEvent.logical()
+                .requestId("request")
+                .outcome("SUCCESS")
+                .reason("NONE")
+                .budgetFacts(new AiBudgetFacts(300_000L, null))
+                .build();
+
+        final String line = AgentInvocationAuditConsumer.render(event);
+
+        assertTrue(line.contains("timeoutBudgetMs=300000"), line);
+    }
 
     @Test
     void aRecordWithoutFallbackFactsDoesNotReportTheFallbackFields() {
