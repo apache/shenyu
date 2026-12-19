@@ -27,6 +27,7 @@ import org.apache.shenyu.admin.model.entity.SelectorDO;
 import org.apache.shenyu.admin.model.entity.ShenyuDictDO;
 import org.apache.shenyu.admin.validation.validator.AgentGatewayRuleHandleValidator;
 import org.apache.shenyu.admin.validation.validator.RewriteRuleHandleValidator;
+import org.apache.shenyu.admin.validation.validator.SentinelRuleHandleValidator;
 import org.apache.shenyu.common.dto.convert.rule.canary.CanaryConfigValidator;
 import org.apache.shenyu.common.dto.convert.rule.impl.DivideRuleHandle;
 import org.apache.shenyu.common.dto.convert.rule.sticky.StickySessionConfigValidator;
@@ -151,6 +152,8 @@ public final class RuleImportValidator {
             AgentGatewayRuleHandleValidator.validate(handle);
         } else if (PluginEnum.REWRITE.getName().equals(pluginName)) {
             RewriteRuleHandleValidator.validate(handle);
+        } else if (PluginEnum.SENTINEL.getName().equals(pluginName)) {
+            SentinelRuleHandleValidator.validate(handle);
         }
     }
 

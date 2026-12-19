@@ -211,9 +211,10 @@ class AiProxyDownstreamDisconnectHttpTest {
 
     @Test
     void writeFailureAfterCommitKeepsTheStrongEvidenceAndIsAnError() {
+        Sinks.One<String> upstreamFailure = Sinks.one();
         try (Probe probe = new Probe(Flux.just(FIRST_CHUNK)
-                .concatWith(Flux.error(new IllegalStateException("private upstream text"))))) {
-            probe.consumeToleratingFailure();
+                .concatWith(upstreamFailure.asMono()))) {
+            probe.consumeToleratingFailure(() -> upstreamFailure.tryEmitError(new IllegalStateException("private upstream text")));
             assertSingleObservation(probe);
             assertEquals(AiCallOutcome.ERROR, probe.terminal().outcome(), "a failed write is not a success");
             assertEquals(AiCallOutcome.ERROR, probe.attempts().get(0).outcome(), "attempt outcome");
@@ -436,8 +437,15 @@ class AiProxyDownstreamDisconnectHttpTest {
             return bytesRead.get();
         }
 
-        void consumeToleratingFailure() {
-            incoming().doOnNext(DataBufferUtils::release).onErrorResume(ignored -> Flux.empty()).then().block(TIMEOUT);
+        void consumeToleratingFailure(final Runnable afterFirstChunk) {
+            final AtomicBoolean received = new AtomicBoolean();
+            incoming().doOnNext(buffer -> {
+                DataBufferUtils.release(buffer);
+                if (received.compareAndSet(false, true)) {
+                    afterFirstChunk.run();
+                }
+            }).onErrorResume(ignored -> Flux.empty()).then().block(TIMEOUT);
+            assertTrue(received.get(), "the client must receive part of the response before the upstream fails");
         }
 
         void abortMidStream() {

@@ -66,12 +66,14 @@ public final class ConfigsImportInputValidator {
     public static boolean invalidSelector(final SelectorDTO selectorDTO) {
         if (Objects.isNull(selectorDTO) || Objects.isNull(selectorDTO.getType()) || Objects.isNull(selectorDTO.getSort())
                 || Objects.isNull(selectorDTO.getEnabled()) || Objects.isNull(selectorDTO.getLogged())
-                || Objects.isNull(selectorDTO.getContinued()) || Objects.isNull(selectorDTO.getMatchRestful())
-                || Objects.isNull(selectorDTO.getSelectorConditions())) {
+                || Objects.isNull(selectorDTO.getContinued())) {
             return true;
         }
-        return !Objects.equals(SelectorTypeEnum.FULL_FLOW.getCode(), selectorDTO.getType())
-                && Objects.isNull(selectorDTO.getMatchMode());
+        if (Objects.equals(SelectorTypeEnum.FULL_FLOW.getCode(), selectorDTO.getType())) {
+            return false;
+        }
+        return Objects.isNull(selectorDTO.getMatchMode()) || Objects.isNull(selectorDTO.getMatchRestful())
+                || Objects.isNull(selectorDTO.getSelectorConditions());
     }
 
     /**

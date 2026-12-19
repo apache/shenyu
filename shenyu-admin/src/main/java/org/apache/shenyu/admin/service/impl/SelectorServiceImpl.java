@@ -308,7 +308,7 @@ public class SelectorServiceImpl implements SelectorService {
                         .paramType(selectorConditionDO.getParamType())
                         .paramValue(selectorConditionDO.getParamValue())
                         .build()).collect(Collectors.toList());
-        List<RuleConditionDTO> currentCondition = selectorDTO.getSelectorConditions().stream().map(selectorConditionDTO ->
+        List<RuleConditionDTO> currentCondition = CollectionUtils.emptyIfNull(selectorDTO.getSelectorConditions()).stream().map(selectorConditionDTO ->
                 SelectorConditionDTO.builder()
                         .selectorId(selectorConditionDTO.getSelectorId())
                         .operator(selectorConditionDTO.getOperator())
@@ -774,7 +774,8 @@ public class SelectorServiceImpl implements SelectorService {
     }
 
     private void createCondition(final String selectorId, final List<SelectorConditionDTO> selectorConditions) {
-        for (SelectorConditionDTO condition : selectorConditions) {
+        // a full-flow selector carries no conditions when the request leaves the member out
+        for (SelectorConditionDTO condition : CollectionUtils.emptyIfNull(selectorConditions)) {
             condition.setSelectorId(selectorId);
             selectorConditionMapper.insertSelective(SelectorConditionDO.buildSelectorConditionDO(condition));
         }

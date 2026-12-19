@@ -178,6 +178,23 @@ public final class ConfigsImportPreviewServiceTest {
     }
 
     @Test
+    public void testPreviewAcceptsFullFlowWithoutMatchingFields() {
+        SelectorDTO fullFlow = selector("sel-src", "src-divide", "fullFlow");
+        fullFlow.setSelectorConditions(null);
+        fullFlow.setMatchRestful(null);
+        fullFlow.setMatchMode(null);
+        byte[] archive = ZipUtil.zip(List.of(
+                new ZipUtil.ZipItem("plugin_template.json", JsonUtils.toJson(List.of(plugin("src-divide", "divide", "{}")))),
+                new ZipUtil.ZipItem("selector.json", JsonUtils.toJson(List.of(fullFlow)))));
+
+        ConfigsImportPreview.SectionPreview selectors = section(service.preview(NAMESPACE, archive), "selector.json");
+
+        assertThat(selectors.blocking()).isFalse();
+        assertThat(outcome(selectors, "sel-src").action()).isEqualTo(ConfigImportAction.CREATE);
+        verify(selectorMapper, never()).insertSelective(any());
+    }
+
+    @Test
     public void testDuplicateTargetPluginNamesBlockPreview() {
         when(pluginMapper.selectAllIdentity()).thenReturn(List.of(
                 PluginDO.builder().id("p-1").name("duplicate").build(),
