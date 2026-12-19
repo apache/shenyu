@@ -23,6 +23,7 @@ import org.apache.shenyu.common.config.ShenyuConfig.RuleMatchCache;
 import org.apache.shenyu.common.config.ShenyuConfig.SelectorMatchCache;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
@@ -144,7 +145,8 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
 
     @Override
     public void onSubscribe(final PluginData pluginData) {
-        LOG.info("subscribe plugin data for plugin: [id: {}, name: {}, config: {}]", pluginData.getId(), pluginData.getName(), pluginData.getConfig());
+        Object printableConfig = PluginEnum.DIVIDE.getName().equals(pluginData.getName()) ? "[omitted]" : pluginData.getConfig();
+        LOG.info("subscribe plugin data for plugin: [id: {}, name: {}, config: {}]", pluginData.getId(), pluginData.getName(), printableConfig);
         subscribeDataHandler(pluginData, DataEventTypeEnum.UPDATE);
     }
     
@@ -378,6 +380,16 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
 
     @Override
     public void refreshPluginDataAll() {
+        refreshPluginDataAll(List.of());
+    }
+
+    @Override
+    public void refreshPluginDataAll(final List<PluginData> retained) {
+        String divide = PluginEnum.DIVIDE.getName();
+        PluginData applied = BaseDataCache.getInstance().obtainPluginData(divide);
+        if (Objects.nonNull(applied) && (Objects.isNull(retained) || retained.stream().noneMatch(plugin -> divide.equals(plugin.getName())))) {
+            Optional.ofNullable(handlerMap.get(divide)).ifPresent(handler -> handler.removePlugin(applied));
+        }
         BaseDataCache.getInstance().cleanPluginData();
     }
     
@@ -454,12 +466,24 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
                         .ifPresent(data -> removeCacheData(classData));
             }
         } catch (Exception e) {
+            if (classData instanceof PluginData plugin && PluginEnum.DIVIDE.getName().equals(plugin.getName())) {
+                reportDivideConfigurationFailure(dataType);
+                return;
+            }
             if (InitialSyncApplication.isActive()) {
                 throw new IllegalStateException("Initial configuration application failed", e);
             }
             InitialSyncApplication.reportFailure(e);
             LOG.error("subscribe data handler error, classData: {}, dataType: {}", JsonUtils.toJson(classData), dataType, e);
         }
+    }
+
+    private void reportDivideConfigurationFailure(final DataEventTypeEnum dataType) {
+        // A rejected probe configuration or its handler exception may contain credentials.
+        if (InitialSyncApplication.isActive()) {
+            throw new IllegalStateException("Initial Divide plugin configuration application failed");
+        }
+        LOG.error("Failed to apply Divide plugin configuration for event {}", dataType);
     }
     
     /**

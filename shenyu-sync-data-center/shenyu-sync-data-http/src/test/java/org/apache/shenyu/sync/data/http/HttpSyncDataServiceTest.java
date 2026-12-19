@@ -78,6 +78,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 
 @ExtendWith(MockitoExtension.class)
@@ -185,7 +186,7 @@ public final class HttpSyncDataServiceTest {
         AtomicBoolean running = (AtomicBoolean) ReflectionTestUtils.getField(httpSyncDataService, "RUNNING");
         assertTrue(Objects.requireNonNull(running).get());
 
-        verify(pluginDataSubscriber, atLeastOnce()).refreshPluginDataAll();
+        verify(pluginDataSubscriber, atLeastOnce()).refreshPluginDataAll(any());
         verify(metaDataSubscriber, atLeastOnce()).refresh();
         verify(authDataSubscriber, atLeastOnce()).refresh();
         verify(proxySelectorDataSubscriber, atLeastOnce()).refresh();

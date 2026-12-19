@@ -50,6 +50,15 @@ public interface PluginDataSubscriber {
     }
     
     /**
+     * Clear plugin data before a legacy complete-refresh payload is applied. The payload
+     * lets subscribers retire resources for missing plugins while preserving retained ones.
+     * @param retained plugins in the replacement group
+     */
+    default void refreshPluginDataAll(final List<PluginData> retained) {
+        refreshPluginDataAll();
+    }
+
+    /**
      * Refresh plugin data self.
      *
      * @param pluginDataList the plugin data list

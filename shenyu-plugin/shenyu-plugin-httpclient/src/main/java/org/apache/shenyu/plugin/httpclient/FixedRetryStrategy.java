@@ -67,7 +67,7 @@ public class FixedRetryStrategy<R> implements RetryStrategy<R> {
                     throwable -> HttpMethod.GET.equals(exchange.getRequest().getMethod())
                             && (isTransientFailure(throwable) || throwable instanceof ShenyuUpstreamStatusException));
         } else {
-            retriedResponse = response.retryWhen(initFixedBackoff(exchange, retryTimes));
+            retriedResponse = RetryTimeoutUtils.checkCurrentReadiness(response, exchange).retryWhen(initFixedBackoff(exchange, retryTimes));
         }
         return RetryTimeoutUtils.limitSequence(retriedResponse, exchange, duration, retryTimes, BACKOFF)
                 .doOnError(e -> LOG.error(e.getMessage(), e));

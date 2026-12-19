@@ -123,7 +123,7 @@ public abstract class AbstractDataRefresh<T> implements DataRefresh {
             // the md5 already differs, so the content changed; both timestamps come from the
             // admin side, and an older one (several admin instances, admin clock step) must
             // not block the fresher content from being applied
-            LOG.info("update {} config: {}", groupEnum, newVal);
+            LOG.info("update {} configuration, md5: {}", groupEnum, newVal.getMd5());
             holder.result = true;
             return newVal;
         });
