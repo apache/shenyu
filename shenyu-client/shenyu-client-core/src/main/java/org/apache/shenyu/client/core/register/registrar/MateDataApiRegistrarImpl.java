@@ -132,17 +132,28 @@ public class MateDataApiRegistrarImpl extends BaseApiRegistrarImpl {
     }
     
     private boolean getEnable(final ApiBean api) {
-        final String enable = api.getPropertiesValue("enable");
-        if (StringUtils.isNotBlank(enable)) {
-            return Boolean.parseBoolean(enable);
-        }
-        return true;
+        return parseEnable(api.getPropertiesValue(ApiBean.ENABLED_PROPERTY), api.getPropertiesValue(ApiBean.LEGACY_ENABLED_PROPERTY));
     }
     
     private boolean getEnable(final ApiBean.ApiDefinition api) {
-        final String enable = api.getPropertiesValue("enable");
-        if (StringUtils.isNotBlank(enable)) {
-            return Boolean.parseBoolean(enable);
+        return parseEnable(api.getPropertiesValue(ApiBean.ENABLED_PROPERTY), api.getPropertiesValue(ApiBean.LEGACY_ENABLED_PROPERTY));
+    }
+
+    /**
+     * Reads the register switch. The annotation processors publish it under {@link ApiBean#ENABLED_PROPERTY}. A
+     * processor written before that name publishes it under {@link ApiBean#LEGACY_ENABLED_PROPERTY}, which is read
+     * only when the current name is absent. An absent switch keeps the API enabled.
+     *
+     * @param enabled the switch under its current name
+     * @param legacyEnabled the switch under its legacy name
+     * @return false only when the switch that applies is false
+     */
+    private static boolean parseEnable(final String enabled, final String legacyEnabled) {
+        if (StringUtils.isNotBlank(enabled)) {
+            return Boolean.parseBoolean(enabled);
+        }
+        if (StringUtils.isNotBlank(legacyEnabled)) {
+            return Boolean.parseBoolean(legacyEnabled);
         }
         return true;
     }
