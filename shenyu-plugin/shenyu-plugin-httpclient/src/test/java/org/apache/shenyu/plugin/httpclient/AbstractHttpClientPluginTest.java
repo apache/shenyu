@@ -22,10 +22,14 @@ import org.apache.shenyu.common.enums.RetryEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
+import org.apache.shenyu.plugin.api.result.ShenyuResultWrap;
+import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.http.HttpStatus;
@@ -48,6 +52,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -191,6 +198,39 @@ public final class AbstractHttpClientPluginTest {
         StepVerifier.create(plugin.execute(exchange, chain))
                 .verifyComplete();
         assertEquals(2, attempts.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void delegatedTransportNeverRetriesAfterLosingReactorContext(final boolean enableIdleTimeout) {
+        AtomicInteger attempts = new AtomicInteger();
+        TestHttpClientPlugin plugin = new TestHttpClientPlugin(exchange -> {
+            attempts.incrementAndGet();
+            return Mono.error(new IllegalStateException("Bearer private-signed-token"));
+        });
+        ServerWebExchange exchange = createExchange(2, null, null);
+        if (enableIdleTimeout) {
+            exchange.getAttributes().put(Constants.STREAM_IDLE_TIMEOUT, 5000L);
+        }
+        HttpToolDispatchGuard guard = mock(HttpToolDispatchGuard.class);
+        exchange.getAttributes().put(HttpToolDispatchGuard.ATTRIBUTE, guard);
+        StepVerifier.create(plugin.execute(exchange, chain)).expectError(IllegalStateException.class).verify();
+        verify(guard).verify(exchange, exchange.getRequiredAttribute(Constants.HTTP_URI));
+        assertEquals(1, attempts.get());
+    }
+
+    @Test
+    public void delegatedRequestWithoutUpstreamReportsMissingUrlBeforeDispatch() {
+        TestHttpClientPlugin plugin = new TestHttpClientPlugin(exchange -> Mono.error(new AssertionError("Unexpected dispatch")));
+        ServerWebExchange exchange = createExchange(0, null, null);
+        HttpToolDispatchGuard guard = mock(HttpToolDispatchGuard.class);
+        exchange.getAttributes().remove(Constants.HTTP_URI);
+        exchange.getAttributes().put(HttpToolDispatchGuard.ATTRIBUTE, guard);
+        try (MockedStatic<ShenyuResultWrap> result = mockStatic(ShenyuResultWrap.class)) {
+            StepVerifier.create(plugin.execute(exchange, chain)).verifyComplete();
+            result.verify(() -> ShenyuResultWrap.error(exchange, ShenyuResultEnum.CANNOT_FIND_URL));
+        }
+        verifyNoInteractions(guard, chain);
     }
 
     private ServerWebExchange createExchange(final int retryTimes, final String retryStrategy, final String retrySpec) {

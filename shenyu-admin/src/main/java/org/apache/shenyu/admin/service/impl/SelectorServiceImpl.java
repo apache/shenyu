@@ -72,6 +72,7 @@ import org.apache.shenyu.admin.service.publish.SelectorEventPublisher;
 import org.apache.shenyu.admin.service.support.AiPassthroughSelectorGuard;
 import org.apache.shenyu.admin.transfer.ConditionTransfer;
 import org.apache.shenyu.admin.transfer.DiscoveryTransfer;
+import org.apache.shenyu.admin.utils.DiscoveryPropsMasker;
 import org.apache.shenyu.admin.utils.SelectorUtil;
 import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shenyu.common.constant.AdminConstants;
@@ -305,7 +306,7 @@ public class SelectorServiceImpl implements SelectorService {
                         .paramType(selectorConditionDO.getParamType())
                         .paramValue(selectorConditionDO.getParamValue())
                         .build()).collect(Collectors.toList());
-        List<RuleConditionDTO> currentCondition = selectorDTO.getSelectorConditions().stream().map(selectorConditionDTO ->
+        List<RuleConditionDTO> currentCondition = CollectionUtils.emptyIfNull(selectorDTO.getSelectorConditions()).stream().map(selectorConditionDTO ->
                 SelectorConditionDTO.builder()
                         .selectorId(selectorConditionDTO.getSelectorId())
                         .operator(selectorConditionDTO.getOperator())
@@ -477,6 +478,8 @@ public class SelectorServiceImpl implements SelectorService {
             String discoveryId = discoveryHandlerDO.getDiscoveryId();
             DiscoveryDO discoveryDO = discoveryMapper.selectById(discoveryId);
             DiscoveryVO discoveryVO = DiscoveryTransfer.INSTANCE.mapToVo(discoveryDO);
+            // mask registry credentials on the read boundary; mapToVo stays plaintext for export
+            discoveryVO = maskReadProps(discoveryVO);
             selectorVO.setDiscoveryVO(discoveryVO);
             List<DiscoveryUpstreamDO> discoveryUpstreamDOS = discoveryUpstreamMapper.selectByDiscoveryHandlerId(discoveryHandlerDO.getId());
             Optional.ofNullable(discoveryUpstreamDOS).ifPresent(list -> {
@@ -491,6 +494,17 @@ public class SelectorServiceImpl implements SelectorService {
     public SelectorDO findByNameAndNamespaceId(final String name, final String namespaceId) {
         List<SelectorDO> doList = selectorMapper.selectByNameAndNamespaceId(name, namespaceId);
         return CollectionUtils.isNotEmpty(doList) ? doList.get(0) : null;
+    }
+
+    /**
+     * Mask the credential values of a read response VO. The transfer mapping itself stays
+     * plaintext because the export paths share it and must carry real credentials.
+     */
+    private static DiscoveryVO maskReadProps(final DiscoveryVO discoveryVO) {
+        if (Objects.nonNull(discoveryVO)) {
+            discoveryVO.setProps(DiscoveryPropsMasker.mask(discoveryVO.getProps()));
+        }
+        return discoveryVO;
     }
 
     @Override
@@ -767,7 +781,8 @@ public class SelectorServiceImpl implements SelectorService {
     }
 
     private void createCondition(final String selectorId, final List<SelectorConditionDTO> selectorConditions) {
-        for (SelectorConditionDTO condition : selectorConditions) {
+        // a full-flow selector carries no conditions when the request leaves the member out
+        for (SelectorConditionDTO condition : CollectionUtils.emptyIfNull(selectorConditions)) {
             condition.setSelectorId(selectorId);
             selectorConditionMapper.insertSelective(SelectorConditionDO.buildSelectorConditionDO(condition));
         }

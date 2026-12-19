@@ -21,10 +21,14 @@ import org.apache.shenyu.loadbalancer.entity.Upstream;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 /**
  * A lightweight built-in circuit breaker for divide/http proxy upstreams.
@@ -222,6 +226,43 @@ public final class UpstreamCircuitBreaker {
      */
     public void reset(final String key) {
         this.breakers.remove(key);
+    }
+
+    /**
+     * Remove every breaker state owned by the given selector.
+     *
+     * <p>The selector id is the first segment of {@link #buildKey(String, Upstream)}, so
+     * a selector deletion retires only its own state. Selector ids are generated
+     * identifiers and are not expected to contain the {@code ':'} separator.
+     *
+     * @param selectorId the selector whose upstream state should be retired
+     */
+    public void resetSelector(final String selectorId) {
+        if (Objects.isNull(selectorId)) {
+            return;
+        }
+        String prefix = selectorId + ":";
+        this.breakers.keySet().removeIf(key -> key.startsWith(prefix));
+    }
+
+    /**
+     * Evict breaker state for upstreams of {@code selectorId} that are absent from {@code activeUpstreams}.
+     *
+     * @param selectorId selector identifier
+     * @param activeUpstreams current active upstreams for the selector (empty or null evicts all for the selector)
+     */
+    public void evictRemoved(final String selectorId, final List<Upstream> activeUpstreams) {
+        if (Objects.isNull(selectorId) || selectorId.isEmpty() || this.breakers.isEmpty()) {
+            return;
+        }
+        String prefix = selectorId + ":";
+        Set<String> activeKeys = Objects.isNull(activeUpstreams) || activeUpstreams.isEmpty()
+                ? Collections.emptySet()
+                : activeUpstreams.stream()
+                        .filter(Objects::nonNull)
+                        .map(upstream -> buildKey(selectorId, upstream))
+                        .collect(Collectors.toSet());
+        this.breakers.keySet().removeIf(key -> key.startsWith(prefix) && !activeKeys.contains(key));
     }
 
     private static boolean isLocalReject(final Throwable error) {
