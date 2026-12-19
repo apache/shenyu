@@ -143,11 +143,10 @@ class ManagedRemoteMcpCatalogTest {
 
     @Test
     void validConfigurationReplacesAdmissionLimitsAfterCredentialResolution() throws InterruptedException {
-        AgentMcpResourceAdmission.ResourceAdmissionController admission = AgentMcpResourceAdmission.create(
+        try (AgentMcpResourceAdmission.ResourceAdmissionController admission = AgentMcpResourceAdmission.create(
                 new org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig(128, 64, 32, 16, 8, 16));
-        ManagedRemoteMcpCatalog catalog = new ManagedRemoteMcpCatalog(Set.of(URI.create("https://192.0.2.10:443/mcp")), Set.of(), target ->
-                new RemoteServerBinding.Credential(target, "fixed-test-token"), admission, false);
-        try {
+                ManagedRemoteMcpCatalog catalog = new ManagedRemoteMcpCatalog(Set.of(URI.create("https://192.0.2.10:443/mcp")), Set.of(),
+                        target -> new RemoteServerBinding.Credential(target, "fixed-test-token"), admission, false)) {
             assertEquals(128, catalog.admissionConfig().globalInFlight());
             catalog.accept(event(true, configWithAdmission(16, 8, 4)));
             admission.replace(AgentMcpResourceAdmission.create(
@@ -159,8 +158,6 @@ class ManagedRemoteMcpCatalogTest {
             assertEquals(16, admission.snapshot().stream()
                     .filter(state -> state.scope() == org.apache.shenyu.common.metrics.AgentAdmissionMetrics.Scope.GLOBAL)
                     .findFirst().orElseThrow().inFlightLimit());
-        } finally {
-            catalog.close();
         }
     }
 
