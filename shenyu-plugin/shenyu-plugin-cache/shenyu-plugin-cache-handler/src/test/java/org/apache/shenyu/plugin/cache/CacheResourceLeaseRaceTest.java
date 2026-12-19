@@ -310,6 +310,41 @@ class CacheResourceLeaseRaceTest {
     }
 
     @Test
+    void followerWaitsForTheAdmittedRedisWriteAcrossReplacement() throws Exception {
+        when(builder.builderCache(anyString())).thenReturn(first, second);
+        when(first.getData(anyString())).thenReturn(Mono.empty());
+        Sinks.One<Boolean> stored = Sinks.one();
+        Sinks.One<Void> subscribed = Sinks.one();
+        when(first.cacheData(anyString(), any(), anyLong())).thenReturn(stored.asMono().doOnSubscribe(ignored -> subscribed.tryEmitEmpty()));
+        handler.handlerPlugin(data("""
+                {"cacheType":"redis","url":"localhost:6379","singleFlightEnabled":true,"singleFlightWaitTimeoutMillis":5000,
+                 "resourceLease":{"securityScope":"unit","credentialVersion":"a"}}
+                """));
+        handler.handlerRule(rule);
+        MockServerWebExchange leader = MockServerWebExchange.from(MockServerHttpRequest.get("/fill"));
+        plugin.doExecute(leader, upstream -> {
+            upstream.getResponse().setStatusCode(HttpStatus.OK);
+            return upstream.getResponse().writeWith(Mono.just(upstream.getResponse().bufferFactory().wrap(new byte[]{'A'})));
+        }, selector, rule).block(TIMEOUT);
+        subscribed.asMono().block(TIMEOUT);
+        MockServerWebExchange follower = MockServerWebExchange.from(MockServerHttpRequest.get("/fill"));
+        CompletableFuture<Void> replay = plugin.doExecute(follower, upstream -> Mono.error(new AssertionError("duplicate fill")), selector, rule).toFuture();
+        try {
+            handler.handlerPlugin(config("b", false));
+            assertFalse(replay.isDone());
+            verify(first, never()).closeManaged();
+            stored.tryEmitValue(true);
+            replay.get(5, TimeUnit.SECONDS);
+            assertEquals("A", follower.getResponse().getBodyAsString().block(TIMEOUT));
+            await().atMost(TIMEOUT).untilAsserted(() -> verify(first).closeManaged());
+            verify(second, never()).cacheData(anyString(), any(), anyLong());
+        } finally {
+            stored.tryEmitEmpty();
+            replay.cancel(true);
+        }
+    }
+
+    @Test
     void cancelledReadStopsBeforeOriginAndCreatesNoFill() {
         when(builder.builderCache(anyString())).thenReturn(first, second);
         AtomicBoolean cancelled = new AtomicBoolean();
