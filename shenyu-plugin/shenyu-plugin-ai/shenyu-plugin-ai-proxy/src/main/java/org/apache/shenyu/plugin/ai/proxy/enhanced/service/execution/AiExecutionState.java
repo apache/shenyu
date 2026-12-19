@@ -162,6 +162,40 @@ public record AiExecutionState(
             return Duration.ofNanos(Math.max(1L, remainingNanos()));
         }
 
+        /**
+         * The remaining budget in whole milliseconds, as the audit contract reports it.
+         *
+         * <p>A remaining budget of zero carries a specific meaning in that contract: the
+         * deadline had passed. The conversion therefore never reports zero for a deadline
+         * that has not passed.</p>
+         *
+         * @return the remaining budget in milliseconds, never negative
+         */
+        public long remainingBudgetMillis() {
+            return budgetMillis(remainingNanos());
+        }
+
+        /**
+         * Convert a remaining duration into the remaining budget the contract reports.
+         *
+         * <p>A deadline with less than a millisecond left rounds up to one millisecond,
+         * because the deadline has not passed and the budget is still there. A deadline
+         * that has passed reports zero, which is the real fact the contract asks for,
+         * rather than a negative value that a reader could not interpret. A deadline that
+         * has not passed never reports zero, so the two cases stay distinguishable.</p>
+         *
+         * @param remainingNanos the remaining duration in nanoseconds, negative when the
+         *                       deadline has passed
+         * @return the remaining budget in milliseconds, never negative
+         */
+        public static long budgetMillis(final long remainingNanos) {
+            if (remainingNanos <= 0L) {
+                return 0L;
+            }
+            final long millis = Duration.ofNanos(remainingNanos).toMillis();
+            return millis == 0L ? 1L : millis;
+        }
+
         public boolean expired() {
             return remainingNanos() <= 0L;
         }
