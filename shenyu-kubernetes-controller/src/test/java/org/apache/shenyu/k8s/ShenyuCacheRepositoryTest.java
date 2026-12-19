@@ -18,6 +18,8 @@
 package org.apache.shenyu.k8s;
 
 import org.apache.shenyu.common.config.ShenyuConfig;
+import org.apache.shenyu.common.dto.DiscoverySyncData;
+import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.PluginEnum;
@@ -33,8 +35,10 @@ import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -48,6 +52,11 @@ import java.util.List;
 public final class ShenyuCacheRepositoryTest {
 
     private static final String SELECTOR_ID = "gwapi-upstream-snapshot-test";
+
+    private static final long UPSTREAM_TIMESTAMP = 1_700_000_000_000L;
+
+    private static final String HANDLE_WITH_TIMESTAMP = "[{\"weight\":50,\"warmup\":0,\"protocol\":\"http://\",\"upstreamHost\":\"\","
+            + "\"upstreamUrl\":\"10.0.0.1:8189\",\"status\":true,\"timestamp\":" + UPSTREAM_TIMESTAMP + "}]";
 
     private final UpstreamCacheManager upstreamCacheManager = UpstreamCacheManager.getInstance();
 
@@ -165,5 +174,50 @@ public final class ShenyuCacheRepositoryTest {
 
         Assertions.assertNotNull(rules);
         Assertions.assertTrue(rules.isEmpty());
+    }
+
+    /**
+     * HttpRouteParser writes "timestamp":0 into every upstream it resolves, so the reported creation and update
+     * times of such an upstream are the current time, not the epoch.
+     */
+    @Test
+    public void testUpstreamWithoutTimestampIsReportedAtTheCurrentTime() {
+        CommonDiscoveryUpstreamDataSubscriber discoverySubscriber = Mockito.mock(CommonDiscoveryUpstreamDataSubscriber.class);
+        long before = System.currentTimeMillis();
+
+        repositoryOn(discoverySubscriber).saveOrUpdateSelectorData(selector(handleOf("10.0.0.1:8189")));
+
+        DiscoveryUpstreamData upstreamData = reportedUpstream(discoverySubscriber);
+        long after = System.currentTimeMillis();
+        Assertions.assertTrue(between(upstreamData.getDateCreated().getTime(), before, after),
+                "dateCreated must be the current time, was " + upstreamData.getDateCreated());
+        Assertions.assertTrue(between(upstreamData.getDateUpdated().getTime(), before, after),
+                "dateUpdated must be the current time, was " + upstreamData.getDateUpdated());
+    }
+
+    @Test
+    public void testUpstreamWithTimestampIsReportedWithIt() {
+        CommonDiscoveryUpstreamDataSubscriber discoverySubscriber = Mockito.mock(CommonDiscoveryUpstreamDataSubscriber.class);
+
+        repositoryOn(discoverySubscriber).saveOrUpdateSelectorData(selector(HANDLE_WITH_TIMESTAMP));
+
+        DiscoveryUpstreamData upstreamData = reportedUpstream(discoverySubscriber);
+        Assertions.assertEquals(new Timestamp(UPSTREAM_TIMESTAMP), upstreamData.getDateCreated());
+        Assertions.assertEquals(new Timestamp(UPSTREAM_TIMESTAMP), upstreamData.getDateUpdated());
+    }
+
+    private ShenyuCacheRepository repositoryOn(final CommonDiscoveryUpstreamDataSubscriber discoverySubscriber) {
+        return new ShenyuCacheRepository(Mockito.mock(CommonPluginDataSubscriber.class), discoverySubscriber,
+                Mockito.mock(MetaDataSubscriber.class), Mockito.mock(MetaDataCacheSubscriber.class));
+    }
+
+    private DiscoveryUpstreamData reportedUpstream(final CommonDiscoveryUpstreamDataSubscriber discoverySubscriber) {
+        ArgumentCaptor<DiscoverySyncData> captor = ArgumentCaptor.forClass(DiscoverySyncData.class);
+        Mockito.verify(discoverySubscriber).onSubscribe(captor.capture());
+        return captor.getValue().getUpstreamDataList().get(0);
+    }
+
+    private static boolean between(final long value, final long before, final long after) {
+        return before <= value && value <= after;
     }
 }

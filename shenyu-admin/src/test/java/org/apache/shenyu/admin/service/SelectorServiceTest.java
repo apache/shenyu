@@ -289,6 +289,51 @@ public final class SelectorServiceTest {
     }
 
     @Test
+    public void testCreateAcceptsAFullFlowSelectorWithoutConditions() {
+        publishEvent();
+        SelectorDTO selectorDTO = buildSelectorDTO("");
+        selectorDTO.setSelectorConditions(null);
+        given(selectorMapper.insertSelective(any())).willReturn(1);
+        try (MockedStatic<JwtUtils> mocked = mockStatic(JwtUtils.class)) {
+            mocked.when(JwtUtils::getUserInfo)
+                    .thenAnswer((Answer<UserInfo>) invocation -> UserInfo.builder().userId("1").userName("admin").build());
+            assertThat(selectorService.create(selectorDTO), greaterThan(0));
+        }
+        verify(selectorConditionMapper, never()).insertSelective(any());
+    }
+
+    @Test
+    public void testUpdateAcceptsAFullFlowSelectorWithoutConditions() {
+        publishEvent();
+        SelectorDTO selectorDTO = buildSelectorDTO("456");
+        selectorDTO.setSelectorConditions(null);
+        given(selectorMapper.selectById("456")).willReturn(buildSelectorDO());
+        given(selectorMapper.updateSelective(any())).willReturn(1);
+        assertThat(selectorService.update(selectorDTO), greaterThan(0));
+        verify(selectorConditionMapper, never()).insertSelective(any());
+    }
+
+    @Test
+    public void testCustomFlowSelectorWithoutConditionsIsStillRejected() {
+        SelectorDTO selectorDTO = buildSelectorDTO("");
+        selectorDTO.setSelectorConditions(null);
+        selectorDTO.setType(SelectorTypeEnum.CUSTOM_FLOW.getCode());
+        assertThrows(ShenyuAdminException.class, () -> selectorService.createOrUpdate(selectorDTO));
+        verify(selectorMapper, never()).insertSelective(any());
+    }
+
+    @Test
+    public void testImportAcceptsAFullFlowSelectorWithoutConditions() {
+        SelectorDTO selector = buildSelectorDTO("123");
+        selector.setSelectorConditions(null);
+        given(selectorMapper.insertSelective(any())).willReturn(1);
+        given(pluginMapper.selectById("789")).willReturn(buildPluginDO());
+        ConfigImportResult result = selectorService.importData(Collections.singletonList(selector));
+        assertEquals(1, result.getSuccessCount());
+        verify(selectorConditionMapper, never()).insertSelective(any());
+    }
+
+    @Test
     public void testRegistrationMemberUpdateUsesAddressGuardInsteadOfSelectorWideGuard() {
         SelectorDO selector = new SelectorDO();
         selector.setId("selector-1");

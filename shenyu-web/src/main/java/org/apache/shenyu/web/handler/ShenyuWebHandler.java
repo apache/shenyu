@@ -33,6 +33,7 @@ import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.observation.PluginObservationContext;
 import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
+import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.apache.shenyu.plugin.api.utils.TraceIdUtils;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
@@ -198,7 +199,7 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
             // Preserve the original request's restrictions across downstream header and method rewrites.
             exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
         }
-        Mono<Void> execute = new DefaultShenyuPluginChain(plugins, this::warnCacheBypassOnce, observations.start()).execute(exchange);
+        Mono<Void> execute = new DefaultShenyuPluginChain(plugins, this::warnCacheBypassOnce, observations.start(), null).execute(exchange);
         if (scheduled) {
             execute = execute.subscribeOn(scheduler);
         }
@@ -484,23 +485,32 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
 
         private final PluginObservationManager.Scope observation;
 
+        private final HttpToolDispatchGuard guard;
+
         /**
          * Instantiates a new Default shenyu plugin chain.
          *
          * @param plugins the plugins
          * @param bypassWarning reports a cache bypass once per reason
          * @param observation bounded observation scope
+         * @param guard validates the delegated route when present
          */
         DefaultShenyuPluginChain(final List<ShenyuPlugin> plugins, final BiConsumer<String, String> bypassWarning,
-                                 final PluginObservationManager.Scope observation) {
+                                 final PluginObservationManager.Scope observation, final HttpToolDispatchGuard guard) {
             this.plugins = plugins;
             this.bypassWarning = bypassWarning;
             this.observation = observation;
+            this.guard = guard;
         }
 
         @Override
         public ShenyuPluginChain fork() {
-            return new DefaultShenyuPluginChain(plugins, bypassWarning, observation);
+            return new DefaultShenyuPluginChain(plugins, bypassWarning, observation, guard);
+        }
+
+        @Override
+        public ShenyuPluginChain fork(final HttpToolDispatchGuard toolGuard) {
+            return new DefaultShenyuPluginChain(plugins, bypassWarning, observation, toolGuard);
         }
 
         /**
@@ -511,7 +521,10 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
          */
         @Override
         public Mono<Void> execute(final ServerWebExchange exchange) {
-            return Mono.defer(() -> {
+            Mono<Void> next = Mono.defer(() -> {
+                if (Objects.nonNull(guard)) {
+                    guard.checkRoute(exchange);
+                }
                 if (this.index < plugins.size()) {
                     ShenyuPlugin plugin = plugins.get(this.index++);
                     if (Objects.nonNull(observation)) {
@@ -531,6 +544,7 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
                 }
                 return Mono.empty();
             });
+            return Objects.isNull(guard) ? next : next.contextWrite(context -> context.put(HttpToolDispatchGuard.class, guard));
         }
 
         private void applyCachePolicy(final ShenyuPlugin plugin, final ServerWebExchange exchange) {
