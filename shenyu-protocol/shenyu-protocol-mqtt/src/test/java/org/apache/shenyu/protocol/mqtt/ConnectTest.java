@@ -31,6 +31,7 @@ import io.netty.handler.codec.mqtt.MqttVersion;
 import org.apache.shenyu.common.utils.Singleton;
 import org.apache.shenyu.protocol.mqtt.repositories.ChannelRepository;
 import org.apache.shenyu.protocol.mqtt.repositories.InflightRepository;
+import org.apache.shenyu.protocol.mqtt.repositories.SessionRepository;
 import org.apache.shenyu.protocol.mqtt.repositories.WillRepository;
 import org.apache.shenyu.protocol.mqtt.repositories.WillRepository.WillEntry;
 import org.junit.jupiter.api.AfterAll;
@@ -97,6 +98,7 @@ public final class ConnectTest {
         Singleton.INST.single(ChannelRepository.class, channelRepository);
         Singleton.INST.single(WillRepository.class, willRepository);
         Singleton.INST.single(InflightRepository.class, new InflightRepository());
+        Singleton.INST.single(SessionRepository.class, new SessionRepository());
     }
 
     @AfterEach
@@ -109,6 +111,7 @@ public final class ConnectTest {
         channels.clear();
         Singleton.INST.single(ChannelRepository.class, new ChannelRepository());
         Singleton.INST.single(WillRepository.class, new WillRepository());
+        Singleton.INST.single(SessionRepository.class, new SessionRepository());
     }
 
     @Test
@@ -250,7 +253,8 @@ public final class ConnectTest {
         MqttConnAckMessage ackMessage = channel.readOutbound();
         assertNotNull(ackMessage);
         assertEquals(CONNECTION_ACCEPTED, ackMessage.variableHeader().connectReturnCode());
-        assertTrue(ackMessage.variableHeader().isSessionPresent());
+        // MQTT-3.2.2-6/7: a first connect with cleanSession=0 has no stored session to resume
+        assertFalse(ackMessage.variableHeader().isSessionPresent());
         assertEquals(CLIENT_ID, channelRepository.get(channel));
     }
 
