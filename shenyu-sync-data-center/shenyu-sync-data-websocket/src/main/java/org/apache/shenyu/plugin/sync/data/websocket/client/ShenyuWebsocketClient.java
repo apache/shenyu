@@ -23,6 +23,7 @@ import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.InstanceTypeConstants;
 import org.apache.shenyu.common.constant.RunningModeConstants;
 import org.apache.shenyu.common.dto.WebsocketData;
+import org.apache.shenyu.common.dto.WebsocketRuleAcknowledgement;
 import org.apache.shenyu.common.dto.WebsocketSyncFrame;
 import org.apache.shenyu.common.dto.WebsocketSyncFrameV2;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
@@ -58,6 +59,7 @@ import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -75,6 +77,8 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
      * logger.
      */
     private static final Logger LOG = LoggerFactory.getLogger(ShenyuWebsocketClient.class);
+
+    private static final String BOOT_ID = UUID.randomUUID().toString();
 
     private static final int RECONNECT_EXECUTOR_CORE_POOL_SIZE = 1;
 
@@ -96,6 +100,8 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
     private static final long MAX_RECONNECT_BACKOFF_MS = TimeUnit.SECONDS.toMillis(60);
 
     private static final int MAX_CONSECUTIVE_SYNC_FAILURES = 3;
+
+    private volatile Object acknowledgementConnection;
 
     private volatile boolean alreadySync = Boolean.FALSE;
 
@@ -157,6 +163,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         this.namespaceId = namespaceId;
         this.addHeader(Constants.SHENYU_NAMESPACE_ID, namespaceId);
         this.addHeader(Constants.CLIENT_PORT_NAME, String.valueOf(port));
+        this.addHeader(WebsocketRuleAcknowledgement.BOOT_ID_HEADER, BOOT_ID);
         this.websocketDataHandler = new WebsocketDataHandler(
                 pluginDataSubscriber,
                 metaDataSubscribers,
@@ -261,6 +268,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         LOG.info("shenyu bootstrap websocket namespaceId: {}", namespaceId);
         this.addHeader(Constants.SHENYU_NAMESPACE_ID, namespaceId);
         this.addHeader(Constants.CLIENT_PORT_NAME, String.valueOf(port));
+        this.addHeader(WebsocketRuleAcknowledgement.BOOT_ID_HEADER, BOOT_ID);
         this.websocketDataHandler = new WebsocketDataHandler(
                 pluginDataSubscriber,
                 metaDataSubscribers,
@@ -312,6 +320,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         websocketDataHandler.resetApplications();
         LOG.info("websocket connection server[{}] is opened, sending sync msg", this.getURI().toString());
         send(DataEventTypeEnum.RUNNING_MODE.name());
+        acknowledgementConnection = new Object();
         if (!alreadySync) {
             if (Objects.nonNull(initialSyncState)) {
                 send(WebsocketSyncFrame.STRUCTURED_SYNC_CAPABILITY);
@@ -387,6 +396,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
 
     @Override
     public void onClose(final int i, final String s, final boolean b) {
+        acknowledgementConnection = null;
         boolean wasMaster = this.isConnectedToMaster;
         this.isConnectedToMaster = false;
         this.close();
@@ -585,6 +595,9 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
                     throw new IllegalArgumentException("Snapshot requires a refresh event");
                 }
                 websocketDataHandler.snapshot(groupEnum, json, websocketData.getNamespaceId(), namespaceId);
+            } else if (ConfigGroupEnum.RULE == groupEnum && DataEventTypeEnum.UPDATE.name().equals(eventType)
+                    && Objects.nonNull(websocketData.getRuleUpdateId())) {
+                applyTrackedRuleUpdate(json, eventType, websocketData.getRuleUpdateId());
             } else {
                 websocketDataHandler.executor(groupEnum, json, eventType);
             }
@@ -595,6 +608,28 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
             handleSyncFailure(ex, groupEnum.name(), eventType);
             if (org.apache.shenyu.common.utils.InitialSyncApplication.isActive()) {
                 throw ex;
+            }
+        }
+    }
+
+    private void applyTrackedRuleUpdate(final String json, final String eventType, final String updateId) {
+        Object connection = acknowledgementConnection;
+        try {
+            websocketDataHandler.applyIncremental(ConfigGroupEnum.RULE, json, eventType)
+                    .whenComplete((applied, failure) -> acknowledgeRuleUpdate(connection, updateId, Boolean.TRUE.equals(applied)));
+        } catch (RuntimeException ex) {
+            acknowledgeRuleUpdate(connection, updateId, false);
+            throw ex;
+        }
+    }
+
+    private void acknowledgeRuleUpdate(final Object connection, final String updateId, final boolean applied) {
+        if (Objects.nonNull(connection) && connection == acknowledgementConnection && isOpen()) {
+            try {
+                send(WebsocketRuleAcknowledgement.RESULT_PREFIX
+                        + GsonUtils.getInstance().toJson(new WebsocketRuleAcknowledgement(updateId, applied)));
+            } catch (RuntimeException ex) {
+                LOG.debug("Unable to send rule application result on the current connection", ex);
             }
         }
     }

@@ -27,6 +27,7 @@ import org.apache.shenyu.admin.config.properties.WebsocketSyncProperties;
 import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.WebsocketRuleAcknowledgement;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.apache.tomcat.websocket.server.Constants.BINARY_BUFFER_SIZE_SERVLET_CONTEXT_INIT_PARAM;
 import static org.apache.tomcat.websocket.server.Constants.TEXT_BUFFER_SIZE_SERVLET_CONTEXT_INIT_PARAM;
@@ -77,6 +79,16 @@ public class WebsocketConfigurator extends ServerEndpointConfig.Configurator imp
         sec.getUserProperties().put(Constants.SHENYU_NAMESPACE_ID, namespaceId);
         sec.getUserProperties().put(Constants.X_SHENYU_DISCOVERY_PAYLOAD,
                 Constants.COMPACT_DISCOVERY_PAYLOAD_V1.equals(getHeader(request.getHeaders(), Constants.X_SHENYU_DISCOVERY_PAYLOAD)));
+        String ackHeader = WebsocketRuleAcknowledgement.BOOT_ID_HEADER;
+        sec.getUserProperties().remove(ackHeader);
+        String bootId = getHeader(request.getHeaders(), ackHeader);
+        if (Objects.nonNull(bootId) && bootId.length() == 36) {
+            try {
+                sec.getUserProperties().put(ackHeader, UUID.fromString(bootId).toString());
+            } catch (IllegalArgumentException ex) {
+                LOG.debug("Ignoring malformed rule acknowledgement capability header");
+            }
+        }
         super.modifyHandshake(sec, request, response);
     }
 
