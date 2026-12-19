@@ -34,6 +34,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -497,6 +498,31 @@ public final class UpstreamCircuitBreakerTest {
             breaker.recordFailure(KEY);
             breaker.recordFailure(KEY);
             assertTrue(breaker.isRequestAllowed(KEY));
+        } finally {
+            breaker.reset(KEY);
+        }
+    }
+
+    @Test
+    public void testLateServingBodySuccessCannotCloseOpenedBreaker() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        breaker.reset(KEY);
+        Sinks.One<String> headers = Sinks.one();
+        Sinks.Empty<Void> body = Sinks.empty();
+        final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt = new AtomicReference<>();
+        try {
+            breaker.trackOutcome(headers.asMono(), KEY, servingAttempt::set).subscribe();
+            breaker.recordServingOutcome(body.asMono(), servingAttempt::get).subscribe();
+            assertTrue(headers.tryEmitValue("ok").isSuccess());
+            assertNotNull(servingAttempt.get());
+            for (int index = 0; index < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD; index++) {
+                breaker.recordFailure(KEY);
+            }
+            assertTrue(breaker.isBlocking(KEY));
+            body.tryEmitEmpty();
+            assertTrue(breaker.isBlocking(KEY),
+                    "a late serving body completion must not close a breaker opened after the attempt started");
+            assertFalse(breaker.isRequestAllowed(KEY));
         } finally {
             breaker.reset(KEY);
         }

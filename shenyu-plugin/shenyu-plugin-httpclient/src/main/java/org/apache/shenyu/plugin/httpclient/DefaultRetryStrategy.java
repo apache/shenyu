@@ -50,6 +50,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
@@ -75,8 +76,22 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
 
     private final AbstractHttpClientPlugin<R> httpClientPlugin;
 
+    /**
+     * The sink receiving the ownership snapshot of whichever attempt wins the response
+     * headers, so the body-terminal recording in {@link AbstractHttpClientPlugin} credits
+     * the right upstream only while that ownership is current (#8156). May be null when
+     * the caller records nothing.
+     */
+    private final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt;
+
     public DefaultRetryStrategy(final AbstractHttpClientPlugin<R> httpClientPlugin) {
+        this(httpClientPlugin, null);
+    }
+
+    public DefaultRetryStrategy(final AbstractHttpClientPlugin<R> httpClientPlugin,
+                                final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt) {
         this.httpClientPlugin = httpClientPlugin;
+        this.servingAttempt = servingAttempt;
     }
 
     @Override
@@ -262,7 +277,11 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
                 // no Divide attempt owner (non-Divide caller): keep the previous accounting
                 retryResponse = retryResponse.doFinally(signal -> upstream.getInflight().decrementAndGet());
             }
-            return circuitBreaker.trackOutcome(retryResponse, breakerKey);
+            // the failover attempt's success is deferred to the body phase as well: publish
+            // this attempt's ownership snapshot through the serving sink so the body-terminal
+            // recording in AbstractHttpClientPlugin credits the right upstream (#8156)
+            return circuitBreaker.trackOutcome(retryResponse, breakerKey,
+                    Objects.nonNull(servingAttempt) ? servingAttempt::set : null);
         } catch (RuntimeException ex) {
             if (ownerPresent) {
                 owner.release(upstream);

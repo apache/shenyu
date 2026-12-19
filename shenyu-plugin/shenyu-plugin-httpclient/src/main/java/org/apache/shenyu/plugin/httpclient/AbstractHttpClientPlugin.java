@@ -141,9 +141,27 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
                 : exchange.getRequest().getBody();
         final Mono<R> response = withAttemptTimeout(exchange, duration, () -> doRequest(exchange, httpMethod, uri, requestBody))
                 .doOnError(error -> logRequestFailure(guard, error));
+        // the initial attempt records its own outcome against the initial upstream's breaker:
+        // a failure is recorded immediately (even when a failover follows), and a success is
+        // only credited when no failover happens, so a successful retry can never clear the
+        // failed upstream's breaker (#8156). The success credit itself is deferred further:
+        // a 200 at the header stage does not clear the target's failures until the serving
+        // body has fully drained, so a body-phase upstream disconnect still counts (#8156).
+        final String initialBreakerKey = exchange.getAttribute(UpstreamCircuitBreaker.INITIAL_BREAKER_KEY);
+        final boolean accountsInitialAttempt = retryTimes > 0 && Objects.nonNull(initialBreakerKey);
+        if (accountsInitialAttempt) {
+            // tell the divide-level fallback that this client owns attempt accounting
+            exchange.getAttributes().put(UpstreamCircuitBreaker.CLIENT_ACCOUNTING, Boolean.TRUE);
+        }
+        final UpstreamCircuitBreaker circuitBreaker = exchange.getAttributeOrDefault(
+                UpstreamCircuitBreaker.ATTRIBUTE, UpstreamCircuitBreaker.getInstance());
+        final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt = new AtomicReference<>();
+        final Mono<R> recordedResponse = accountsInitialAttempt
+                ? circuitBreaker.trackOutcome(response, initialBreakerKey, servingAttempt::set)
+                : response;
         final Mono<R> retriedResponse = retryTimes <= 0
-                ? response
-                : executeWithRetry(response, exchange, duration, retryTimes);
+                ? recordedResponse
+                : executeWithRetry(recordedResponse, exchange, duration, retryTimes, servingAttempt);
         Mono<Void> result = retriedResponse
                 .contextWrite(context -> Objects.isNull(idleTimeout) ? context.delete(ResponseBodyIdleTimeout.class)
                         : context.put(ResponseBodyIdleTimeout.class, idleTimeout))
@@ -153,7 +171,13 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
                 .onErrorMap(DataBufferLimitException.class, th -> new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE,
                         "Request body exceeds the maxInMemorySize limit and cannot be cached for retry", th))
                 .flatMap(responseValue -> writeAcceptedResponse(exchange, chain, responseValue));
-        Mono<Void> watched = watchIdle(exchange, result, idleTimeout);
+        // the downstream chain spans the body write-back, so its terminal signal is the
+        // serving attempt's body phase: completion credits the serving upstream, a body
+        // error (an upstream disconnect mid-response) counts as its failure (#8156)
+        final Mono<Void> bodyTerminalResult = accountsInitialAttempt
+                ? circuitBreaker.recordServingOutcome(result, servingAttempt::get)
+                : result;
+        Mono<Void> watched = watchIdle(exchange, bodyTerminalResult, idleTimeout);
         return releaseRequestResources(exchange, watched, idleTimeout, cacheRequestBody);
     }
 
@@ -280,7 +304,8 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         return throwable;
     }
 
-    private Mono<R> executeWithRetry(final Mono<R> response, final ServerWebExchange exchange, final Duration duration, final int retryTimes) {
+    private Mono<R> executeWithRetry(final Mono<R> response, final ServerWebExchange exchange, final Duration duration,
+                                     final int retryTimes, final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt) {
         final RetryStrategy<R> strategy;
         final String retryStrategyType = (String) Optional.ofNullable(exchange.getAttribute(Constants.HTTP_RETRY_BACK_OFF_SPEC))
                 .orElse(HttpRetryBackoffSpecEnum.getDefault());
@@ -293,7 +318,7 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
                 strategy = new FixedRetryStrategy<>(this);
                 break;
             default:
-                strategy = new DefaultRetryStrategy<>(this);
+                strategy = new DefaultRetryStrategy<>(this, servingAttempt);
         }
         return strategy.execute(response, exchange, duration, retryTimes);
     }
