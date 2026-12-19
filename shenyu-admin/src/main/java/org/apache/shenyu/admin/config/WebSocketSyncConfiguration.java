@@ -23,10 +23,12 @@ import org.apache.shenyu.admin.listener.DataChangedListener;
 import org.apache.shenyu.admin.listener.websocket.WebsocketCollector;
 import org.apache.shenyu.admin.listener.websocket.WebsocketDataChangedListener;
 import org.apache.shenyu.admin.listener.websocket.WebsocketDataReconciler;
+import org.apache.shenyu.admin.listener.websocket.WebsocketHandshakeFilter;
 import org.apache.shenyu.admin.mode.cluster.service.ClusterSelectMasterService;
 import org.apache.shenyu.admin.service.AiProxyApiKeyService;
 import org.apache.shenyu.admin.service.AppAuthService;
 import org.apache.shenyu.admin.service.DiscoveryUpstreamService;
+import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.service.MetaDataService;
 import org.apache.shenyu.admin.service.NamespacePluginService;
 import org.apache.shenyu.admin.service.ProxySelectorService;
@@ -36,8 +38,10 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
 import org.springframework.web.socket.server.standard.ServerEndpointExporter;
 
 /**
@@ -104,6 +108,24 @@ public class WebSocketSyncConfiguration {
         return new WebsocketDataReconciler(websocketSyncProperties, clusterProperties, masterServiceProvider,
                 appAuthService, namespacePluginService, selectorService, ruleService, metaDataService,
                 proxySelectorService, discoveryUpstreamService, aiProxyApiKeyService);
+    }
+
+    /**
+     * WebSocket handshake filter that answers invalid credentials and missing required headers with 4xx responses.
+     *
+     * @param websocketSyncProperties WebSocket sync properties
+     * @param machineAccessPolicy scoped machine handshake policy
+     * @return the filter registration
+     */
+    @Bean
+    public FilterRegistrationBean<WebsocketHandshakeFilter> websocketHandshakeFilter(
+            final WebsocketSyncProperties websocketSyncProperties, final MachineAccessPolicy machineAccessPolicy) {
+        FilterRegistrationBean<WebsocketHandshakeFilter> registration =
+                new FilterRegistrationBean<>(new WebsocketHandshakeFilter(websocketSyncProperties, machineAccessPolicy));
+        registration.addUrlPatterns("/websocket");
+        registration.setMatchAfter(false);
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE);
+        return registration;
     }
 
     /**
