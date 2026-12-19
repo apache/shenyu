@@ -47,6 +47,7 @@ import java.io.UnsupportedEncodingException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.math.BigInteger;
 import java.net.URLDecoder;
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -329,6 +330,10 @@ public class GsonUtils {
                 list.add(null);
                 continue;
             }
+            if (jsonElement instanceof JsonArray) {
+                list.add(jsonArrayToListInConvertToMap((JsonArray) jsonElement));
+                continue;
+            }
             String objStr;
             if (jsonElement instanceof JsonObject) {
                 JsonObject asJsonObject = jsonElement.getAsJsonObject();
@@ -410,7 +415,12 @@ public class GsonUtils {
                         || numStr.contains(E.toUpperCase())) {
                     return Double.class;
                 }
-                return Long.class;
+                try {
+                    Long.parseLong(numStr);
+                    return Long.class;
+                } catch (NumberFormatException ex) {
+                    return BigInteger.class;
+                }
             }
             if (primitive.isBoolean()) {
                 return Boolean.class;

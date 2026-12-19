@@ -41,6 +41,14 @@ Target is optional metadata. The bridge omits caller-supplied targets that are b
 
 Policy version identifies the admission contract (`tool-grant-intersection-v1`, `agent-ai-admission-v1`, `key-auth-admission-v1` or `agent-rule-admission-v1`), not a revision of an external identity provider's policy. Configuration version is the captured node-local Agent Gateway rule generation. Standalone AI Proxy and rejected invalid configuration have no such generation and explicitly report `unknown`; no fingerprint of credential-bearing configuration is emitted.
 
+## Request budget facts
+
+A logical record and an attempt record may carry the effective request budget the execution ran under, as `timeoutBudgetMs`.
+
+The effective budget belongs to the logical request. It is published once, where the layer that owns the deadline establishes it, and it is never reset when an attempt starts. A later publication cannot narrow a budget that an already running attempt was admitted against.
+
+A budget that was never observed stays absent rather than being reported as zero.
+
 ## Fallback transition facts
 
 An attempt record that actually started a fallback carries the transition it began: the provider and the resolved model of the failed target, the provider and the resolved model of the fallback target, and a bounded reason (`UPSTREAM_STATUS`, `UPSTREAM_TRANSPORT` or `CREDENTIAL_FAILURE`). The failed attempt itself carries no transition facts, because its record is published before the fallback decision is made; the failed attempt and the fallback attempt are adjacent in the one-based attempt sequence and share the request id. A fallback that is suppressed, whose target cannot be prepared, or that never starts creates no attempt record and therefore no transition facts. Logical records and MCP records never carry transition facts.
