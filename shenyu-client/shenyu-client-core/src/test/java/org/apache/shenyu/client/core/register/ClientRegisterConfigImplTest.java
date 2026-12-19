@@ -50,7 +50,7 @@ public class ClientRegisterConfigImplTest {
 
     @Test
     public void zeroConfiguredPortResolvesActuallyBoundServerPort() {
-        //issue #8426: an explicitly configured 0 means random-port binding and
+        // issue #8426: an explicitly configured 0 means random-port binding and
         //must not be registered verbatim; the bound port wins instead
         final ApplicationContext context = webServerContext(DISCOVERED_PORT);
         final ClientRegisterConfigImpl config = new ClientRegisterConfigImpl(

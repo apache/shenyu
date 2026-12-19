@@ -225,6 +225,17 @@ public class SpringMvcClientEventListenerTest {
     }
 
     @Test
+    public void testPortDiscoveryFailureIsReportedOnceWithoutClientSpecificHint() {
+        init();
+        SpringMvcClientEventListener springMvcClientEventListener = buildSpringMvcClientEventListener(false, false);
+        final ShenyuException e = Assertions.assertThrows(ShenyuException.class,
+                () -> springMvcClientEventListener.onApplicationEvent(contextRefreshedEvent));
+        Assertions.assertEquals("can not find port automatically, please configure the advertised port in the client configuration",
+                e.getMessage());
+        registerUtilsMockedStatic.close();
+    }
+
+    @Test
     public void testOnApplicationEventFullModeShouldRegisterOnce() {
         try (MockedStatic<ShenyuClientRegisterEventPublisher> publisherMockedStatic = mockStatic(ShenyuClientRegisterEventPublisher.class)) {
             ShenyuClientRegisterEventPublisher publisher = mock(ShenyuClientRegisterEventPublisher.class);

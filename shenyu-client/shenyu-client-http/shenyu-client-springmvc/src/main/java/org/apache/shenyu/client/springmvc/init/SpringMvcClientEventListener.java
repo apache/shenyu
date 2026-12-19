@@ -25,7 +25,6 @@ import org.apache.shenyu.client.core.utils.PortUtils;
 import org.apache.shenyu.client.springmvc.annotation.ShenyuSpringMvcClient;
 import org.apache.shenyu.common.enums.ApiHttpMethodEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
-import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.PathUtils;
 import org.apache.shenyu.register.client.api.ShenyuClientRegisterRepository;
 import org.apache.shenyu.register.common.config.ShenyuClientConfig;
@@ -147,20 +146,16 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
     protected URIRegisterDTO buildURIRegisterDTO(final ApplicationContext context,
                                                  final Map<String, Object> beans,
                                                  final String namespaceId) {
-        try {
-            return URIRegisterDTO.builder()
-                    .contextPath(getContextPath())
-                    .appName(getAppName())
-                    .protocol(protocol)
-                    .host(super.getHost())
-                    .port(Integer.valueOf(getPort()))
-                    .rpcType(RpcTypeEnum.HTTP.getName())
-                    .eventType(EventType.REGISTER)
-                    .namespaceId(namespaceId)
-                    .build();
-        } catch (ShenyuException e) {
-            throw new ShenyuException(e.getMessage() + "please config ${shenyu.client.http.props.port} in xml/yml !");
-        }
+        return URIRegisterDTO.builder()
+                .contextPath(getContextPath())
+                .appName(getAppName())
+                .protocol(protocol)
+                .host(super.getHost())
+                .port(Integer.valueOf(getPort()))
+                .rpcType(RpcTypeEnum.HTTP.getName())
+                .eventType(EventType.REGISTER)
+                .namespaceId(namespaceId)
+                .build();
     }
     
     @Override

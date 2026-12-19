@@ -18,6 +18,7 @@
 package org.apache.shenyu.client.core.utils;
 
 import org.apache.shenyu.common.exception.ShenyuException;
+import org.apache.shenyu.common.utils.BoundServerPort;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
@@ -26,11 +27,14 @@ import org.springframework.boot.web.embedded.tomcat.TomcatReactiveWebServerFacto
 import org.springframework.boot.web.embedded.tomcat.TomcatServletWebServerFactory;
 import org.springframework.boot.web.reactive.context.ReactiveWebServerApplicationContext;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.http.server.reactive.HttpHandler;
 import reactor.core.publisher.Mono;
 
+import java.net.BindException;
 import java.net.ServerSocket;
+import java.util.Objects;
 
 /**
  * Test for {@link PortUtils}.
@@ -50,7 +54,7 @@ public class PortUtilsTest {
 
     @Test
     public void testFindPortReportsActuallyBoundPort() {
-        //issue #8426: with server.port=0 the configured value stays 0 while the
+        // issue #8426: with server.port=0 the configured value stays 0 while the
         //embedded server binds a random port; discovery must report the bound one
         final ServletWebServerApplicationContext context = new ServletWebServerApplicationContext();
         final TomcatServletWebServerFactory factory = new TomcatServletWebServerFactory(0);
@@ -67,20 +71,103 @@ public class PortUtilsTest {
     }
 
     @Test
-    public void testFindPortReturnsConfiguredPortOfRunningServer() throws Exception {
-        final int staticPort;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            staticPort = socket.getLocalPort();
+    public void testFindPortReturnsConfiguredPortOfRunningServer() {
+        // The candidate port is released before the server binds it, so another
+        // process can take it in between. Retry with a fresh candidate instead
+        // of failing on a shared CI machine.
+        for (int attempt = 0; attempt < 5; attempt++) {
+            final int candidate = availablePort();
+            final ServletWebServerApplicationContext context = new ServletWebServerApplicationContext();
+            final TomcatServletWebServerFactory factory = new TomcatServletWebServerFactory(candidate);
+            context.registerBean("servletWebServerFactory", TomcatServletWebServerFactory.class, () -> factory);
+            try {
+                context.refresh();
+                Assertions.assertEquals(candidate, PortUtils.findPort(context));
+                return;
+            } catch (final RuntimeException raced) {
+                if (!causedByBindFailure(raced)) {
+                    throw raced;
+                }
+            } finally {
+                context.close();
+            }
         }
-        final ServletWebServerApplicationContext context = new ServletWebServerApplicationContext();
-        final TomcatServletWebServerFactory factory = new TomcatServletWebServerFactory(staticPort);
-        context.registerBean("servletWebServerFactory", TomcatServletWebServerFactory.class, () -> factory);
+        Assertions.fail("no candidate port could be bound by the embedded server");
+    }
+
+    @Test
+    public void testFindPortBeanFactoryNeverReportsConfiguredZero() {
+        // The factory reflective variant answers with the configured port, which
+        // is 0 for a random port, so it must never report 0 as the port
+        final DefaultListableBeanFactory beanFactory = new DefaultListableBeanFactory();
+        final GenericBeanDefinition beanDefinition = new GenericBeanDefinition();
+        beanDefinition.setBeanClass(TomcatServletWebServerFactory.class);
+        beanDefinition.getPropertyValues().add("port", 0);
+        beanFactory.registerBeanDefinition("webServerFactory", beanDefinition);
         try {
-            context.refresh();
-            Assertions.assertEquals(staticPort, PortUtils.findPort(context));
-        } finally {
-            context.close();
+            final int port = PortUtils.findPort(beanFactory);
+            Assertions.assertTrue(port > 0, "a configured 0 must never be reported as a port: " + port);
+        } catch (final ShenyuException expected) {
+            Assertions.assertTrue(expected.getMessage().contains("advertised port"), expected.getMessage());
         }
+    }
+
+    @Test
+    public void testFindPortSkipsManagementServerContext() {
+        // A separate management server is not the port the client registers with
+        final ServletWebServerApplicationContext root = new ServletWebServerApplicationContext();
+        final TomcatServletWebServerFactory rootFactory = new TomcatServletWebServerFactory(0);
+        root.registerBean("servletWebServerFactory", TomcatServletWebServerFactory.class, () -> rootFactory);
+        try {
+            root.refresh();
+            final int applicationPort = root.getWebServer().getPort();
+            final ServletWebServerApplicationContext management = new ServletWebServerApplicationContext();
+            management.setServerNamespace(BoundServerPort.MANAGEMENT_NAMESPACE);
+            final TomcatServletWebServerFactory managementFactory = new TomcatServletWebServerFactory(0);
+            management.registerBean("servletWebServerFactory", TomcatServletWebServerFactory.class, () -> managementFactory);
+            management.setParent(root);
+            try {
+                management.refresh();
+                final int managementPort = management.getWebServer().getPort();
+                Assertions.assertTrue(managementPort > 0);
+                Assertions.assertNotEquals(applicationPort, managementPort);
+                assertChildResolvesOwningServerPort(management, applicationPort);
+            } finally {
+                management.close();
+            }
+        } finally {
+            root.close();
+        }
+    }
+
+    private void assertChildResolvesOwningServerPort(final ApplicationContext parent, final int expectedPort) {
+        final AnnotationConfigApplicationContext child = new AnnotationConfigApplicationContext();
+        child.setParent(parent);
+        try {
+            child.refresh();
+            Assertions.assertEquals(expectedPort, PortUtils.findPort(child));
+        } finally {
+            child.close();
+        }
+    }
+
+    private int availablePort() {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            return socket.getLocalPort();
+        } catch (final Exception unavailable) {
+            throw new IllegalStateException("no free port could be reserved", unavailable);
+        }
+    }
+
+    private boolean causedByBindFailure(final Throwable error) {
+        Throwable current = error;
+        while (Objects.nonNull(current)) {
+            if (current instanceof BindException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     @Test
@@ -90,16 +177,9 @@ public class PortUtilsTest {
         root.registerBean("servletWebServerFactory", TomcatServletWebServerFactory.class, () -> factory);
         try {
             root.refresh();
-            final AnnotationConfigApplicationContext child = new AnnotationConfigApplicationContext();
-            child.setParent(root);
-            try {
-                child.refresh();
-                final int bound = root.getWebServer().getPort();
-                Assertions.assertTrue(bound > 0);
-                Assertions.assertEquals(bound, PortUtils.findPort(child));
-            } finally {
-                child.close();
-            }
+            final int bound = root.getWebServer().getPort();
+            Assertions.assertTrue(bound > 0);
+            assertChildResolvesOwningServerPort(root, bound);
         } finally {
             root.close();
         }
@@ -146,6 +226,8 @@ public class PortUtilsTest {
                     () -> PortUtils.findPort(context));
             Assertions.assertTrue(e.getMessage().contains("advertised port"),
                     "unexpected diagnostic: " + e.getMessage());
+            Assertions.assertFalse(e.getMessage().contains("shenyu.client.http.props.port"),
+                    "diagnostic must stay client-neutral: " + e.getMessage());
         }
     }
 
