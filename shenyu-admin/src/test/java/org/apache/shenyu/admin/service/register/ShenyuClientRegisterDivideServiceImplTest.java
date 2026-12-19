@@ -78,6 +78,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -329,6 +330,30 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
         } catch (Exception e) {
             throw new ShenyuException(e.getCause());
         }
+    }
+
+    /**
+     * Registering an instance that Admin cannot probe writes its discovery upstream but leaves the
+     * selector handle empty, so the offline of that instance must still delete the discovery upstream
+     * and publish the discovery change.
+     */
+    @Test
+    public void testOfflineWithEmptyHandleRemovesDiscoveryUpstream() {
+        SelectorDO selectorDO = SelectorDO.builder().id("s1").selectorName("selector-central").handle("").build();
+        when(selectorService.findByNameAndPluginNameAndNamespaceIdForUpdate(anyString(), anyString(), anyString())).thenReturn(selectorDO);
+        when(discoveryUpstreamService.findBySelectorId("s1")).thenReturn(new ArrayList<>());
+        URIRegisterDTO offline = URIRegisterDTO.builder().protocol("http://").host(LOCALHOST).port(8090)
+                .namespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID).build();
+
+        String result = shenyuClientRegisterDivideService.offline("selector-central", Collections.singletonList(offline),
+                Constants.SYS_DEFAULT_NAMESPACE_ID);
+
+        assertEquals(Constants.SUCCESS, result);
+        verify(discoveryUpstreamService).deleteBySelectorIdAndUrl("s1", LOCALHOST + ":8090");
+        ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        assertEquals(ConfigGroupEnum.DISCOVER_UPSTREAM, eventCaptor.getValue().getGroupKey());
+        verify(selectorService, never()).updateSelectiveForRegistration(any());
     }
 
     /**
