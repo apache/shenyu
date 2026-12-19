@@ -17,10 +17,12 @@
 
 package org.apache.shenyu.plugin.ratelimiter.resolver;
 
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.spi.Join;
 import org.springframework.web.server.ServerWebExchange;
 
+import java.util.List;
 import java.util.Objects;
 
 @Join
@@ -37,28 +39,32 @@ public class RemoteAddrKeyResolver implements RateLimiterKeyResolver {
 
     @Override
     public String resolve(final ServerWebExchange exchange) {
-        String ip;
         for (String header : HEADERS) {
-            ip = exchange.getRequest().getHeaders().getFirst(header);
-            boolean isUnknown = StringUtils.isBlank(ip) || UNKNOWN.equalsIgnoreCase(ip);
-            if (!isUnknown) {
-                if (StringUtils.indexOf(ip, ',') > 0) {
-                    String[] split = StringUtils.split(ip, ',');
-                    for (int i = 0; i < split.length; i++) {
-                        split[i] = split[i].trim();
-                    }
-                    for (String subIp : split) {
-                        boolean isUnknownSubIp = StringUtils.isBlank(subIp) || UNKNOWN.equalsIgnoreCase(subIp);
-                        if (!isUnknownSubIp) {
-                            ip = subIp;
-                            break;
-                        }
-                    }
+            List<String> headerValues = exchange.getRequest().getHeaders().get(header);
+            if (CollectionUtils.isEmpty(headerValues)) {
+                continue;
+            }
+            for (String headerValue : headerValues) {
+                String ip = extractClientIp(headerValue);
+                if (Objects.nonNull(ip)) {
+                    return ip;
                 }
-                return ip;
             }
         }
         return Objects.requireNonNull(exchange.getRequest().getRemoteAddress()).getAddress().getHostAddress();
+    }
+
+    private static String extractClientIp(final String headerValue) {
+        if (StringUtils.isBlank(headerValue)) {
+            return null;
+        }
+        for (String candidate : StringUtils.split(headerValue, ',')) {
+            String trimmed = candidate.trim();
+            if (StringUtils.isNotBlank(trimmed) && !UNKNOWN.equalsIgnoreCase(trimmed)) {
+                return trimmed;
+            }
+        }
+        return null;
     }
 
 }

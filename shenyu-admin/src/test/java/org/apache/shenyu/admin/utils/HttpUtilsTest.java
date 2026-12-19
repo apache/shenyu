@@ -538,12 +538,28 @@ public class HttpUtilsTest {
 
         HttpUtils httpUtils = new HttpUtils();
         String url = LOCALHOST_BASE_URL + server.getAddress().getPort() + "/test";
-        try {
-            InputStream inputStream = httpUtils.downloadFile(url, new HashMap<>(), new HashMap<>());
+        try (InputStream inputStream = httpUtils.downloadFile(url, new HashMap<>(), new HashMap<>())) {
             Assertions.assertNotNull(inputStream);
-            // Note: Due to the current implementation closing the response immediately,
-            // we can only verify the stream is returned, not read its content
-            // This is a limitation of the current downloadFile implementation
+            Assertions.assertEquals("File content",
+                    new String(inputStream.readAllBytes(), StandardCharsets.UTF_8));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    public void downloadFileShouldReturnNullForUnsuccessfulResponse() throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/missing", exchange -> {
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+        });
+        server.start();
+
+        HttpUtils httpUtils = new HttpUtils();
+        String url = LOCALHOST_BASE_URL + server.getAddress().getPort() + "/missing";
+        try {
+            Assertions.assertNull(httpUtils.downloadFile(url, new HashMap<>(), new HashMap<>()));
         } finally {
             server.stop(0);
         }

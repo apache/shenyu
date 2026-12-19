@@ -84,4 +84,56 @@ public class RateLimiterKeyResolverTest {
         String keyResolverName = new RemoteAddrKeyResolver().getKeyResolverName();
         assertEquals("REMOTE_ADDRESS_KEY_RESOLVER", keyResolverName);
     }
+
+    @Test
+    public void remoteAddrSkipsAllUnknownForwardedHeaderTest() throws UnknownHostException {
+        RateLimiterKeyResolver keyResolver = new RemoteAddrKeyResolver();
+        ServerWebExchange fallbackToNextHeader = MockServerWebExchange.from(MockServerHttpRequest
+                .get("localhost")
+                .header("X-Forwarded-For", "unknown, UNKNOWN")
+                .header("X-Real-IP", "203.0.113.10")
+                .remoteAddress(new InetSocketAddress(InetAddress.getByAddress(new byte[]{10, 0, 0, 1}), 8080))
+                .build());
+        assertEquals("203.0.113.10", keyResolver.resolve(fallbackToNextHeader));
+
+        ServerWebExchange fallbackToRemote = MockServerWebExchange.from(MockServerHttpRequest
+                .get("localhost")
+                .header("X-Forwarded-For", "unknown, unknown")
+                .header("X-Real-IP", ", unknown")
+                .remoteAddress(new InetSocketAddress(InetAddress.getByAddress(new byte[]{10, 0, 0, 2}), 8080))
+                .build());
+        assertEquals("10.0.0.2", keyResolver.resolve(fallbackToRemote));
+    }
+
+    @Test
+    public void remoteAddrHandlesLeadingCommaAndWhitespaceTest() throws UnknownHostException {
+        RateLimiterKeyResolver keyResolver = new RemoteAddrKeyResolver();
+        ServerWebExchange leadingComma = MockServerWebExchange.from(MockServerHttpRequest
+                .get("localhost")
+                .header("X-Forwarded-For", ", 203.0.113.5, 10.0.0.1")
+                .remoteAddress(new InetSocketAddress(InetAddress.getByAddress(new byte[]{10, 0, 0, 1}), 8080))
+                .build());
+        assertEquals("203.0.113.5", keyResolver.resolve(leadingComma));
+
+        ServerWebExchange singleWithSpaces = MockServerWebExchange.from(MockServerHttpRequest
+                .get("localhost")
+                .header("X-Real-IP", " 203.0.113.9 ")
+                .remoteAddress(new InetSocketAddress(InetAddress.getByAddress(new byte[]{10, 0, 0, 1}), 8080))
+                .build());
+        assertEquals("203.0.113.9", keyResolver.resolve(singleWithSpaces));
+
+        ServerWebExchange multiHop = MockServerWebExchange.from(MockServerHttpRequest
+                .get("localhost")
+                .header("X-Forwarded-For", "unknown, 198.51.100.2, 10.0.0.1")
+                .remoteAddress(new InetSocketAddress(InetAddress.getByAddress(new byte[]{10, 0, 0, 1}), 8080))
+                .build());
+        assertEquals("198.51.100.2", keyResolver.resolve(multiHop));
+
+        ServerWebExchange repeatedHeaders = MockServerWebExchange.from(MockServerHttpRequest
+                .get("localhost")
+                .header("X-Forwarded-For", "unknown", "198.51.100.7")
+                .remoteAddress(new InetSocketAddress(InetAddress.getByAddress(new byte[]{10, 0, 0, 1}), 8080))
+                .build());
+        assertEquals("198.51.100.7", keyResolver.resolve(repeatedHeaders));
+    }
 }

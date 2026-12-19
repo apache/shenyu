@@ -62,6 +62,9 @@ public class JarDependencyUtils {
                     ClassNode classNode = new ClassNode(Opcodes.ASM7);
                     ClassReader classReader = new ClassReader(zipInputStream);
                     classReader.accept(classNode, 0);
+                    if ((classNode.access & Opcodes.ACC_MODULE) != 0) {
+                        continue;
+                    }
                     addDependencies(classNode.superName, dependencies);
                     for (String interfaceName : classNode.interfaces) {
                         addDependencies(interfaceName, dependencies);

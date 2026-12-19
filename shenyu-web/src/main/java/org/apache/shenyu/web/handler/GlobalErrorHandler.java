@@ -22,6 +22,7 @@ import org.apache.shenyu.plugin.api.failure.GatewayFailure;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
 import org.apache.shenyu.plugin.base.alert.AlarmSender;
+import org.apache.shenyu.plugin.base.circuitbreaker.LocalPoolRejectionException;
 import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -60,7 +61,9 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
     @NonNull
     public Mono<Void> handle(@NonNull final ServerWebExchange exchange, @NonNull final Throwable throwable) {
         final GatewayFailure facts = WebFluxResultUtils.failure(exchange, classify(throwable), GatewayFailure.Stage.GLOBAL_HANDLER, null);
-        LOG.error("handle error: {} formatError:{} throwable:", exchange.getLogPrefix(), formatError(throwable, exchange.getRequest()), throwable);
+        if (!LocalPoolRejectionException.isLocalRejection(throwable)) {
+            LOG.error("handle error: {} formatError:{} throwable:", exchange.getLogPrefix(), formatError(throwable, exchange.getRequest()), throwable);
+        }
         HttpStatusCode httpStatusCode;
         String errorMsg = "";
         if (throwable instanceof IllegalArgumentException) {

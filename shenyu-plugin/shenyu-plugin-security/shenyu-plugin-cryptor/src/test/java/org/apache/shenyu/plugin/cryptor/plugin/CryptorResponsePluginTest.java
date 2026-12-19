@@ -30,7 +30,9 @@ import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.cryptor.handler.CryptorResponsePluginDataHandler;
 import org.apache.shenyu.plugin.cryptor.handler.CryptorRuleHandler;
+import org.apache.shenyu.plugin.cryptor.strategy.CryptorStrategyFactory;
 import org.apache.shenyu.plugin.cryptor.strategy.RsaStrategy;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -59,7 +61,9 @@ import java.util.Base64;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
@@ -98,8 +102,13 @@ public class CryptorResponsePluginTest {
         this.ruleData.setName("test-cryptor-response-plugin");
         this.cryptorResponsePluginDataHandler = new CryptorResponsePluginDataHandler();
         this.chain = mock(ShenyuPluginChain.class);
-        this.selectorData = mock(SelectorData.class);
+        this.selectorData = new SelectorData();
         this.cryptorResponsePlugin = new CryptorResponsePlugin();
+    }
+
+    @AfterEach
+    public void tearDown() {
+        this.cryptorResponsePluginDataHandler.removeRule(this.ruleData);
     }
 
     @Test
@@ -268,6 +277,60 @@ public class CryptorResponsePluginTest {
         }
     }
 
+    @Test
+    void testNestedFieldEncryptAndDecryptRewriteResponseBody() {
+        CryptorRuleHandler encryptHandle = bodyRule(CryptorStrategyFactory.ENCRYPT, "all", "data.shenyu");
+        MockServerWebExchange encryptedExchange = writeResponse(encryptHandle, "{\"code\":200,\"msg\":\"success\",\"data\":{\"shenyu\":\"test\"}}");
+        assertEquals(HttpStatus.OK, encryptedExchange.getResponse().getStatusCode());
+        String encryptedBody = encryptedExchange.getResponse().getBodyAsString().block();
+        assertFalse(encryptedBody.contains("\"test\""));
+
+        CryptorRuleHandler decryptHandle = bodyRule(CryptorStrategyFactory.DECRYPT, "all", "data.shenyu");
+        MockServerWebExchange decryptedExchange = writeResponse(decryptHandle, encryptedBody);
+        assertEquals(HttpStatus.OK, decryptedExchange.getResponse().getStatusCode());
+        String decryptedBody = decryptedExchange.getResponse().getBodyAsString().block();
+        assertEquals("{\"code\":200,\"msg\":\"success\",\"data\":{\"shenyu\":\"test\"}}", decryptedBody);
+    }
+
+    @Test
+    void testDecryptionFailureReturnsDecryptionErrorResponse() {
+        CryptorRuleHandler handle = bodyRule(CryptorStrategyFactory.DECRYPT, "all", "data");
+        MockServerWebExchange responseExchange = writeResponse(handle, "{\"data\":\"not-valid-base64\",\"other\":\"secret-marker\"}");
+
+        String responseBody = responseExchange.getResponse().getBodyAsString().block();
+        DefaultShenyuEntity error = GsonUtils.getInstance().fromJson(responseBody, DefaultShenyuEntity.class);
+        assertEquals(ShenyuResultEnum.DECRYPTION_ERROR.getCode(), error.getCode());
+        assertEquals(ShenyuResultEnum.DECRYPTION_ERROR.getMsg(), error.getMessage());
+        assertFalse(responseBody.contains("secret-marker"));
+    }
+
+    @Test
+    void testEncryptionFailureReturnsEncryptionErrorResponse() {
+        CryptorRuleHandler handle = bodyRule(CryptorStrategyFactory.ENCRYPT, "all", "data");
+        handle.setEncryptKey("not-valid-key");
+        MockServerWebExchange responseExchange = writeResponse(handle, "{\"data\":\"confidential-value\"}");
+
+        String responseBody = responseExchange.getResponse().getBodyAsString().block();
+        DefaultShenyuEntity error = GsonUtils.getInstance().fromJson(responseBody, DefaultShenyuEntity.class);
+        assertEquals(ShenyuResultEnum.ENCRYPTION_ERROR.getCode(), error.getCode());
+        assertEquals(ShenyuResultEnum.ENCRYPTION_ERROR.getMsg(), error.getMessage());
+        assertFalse(responseBody.contains("confidential-value"));
+    }
+
+    @Test
+    void testNonResponsiveExceptionPropagatesFromChain() {
+        CryptorRuleHandler handle = bodyRule(CryptorStrategyFactory.ENCRYPT, "all", "data");
+        ruleData.setHandle(GsonUtils.getInstance().toJson(handle));
+        cryptorResponsePluginDataHandler.handlerRule(ruleData);
+        MockServerWebExchange responseExchange = MockServerWebExchange.from(MockServerHttpRequest.get("/cryptor-response-error"));
+        IllegalStateException failure = new IllegalStateException("downstream failed");
+        when(chain.execute(any())).thenReturn(Mono.error(failure));
+
+        StepVerifier.create(cryptorResponsePlugin.doExecute(responseExchange, chain, new SelectorData(), ruleData))
+                .expectErrorSatisfies(error -> assertSame(failure, error))
+                .verify();
+    }
+
     private CryptorRuleHandler bodyRule(final String way, final String mapType, final String fields) {
         CryptorRuleHandler handle = CryptorRuleHandler.newInstance();
         handle.setStrategyName("rsa");
@@ -280,26 +343,27 @@ public class CryptorResponsePluginTest {
     }
 
     private MockServerWebExchange writeResponse(final CryptorRuleHandler handle, final String originalBody) {
+        final ApplicationContext previousContext = SpringBeanUtils.getInstance().getApplicationContext();
         ApplicationContext applicationContext = mock(ApplicationContext.class);
         when(applicationContext.getBean(ShenyuResult.class)).thenReturn(new DefaultShenyuResult());
         SpringBeanUtils.getInstance().setApplicationContext(applicationContext);
         MockServerWebExchange responseExchange = MockServerWebExchange.from(MockServerHttpRequest.get("/cryptor-response-test"));
         ruleData.setHandle(GsonUtils.getInstance().toJson(handle));
         cryptorResponsePluginDataHandler.handlerRule(ruleData);
-        when(chain.execute(any())).thenAnswer(invocation -> {
+        doAnswer(invocation -> {
             ServerWebExchange downstream = invocation.getArgument(0);
             downstream.getResponse().setStatusCode(HttpStatus.OK);
             downstream.getResponse().getHeaders().setContentType(MediaType.APPLICATION_JSON);
             byte[] bytes = originalBody.getBytes(StandardCharsets.UTF_8);
             downstream.getResponse().getHeaders().setContentLength(bytes.length);
             return downstream.getResponse().writeWith(Mono.just(downstream.getResponse().bufferFactory().wrap(bytes)));
-        });
+        }).when(chain).execute(any());
         try {
             StepVerifier.create(cryptorResponsePlugin.doExecute(responseExchange, chain, selectorData, ruleData)).verifyComplete();
             return responseExchange;
         } finally {
             cryptorResponsePluginDataHandler.removeRule(ruleData);
-            SpringBeanUtils.getInstance().setApplicationContext(null);
+            SpringBeanUtils.getInstance().setApplicationContext(previousContext);
         }
     }
 
