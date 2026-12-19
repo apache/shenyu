@@ -23,21 +23,24 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
- * Tests the DiscoveryDO constructors.
+ * Tests {@link DiscoveryDO} constructor field assignment.
  */
 final class DiscoveryDOTest {
 
     @Test
-    void sixArgumentConstructorKeepsTheSuppliedLevel() {
-        DiscoveryDO discoveryDO = new DiscoveryDO("name", "local", "expected", "server", "plugin", "{}");
-        assertEquals("expected", discoveryDO.getDiscoveryLevel());
-        assertEquals("name", discoveryDO.getDiscoveryName());
-        assertEquals("server", discoveryDO.getServerList());
+    void sixArgumentConstructorKeepsDiscoveryLevel() {
+        DiscoveryDO discovery = new DiscoveryDO("a", "local", "expected", "server", "plugin", "{}");
+        assertEquals("a", discovery.getDiscoveryName());
+        assertEquals("local", discovery.getDiscoveryType());
+        assertEquals("expected", discovery.getDiscoveryLevel());
+        assertEquals("server", discovery.getServerList());
+        assertEquals("plugin", discovery.getPluginName());
+        assertEquals("{}", discovery.getProps());
     }
 
     @Test
-    void sixArgumentConstructorAcceptsNullLevel() {
-        DiscoveryDO discoveryDO = new DiscoveryDO("name", "local", null, "server", "plugin", "{}");
-        assertNull(discoveryDO.getDiscoveryLevel());
+    void sixArgumentConstructorKeepsNullDiscoveryLevel() {
+        DiscoveryDO discovery = new DiscoveryDO("a", "local", null, "server", "plugin", "{}");
+        assertNull(discovery.getDiscoveryLevel());
     }
 }

@@ -67,6 +67,8 @@ public class ShenyuMcpServerManager implements AutoCloseable {
 
     private static final String STREAMABLE_HTTP_PROTOCOL = "Streamable HTTP";
 
+    private static final Duration TOOL_OPERATION_TIMEOUT = Duration.ofSeconds(10);
+
     /**
      * AntPathMatcher for pattern matching.
      */
@@ -409,12 +411,8 @@ public class ShenyuMcpServerManager implements AutoCloseable {
                         final String requestTemplate, final String inputSchema) {
         String normalizedPath = processPath(serverPath);
 
-        // Remove existing tool first
-        try {
-            removeTool(serverPath, name);
-        } catch (Exception ignored) {
-            // ignore
-        }
+        // Do not replace a tool whose removal failed.
+        removeTool(serverPath, name);
 
         ToolDefinition shenyuToolDefinition = ShenyuToolDefinition.builder()
                 .name(name)
@@ -432,9 +430,9 @@ public class ShenyuMcpServerManager implements AutoCloseable {
         if (Objects.nonNull(sharedServer)) {
             try {
                 for (AsyncToolSpecification asyncToolSpecification : McpToolUtils.toAsyncToolSpecifications(shenyuToolCallback)) {
-                    // Use non-blocking approach with timeout to prevent hanging
+                    // Bound the wait for the shared MCP server.
                     sharedServer.addTool(asyncToolSpecification)
-                            .timeout(Duration.ofSeconds(10))
+                            .timeout(TOOL_OPERATION_TIMEOUT)
                             .doOnSuccess(v -> LOG.debug("Successfully added tool '{}' to server for path: {}", name, normalizedPath))
                             .doOnError(e -> LOG.error("Failed to add tool '{}' to server for path: {}: {}", name, normalizedPath, e.getMessage()))
                             .block();
@@ -454,6 +452,7 @@ public class ShenyuMcpServerManager implements AutoCloseable {
 
     /**
      * Removes a tool from the shared server instance.
+     * A missing tool is already removed. Other failures propagate to the configuration callback.
      *
      * @param serverPath the server path
      * @param name       the tool name
@@ -465,18 +464,19 @@ public class ShenyuMcpServerManager implements AutoCloseable {
         McpAsyncServer sharedServer = sharedServerMap.get(normalizedPath);
         if (Objects.nonNull(sharedServer)) {
             try {
-                sharedServer.removeTool(name).block();
+                sharedServer.removeTool(name).timeout(TOOL_OPERATION_TIMEOUT).block();
 
                 Set<String> protocols = getSupportedProtocols(normalizedPath);
                 LOG.info("Removed tool '{}' from shared server for path: {} (removed from protocols: {})",
                         name, normalizedPath, protocols);
-            } catch (Exception e) {
+            } catch (RuntimeException e) {
                 if (isToolNotFoundError(e)) {
                     LOG.debug("Tool '{}' not found on shared server for path: {} (skip removal)",
                             name, normalizedPath);
                     return;
                 }
                 LOG.error("Failed to remove tool '{}' from shared server for path: {}", name, normalizedPath, e);
+                throw e;
             }
         } else {
             LOG.warn("No shared server found for path: {}", normalizedPath);

@@ -52,7 +52,7 @@ public interface AgentGatewayImportMapper {
     int updateManifestById(@Param("id") String id, @Param("manifest") String manifest, @Param("dateUpdated") Timestamp dateUpdated);
 
     /**
-     * Remove the record of one target rule.
+     * Remove the record of one target rule only after the rule no longer exists in the exact namespace.
      * @param ruleId target rule
      * @param namespaceId exact namespace
      * @return affected rows

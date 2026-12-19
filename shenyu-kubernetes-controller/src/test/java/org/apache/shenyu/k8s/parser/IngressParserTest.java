@@ -28,10 +28,12 @@ import io.kubernetes.client.openapi.models.V1Endpoints;
 import io.kubernetes.client.openapi.models.V1EndpointsBuilder;
 import io.kubernetes.client.openapi.models.V1HTTPIngressPathBuilder;
 import io.kubernetes.client.openapi.models.V1Ingress;
+import io.kubernetes.client.openapi.models.V1IngressBackendBuilder;
 import io.kubernetes.client.openapi.models.V1IngressBuilder;
 import io.kubernetes.client.openapi.models.V1IngressRule;
 import io.kubernetes.client.openapi.models.V1IngressRuleBuilder;
 import io.kubernetes.client.openapi.models.V1Service;
+import org.apache.commons.lang3.tuple.Pair;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.PluginEnum;
@@ -175,6 +177,27 @@ public class IngressParserTest {
 
         assertEquals(1, configs.size());
         assertEquals(Arrays.asList(PluginEnum.DIVIDE.getName()), pluginNames(configs));
+    }
+
+    @Test
+    public void testDispatchToDivideForAnIngressWithOnlyADefaultBackend() {
+        // an ingress without rules routes every request to its defaultBackend, which becomes the global default
+        V1Ingress ingress = new V1IngressBuilder()
+                .withNewMetadata().withName("default-backend-ingress").withNamespace(NAMESPACE).endMetadata()
+                .withNewSpec()
+                    .withDefaultBackend(new V1IngressBackendBuilder()
+                            .withNewService().withName(SERVICE_NAME).withNewPort().withNumber(9090).endPort().endService()
+                            .build())
+                .endSpec()
+                .withKind("Ingress")
+                .build();
+
+        List<ShenyuMemoryConfig> configs = ingressParser.parse(ingress, mock(CoreV1Api.class));
+
+        assertEquals(1, configs.size());
+        Pair<Pair<String, String>, IngressConfiguration> defaultBackend = configs.get(0).getGlobalDefaultBackend();
+        assertEquals(NAMESPACE + "/default-backend-ingress", defaultBackend.getLeft().getLeft());
+        assertEquals(SERVICE_NAME, defaultBackend.getLeft().getRight());
     }
 
     private List<ShenyuMemoryConfig> parse(final Map<String, String> annotations, final String pathType) {
