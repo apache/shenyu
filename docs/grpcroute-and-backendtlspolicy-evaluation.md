@@ -90,11 +90,13 @@ serving as well as the listener-port and listener-protocol gaps already tracked 
 ### 2.3 What ShenYu already has
 
 - The existing `grpc` plugin is an **HTTP/JSON to gRPC bridge**, not a native gRPC proxy:
-  `GrpcPlugin` requires `MetaData` with `serviceName`, `methodName` and parameter metadata;
-  `GrpcShenyuClient#call` builds `DynamicMessage` requests from a JSON body
-  (`JsonMessage.buildJsonMessageList`) and invokes the named method through a dynamic marshaller.
-  It does not accept gRPC-framed protobuf request bodies, forward the incoming `:path`
-  (`/package.Service/Method`), or relay arbitrary gRPC status/trailers/streaming semantics.
+  `GrpcPlugin#checkMetaData` requires `MetaData` with non-blank `serviceName` and `methodName`;
+  `parameterTypes` is optional and, when non-blank, only makes the request body mandatory
+  (`GrpcPlugin#doExecute`). `ShenyuGrpcClient#call` builds `DynamicMessage` requests from a JSON
+  body (`JsonMessage.buildJsonMessageList`) and invokes the named method through a dynamic
+  marshaller. It does not accept gRPC-framed protobuf request bodies, forward the incoming
+  `:path` (`/package.Service/Method`), or relay arbitrary gRPC status/trailers/streaming
+  semantics.
 - `GrpcParser` maps Ingress host/path rules and Service annotations to `grpc` selectors, rules and
   metadata; its Service/Endpoints resolution and `GrpcUpstream`/`GrpcRuleHandle` models are
   reusable, but it is driven by Ingress annotations rather than `GRPCRoute` matches.
@@ -145,8 +147,11 @@ Attached Policy
   `backendRefs`). Multiple policies targeting the same Service are resolved by oldest creation
   timestamp, then alphabetical `namespace/name`; non-winning policies report
   `Accepted=False` / `Conflicted`.
-- `spec.validation.hostname` is Core: it is used both as the TLS SNI sent to the backend and as
-  the hostname authenticated against the backend certificate.
+- `spec.validation.hostname` is Core: it is used as the TLS SNI sent to the backend and, unless
+  `spec.validation.subjectAltNames` is specified, as the hostname authenticated against the
+  backend certificate. When `subjectAltNames` is specified, `hostname` may be used for
+  certificate selection but MUST NOT be used for authentication (add it to the SAN list if it
+  should authenticate).
 - `spec.validation.caCertificateRefs` is Core for a single reference to a ConfigMap; invalid
   references must set `ResolvedRefs=False` and make requests fail with 5xx.
   `spec.validation.wellKnownCACertificates` (`System`) is Implementation-specific.
@@ -163,8 +168,10 @@ CA references/kinds and observed-generation bumps.
 
 ### 3.3 What ShenYu already has
 
-- Divide upstreams (`DivideUpstream`, `Upstream`) carry a `protocol` (`http://` or `https://`),
-  `url` (`host:port` from endpoints), weight, warmup, status and optional `instanceId`.
+- Divide upstreams (`DivideUpstream`, extending `CommonUpstream`) carry a `protocol`
+  (`http://` or `https://`), `upstreamUrl` (`host:port` from endpoints), weight, warmup, status
+  and namespace/gray/health-check fields. The load-balancer `Upstream` entity (populated from
+  `UpstreamProps`) carries `url`, weight, warmup, status and optional `instanceId`.
   `Upstream#buildDomain` concatenates the protocol and URL; `URIPlugin` builds the outbound URI.
 - The HTTP client is a shared WebClient / Reactor Netty `HttpClient`. TLS is configured
   globally through `shenyu.httpclient.ssl.*` (`trustedX509Certificates`,
