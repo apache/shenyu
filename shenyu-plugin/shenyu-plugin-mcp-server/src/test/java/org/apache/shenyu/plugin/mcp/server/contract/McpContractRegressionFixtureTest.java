@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.mcp.server.contract;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -26,11 +27,13 @@ import java.io.InputStream;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -145,6 +148,188 @@ class McpContractRegressionFixtureTest {
                 () -> acceptsFixtureSchema(input, MAPPER.createObjectNode()));
     }
 
+    @Test
+    void testEvolutionStructuralChangesMatchExpectations() throws IOException {
+        JsonNode manifest = read("expected/evolution.json");
+        assertEquals(1, manifest.path("format_version").asInt());
+        assertTrue(manifest.path("cases").isArray());
+        Set<String> ids = new HashSet<>();
+        for (JsonNode scenario : manifest.path("cases")) {
+            String id = scenario.path("id").asText();
+            assertTrue(ids.add(id), "Duplicate case: " + id);
+            JsonNode before = read(scenario.path("before").asText());
+            JsonNode after = read(scenario.path("after").asText());
+            Set<String> declared = new HashSet<>();
+            assertTrue(scenario.path("structural_paths").isArray(), id);
+            for (JsonNode pointer : scenario.path("structural_paths")) {
+                assertTrue(pointer.isTextual() && pointer.asText().startsWith("/"), id);
+                assertTrue(declared.add(pointer.asText()), id);
+            }
+            Set<String> actual = new HashSet<>();
+            diff(before, after, "", actual);
+            assertEquals(declared, actual, id);
+        }
+        assertEquals(Set.of("removed_tool", "removed_input", "input_enum_narrowed",
+                "incompatible_type", "optional_input_added", "open_input_removed"), ids);
+    }
+
+    @Test
+    void testRemovedToolLeavesOtherToolsUnchanged() throws IOException {
+        JsonNode scenario = evolutionCase("removed_tool");
+        JsonNode before = read(scenario.path("before").asText());
+        JsonNode after = read(scenario.path("after").asText());
+        assertEquals(2, before.path("tools").size());
+        assertEquals(1, after.path("tools").size());
+        assertNotNull(findTool(before, "fixture_lookup"));
+        assertNull(findTool(after, "fixture_lookup"));
+        JsonNode survivor = findTool(after, "fixture_health");
+        assertNotNull(survivor);
+        assertEquals(findTool(before, "fixture_health"), survivor);
+        assertFalse(survivor.has("outputSchema"), "Do not fabricate a legacy tool output schema");
+        assertFalse(scenario.path("forward_compatible").asBoolean());
+        assertTrue(scenario.path("reverse_compatible").isNull());
+    }
+
+    @Test
+    void testRemovedAcceptedInputRejectsOldArguments() throws IOException {
+        JsonNode scenario = evolutionCase("removed_input");
+        JsonNode before = onlyTool(read(scenario.path("before").asText())).path("inputSchema");
+        JsonNode after = onlyTool(read(scenario.path("after").asText())).path("inputSchema");
+        assertFalse(has(before.path("required"), "workspace_id"));
+        assertFalse(before.path("additionalProperties").asBoolean());
+        assertFalse(after.path("additionalProperties").asBoolean());
+        ObjectNode expected = before.deepCopy();
+        assertNotNull(((ObjectNode) expected.path("properties")).remove("workspace_id"));
+        assertEquals(expected, after);
+        assertFalse(scenario.path("forward_compatible").asBoolean());
+        assertTrue(scenario.path("reverse_compatible").asBoolean());
+    }
+
+    @Test
+    void testRemovedInputEnumValueRejectsOldArguments() throws IOException {
+        JsonNode scenario = evolutionCase("input_enum_narrowed");
+        JsonNode before = onlyTool(read(scenario.path("before").asText())).path("inputSchema");
+        JsonNode after = onlyTool(read(scenario.path("after").asText())).path("inputSchema");
+        assertEquals(MAPPER.readTree("[\"alpha\",\"beta\"]"), before.path("properties").path("query").path("enum"));
+        ObjectNode expected = before.deepCopy();
+        ((ObjectNode) expected.path("properties").path("query")).set("enum", MAPPER.readTree("[\"alpha\"]"));
+        assertEquals(expected, after);
+        assertFalse(scenario.path("forward_compatible").asBoolean());
+        assertTrue(scenario.path("reverse_compatible").asBoolean());
+    }
+
+    @Test
+    void testIncompatibleInputTypeRejectsBothDirections() throws IOException {
+        JsonNode scenario = evolutionCase("incompatible_type");
+        JsonNode before = onlyTool(read(scenario.path("before").asText())).path("inputSchema");
+        assertEquals("string", before.path("properties").path("query").path("type").asText());
+        assertTrue(has(before.path("required"), "query"));
+        ObjectNode expected = before.deepCopy();
+        ((ObjectNode) expected.path("properties")).set("query", MAPPER.readTree("{\"type\":\"integer\",\"minimum\":0}"));
+        JsonNode after = onlyTool(read(scenario.path("after").asText())).path("inputSchema");
+        assertEquals(expected, after);
+        assertFalse(scenario.path("forward_compatible").asBoolean());
+        assertFalse(scenario.path("reverse_compatible").asBoolean());
+    }
+
+    @Test
+    void testOptionalInputAdditionPreservesOldArguments() throws IOException {
+        JsonNode scenario = evolutionCase("optional_input_added");
+        JsonNode before = onlyTool(read(scenario.path("before").asText())).path("inputSchema");
+        JsonNode after = onlyTool(read(scenario.path("after").asText())).path("inputSchema");
+        assertFalse(before.path("properties").has("limit"));
+        assertFalse(has(after.path("required"), "limit"));
+        ObjectNode expected = before.deepCopy();
+        ((ObjectNode) expected.path("properties")).set("limit", MAPPER.readTree("{\"type\":\"integer\",\"minimum\":1}"));
+        assertEquals(expected, after);
+        assertTrue(scenario.path("forward_compatible").asBoolean());
+        assertFalse(scenario.path("reverse_compatible").asBoolean());
+    }
+
+    @Test
+    void testPropertyRemovalWithOpenInputsDoesNotRejectOldArguments() throws IOException {
+        JsonNode scenario = evolutionCase("open_input_removed");
+        JsonNode before = onlyTool(read(scenario.path("before").asText())).path("inputSchema");
+        JsonNode after = onlyTool(read(scenario.path("after").asText())).path("inputSchema");
+        assertTrue(before.path("additionalProperties").asBoolean());
+        assertTrue(after.path("additionalProperties").asBoolean());
+        assertFalse(has(before.path("required"), "workspace_id"));
+        ObjectNode expected = before.deepCopy();
+        assertNotNull(((ObjectNode) expected.path("properties")).remove("workspace_id"));
+        assertEquals(expected, after);
+        assertTrue(scenario.path("forward_compatible").asBoolean());
+        assertFalse(scenario.path("reverse_compatible").asBoolean());
+    }
+
+    private static JsonNode evolutionCase(final String id) throws IOException {
+        JsonNode found = null;
+        for (JsonNode scenario : read("expected/evolution.json").path("cases")) {
+            if (id.equals(scenario.path("id").asText())) {
+                assertNull(found, "Duplicate case: " + id);
+                found = scenario;
+            }
+        }
+        assertNotNull(found, id);
+        assertEvolutionWitnesses(found, read(found.path("before").asText()), read(found.path("after").asText()));
+        return found;
+    }
+
+    private static JsonNode findTool(final JsonNode snapshot, final String name) {
+        assertTrue(snapshot.path("tools").isArray());
+        Set<String> names = new HashSet<>();
+        JsonNode found = null;
+        for (JsonNode tool : snapshot.path("tools")) {
+            assertTrue(tool.path("name").isTextual());
+            String candidate = tool.path("name").asText();
+            assertTrue(names.add(candidate), "Duplicate tool: " + candidate);
+            if (name.equals(candidate)) {
+                found = tool;
+            }
+        }
+        return found;
+    }
+
+    private static void assertEvolutionWitnesses(final JsonNode scenario, final JsonNode before, final JsonNode after) {
+        String id = scenario.path("id").asText();
+        JsonNode oldTool = findTool(before, scenario.path("tool_name").asText());
+        assertNotNull(oldTool, id);
+        JsonNode newTool = findTool(after, scenario.path("tool_name").asText());
+        if (Objects.nonNull(newTool)) {
+            ObjectNode unchanged = oldTool.deepCopy();
+            unchanged.set("inputSchema", newTool.path("inputSchema"));
+            assertEquals(unchanged, newTool, "Only the input schema may change: " + id);
+        }
+        assertTrue(scenario.path("witnesses").isArray(), id);
+        assertFalse(scenario.path("witnesses").isEmpty(), id);
+        Set<String> witnessIds = new HashSet<>();
+        boolean forwardCounterexample = false;
+        boolean reverseCounterexample = false;
+        for (JsonNode witness : scenario.path("witnesses")) {
+            String witnessId = witness.path("id").asText();
+            assertTrue(witnessIds.add(witnessId), id);
+            assertTrue(witness.path("valid_before").isBoolean(), witnessId);
+            assertTrue(witness.path("valid_after").isBoolean(), witnessId);
+            JsonNode instance = witness.path("instance");
+            boolean validBefore = acceptsFixtureSchema(oldTool.path("inputSchema"), instance);
+            boolean validAfter = Objects.nonNull(newTool) && acceptsFixtureSchema(newTool.path("inputSchema"), instance);
+            assertEquals(witness.path("valid_before").asBoolean(), validBefore, witnessId);
+            assertEquals(witness.path("valid_after").asBoolean(), validAfter, witnessId);
+            forwardCounterexample |= validBefore && !validAfter;
+            reverseCounterexample |= validAfter && !validBefore;
+        }
+        assertTrue(scenario.path("forward_compatible").isBoolean(), id);
+        boolean forward = scenario.path("forward_compatible").asBoolean();
+        assertEquals(!forward, forwardCounterexample, id);
+        assertEquals(forward ? "COMPATIBLE_FOR_FIXTURE" : "BREAKING_CANDIDATE", scenario.path("classification").asText(), id);
+        JsonNode reverse = scenario.path("reverse_compatible");
+        if (Objects.nonNull(newTool)) {
+            assertTrue(reverse.isBoolean(), id);
+            assertEquals(!reverse.asBoolean(), reverseCounterexample, id);
+        } else {
+            assertTrue(reverse.isNull(), id);
+        }
+    }
+
     private static JsonNode read(final String name) throws IOException {
         try (InputStream stream = McpContractRegressionFixtureTest.class.getResourceAsStream(ROOT + name)) {
             assertNotNull(stream, name);
@@ -192,7 +377,7 @@ class McpContractRegressionFixtureTest {
     }
 
     /**
-     * A deliberately narrow evaluator for the basic object constraints in the four witnesses.
+     * A deliberately narrow evaluator for the basic object constraints in the supplied witnesses.
      * Never treat this as general-purpose JSON Schema compatibility analysis.
      */
     private static boolean acceptsFixtureSchema(final JsonNode schema, final JsonNode instance) {
