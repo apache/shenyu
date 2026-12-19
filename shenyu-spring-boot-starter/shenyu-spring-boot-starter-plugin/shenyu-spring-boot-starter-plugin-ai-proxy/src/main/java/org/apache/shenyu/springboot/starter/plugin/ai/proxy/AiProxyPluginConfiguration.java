@@ -23,6 +23,8 @@ import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
 import org.apache.shenyu.common.audit.AgentInvocationAuditObserver;
 
 import org.apache.shenyu.common.metrics.AiCallObserver;
+import org.apache.shenyu.plugin.ai.common.evaluation.AiEvaluationSink;
+import org.apache.shenyu.plugin.ai.common.evaluation.LoggingAiEvaluationSink;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyPlugin;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiExactResponseCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheProperties;
@@ -37,6 +39,9 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.ConnectResponsesToC
 import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingProvider;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.OpenAiCompatibleEmbeddingProvider;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.evaluation.AiEvaluationExporter;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.evaluation.AiEvaluationProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.evaluation.AiEvaluationSampleManager;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocol;
@@ -117,6 +122,7 @@ public class AiProxyPluginConfiguration {
      * @param auditors optional unified audit sink
      * @param cacheProperties exact response cache properties
      * @param scopeResolvers optional application-owned cache authorization adapter
+     * @param evaluationManagers optional gateway evaluation manager
      * @return the shenyu plugin
      */
     @Bean
@@ -125,11 +131,12 @@ public class AiProxyPluginConfiguration {
             final AiProxyEngine aiProxyEngine,
             final AiProxyPluginHandler aiProxyPluginHandler, final ObjectProvider<AiCallObserver> observers,
             final ObjectProvider<AgentInvocationAuditObserver> auditors,
-            final AiResponseCacheProperties cacheProperties, final ObjectProvider<AiResponseCacheScopeResolver> scopeResolvers) {
+            final AiResponseCacheProperties cacheProperties, final ObjectProvider<AiResponseCacheScopeResolver> scopeResolvers,
+            final ObjectProvider<AiEvaluationSampleManager> evaluationManagers) {
         return new AiProxyPlugin(
                 aiProxyConfigService,
                 aiProxyEngine,
-                aiProxyPluginHandler, AgentInvocationAuditBridge.ai(observer(observers), auditors.getIfAvailable()),
+                aiProxyPluginHandler, AgentInvocationAuditBridge.ai(observer(observers, evaluationManagers), auditors.getIfAvailable()),
                 cacheProperties.isEnabled() ? scopeResolvers.getIfAvailable() : null);
     }
 
@@ -209,6 +216,7 @@ public class AiProxyPluginConfiguration {
      * @param responseCache          optional exact response cache
      * @param tracers               optional attempt tracer
      * @param environment            environment carrying the tracing opt-in
+     * @param evaluationManagers     optional gateway evaluation manager
      * @return the AI proxy engine
      */
     @Bean
@@ -221,11 +229,12 @@ public class AiProxyPluginConfiguration {
                                        final ObjectProvider<AiProxyAttemptListener> attemptListener,
                                        final ObjectProvider<AiExactResponseCache> responseCache,
                                        final ObjectProvider<AiAttemptTracer> tracers,
-                                       final Environment environment) {
+                                       final Environment environment,
+                                       final ObjectProvider<AiEvaluationSampleManager> evaluationManagers) {
         return AiProxyEngine.builder(aiProxyProtocolFactory, aiProxyProviderFactory,
                         aiProtocolRouteResolver, aiProxyTransport)
                 .retryProperties(retryProperties)
-                .observer(observer(observers))
+                .observer(observer(observers, evaluationManagers))
                 .attemptListener(attemptListener.getIfAvailable(() -> event -> {
                 }))
                 .responseCache(responseCache.getIfAvailable())
@@ -256,12 +265,29 @@ public class AiProxyPluginConfiguration {
         return null;
     }
 
-    private AiCallObserver observer(final ObjectProvider<AiCallObserver> provider) {
+    AiCallObserver observer(final ObjectProvider<AiCallObserver> provider,
+                            final ObjectProvider<AiEvaluationSampleManager> evaluationManagers) {
         List<AiCallObserver> candidates = provider.stream().toList();
         if (candidates.size() > 1) {
             throw new IllegalStateException("AI terminal observation requires one unambiguous application sink");
         }
-        return candidates.isEmpty() ? null : candidates.get(0);
+        AiCallObserver application = candidates.isEmpty() ? null : candidates.get(0);
+        AiEvaluationSampleManager evaluation = evaluationManagers.getIfAvailable();
+        AiCallObserver evaluationSink = Objects.isNull(evaluation) ? null : evaluation::record;
+        if (Objects.isNull(application)) {
+            return evaluationSink;
+        }
+        if (Objects.isNull(evaluationSink)) {
+            return application;
+        }
+        // the application sink stays unambiguous; the gateway's own evaluation
+        // manager is an additional internal observer, not a second application sink.
+        // The manager is not an AiCallObserver bean, so it cannot leak into the
+        // application candidates or into other ObjectProvider<AiCallObserver> consumers.
+        return event -> {
+            application.record(event);
+            evaluationSink.record(event);
+        };
     }
 
     /**
@@ -566,6 +592,57 @@ public class AiProxyPluginConfiguration {
     @ConfigurationProperties(prefix = "shenyu.plugins.ai.proxy.retry")
     public AiProxyRetryProperties aiProxyRetryProperties() {
         return new AiProxyRetryProperties();
+    }
+
+    /**
+     * Default evaluation export sink; an application-owned sink replaces it.
+     *
+     * @return evaluation export sink
+     */
+    @Bean
+    @ConditionalOnMissingBean(AiEvaluationSink.class)
+    public AiEvaluationSink aiEvaluationSink() {
+        return new LoggingAiEvaluationSink();
+    }
+
+    /**
+     * AI evaluation properties.
+     *
+     * @return AI evaluation properties
+     */
+    @Bean
+    @ConfigurationProperties(prefix = "shenyu.plugins.ai.evaluation")
+    public AiEvaluationProperties aiEvaluationProperties() {
+        return new AiEvaluationProperties();
+    }
+
+    /**
+     * Bounded asynchronous evaluation exporter; only started with the feature.
+     *
+     * @param properties evaluation properties
+     * @param sink       export sink
+     * @return evaluation exporter
+     */
+    @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(prefix = "shenyu.plugins.ai.evaluation", name = "enabled", havingValue = "true")
+    public AiEvaluationExporter aiEvaluationExporter(final AiEvaluationProperties properties, final AiEvaluationSink sink) {
+        return new AiEvaluationExporter(properties.getQueueCapacity(), properties.getBatchSize(), sink);
+    }
+
+    /**
+     * Opt-in evaluation sample manager; only started with the feature.
+     *
+     * @param aiProxyPluginHandler selector handle cache
+     * @param properties           evaluation properties
+     * @param exporter             evaluation exporter
+     * @return evaluation sample manager
+     */
+    @Bean
+    @ConditionalOnProperty(prefix = "shenyu.plugins.ai.evaluation", name = "enabled", havingValue = "true")
+    public AiEvaluationSampleManager aiEvaluationSampleManager(final AiProxyPluginHandler aiProxyPluginHandler,
+                                                               final AiEvaluationProperties properties,
+                                                               final AiEvaluationExporter exporter) {
+        return new AiEvaluationSampleManager(aiProxyPluginHandler, properties, exporter);
     }
 
     /**
