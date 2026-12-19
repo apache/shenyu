@@ -22,11 +22,16 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Reproduction probe for S04: bossGroupThreadCount is ignored by MqttServerConfiguration.
+ * Test cases for {@link MqttServerConfiguration}.
  */
-public final class S04BossGroupThreadCountReproTest {
+public final class MqttServerConfigurationTest {
+
+    private static final int CONFIGURED_BOSS_GROUP_THREAD_COUNT = 3;
+
+    private static final int DIFFERENT_BOSS_GROUP_THREAD_COUNT = 4;
 
     @AfterEach
     public void tearDown() {
@@ -43,24 +48,28 @@ public final class S04BossGroupThreadCountReproTest {
     @Test
     public void afterPropertiesSetShouldApplyBossGroupThreadCountToContext() {
         MqttServerConfiguration configuration = new MqttServerConfiguration();
-        configuration.setBossGroupThreadCount(3);
+        configuration.setBossGroupThreadCount(CONFIGURED_BOSS_GROUP_THREAD_COUNT);
 
         configuration.afterPropertiesSet();
 
         int actual = new MqttContext().getBossGroupThreadCount();
-        assertEquals(configuration.getBossGroupThreadCount(), actual,
+        assertEquals(CONFIGURED_BOSS_GROUP_THREAD_COUNT, actual,
                 "afterPropertiesSet did not copy bossGroupThreadCount into MqttContext: configured="
-                        + configuration.getBossGroupThreadCount() + ", context=" + actual);
+                        + CONFIGURED_BOSS_GROUP_THREAD_COUNT + ", context=" + actual);
     }
 
     @Test
     public void hasSameRuntimeSettingsShouldCompareBossGroupThreadCount() {
         MqttServerConfiguration first = new MqttServerConfiguration();
-        first.setBossGroupThreadCount(1);
+        first.setBossGroupThreadCount(CONFIGURED_BOSS_GROUP_THREAD_COUNT);
         MqttServerConfiguration second = new MqttServerConfiguration();
-        second.setBossGroupThreadCount(4);
+        second.setBossGroupThreadCount(DIFFERENT_BOSS_GROUP_THREAD_COUNT);
 
-        boolean same = first.hasSameRuntimeSettings(second);
-        assertFalse(same, "hasSameRuntimeSettings reported equality for different bossGroupThreadCount values");
+        assertFalse(first.hasSameRuntimeSettings(second),
+                "hasSameRuntimeSettings reported equality for different bossGroupThreadCount values");
+
+        second.setBossGroupThreadCount(CONFIGURED_BOSS_GROUP_THREAD_COUNT);
+        assertTrue(first.hasSameRuntimeSettings(second),
+                "hasSameRuntimeSettings reported inequality for equal bossGroupThreadCount values");
     }
 }
