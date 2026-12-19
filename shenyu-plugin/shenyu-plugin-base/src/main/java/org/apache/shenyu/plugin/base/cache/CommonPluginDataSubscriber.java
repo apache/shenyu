@@ -346,12 +346,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
             // the cache only after its own removal callback succeeded, keeping a failed cleanup retryable.
             final List<RuleData> cleaned = new ArrayList<>(stale.size());
             for (RuleData data : stale) {
-                if (runCallback(propagateHandlerFailures, data, () -> {
-                    if (StringUtils.isNotBlank(data.getPluginName())) {
-                        Optional.ofNullable(handlerMap.get(data.getPluginName()))
-                                .ifPresent(handler -> handler.removeRule(data));
-                    }
-                })) {
+                if (runCallback(propagateHandlerFailures, data, () -> notifyRuleRemoval(data))) {
                     cleaned.add(data);
                 }
             }
@@ -432,7 +427,11 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
     @Override
     public void refreshRuleDataAll() {
         LOG.debug("start refresh all rule data");
-        BaseDataCache.getInstance().cleanRuleData();
+        BaseDataCache cache = BaseDataCache.getInstance();
+        // A full clear ends the lifetime of plugin-owned rule state, even when no rows follow.
+        cache.getRuleMap().values().stream().flatMap(List::stream)
+                .forEach(rule -> runGuarded(rule, () -> notifyRuleRemoval(rule)));
+        cache.cleanRuleData();
         MatchDataCache.getInstance().cleanRuleDataData();
     }
     
@@ -538,13 +537,17 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
             RuleData ruleData = (RuleData) data;
             BaseDataCache.getInstance().removeRuleData(ruleData);
             try {
-                if (StringUtils.isNotBlank(ruleData.getPluginName())) {
-                    Optional.ofNullable(handlerMap.get(ruleData.getPluginName()))
-                            .ifPresent(handler -> handler.removeRule(ruleData));
-                }
+                notifyRuleRemoval(ruleData);
             } finally {
                 invalidateRuleMatchCache(ruleData);
             }
+        }
+    }
+
+    private void notifyRuleRemoval(final RuleData ruleData) {
+        if (StringUtils.isNotBlank(ruleData.getPluginName())) {
+            Optional.ofNullable(handlerMap.get(ruleData.getPluginName()))
+                    .ifPresent(handler -> handler.removeRule(ruleData));
         }
     }
 
