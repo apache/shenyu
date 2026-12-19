@@ -23,6 +23,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
@@ -128,6 +129,17 @@ public class RequestHeaderParameterProcessorTest {
 
         assertTrue(request.getHeaders().get("header1").contains("value1"));
         assertTrue(request.getHeaders().get("header2").contains("value2"));
+    }
+
+    @Test
+    public void processArgumentMapWithoutAnnotationName() {
+        final RequestHeader header = spy(RequestHeader.class);
+        final Map<String, Object> values = Map.of("X-Mode", "sample", "X-Label", List.of("first", "second"));
+
+        processor.processArgument(request, header, values);
+
+        assertEquals(List.of("sample"), request.getHeaders().get("X-Mode"));
+        assertEquals(List.of("first", "second"), request.getHeaders().get("X-Label"));
     }
 
     @Test

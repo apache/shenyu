@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
@@ -297,6 +298,43 @@ class AiRequestObservationTest {
         observation.finish(SignalType.ON_COMPLETE, 200);
         // The request executed and did not retry: zero is a real fact here.
         assertEquals(Integer.valueOf(0), sink.events.get(0).retryCount());
+    }
+
+    @Test
+    void oneAttemptCarriesBothItsBoundariesAndTheFallbackTransition() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        final AiRequestObservation.Attempt attempt = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY,
+                "openai", "openai-chat", false);
+        final AiFallbackFacts facts = new AiFallbackFacts("openai", "gpt-4", "anthropic", "claude",
+                AiFallbackFacts.Reason.UPSTREAM_STATUS);
+        attempt.status(200);
+        attempt.firstUpstreamByte();
+        attempt.fallbackFacts(facts);
+        attempt.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(1, sink.attempts.size());
+        final AiAttemptEvent recorded = sink.attempts.get(0);
+        // The timing boundaries and the transition are two separate components of the same record.
+        assertNotNull(recorded.timing());
+        assertNotNull(recorded.timing().headersMillis());
+        assertNotNull(recorded.timing().firstByteMillis());
+        assertEquals(facts, recorded.fallbackFacts());
+    }
+
+    @Test
+    void anAttemptWithoutAFallbackCarriesNoTransition() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        final AiRequestObservation.Attempt attempt = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY,
+                "openai", "openai-chat", false);
+        attempt.status(200);
+        attempt.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(1, sink.attempts.size());
+        assertNull(sink.attempts.get(0).fallbackFacts());
     }
 
     private static final class Sink implements AiCallObserver {

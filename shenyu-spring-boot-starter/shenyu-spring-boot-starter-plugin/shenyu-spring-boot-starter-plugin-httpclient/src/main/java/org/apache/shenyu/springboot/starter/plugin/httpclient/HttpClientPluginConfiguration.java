@@ -20,7 +20,6 @@ package org.apache.shenyu.springboot.starter.plugin.httpclient;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.httpclient.NettyHttpClientPlugin;
-import org.apache.shenyu.plugin.httpclient.ProfileHttpClientConnector;
 import org.apache.shenyu.plugin.httpclient.WebClientPlugin;
 import org.apache.shenyu.plugin.httpclient.config.HttpClientProperties;
 import org.apache.shenyu.plugin.httpclient.config.UpstreamPoolGroupRegistry;
@@ -170,7 +169,7 @@ public class HttpClientPluginConfiguration {
                     .exchangeStrategies(ExchangeStrategies.builder()
                             .codecs(codecs -> codecs.defaultCodecs().maxInMemorySize(maxInMemorySize))
                             .build())
-                    .clientConnector(ProfileHttpClientConnector.create(Objects.requireNonNull(httpClient.getIfAvailable())))
+                    .clientConnector(new ToolAwareClientHttpConnector(Objects.requireNonNull(httpClient.getIfAvailable())))
                     .build();
             return new WebClientPlugin(webClient, (long) properties.getMaxInMemorySize() * Constants.BYTES_PER_MB, poolGroups);
         }

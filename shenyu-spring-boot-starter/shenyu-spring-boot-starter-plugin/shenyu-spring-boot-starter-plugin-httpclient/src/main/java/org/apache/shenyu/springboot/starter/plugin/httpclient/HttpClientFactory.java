@@ -24,7 +24,6 @@ import io.netty.handler.timeout.WriteTimeoutHandler;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
-import org.apache.shenyu.plugin.httpclient.ProfileHttpClientConnector;
 import org.apache.shenyu.plugin.httpclient.config.DefaultUpstreamPoolGroupRegistry;
 import org.apache.shenyu.plugin.httpclient.config.HttpClientProperties;
 import org.apache.shenyu.plugin.httpclient.config.HttpClientProperties.Pool;
@@ -293,7 +292,7 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
                 .exchangeStrategies(ExchangeStrategies.builder()
                         .codecs(codecs -> codecs.defaultCodecs().maxInMemorySize(maxInMemorySize))
                         .build())
-                .clientConnector(ProfileHttpClientConnector.create(client))
+                .clientConnector(new ToolAwareClientHttpConnector(client))
                 .build();
     }
 

@@ -18,20 +18,26 @@
 package org.apache.shenyu.plugin.metrics.prometheus;
 
 import io.prometheus.client.Collector;
+import io.prometheus.client.CounterMetricFamily;
 import io.prometheus.client.GaugeMetricFamily;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
+import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics.ThreadPoolSnapshot;
 import org.apache.shenyu.plugin.metrics.constant.LabelNames;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 
 /**
- * On-scrape Prometheus collector for bounded gateway in-flight request
- * and active SSE/WebSocket stream metrics.
+ * On-scrape Prometheus collector for bounded gateway in-flight request,
+ * active SSE/WebSocket stream, draining state, and shared thread-pool metrics.
  */
 public final class GatewayAutoscalingMetricsCollector extends Collector implements Collector.Describable {
 
     private static final List<String> PROTOCOL_LABELS = List.of("protocol");
+
+    private static final List<String> POOL_LABELS = List.of("pool");
 
     private static final String PROTOCOL_SSE = "sse";
 
@@ -39,16 +45,23 @@ public final class GatewayAutoscalingMetricsCollector extends Collector implemen
 
     @Override
     public List<MetricFamilySamples> collect() {
-        return buildSamples(true);
+        return buildSamples(GatewayRuntimeMetrics.threadPoolSnapshots(), true);
     }
 
     @Override
     public List<MetricFamilySamples> describe() {
-        return buildSamples(false);
+        return buildSamples(Collections.emptyList(), false);
     }
 
-    private List<MetricFamilySamples> buildSamples(final boolean includeLiveValues) {
-        List<MetricFamilySamples> families = new ArrayList<>(2);
+    private List<MetricFamilySamples> buildSamples(final Collection<ThreadPoolSnapshot> threadPools,
+                                                   final boolean includeLiveValues) {
+        List<MetricFamilySamples> families = new ArrayList<>();
+        addCoreSamples(families, includeLiveValues);
+        addThreadPoolSamples(families, threadPools);
+        return families;
+    }
+
+    private void addCoreSamples(final List<MetricFamilySamples> families, final boolean includeLiveValues) {
         families.add(new GaugeMetricFamily(
                 LabelNames.GATEWAY_REQUESTS_INFLIGHT,
                 "Active gateway requests currently executing in ShenyuWebHandler",
@@ -62,6 +75,40 @@ public final class GatewayAutoscalingMetricsCollector extends Collector implemen
             streams.addMetric(List.of(PROTOCOL_WEBSOCKET), GatewayRuntimeMetrics.getActiveWebSocketStreams());
         }
         families.add(streams);
-        return families;
+        families.add(new GaugeMetricFamily(
+                LabelNames.GATEWAY_DRAINING,
+                "Whether the gateway instance is draining (1) or serving (0)",
+                includeLiveValues && GatewayRuntimeMetrics.isDraining() ? 1.0 : 0.0));
+    }
+
+    private void addThreadPoolSamples(final List<MetricFamilySamples> families,
+                                      final Collection<ThreadPoolSnapshot> threadPools) {
+        GaugeMetricFamily active = new GaugeMetricFamily(
+                LabelNames.GATEWAY_THREADPOOL_ACTIVE_THREADS,
+                "Active worker threads in the gateway data-plane thread pool",
+                POOL_LABELS);
+        GaugeMetricFamily max = new GaugeMetricFamily(
+                LabelNames.GATEWAY_THREADPOOL_MAX_THREADS,
+                "Configured maximum worker threads in the gateway data-plane thread pool",
+                POOL_LABELS);
+        GaugeMetricFamily queue = new GaugeMetricFamily(
+                LabelNames.GATEWAY_THREADPOOL_QUEUE_SIZE,
+                "Queued task backlog in the gateway data-plane thread pool",
+                POOL_LABELS);
+        CounterMetricFamily rejected = new CounterMetricFamily(
+                LabelNames.GATEWAY_THREADPOOL_REJECTED_TOTAL,
+                "Cumulative rejected executions in the gateway data-plane thread pool",
+                POOL_LABELS);
+        for (ThreadPoolSnapshot pool : threadPools) {
+            List<String> labels = List.of(pool.poolName());
+            active.addMetric(labels, pool.activeThreads());
+            max.addMetric(labels, pool.maxThreads());
+            queue.addMetric(labels, pool.queueSize());
+            rejected.addMetric(labels, pool.rejectedTotal());
+        }
+        families.add(active);
+        families.add(max);
+        families.add(queue);
+        families.add(rejected);
     }
 }
