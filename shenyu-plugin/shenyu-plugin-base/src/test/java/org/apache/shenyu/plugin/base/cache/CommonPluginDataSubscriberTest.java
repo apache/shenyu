@@ -336,6 +336,22 @@ public final class CommonPluginDataSubscriberTest {
     }
 
     @Test
+    public void testRuleDeleteThenUpdateMovesRuleBetweenSelectors() {
+        // Admin publishes a DELETE for the previous selector and then an UPDATE for the new one when a rule is moved
+        final RuleData before = RuleData.builder().id("moved-rule").selectorId("selector-old").pluginName("divide")
+                .namespaceId("ns1").sort(1).build();
+        final RuleData after = RuleData.builder().id("moved-rule").selectorId("selector-new").pluginName("divide")
+                .namespaceId("ns1").sort(1).build();
+        commonPluginDataSubscriber.onRuleSubscribe(before);
+
+        commonPluginDataSubscriber.unRuleSubscribe(before);
+        commonPluginDataSubscriber.onRuleSubscribe(after);
+
+        assertNull(baseDataCache.obtainRuleData("selector-old"));
+        assertEquals(List.of(after), baseDataCache.obtainRuleData("selector-new"));
+    }
+
+    @Test
     public void testRuleSnapshotRemovesPluginBucketAbsentFromPayload() {
         final PluginDataHandler grpcHandler = mock(PluginDataHandler.class);
         when(grpcHandler.pluginNamed()).thenReturn("grpc");
