@@ -152,15 +152,20 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         // a 200 at the header stage does not clear the target's failures until the serving
         // body has fully drained, so a body-phase upstream disconnect still counts (#8156).
         final String initialBreakerKey = exchange.getAttribute(UpstreamCircuitBreaker.INITIAL_BREAKER_KEY);
+        final boolean accountsInitialAttempt = retryTimes > 0 && Objects.nonNull(initialBreakerKey);
+        if (accountsInitialAttempt) {
+            // tell the divide-level fallback that this client owns attempt accounting
+            exchange.getAttributes().put(UpstreamCircuitBreaker.CLIENT_ACCOUNTING, Boolean.TRUE);
+        }
         final UpstreamCircuitBreaker circuitBreaker = exchange.getAttributeOrDefault(
                 UpstreamCircuitBreaker.ATTRIBUTE, UpstreamCircuitBreaker.getInstance());
-        final AtomicReference<String> servingBreakerKey = new AtomicReference<>();
-        final Mono<R> recordedResponse = retryTimes > 0 && Objects.nonNull(initialBreakerKey)
-                ? circuitBreaker.trackOutcome(response, initialBreakerKey, servingBreakerKey::set)
+        final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt = new AtomicReference<>();
+        final Mono<R> recordedResponse = accountsInitialAttempt
+                ? circuitBreaker.trackOutcome(response, initialBreakerKey, servingAttempt::set)
                 : response;
         final Mono<R> retriedResponse = retryTimes <= 0
                 ? recordedResponse
-                : executeWithRetry(recordedResponse, exchange, duration, retryTimes, servingBreakerKey);
+                : executeWithRetry(recordedResponse, exchange, duration, retryTimes, servingAttempt);
         Mono<Void> result = retriedResponse
                 .contextWrite(context -> Objects.isNull(idleTimeout) ? context.delete(ResponseBodyIdleTimeout.class)
                         : context.put(ResponseBodyIdleTimeout.class, idleTimeout))
@@ -173,8 +178,8 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         // the downstream chain spans the body write-back, so its terminal signal is the
         // serving attempt's body phase: completion credits the serving upstream, a body
         // error (an upstream disconnect mid-response) counts as its failure (#8156)
-        final Mono<Void> bodyTerminalResult = retryTimes > 0 && Objects.nonNull(initialBreakerKey)
-                ? circuitBreaker.recordServingOutcome(result, servingBreakerKey::get)
+        final Mono<Void> bodyTerminalResult = accountsInitialAttempt
+                ? circuitBreaker.recordServingOutcome(result, servingAttempt::get)
                 : result;
         Mono<Void> watched = watchIdle(exchange, bodyTerminalResult, idleTimeout);
         return releaseRequestResources(exchange, watched, idleTimeout, cacheRequestBody);
@@ -332,7 +337,7 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
     }
 
     private Mono<R> executeWithRetry(final Mono<R> response, final ServerWebExchange exchange, final Duration duration,
-                                     final int retryTimes, final AtomicReference<String> servingBreakerKey) {
+                                     final int retryTimes, final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt) {
         final RetryStrategy<R> strategy;
         final String retryStrategyType = (String) Optional.ofNullable(exchange.getAttribute(Constants.HTTP_RETRY_BACK_OFF_SPEC))
                 .orElse(HttpRetryBackoffSpecEnum.getDefault());
@@ -345,7 +350,7 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
                 strategy = new FixedRetryStrategy<>(this);
                 break;
             default:
-                strategy = new DefaultRetryStrategy<>(this, servingBreakerKey);
+                strategy = new DefaultRetryStrategy<>(this, servingAttempt);
         }
         return strategy.execute(response, exchange, duration, retryTimes);
     }
