@@ -25,6 +25,7 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
+import okio.Timeout;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.HttpConstants;
 import org.apache.shenyu.common.exception.CommonErrorCode;
@@ -37,25 +38,27 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.test.util.ReflectionTestUtils;
 import wiremock.org.apache.hc.core5.http.ContentType;
 import wiremock.org.apache.hc.core5.http.HttpHeaders;
 
 import java.io.IOException;
-import java.lang.reflect.Method;
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import javax.net.ssl.SSLHandshakeException;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
@@ -73,6 +76,11 @@ public class AccessTokenManagerTest {
      * logger.
      */
     private static final Logger LOG = LoggerFactory.getLogger(AccessTokenManagerTest.class);
+
+    /**
+     * The admin address used by the login driven tests.
+     */
+    private static final String TEST_SERVER = "http://localhost:8080";
 
     private WireMockServer wireMockServer;
 
@@ -116,7 +124,7 @@ public class AccessTokenManagerTest {
         httpConfig.setDelayTime(3);
         httpConfig.setPassword("123456");
         httpConfig.setUsername("admin");
-        
+
         OkHttpClient okHttpClient = new OkHttpClient.Builder()
                 .readTimeout(Duration.ofMillis(Objects.isNull(httpConfig.getReadTimeout()) ? (int) HttpConstants.CLIENT_POLLING_READ_TIMEOUT : httpConfig.getReadTimeout()))
                 .connectTimeout(Duration.ofMillis(Objects.isNull(httpConfig.getConnectionTimeout()) ? HttpConstants.CLIENT_POLLING_CONNECT_TIMEOUT : httpConfig.getConnectionTimeout()))
@@ -133,38 +141,31 @@ public class AccessTokenManagerTest {
     }
 
     @Test
-    public void testDoLoginWithSpecialCharactersInRequestBody() throws Exception {
+    public void testLoginWithSpecialCharactersInRequestBody() throws Exception {
 
         HttpConfig testConfig = new HttpConfig();
-        testConfig.setUrl("http://localhost:8080");
+        testConfig.setUrl(TEST_SERVER);
         testConfig.setUsername("test user@domain.com");
         testConfig.setPassword("pass+word=123&456 789%test");
 
         Map<String, Object> tokenData = new HashMap<>();
         tokenData.put("token", "special-token");
         tokenData.put("expiredTime", 3600L);
-        
+
         Map<String, Object> responseMap = new HashMap<>();
         responseMap.put("data", tokenData);
         responseMap.put("code", CommonErrorCode.SUCCESSFUL);
         String responseJson = GsonUtils.getInstance().toJson(responseMap);
 
-        when(mockOkHttpClient.newCall(any(Request.class))).thenReturn(mockCall);
-        when(mockCall.execute()).thenReturn(mockResponse);
-        when(mockResponse.isSuccessful()).thenReturn(true);
-        when(mockResponse.body()).thenReturn(mockResponseBody);
-        when(mockResponseBody.string()).thenReturn(responseJson);
+        stubLoginCall(responseJson);
 
         AccessTokenManager testManager = createTestAccessTokenManager(mockOkHttpClient, testConfig);
 
-        Method doLoginMethod = AccessTokenManager.class.getDeclaredMethod("doLogin", String.class);
-        doLoginMethod.setAccessible(true);
-        Boolean result = (Boolean) doLoginMethod.invoke(testManager, "http://localhost:8080");
+        testManager.login(Lists.newArrayList(TEST_SERVER));
 
-        assertTrue(result);
         assertEquals("special-token", testManager.getAccessToken());
 
-        verify(mockOkHttpClient, times(2)).newCall(argThat(request -> {
+        verify(mockOkHttpClient, times(1)).newCall(argThat(request -> {
             try {
                 okio.Buffer buffer = new okio.Buffer();
                 request.body().writeTo(buffer);
@@ -179,77 +180,71 @@ public class AccessTokenManagerTest {
     }
 
     @Test
-    public void testDoLoginWithEncryptionPreservesOriginalPassword() throws Exception {
+    public void testLoginWithEncryptionPreservesOriginalPassword() throws Exception {
 
         HttpConfig testConfig = new HttpConfig();
 
-        testConfig.setUrl("http://localhost:8080");
+        testConfig.setUrl(TEST_SERVER);
         testConfig.setUsername("admin");
         testConfig.setPassword("original+password");
         testConfig.setAesSecretKey("1234567890123456");
         testConfig.setAesSecretIv("1234567890123456");
-        
+
         final String originalPassword = testConfig.getPassword();
 
         Map<String, Object> tokenData = new HashMap<>();
         tokenData.put("token", "encrypted-token");
         tokenData.put("expiredTime", 3600L);
-        
+
         Map<String, Object> responseMap = new HashMap<>();
         responseMap.put("data", tokenData);
         responseMap.put("code", CommonErrorCode.SUCCESSFUL);
         String responseJson = GsonUtils.getInstance().toJson(responseMap);
 
-        when(mockOkHttpClient.newCall(any(Request.class))).thenReturn(mockCall);
-        when(mockCall.execute()).thenReturn(mockResponse);
-        when(mockResponse.isSuccessful()).thenReturn(true);
-        when(mockResponse.body()).thenReturn(mockResponseBody);
-        when(mockResponseBody.string()).thenReturn(responseJson);
-        
+        stubLoginCall(responseJson);
+
         AccessTokenManager testManager = createTestAccessTokenManager(mockOkHttpClient, testConfig);
 
-        Method doLoginMethod = AccessTokenManager.class.getDeclaredMethod("doLogin", String.class);
-        doLoginMethod.setAccessible(true);
-        Boolean result1 = (Boolean) doLoginMethod.invoke(testManager, "http://localhost:8080");
+        testManager.login(Lists.newArrayList(TEST_SERVER));
 
-        assertTrue(result1);
         assertEquals("encrypted-token", testManager.getAccessToken());
 
         // check password overwrite
         assertEquals(originalPassword, testConfig.getPassword());
 
-        Boolean result2 = (Boolean) doLoginMethod.invoke(testManager, "http://localhost:8080");
-        assertTrue(result2);
+        // A login inside the refresh window is skipped, so the window is reset to make the
+        // second login happen and to prove that it does not overwrite the password either.
+        ReflectionTestUtils.setField(testManager, "lastRefreshTime", 0L);
+        testManager.login(Lists.newArrayList(TEST_SERVER));
 
         assertEquals(originalPassword, testConfig.getPassword());
+        verify(mockOkHttpClient, times(2)).newCall(any(Request.class));
     }
 
     @Test
-    public void testDoLoginFailureWhenResponseNotSuccessful() throws Exception {
+    public void testLoginFailureWhenResponseNotSuccessful() throws Exception {
 
         HttpConfig testConfig = new HttpConfig();
-        testConfig.setUrl("http://localhost:8080");
+        testConfig.setUrl(TEST_SERVER);
         testConfig.setUsername("admin");
         testConfig.setPassword("password");
 
         when(mockOkHttpClient.newCall(any(Request.class))).thenReturn(mockCall);
+        when(mockCall.timeout()).thenReturn(new Timeout());
         when(mockCall.execute()).thenReturn(mockResponse);
         when(mockResponse.isSuccessful()).thenReturn(false);
-        
+
         AccessTokenManager testManager = createTestAccessTokenManager(mockOkHttpClient, testConfig);
 
-        Method doLoginMethod = AccessTokenManager.class.getDeclaredMethod("doLogin", String.class);
-        doLoginMethod.setAccessible(true);
-        Boolean result = (Boolean) doLoginMethod.invoke(testManager, "http://localhost:8080");
+        testManager.login(Lists.newArrayList(TEST_SERVER));
 
-        assertFalse(result);
         assertNull(testManager.getAccessToken());
     }
 
     @Test
-    public void testDoLoginFailureWhenExpiredTimeMissing() throws Exception {
+    public void testLoginFailureWhenExpiredTimeMissing() throws Exception {
         HttpConfig testConfig = new HttpConfig();
-        testConfig.setUrl("http://localhost:8080");
+        testConfig.setUrl(TEST_SERVER);
         testConfig.setUsername("admin");
         testConfig.setPassword("password");
 
@@ -259,24 +254,19 @@ public class AccessTokenManagerTest {
         responseMap.put("data", tokenData);
         responseMap.put("code", CommonErrorCode.SUCCESSFUL);
 
-        when(mockOkHttpClient.newCall(any(Request.class))).thenReturn(mockCall);
-        when(mockCall.execute()).thenReturn(mockResponse);
-        when(mockResponse.isSuccessful()).thenReturn(true);
-        when(mockResponse.body()).thenReturn(mockResponseBody);
-        when(mockResponseBody.string()).thenReturn(GsonUtils.getInstance().toJson(responseMap));
+        stubLoginCall(GsonUtils.getInstance().toJson(responseMap));
 
         AccessTokenManager testManager = createTestAccessTokenManager(mockOkHttpClient, testConfig);
-        Method doLoginMethod = AccessTokenManager.class.getDeclaredMethod("doLogin", String.class);
-        doLoginMethod.setAccessible(true);
 
-        assertFalse((Boolean) doLoginMethod.invoke(testManager, "http://localhost:8080"));
+        testManager.login(Lists.newArrayList(TEST_SERVER));
+
         assertNull(testManager.getAccessToken());
     }
 
     @Test
-    public void testDoLoginFailureWhenDataNull() throws Exception {
+    public void testLoginFailureWhenDataNull() throws Exception {
         HttpConfig testConfig = new HttpConfig();
-        testConfig.setUrl("http://localhost:8080");
+        testConfig.setUrl(TEST_SERVER);
         testConfig.setUsername("admin");
         testConfig.setPassword("password");
 
@@ -284,24 +274,19 @@ public class AccessTokenManagerTest {
         responseMap.put("data", null);
         responseMap.put("code", CommonErrorCode.SUCCESSFUL);
 
-        when(mockOkHttpClient.newCall(any(Request.class))).thenReturn(mockCall);
-        when(mockCall.execute()).thenReturn(mockResponse);
-        when(mockResponse.isSuccessful()).thenReturn(true);
-        when(mockResponse.body()).thenReturn(mockResponseBody);
-        when(mockResponseBody.string()).thenReturn(GsonUtils.getInstance().toJson(responseMap));
+        stubLoginCall(GsonUtils.getInstance().toJson(responseMap));
 
         AccessTokenManager testManager = createTestAccessTokenManager(mockOkHttpClient, testConfig);
-        Method doLoginMethod = AccessTokenManager.class.getDeclaredMethod("doLogin", String.class);
-        doLoginMethod.setAccessible(true);
 
-        assertFalse((Boolean) doLoginMethod.invoke(testManager, "http://localhost:8080"));
+        testManager.login(Lists.newArrayList(TEST_SERVER));
+
         assertNull(testManager.getAccessToken());
     }
 
     @Test
-    public void testDoLoginFailureWhenExpiredTimeIsString() throws Exception {
+    public void testLoginFailureWhenExpiredTimeIsString() throws Exception {
         HttpConfig testConfig = new HttpConfig();
-        testConfig.setUrl("http://localhost:8080");
+        testConfig.setUrl(TEST_SERVER);
         testConfig.setUsername("admin");
         testConfig.setPassword("password");
 
@@ -312,40 +297,202 @@ public class AccessTokenManagerTest {
         responseMap.put("data", tokenData);
         responseMap.put("code", CommonErrorCode.SUCCESSFUL);
 
-        when(mockOkHttpClient.newCall(any(Request.class))).thenReturn(mockCall);
-        when(mockCall.execute()).thenReturn(mockResponse);
-        when(mockResponse.isSuccessful()).thenReturn(true);
-        when(mockResponse.body()).thenReturn(mockResponseBody);
-        when(mockResponseBody.string()).thenReturn(GsonUtils.getInstance().toJson(responseMap));
+        stubLoginCall(GsonUtils.getInstance().toJson(responseMap));
 
         AccessTokenManager testManager = createTestAccessTokenManager(mockOkHttpClient, testConfig);
-        Method doLoginMethod = AccessTokenManager.class.getDeclaredMethod("doLogin", String.class);
-        doLoginMethod.setAccessible(true);
 
-        assertFalse((Boolean) doLoginMethod.invoke(testManager, "http://localhost:8080"));
+        testManager.login(Lists.newArrayList(TEST_SERVER));
+
         assertNull(testManager.getAccessToken());
     }
 
     @Test
-    public void testDoLoginIOException() throws Exception {
+    public void testLoginIOException() throws Exception {
 
         HttpConfig testConfig = new HttpConfig();
 
-        testConfig.setUrl("http://localhost:8080");
+        testConfig.setUrl(TEST_SERVER);
         testConfig.setUsername("admin");
         testConfig.setPassword("password");
 
         when(mockOkHttpClient.newCall(any(Request.class))).thenReturn(mockCall);
+        when(mockCall.timeout()).thenReturn(new Timeout());
         when(mockCall.execute()).thenThrow(new IOException("Network error"));
-        
+
         AccessTokenManager testManager = createTestAccessTokenManager(mockOkHttpClient, testConfig);
 
-        Method doLoginMethod = AccessTokenManager.class.getDeclaredMethod("doLogin", String.class);
-        doLoginMethod.setAccessible(true);
-        Boolean result = (Boolean) doLoginMethod.invoke(testManager, "http://localhost:8080");
+        testManager.login(Lists.newArrayList(TEST_SERVER));
 
-        assertFalse(result);
         assertNull(testManager.getAccessToken());
+    }
+
+    @Test
+    public void testLoginWithOkHttpTimeoutIsRetried() throws Exception {
+
+        HttpConfig testConfig = new HttpConfig();
+        testConfig.setUrl(TEST_SERVER);
+        testConfig.setUsername("admin");
+        testConfig.setPassword("password");
+
+        // The dedicated timeout of the login call is reported as a plain interruption that says
+        // "timeout", so the admin did not answer and the attempt deserves a retry.
+        when(mockOkHttpClient.newCall(any(Request.class))).thenReturn(mockCall);
+        when(mockCall.timeout()).thenReturn(new Timeout());
+        when(mockCall.execute()).thenThrow(new InterruptedIOException("timeout"));
+
+        AccessTokenManager testManager = createTestAccessTokenManager(mockOkHttpClient, testConfig);
+
+        testManager.login(Lists.newArrayList(TEST_SERVER));
+
+        assertNull(testManager.getAccessToken());
+        verify(mockOkHttpClient, times(2)).newCall(any(Request.class));
+    }
+
+    @Test
+    public void testLoginWithInterruptedCallIsNotRetried() throws Exception {
+
+        HttpConfig testConfig = new HttpConfig();
+        testConfig.setUrl(TEST_SERVER);
+        testConfig.setUsername("admin");
+        testConfig.setPassword("password");
+
+        // An interrupted call means the caller gave up, not that the admin did not answer.
+        when(mockOkHttpClient.newCall(any(Request.class))).thenReturn(mockCall);
+        when(mockCall.timeout()).thenReturn(new Timeout());
+        when(mockCall.execute()).thenThrow(new InterruptedIOException("interrupted"));
+
+        AccessTokenManager testManager = createTestAccessTokenManager(mockOkHttpClient, testConfig);
+
+        testManager.login(Lists.newArrayList(TEST_SERVER));
+
+        assertNull(testManager.getAccessToken());
+        // The admin is asked exactly once, an interrupted call is not worth a retry.
+        verify(mockOkHttpClient, times(1)).newCall(any(Request.class));
+    }
+
+    @Test
+    public void testLoginWithCancelledCallIsNotRetried() throws Exception {
+
+        HttpConfig testConfig = new HttpConfig();
+        testConfig.setUrl(TEST_SERVER);
+        testConfig.setUsername("admin");
+        testConfig.setPassword("password");
+
+        // A cancelled call means the caller gave up, not that the admin did not answer.
+        when(mockOkHttpClient.newCall(any(Request.class))).thenReturn(mockCall);
+        when(mockCall.timeout()).thenReturn(new Timeout());
+        when(mockCall.execute()).thenThrow(new IOException("Canceled"));
+
+        AccessTokenManager testManager = createTestAccessTokenManager(mockOkHttpClient, testConfig);
+
+        testManager.login(Lists.newArrayList(TEST_SERVER));
+
+        assertNull(testManager.getAccessToken());
+        // The admin is asked exactly once, a cancelled call is not worth a retry.
+        verify(mockOkHttpClient, times(1)).newCall(any(Request.class));
+    }
+
+    @Test
+    public void testLoginWithPermanentFailureIsNotRetried() throws Exception {
+
+        HttpConfig testConfig = new HttpConfig();
+        testConfig.setUrl(TEST_SERVER);
+        testConfig.setUsername("admin");
+        testConfig.setPassword("password");
+
+        // An unknown host never answers and never will, so a second attempt is pointless.
+        when(mockOkHttpClient.newCall(any(Request.class))).thenReturn(mockCall);
+        when(mockCall.timeout()).thenReturn(new Timeout());
+        when(mockCall.execute()).thenThrow(new UnknownHostException("no-such-admin.invalid"));
+
+        AccessTokenManager testManager = createTestAccessTokenManager(mockOkHttpClient, testConfig);
+
+        testManager.login(Lists.newArrayList(TEST_SERVER));
+
+        assertNull(testManager.getAccessToken());
+        // The admin is asked exactly once, a permanent failure is not worth a retry.
+        verify(mockOkHttpClient, times(1)).newCall(any(Request.class));
+    }
+
+    @Test
+    public void testLoginWithTlsFailureIsNotRetried() throws Exception {
+
+        HttpConfig testConfig = new HttpConfig();
+        testConfig.setUrl(TEST_SERVER);
+        testConfig.setUsername("admin");
+        testConfig.setPassword("password");
+
+        // A TLS handshake failure is permanent for this attempt, so a second attempt is pointless.
+        when(mockOkHttpClient.newCall(any(Request.class))).thenReturn(mockCall);
+        when(mockCall.timeout()).thenReturn(new Timeout());
+        when(mockCall.execute()).thenThrow(new SSLHandshakeException("handshake failed"));
+
+        AccessTokenManager testManager = createTestAccessTokenManager(mockOkHttpClient, testConfig);
+
+        testManager.login(Lists.newArrayList(TEST_SERVER));
+
+        assertNull(testManager.getAccessToken());
+        verify(mockOkHttpClient, times(1)).newCall(any(Request.class));
+    }
+
+    @Test
+    public void testLoginWithTimeoutIsRetried() throws Exception {
+
+        HttpConfig testConfig = new HttpConfig();
+        testConfig.setUrl(TEST_SERVER);
+        testConfig.setUsername("admin");
+        testConfig.setPassword("password");
+
+        // A read timeout means the admin did not answer, so the attempt is worth a retry.
+        when(mockOkHttpClient.newCall(any(Request.class))).thenReturn(mockCall);
+        when(mockCall.timeout()).thenReturn(new Timeout());
+        when(mockCall.execute()).thenThrow(new SocketTimeoutException("timeout"));
+
+        AccessTokenManager testManager = createTestAccessTokenManager(mockOkHttpClient, testConfig);
+
+        testManager.login(Lists.newArrayList(TEST_SERVER));
+
+        assertNull(testManager.getAccessToken());
+        verify(mockOkHttpClient, times(2)).newCall(any(Request.class));
+    }
+
+    @Test
+    public void testLoginWithResponseBodyTimeoutIsNotRetried() throws Exception {
+
+        HttpConfig testConfig = new HttpConfig();
+        testConfig.setUrl(TEST_SERVER);
+        testConfig.setUsername("admin");
+        testConfig.setPassword("password");
+
+        // Once response headers arrive, a body read timeout is a truncated response, not no answer.
+        when(mockOkHttpClient.newCall(any(Request.class))).thenReturn(mockCall);
+        when(mockCall.timeout()).thenReturn(new Timeout());
+        when(mockCall.execute()).thenReturn(mockResponse);
+        when(mockResponse.isSuccessful()).thenReturn(true);
+        when(mockResponse.body()).thenReturn(mockResponseBody);
+        when(mockResponseBody.string()).thenThrow(new SocketTimeoutException("timeout"));
+
+        AccessTokenManager testManager = createTestAccessTokenManager(mockOkHttpClient, testConfig);
+
+        testManager.login(Lists.newArrayList(TEST_SERVER));
+
+        assertNull(testManager.getAccessToken());
+        verify(mockOkHttpClient, times(1)).newCall(any(Request.class));
+    }
+
+    /**
+     * Stub the login call with a successful answer.
+     *
+     * @param responseJson the body of the answer.
+     * @throws IOException when the mocked call cannot be set up.
+     */
+    private void stubLoginCall(final String responseJson) throws IOException {
+        when(mockOkHttpClient.newCall(any(Request.class))).thenReturn(mockCall);
+        when(mockCall.timeout()).thenReturn(new Timeout());
+        when(mockCall.execute()).thenReturn(mockResponse);
+        when(mockResponse.isSuccessful()).thenReturn(true);
+        when(mockResponse.body()).thenReturn(mockResponseBody);
+        when(mockResponseBody.string()).thenReturn(responseJson);
     }
 
     /**
@@ -354,7 +501,8 @@ public class AccessTokenManagerTest {
     private AccessTokenManager createTestAccessTokenManager(final OkHttpClient okHttpClient, final HttpConfig config) {
         return new AccessTokenManager(okHttpClient, config) {
 
-            private void start(final List<String> servers) {
+            @Override
+            void start(final List<String> servers) {
             }
         };
     }

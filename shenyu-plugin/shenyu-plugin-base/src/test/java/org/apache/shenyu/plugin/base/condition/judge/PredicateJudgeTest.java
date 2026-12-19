@@ -144,6 +144,18 @@ class PredicateJudgeTest {
         }
     }
 
+    @ParameterizedTest
+    @NullAndEmptySource
+    void testNamedTimePredicateCalledDirectlyWithoutARequestValueIsNoMatch(final String realData) {
+        // PredicateJudgeFactory answers a blank request value before a judge runs; the judges keep the same
+        // contract for a direct caller of the SPI
+        ConditionData conditionData = condition(ParamTypeEnum.HEADER, "2030-01-01 00:00:00");
+        conditionData.setParamName("request-time");
+
+        assertFalse(new TimerBeforePredicateJudge().judge(conditionData, realData));
+        assertFalse(new TimerAfterPredicateJudge().judge(conditionData, realData));
+    }
+
     private static ConditionData condition(final ParamTypeEnum type, final String value) {
         ConditionData conditionData = new ConditionData();
         conditionData.setParamType(type.getName());

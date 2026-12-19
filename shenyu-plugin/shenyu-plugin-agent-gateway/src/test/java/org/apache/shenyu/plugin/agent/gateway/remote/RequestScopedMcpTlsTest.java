@@ -81,16 +81,16 @@ class RequestScopedMcpTlsTest {
     @Test
     void acceptsControlledHostnameOnlyThroughItsApprovedAddress() throws Exception {
         SSLContext context = certificate("dns", "SAN=DNS:mcp.invalid");
-        try (Server server = new Server(context, "127.0.0.2")) {
+        try (Server server = new Server(context)) {
             URI endpoint = URI.create("https://mcp.invalid:" + server.server.getAddress().getPort() + "/mcp");
             RemoteServerBinding.Config config = new RemoteServerBinding.Config("orders", endpoint, "service/orders", "v1");
-            RemoteTransportRouteSet routes = RemoteTransportRouteSet.parse(Set.of(endpoint + "=127.0.0.2"));
+            RemoteTransportRouteSet routes = RemoteTransportRouteSet.parse(Set.of(endpoint + "=127.0.0.1"));
             RequestScopedMcpClient client = RemoteServerBinding.resolve(config, routes,
                     ignored -> new RemoteServerBinding.Credential(config, "fake-tls-token"))
                     .newClient(routes.route(endpoint), context);
             try {
                 assertEquals("2025-06-18", client.initialize().block(Duration.ofSeconds(5)).protocolVersion());
-                assertEquals("127.0.0.2", server.destination);
+                assertEquals("127.0.0.1", server.destination);
                 assertEquals(List.of(new SNIHostName("mcp.invalid")), server.session.getRequestedServerNames());
             } finally {
                 client.closeGracefully().block(Duration.ofSeconds(5));
@@ -146,11 +146,7 @@ class RequestScopedMcpTlsTest {
         private volatile ExtendedSSLSession session;
 
         private Server(final SSLContext context) throws Exception {
-            this(context, "127.0.0.1");
-        }
-
-        private Server(final SSLContext context, final String address) throws Exception {
-            server = HttpsServer.create(new InetSocketAddress(address, 0), 0);
+            server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.setHttpsConfigurator(new HttpsConfigurator(context));
             server.createContext("/ready", exchange -> {
                 exchange.sendResponseHeaders(204, -1);

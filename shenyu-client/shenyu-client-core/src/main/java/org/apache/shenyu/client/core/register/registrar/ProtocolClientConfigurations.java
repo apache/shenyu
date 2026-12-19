@@ -1,0 +1,65 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.shenyu.client.core.register.registrar;
+
+import org.apache.shenyu.client.core.register.ClientRegisterConfig;
+import org.apache.shenyu.common.enums.RpcTypeEnum;
+
+import java.util.List;
+import java.util.Objects;
+
+/** Selects the registration settings for the protocol advertised by an event. */
+final class ProtocolClientConfigurations {
+
+    private final ClientRegisterConfig primary;
+
+    private final List<ClientRegisterConfig> configurations;
+
+    ProtocolClientConfigurations(final ClientRegisterConfig primary, final List<ClientRegisterConfig> configurations) {
+        this.primary = primary;
+        this.configurations = List.copyOf(configurations);
+    }
+
+    ClientRegisterConfig forApi(final String rpcType) {
+        // A standalone registrar historically accepts endpoints supplied by custom extractors.
+        if (configurations.size() == 1 && configurations.get(0) == primary) {
+            return primary;
+        }
+        return resolve(rpcType, "API registration");
+    }
+
+    ClientRegisterConfig forLocalUri(final String rpcType) {
+        return resolve(rpcType, "Local URI registration");
+    }
+
+    private ClientRegisterConfig resolve(final String rpcType, final String operation) {
+        if (configurations.isEmpty() || matchesProtocol(primary, rpcType)) {
+            return primary;
+        }
+        List<ClientRegisterConfig> matching = configurations.stream().filter(configuration -> matchesProtocol(configuration, rpcType)).toList();
+        if (matching.size() != 1) {
+            throw new IllegalStateException(operation + " requires one client configuration for RPC type " + rpcType);
+        }
+        return matching.get(0);
+    }
+
+    private static boolean matchesProtocol(final ClientRegisterConfig configuration, final String rpcType) {
+        RpcTypeEnum protocol = configuration.getRpcTypeEnum();
+        return Objects.nonNull(protocol) && protocol.getName().equals(rpcType);
+    }
+}

@@ -17,7 +17,6 @@
 
 package org.apache.shenyu.common.enums;
 
-import java.util.Arrays;
 import java.util.Objects;
 
 /**
@@ -34,6 +33,8 @@ public enum MatchModeEnum {
      * Or match mode enum.
      */
     OR(1, "or");
+
+    private static final MatchModeEnum[] MODES = values();
     
     private final int code;
     
@@ -86,9 +87,11 @@ public enum MatchModeEnum {
      * @return match mode name.
      */
     public static String getMatchModeByCode(final int code) {
-        return Arrays.stream(MatchModeEnum.values())
-                .filter(e -> e.code == code).findFirst()
-                .orElse(MatchModeEnum.AND)
-                .getName();
+        for (MatchModeEnum mode : MODES) {
+            if (mode.code == code) {
+                return mode.getName();
+            }
+        }
+        return AND.getName();
     }
 }

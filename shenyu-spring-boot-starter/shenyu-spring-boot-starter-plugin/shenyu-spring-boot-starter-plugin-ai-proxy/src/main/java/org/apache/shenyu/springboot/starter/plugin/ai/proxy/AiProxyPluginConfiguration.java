@@ -17,17 +17,31 @@
 
 package org.apache.shenyu.springboot.starter.plugin.ai.proxy;
 
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.trace.Tracer;
 import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
 import org.apache.shenyu.common.audit.AgentInvocationAuditObserver;
 
 import org.apache.shenyu.common.metrics.AiCallObserver;
+import org.apache.shenyu.plugin.ai.common.evaluation.AiEvaluationSink;
+import org.apache.shenyu.plugin.ai.common.evaluation.LoggingAiEvaluationSink;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyPlugin;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiExactResponseCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScopeResolver;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.AiSemanticCacheProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.AiSemanticIndex;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.AiSemanticResponseCache;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.DefaultAiSemanticResponseCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.AiProtocolConverter;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.AiProtocolConverterFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.conversion.ConnectResponsesToChatConverter;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingProvider;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.OpenAiCompatibleEmbeddingProvider;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.evaluation.AiEvaluationExporter;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.evaluation.AiEvaluationProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.evaluation.AiEvaluationSampleManager;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocol;
@@ -46,27 +60,32 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptListener;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptTracer;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.subscriber.CommonAiProxyApiKeyDataSubscriber;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransportProperties;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.WebClientAiProxyTransport;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.NettyAiProxyTransport;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.credential.OutboundCredentialProvider;
 import org.apache.shenyu.plugin.base.credential.MountedOutboundCredentialProvider;
 import org.apache.shenyu.sync.data.api.AiProxyApiKeyDataSubscriber;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.web.reactive.function.client.WebClient;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The type ai proxy plugin configuration.
@@ -77,6 +96,11 @@ import java.util.List;
         havingValue = "true",
         matchIfMissing = true)
 public class AiProxyPluginConfiguration {
+
+    /**
+     * The property that opts the AI Proxy attempt tracing in.
+     */
+    private static final String TRACING_ENABLED_PROPERTY = "shenyu.plugins.ai.proxy.tracing.enabled";
 
     /**
      * Bind the explicit Chat SSE completion policy; compatibility remains the default.
@@ -98,6 +122,7 @@ public class AiProxyPluginConfiguration {
      * @param auditors optional unified audit sink
      * @param cacheProperties exact response cache properties
      * @param scopeResolvers optional application-owned cache authorization adapter
+     * @param evaluationManagers optional gateway evaluation manager
      * @return the shenyu plugin
      */
     @Bean
@@ -106,11 +131,12 @@ public class AiProxyPluginConfiguration {
             final AiProxyEngine aiProxyEngine,
             final AiProxyPluginHandler aiProxyPluginHandler, final ObjectProvider<AiCallObserver> observers,
             final ObjectProvider<AgentInvocationAuditObserver> auditors,
-            final AiResponseCacheProperties cacheProperties, final ObjectProvider<AiResponseCacheScopeResolver> scopeResolvers) {
+            final AiResponseCacheProperties cacheProperties, final ObjectProvider<AiResponseCacheScopeResolver> scopeResolvers,
+            final ObjectProvider<AiEvaluationSampleManager> evaluationManagers) {
         return new AiProxyPlugin(
                 aiProxyConfigService,
                 aiProxyEngine,
-                aiProxyPluginHandler, AgentInvocationAuditBridge.ai(observer(observers), auditors.getIfAvailable()),
+                aiProxyPluginHandler, AgentInvocationAuditBridge.ai(observer(observers, evaluationManagers), auditors.getIfAvailable()),
                 cacheProperties.isEnabled() ? scopeResolvers.getIfAvailable() : null);
     }
 
@@ -188,6 +214,9 @@ public class AiProxyPluginConfiguration {
      * @param retryProperties        retry properties
      * @param attemptListener        optional attempt listener
      * @param responseCache          optional exact response cache
+     * @param tracers               optional attempt tracer
+     * @param environment            environment carrying the tracing opt-in
+     * @param evaluationManagers     optional gateway evaluation manager
      * @return the AI proxy engine
      */
     @Bean
@@ -198,23 +227,67 @@ public class AiProxyPluginConfiguration {
                                        final ObjectProvider<AiCallObserver> observers,
                                        final AiProxyRetryProperties retryProperties,
                                        final ObjectProvider<AiProxyAttemptListener> attemptListener,
-                                       final ObjectProvider<AiExactResponseCache> responseCache) {
+                                       final ObjectProvider<AiExactResponseCache> responseCache,
+                                       final ObjectProvider<AiAttemptTracer> tracers,
+                                       final Environment environment,
+                                       final ObjectProvider<AiEvaluationSampleManager> evaluationManagers) {
         return AiProxyEngine.builder(aiProxyProtocolFactory, aiProxyProviderFactory,
                         aiProtocolRouteResolver, aiProxyTransport)
                 .retryProperties(retryProperties)
-                .observer(observer(observers))
+                .observer(observer(observers, evaluationManagers))
                 .attemptListener(attemptListener.getIfAvailable(() -> event -> {
                 }))
                 .responseCache(responseCache.getIfAvailable())
+                .tracer(tracer(tracers, environment))
                 .build();
     }
 
-    private AiCallObserver observer(final ObjectProvider<AiCallObserver> provider) {
+    /**
+     * Resolve the attempt tracer, refusing an enabled tracing without a tracer.
+     *
+     * <p>The check lives here and not in the tracing configuration, because that configuration is
+     * skipped when the optional OpenTelemetry API is absent. Without the check an enabled
+     * tracing would silently produce no span instead of reporting the missing tracer.</p>
+     *
+     * @param provider the available tracers
+     * @param environment the environment carrying the tracing opt-in
+     * @return the tracer, or null when tracing is not enabled
+     */
+    private AiAttemptTracer tracer(final ObjectProvider<AiAttemptTracer> provider, final Environment environment) {
+        final AiAttemptTracer tracer = provider.getIfAvailable();
+        if (Objects.nonNull(tracer)) {
+            return tracer;
+        }
+        if (environment.getProperty(TRACING_ENABLED_PROPERTY, Boolean.class, Boolean.FALSE)) {
+            throw new IllegalStateException("Enabled AI proxy tracing requires application OpenTelemetry, "
+                    + "tracingTracer, or a custom AiAttemptTracer");
+        }
+        return null;
+    }
+
+    AiCallObserver observer(final ObjectProvider<AiCallObserver> provider,
+                            final ObjectProvider<AiEvaluationSampleManager> evaluationManagers) {
         List<AiCallObserver> candidates = provider.stream().toList();
         if (candidates.size() > 1) {
             throw new IllegalStateException("AI terminal observation requires one unambiguous application sink");
         }
-        return candidates.isEmpty() ? null : candidates.get(0);
+        AiCallObserver application = candidates.isEmpty() ? null : candidates.get(0);
+        AiEvaluationSampleManager evaluation = evaluationManagers.getIfAvailable();
+        AiCallObserver evaluationSink = Objects.isNull(evaluation) ? null : evaluation::record;
+        if (Objects.isNull(application)) {
+            return evaluationSink;
+        }
+        if (Objects.isNull(evaluationSink)) {
+            return application;
+        }
+        // the application sink stays unambiguous; the gateway's own evaluation
+        // manager is an additional internal observer, not a second application sink.
+        // The manager is not an AiCallObserver bean, so it cannot leak into the
+        // application candidates or into other ObjectProvider<AiCallObserver> consumers.
+        return event -> {
+            application.record(event);
+            evaluationSink.record(event);
+        };
     }
 
     /**
@@ -349,16 +422,7 @@ public class AiProxyPluginConfiguration {
     public AiProxyTransport aiProxyTransport(
             final AiProxyHttpClientResources resources,
             final AiProxyTransportProperties properties) {
-        WebClient webClient = WebClient.builder()
-                .clientConnector(
-                        new ReactorClientHttpConnector(resources.getHttpClient()))
-                .build();
-
-        WebClient streamingClient = WebClient.builder()
-                .clientConnector(new ReactorClientHttpConnector(resources.getHttpClient()
-                        .disableRetry(true).followRedirect(false).compress(false)))
-                .build();
-        return new WebClientAiProxyTransport(webClient, properties, streamingClient);
+        return new NettyAiProxyTransport(resources.getHttpClient(), properties);
     }
 
     /**
@@ -435,12 +499,88 @@ public class AiProxyPluginConfiguration {
     /**
      * Create a local cache only when explicitly enabled.
      * @param properties startup cache limits
+     * @param semanticCache optional semantic lookup adapter
      * @return bounded cache, cleared when the application context closes
      */
     @Bean(destroyMethod = "invalidateAll")
     @ConditionalOnProperty(name = "shenyu.plugins.ai.proxy.response-cache.enabled", havingValue = "true")
-    public AiExactResponseCache aiExactResponseCache(final AiResponseCacheProperties properties) {
-        return new AiExactResponseCache(properties);
+    public AiExactResponseCache aiExactResponseCache(final AiResponseCacheProperties properties,
+                                                     final ObjectProvider<AiSemanticResponseCache> semanticCache) {
+        return new AiExactResponseCache(properties, semanticCache.getIfAvailable());
+    }
+
+    /**
+     * Startup configuration for the opt-in embedding provider.
+     *
+     * @return embedding properties
+     */
+    @Bean
+    @ConfigurationProperties(prefix = "shenyu.plugins.ai.proxy.embedding")
+    public AiEmbeddingProperties aiEmbeddingProperties() {
+        return new AiEmbeddingProperties();
+    }
+
+    /**
+     * Create the OpenAI-compatible embedding provider only when explicitly enabled
+     * and no contributor-provided provider exists.
+     *
+     * @param properties embedding properties
+     * @param resources shared AI proxy HTTP client resources, when available
+     * @return embedding provider
+     */
+    @Bean
+    @ConditionalOnMissingBean(AiEmbeddingProvider.class)
+    @ConditionalOnProperty(name = "shenyu.plugins.ai.proxy.embedding.enabled", havingValue = "true")
+    public AiEmbeddingProvider aiEmbeddingProvider(final AiEmbeddingProperties properties,
+                                                   final ObjectProvider<AiProxyHttpClientResources> resources) {
+        WebClient.Builder builder = WebClient.builder();
+        AiProxyHttpClientResources shared = resources.getIfAvailable();
+        if (Objects.nonNull(shared)) {
+            builder.clientConnector(new ReactorClientHttpConnector(shared.getHttpClient()));
+        }
+        return new OpenAiCompatibleEmbeddingProvider(builder.build(), properties);
+    }
+
+    /**
+     * Startup configuration for the opt-in semantic response cache.
+     *
+     * @return semantic cache properties
+     */
+    @Bean
+    @ConfigurationProperties(prefix = "shenyu.plugins.ai.proxy.semantic-cache")
+    public AiSemanticCacheProperties aiSemanticCacheProperties() {
+        return new AiSemanticCacheProperties();
+    }
+
+    /**
+     * Create the bounded semantic index only when explicitly enabled.
+     *
+     * @param properties semantic cache properties
+     * @return bounded semantic index
+     */
+    @Bean(destroyMethod = "invalidateAll")
+    @ConditionalOnProperty(name = {"shenyu.plugins.ai.proxy.semantic-cache.enabled",
+            "shenyu.plugins.ai.proxy.response-cache.enabled"}, havingValue = "true")
+    public AiSemanticIndex aiSemanticIndex(final AiSemanticCacheProperties properties) {
+        return new AiSemanticIndex(properties);
+    }
+
+    /**
+     * Create the semantic lookup adapter when both semantic matching and an embedding provider are enabled.
+     *
+     * @param embeddingProvider embedding provider
+     * @param index bounded semantic index
+     * @param properties semantic cache properties
+     * @return semantic response cache
+     */
+    @Bean
+    @ConditionalOnProperty(name = {"shenyu.plugins.ai.proxy.semantic-cache.enabled",
+            "shenyu.plugins.ai.proxy.response-cache.enabled"}, havingValue = "true")
+    @ConditionalOnBean(AiEmbeddingProvider.class)
+    public AiSemanticResponseCache aiSemanticResponseCache(final AiEmbeddingProvider embeddingProvider,
+                                                           final AiSemanticIndex index,
+                                                           final AiSemanticCacheProperties properties) {
+        return new DefaultAiSemanticResponseCache(embeddingProvider, index, properties);
     }
 
     /**
@@ -452,5 +592,91 @@ public class AiProxyPluginConfiguration {
     @ConfigurationProperties(prefix = "shenyu.plugins.ai.proxy.retry")
     public AiProxyRetryProperties aiProxyRetryProperties() {
         return new AiProxyRetryProperties();
+    }
+
+    /**
+     * Default evaluation export sink; an application-owned sink replaces it.
+     *
+     * @return evaluation export sink
+     */
+    @Bean
+    @ConditionalOnMissingBean(AiEvaluationSink.class)
+    public AiEvaluationSink aiEvaluationSink() {
+        return new LoggingAiEvaluationSink();
+    }
+
+    /**
+     * AI evaluation properties.
+     *
+     * @return AI evaluation properties
+     */
+    @Bean
+    @ConfigurationProperties(prefix = "shenyu.plugins.ai.evaluation")
+    public AiEvaluationProperties aiEvaluationProperties() {
+        return new AiEvaluationProperties();
+    }
+
+    /**
+     * Bounded asynchronous evaluation exporter; only started with the feature.
+     *
+     * @param properties evaluation properties
+     * @param sink       export sink
+     * @return evaluation exporter
+     */
+    @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(prefix = "shenyu.plugins.ai.evaluation", name = "enabled", havingValue = "true")
+    public AiEvaluationExporter aiEvaluationExporter(final AiEvaluationProperties properties, final AiEvaluationSink sink) {
+        return new AiEvaluationExporter(properties.getQueueCapacity(), properties.getBatchSize(), sink);
+    }
+
+    /**
+     * Opt-in evaluation sample manager; only started with the feature.
+     *
+     * @param aiProxyPluginHandler selector handle cache
+     * @param properties           evaluation properties
+     * @param exporter             evaluation exporter
+     * @return evaluation sample manager
+     */
+    @Bean
+    @ConditionalOnProperty(prefix = "shenyu.plugins.ai.evaluation", name = "enabled", havingValue = "true")
+    public AiEvaluationSampleManager aiEvaluationSampleManager(final AiProxyPluginHandler aiProxyPluginHandler,
+                                                               final AiEvaluationProperties properties,
+                                                               final AiEvaluationExporter exporter) {
+        return new AiEvaluationSampleManager(aiProxyPluginHandler, properties, exporter);
+    }
+
+    /**
+     * The attempt tracer of the AI Proxy, enabled when the deployment traces the gateway.
+     *
+     * <p>Only the OpenTelemetry API is used here. The SDK, its exporters and their lifecycle
+     * belong to the application, exactly as for the other traced plugins of the gateway.</p>
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(OpenTelemetry.class)
+    @ConditionalOnProperty(value = TRACING_ENABLED_PROPERTY, havingValue = "true")
+    static class TracingConfiguration {
+
+        /**
+         * Use the explicitly supplied application telemetry, never a second SDK or global singleton.
+         *
+         * @param telemetry optional application-owned telemetry, which takes precedence
+         * @param gatewayTracer optional tracer owned by the ShenYu tracing starter
+         * @return the attempt tracer
+         */
+        @Bean
+        @ConditionalOnMissingBean(AiAttemptTracer.class)
+        AiAttemptTracer aiAttemptTracer(final ObjectProvider<OpenTelemetry> telemetry,
+                                       @Qualifier("tracingTracer") final ObjectProvider<Tracer> gatewayTracer) {
+            final OpenTelemetry application = telemetry.getIfAvailable();
+            if (Objects.nonNull(application)) {
+                return new OpenTelemetryAiAttemptTracer(application);
+            }
+            final Tracer shared = gatewayTracer.getIfAvailable();
+            if (Objects.isNull(shared)) {
+                throw new IllegalStateException("Enabled AI proxy tracing requires application OpenTelemetry, "
+                        + "tracingTracer, or a custom AiAttemptTracer");
+            }
+            return new OpenTelemetryAiAttemptTracer(shared);
+        }
     }
 }
