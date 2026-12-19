@@ -337,6 +337,38 @@ class AiRequestObservationTest {
         assertNull(sink.attempts.get(0).fallbackFacts());
     }
 
+    @Test
+    void anUnobservedBudgetStaysAbsent() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        final AiRequestObservation.Attempt primary = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", false);
+        primary.status(200);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        // No layer published a budget, so neither record carries one: an absent budget is
+        // not a zero budget.
+        assertNull(sink.attempts.get(0).budgetFacts());
+        assertNull(sink.events.get(0).budgetFacts());
+    }
+
+    @Test
+    void theInitialBudgetIsPublishedOnceAndNeverNarrowed() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        observation.requestBudget(5_000L);
+        // A later publication cannot narrow a budget an already running attempt was
+        // admitted against, so the first publication wins.
+        observation.requestBudget(1_000L);
+        final AiRequestObservation.Attempt primary = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", false);
+        primary.status(200);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(Long.valueOf(5_000L), sink.attempts.get(0).budgetFacts().timeoutBudgetMillis());
+        assertEquals(Long.valueOf(5_000L), sink.events.get(0).budgetFacts().timeoutBudgetMillis());
+    }
+
     private static final class Sink implements AiCallObserver {
 
         private final List<AiTerminalEvent> events = new ArrayList<>();
