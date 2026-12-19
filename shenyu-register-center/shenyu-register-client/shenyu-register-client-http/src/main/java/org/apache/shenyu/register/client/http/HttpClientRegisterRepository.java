@@ -28,6 +28,7 @@ import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.utils.ContextPathUtils;
 import org.apache.shenyu.common.utils.AesUtils;
 import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.common.utils.SystemInfoUtils;
 import org.apache.shenyu.register.client.api.FailbackRegistryRepository;
 import org.apache.shenyu.register.common.utils.OkHttpTools;
 import org.apache.shenyu.register.common.utils.RegisterUtils;
@@ -246,9 +247,11 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
         if (RuntimeUtils.listenByOther(heartbeatDTO.getPort())) {
             return;
         }
-        // The caller keeps this DTO, and a failed registration retries the same object, so only a copy may carry HEARTBEAT.
+        // The caller keeps this DTO, and a failed registration retries the same object,
+        // so only a copy may carry the heartbeat's event type and instance info.
         URIRegisterDTO heartbeat = GsonUtils.getInstance().fromJson(GsonUtils.getInstance().toJson(heartbeatDTO), URIRegisterDTO.class);
         heartbeat.setEventType(EventType.HEARTBEAT);
+        heartbeat.setInstanceInfo(SystemInfoUtils.getSystemInfo());
         if (fencingEnabled()) {
             fencedMutate(heartbeat, RegistrationFencingProtocol.HEARTBEAT);
             return;

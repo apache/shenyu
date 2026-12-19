@@ -52,6 +52,7 @@ import java.util.concurrent.RunnableScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -179,10 +180,11 @@ public class ShenyuClientURIExecutorSubscriberTest {
              MockedStatic<WheelTimerFactory> timers = mockStatic(WheelTimerFactory.class);
              MockedStatic<RegisterUtils> registerUtils = mockStatic(RegisterUtils.class);
              MockedStatic<RuntimeUtils> runtimeUtils = mockStatic(RuntimeUtils.class);
-             MockedStatic<SystemInfoUtils> ignored = mockStatic(SystemInfoUtils.class)) {
+             MockedStatic<SystemInfoUtils> systemInfo = mockStatic(SystemInfoUtils.class)) {
             timers.when(WheelTimerFactory::getSharedTimer).thenReturn(timer);
             runtimeUtils.when(() -> RuntimeUtils.listenByOther(anyInt())).thenReturn(false);
             registerUtils.when(() -> RegisterUtils.doLogin(anyString(), anyString(), anyString())).thenReturn(Optional.of("token"));
+            systemInfo.when(SystemInfoUtils::getSystemInfo).thenReturn("{\"bootTime\":1}");
             // Admin is unreachable for the first registration and the first heartbeat, then reachable again
             registerUtils.when(() -> RegisterUtils.doRegister(anyString(), anyString(), anyString(), anyString()))
                     .thenThrow(new IOException("admin unavailable"))
@@ -198,11 +200,13 @@ public class ShenyuClientURIExecutorSubscriberTest {
             try {
                 subscriber.executor(Collections.singletonList(uri));
                 subscriber.start();
+                // start() schedules exactly one task, the heartbeat, like in HeartbeatFailureIsolationTest
                 final RunnableScheduledFuture<?> heartbeat = (RunnableScheduledFuture<?>) heartbeatExecutor.getQueue().iterator().next();
                 heartbeatExecutor.getQueue().remove(heartbeat);
                 heartbeat.run();
 
                 assertEquals(EventType.REGISTER, uri.getEventType(), "a heartbeat must not change the URI the subscriber keeps");
+                assertNull(uri.getInstanceInfo(), "the instance info belongs to the heartbeat copy, not to the URI the subscriber keeps");
                 final ArgumentCaptor<TimerTask> retry = ArgumentCaptor.forClass(TimerTask.class);
                 verify(timer).add(retry.capture());
                 final TaskEntity entity = mock(TaskEntity.class);
