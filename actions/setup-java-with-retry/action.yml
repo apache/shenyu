@@ -37,19 +37,21 @@ runs:
     # Pull request runs only read the cache saved on the base branch; setup-java's own
     # cache would save a new pull-request-scoped Maven cache entry per PR and evict the
     # shared master cache. Keep setup-java's cache for push/release/dispatch runs.
-    - name: Resolve pull request Maven cache architecture
-      id: cache-arch
+    - name: Resolve pull request Maven cache path and architecture
+      id: pr-maven-cache
       if: github.event_name == 'pull_request' && inputs.cache == 'maven'
       shell: bash
-      run: echo "arch=$(printf '%s' "${RUNNER_ARCH}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+      run: |
+        echo "arch=$(printf '%s' "${RUNNER_ARCH}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+        echo "path=${HOME}/.m2/repository" >> "$GITHUB_OUTPUT"
     - name: Restore pull request Maven cache
       if: github.event_name == 'pull_request' && inputs.cache == 'maven'
       uses: actions/cache/restore@v4
       with:
-        path: ~/.m2/repository
-        key: setup-java-${{ runner.os }}-${{ steps.cache-arch.outputs.arch }}-maven-${{ hashFiles('**/pom.xml') }}
+        path: ${{ steps.pr-maven-cache.outputs.path }}
+        key: setup-java-${{ runner.os }}-${{ steps.pr-maven-cache.outputs.arch }}-maven-${{ hashFiles('**/pom.xml') }}
         restore-keys: |
-          setup-java-${{ runner.os }}-${{ steps.cache-arch.outputs.arch }}-maven-
+          setup-java-${{ runner.os }}-${{ steps.pr-maven-cache.outputs.arch }}-maven-
     - name: Setup Java attempt 1
       id: setup-java-1
       uses: actions/setup-java@v4
