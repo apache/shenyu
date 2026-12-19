@@ -40,15 +40,22 @@ const workflows = new Map(readdirSync(resolve(root, '.github/workflows')).filter
 test('IssueSpec PR events use read-only steps and leave Check Runs writes to trusted triggers', () => {
   const { jobs, on, permissions } = workflows.get('issue-spec-policy.yml');
   assert.deepEqual(Object.keys(permissions), []);
-  assert.ok(on.pull_request.types.includes('synchronize'));
-  assert.match(jobs.advisory.if, /github\.event_name == 'pull_request'/);
-  assert.deepEqual(Object.entries(jobs.advisory.permissions).sort(), [
-    ['contents', 'read'], ['issues', 'read'], ['pull-requests', 'read'],
-  ]);
-  assert.match(jobs.discover.if, /github\.event_name != 'pull_request'/);
+  const signal = workflows.get('issue-spec-pr-update.yml');
+  assert.deepEqual(Object.keys(signal.permissions), []);
+  assert.ok(signal.on.pull_request.types.includes('synchronize'));
+  assert.ok(signal.on.pull_request.types.includes('edited'));
+  assert.equal(on.pull_request, undefined);
+  assert.deepEqual(Array.from(on.workflow_run.workflows), [signal.name]);
+  assert.deepEqual(Array.from(on.workflow_run.types), ['completed']);
   assert.equal(jobs.policy.needs, 'discover');
   assert.equal(jobs.policy.permissions.checks, 'write');
-  assert.deepEqual(jobs.advisory.steps, jobs.policy.steps);
+  assert.equal(jobs.discover.permissions.checks, undefined);
+  for (const job of [jobs.discover, jobs.policy]) {
+    const checkout = job.steps.find(step => step.uses?.startsWith('actions/checkout@'));
+    assert.equal(checkout.with.ref, '${{ github.event.repository.default_branch }}');
+    assert.equal(checkout.with['persist-credentials'], false);
+    assert.ok(job.steps.every(step => !step.uses?.startsWith('actions/download-artifact@')));
+  }
 });
 
 for (const [name, workflow] of workflows) {

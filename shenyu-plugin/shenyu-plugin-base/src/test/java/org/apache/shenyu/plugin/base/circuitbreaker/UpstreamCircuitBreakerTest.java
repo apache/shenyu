@@ -518,11 +518,44 @@ public final class UpstreamCircuitBreakerTest {
     }
 
     @Test
+    public void testResetSelectorClearsOnlyThatSelectorsState() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, 100000L);
+        String first = UpstreamCircuitBreaker.buildKey("selector-a", Upstream.builder().url("http://a:8080").build());
+        String second = UpstreamCircuitBreaker.buildKey("selector-b", Upstream.builder().url("http://b:8080").build());
+        breaker.recordFailure(first);
+        breaker.recordFailure(second);
+
+        breaker.resetSelector("selector-a");
+
+        assertFalse(breaker.isBlocking(first));
+        assertTrue(breaker.isBlocking(second));
+        breaker.reset(second);
+    }
+
+    @Test
     public void testMultipleKeysAreIndependent() {
         UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, 100000L);
         List<String> keys = List.of("selector-a:http://a:8080", "selector-b:http://b:8080");
         breaker.recordFailure(keys.get(0));
         assertTrue(breaker.isBlocking(keys.get(0)));
         assertFalse(breaker.isBlocking(keys.get(1)));
+    }
+
+    @Test
+    public void testEvictRemovedCleansRetiredInstanceIdsWithoutDroppingActiveOne() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, 100000L);
+        Upstream oldPod = Upstream.builder().protocol("http://").url("10.0.0.1:8080").instanceId("pod-1").build();
+        Upstream newPod = Upstream.builder().protocol("http://").url("10.0.0.1:8080").instanceId("pod-2").build();
+        String oldKey = UpstreamCircuitBreaker.buildKey("sel", oldPod);
+        String newKey = UpstreamCircuitBreaker.buildKey("sel", newPod);
+        breaker.recordFailure(oldKey);
+        breaker.recordFailure(newKey);
+
+        breaker.evictRemoved("sel", List.of(newPod));
+        assertFalse(breaker.isBlocking(oldKey));
+        assertTrue(breaker.isBlocking(newKey));
+
+        breaker.evictRemoved("sel", List.of());
+        assertFalse(breaker.isBlocking(newKey));
     }
 }
