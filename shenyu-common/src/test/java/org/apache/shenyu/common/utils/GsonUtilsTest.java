@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Arrays;
@@ -131,6 +132,25 @@ public class GsonUtilsTest {
         });
 
         assertEquals("", GsonUtils.getInstance().toGetParam(""));
+        assertEquals("", GsonUtils.getInstance().toGetParam("{}"));
+        assertEquals("", GsonUtils.getInstance().toGetParam(" "));
+    }
+
+    /**
+     * test method about {@link GsonUtils#toGetParam(String)} for an object without parameters.
+     */
+    @Test
+    public void testToGetParamOfAnEmptyObject() {
+        assertEquals("", GsonUtils.getInstance().toGetParam("{}"));
+        assertEquals("", GsonUtils.getInstance().toGetParam("  "));
+    }
+
+    /**
+     * test method about {@link GsonUtils#toGetParam(String)} for the JSON literal null, which carries no parameter either.
+     */
+    @Test
+    public void testToGetParamOfJsonNull() {
+        assertEquals("", GsonUtils.getInstance().toGetParam("null"));
     }
 
     /**
@@ -171,6 +191,24 @@ public class GsonUtilsTest {
         });
 
         assertNull(GsonUtils.getInstance().toObjectMap(null));
+    }
+
+    @Test
+    public void testToObjectMapPreservesIntegersOutsideLongRange() {
+        Map<String, Object> map = GsonUtils.getInstance().toObjectMap(
+                "{\"max\":9223372036854775807,\"min\":-9223372036854775808,"
+                        + "\"above\":9223372036854775808,\"below\":-9223372036854775809,"
+                        + "\"huge\":999999999999999999999999999999,\"decimal\":1.5,\"exponent\":1e3}");
+
+        assertEquals(Long.MAX_VALUE, map.get("max"));
+        assertEquals(Long.MIN_VALUE, map.get("min"));
+        assertEquals(new BigInteger("9223372036854775808"), map.get("above"));
+        assertEquals(new BigInteger("-9223372036854775809"), map.get("below"));
+        assertEquals(new BigInteger("999999999999999999999999999999"), map.get("huge"));
+        assertEquals(1.5D, map.get("decimal"));
+        assertEquals(1000.0D, map.get("exponent"));
+        assertEquals(Long.class, map.get("max").getClass());
+        assertEquals(BigInteger.class, map.get("above").getClass());
     }
 
     /**
@@ -270,6 +308,27 @@ public class GsonUtilsTest {
         });
 
         assertNull(GsonUtils.getInstance().convertToMap(null));
+    }
+
+    @Test
+    public void testConvertToMapPreservesNestedArrays() {
+        Map<String, Object> parseMap = GsonUtils.getInstance().convertToMap(
+                "{\"nested\":[[1,2]],\"single\":[[1]],\"deep\":[[[1,2]]],"
+                        + "\"empty\":[[],[]],\"nulls\":[[null,1],null],"
+                        + "\"objects\":[[{\"b\":1}]],\"flat\":[1,2],\"flatObjects\":[{\"b\":1}]}");
+
+        assertEquals(List.of(List.of("1", "2")), parseMap.get("nested"));
+        assertEquals(List.of(List.of("1")), parseMap.get("single"));
+        assertEquals(List.of(List.of(List.of("1", "2"))), parseMap.get("deep"));
+        List<?> empty = (List<?>) parseMap.get("empty");
+        assertEquals(2, empty.size());
+        assertTrue(((List<?>) empty.get(0)).isEmpty());
+        assertTrue(((List<?>) empty.get(1)).isEmpty());
+        assertEquals(Arrays.asList(Arrays.asList(null, "1"), null), parseMap.get("nulls"));
+        assertEquals(1, ((List<?>) ((List<?>) parseMap.get("objects")).get(0)).size());
+        assertEquals("1", ((Map<?, ?>) ((List<?>) ((List<?>) parseMap.get("objects")).get(0)).get(0)).get("b").toString());
+        assertEquals(List.of("1", "2"), parseMap.get("flat"));
+        assertEquals("1", ((Map<?, ?>) ((List<?>) parseMap.get("flatObjects")).get(0)).get("b").toString());
     }
 
     @Test

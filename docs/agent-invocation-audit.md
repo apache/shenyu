@@ -16,11 +16,27 @@ An AI logical record may carry an optional `retryCount`: the number of retries t
 
 The field was added without changing schema version `2`. In an AI logical record, its absence can mean the producer predates the field or the request ended before registering any attempt. Consumers should treat absence as unknown. Only an explicit `retryCount=0` means that an attempt was registered and no retries started. The default log sink omits an absent count and prints an explicit zero as `retryCount=0`.
 
+An attempt record may carry the timing boundaries observed during that attempt: `headersMillis` for the upstream response headers and `firstByteMillis` for the first upstream body byte. Both are elapsed milliseconds from the start of that attempt, so they share an origin with the attempt duration and can be compared with it directly. The first byte is measured on the raw upstream bytes, before any protocol conversion. A logical record may carry `downstreamFlushMillis`: the elapsed milliseconds from the start of the logical request until the response bytes were handed to the downstream write path. This is the gateway-side handover, not the moment the client received the bytes, which the gateway cannot observe. A boundary that was not observed stays absent rather than being reported as a zero, and an attempt record never carries the handover because the handover belongs to the logical request.
+
 Trusted tenant and subject are included when a server-side identity adapter resolves them. No prompt, arguments, response body, credential, raw API key, header map, or trace id is stored. W3C trace ids are correlation-only when used by tracing, never identity.
 
 Target is optional metadata. The bridge omits caller-supplied targets that are blank, longer than 256 characters, padded with whitespace, or contain control characters. It preserves the logical rejection record and its trusted identity, outcome and status; it does not truncate an invalid target into another tool name. Valid targets remain unchanged, and direct audit-event builders retain strict metadata validation.
 
 Policy version identifies the admission contract (`tool-grant-intersection-v1`, `agent-ai-admission-v1`, `key-auth-admission-v1` or `agent-rule-admission-v1`), not a revision of an external identity provider's policy. Configuration version is the captured node-local Agent Gateway rule generation. Standalone AI Proxy and rejected invalid configuration have no such generation and explicitly report `unknown`; no fingerprint of credential-bearing configuration is emitted.
+
+## Request budget facts
+
+A logical record and an attempt record may carry the effective request budget the execution ran under, as `timeoutBudgetMs`.
+
+The effective budget belongs to the logical request. It is published once, where the layer that owns the deadline establishes it, and it is never reset when an attempt starts. A later publication cannot narrow a budget that an already running attempt was admitted against.
+
+A budget that was never observed stays absent rather than being reported as zero.
+
+## Fallback transition facts
+
+An attempt record that actually started a fallback carries the transition it began: the provider and the resolved model of the failed target, the provider and the resolved model of the fallback target, and a bounded reason (`UPSTREAM_STATUS`, `UPSTREAM_TRANSPORT` or `CREDENTIAL_FAILURE`). The failed attempt itself carries no transition facts, because its record is published before the fallback decision is made; the failed attempt and the fallback attempt are adjacent in the one-based attempt sequence and share the request id. A fallback that is suppressed, whose target cannot be prepared, or that never starts creates no attempt record and therefore no transition facts. Logical records and MCP records never carry transition facts.
+
+The provider and the model are reported only when the gateway actually resolved them. An unresolved model stays absent instead of being replaced by a placeholder. The reason is bounded to the three values above so that consumers do not depend on upstream error text.
 
 ## Outcomes
 

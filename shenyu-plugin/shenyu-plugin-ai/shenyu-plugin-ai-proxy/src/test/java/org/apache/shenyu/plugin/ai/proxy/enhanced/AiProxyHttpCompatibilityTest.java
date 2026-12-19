@@ -40,7 +40,8 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiCompatible;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.WebClientAiProxyTransport;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransportProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.NettyAiProxyTransport;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.credential.PreparedOutboundCredential;
 import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
@@ -53,11 +54,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
-import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.netty.DisposableServer;
+import reactor.netty.http.client.HttpClient;
 import reactor.netty.http.server.HttpServer;
 import reactor.test.StepVerifier;
 
@@ -492,7 +493,7 @@ class AiProxyHttpCompatibilityTest {
         AiProxyEngine engine = AiProxyEngine.builder(
                         new AiProxyProtocolFactory(List.of(new OpenAiChat(), new OpenAiResponses())),
                         new AiProxyProviderFactory(List.of(new OpenAi(), new OpenAiCompatible("ChatOnly"))),
-                        protocolRouteResolver(), new WebClientAiProxyTransport(WebClient.builder().build()))
+                        protocolRouteResolver(), new NettyAiProxyTransport(HttpClient.create(), new AiProxyTransportProperties()))
                 .retryProperties(new AiProxyRetryProperties(3, 1, Duration.ZERO))
                 .build();
         return new AiProxyPlugin(new AiProxyConfigService(handler), engine, handler);

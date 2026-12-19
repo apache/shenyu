@@ -30,6 +30,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiResponseCo
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptIdentity;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptTracer;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiObservationSupport;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiUpstreamBodyObserver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiUpstreamUsageTap;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiProxyRetryPolicy;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiRetrySettings;
@@ -89,6 +90,9 @@ final class AiPassthroughExecutor {
             int maxRetries = nativeStatusRetries(protocol);
             AiUploadReplayBuffer copy = new AiUploadReplayBuffer();
             long deadline = nativeTimeNanos() + retryProperties.getRequestDeadline().toNanos();
+            // The budget belongs to the logical request, so it is published once here, where
+            // the deadline is established, and it is never reset for an attempt.
+            observation.requestBudget(retryProperties.getRequestDeadline().toMillis());
             NativeCall call = new NativeCall(request, copy, protocol, observation, writer, maxRetries, deadline);
             return sendNative(view, call, maxRetries == 0 ? upload : copy.capture(upload), 0, null);
         });
@@ -189,14 +193,15 @@ final class AiPassthroughExecutor {
         boolean streaming = response.getHeaders().entrySet().stream().filter(entry -> HttpHeaders.CONTENT_TYPE.equalsIgnoreCase(entry.getKey()))
                 .flatMap(entry -> entry.getValue().stream()).anyMatch(value -> MediaType.TEXT_EVENT_STREAM_VALUE.equalsIgnoreCase(value.split(";", 2)[0].trim()));
         attempt.response(response.getStatusCode(), streaming);
+        AiUpstreamResponse observed = AiUpstreamBodyObserver.observe(response, attempt);
         if (response.getStatusCode() < HttpStatus.OK.value() || response.getStatusCode() >= HttpStatus.MULTIPLE_CHOICES.value()) {
-            return response;
+            return observed;
         }
         if (OpenAiChat.NAME.equals(protocol) || OpenAiResponses.NAME.equals(protocol)) {
-            return new AiUpstreamUsageTap(attempt, response.getHeaders(), streaming, protocol, OpenAiChat.NAME.equals(protocol)).attach(response);
+            return new AiUpstreamUsageTap(attempt, observed.getHeaders(), streaming, protocol, OpenAiChat.NAME.equals(protocol)).attach(observed);
         }
         attempt.usage(new AiUsage(null, null, null, AiUsage.Status.UNSUPPORTED));
-        return response;
+        return observed;
     }
 
     private record NativeCall(AiUpstreamRequest request, AiUploadReplayBuffer uploadCopy, String protocol, AiRequestObservation observation,

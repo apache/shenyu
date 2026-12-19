@@ -124,7 +124,7 @@ public final class ExportImportConstants {
     /**
      * namespace plugin import fail message.
      */
-    public static final String NAMESPACE_PLUGIN_IMPORT_FAIL_MESSAGE = "pluginHandleImportFailMessage";
+    public static final String NAMESPACE_PLUGIN_IMPORT_FAIL_MESSAGE = "namespacePluginImportFailMessage";
 
     /**
      * selector import success count.

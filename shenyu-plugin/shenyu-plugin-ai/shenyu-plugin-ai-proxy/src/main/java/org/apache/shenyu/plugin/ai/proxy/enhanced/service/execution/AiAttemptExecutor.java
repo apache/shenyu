@@ -20,18 +20,24 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiAttemptRoute;
+import org.apache.shenyu.common.metrics.AiBoundedText;
+import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptEvent;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptIdentity;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptTracer;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiObservationSupport;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiUpstreamBodyObserver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOutcome;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOutcome.Decision;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptPlan;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.planning.AiPreparedExchange;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -53,16 +59,64 @@ public final class AiAttemptExecutor {
     }
 
     public Mono<AiAttemptOutcome> execute(final AiExecutionState.AttemptLifecycle lifecycle,
-                                   final AiPreparedExchange prepared,
-                                   final int attemptIndex, final AiProxyAttemptEvent.Phase phase,
+                                   final AiAttemptPlan plan, final int attemptIndex,
+                                   final AiAttemptResponseHandler responseHandler) {
+        return execute(lifecycle, plan.prepared(), attemptIndex, plan.phase(), plan.fallbackFacts(), responseHandler);
+    }
+
+    /**
+     * Execute an attempt that starts no fallback transition.
+     *
+     * <p>The fallback facts stay absent, so a caller that does not observe the transition
+     * yet keeps working against the executor.</p>
+     *
+     * @param lifecycle the attempt lifecycle
+     * @param prepared provider-ready exchange for this attempt
+     * @param attemptIndex the one-based attempt sequence
+     * @param phase primary, fallback or repair execution phase
+     * @param responseHandler the response handler
+     * @return the outcome of the attempt
+     */
+    public Mono<AiAttemptOutcome> execute(final AiExecutionState.AttemptLifecycle lifecycle,
+                                   final AiPreparedExchange prepared, final int attemptIndex,
+                                   final AiProxyAttemptEvent.Phase phase,
+                                   final AiAttemptResponseHandler responseHandler) {
+        return execute(lifecycle, prepared, attemptIndex, phase, null, responseHandler);
+    }
+
+    private Mono<AiAttemptOutcome> execute(final AiExecutionState.AttemptLifecycle lifecycle,
+                                   final AiPreparedExchange prepared, final int attemptIndex,
+                                   final AiProxyAttemptEvent.Phase phase,
+                                   final AiFallbackFacts fallbackFacts,
                                    final AiAttemptResponseHandler responseHandler) {
         Objects.requireNonNull(responseHandler, "responseHandler must not be null");
         return Mono.deferContextual(view -> {
+            // The request is checked before the attempt is registered. A provider builds the
+            // upstream request through a public extension point, so it can reach the transport
+            // with a request the transport cannot send, and the transport can refuse it on its
+            // own limits. Either refusal happens before anything is sent, so it must not leave
+            // an attempt behind.
+            //
+            // The refusal is reported as an outcome rather than as an error signal. A refusal
+            // that leaves an attempt behind is a transport failure that happened after the
+            // attempt started; a refusal that leaves no attempt behind never started one, so
+            // the retry policy must not see it. Reporting it as an error would let the
+            // orchestrator classify it, and a transport that reports a retryable kind would
+            // then be asked again and again while the upstream request count stayed zero.
+            //
+            // The check runs before the attempt is registered and before the span is started,
+            // so a refused request leaves neither an attempt record nor a span behind.
+            try {
+                transport.precheck(prepared.request());
+            } catch (RuntimeException refused) {
+                return Mono.just(new AiAttemptOutcome.Transition(Decision.PROPAGATE_ERROR, refused, Map.of()));
+            }
             AgentRequestContext target = lifecycle.observation().getContext()
                     .withTarget(prepared.selectedModel(), prepared.operation().name(), null);
             AiRequestObservation.Attempt observation = lifecycle.observation().startAttempt(
                     target, attemptKind(phase, attemptIndex), new AiAttemptRoute(prepared.providerName(), prepared.clientProtocol(),
                             prepared.targetProtocol(), observedModel(prepared.requestedModel()), observedModel(prepared.selectedModel())), prepared.stream());
+            observation.fallbackFacts(fallbackFacts);
             // The span covers the whole upstream exchange, so it starts with the attempt and ends
             // where the attempt ends: when the upstream body was consumed.
             AiAttemptTracer.Trace trace = tracer.start(new AiAttemptIdentity(target, observation.number(),
@@ -107,8 +161,9 @@ public final class AiAttemptExecutor {
                                                   final AiRequestObservation.Attempt observation,
                                                   final AiAttemptResponseHandler responseHandler) {
         observation.status(response.getStatusCode());
+        AiUpstreamResponse observed = AiUpstreamBodyObserver.observe(response, observation);
         AiUpstreamResponse inspected = prepared.upstreamResponseInspector()
-                .inspect(response, observation, prepared.stream());
+                .inspect(observed, observation, prepared.stream());
         return responseHandler.handle(inspected, observation);
     }
 
@@ -123,8 +178,7 @@ public final class AiAttemptExecutor {
     }
 
     private static String observedModel(final String model) {
-        return Objects.isNull(model) || model.isBlank() || model.length() > 256 || !model.equals(model.strip())
-                || model.chars().anyMatch(Character::isISOControl) ? null : model;
+        return AiBoundedText.observedModel(model);
     }
 
 }

@@ -11,6 +11,17 @@
   different rule set. Set the same value on all gateway replicas and restart
   them to apply the change.
 
+### Behavior Changes
+
+- The gateway now refuses to start when `shenyu.httpclient.strategy` holds a value that no http
+  client plugin is selected for. The property accepts `netty` and `webClient`, matched
+  case-insensitively the same way the plugin selection conditions match, and keeps defaulting to
+  `netty` when it is absent. A value that is present but empty is rejected as well, because the
+  plugin selection conditions cannot match it either. Before this change a mistyped value such as
+  `web-client` matched neither condition, so the gateway started successfully without any http
+  client plugin and every proxied request failed without a startup hint. Deployments that
+  currently run with an unsupported value have to correct it before upgrading. (#8321)
+
 ## 2.7.2
 
 ### Dependency Upgrade Notes
@@ -113,6 +124,15 @@
   `-1` removes the queue bound only; it does not remove the connection-count limit.
   Existing ELASTIC deployments must review saturation behavior before upgrading. See the
   [capacity and migration guide](docs/performance/http-connection-pools.md). (#7644)
+
+- `AbstractShenyuWasmPlugin()` now selects the JSON request/configuration/result
+  bridge rather than no-op host functions. Results require versioned UTF-8 JSON
+  within 1 MiB; invalid results fail the request with HTTP 500. Subclasses that
+  require the former no-op callbacks can call `super((Consumer<Store>) null)`;
+  the Consumer constructor retains custom adapters and existing overrides.
+  The default Java continuation hook now delegates to the chain and argument
+  IDs are generated automatically. Register a bean destroy method or call
+  `close()` explicitly for shutdown cleanup; no starter wiring is added. (#7561)
 
 - The `leastActive` load balancer now sees outstanding requests for the websocket
   plugin and for apache dubbo gray routing, not only for the divide plugin. A

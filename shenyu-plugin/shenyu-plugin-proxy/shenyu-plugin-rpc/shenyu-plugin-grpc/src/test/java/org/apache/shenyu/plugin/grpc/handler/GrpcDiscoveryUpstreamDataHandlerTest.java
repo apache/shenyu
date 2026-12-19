@@ -29,6 +29,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
+import java.sql.Timestamp;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -52,7 +53,9 @@ public final class GrpcDiscoveryUpstreamDataHandlerTest {
 
     @Test
     public void testHandlerDiscoveryUpstreamData() {
+        Timestamp created = Timestamp.valueOf("2025-01-02 03:04:05");
         DiscoveryUpstreamData discoveryUpstreamData = DiscoveryUpstreamData.builder()
+                .dateCreated(created)
                 .protocol("grpc://")
                 .url("127.0.0.1:9090")
                 .weight(100)
@@ -68,6 +71,7 @@ public final class GrpcDiscoveryUpstreamDataHandlerTest {
         List<GrpcUpstream> upstreamList = ApplicationConfigCache.getInstance().getGrpcUpstreamListCache(SELECTOR_ID);
         assertEquals(1, upstreamList.size());
         assertEquals("grpc://", upstreamList.get(0).getProtocol());
+        assertEquals(created.getTime(), upstreamList.get(0).getTimestamp());
         assertFalse(upstreamList.get(0).isHealthCheckEnabled());
         assertNotNull(GrpcClientCache.getGrpcClient(SELECTOR_ID));
     }

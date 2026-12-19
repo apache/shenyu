@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.service.impl;
 
 import com.google.common.collect.Lists;
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.shenyu.admin.exception.ShenyuAdminException;
 import org.apache.shenyu.admin.mapper.NamespaceUserRelMapper;
 import org.apache.shenyu.admin.model.entity.NamespaceDO;
@@ -29,9 +30,14 @@ import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.utils.UUIDUtils;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
@@ -60,7 +66,7 @@ public class NamespaceUserServiceImpl implements NamespaceUserService {
                 .userId(userId)
                 .build();
         namespaceUserRelMapper.insertSelective(namespaceUserRelDO);
-        machineMembershipCache.evict(userId);
+        evictAfterCommit(Collections.singleton(userId));
 
         return NamespaceUserRelVO.builder()
                 .id(uuid)
@@ -77,7 +83,37 @@ public class NamespaceUserServiceImpl implements NamespaceUserService {
         }
         return namespaceUserRelDOS.stream().map(NamespaceUserRelDO::getNamespaceId).collect(Collectors.toList());
     }
-    
+
+    @Override
+    public void deleteByNamespaceIds(final List<String> namespaceIds) {
+        if (CollectionUtils.isEmpty(namespaceIds)) {
+            return;
+        }
+        Set<String> affectedUserIds = new LinkedHashSet<>();
+        for (String namespaceId : namespaceIds) {
+            List<NamespaceUserRelDO> rels = namespaceUserRelMapper.selectListByNamespaceId(namespaceId);
+            if (CollectionUtils.isNotEmpty(rels)) {
+                rels.stream().map(NamespaceUserRelDO::getUserId).filter(Objects::nonNull).forEach(affectedUserIds::add);
+            }
+        }
+        namespaceUserRelMapper.deleteByNamespaceIdList(namespaceIds);
+        evictAfterCommit(affectedUserIds);
+    }
+
+    private void evictAfterCommit(final Set<String> userIds) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            userIds.forEach(machineMembershipCache::evict);
+            return;
+        }
+        // evicting before the commit would let a concurrent load cache the still committed memberships again
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                userIds.forEach(machineMembershipCache::evict);
+            }
+        });
+    }
+
     @EventListener(value = NamespaceCreatedEvent.class)
     public void onNamespaceCreated(final NamespaceCreatedEvent event) {
         NamespaceDO namespaceDO = (NamespaceDO) event.getSource();
