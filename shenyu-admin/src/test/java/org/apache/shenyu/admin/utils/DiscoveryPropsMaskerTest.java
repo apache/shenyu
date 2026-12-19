@@ -147,4 +147,24 @@ public final class DiscoveryPropsMaskerTest {
         assertFalse(DiscoveryPropsMasker.hasUnrestorablePlaceholder(null, "{}"));
         assertFalse(DiscoveryPropsMasker.hasUnrestorablePlaceholder("{\"password\":\"******\"}", "not-json"));
     }
+
+    @Test
+    public void testMaskLeavesAnObjectOrAnArrayUnderACredentialKeyUnchanged() {
+        for (String props : new String[]{"{\"password\":{\"value\":\"secret\"},\"username\":\"nacos\"}",
+                "{\"digest\":[\"zk-user:zk-pass\"],\"username\":\"nacos\"}"}) {
+            assertEquals(props, DiscoveryPropsMasker.mask(props));
+        }
+    }
+
+    @Test
+    public void testContainsPlaceholderReadsPastAnObjectUnderACredentialKey() {
+        assertFalse(DiscoveryPropsMasker.containsPlaceholder("{\"password\":{\"value\":\"secret\"}}"));
+        assertTrue(DiscoveryPropsMasker.containsPlaceholder("{\"password\":{\"value\":\"secret\"},\"token\":\"******\"}"));
+    }
+
+    @Test
+    public void testHasUnrestorablePlaceholderReadsPastAnObjectUnderACredentialKey() {
+        assertFalse(DiscoveryPropsMasker.hasUnrestorablePlaceholder("{\"password\":{\"value\":\"secret\"}}", "{}"));
+        assertTrue(DiscoveryPropsMasker.hasUnrestorablePlaceholder("{\"password\":{\"value\":\"secret\"},\"token\":\"******\"}", "{}"));
+    }
 }

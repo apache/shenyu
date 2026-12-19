@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.metrics.prometheus;
 
+import io.prometheus.client.Collector.MetricFamilySamples;
 import io.prometheus.client.CollectorRegistry;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.plugin.metrics.constant.LabelNames;
@@ -24,6 +25,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -37,11 +39,13 @@ public final class GatewayAutoscalingMetricsCollectorTest {
 
     private CollectorRegistry registry;
 
+    private GatewayAutoscalingMetricsCollector collector;
+
     @BeforeEach
     public void setUp() {
         GatewayRuntimeMetrics.reset();
         registry = new CollectorRegistry();
-        new GatewayAutoscalingMetricsCollector().register(registry);
+        collector = new GatewayAutoscalingMetricsCollector().register(registry);
     }
 
     @AfterEach
@@ -53,6 +57,7 @@ public final class GatewayAutoscalingMetricsCollectorTest {
     @Test
     public void testAlwaysEmitsZeroStreamSeriesWhenIdle() {
         assertEquals(0.0, registry.getSampleValue(LabelNames.GATEWAY_REQUESTS_INFLIGHT));
+        assertEquals(0.0, registry.getSampleValue(LabelNames.GATEWAY_DRAINING));
         assertEquals(0.0, registry.getSampleValue(LabelNames.GATEWAY_STREAMS_ACTIVE,
                 new String[]{"protocol"}, new String[]{"sse"}));
         assertEquals(0.0, registry.getSampleValue(LabelNames.GATEWAY_STREAMS_ACTIVE,
@@ -60,21 +65,51 @@ public final class GatewayAutoscalingMetricsCollectorTest {
     }
 
     @Test
-    public void testExportsLiveInFlightAndStreamSamplesWithBoundedLabels() {
+    public void testExportsLiveRuntimeAndThreadPoolSamplesWithBoundedLabels() {
         GatewayRuntimeMetrics.incrementInFlightRequests();
         GatewayRuntimeMetrics.incrementSseStreams();
         GatewayRuntimeMetrics.incrementWebSocketStreams();
         GatewayRuntimeMetrics.incrementWebSocketStreams();
+        GatewayRuntimeMetrics.beginDraining();
+        GatewayRuntimeMetrics.registerThreadPool(GatewayRuntimeMetrics.SHARED_POOL_NAME,
+                () -> 4L, () -> 32L, () -> 7L, () -> 2L);
 
         assertEquals(1.0, registry.getSampleValue(LabelNames.GATEWAY_REQUESTS_INFLIGHT));
+        assertEquals(1.0, registry.getSampleValue(LabelNames.GATEWAY_DRAINING));
         assertEquals(1.0, registry.getSampleValue(LabelNames.GATEWAY_STREAMS_ACTIVE,
                 new String[]{"protocol"}, new String[]{"sse"}));
         assertEquals(2.0, registry.getSampleValue(LabelNames.GATEWAY_STREAMS_ACTIVE,
                 new String[]{"protocol"}, new String[]{"websocket"}));
 
-        Set<List<String>> allowedLabels = Set.of(List.of(), List.of("protocol"));
+        assertEquals(4.0, registry.getSampleValue(LabelNames.GATEWAY_THREADPOOL_ACTIVE_THREADS,
+                new String[]{"pool"}, new String[]{"shared"}));
+        assertEquals(32.0, registry.getSampleValue(LabelNames.GATEWAY_THREADPOOL_MAX_THREADS,
+                new String[]{"pool"}, new String[]{"shared"}));
+        assertEquals(7.0, registry.getSampleValue(LabelNames.GATEWAY_THREADPOOL_QUEUE_SIZE,
+                new String[]{"pool"}, new String[]{"shared"}));
+        assertEquals(2.0, registry.getSampleValue(LabelNames.GATEWAY_THREADPOOL_REJECTED_TOTAL,
+                new String[]{"pool"}, new String[]{"shared"}));
+
+        Set<List<String>> allowedLabels = Set.of(List.of(), List.of("protocol"), List.of("pool"));
         registry.metricFamilySamples().asIterator().forEachRemaining(family ->
                 family.samples.forEach(sample -> assertTrue(allowedLabels.contains(sample.labelNames),
                         "Unexpected label set: " + sample.labelNames)));
+    }
+
+    @Test
+    public void testDescribeEmitsAllMetricFamilies() {
+        Set<String> familyNames = new HashSet<>();
+        for (MetricFamilySamples family : collector.describe()) {
+            familyNames.add(family.name);
+        }
+        // Prometheus simpleclient strips the "_total" suffix from CounterMetricFamily.name while keeping it on sample names.
+        assertEquals(Set.of(
+                LabelNames.GATEWAY_REQUESTS_INFLIGHT,
+                LabelNames.GATEWAY_STREAMS_ACTIVE,
+                LabelNames.GATEWAY_DRAINING,
+                LabelNames.GATEWAY_THREADPOOL_ACTIVE_THREADS,
+                LabelNames.GATEWAY_THREADPOOL_MAX_THREADS,
+                LabelNames.GATEWAY_THREADPOOL_QUEUE_SIZE,
+                "shenyu_gateway_threadpool_rejected"), familyNames);
     }
 }

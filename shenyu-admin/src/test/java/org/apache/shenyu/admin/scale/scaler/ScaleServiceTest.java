@@ -18,10 +18,17 @@
 package org.apache.shenyu.admin.scale.scaler;
 
 import org.apache.shenyu.admin.model.entity.ScalePolicyDO;
+import org.apache.shenyu.admin.model.entity.ScaleRuleDO;
+import org.apache.shenyu.admin.scale.collector.PrometheusMetricsProvider;
+import org.apache.shenyu.admin.scale.collector.provider.MetricData;
 import org.apache.shenyu.admin.scale.config.ScaleControllerMode;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
+import org.apache.shenyu.admin.scale.monitor.observer.ScaleObserver;
 import org.apache.shenyu.admin.scale.monitor.subject.MetricsMonitor;
+import org.apache.shenyu.admin.scale.monitor.subject.cache.ScaleRuleCache;
 import org.apache.shenyu.admin.scale.scaler.cache.ScalePolicyCache;
+import org.apache.shenyu.admin.scale.scaler.dynamic.ScaleAction;
+import org.apache.shenyu.admin.scale.scaler.dynamic.ScaleRuleEvaluator;
 import org.apache.shenyu.admin.scale.scaler.dynamic.TaskSchedulerManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -468,6 +475,78 @@ public final class ScaleServiceTest {
         disableThread.join(5000L);
         assertTrue(disableFinished.await(1, TimeUnit.SECONDS));
         assertEquals(List.of("write-completed", "disable-returned"), sequence);
+    }
+
+    @Test
+    public void testStartAndExplicitPolicyApplyNotifyMetricsMonitor() {
+        final ScaleProperties props = new ScaleProperties();
+        props.setEnabled(true);
+        props.setController(ScaleControllerMode.ADMIN);
+        props.setMonitorInterval(1000L);
+        final MetricsMonitor monitor = mock(MetricsMonitor.class);
+        final ScaleService adminService = new ScaleService(
+                monitor, schedulerManager, policyCache, props, kubernetesScaler, clock);
+
+        final ScalePolicyDO initialFixed = policy("1", 1, 0);
+        initialFixed.setNum(1);
+        policyCache.initialize(List.of(initialFixed));
+        adminService.start();
+
+        final ScalePolicyDO failedFixed = policy("1", 1, 0);
+        failedFixed.setNum(3);
+        policyCache.updatePolicy(failedFixed);
+        when(kubernetesScaler.scaleByNum(3)).thenReturn(false).thenReturn(true);
+        adminService.executeScaling();
+        adminService.executeScaling();
+
+        verify(monitor, times(1)).onScalingStarted();
+        verify(monitor, times(2)).onExternalScaleApplied();
+        verify(kubernetesScaler, times(2)).scaleByNum(3);
+    }
+
+    @Test
+    public void testStartupGraceBlocksScaleDownButAllowsUrgentScaleUp() throws Exception {
+        final ScaleProperties props = new ScaleProperties();
+        props.setEnabled(true);
+        props.setController(ScaleControllerMode.ADMIN);
+        props.setMonitorInterval(1000L);
+        props.setStartupGraceMs(60_000L);
+        props.setMaxMetricStalenessMs(0L);
+        final ScaleRuleDO rule = new ScaleRuleDO();
+        rule.setId("r1");
+        rule.setMetricName("cpu_usage");
+        rule.setStatus(1);
+        rule.setSort(1);
+        rule.setMinimum("20");
+        rule.setMaximum("80");
+        final ScaleRuleCache ruleCache = mock(ScaleRuleCache.class);
+        when(ruleCache.getAllRules()).thenReturn(List.of(rule));
+        doAnswer(inv -> {
+            final Predicate<BooleanSupplier> gate = inv.getArgument(0);
+            final Runnable task = inv.getArgument(1);
+            task.run();
+            gate.test(() -> true);
+            return null;
+        }).when(kubernetesScaler).runWithWriteGate(any(), any());
+        when(kubernetesScaler.scaleByAction(any())).thenReturn(true);
+
+        final PrometheusMetricsProvider provider = mock(PrometheusMetricsProvider.class);
+        final ScaleObserver realObserver = new ScaleObserver(kubernetesScaler, new ScaleRuleEvaluator(), props);
+        final MetricsMonitor realMonitor = new MetricsMonitor(provider, ruleCache, List.of(realObserver), props);
+        final ScaleService wiredService = new ScaleService(
+                realMonitor, schedulerManager, policyCache, props, kubernetesScaler, clock);
+        policyCache.initialize(List.of(policy("3", 1, 0)));
+        wiredService.start();
+        final ArgumentCaptor<Runnable> tickCaptor = ArgumentCaptor.forClass(Runnable.class);
+        verify(schedulerManager).registerMonitorTask(eq("DynamicScalingTask"), tickCaptor.capture(), eq(1000L));
+
+        when(provider.getMetricData("cpu_usage")).thenReturn(new MetricData("cpu_usage", 5.0, null, false));
+        tickCaptor.getValue().run();
+        verify(kubernetesScaler, never()).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN));
+
+        when(provider.getMetricData("cpu_usage")).thenReturn(new MetricData("cpu_usage", 95.0, null, false));
+        tickCaptor.getValue().run();
+        verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP));
     }
 
     private ScalePolicyDO windowPolicy(final int num, final Instant begin, final Instant end) {
