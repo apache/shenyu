@@ -22,9 +22,11 @@ import org.apache.shenyu.common.metrics.AgentMcpTerminalEvent;
 import org.apache.shenyu.common.metrics.AgentMcpTerminalObserver;
 import org.apache.shenyu.common.metrics.AgentRuntimeMetrics;
 import org.apache.shenyu.plugin.agent.gateway.AgentTrafficContext;
+import org.apache.shenyu.plugin.agent.gateway.delegation.AgentIdentityDelegationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBufferLimitException;
+import org.springframework.http.HttpStatus;
 import reactor.core.publisher.SignalType;
 
 import java.util.Objects;
@@ -66,6 +68,8 @@ final class AgentMcpTerminalObservation {
 
     private boolean completed;
 
+    private boolean attempted;
+
     AgentMcpTerminalObservation(final AgentMcpTerminalObserver observer, final AgentTrafficContext traffic, final long configurationVersion) {
         this(observer, traffic, configurationVersion, AgentRuntimeMetrics.NOOP);
     }
@@ -77,6 +81,12 @@ final class AgentMcpTerminalObservation {
         this.configurationVersion = configurationVersion;
         this.metrics = metrics;
         AgentRuntimeMetrics.safely(() -> metrics.started(AgentRuntimeMetrics.Traffic.MCP));
+    }
+
+    synchronized void attempted() {
+        if (!completed) {
+            attempted = true;
+        }
     }
 
     synchronized void identified(final String value) {
@@ -115,7 +125,9 @@ final class AgentMcpTerminalObservation {
         if (error instanceof AgentMcpProtocolException) {
             status = ((AgentMcpProtocolException) error).getHttpStatus();
         }
-        if (Objects.equals(status, 401)) {
+        if (error.getCause() instanceof AgentIdentityDelegationException) {
+            reason = AgentRuntimeMetrics.Reason.IDENTITY_DELEGATION;
+        } else if (Objects.equals(status, HttpStatus.UNAUTHORIZED.value())) {
             reason = AgentRuntimeMetrics.Reason.AUTHENTICATION;
         } else if (Objects.equals(status, 403)) {
             reason = Objects.isNull(method) ? AgentRuntimeMetrics.Reason.PROTOCOL : AgentRuntimeMetrics.Reason.AUTHORIZATION;
@@ -151,6 +163,13 @@ final class AgentMcpTerminalObservation {
                 reason, event.getElapsedMillis()));
         try {
             if (Objects.nonNull(observer)) {
+                if (attempted) {
+                    try {
+                        observer.recordAttempt(event);
+                    } catch (RuntimeException error) {
+                        LOG.debug("MCP attempt event callback failed");
+                    }
+                }
                 observer.record(event);
             }
         } catch (RuntimeException error) {

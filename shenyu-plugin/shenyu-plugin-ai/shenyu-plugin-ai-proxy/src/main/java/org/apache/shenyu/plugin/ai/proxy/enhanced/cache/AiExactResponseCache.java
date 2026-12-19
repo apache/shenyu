@@ -27,6 +27,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Ticker;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.AiSemanticFailureMode;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.AiSemanticRequest;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic.AiSemanticResponseCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import reactor.core.publisher.Flux;
@@ -64,8 +67,6 @@ public final class AiExactResponseCache {
     private static final Set<String> REQUEST_FIELDS = Set.of("messages", "model", "stream", "max_tokens", "max_completion_tokens", "temperature", "top_p",
             "presence_penalty", "frequency_penalty", "stop", "seed", "n", "logit_bias");
 
-    private static final Set<String> PROVIDERS = Set.of("openai", "openaicompatible", "deepseek", "aliyun", "moonshot");
-
     private static final Set<String> ROLES = Set.of("system", "user", "assistant");
 
     private static final Set<String> UNSUPPORTED_HEADERS = Set.of("set-cookie", "set-cookie2", "vary", "content-encoding", "content-range", "www-authenticate", "proxy-authenticate");
@@ -92,17 +93,41 @@ public final class AiExactResponseCache {
 
     private final LongAdder writes = new LongAdder();
 
+    private final LongAdder semanticHits = new LongAdder();
+
+    private final LongAdder semanticLookupFailures = new LongAdder();
+
+    private final LongAdder semanticWrites = new LongAdder();
+
+    private final AiSemanticResponseCache semanticCache;
+
     /**
      * Create a cache using the system monotonic clock.
      *
      * @param properties bounded cache configuration
      */
     public AiExactResponseCache(final AiResponseCacheProperties properties) {
-        this(properties, Ticker.systemTicker());
+        this(properties, Ticker.systemTicker(), null);
+    }
+
+    /**
+     * Create a cache with an optional semantic lookup adapter.
+     *
+     * @param properties bounded cache configuration
+     * @param semanticCache semantic lookup adapter, or null for exact matching only
+     */
+    public AiExactResponseCache(final AiResponseCacheProperties properties, final AiSemanticResponseCache semanticCache) {
+        this(properties, Ticker.systemTicker(), semanticCache);
     }
 
     AiExactResponseCache(final AiResponseCacheProperties properties, final Ticker ticker) {
+        this(properties, ticker, null);
+    }
+
+    AiExactResponseCache(final AiResponseCacheProperties properties, final Ticker ticker,
+                         final AiSemanticResponseCache semanticCache) {
         this.properties = Objects.requireNonNull(properties);
+        this.semanticCache = semanticCache;
         cache = Caffeine.newBuilder().maximumWeight(properties.getMaxWeightBytes())
                 .weigher((final String key, final Entry entry) -> entry.weight())
                 .expireAfterWrite(Duration.ofSeconds(properties.getTtlSeconds())).ticker(ticker).build();
@@ -111,32 +136,28 @@ public final class AiExactResponseCache {
     /**
      * Execute against the cache after authentication, routing and request preparation.
      *
-     * @param originalBody original client JSON
-     * @param prepared actual upstream request
-     * @param provider native provider identifier, independently verified by the engine
-     * @param clientProtocol client protocol
-     * @param targetProtocol actual upstream protocol
-     * @param stream whether streaming was requested
-     * @param hasFallback whether the request may fall back
+     * @param request prepared cache request and independently verified identity
      * @param consumer downstream response writer
      * @param upstream original transport operation accepting a response writer
      * @return lazy response completion
      */
-    public Mono<Void> execute(final String originalBody, final AiUpstreamRequest prepared, final String provider,
-                              final String clientProtocol, final String targetProtocol, final boolean stream, final boolean hasFallback,
+    public Mono<Void> execute(final CacheRequest request,
                               final Function<AiUpstreamResponse, Mono<Void>> consumer,
                               final Function<Function<AiUpstreamResponse, Mono<Void>>, Mono<Void>> upstream) {
         return Mono.deferContextual(context -> {
             final long epoch = generation.get();
             Object scope = context.getOrDefault(AiResponseCacheScope.REACTOR_KEY, null);
-            if (!properties.isEnabled() || stream || hasFallback || !(scope instanceof AiResponseCacheScope)
-                    || !"openai-chat".equals(clientProtocol) || !"openai-chat".equals(targetProtocol) || !knownProvider(provider)) {
+            if (!properties.isEnabled() || !request.eligible()
+                    || !(scope instanceof AiResponseCacheScope)) {
                 return bypass(consumer, upstream);
             }
             String key;
             Entry entry;
             try {
-                key = key(originalBody, prepared, (AiResponseCacheScope) scope, provider, clientProtocol, targetProtocol);
+                key = key(request.keySource().originalBody(), request.keySource().preparedRequest(),
+                        (AiResponseCacheScope) scope,
+                        request.identity().provider(), request.identity().clientProtocol(),
+                        request.identity().targetProtocol());
                 if (Objects.isNull(key)) {
                     return bypass(consumer, upstream);
                 }
@@ -149,15 +170,15 @@ public final class AiExactResponseCache {
                 return Mono.defer(() -> consumer.apply(entry.replay()));
             }
             misses.increment();
-            if (!acquire()) {
-                return bypass(consumer, upstream);
+            final AiResponseCacheScope verifiedScope = (AiResponseCacheScope) scope;
+            final FillKey fillKey = new FillKey(request, key, verifiedScope, epoch);
+            if (Objects.nonNull(semanticCache)) {
+                return semanticLookup(fillKey)
+                        .flatMap(cached -> Mono.defer(() -> consumer.apply(cached.replay())).thenReturn(Boolean.TRUE))
+                        .switchIfEmpty(Mono.defer(() -> fill(fillKey, consumer, upstream).thenReturn(Boolean.FALSE)))
+                        .then();
             }
-            Fill fill = new Fill(key, epoch);
-            return Mono.defer(() -> upstream.apply(response -> fill.consume(response, consumer)))
-                    .doOnSuccess(ignored -> fill.publish()).doFinally(ignored -> {
-                        fill.clear();
-                        fills.decrementAndGet();
-                    });
+            return fill(fillKey, consumer, upstream);
         });
     }
 
@@ -178,6 +199,62 @@ public final class AiExactResponseCache {
         return new Snapshot(hits.sum(), misses.sum(), bypasses.sum(), writes.sum());
     }
 
+    /**
+     * Get counters that separate semantic reuse from exact hits and lookup failures.
+     *
+     * @return current non-transactional semantic counter snapshot
+     */
+    public SemanticSnapshot semanticStats() {
+        return new SemanticSnapshot(semanticHits.sum(), semanticLookupFailures.sum(), semanticWrites.sum());
+    }
+
+    private Mono<Entry> semanticLookup(final FillKey fillKey) {
+        return semanticCache.lookup(fillKey.scope(), semanticRequest(fillKey.request()))
+                .flatMap(optionalKey -> Mono.justOrEmpty(optionalKey.map(cache::getIfPresent).orElse(null)))
+                .doOnNext(entry -> semanticHits.increment())
+                .onErrorResume(error -> {
+                    semanticLookupFailures.increment();
+                    return semanticCache.failureMode() == AiSemanticFailureMode.FAIL_REQUEST
+                            ? Mono.error(error) : Mono.empty();
+                });
+    }
+
+    private Mono<Void> fill(final FillKey fillKey,
+                            final Function<AiUpstreamResponse, Mono<Void>> consumer,
+                            final Function<Function<AiUpstreamResponse, Mono<Void>>, Mono<Void>> upstream) {
+        if (!acquire()) {
+            return bypass(consumer, upstream);
+        }
+        Fill fill = new Fill(fillKey.key(), fillKey.epoch());
+        return Mono.defer(() -> upstream.apply(response -> fill.consume(response, consumer)))
+                .doOnSuccess(ignored -> {
+                    if (fill.publish()) {
+                        recordSemantic(fillKey);
+                    }
+                })
+                .doFinally(ignored -> {
+                    fill.clear();
+                    fills.decrementAndGet();
+                });
+    }
+
+    private void recordSemantic(final FillKey fillKey) {
+        if (Objects.nonNull(semanticCache)) {
+            semanticWrites.increment();
+            try {
+                semanticCache.record(fillKey.scope(), semanticRequest(fillKey.request()), fillKey.key());
+            } catch (RuntimeException ignored) {
+                // Indexing must never change a successful delivery.
+            }
+        }
+    }
+
+    private AiSemanticRequest semanticRequest(final CacheRequest request) {
+        return new AiSemanticRequest(request.keySource().originalBody(),
+                request.keySource().preparedRequest(), request.identity().provider(),
+                request.identity().clientProtocol(), request.identity().targetProtocol());
+    }
+
     private Mono<Void> bypass(final Function<AiUpstreamResponse, Mono<Void>> consumer,
                               final Function<Function<AiUpstreamResponse, Mono<Void>>, Mono<Void>> upstream) {
         bypasses.increment();
@@ -193,10 +270,6 @@ public final class AiExactResponseCache {
             current = fills.get();
         }
         return false;
-    }
-
-    private boolean knownProvider(final String provider) {
-        return Objects.nonNull(provider) && PROVIDERS.contains(provider.trim().toLowerCase(Locale.ROOT).replace("-", "").replace("_", ""));
     }
 
     private String key(final String original, final AiUpstreamRequest request, final AiResponseCacheScope scope,
@@ -402,6 +475,43 @@ public final class AiExactResponseCache {
     }
 
     /**
+     * Cache input prepared by the execution coordinator.
+     *
+     * @param keySource original and effective request representations used to derive the key
+     * @param identity independently verified provider and protocol identity
+     * @param eligible whether the complete execution profile permits exact caching
+     */
+    public record CacheRequest(
+            CacheKeySource keySource,
+            CacheIdentity identity,
+            boolean eligible) {
+
+        public CacheRequest {
+            Objects.requireNonNull(keySource, "keySource must not be null");
+            Objects.requireNonNull(identity, "identity must not be null");
+        }
+    }
+
+    /**
+     * Original and prepared request representations used to derive an exact cache key.
+     *
+     * @param originalBody original client JSON
+     * @param preparedRequest actual upstream request
+     */
+    public record CacheKeySource(String originalBody, AiUpstreamRequest preparedRequest) {
+    }
+
+    /**
+     * Stable identity dimensions used to partition exact cache entries.
+     *
+     * @param provider native provider identifier
+     * @param clientProtocol client protocol
+     * @param targetProtocol actual upstream protocol
+     */
+    public record CacheIdentity(String provider, String clientProtocol, String targetProtocol) {
+    }
+
+    /**
      * Fixed-dimension local cache counters.
      *
      * @param hits requests replayed from cache
@@ -461,7 +571,7 @@ public final class AiExactResponseCache {
             });
         }
 
-        private void publish() {
+        private boolean publish() {
             try {
                 Candidate active = candidate;
                 Entry entry = Objects.isNull(active) ? null : active.entry();
@@ -470,11 +580,13 @@ public final class AiExactResponseCache {
                     if (Objects.nonNull(entry) && epoch == generation.get()) {
                         cache.put(key, entry);
                         writes.increment();
+                        return true;
                     }
                 }
             } catch (Exception ignored) {
                 // A cache failure cannot change successful delivery or retry the upstream.
             }
+            return false;
         }
 
         private void clear() {
@@ -538,5 +650,18 @@ public final class AiExactResponseCache {
         private synchronized void clear() {
             bytes = null;
         }
+    }
+
+    /**
+     * Semantic reuse counters, separate from exact hits and misses.
+     *
+     * @param hits semantic lookups replayed from an exact entry
+     * @param lookupFailures embedding or index failures observed during a lookup
+     * @param writes vectors submitted to the semantic index
+     */
+    public record SemanticSnapshot(long hits, long lookupFailures, long writes) {
+    }
+
+    private record FillKey(CacheRequest request, String key, AiResponseCacheScope scope, long epoch) {
     }
 }

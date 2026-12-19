@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.plugin.rewrite;
 
+import com.google.re2j.Matcher;
+import com.google.re2j.Pattern;
+import com.google.re2j.PatternSyntaxException;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.MetaData;
@@ -25,6 +28,7 @@ import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.RewriteHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
+import org.apache.shenyu.common.utils.RewriteHandleUtils;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
 import org.apache.shenyu.plugin.base.utils.PathMatchUtils;
@@ -75,14 +79,26 @@ public class RewritePlugin extends AbstractShenyuPlugin {
         if (StringUtils.isNoneBlank(rewriteHandle.getRegex(), rewriteHandle.getReplace())
                 && ThreadLocalRandom.current().nextInt(100) < percentage) {
             try {
-                rewriteUri = rewriteHandle.getReplace().contains("{") && rewriteHandle.getRegex().contains("{")
-                        ? PathMatchUtils.replaceAll(rewriteHandle.getReplace(), rewriteHandle.getRegex().substring(rewriteHandle.getRegex().indexOf("{")),
-                        rewriteUri.substring(rewriteHandle.getRegex().indexOf("{")))
-                        : rewriteUri.replaceAll(rewriteHandle.getRegex(), rewriteHandle.getReplace());
-            } catch (IllegalArgumentException | IndexOutOfBoundsException ex) {
+                final String regex = rewriteHandle.getRegex();
+                final String replacement = rewriteHandle.getReplace();
+                final int placeholderStart = RewriteHandleUtils.pathPlaceholderStart(regex, replacement);
+                if (placeholderStart >= 0) {
+                    rewriteUri = PathMatchUtils.replaceAll(replacement, regex.substring(placeholderStart), rewriteUri.substring(placeholderStart));
+                } else if (placeholderStart == RewriteHandleUtils.GUARDED_REGEX) {
+                    // A named replacement that used to enter placeholder mode must not overwrite the upstream path on a miss.
+                    final Matcher matcher = Pattern.compile(regex).matcher(rewriteUri);
+                    rewriteUri = matcher.find() ? matcher.replaceAll(replacement) : null;
+                } else {
+                    // re2j keeps the match linear in the request path, a backtracking engine can stall the event loop here.
+                    rewriteUri = Pattern.compile(regex).matcher(rewriteUri).replaceAll(replacement);
+                }
+            } catch (IllegalArgumentException | IndexOutOfBoundsException | PatternSyntaxException ex) {
                 // an unusable rule must not break the request, skip the rewrite and keep the original uri.
                 LOG.error("failed to rewrite the uri [{}] with rule [{}], regex: {}, replace: {}",
                         rewriteUri, rule.getId(), rewriteHandle.getRegex(), rewriteHandle.getReplace(), ex);
+                return chain.execute(exchange);
+            }
+            if (Objects.isNull(rewriteUri)) {
                 return chain.execute(exchange);
             }
             Map<String, Object> attributes = exchange.getAttributes();

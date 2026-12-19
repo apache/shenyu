@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.agent.gateway.remote;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
@@ -73,6 +74,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -80,6 +82,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.awaitility.Awaitility.await;
 
 class RequestScopedMcpClientTest {
 
@@ -114,7 +117,39 @@ class RequestScopedMcpClientTest {
             } finally {
                 client.closeGracefully().block(WAIT);
             }
-            assertEquals(1, fixture.deletes);
+            assertEquals(1, fixture.deletedSessions.size());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void transientRecoveryFailureDoesNotPoisonLaterCalls(final boolean notificationFailure) throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            fixture.uniqueSessions = true;
+            RequestScopedMcpClient client = fixture.client();
+            try {
+                client.initialize().block(WAIT);
+                fixture.expireSessions();
+                StepVerifier.create(call(client, "expired", 0, "a")).expectError(RemoteSessionExpiredException.class).verify(WAIT);
+                fixture.acceptSessions();
+                fixture.initializeStatus = notificationFailure ? 200 : 503;
+                fixture.initializedStatus = notificationFailure ? 503 : 202;
+                StepVerifier.create(call(client, "not-forwarded", 0, "b")).expectError(IllegalStateException.class).verify(WAIT);
+                assertFalse(client.handshakeReadyForTest());
+                fixture.initializeStatus = 200;
+                fixture.initializedStatus = 202;
+                assertEquals(4, Flux.range(0, 4).flatMap(index -> call(client, "recovered", 0, "peer-" + index))
+                        .collectList().block(WAIT).size());
+                assertTrue(client.handshakeReadyForTest());
+                assertEquals(notificationFailure ? 2 : 3,
+                        fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count());
+                assertEquals(notificationFailure ? 3 : 2,
+                        fixture.requests.stream().filter(request -> "notifications/initialized".equals(request.get("method"))).count());
+                assertEquals(0, fixture.requests.stream().filter(request -> "not-forwarded".equals(request.get("token"))).count());
+                assertEquals(1, fixture.requests.stream().filter(request -> "expired".equals(request.get("token"))).count());
+            } finally {
+                client.closeGracefully().block(WAIT);
+            }
         }
     }
 
@@ -125,9 +160,10 @@ class RequestScopedMcpClientTest {
                 StepVerifier.create(client.initialize()).expectErrorMatches(error -> error instanceof IllegalArgumentException
                         && "Invalid notification acknowledgement".equals(error.getMessage())).verify(WAIT);
             }
-            StepVerifier.create(client.listTools(null)).expectError(IllegalStateException.class).verify(WAIT);
+            StepVerifier.create(client.listTools(null)).expectError(IllegalArgumentException.class).verify(WAIT);
             StepVerifier.create(client.callRaw(new McpSchema.CallToolRequest("lookup", Map.of())))
-                    .expectError(IllegalStateException.class).verify(WAIT);
+                    .expectError(IllegalArgumentException.class).verify(WAIT);
+            StepVerifier.create(client.initialize()).expectError(IllegalArgumentException.class).verify(WAIT);
             awaitIdle(client);
             assertEquals(2, fixture.requests.size());
             assertEquals(1, fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count());
@@ -135,7 +171,7 @@ class RequestScopedMcpClientTest {
         } finally {
             client.closeGracefully().block(WAIT);
         }
-        assertEquals(1, fixture.deletes);
+        assertEquals(1, fixture.deletedSessions.size());
     }
 
     @ParameterizedTest
@@ -199,7 +235,7 @@ class RequestScopedMcpClientTest {
                             : "cancel-traced".equals(token) ? traceHeaders(1).get("traceparent") : "";
                     assertEquals(expected, call.get("traceparent"));
                 }
-                assertEquals(0, fixture.deletes);
+                assertEquals(0, fixture.deletedSessions.size());
             } finally {
                 if (Objects.nonNull(cancelled)) {
                     cancelled.dispose();
@@ -445,7 +481,7 @@ class RequestScopedMcpClientTest {
             assertTrue(fixture.requests.stream().allMatch(value -> "Bearer fixed-test-token".equals(value.get("authorization"))));
             assertTrue(fixture.requests.stream().allMatch(value -> value.get("subjectHeader").isEmpty() && value.get("cookie").isEmpty()));
             client.closeGracefully().block(WAIT);
-            assertEquals(1, fixture.deletes);
+            assertEquals(1, fixture.deletedSessions.size());
         }
     }
 
@@ -461,7 +497,7 @@ class RequestScopedMcpClientTest {
             cancelled.dispose();
             assertEquals("peer", peer.path("structuredContent").path("token").textValue());
             awaitIdle(client);
-            assertEquals(0, fixture.deletes);
+            assertEquals(0, fixture.deletedSessions.size());
             client.closeGracefully().block(WAIT);
         }
     }
@@ -477,21 +513,489 @@ class RequestScopedMcpClientTest {
                     .block(WAIT));
             awaitIdle(client);
             assertEquals("peer", call(client, "peer", 0, "b").block(WAIT).path("structuredContent").path("token").textValue());
-            assertEquals(0, fixture.deletes);
+            assertEquals(0, fixture.deletedSessions.size());
             client.closeGracefully().block(WAIT);
         }
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void cleanupFailureIsCachedAndNotRetried(final boolean sse) throws Exception {
+    void failedCleanupCanBeRetriedWithoutReplayingBusinessRequests(final boolean sse) throws Exception {
         try (Fixture fixture = new Fixture(sse)) {
             RequestScopedMcpClient client = fixture.client();
             client.initialize().block(WAIT);
             fixture.deleteStatus = 503;
             assertThrows(RuntimeException.class, () -> client.closeGracefully().block(WAIT));
             assertThrows(RuntimeException.class, () -> client.closeGracefully().block(WAIT));
-            assertEquals(1, fixture.deletes);
+            fixture.deleteStatus = 204;
+            client.closeGracefully().block(WAIT);
+            client.closeGracefully().block(WAIT);
+            assertEquals(3, fixture.deletedSessions.size());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void sessionExpiryFailsOnceWithoutReplayAndReinitializesOnlyTheNextCall(final boolean sse) throws Exception {
+        try (Fixture fixture = new Fixture(sse)) {
+            fixture.uniqueSessions = true;
+            RequestScopedMcpClient client = fixture.client();
+            client.initialize().block(WAIT);
+            assertEquals("expired", call(client, "expired", 0, "a").block(WAIT).path("structuredContent").path("token").textValue());
+            fixture.expireSessions();
+            final String oldSession = client.currentSessionForTest();
+            StepVerifier.create(call(client, "expired", 0, "b"))
+                    .expectErrorMatches(error -> error instanceof RemoteSessionExpiredException
+                            && "Remote MCP session expired".equals(error.getMessage()))
+                    .verify(WAIT);
+            assertEquals(2, fixture.requests.stream()
+                    .filter(request -> "tools/call".equals(request.get("method")) && request.get("token").equals("expired"))
+                    .count());
+            assertTrue(Objects.isNull(client.currentSessionForTest()) || !client.currentSessionForTest().equals(oldSession));
+            assertEquals("peer", call(client, "peer", 0, "c").block(WAIT).path("structuredContent").path("token").textValue());
+            assertEquals(2, fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count(),
+                    fixture.requests.toString());
+            client.closeGracefully().block(WAIT);
+            assertEquals(1, fixture.deletedSessions.size());
+            assertEquals(2, fixture.requests.stream()
+                    .filter(request -> "tools/call".equals(request.get("method")) && request.get("token").equals("expired"))
+                    .count());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void gatewayReturnsAnUnknownOutcomeAfterRemoteSessionExpiry(final boolean sse) throws Exception {
+        try (Fixture fixture = new Fixture(sse)) {
+            fixture.uniqueSessions = true;
+            RequestScopedMcpClient client = fixture.client();
+            client.initialize().block(WAIT);
+            fixture.expireSessions();
+            AgentMcpRemoteCatalog.Snapshot snapshot = new AgentMcpRemoteCatalog.Snapshot() {
+                @Override
+                public Map<String, ObjectNode> definitions() {
+                    ObjectNode tool = new ObjectMapper().createObjectNode().put("name", "orders.lookup").put("description", "Read fixture");
+                    tool.putObject("inputSchema").put("type", "object");
+                    return Map.of("orders.lookup", tool);
+                }
+
+                @Override
+                public Mono<ObjectNode> invoke(final String name, final JsonObject arguments, final AgentMcpExecutionContext context) {
+                    return call(client, "expired", 0, context.getSubject());
+                }
+            };
+            AgentMcpRemoteCatalog catalog = operation -> operation.apply(snapshot);
+            AgentMcpHttpHandler handler = new AgentMcpHttpHandler(
+                    new AgentMcpDispatcher(new AgentToolRegistry(List.of()), "fixture", "1", catalog),
+                    ignored -> Mono.just(new AgentMcpIdentity("fixture", Set.of("orders.lookup"))));
+            AgentGatewayMcpConfig config = AgentGatewayMcpConfig.parse(JsonParser.parseString(
+                    "{\"allowedTools\":[\"orders.lookup\"],\"timeoutMs\":5000,\"responseMode\":\"json\"}").getAsJsonObject(), true);
+            MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/mcp")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .header("Accept", "application/json, text/event-stream")
+                    .header("Mcp-Protocol-Version", "2026-07-28")
+                    .header("Mcp-Method", "tools/call")
+                    .header("Mcp-Name", "orders.lookup")
+                    .body("{\"jsonrpc\":\"2.0\",\"id\":\"expired\",\"method\":\"tools/call\",\"params\":{\"name\":\"orders.lookup\",\"arguments\":{},"
+                            + "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\","
+                            + "\"io.modelcontextprotocol/clientCapabilities\":{}}}}"));
+            StepVerifier.create(handler.handle(exchange, config, new AgentTrafficContext("request", "mcp", "selector", "rule"), 1)).verifyComplete();
+            JsonNode response = new ObjectMapper().readTree(exchange.getResponse().getBodyAsString().block(WAIT));
+            assertEquals(502, exchange.getResponse().getStatusCode().value(), response.toString());
+            assertEquals(-32026, response.path("error").path("code").asInt());
+            assertEquals("Remote tool outcome is unknown after session expiry", response.path("error").path("message").textValue());
+            assertEquals(1, fixture.requests.stream().filter(request -> "tools/call".equals(request.get("method"))).count());
+            assertEquals("peer", call(client, "peer", 0, "next").block(WAIT).path("structuredContent").path("token").textValue());
+            assertEquals(2, fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count());
+            client.closeGracefully().block(WAIT);
+        }
+    }
+
+    @Test
+    void revokedGenerationCannotRecoverWithCapturedCredentials() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            fixture.uniqueSessions = true;
+            RequestScopedMcpClient client = fixture.client();
+            AtomicBoolean authorized = new AtomicBoolean(true);
+            client.recoveryGuard(authorized::get);
+            client.initialize().block(WAIT);
+            fixture.expireSessions();
+            assertThrows(RemoteSessionExpiredException.class, () -> call(client, "expired", 0, "a").block(WAIT));
+            authorized.set(false);
+            assertThrows(AgentMcpRemoteCatalog.CatalogUnavailableException.class, () -> call(client, "peer", 0, "b").block(WAIT));
+            assertEquals(1, fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count());
+            client.closeGracefully().block(WAIT);
+        }
+    }
+
+    @Test
+    void exhaustedCleanupDoesNotPreventLaterIdleRecovery() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            fixture.uniqueSessions = true;
+            RequestScopedMcpClient client = fixture.client(Duration.ofMillis(250));
+            client.initialize().block(WAIT);
+            await().atMost(WAIT).until(client::sessionIdleForTest);
+            fixture.deleteStatus = 503;
+            call(client, "first", 0, "a").block(WAIT);
+            call(client, "second", 0, "b").block(WAIT);
+            assertEquals(2, fixture.deletedSessions.size());
+            assertEquals(1, client.exhaustedCleanupCount());
+
+            fixture.deleteStatus = 204;
+            await().atMost(WAIT).until(client::sessionIdleForTest);
+            call(client, "third", 0, "c").block(WAIT);
+            assertEquals(3, fixture.deletedSessions.size());
+            assertEquals(3, fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count());
+            client.closeGracefully().block(WAIT);
+            assertEquals(List.of("unit-session-1", "unit-session-1", "unit-session-1", "unit-session-2", "unit-session-3"),
+                    fixture.deletedSessions.stream().sorted().toList());
+        }
+    }
+
+    @Test
+    void abandonedCleanupStopsRetryingCallsButIsRetriedAtShutdown() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            fixture.uniqueSessions = true;
+            RequestScopedMcpClient client = fixture.client(Duration.ofMillis(250));
+            client.initialize().block(WAIT);
+            await().atMost(WAIT).until(client::sessionIdleForTest);
+            fixture.deleteStatus = 503;
+            call(client, "first", 0, "a").block(WAIT);
+            call(client, "second", 0, "b").block(WAIT);
+            call(client, "third", 0, "c").block(WAIT);
+            assertEquals(2, fixture.deletedSessions.size());
+            assertEquals(1, client.exhaustedCleanupCount());
+            fixture.deleteStatus = 204;
+            client.closeGracefully().block(WAIT);
+            assertEquals(4, fixture.deletedSessions.size());
+        }
+    }
+
+    @Test
+    void concurrentExpiryFailsEachCallOnceAndCoalescesReinitialization() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            fixture.uniqueSessions = true;
+            fixture.blockedTokens = Set.of("expired");
+            RequestScopedMcpClient client = fixture.client();
+            client.initialize().block(WAIT);
+            CountDownLatch finished = new CountDownLatch(4);
+            for (int index = 0; index < 4; index++) {
+                call(client, "expired", 0, "concurrent-" + index).subscribe(ignored -> finished.countDown(),
+                        error -> finished.countDown(), finished::countDown);
+            }
+            assertTrue(fixture.concurrentCalls.await(WAIT.toMillis(), TimeUnit.MILLISECONDS), fixture.requests.toString());
+            fixture.expireSessions();
+            fixture.allowConcurrentCalls();
+            assertTrue(finished.await(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+            assertEquals(4, fixture.requests.stream()
+                    .filter(request -> "tools/call".equals(request.get("method")) && request.get("token").equals("expired"))
+                    .count());
+            assertEquals("peer", call(client, "peer", 0, "peer").block(WAIT).path("structuredContent").path("token").textValue());
+            assertEquals(2, fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count());
+            client.closeGracefully().block(WAIT);
+        }
+    }
+
+    @Test
+    void idleCleanupWaitsForTheLastInFlightCall() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            fixture.uniqueSessions = true;
+            RequestScopedMcpClient client = fixture.client(Duration.ofMillis(250));
+            fixture.blockedTokens = Set.of("held");
+            CompletableFuture<ObjectNode> held = call(client, "held", 0, "a").toFuture();
+            try {
+                await().atMost(WAIT).until(() -> !fixture.sessionsFor("held").isEmpty());
+                assertEquals(List.of("unit-session-1"), fixture.sessionsFor("held"));
+                await().atMost(WAIT).until(client::sessionIdleForTest);
+                assertEquals("peer", call(client, "peer", 0, "b").block(WAIT).path("structuredContent").path("token").textValue());
+                assertFalse(held.isDone());
+                assertEquals(List.of(), fixture.deletedSessions, "DELETE while held is in flight, peer used " + fixture.sessionsFor("peer"));
+                assertEquals(List.of("unit-session-1"), fixture.sessionsFor("peer"));
+                assertEquals(1, fixture.sessionCounter.get());
+            } finally {
+                fixture.releaseConcurrentCalls();
+            }
+            assertEquals("held", held.get(WAIT.toMillis(), TimeUnit.MILLISECONDS).path("structuredContent").path("token").textValue());
+            awaitIdle(client);
+            await().atMost(WAIT).until(client::sessionIdleForTest);
+            // Subscribe both callers before the server can acknowledge the shared DELETE.
+            fixture.deleteGate = new CountDownLatch(1);
+            CompletableFuture<Void> next = Mono.when(call(client, "next", 0, "c"), call(client, "another", 0, "d")).toFuture();
+            fixture.deleteGate.countDown();
+            next.get(WAIT.toMillis(), TimeUnit.MILLISECONDS);
+            assertEquals(List.of("unit-session-1"), fixture.deletedSessions);
+            assertEquals(2, fixture.sessionCounter.get());
+            assertEquals(List.of("unit-session-1"), fixture.sessionsFor("held"));
+            assertEquals(List.of("unit-session-2"), fixture.sessionsFor("next"));
+            assertEquals(List.of("unit-session-2"), fixture.sessionsFor("another"));
+            client.closeGracefully().block(WAIT);
+        }
+    }
+
+    @Test
+    void cancellationAndFailedPeersReleaseOnlyTheirOwnSessionUse() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            fixture.uniqueSessions = true;
+            fixture.blockedTokens = Set.of("held", "timeout");
+            RequestScopedMcpClient client = fixture.client(Duration.ofMillis(250));
+            CompletableFuture<ObjectNode> held = call(client, "held", 0, "a").toFuture();
+            try {
+                await().atMost(WAIT).until(() -> !fixture.sessionsFor("held").isEmpty());
+                assertEquals("Upstream HTTP 503", assertThrows(IllegalStateException.class,
+                        () -> call(client, "upstream-failure", 0, "b").block(WAIT)).getMessage());
+                StepVerifier.create(client.callRaw(new McpSchema.CallToolRequest("lookup", Map.of("token", "timeout")))
+                        .contextWrite(context -> context.put(McpTransportContext.KEY,
+                                McpTransportContext.create(Map.of("deadline", Instant.now().plusMillis(600))))))
+                        .expectErrorMatches(error -> error instanceof TimeoutException || error instanceof java.net.http.HttpTimeoutException)
+                        .verify(WAIT);
+                assertEquals(List.of("unit-session-1"), fixture.sessionsFor("timeout"));
+                assertEquals(List.of("unit-session-1"), fixture.sessionsFor("upstream-failure"));
+                await().atMost(WAIT).until(() -> client.pending() == 1 && client.sessionIdleForTest());
+                call(client, "peer", 0, "c").block(WAIT);
+                assertEquals(List.of("unit-session-1"), fixture.sessionsFor("peer"));
+                assertTrue(fixture.deletedSessions.isEmpty());
+                assertTrue(held.cancel(true));
+            } finally {
+                fixture.releaseConcurrentCalls();
+            }
+            awaitIdle(client);
+            await().atMost(WAIT).until(client::sessionIdleForTest);
+            call(client, "next", 0, "d").block(WAIT);
+            assertEquals(List.of("unit-session-1"), fixture.deletedSessions);
+            assertEquals(List.of("unit-session-2"), fixture.sessionsFor("next"));
+            client.closeGracefully().block(WAIT);
+        }
+    }
+
+    @Test
+    void lateResponseCannotKeepAReplacementWithTheSameSessionIdAlive() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            // This server reuses the same ID across handshakes.
+            fixture.blockedTokens = Set.of("held");
+            RequestScopedMcpClient client = fixture.client(Duration.ofMillis(350));
+            CompletableFuture<ObjectNode> held = call(client, "held", 0, "a").toFuture();
+            try {
+                await().atMost(WAIT).until(() -> !fixture.sessionsFor("held").isEmpty());
+                fixture.expireSessions();
+                assertThrows(RemoteSessionExpiredException.class, () -> call(client, "expired", 0, "b").block(WAIT));
+                fixture.acceptSessions();
+                call(client, "fresh", 0, "c").block(WAIT);
+                await().atMost(WAIT).until(client::sessionIdleForTest);
+                call(client, "next", 0, "d").block(WAIT);
+                assertFalse(held.isDone());
+                assertEquals(List.of("unit-session"), fixture.deletedSessions);
+                await().atMost(WAIT).until(client::sessionIdleForTest);
+            } finally {
+                fixture.releaseConcurrentCalls();
+            }
+            assertEquals("held", held.get(WAIT.toMillis(), TimeUnit.MILLISECONDS).path("structuredContent").path("token").textValue());
+            awaitIdle(client);
+            call(client, "after", 0, "e").block(WAIT);
+            assertEquals(List.of("unit-session", "unit-session"), fixture.deletedSessions);
+            assertEquals(List.of("unit-session"), fixture.sessionsFor("expired"));
+            assertEquals(List.of("unit-session"), fixture.sessionsFor("held"));
+            client.closeGracefully().block(WAIT);
+        }
+    }
+
+    @Test
+    void expiryBetweenReadinessAndDispatchDoesNotSendAnUnboundCall() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            fixture.uniqueSessions = true;
+            RequestScopedMcpClient client = fixture.client();
+            client.initialize().block(WAIT);
+            // Trace headers are read while building the business request, after readiness.
+            McpTransportContext context = key -> {
+                if (AgentTraceContext.HEADERS_KEY.equals(key)) {
+                    fixture.expireSessions();
+                    assertThrows(RemoteSessionExpiredException.class, () -> call(client, "expired", 0, "a").block(WAIT));
+                }
+                return null;
+            };
+            StepVerifier.create(client.callRaw(new McpSchema.CallToolRequest("lookup", Map.of("token", "racing")))
+                    .contextWrite(values -> values.put(McpTransportContext.KEY, context)))
+                    .expectError(AgentMcpRemoteCatalog.CatalogUnavailableException.class).verify(WAIT);
+            assertTrue(fixture.sessionsFor("racing").isEmpty());
+            assertEquals(List.of("unit-session-1"), fixture.sessionsFor("expired"));
+            fixture.acceptSessions();
+            call(client, "next", 0, "b").block(WAIT);
+            assertEquals(List.of("unit-session-2"), fixture.sessionsFor("next"));
+            client.closeGracefully().block(WAIT);
+        }
+    }
+
+    @Test
+    void idleSessionIsDeletedAndReinitializedOnceBeforeTheNextCall() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            fixture.uniqueSessions = true;
+            RequestScopedMcpClient client = fixture.client(Duration.ofMillis(25));
+            client.initialize().block(WAIT);
+            await().atMost(WAIT).until(client::sessionIdleForTest);
+            assertEquals("peer", call(client, "peer", 0, "peer").block(WAIT).path("structuredContent").path("token").textValue());
+            assertEquals(2, fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count());
+            assertEquals(1, fixture.deletedSessions.size());
+            client.closeGracefully().block(WAIT);
+            assertEquals(2, fixture.deletedSessions.size());
+        }
+    }
+
+    @Test
+    void pendingIdleDeleteCannotTargetAReissuedSessionId() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            fixture.blockedTokens = Set.of("held");
+            RequestScopedMcpClient client = fixture.client(Duration.ofMillis(250));
+            client.initialize().block(WAIT);
+            await().atMost(WAIT).until(client::sessionIdleForTest);
+            fixture.deleteStatus = 503;
+            CompletableFuture<ObjectNode> held = call(client, "held", 0, "a").toFuture();
+            try {
+                await().atMost(WAIT).until(() -> !fixture.sessionsFor("held").isEmpty());
+                assertEquals(List.of("unit-session"), fixture.deletedSessions);
+                assertEquals(List.of("unit-session"), fixture.sessionsFor("held"));
+                fixture.deleteStatus = 204;
+                call(client, "peer", 0, "b").block(WAIT);
+                assertFalse(held.isDone());
+                assertEquals(List.of("unit-session"), fixture.sessionsFor("peer"));
+                assertEquals(List.of("unit-session"), fixture.deletedSessions, "Pending DELETE targeted the reissued ID");
+                assertEquals(2, fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count());
+            } finally {
+                fixture.releaseConcurrentCalls();
+            }
+            assertEquals("held", held.get(WAIT.toMillis(), TimeUnit.MILLISECONDS).path("structuredContent").path("token").textValue());
+            awaitIdle(client);
+            await().atMost(WAIT).until(client::sessionIdleForTest);
+            call(client, "next", 0, "c").block(WAIT);
+            assertEquals(List.of("unit-session", "unit-session"), fixture.deletedSessions);
+            assertEquals(3, fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count());
+            client.closeGracefully().block(WAIT);
+        }
+    }
+
+    @Test
+    void pendingDeleteWaitsUntilTheReplacementIdIsKnown() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            RequestScopedMcpClient client = fixture.client(Duration.ofMillis(250));
+            client.initialize().block(WAIT);
+            await().atMost(WAIT).until(client::sessionIdleForTest);
+            fixture.deleteStatus = 503;
+            fixture.initializeGate = new CountDownLatch(1);
+            CompletableFuture<ObjectNode> first = call(client, "first", 0, "a").toFuture();
+            CompletableFuture<ObjectNode> peer;
+            try {
+                await().atMost(WAIT).until(() -> fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count() == 2);
+                fixture.deleteStatus = 204;
+                peer = call(client, "peer", 0, "b").toFuture();
+            } finally {
+                fixture.initializeGate.countDown();
+            }
+            CompletableFuture.allOf(first, peer).get(WAIT.toMillis(), TimeUnit.MILLISECONDS);
+            assertEquals(List.of("unit-session"), fixture.sessionsFor("first"));
+            assertEquals(List.of("unit-session"), fixture.sessionsFor("peer"));
+            assertEquals(List.of("unit-session"), fixture.deletedSessions);
+            client.closeGracefully().block(WAIT);
+        }
+    }
+
+    @Test
+    void failedIdleDeleteRetriesOnlyThePendingCleanupBeforeRecovery() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            fixture.uniqueSessions = true;
+            RequestScopedMcpClient client = fixture.client(Duration.ofMillis(25));
+            client.initialize().block(WAIT);
+            await().atMost(WAIT).until(client::sessionIdleForTest);
+            fixture.deleteStatus = 503;
+            assertEquals("first-recovery", call(client, "first-recovery", 0, "a").block(WAIT)
+                    .path("structuredContent").path("token").textValue());
+            assertTrue(client.sessionInitializedForTest());
+            fixture.deleteStatus = 204;
+            assertEquals("peer", call(client, "peer", 0, "b").block(WAIT).path("structuredContent").path("token").textValue());
+            assertEquals(2, fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count());
+            assertEquals(2, fixture.deletedSessions.size());
+            client.closeGracefully().block(WAIT);
+            assertEquals(3, fixture.deletedSessions.size());
+        }
+    }
+
+    @Test
+    void hangingIdleDeleteIsBoundedAndDoesNotBlockRecovery() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            fixture.uniqueSessions = true;
+            RequestScopedMcpClient client = fixture.client(Duration.ofMillis(25));
+            client.initialize().block(WAIT);
+            await().atMost(WAIT).until(client::sessionIdleForTest);
+            fixture.deleteGate = new CountDownLatch(1);
+            try {
+                assertEquals("peer", call(client, "peer", 0, "a").block(WAIT).path("structuredContent").path("token").textValue());
+                assertEquals(1, fixture.deletedSessions.size());
+            } finally {
+                fixture.deleteGate.countDown();
+                client.closeGracefully().block(WAIT);
+            }
+        }
+    }
+
+    @Test
+    void expiredCallerBudgetDoesNotBeginRecoveryOrBusinessTraffic() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            RequestScopedMcpClient client = fixture.client();
+            StepVerifier.create(client.callRaw(new McpSchema.CallToolRequest("lookup", Map.of()))
+                    .contextWrite(context -> context.put(McpTransportContext.KEY,
+                            McpTransportContext.create(Map.of("deadline", Instant.now().minusSeconds(1))))))
+                    .expectError(TimeoutException.class).verify(WAIT);
+            assertTrue(fixture.requests.isEmpty());
+            client.closeGracefully().block(WAIT);
+        }
+    }
+
+    @Test
+    void safeDirectoryFailureDoesNotClaimUnknownMutatingOutcome() {
+        AgentMcpRemoteCatalog catalog = operation -> Mono.error(new RemoteSessionExpiredException());
+        AgentMcpDispatcher dispatcher = new AgentMcpDispatcher(new AgentToolRegistry(List.of()), "fixture", "1", catalog);
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{"
+                + "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
+        org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
+        headers.set("MCP-Protocol-Version", "2026-07-28");
+        headers.set("Mcp-Method", "tools/list");
+        var request = new org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpRequestParser()
+                .parse(body.getBytes(StandardCharsets.UTF_8), headers, 8192);
+        StepVerifier.create(dispatcher.dispatch(request, () -> new AgentMcpExecutionContext("read", "reader", "rule", 1, Set.of(), Set.of())))
+                .expectErrorSatisfies(error -> assertEquals(AgentMcpRemoteCatalog.CatalogUnavailableException.HTTP_STATUS,
+                        ((org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpProtocolException) error).getHttpStatus())).verify();
+    }
+
+    @Test
+    void statelessHttp404RemainsAnOrdinaryUpstreamErrorWithoutInventedSession() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            fixture.stateless = true;
+            fixture.uniqueSessions = true;
+            RequestScopedMcpClient client = fixture.client();
+            client.initialize().block(WAIT);
+            assertTrue(Objects.isNull(client.currentSessionForTest()));
+            assertThrows(IllegalStateException.class, () -> call(client, "stateless-404", 0, "a").block(WAIT));
+            assertTrue(Objects.isNull(client.currentSessionForTest()));
+            assertEquals("peer", call(client, "peer", 0, "b").block(WAIT).path("structuredContent").path("token").textValue());
+            assertEquals(1, fixture.requests.stream().filter(request -> "initialize".equals(request.get("method"))).count());
+            client.closeGracefully().block(WAIT);
+            assertEquals(0, fixture.deletedSessions.size());
+        }
+    }
+
+    @Test
+    void staleSession404DoesNotInvalidateANewerSession() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            fixture.uniqueSessions = true;
+            RequestScopedMcpClient client = fixture.client();
+            client.initialize().block(WAIT);
+            final String first = client.currentSessionForTest();
+            fixture.expireSessions();
+            assertThrows(RuntimeException.class, () -> call(client, "expired", 0, "a").block(WAIT));
+            fixture.acceptSessions();
+            assertEquals("peer", call(client, "peer", 0, "b").block(WAIT).path("structuredContent").path("token").textValue());
+            String second = client.currentSessionForTest();
+            assertTrue(!first.equals(second));
+            client.invalidateSessionForTest(first, 0);
+            assertTrue(Objects.nonNull(client.currentSessionForTest()));
+            assertEquals(second, client.currentSessionForTest());
         }
     }
 
@@ -532,11 +1036,7 @@ class RequestScopedMcpClientTest {
     }
 
     private static void awaitIdle(final RequestScopedMcpClient client) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-        while (client.pending() != 0 && System.nanoTime() < deadline) {
-            Thread.sleep(5);
-        }
-        assertEquals(0, client.pending());
+        await().atMost(WAIT).untilAsserted(() -> assertEquals(0, client.pending()));
     }
 
     private static final class Fixture implements AutoCloseable {
@@ -553,15 +1053,39 @@ class RequestScopedMcpClientTest {
 
         private final CountDownLatch delayed = new CountDownLatch(1);
 
+        private final CountDownLatch concurrentCalls = new CountDownLatch(4);
+
+        private final CountDownLatch concurrentCallsRelease = new CountDownLatch(1);
+
+        private volatile Set<String> blockedTokens = Set.of();
+
         private volatile int deleteStatus = 204;
+
+        private volatile int deleteDelayMillis;
 
         private volatile int initializedStatus = 202;
 
+        private volatile int initializeStatus = 200;
+
         private volatile byte[] initializedBody = new byte[0];
 
-        private volatile int deletes;
+        private final List<String> deletedSessions = new CopyOnWriteArrayList<>();
 
         private volatile boolean cleanupHadTrace;
+
+        private volatile boolean sessionsExpired;
+
+        private volatile boolean stateless;
+
+        private volatile boolean uniqueSessions;
+
+        private volatile boolean rejectExpiredSession;
+
+        private volatile CountDownLatch deleteGate;
+
+        private volatile CountDownLatch initializeGate;
+
+        private final AtomicInteger sessionCounter = new AtomicInteger();
 
         private Fixture(final boolean sse) throws Exception {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -575,20 +1099,44 @@ class RequestScopedMcpClientTest {
                 try {
                     if ("DELETE".equals(exchange.getRequestMethod())) {
                         cleanupHadTrace = exchange.getRequestHeaders().containsKey("traceparent") || exchange.getRequestHeaders().containsKey("tracestate");
-                        deletes++;
+                        String deletedSession = exchange.getRequestHeaders().getFirst("MCP-Session-Id");
+                        deletedSessions.add(deletedSession);
+                        if (deleteDelayMillis > 0) {
+                            Thread.sleep(deleteDelayMillis);
+                        }
+                        if (Objects.nonNull(deleteGate)) {
+                            assertTrue(deleteGate.await(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+                        }
+                        if (rejectExpiredSession && Objects.nonNull(deletedSession) && deletedSession.endsWith("-1")) {
+                            exchange.sendResponseHeaders(404, -1);
+                            return;
+                        }
+                        if (sessionsExpired) {
+                            exchange.sendResponseHeaders(404, -1);
+                            return;
+                        }
                         exchange.sendResponseHeaders(deleteStatus, -1);
                         return;
                     }
                     ObjectNode request = (ObjectNode) json.readTree(exchange.getRequestBody());
                     String method = request.path("method").textValue();
+                    String token = request.path("params").path("arguments").path("token").asText();
                     requests.add(Map.of("method", method, "authorization", exchange.getRequestHeaders().getFirst("Authorization"),
+                            "session", Objects.toString(exchange.getRequestHeaders().getFirst("MCP-Session-Id"), ""),
                             "subjectHeader", Objects.toString(exchange.getRequestHeaders().getFirst("X-Spike-Subject"), ""),
                             "cookie", Objects.toString(exchange.getRequestHeaders().getFirst("Cookie"), ""),
                             "traceparent", Objects.toString(exchange.getRequestHeaders().getFirst("traceparent"), ""),
                             "traceCount", Integer.toString(exchange.getRequestHeaders().getOrDefault("traceparent", List.of()).size()),
                             "tracestate", Objects.toString(exchange.getRequestHeaders().getFirst("tracestate"), ""),
                             "baggage", Objects.toString(exchange.getRequestHeaders().getFirst("baggage"), ""),
-                            "token", request.path("params").path("arguments").path("token").asText()));
+                            "token", token));
+                    if ("tools/call".equals(method) && blockedTokens.contains(token)
+                            && Objects.nonNull(exchange.getRequestHeaders().getFirst("MCP-Session-Id"))) {
+                        concurrentCalls.countDown();
+                        if (!concurrentCallsRelease.await(WAIT.toMillis(), TimeUnit.MILLISECONDS)) {
+                            throw new IllegalStateException("Concurrent calls were not released");
+                        }
+                    }
                     if ("notifications/initialized".equals(method)) {
                         responseBytes.put(request.path("id").asText(), 0);
                         exchange.sendResponseHeaders(initializedStatus, initializedBody.length == 0 ? -1 : initializedBody.length);
@@ -599,7 +1147,17 @@ class RequestScopedMcpClientTest {
                     }
                     ObjectNode result = json.createObjectNode();
                     if ("initialize".equals(method)) {
-                        exchange.getResponseHeaders().set("MCP-Session-Id", "unit-session");
+                        if (Objects.nonNull(initializeGate)) {
+                            assertTrue(initializeGate.await(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+                        }
+                        if (initializeStatus != 200) {
+                            exchange.sendResponseHeaders(initializeStatus, -1);
+                            return;
+                        }
+                        if (!stateless) {
+                            exchange.getResponseHeaders().set("MCP-Session-Id",
+                                    uniqueSessions ? "unit-session-" + sessionCounter.incrementAndGet() : "unit-session");
+                        }
                         result.put("protocolVersion", "2025-06-18");
                         result.putObject("capabilities").putObject("tools");
                         result.putObject("serverInfo").put("name", "unit").put("version", "1");
@@ -607,7 +1165,7 @@ class RequestScopedMcpClientTest {
                         var tool = result.putArray("tools").addObject().put("name", "lookup").put("description", "lookup");
                         tool.putObject("inputSchema").put("type", "object");
                     } else {
-                        if ("upstream-failure".equals(request.path("params").path("arguments").path("token").textValue())) {
+                        if ("upstream-failure".equals(token)) {
                             responseBytes.put(request.path("id").asText(), 0);
                             exchange.sendResponseHeaders(503, -1);
                             return;
@@ -618,7 +1176,23 @@ class RequestScopedMcpClientTest {
                             Thread.sleep(delay);
                         }
                         result.putArray("content").addObject().put("type", "text").put("text", "native");
-                        result.putObject("structuredContent").put("token", request.path("params").path("arguments").path("token").textValue());
+                        String session = exchange.getRequestHeaders().getFirst("MCP-Session-Id");
+                        if ("expired".equals(token) && rejectExpiredSession && Objects.nonNull(session) && session.endsWith("-1")) {
+                            responseBytes.put(request.path("id").asText(), 0);
+                            exchange.sendResponseHeaders(404, -1);
+                            return;
+                        }
+                        if ("stateless-404".equals(token)) {
+                            responseBytes.put(request.path("id").asText(), 0);
+                            exchange.sendResponseHeaders(404, -1);
+                            return;
+                        }
+                        if ("expired".equals(token) && sessionsExpired) {
+                            responseBytes.put(request.path("id").asText(), 0);
+                            exchange.sendResponseHeaders(404, -1);
+                            return;
+                        }
+                        result.putObject("structuredContent").put("token", "expired".equals(token) ? "expired" : token);
                         result.put("isError", true).put("extension", "native-extension");
                         result.putObject("_meta").put("Authorization", "opaque");
                     }
@@ -653,6 +1227,35 @@ class RequestScopedMcpClientTest {
             RemoteServerBinding.Config target = new RemoteServerBinding.Config("orders", uri, "service/orders", "v1");
             return new RequestScopedMcpClient(RemoteServerBinding.resolve(target, Set.of(uri),
                     ignored -> new RemoteServerBinding.Credential(target, "fixed-test-token")), observer);
+        }
+
+        private RequestScopedMcpClient client(final Duration sessionIdleTtl) {
+            URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/mcp");
+            RemoteServerBinding.Config target = new RemoteServerBinding.Config("orders", uri, "service/orders", "v1");
+            return new RequestScopedMcpClient(RemoteServerBinding.resolve(target, Set.of(uri),
+                    ignored -> new RemoteServerBinding.Credential(target, "fixed-test-token")), ignored -> { }, null, sessionIdleTtl);
+        }
+
+        private List<String> sessionsFor(final String token) {
+            return requests.stream().filter(request -> token.equals(request.get("token"))).map(request -> request.get("session")).toList();
+        }
+
+        private void expireSessions() {
+            sessionsExpired = true;
+        }
+
+        private void releaseConcurrentCalls() {
+            concurrentCallsRelease.countDown();
+        }
+
+        private void allowConcurrentCalls() {
+            blockedTokens = Set.of();
+            releaseConcurrentCalls();
+        }
+
+        private void acceptSessions() {
+            sessionsExpired = false;
+            rejectExpiredSession = true;
         }
 
         @Override

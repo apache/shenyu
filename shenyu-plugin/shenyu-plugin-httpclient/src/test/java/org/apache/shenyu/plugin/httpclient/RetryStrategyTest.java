@@ -23,6 +23,7 @@ import org.apache.shenyu.common.enums.RetryEnum;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.base.circuitbreaker.ShenyuLocalRejectException;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.UpstreamAttemptOwner;
 import org.apache.shenyu.plugin.httpclient.exception.ShenyuUpstreamStatusException;
@@ -344,6 +345,29 @@ public class RetryStrategyTest {
     }
 
     @Test
+    void testFailoverPropagatesLocalRejectWithoutConsumingRetries() {
+        AbstractHttpClientPlugin<String> plugin = mock(AbstractHttpClientPlugin.class);
+        ServerWebExchange exchange = createFailoverExchange("http://localhost:8080/test?mode=retry");
+        exchange.getAttributes().put(Constants.LOAD_BALANCE, "leastActive");
+        exchange.getAttributes().put(Constants.DIVIDE_SELECTOR_ID, "selector-8158-reject");
+        UpstreamCacheManager cacheManager = mock(UpstreamCacheManager.class);
+        final ShenyuLocalRejectException marker =
+                new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE, "request entity is too large");
+
+        try (MockedStatic<UpstreamCacheManager> cacheMock = mockStatic(UpstreamCacheManager.class)) {
+            cacheMock.when(UpstreamCacheManager::getInstance).thenReturn(cacheManager);
+            StepVerifier.create(new DefaultRetryStrategy<>(plugin).executeFailover(
+                            Mono.error(marker), exchange, Duration.ofSeconds(5), 3,
+                            Duration.ZERO, throwable -> true))
+                    .expectErrorMatches(th -> th == marker)
+                    .verify();
+        }
+        // no retry was consumed: no candidate lookup and no upstream request ran
+        verifyNoInteractions(plugin);
+        verifyNoInteractions(cacheManager);
+    }
+
+    @Test
     void testFailoverKeepsTheSucceededAttemptOwnedUntilTheTerminalRelease() {
         AbstractHttpClientPlugin<String> plugin = mock(AbstractHttpClientPlugin.class);
         ServerWebExchange exchange = createFailoverExchange("http://localhost:8080/test?mode=retry");
@@ -493,6 +517,98 @@ public class RetryStrategyTest {
     }
 
     @Test
+    void testFailoverReleasesShortestResponseInflight() {
+        AbstractHttpClientPlugin<String> plugin = mock(AbstractHttpClientPlugin.class);
+        ServerWebExchange exchange = createFailoverExchange("http://localhost:8080/test?mode=retry");
+        exchange.getAttributes().put(Constants.LOAD_BALANCE, "shortestResponse");
+        exchange.getAttributes().put(Constants.DIVIDE_SELECTOR_ID, "selector-7973-retry");
+        Upstream failed = Upstream.builder().url("localhost:8080").build();
+        Upstream standbyA = Upstream.builder().protocol("http://").url("localhost:8081").build();
+        Upstream standbyB = Upstream.builder().protocol("http://").url("localhost:8082").build();
+        UpstreamCacheManager cacheManager = mock(UpstreamCacheManager.class);
+        when(cacheManager.findUpstreamListBySelectorId("selector-7973-retry")).thenReturn(Arrays.asList(failed, standbyA, standbyB));
+        when(plugin.getCachedRequestBody(exchange)).thenReturn(Flux.empty());
+        final long baselineA = standbyA.getInflight().get();
+        final long baselineB = standbyB.getInflight().get();
+        AtomicLong inflightDuringResend = new AtomicLong();
+        when(plugin.doRequest(eq(exchange), eq("GET"), any(URI.class), any())).thenReturn(Mono.defer(() -> {
+            inflightDuringResend.set(standbyA.getInflight().get() + standbyB.getInflight().get());
+            return Mono.just("success");
+        }));
+
+        try (MockedStatic<UpstreamCacheManager> cacheMock = mockStatic(UpstreamCacheManager.class)) {
+            cacheMock.when(UpstreamCacheManager::getInstance).thenReturn(cacheManager);
+            StepVerifier.create(new DefaultRetryStrategy<>(plugin).execute(Mono.error(new TimeoutException("upstream failed")),
+                    exchange, Duration.ofSeconds(5), 2))
+                    .expectNext("success")
+                    .verifyComplete();
+        }
+        // no Divide owner: doSelect increments the chosen standby, and retry completion releases it once
+        assertEquals(baselineA + baselineB + 1, inflightDuringResend.get());
+        assertEquals(baselineA, standbyA.getInflight().get());
+        assertEquals(baselineB, standbyB.getInflight().get());
+    }
+
+    @Test
+    void testFailoverReleasesShortestResponseInflightOnSingletonRetry() {
+        AbstractHttpClientPlugin<String> plugin = mock(AbstractHttpClientPlugin.class);
+        ServerWebExchange exchange = createFailoverExchange("http://localhost:8080/test?mode=retry");
+        exchange.getAttributes().put(Constants.LOAD_BALANCE, "shortestResponse");
+        exchange.getAttributes().put(Constants.DIVIDE_SELECTOR_ID, "selector-7973-retry-single");
+        Upstream failed = Upstream.builder().url("localhost:8080").build();
+        Upstream onlyStandby = Upstream.builder().protocol("http://").url("localhost:8083").build();
+        UpstreamCacheManager cacheManager = mock(UpstreamCacheManager.class);
+        when(cacheManager.findUpstreamListBySelectorId("selector-7973-retry-single")).thenReturn(Arrays.asList(failed, onlyStandby));
+        when(plugin.getCachedRequestBody(exchange)).thenReturn(Flux.empty());
+        final long baseline = onlyStandby.getInflight().get();
+        AtomicLong inflightDuringResend = new AtomicLong();
+        when(plugin.doRequest(eq(exchange), eq("GET"), any(URI.class), any())).thenReturn(Mono.defer(() -> {
+            inflightDuringResend.set(onlyStandby.getInflight().get());
+            return Mono.just("success");
+        }));
+
+        try (MockedStatic<UpstreamCacheManager> cacheMock = mockStatic(UpstreamCacheManager.class)) {
+            cacheMock.when(UpstreamCacheManager::getInstance).thenReturn(cacheManager);
+            StepVerifier.create(new DefaultRetryStrategy<>(plugin).execute(Mono.error(new TimeoutException("upstream failed")),
+                    exchange, Duration.ofSeconds(5), 2))
+                    .expectNext("success")
+                    .verifyComplete();
+        }
+        assertEquals(baseline + 1, inflightDuringResend.get());
+        assertEquals(baseline, onlyStandby.getInflight().get());
+    }
+
+    @Test
+    void testFailoverKeepsShortestResponseOwnedUntilTerminalRelease() {
+        AbstractHttpClientPlugin<String> plugin = mock(AbstractHttpClientPlugin.class);
+        ServerWebExchange exchange = createFailoverExchange("http://localhost:8080/test?mode=retry");
+        exchange.getAttributes().put(Constants.LOAD_BALANCE, "shortestResponse");
+        exchange.getAttributes().put(Constants.DIVIDE_SELECTOR_ID, "selector-7973-owned");
+        Upstream failed = Upstream.builder().url("localhost:8080").build();
+        Upstream onlyStandby = Upstream.builder().protocol("http://").url("localhost:8083").build();
+        UpstreamCacheManager cacheManager = mock(UpstreamCacheManager.class);
+        when(cacheManager.findUpstreamListBySelectorId("selector-7973-owned")).thenReturn(Arrays.asList(failed, onlyStandby));
+        when(plugin.getCachedRequestBody(exchange)).thenReturn(Flux.empty());
+        when(plugin.doRequest(eq(exchange), eq("GET"), any(URI.class), any())).thenReturn(Mono.just("success"));
+        final long baseline = onlyStandby.getInflight().get();
+        final UpstreamAttemptOwner owner = armAttemptOwner(exchange);
+
+        try (MockedStatic<UpstreamCacheManager> cacheMock = mockStatic(UpstreamCacheManager.class)) {
+            cacheMock.when(UpstreamCacheManager::getInstance).thenReturn(cacheManager);
+            StepVerifier.create(new DefaultRetryStrategy<>(plugin).execute(Mono.error(new TimeoutException("upstream failed")),
+                    exchange, Duration.ofSeconds(5), 1))
+                    .expectNext("success")
+                    .verifyComplete();
+        }
+        // Divide owns the succeeded attempt until the response body is done (#8158)
+        assertSame(onlyStandby, owner.current());
+        assertEquals(baseline + 1, onlyStandby.getInflight().get());
+        terminalRelease(owner);
+        assertEquals(baseline, onlyStandby.getInflight().get());
+        assertNull(owner.current());
+    }
+
+    @Test
     void testFailoverWithMissingUpstreamList() {
         AbstractHttpClientPlugin<String> httpClientPlugin = mock(AbstractHttpClientPlugin.class);
         DefaultRetryStrategy<String> strategy = new DefaultRetryStrategy<>(httpClientPlugin);
@@ -513,8 +629,9 @@ public class RetryStrategyTest {
         verifyNoInteractions(httpClientPlugin);
     }
 
-    @Test
-    void testFailoverSkipsBlockedUpstream() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testFailoverSkipsBlockedUpstream(final boolean configured) {
         AbstractHttpClientPlugin<String> plugin = mock(AbstractHttpClientPlugin.class);
         ServerWebExchange exchange = createFailoverExchange("http://localhost:8080/test?mode=retry");
         Upstream failed = Upstream.builder().url("localhost:8080").build();
@@ -522,8 +639,13 @@ public class RetryStrategyTest {
         UpstreamCacheManager cacheManager = mock(UpstreamCacheManager.class);
         when(cacheManager.findUpstreamListBySelectorId("selector-7475")).thenReturn(List.of(failed, standby));
         final String standbyKey = UpstreamCircuitBreaker.buildKey("selector-7475", standby);
-        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
-        for (int i = 0; i < 3; i++) {
+        UpstreamCircuitBreaker breaker = configured ? UpstreamCircuitBreaker.create(1, UpstreamCircuitBreaker.DEFAULT_HALF_OPEN_WAIT_MILLIS)
+                : UpstreamCircuitBreaker.getInstance();
+        if (configured) {
+            exchange.getAttributes().put(UpstreamCircuitBreaker.ATTRIBUTE, breaker);
+        }
+        int failures = configured ? 1 : UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD;
+        for (int i = 0; i < failures; i++) {
             breaker.recordFailure(standbyKey);
         }
         try (MockedStatic<UpstreamCacheManager> cacheMock = mockStatic(UpstreamCacheManager.class)) {
@@ -538,8 +660,9 @@ public class RetryStrategyTest {
         verifyNoInteractions(plugin);
     }
 
-    @Test
-    void testFailoverResendRecordsFailureOutcome() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testFailoverResendRecordsFailureOutcome(final boolean configured) {
         AbstractHttpClientPlugin<String> plugin = mock(AbstractHttpClientPlugin.class);
         ServerWebExchange exchange = createFailoverExchange("http://localhost:8080/test?mode=retry");
         Upstream failed = Upstream.builder().url("localhost:8080").build();
@@ -549,7 +672,11 @@ public class RetryStrategyTest {
         when(plugin.getCachedRequestBody(exchange)).thenReturn(Flux.empty());
         when(plugin.doRequest(eq(exchange), eq("GET"), any(URI.class), any())).thenReturn(Mono.error(new TimeoutException("resend failed")));
         final String standbyKey = UpstreamCircuitBreaker.buildKey("selector-7475", standby);
-        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        UpstreamCircuitBreaker breaker = configured ? UpstreamCircuitBreaker.create(2, UpstreamCircuitBreaker.DEFAULT_HALF_OPEN_WAIT_MILLIS)
+                : UpstreamCircuitBreaker.getInstance();
+        if (configured) {
+            exchange.getAttributes().put(UpstreamCircuitBreaker.ATTRIBUTE, breaker);
+        }
         try (MockedStatic<UpstreamCacheManager> cacheMock = mockStatic(UpstreamCacheManager.class)) {
             cacheMock.when(UpstreamCacheManager::getInstance).thenReturn(cacheManager);
             StepVerifier.create(new DefaultRetryStrategy<>(plugin).execute(Mono.error(new TimeoutException("upstream failed")),
@@ -557,8 +684,9 @@ public class RetryStrategyTest {
                     .expectErrorSatisfies(this::assertFailoverExhausted)
                     .verify();
         }
-        // the failed resend recorded one failure, one more below the threshold keeps the breaker closed
-        breaker.recordFailure(standbyKey);
+        if (!configured) {
+            breaker.recordFailure(standbyKey);
+        }
         assertFalse(breaker.isBlocking(standbyKey));
         breaker.recordFailure(standbyKey);
         assertTrue(breaker.isBlocking(standbyKey));
@@ -591,6 +719,33 @@ public class RetryStrategyTest {
         breaker.recordFailure(standbyKey);
         assertFalse(breaker.isBlocking(standbyKey));
         breaker.reset(standbyKey);
+    }
+
+    @Test
+    void testFailoverPreservesRawQuery() {
+        final String query = "tag=a%2Bb&empty=&tag=c+d&flag&space=a%20b";
+        final String requestTarget = "/echo?" + query;
+        final ServerWebExchange exchange = createFailoverExchange("http://localhost:8080" + requestTarget);
+        final ServerWebExchange requestExchange = exchange.mutate()
+                .request(MockServerHttpRequest.method(HttpMethod.GET, URI.create(requestTarget)).build())
+                .build();
+        requestExchange.getAttributes().put(Constants.REWRITE_URI, "/echo");
+        requestExchange.getAttributes().put(Constants.PRESERVE_RAW_QUERY, Boolean.TRUE);
+        final Upstream standby = Upstream.builder().protocol("http://").url("localhost:8081").build();
+        final UpstreamCacheManager cacheManager = mock(UpstreamCacheManager.class);
+        when(cacheManager.findUpstreamListBySelectorId("selector-7475")).thenReturn(List.of(standby));
+        final AbstractHttpClientPlugin<String> plugin = mock(AbstractHttpClientPlugin.class);
+        final URI expected = URI.create("http://localhost:8081" + requestTarget);
+        when(plugin.getCachedRequestBody(requestExchange)).thenReturn(Flux.empty());
+        when(plugin.doRequest(eq(requestExchange), eq("GET"), eq(expected), any())).thenReturn(Mono.just("success"));
+        try (MockedStatic<UpstreamCacheManager> cacheMock = mockStatic(UpstreamCacheManager.class)) {
+            cacheMock.when(UpstreamCacheManager::getInstance).thenReturn(cacheManager);
+            StepVerifier.create(new DefaultRetryStrategy<>(plugin).execute(Mono.error(new TimeoutException("upstream failed")),
+                            requestExchange, Duration.ofSeconds(5), 1))
+                    .expectNext("success")
+                    .verifyComplete();
+        }
+        verify(plugin).doRequest(eq(requestExchange), eq("GET"), eq(expected), any());
     }
 
     @Test
@@ -652,13 +807,18 @@ public class RetryStrategyTest {
     @CsvSource({"fixed, false", "fixed, true", "exponential, false", "exponential, true"})
     void testBackoffFailoverWaitsBeforeSendingToStandby(final String type, final boolean serverError) {
         ServerWebExchange exchange = createBackoffFailoverExchange(type, HttpMethod.GET, 1);
+        exchange.getAttributes().put(Constants.LOAD_BALANCE, "leastActive");
         URI primaryUri = exchange.getAttribute(Constants.HTTP_URI);
-        URI standbyUri = URI.create("http://localhost:8081/test?mode=retry");
         Throwable failure = serverError ? new ShenyuUpstreamStatusException(503) : new ConnectException("connection refused");
         List<URI> attempts = new ArrayList<>();
         AbstractHttpClientPlugin<String> plugin = recordingPlugin(attempts,
                 uri -> primaryUri.equals(uri) ? Mono.error(failure) : Mono.just("success"));
+        Upstream primary = Upstream.builder().url("localhost:8080").build();
         Upstream standby = Upstream.builder().url("localhost:8081").build();
+        final long primaryBaseline = primary.getInflight().getAndIncrement();
+        final long standbyBaseline = standby.getInflight().get();
+        UpstreamAttemptOwner owner = armAttemptOwner(exchange);
+        owner.move(primary);
         UpstreamCacheManager cacheManager = mock(UpstreamCacheManager.class);
         when(cacheManager.findUpstreamListBySelectorId(type + "-failover")).thenReturn(Collections.singletonList(standby));
 
@@ -669,11 +829,20 @@ public class RetryStrategyTest {
                     .then(() -> {
                         assertEquals(Collections.singletonList(primaryUri), attempts);
                         verifyNoInteractions(cacheManager);
+                        assertEquals(primaryBaseline, primary.getInflight().get(), "the primary is idle during backoff");
+                        assertNull(owner.current());
+                        assertEquals(standbyBaseline, standby.getInflight().get());
                     })
                     .thenAwait(Duration.ofMillis("fixed".equals(type) ? 1 : 251))
                     .verifyComplete();
         }
+        URI standbyUri = URI.create("http://localhost:8081/test?mode=retry");
         assertEquals(Arrays.asList(primaryUri, standbyUri), attempts);
+        assertEquals(primaryBaseline, primary.getInflight().get());
+        assertSame(standby, owner.current(), "the standby stays reserved until the response body finishes");
+        assertEquals(standbyBaseline + 1, standby.getInflight().get());
+        terminalRelease(owner);
+        assertEquals(standbyBaseline, standby.getInflight().get());
     }
 
     @ParameterizedTest
@@ -787,6 +956,26 @@ public class RetryStrategyTest {
         }
         assertEquals(Collections.singletonList(exchange.getAttribute(Constants.HTTP_URI)), attempts);
         verify(cacheManager).findUpstreamListBySelectorId("exponential-failover");
+    }
+
+    @Test
+    void testExponentialFailoverKeepsSuccessfulPrimaryUntilBodyCompletion() {
+        ServerWebExchange exchange = createBackoffFailoverExchange("exponential", HttpMethod.GET, 1);
+        exchange.getAttributes().put(Constants.LOAD_BALANCE, "leastActive");
+        Upstream primary = Upstream.builder().url("localhost:8080").build();
+        final long baseline = primary.getInflight().getAndIncrement();
+        UpstreamAttemptOwner owner = armAttemptOwner(exchange);
+        owner.move(primary);
+        List<URI> attempts = new ArrayList<>();
+        AbstractHttpClientPlugin<String> plugin = recordingPlugin(attempts, uri -> Mono.just("success"));
+
+        StepVerifier.create(plugin.execute(exchange, ignored -> Mono.empty())).verifyComplete();
+
+        assertEquals(Collections.singletonList(exchange.getAttribute(Constants.HTTP_URI)), attempts);
+        assertSame(primary, owner.current());
+        assertEquals(baseline + 1, primary.getInflight().get());
+        terminalRelease(owner);
+        assertEquals(baseline, primary.getInflight().get());
     }
 
     @Test

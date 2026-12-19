@@ -176,6 +176,20 @@ class ConfigurationContractRegistryTest {
         assertTrue(ConfigurationContractRegistry.shared().catalog().stream().anyMatch(contract -> contract.plugin().equals("agentGateway")));
     }
 
+    /**
+     * The accepted budget path is asserted here rather than as a fixture row: the same fixture file is
+     * replayed by {@code ManagedRemoteMcpCatalogTest}, which dials every declared server endpoint, so an
+     * accepted row with a remote server cannot stay offline.
+     */
+    @Test
+    void acceptsConfiguredRemotePayloadBudgetsWithinHardBounds() {
+        String source = "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[{\"name\":\"orders\",\"endpoint\":\"https://192.0.2.10:443/mcp\","
+                + "\"credentialRef\":\"service/orders\",\"credentialVersion\":\"v1\",\"remoteRequestBytes\":16384,\"remoteResponseBytes\":65536}]}}";
+        ConfigurationValidation result = ConfigurationContractRegistry.shared().validate("agentGateway", ConfigurationScope.PLUGIN, "1", source);
+        assertEquals(ConfigurationValidation.Status.VALID, result.status());
+        assertTrue(result.violations().isEmpty());
+    }
+
     private void assertCode(final ConfigurationContractRegistry registry, final String source, final ConfigurationViolation.Code code) {
         ConfigurationValidation result = registry.validate("fixture", ConfigurationScope.RULE, "1", source);
         assertEquals(ConfigurationValidation.Status.INVALID, result.status());

@@ -22,6 +22,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.shenyu.admin.model.vo.NamespaceVO;
 import org.apache.shenyu.admin.register.ShenyuClientServerRegisterPublisher;
+import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.service.NamespaceService;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.Constants;
@@ -75,6 +76,9 @@ public final class ShenyuHttpRegistryControllerTest {
 
     @Mock
     private NamespaceService namespaceService;
+
+    @Mock
+    private MachineAccessPolicy machineAccessPolicy;
 
     @InjectMocks
     private ShenyuClientHttpRegistryController controller;

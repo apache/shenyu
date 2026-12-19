@@ -25,6 +25,7 @@ import org.apache.shenyu.admin.mapper.ResourceMapper;
 import org.apache.shenyu.admin.model.custom.UserInfo;
 import org.apache.shenyu.admin.model.dto.PermissionDTO;
 import org.apache.shenyu.admin.model.entity.PermissionDO;
+import org.apache.shenyu.admin.model.entity.ResourceDO;
 import org.apache.shenyu.admin.model.event.resource.BatchResourceCreatedEvent;
 import org.apache.shenyu.admin.model.event.resource.BatchResourceDeletedEvent;
 import org.apache.shenyu.admin.model.event.resource.ResourceCreatedEvent;
@@ -47,6 +48,7 @@ import org.apache.shenyu.common.utils.ListUtil;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -100,7 +102,7 @@ public class PermissionServiceImpl implements PermissionService {
         
         if (CollectionUtils.isEmpty(pluginList)) {
             
-            List<ResourceVO> resourceVOList = getResourceListByUserNameAndPluginNames(userInfo.getUserName(), Collections.emptySet());
+            List<ResourceVO> resourceVOList = getResourceListByUserNameAndPluginNames(userInfo.getUserName(), selectedNamespaceId, Collections.emptySet());
             if (CollectionUtils.isEmpty(resourceVOList)) {
                 return null;
             }
@@ -111,7 +113,7 @@ public class PermissionServiceImpl implements PermissionService {
                 .map(NamespacePluginVO::getName)
                 .collect(Collectors.toSet());
         
-        List<ResourceVO> resourceVOList = getResourceListByUserNameAndPluginNames(userInfo.getUserName(), pluginNameSet);
+        List<ResourceVO> resourceVOList = getResourceListByUserNameAndPluginNames(userInfo.getUserName(), selectedNamespaceId, pluginNameSet);
         if (CollectionUtils.isEmpty(resourceVOList)) {
             return null;
         }
@@ -209,18 +211,19 @@ public class PermissionServiceImpl implements PermissionService {
     }
     
     /**
-     * get resource by username.
+     * get resource by username in the namespace.
      *
      * @param userName username
+     * @param namespaceId namespace id
      * @param pluginNames plugin names
      * @return {@linkplain List}
      */
-    private List<ResourceVO> getResourceListByUserNameAndPluginNames(final String userName, final Collection<String> pluginNames) {
+    private List<ResourceVO> getResourceListByUserNameAndPluginNames(final String userName, final String namespaceId, final Collection<String> pluginNames) {
         if (SessionUtil.isAdmin()) {
             return ListUtil.map(resourceMapper.selectByUserName(userName), ResourceVO::buildResourceVO);
         }
         // filter [Only the super administrator root user has the privileges]
-        return resourceMapper.selectByUserName(userName)
+        return getResourceListByUserNameAndNamespaceId(userName, namespaceId)
                 .stream()
                 .filter(r -> !dashboardProperties.getOnlySuperAdminPermission().contains(r.getPerms()))
                 .filter(r -> {
@@ -235,6 +238,23 @@ public class PermissionServiceImpl implements PermissionService {
                 })
                 .map(ResourceVO::buildResourceVO)
                 .collect(Collectors.toList());
+    }
+    
+    /**
+     * get the resources of the global roles of the user, and of the roles bound to the user in the namespace.
+     *
+     * @param userName username
+     * @param namespaceId namespace id
+     * @return {@linkplain List}
+     */
+    private List<ResourceDO> getResourceListByUserNameAndNamespaceId(final String userName, final String namespaceId) {
+        final List<ResourceDO> resources = new ArrayList<>(resourceMapper.selectByUserName(userName));
+        final Set<String> globalResourceIds = resources.stream().map(ResourceDO::getId).collect(Collectors.toSet());
+        resourceMapper.selectByUserNameAndNamespaceId(userName, namespaceId)
+                .stream()
+                .filter(resource -> !globalResourceIds.contains(resource.getId()))
+                .forEach(resources::add);
+        return resources;
     }
     
     private PermissionDO buildPermissionFromResourceId(final String resourceId) {

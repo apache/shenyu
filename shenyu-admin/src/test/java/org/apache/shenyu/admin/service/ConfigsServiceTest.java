@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.service;
 
 import com.google.common.collect.Lists;
 import org.apache.shenyu.admin.exception.ShenyuAdminException;
+import org.apache.shenyu.admin.mapper.AgentGatewayImportMapper;
 import org.apache.shenyu.admin.mapper.PluginMapper;
 import org.apache.shenyu.admin.mapper.RuleConditionMapper;
 import org.apache.shenyu.admin.mapper.RuleMapper;
@@ -29,8 +30,11 @@ import org.apache.shenyu.admin.model.entity.PluginDO;
 import org.apache.shenyu.admin.model.entity.SelectorDO;
 import org.apache.shenyu.admin.model.result.ConfigImportResult;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
+import org.apache.shenyu.admin.service.configs.NamespacePluginDataConfigsExportImportHandler;
+import org.apache.shenyu.admin.service.configs.PluginHandleDataConfigsExportImportHandler;
 import org.apache.shenyu.admin.service.impl.ConfigsServiceImpl;
 import org.apache.shenyu.admin.service.impl.RuleServiceImpl;
+import org.apache.shenyu.admin.service.permission.PluginDataPermissionChecker;
 import org.apache.shenyu.admin.service.publish.RuleEventPublisher;
 import org.apache.shenyu.admin.utils.ZipUtil;
 import org.apache.shenyu.common.constant.ExportImportConstants;
@@ -166,12 +170,54 @@ public final class ConfigsServiceTest {
     }
 
     @Test
+    public void testNamespaceImportReportsPluginHandleAndNamespacePluginFailuresSeparately() {
+        ConfigsServiceImpl importService = namespaceImportService();
+        when(pluginHandleService.importData(any(), any())).thenReturn(ConfigImportResult.fail(0, "plugin handle rows failed"));
+        when(namespacePluginService.importData(any(), any(), any())).thenReturn(ConfigImportResult.fail(0, "namespace plugin rows failed"));
+        byte[] source = ZipUtil.zip(List.of(new ZipUtil.ZipItem(ExportImportConstants.PLUGIN_HANDLE_JSON, "[]"),
+                new ZipUtil.ZipItem(ExportImportConstants.NAMESPACE_PLUGIN_JSON, "[]")));
+
+        ShenyuAdminResult result = importService.configsImport("namespace-id", source);
+
+        Map<String, Object> resultData = (Map<String, Object>) result.getData();
+        assertThat(resultData.get(ExportImportConstants.PLUGIN_HANDLE_IMPORT_FAIL_MESSAGE), is("plugin handle rows failed"));
+        // the key is given by its literal, because the constant used to carry the plugin handle key
+        assertThat(resultData.get("namespacePluginImportFailMessage"), is("namespace plugin rows failed"));
+    }
+
+    @Test
+    public void testNamespaceImportKeepsTheLegacyKeyForANamespacePluginOnlyFailure() {
+        ConfigsServiceImpl importService = namespaceImportService();
+        when(namespacePluginService.importData(any(), any(), any())).thenReturn(ConfigImportResult.fail(0, "namespace plugin rows failed"));
+        byte[] source = ZipUtil.zip(List.of(new ZipUtil.ZipItem(ExportImportConstants.NAMESPACE_PLUGIN_JSON, "[]")));
+
+        ShenyuAdminResult result = importService.configsImport("namespace-id", source);
+
+        Map<String, Object> resultData = (Map<String, Object>) result.getData();
+        assertThat(resultData.get("namespacePluginImportFailMessage"), is("namespace plugin rows failed"));
+        // callers that predate the dedicated key keep reading the failure from the legacy key
+        assertThat(resultData.get(ExportImportConstants.PLUGIN_HANDLE_IMPORT_FAIL_MESSAGE), is("namespace plugin rows failed"));
+    }
+
+    private ConfigsServiceImpl namespaceImportService() {
+        ConfigsServiceImpl importService = new ConfigsServiceImpl(appAuthService, pluginService, namespacePluginService,
+                pluginHandleService, selectorService, ruleService, metaDataService, shenyuDictService, proxySelectorService,
+                discoveryService, discoveryUpstreamService, List.of(new PluginHandleDataConfigsExportImportHandler(pluginHandleService),
+                        new NamespacePluginDataConfigsExportImportHandler(namespacePluginService)));
+        ReflectionTestUtils.setField(importService, "maxEntrySize", MAX_ENTRY_SIZE);
+        ReflectionTestUtils.setField(importService, "maxTotalSize", MAX_TOTAL_SIZE);
+        ReflectionTestUtils.setField(importService, "maxEntryCount", MAX_ENTRY_COUNT);
+        return importService;
+    }
+
+    @Test
     public void testRuleBeforeSelectorInZipCannotBypassHandleValidation() {
         RuleMapper ruleMapper = mock(RuleMapper.class);
         SelectorMapper selectorMapper = mock(SelectorMapper.class);
         PluginMapper pluginMapper = mock(PluginMapper.class);
         RuleService ruleServiceImpl = new RuleServiceImpl(ruleMapper, mock(RuleConditionMapper.class),
-                selectorMapper, pluginMapper, mock(RuleEventPublisher.class), mock(ShenyuDictMapper.class), mock(DataPermissionChecker.class));
+                selectorMapper, pluginMapper, mock(RuleEventPublisher.class), mock(ShenyuDictMapper.class), mock(AgentGatewayImportMapper.class), mock(DataPermissionChecker.class),
+                mock(PluginDataPermissionChecker.class));
         ConfigsServiceImpl importService = new ConfigsServiceImpl(appAuthService, pluginService, namespacePluginService,
                 pluginHandleService, selectorService, ruleServiceImpl, metaDataService, shenyuDictService,
                 proxySelectorService, discoveryService, discoveryUpstreamService, Collections.emptyList());

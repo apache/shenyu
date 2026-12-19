@@ -17,8 +17,8 @@
 
 package org.apache.shenyu.plugin.websocket;
 
+import io.netty.handler.codec.http.websocketx.WebSocketClientHandshakeException;
 import org.apache.commons.collections4.CollectionUtils;
-import org.apache.commons.lang3.ObjectUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -26,6 +26,7 @@ import org.apache.shenyu.common.dto.convert.rule.impl.WebSocketRuleHandle;
 import org.apache.shenyu.common.enums.LoadBalanceEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
+import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
@@ -41,6 +42,9 @@ import org.apache.shenyu.plugin.websocket.handler.WebSocketPluginDataHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.server.reactive.ServerHttpRequest;
+import org.springframework.http.server.reactive.ServerHttpRequestDecorator;
 import org.springframework.lang.NonNull;
 import org.springframework.util.StringUtils;
 import org.springframework.web.reactive.socket.CloseStatus;
@@ -51,12 +55,17 @@ import org.springframework.web.reactive.socket.client.WebSocketClient;
 import org.springframework.web.reactive.socket.server.WebSocketService;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
+import reactor.netty.http.server.HttpServerRequest;
 
 import java.net.URI;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -67,6 +76,23 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
     private static final Logger LOG = LoggerFactory.getLogger(WebSocketPlugin.class);
 
     private static final String SEC_WEB_SOCKET_PROTOCOL = "Sec-WebSocket-Protocol";
+
+    // IANA-registered close codes added after RFC 6455.
+    private static final int SERVICE_RESTART_CLOSE_CODE = 1012;
+
+    private static final int TRY_AGAIN_LATER_CLOSE_CODE = 1013;
+
+    private static final int BAD_GATEWAY_CLOSE_CODE = 1014;
+
+    /**
+     * Load balancers that reserve the selected upstream's inflight count during selection.
+     * Keep this in one place: the plugin's gate and {@link InflightWebSocketHandler}'s release
+     * contract have to agree on exactly this set.
+     */
+    private static final Set<String> SELECTION_RESERVING_ALGORITHMS = Set.of(
+            LoadBalanceEnum.ADAPTIVE.getName(),
+            LoadBalanceEnum.P2C.getName(),
+            LoadBalanceEnum.SHORTEST_RESPONSE.getName());
 
     private final WebSocketClient webSocketClient;
 
@@ -108,15 +134,119 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
             LOG.debug("websocket upstream url: {}", toLogUrl(wsRequestUrl));
         }
         HttpHeaders headers = exchange.getRequest().getHeaders();
-        // The Mono returned by the WebSocket service completes when the upgrade handshake finishes; the
-        // proxied session then runs on its own subscription. The count therefore has to be attached to the
-        // handler, which is where the session actually lives, not to the handshake.
-        WebSocketHandler handler = new ShenyuWebSocketHandler(wsRequestUrl, this.webSocketClient,
-                filterHeaders(headers), buildWsProtocols(headers));
-        if (LoadBalanceEnum.LEAST_ACTIVITY.getName().equals(ruleHandle.getLoadBalance())) {
-            handler = new InflightWebSocketHandler(handler, upstream);
+        // Do not copy raw Sec-WebSocket-* headers. The client builds the upstream offer from
+        // the handler's parsed protocols, including an empty list when none were requested.
+        HttpHeaders filtered = filterHeaders(headers);
+        List<String> protocols = buildWsProtocols(headers);
+        // Validate the upstream selection before upgrading the client, then relay on that same connection.
+        WebSocketHandler upstreamHandler = withProtocols(protocols, proxy -> upgradeClient(exchange, proxy, protocols));
+        return startSession(upstream, ruleHandle, upstreamHandler, handler -> webSocketClient.execute(wsRequestUrl, filtered, handler))
+                .onErrorResume(WebSocketClientHandshakeException.class, error -> exchange.getResponse().isCommitted()
+                        ? Mono.error(error) : rejectHandshake(exchange));
+    }
+
+    private Mono<Void> startSession(final Upstream upstream, final WebSocketRuleHandle ruleHandle,
+                                    final WebSocketHandler handler, final Function<WebSocketHandler, Mono<Void>> handshake) {
+        final boolean selectionAlreadyReserved = SELECTION_RESERVING_ALGORITHMS.contains(ruleHandle.getLoadBalance());
+        if (LoadBalanceEnum.LEAST_ACTIVITY.getName().equals(ruleHandle.getLoadBalance()) || selectionAlreadyReserved) {
+            InflightWebSocketHandler inflightHandler = new InflightWebSocketHandler(handler, upstream, selectionAlreadyReserved);
+            Mono<Void> result = Mono.defer(() -> handshake.apply(inflightHandler));
+            if (selectionAlreadyReserved) {
+                // An upgrade can finish before its session. Release here only if the session never started.
+                return result.doFinally(signalType -> inflightHandler.releaseSelectionIfSessionDidNotStart());
+            }
+            return result;
         }
-        return this.webSocketService.handleRequest(exchange, handler);
+        return handshake.apply(handler);
+    }
+
+    private Mono<Void> upgradeClient(final ServerWebExchange exchange, final WebSocketSession proxy, final List<String> offered) {
+        String selected = proxy.getHandshakeInfo().getSubProtocol();
+        if (!matchesOffer(offered, selected)) {
+            return proxy.close(CloseStatus.PROTOCOL_ERROR).then(Mono.defer(() -> rejectHandshake(exchange)));
+        }
+        ServerWebExchange negotiated = offered.isEmpty() ? exchange : selectProtocol(exchange, selected);
+        List<String> agreed = offered.isEmpty() ? List.of() : List.of(selected);
+        // Reactor Netty subscribes to the upgraded session separately. Keep the upstream alive
+        // until the relay ends, even when handleRequest completes right after the handshake.
+        Sinks.Empty<Void> finished = Sinks.empty();
+        AtomicBoolean started = new AtomicBoolean();
+        WebSocketHandler downstream = withProtocols(agreed, session -> {
+            started.set(true);
+            Mono<Void> sessionFlow = Objects.equals(selected, session.getHandshakeInfo().getSubProtocol())
+                    ? trackedRelay(session, proxy)
+                    : Mono.when(session.close(CloseStatus.PROTOCOL_ERROR), proxy.close(CloseStatus.PROTOCOL_ERROR));
+            return sessionFlow.takeUntilOther(finished.asMono()).doFinally(signal -> finished.tryEmitEmpty());
+        });
+        return webSocketService.handleRequest(negotiated, downstream)
+                .then(Mono.defer(() -> started.get() ? finished.asMono() : proxy.close()))
+                .doFinally(signal -> finished.tryEmitEmpty());
+    }
+
+    private static boolean matchesOffer(final List<String> offered, final String selected) {
+        if (offered.isEmpty()) {
+            return Objects.isNull(selected);
+        }
+        return StringUtils.hasText(selected) && offered.contains(selected);
+    }
+
+    private ServerWebExchange selectProtocol(final ServerWebExchange exchange, final String selected) {
+        // Netty also checks the first native header line, independently of the Spring request.
+        ServerHttpRequest request = exchange.getRequest();
+        if (request.getHeaders().getOrEmpty(SEC_WEB_SOCKET_PROTOCOL).size() > 1
+                && ServerHttpRequestDecorator.getNativeRequest(request) instanceof HttpServerRequest nativeRequest) {
+            nativeRequest.requestHeaders().set(SEC_WEB_SOCKET_PROTOCOL, selected);
+        }
+        // Spring matches raw comma-separated values without trimming individual offers.
+        return exchange.mutate().request(builder -> builder.headers(headers -> headers.set(SEC_WEB_SOCKET_PROTOCOL, selected))).build();
+    }
+
+    private Mono<Void> rejectHandshake(final ServerWebExchange exchange) {
+        exchange.getResponse().setStatusCode(HttpStatus.BAD_GATEWAY);
+        return exchange.getResponse().setComplete();
+    }
+
+    private WebSocketHandler withProtocols(final List<String> protocols, final WebSocketHandler handler) {
+        return new WebSocketHandler() {
+
+            @NonNull
+            @Override
+            public List<String> getSubProtocols() {
+                return protocols;
+            }
+
+            @NonNull
+            @Override
+            public Mono<Void> handle(@NonNull final WebSocketSession session) {
+                return handler.handle(session);
+            }
+        };
+    }
+
+    private Mono<Void> trackedRelay(final WebSocketSession session, final WebSocketSession proxy) {
+        if (!GatewayRuntimeMetrics.isTrackingEnabled()) {
+            return relay(session, proxy);
+        }
+        // Count only subscribed relays. A handshake can finish before the sessions close.
+        return Mono.defer(() -> relay(session, proxy))
+                .doFirst(GatewayRuntimeMetrics::incrementWebSocketStreams)
+                .doFinally(signal -> GatewayRuntimeMetrics.decrementWebSocketStreams());
+    }
+
+    private Mono<Void> relay(final WebSocketSession session, final WebSocketSession proxySocketSession) {
+        // Use retain() for Reactor Netty
+        Mono<Void> proxySessionSend = proxySocketSession.send(session.receive().doOnNext(WebSocketMessage::retain));
+        Mono<Void> serverSessionSend = session.send(proxySocketSession.receive().doOnNext(WebSocketMessage::retain));
+        Mono<Void> messages = Mono.zip(proxySessionSend, serverSessionSend).then();
+        // Subscribe once to the relay. Stop waiting for new close signals when it ends,
+        // but let a close already in progress finish as part of this subscription.
+        return messages.publish(done -> Mono.when(propagateClose(proxySocketSession, session, done),
+                propagateClose(session, proxySocketSession, done), done));
+    }
+
+    private Mono<Void> propagateClose(final WebSocketSession source, final WebSocketSession target, final Mono<Void> done) {
+        return source.closeStatus().takeUntilOther(done).filter(status -> target.isOpen())
+                .map(WebSocketPlugin::adaptCloseStatus).flatMap(target::close);
     }
 
     private WebSocketRuleHandle buildRuleHandle(final RuleData rule) {
@@ -148,11 +278,7 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
     }
 
     private List<String> buildWsProtocols(final HttpHeaders headers) {
-        List<String> protocols = headers.get(SEC_WEB_SOCKET_PROTOCOL);
-        if (CollectionUtils.isEmpty(protocols)) {
-            return protocols;
-        }
-        return protocols.stream()
+        return headers.getOrEmpty(SEC_WEB_SOCKET_PROTOCOL).stream()
                 .flatMap(header -> Arrays.stream(StringUtils.commaDelimitedListToStringArray(header)))
                 .map(String::trim)
                 .collect(Collectors.toList());
@@ -170,7 +296,7 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
     }
 
     // see https://github.com/spring-cloud/spring-cloud-gateway/pull/2254
-    private static CloseStatus adaptCloseStatus(final CloseStatus closeStatus) {
+    static CloseStatus adaptCloseStatus(final CloseStatus closeStatus) {
         int code = closeStatus.getCode();
         if (code > 2999 && code < 5000) {
             return closeStatus;
@@ -185,6 +311,9 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
             case 1009:
             case 1010:
             case 1011:
+            case SERVICE_RESTART_CLOSE_CODE:
+            case TRY_AGAIN_LATER_CLOSE_CODE:
+            case BAD_GATEWAY_CLOSE_CODE:
                 return closeStatus;
             case 1004:
             // Should not be used in a close frame
@@ -195,12 +324,6 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
             case 1006:
             // Should not be used in a close frame
             // return CloseStatus.NO_CLOSE_FRAME;
-            case 1012:
-            // Not in RFC6455
-            // return CloseStatus.SERVICE_RESTARTED;
-            case 1013:
-            // Not in RFC6455
-            // return CloseStatus.SERVICE_OVERLOAD;
             case 1015:
             // Should not be used in a close frame
             // return CloseStatus.TLS_HANDSHAKE_FAILURE;
@@ -240,113 +363,90 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
     }
 
     /**
-     * Counts a proxied session against its upstream for least active selection.
+     * Keeps an upstream's outstanding-request count paired with the proxied session.
      *
-     * <p>The count is increased when the session starts and released when the handler's Mono terminates, which
-     * is when the session ends. It has to be attached here rather than to the Mono the plugin returns: that
-     * one completes as soon as the upgrade handshake is done.
+     * <p>Least active reserves when the session starts, because that algorithm does not reserve on selection.
+     * Adaptive, P2C and shortest response already reserved on selection, so this wrapper only releases that
+     * reservation: when the session ends, or when the handshake ends without a session. The count cannot be attached only to
+     * the Mono the plugin returns, because that one completes as soon as the upgrade handshake is done while
+     * the session keeps running.
      */
     private static final class InflightWebSocketHandler implements WebSocketHandler {
+
+        private static final int IDLE = 0;
+
+        private static final int SESSION_STARTED = 1;
+
+        private static final int RELEASED = 2;
 
         private final WebSocketHandler delegate;
 
         private final Upstream upstream;
 
-        InflightWebSocketHandler(final WebSocketHandler delegate, final Upstream upstream) {
+        private final boolean selectionAlreadyReserved;
+
+        private final AtomicInteger reservation = new AtomicInteger(IDLE);
+
+        InflightWebSocketHandler(final WebSocketHandler delegate, final Upstream upstream, final boolean selectionAlreadyReserved) {
             this.delegate = delegate;
             this.upstream = upstream;
+            this.selectionAlreadyReserved = selectionAlreadyReserved;
         }
 
         @NonNull
         @Override
         public Mono<Void> handle(@NonNull final WebSocketSession session) {
             return Mono.defer(() -> {
-                upstream.getInflight().incrementAndGet();
+                if (selectionAlreadyReserved) {
+                    reservation.compareAndSet(IDLE, SESSION_STARTED);
+                } else {
+                    upstream.getInflight().incrementAndGet();
+                }
                 Mono<Void> proxied;
                 try {
                     proxied = delegate.handle(session);
                 } catch (RuntimeException e) {
                     // A failure before the session starts must not leave the upstream reserved forever.
-                    upstream.getInflight().decrementAndGet();
+                    releaseReservation();
                     throw e;
                 }
                 if (Objects.isNull(proxied)) {
-                    upstream.getInflight().decrementAndGet();
+                    releaseReservation();
                     return Mono.empty();
                 }
-                return proxied.doFinally(signalType -> upstream.getInflight().decrementAndGet());
+                return proxied.doFinally(signalType -> releaseReservation());
             });
+        }
+
+        private void releaseSelectionIfSessionDidNotStart() {
+            if (reservation.compareAndSet(IDLE, RELEASED)) {
+                releaseInflight();
+            }
+        }
+
+        private void releaseReservation() {
+            if (!selectionAlreadyReserved) {
+                upstream.getInflight().decrementAndGet();
+                return;
+            }
+            int current;
+            do {
+                current = reservation.get();
+                if (current == RELEASED) {
+                    return;
+                }
+            } while (!reservation.compareAndSet(current, RELEASED));
+            releaseInflight();
+        }
+
+        private void releaseInflight() {
+            upstream.getInflight().updateAndGet(current -> current > 0 ? current - 1 : 0);
         }
 
         @NonNull
         @Override
         public List<String> getSubProtocols() {
             return delegate.getSubProtocols();
-        }
-    }
-
-    private static class ShenyuWebSocketHandler implements WebSocketHandler {
-
-        private final WebSocketClient client;
-
-        private final URI url;
-
-        private final HttpHeaders headers;
-
-        private final List<String> subProtocols;
-
-        /**
-         * Instantiates a new shenyu web socket handler.
-         *
-         * @param url       the url
-         * @param client    the client
-         * @param headers   the headers
-         * @param protocols the protocols
-         */
-        ShenyuWebSocketHandler(final URI url, final WebSocketClient client,
-                               final HttpHeaders headers,
-                               final List<String> protocols) {
-            this.client = client;
-            this.url = url;
-            this.headers = headers;
-            this.subProtocols = ObjectUtils.defaultIfNull(protocols, Collections.emptyList());
-        }
-
-        @NonNull
-        @Override
-        public List<String> getSubProtocols() {
-            return this.subProtocols;
-        }
-
-        @NonNull
-        @Override
-        public Mono<Void> handle(@NonNull final WebSocketSession session) {
-            // pass headers along so custom headers can be sent through
-            return client.execute(url, this.headers, new WebSocketHandler() {
-
-                @NonNull
-                @Override
-                public Mono<Void> handle(@NonNull final WebSocketSession proxySocketSession) {
-                    Mono<Void> serverClose = proxySocketSession.closeStatus().filter(it -> session.isOpen())
-                        .map(WebSocketPlugin::adaptCloseStatus).flatMap(session::close);
-                    Mono<Void> proxyClose = session.closeStatus().filter(it -> proxySocketSession.isOpen())
-                        .map(WebSocketPlugin::adaptCloseStatus).flatMap(proxySocketSession::close);
-                    // Use retain() for Reactor Netty
-                    Mono<Void> proxySessionSend = proxySocketSession
-                        .send(session.receive().doOnNext(WebSocketMessage::retain));
-                    Mono<Void> serverSessionSend = session.send(
-                        proxySocketSession.receive().doOnNext(WebSocketMessage::retain));
-                    // Ensure closeStatus from one propagates to the other
-                    Mono.when(serverClose, proxyClose).subscribe();
-                    return Mono.zip(proxySessionSend, serverSessionSend).then();
-                }
-
-                @NonNull
-                @Override
-                public List<String> getSubProtocols() {
-                    return ShenyuWebSocketHandler.this.subProtocols;
-                }
-            });
         }
     }
 }

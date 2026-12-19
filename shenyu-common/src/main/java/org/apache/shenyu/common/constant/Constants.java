@@ -134,6 +134,9 @@ public interface Constants {
      */
     String HTTP_TIME_OUT = "httpTimeOut";
 
+    /** Divide rule response-body idle timeout snapshot, in milliseconds. */
+    String STREAM_IDLE_TIMEOUT = "streamIdleTimeout";
+
     /**
      * The constant HTTP_POOL_GROUP: optional named upstream connection-pool group
      * chosen by the divide rule handle; absent means the default shared pool.
@@ -185,6 +188,11 @@ public interface Constants {
      * The constant HTTP_DOMAIN.
      */
     String HTTP_DOMAIN = "httpDomain";
+
+    /**
+     * Whether to preserve the raw query when building the upstream HTTP URI.
+     */
+    String PRESERVE_RAW_QUERY = "preserveRawQuery";
 
     /**
      * The constant RPC_PARAM_TRANSFORM.

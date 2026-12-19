@@ -20,7 +20,7 @@ docker save shenyu-examples-eureka:latest shenyu-examples-springcloud:latest | s
 
 # init kubernetes for mysql
 SHENYU_TESTCASE_DIR=$(dirname "$(dirname "$(dirname "$(dirname "$0")")")")
-bash "${SHENYU_TESTCASE_DIR}"/k8s/script/storage/storage_init_mysql.sh
+bash "${SHENYU_TESTCASE_DIR}"/k8s/script/storage/storage_init_mysql.sh || exit $?
 
 # init register center
 CUR_PATH=$(readlink -f "$(dirname "$0")")
