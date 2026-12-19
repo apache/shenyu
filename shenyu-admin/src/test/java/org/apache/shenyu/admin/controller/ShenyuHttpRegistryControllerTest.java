@@ -129,6 +129,7 @@ public final class ShenyuHttpRegistryControllerTest {
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk())
                 .andExpect(content().string(ShenyuResultMessage.SUCCESS));
+        verify(machineAccessPolicy).requireRegister(null);
         assertPublishedRequest(ApiDocRegisterDTO.class, request);
     }
 

@@ -117,8 +117,11 @@ No fields are designated deprecated in this initial contract.
 - `ext` is a JSON-encoded string. Its `ApiExt` model has string fields `protocol`,
   `host`, `serviceName`, `methodName`, `parameterTypes`, `rpcExt`, integer `port`,
   and boolean `addPrefixed` (missing defaults to false).
-- The existing API-doc wire model has no namespace field. An unknown namespace
-  property must not be treated as a new namespace-scoping contract in v1.
+- In v1, `ApiDocRegisterDTO` has no `namespaceId` field, so the controller
+  publishes the DTO without adding one. When machine access checks are enabled,
+  Admin checks registration permission and membership in the default namespace
+  (`Constants.SYS_DEFAULT_NAMESPACE_ID`). Sending an extra `namespaceId` property
+  cannot select a different namespace.
 - Missing reference fields, including `eventType`, remain null. Unlike URI events,
   the API-doc service requires an explicit event; it has no `REGISTER` default.
 

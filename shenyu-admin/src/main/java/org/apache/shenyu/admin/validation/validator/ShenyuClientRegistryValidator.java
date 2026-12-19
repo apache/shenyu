@@ -32,6 +32,10 @@ import java.util.Objects;
  */
 public final class ShenyuClientRegistryValidator implements Validator {
 
+    private static final String RPC_TYPE = "rpcType";
+
+    private static final String CONTEXT_PATH = "contextPath";
+
     @Override
     public boolean supports(final Class<?> clazz) {
         return MetaDataRegisterDTO.class.isAssignableFrom(clazz)
@@ -59,23 +63,23 @@ public final class ShenyuClientRegistryValidator implements Validator {
     private void validateMetadata(final MetaDataRegisterDTO target, final Errors errors, final String prefix) {
         rejectIfBlank(errors, prefix + "appName", target.getAppName());
         rejectIfBlank(errors, prefix + "path", target.getPath());
-        rejectIfBlank(errors, prefix + "rpcType", target.getRpcType());
-        rejectIfPresentBlank(errors, prefix + "contextPath", target.getContextPath());
+        rejectIfBlank(errors, prefix + RPC_TYPE, target.getRpcType());
+        rejectIfPresentBlank(errors, prefix + CONTEXT_PATH, target.getContextPath());
         rejectIfPresentBlank(errors, prefix + "ruleName", target.getRuleName());
         rejectIfPresentBlank(errors, prefix + "host", target.getHost());
     }
 
     private void validateUri(final URIRegisterDTO target, final Errors errors) {
         rejectIfBlank(errors, "appName", target.getAppName());
-        rejectIfBlank(errors, "rpcType", target.getRpcType());
-        rejectIfPresentBlank(errors, "contextPath", target.getContextPath());
+        rejectIfBlank(errors, RPC_TYPE, target.getRpcType());
+        rejectIfPresentBlank(errors, CONTEXT_PATH, target.getContextPath());
         rejectIfPresentBlank(errors, "host", target.getHost());
     }
 
     private void validateApiDoc(final ApiDocRegisterDTO target, final Errors errors) {
-        rejectIfBlank(errors, "contextPath", target.getContextPath());
+        rejectIfBlank(errors, CONTEXT_PATH, target.getContextPath());
         rejectIfBlank(errors, "apiPath", target.getApiPath());
-        rejectIfBlank(errors, "rpcType", target.getRpcType());
+        rejectIfBlank(errors, RPC_TYPE, target.getRpcType());
         rejectIfNull(errors, "httpMethod", target.getHttpMethod());
         rejectIfNull(errors, "eventType", target.getEventType());
     }

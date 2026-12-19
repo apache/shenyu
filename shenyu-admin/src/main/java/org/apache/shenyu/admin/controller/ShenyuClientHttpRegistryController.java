@@ -20,6 +20,7 @@ package org.apache.shenyu.admin.controller;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
 
+import org.apache.shenyu.admin.exception.ExceptionHandlers;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
 import org.apache.shenyu.admin.model.vo.NamespaceVO;
 import org.apache.shenyu.admin.register.ShenyuClientServerRegisterPublisher;
@@ -47,7 +48,6 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Objects;
-import java.util.stream.Collectors;
 
 /**
  * The type shenyu client controller.
@@ -87,10 +87,7 @@ public class ShenyuClientHttpRegistryController {
     @ExceptionHandler(MethodArgumentNotValidException.class)
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     public ShenyuAdminResult handleInvalidRegistration(final MethodArgumentNotValidException exception) {
-        String message = exception.getBindingResult().getFieldErrors().stream()
-                .map(error -> error.getField() + ": " + error.getDefaultMessage())
-                .collect(Collectors.joining("| "));
-        return ShenyuAdminResult.error(String.format("Request error! invalid argument [%s]", message));
+        return ShenyuAdminResult.error(ExceptionHandlers.formatValidationError(exception.getBindingResult()));
     }
 
     /**

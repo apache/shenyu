@@ -116,8 +116,9 @@ does not guarantee that downstream registration can create a usable route.
 Metadata, URI, discovery-config, MCP and offline controllers replace a null namespaceId
 with the default namespace ID 649330b6-c2d7-4edc-be8e-8a54df9eb385. Empty strings
 are distinct from null at the controller; downstream services can normalize further.
-API-doc and heartbeat do not share that controller normalization. Always send an
-explicit valid namespace for nondefault deployments, including nested MCP metadata.
+Heartbeat skips this normalization. For nondefault deployments, send an explicit
+namespace wherever the protocol supports it, including nested MCP metadata.
+[API documents](#api-documents) have no namespace field in v1.
 
 ### Metadata
 
@@ -239,9 +240,13 @@ has contextPath, apiPath, consume, produce, version, rpcType, ext, apiOwner, api
 and document (strings); httpMethod, state and apiSource (integers); eventType (enum);
 and tags (array of strings). apiPath/contextPath and rpcType identify the described
 endpoint. Preserve numeric method/state/source codes and the existing document/ext
-format. This DTO does not contain namespaceId; adding it is a protocol change to
-review with API ownership, not an assumed existing capability. An import source
-label does not imply the receiver implements that importer.
+format. An import source label does not imply the receiver implements that importer.
+
+The v1 DTO has no `namespaceId` field to populate. The controller passes `null` to
+`MachineAccessPolicy.requireRegister` before publishing the DTO. When machine access
+checks are enabled, Admin verifies registration permission and resolves that
+`null` to `Constants.SYS_DEFAULT_NAMESPACE_ID` for the membership check. Supporting
+a client-selected namespace would require a protocol change.
 
 ### MCP registration
 
