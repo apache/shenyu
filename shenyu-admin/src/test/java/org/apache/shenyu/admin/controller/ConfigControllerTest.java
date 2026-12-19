@@ -17,8 +17,10 @@
 
 package org.apache.shenyu.admin.controller;
 
+import org.apache.shenyu.admin.exception.ShenyuAdminException;
 import org.apache.shenyu.admin.listener.http.HttpLongPollingDataChangedListener;
 import org.apache.shenyu.admin.model.vo.NamespaceVO;
+import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.service.NamespaceService;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.dto.ConfigData;
@@ -45,6 +47,7 @@ import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.core.Is.is;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -69,6 +72,9 @@ public final class ConfigControllerTest {
     @Mock
     private NamespaceService namespaceService;
 
+    @Mock
+    private MachineAccessPolicy machineAccessPolicy;
+
     @BeforeEach
     public void setUp() {
         this.mockMvc = MockMvcBuilders.standaloneSetup(configController).build();
@@ -79,7 +85,7 @@ public final class ConfigControllerTest {
         // Configure HttpLongPollingDataChangedListener.fetchConfig(...).
         final ConfigData<?> configData = new ConfigData<>("md5-value1", 0L, Collections.emptyList());
         final NamespaceVO namespaceVO = new NamespaceVO();
-        doReturn(configData).when(mockLongPollingListener).fetchConfig(ConfigGroupEnum.APP_AUTH, SYS_DEFAULT_NAMESPACE_ID);
+        doReturn(configData).when(mockLongPollingListener).fetchConfig(ConfigGroupEnum.APP_AUTH, SYS_DEFAULT_NAMESPACE_ID, null);
         doReturn(namespaceVO).when(namespaceService).findByNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
         // Run the test
         final MockHttpServletResponse response = mockMvc.perform(get("/configs/fetch")
@@ -93,6 +99,21 @@ public final class ConfigControllerTest {
 
         // Verify the results
         assertThat(response.getStatus()).isEqualTo(HttpStatus.OK.value());
+        verify(machineAccessPolicy).requireSync(SYS_DEFAULT_NAMESPACE_ID);
+    }
+
+    @Test
+    public void testFetchConfigsRejectsNonMemberCaller() throws Exception {
+        doReturn(new NamespaceVO()).when(namespaceService).findByNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        org.mockito.Mockito.doThrow(new ShenyuAdminException("Machine auth check failed"))
+                .when(machineAccessPolicy).requireSync(SYS_DEFAULT_NAMESPACE_ID);
+        assertThat(org.junit.jupiter.api.Assertions.assertThrows(jakarta.servlet.ServletException.class,
+                () -> mockMvc.perform(get("/configs/fetch")
+                        .param("groupKeys", new String[]{ConfigGroupEnum.APP_AUTH.toString()})
+                        .param("namespaceId", SYS_DEFAULT_NAMESPACE_ID)
+                        .accept(MediaType.APPLICATION_JSON))).getCause()).isInstanceOf(ShenyuAdminException.class);
+        verify(mockLongPollingListener, org.mockito.Mockito.never())
+                .fetchConfig(any(ConfigGroupEnum.class), any(String.class), nullable(String.class));
     }
 
     @Test
@@ -105,5 +126,6 @@ public final class ConfigControllerTest {
         // Verify the results
         assertThat(response.getStatus()).isEqualTo(HttpStatus.OK.value());
         verify(mockLongPollingListener).doLongPolling(any(HttpServletRequest.class), any(HttpServletResponse.class));
+        verify(machineAccessPolicy).requireSync(null);
     }
 }

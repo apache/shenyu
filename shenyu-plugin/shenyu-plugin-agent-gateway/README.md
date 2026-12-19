@@ -95,6 +95,7 @@ equal the nonblank `sub` claim. It reads these dedicated, verified claims:
 | `tenant_id` | Nonblank tenant string. Only an absent claim can use explicit `default-tenant`; null/invalid values are rejected. Startup requires exactly one of `tenant-claim-required: true` or `default-tenant`, so missing-tenant behavior is an explicit deployment policy. |
 | `tool_grants` | Optional array of exact tool names; absence grants nothing. Generic OAuth scopes/roles are not implicitly MCP permissions. |
 | `tool_denies` | Optional array of exact tool names; deny takes precedence over grant. |
+| `resource_grants` | Optional array of exact resource definition names, including `server.name` for remote resources; intersected with `allowedResources`. |
 
 For example, signed claims `"tool_grants":["orders.lookup","inventory.lookup"]`
 and `"tool_denies":["inventory.lookup"]` grant only `orders.lookup`, still
@@ -124,6 +125,111 @@ The tenant is available to a provider through the request-local Reactor
 MCP calls. The bridge neither logs credentials/claims nor owns SDK/key lifecycles.
 Cross-request context/event unification and additional authentication adapters
 remain separate work.
+
+### Explicit resource grants in built-in adapters
+
+Resource permissions are separate from tools. All built-in adapters default to
+an empty resource grant set; neither `tool_grants`, generic scopes/roles, request
+headers, arguments nor `_meta` grant resources. The effective set is the exact
+intersection of the verified identity's resource grants and rule
+`allowedResources`, shared by `resources/list`, `resources/templates/list` and
+`resources/read`. Grants name definitions, not URIs or URI-template expansions.
+For example, `local_status` names a local provider and `orders.status` names the
+upstream `status` resource exposed by configured server `orders`.
+
+Use only one security adapter. The JWT bridge above accepts the following
+**verified** JWT claims (the Resource Server still owns token verification):
+
+```json
+{
+  "iss": "https://issuer.example",
+  "aud": ["mcp"],
+  "sub": "service",
+  "tenant_id": "tenant-a",
+  "tool_grants": ["orders.lookup"],
+  "tool_denies": [],
+  "resource_grants": ["local_status", "local_record", "orders.status"]
+}
+```
+
+Key Auth uses an explicit deployment-owned binding to the authenticated rule,
+not the API key or caller-supplied identity headers:
+
+```yaml
+shenyu:
+  plugins:
+    agent:
+      gateway:
+        enabled: true
+        security:
+          key-auth:
+            enabled: true
+            bindings:
+              - namespace-id: production
+                selector-id: service-selector
+                rule-id: service-rule
+                tenant: tenant-a
+                subject: service
+                tool-grants: [orders.lookup]
+                tool-denials: []
+                resource-grants: [local_status, local_record, orders.status]
+```
+
+The Principal adapter supports the same `resource_grants` array from trusted
+JWT, introspection or OAuth2-login attributes, subject to its configured source
+and authority checks. Optionally map an exact verified scope explicitly:
+
+```yaml
+shenyu:
+  plugins:
+    agent:
+      gateway:
+        enabled: true
+        security:
+          principal:
+            enabled: true
+            source: jwt
+            issuer: https://issuer.example
+            audience: mcp
+            scope-mappings:
+              - scope: inventory:read
+                tool-grants: [orders.lookup]
+                resource-grants: [local_status, local_record, orders.status]
+```
+
+For this Principal example the authenticated claims include `sub: service`,
+`tenant_id: tenant-a`, the configured issuer/audience and `scope: inventory:read`.
+For `opaque-token`, configure the same issuer/audience checks and obtain these
+attributes from the trusted introspector. For `oauth2-login`, select that source
+and configure `registration-id` instead of issuer/audience; only attributes from
+that authenticated registration are used. An explicit `default-tenant` may fill
+an absent tenant claim, never a malformed one. Unmapped scopes grant nothing.
+
+Each example also requires registered providers/catalog entries and a separate
+Agent Gateway rule, for example:
+
+```json
+{
+  "trafficType": "mcp",
+  "mcp": {
+    "allowedTools": ["orders.lookup"],
+    "allowedResources": ["local_status", "local_record", "orders.status"],
+    "responseMode": "json"
+  }
+}
+```
+
+`local_record` may name a template such as `record://items/{id}`; authorization
+uses `local_record`, not `record://items/42`. Remote permission names keep their
+`server.name` prefix; use the catalog's canonical `mcp-resource://` URI for reads.
+Resource grant arrays are limited to 1,024 entries and names to 256 characters,
+using the resource definition name validation (including namespaced names), with
+no controls, surrounding whitespace, blank names or wildcard `*`. Malformed
+explicit claims reject the identity as a whole; malformed bindings/scope mappings
+fail startup. Collections are copied into immutable snapshots so later policy
+bean mutation, concurrent identities and subscription reuse cannot mutate grants.
+Tool denial precedence, legacy identity constructors and custom resolvers are
+unchanged. Resource access still requires the independent rule intersection.
 
 ## Rule handle
 
@@ -219,7 +325,7 @@ These behaviors apply only after an enabled, continued MCP rule matches. The
 plugin does not expose a universal `/mcp` path. Unmatched or disabled traffic,
 LLM rules and independently routed legacy MCP traffic keep their existing chain.
 An initialization-based client must use a separately configured legacy endpoint
-or an explicit client adapter; this entry does not make SDK 0.17.0 interoperable
+or an explicit client adapter. Upgrading the SDK alone does not provide interoperability
 with the newer wire contract. The remote aggregation adapter connects to the
 fixed older outbound contract described below; it does not relax inbound checks
 or provide arbitrary protocol-version negotiation.
@@ -478,10 +584,12 @@ an explicit successful update. Old in-flight calls retain their captured version
 removing a credential file alone does not revoke already captured leases.
 Disable/removal withdraws new remote access immediately, including an in-progress
 candidate. Queue overflow also withdraws access and requires an explicit valid refresh.
-Cleanup failures remain quarantined and prevent further allocation; shutdown reports failure.
-Closed catalogs, overlapping refresh reservations, exhausted generation budgets
-and quarantined cleanup all reject reservation with the same sanitized
-catalog-unavailable exception. Superseded updates allocate no generation or client.
+An endpoint cleanup failure is isolated to that client instance: it cannot be reused,
+but it does not permanently block an unrelated replacement generation. Shutdown still
+reports the failed cleanup and does not claim false success. Closed catalogs,
+overlapping refresh reservations and exhausted generation budgets reject reservation
+with the same sanitized catalog-unavailable exception. Superseded updates allocate no
+generation or client.
 Failure diagnostics belong to the latest control-event revision; a newer event
 clears the superseded failure even when the older event exits without publication.
 An empty failure field does not mean ready: check the current generation too.
@@ -499,9 +607,75 @@ pagination/call, opt-in resource pagination/read and JSON or a single final SSE 
 recovery, OAuth, Tasks or nonempty request `_meta` delegation, nor change the inbound
 version. Conservative limits retained from verified experiments: 8 Servers, 4 pages
 per Server, 16 remote tools, 8 KiB request/response, 64 in-flight requests per client,
-5-second directory update and 2-second session DELETE completion. The trusted
+5-second directory update, a 5-minute outbound idle threshold, and 2-second session
+DELETE completion. The trusted
 request deadline bounds the individual HTTP future; cancellation does not promise
 remote business rollback, termination of arbitrary backend code or stopped billing.
+
+### Outbound session recovery
+
+The request-owned adapter remembers the optional `MCP-Session-Id` returned by the older
+remote contract. If a request carrying that ID receives HTTP 404, only that client's
+current session binding is invalidated; a stateless target receiving 404 remains an
+ordinary upstream error and is never assigned an invented session ID. The failed
+logical `tools/call` is not replayed. Agent Gateway returns HTTP 502 / JSON-RPC
+`-32026` with an unknown-outcome error, because the remote side effect may already
+have happened. The next eligible operation performs a fresh initialize/initialized
+handshake; concurrent expiry observations issue their own requests only once and
+coalesce on cleanup/reinitialization work.
+
+A transient handshake transport failure, timeout, HTTP 408/425/429 or 5xx fails
+the current operation but is not cached for later operations. Concurrent later
+operations share one recovery attempt. If initialize already allocated a session,
+only its initialized notification is retried; a new session is not allocated.
+Protocol-invalid responses and other HTTP rejections remain cached until the
+client is replaced. Failed business requests are never replayed by recovery.
+
+An idle session is reclaimed before its next use after five minutes. Its bounded
+DELETE is shared by concurrent operations with at most two attempts per abandoned
+binding during normal traffic. Exhausting one binding's budget does not disable
+idle expiry for its replacement. The client keeps only the most recently exhausted
+binding for shutdown. Earlier exhausted sessions depend on remote expiry.
+The per-client `exhaustedCleanupCount()` diagnostic is available only to direct
+callers holding a `RequestScopedMcpClient` instance. Catalog-level diagnostics
+expose whole-client cleanup failures. Shutdown attempts each distinct active,
+pending and retained binding. Concurrent shutdown subscribers share
+an attempt, and a failed shutdown can be retried. HTTP 404 during cleanup is accepted
+because the remote session may already be gone. No request context or Agent identity
+is attached to recovery requests.
+
+The caller's remaining deadline bounds readiness, including cleanup and recovery.
+Before any recovery handshake, the adapter checks its catalog generation guard;
+withdrawn configurations cannot create a session with captured credentials. Safe
+directory/read failures use the catalog-unavailable response rather than claiming
+an unknown mutating tool outcome.
+
+Failed endpoint cleanup is retried once, then retained in an identity-based quarantine
+visible in client diagnostics. New allocation stops at the quarantine budget;
+shutdown retries retained endpoints and reports only unresolved cleanup failures.
+Historical failure diagnostics remain bounded and do not permanently poison a later
+successful shutdown. This is outbound recovery only; it does not add a cap or idle TTL
+to the legacy SDK servlet's inbound session store.
+
+The MCP SDK `0.18.3` Streamable HTTP servlet transport looks up sessions in a
+local map and returns HTTP 404 for an unknown `MCP-Session-Id` on a session-bound
+POST. This behavior belongs to the SDK servlet. The legacy ShenYu WebFlux
+transport has its own session lifecycle. Deployments are currently
+expected to route one outbound target to one compatible remote instance (or a backend
+that owns replicated session state). Sticky multi-replica routing, remote-server TTL
+and maximum-session behavior are deployment properties and must be documented by the
+operator; the gateway does not assume affinity or a session store.
+
+### Legacy inbound session acceptance boundary
+
+The ShenYu WebFlux Streamable HTTP and SSE providers support separate per-replica
+session limits and idle expiry under `shenyu.plugins.mcp.server.session` (#8469).
+Both limits default to disabled. A positive `max-sessions` requires a positive
+`idle-timeout`. See the [MCP Server configuration](../shenyu-plugin-mcp-server/README.md)
+for sweep timing, capacity and admission behavior. Pending SSE output bounds and
+slow-consumer termination are separate from healthy-session idle expiry.
+These settings do not apply to the SDK servlet or provide distributed session
+routing. Use a single replica or arrange session affinity externally.
 
 ## Resource aggregation
 
@@ -624,6 +798,217 @@ remain available with exact-name collision rejection. Custom plugin chains must
 explicitly implement `fork()`; unsupported chains fail closed for HTTP invocation
 without changing ordinary traffic. Dynamic Java/JAR loading, OTel, Token accounting,
 field mapping, prompts/resources and model fallback are outside this feature.
+
+### Delegating an identity to a protected HTTP route
+
+A grant for `orders.lookup` lets a caller execute the tool. The orders API owns
+the decision to release each record. In this example it accepts an assertion
+issued by the gateway and checks **both** the authenticated tenant and subject
+against the owner of the requested order. The client supplies only the order ID.
+
+**Set up the two trust stores.** In a fresh local directory, generate an Ed25519
+key and a versioned gateway credential file. The backend receives only
+`orders-public.pem`. Mount `credentials/` read-only for the gateway and restrict
+write access to the operator. Use a protected transport to the backend in a
+deployment. The loopback HTTP example below runs all services on one host.
+
+```sh
+umask 077
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install 'PyJWT[crypto]>=2.10,<3'
+python - <<'PY'
+import base64, json
+from pathlib import Path
+from cryptography.hazmat.primitives import serialization as s
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+key = Ed25519PrivateKey.generate()
+directory = Path("credentials/orders")
+directory.mkdir(parents=True)
+(directory / "v1.json").write_text(json.dumps({
+    "issuer": "shenyu-orders", "credentialRef": "orders", "credentialVersion": "v1",
+    "tool": "orders.lookup", "method": "GET", "path": "/api/orders/lookup",
+    "audience": "orders-api", "allowedScopes": ["orders.read"],
+    "privateKeyPkcs8Base64": base64.b64encode(key.private_bytes(
+        s.Encoding.DER, s.PrivateFormat.PKCS8, s.NoEncryption())).decode("ascii")
+}))
+Path("orders-public.pem").write_bytes(key.public_key().public_bytes(
+    s.Encoding.PEM, s.PublicFormat.SubjectPublicKeyInfo))
+PY
+export ORDERS_CREDENTIALS_DIR="$PWD/credentials"
+```
+
+**Start the protected backend.** Save this as `orders.py` alongside the public
+key and run `python orders.py` in the virtual environment. It pins the algorithm,
+key ID, public key, issuer and audience, checks the signed route, scope and
+validity window, then authorizes the individual record.
+
+```python
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+import jwt
+
+public_key = Path("orders-public.pem").read_bytes()
+owners = {"A": ("tenant-a", "alice"), "B": ("tenant-b", "bob")}
+route = "/api/orders/lookup"
+
+class Orders(BaseHTTPRequestHandler):
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path != route:
+            return self.send_error(404)
+        try:
+            headers = self.headers.get_all("Authorization", [])
+            if len(headers) != 1 or not headers[0].startswith("Bearer "):
+                raise ValueError()
+            token = headers[0][7:]
+            if jwt.get_unverified_header(token).get("kid") != "orders:v1":
+                raise ValueError()
+            claims = jwt.decode(token, public_key, algorithms=["EdDSA"],
+                                issuer="shenyu-orders", audience="orders-api",
+                                options={"require": ["iat", "nbf", "exp", "jti", "sub", "tenant",
+                                                     "aud", "iss", "scope", "tool", "route"]})
+            if (claims["route"] != "GET " + route or claims["tool"] != "orders.lookup"
+                    or "orders.read" not in claims["scope"].split()):
+                raise ValueError()
+        except (jwt.PyJWTError, ValueError, AttributeError, TypeError):
+            return self.send_error(401)
+        ids = parse_qs(url.query).get("id", [])
+        if len(ids) != 1 or owners.get(ids[0]) != (claims["tenant"], claims["sub"]):
+            return self.send_error(403)
+        body = json.dumps({"orderId": ids[0]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("127.0.0.1", 8181), Orders).serve_forever()
+```
+
+**Configure the gateway.** Install the Agent Gateway, key-auth, Divide, URI,
+HTTP client and response plugins. In Admin, match `/agent` with a key-auth rule
+whose handle uses `keyName: X-Api-Key` and a locally chosen secret `key`. Bind
+that rule's actual namespace, selector and rule IDs in the gateway application.
+Point a Divide selector for `/api/orders/lookup` at the single HTTP upstream
+`127.0.0.1:8181` and enable a matching Divide rule. Keep the full path through
+URI construction. Configure the ordinary route's security plugins as required.
+
+```yaml
+shenyu:
+  plugins:
+    agent:
+      gateway:
+        enabled: true
+        delegation:
+          http:
+            enabled: true
+            credentials-directory: ${ORDERS_CREDENTIALS_DIR}
+        security:
+          key-auth:
+            enabled: true
+            bindings:
+              - namespace-id: ${KEYAUTH_NAMESPACE_ID}
+                selector-id: ${KEYAUTH_SELECTOR_ID}
+                rule-id: ${KEYAUTH_RULE_ID}
+                tenant: tenant-a
+                subject: alice
+                tool-grants: [orders.lookup]
+```
+
+Apply this handle to the Agent Gateway rule for `/agent` and enable
+`continued` on its selector.
+
+```json
+{
+  "trafficType": "mcp",
+  "mcp": {
+    "allowedTools": ["orders.lookup"],
+    "responseMode": "json",
+    "httpTools": {
+      "orders.lookup": {
+        "description": "Look up one order",
+        "inputSchema": {
+          "type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]
+        },
+        "requestConfig": {
+          "requestTemplate": {"method": "GET", "url": "/api/orders/lookup"},
+          "argsPosition": {"id": "query"}
+        },
+        "identityDelegation": {
+          "audience": "orders-api", "scopes": ["orders.read"], "ttlSeconds": 30,
+          "credentialRef": "orders", "credentialVersion": "v1", "requireTenant": true
+        }
+      }
+    }
+  }
+}
+```
+
+Set `ORDERS_API_KEY` to the inbound key configured in Admin and call the tool.
+Order `A` returns `structuredContent.body.orderId`. Changing the argument to
+`B` produces a tool error for the same authenticated caller.
+
+```sh
+curl -sS http://127.0.0.1:9195/agent \
+  -H "X-Api-Key: $ORDERS_API_KEY" -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2026-07-28' \
+  -H 'Mcp-Method: tools/call' -H 'Mcp-Name: orders.lookup' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"orders.lookup",
+    "arguments":{"id":"A"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+    "io.modelcontextprotocol/clientCapabilities":{}}}}'
+```
+
+**Policy and lifecycle.** Delegation is opt-in per HTTP tool. The built-in
+file signer also requires the deployment flag and an existing credential
+directory. An application can supply its own `AgentHttpIdentityDelegator`.
+A configured tool without a signer fails closed. Regular tools continue to
+receive isolated child requests. Only the child carries the new bearer
+assertion, and downstream route authentication still runs.
+
+| Rule field | Accepted values |
+| --- | --- |
+| `audience` | 1–256 ASCII letters, digits or `._:/-` |
+| `scopes` | 1–16 unique strings of 1–64 ASCII letters, digits or `_.:/-` |
+| `ttlSeconds` | Integer 1–300, default 30 |
+| `credentialRef` / `credentialVersion` | 1–64 ASCII letters, digits, underscores or hyphens. The version also permits dots. |
+| `requireTenant` | Boolean, default true. When false, an identity with no tenant produces an assertion with no tenant claim. |
+
+The signer reads `<credentialRef>/<credentialVersion>.json` for each call.
+The file pins the exact tool, method, route, audience and allowed scopes.
+Additional claims are `jti` (fresh UUID) and `policy_version` (rule ID and
+configuration generation, joined by a colon). Expiry is bounded by the tool
+TTL, remaining call deadline and optional key `expiresAt` (ISO-8601 instant).
+Use an atomic file replacement when rotating or setting `"revoked": true`.
+Removal and revocation stop new issuance. An already delivered bearer remains
+usable until expiry while its public key is trusted. Removing that public key
+from backend trust prevents further acceptance. Install the new public key
+before selecting its credential version in the tool rule.
+
+Divide selects the upstream for the admitted route. The gateway binds that
+selection for the invocation and checks the final request before HTTP dispatch.
+Configure every selectable replica and canary for that route to serve the stated
+audience. The operator owns that route-to-audience mapping. A synced policy
+change or removal before dispatch rejects the pending delegated call.
+An expired acquisition returns HTTP 504 / JSON-RPC `-32025`. Other delegation
+failures return HTTP 424 / JSON-RPC `-32026` with a bounded `error.data.reason`
+such as `TENANT_MISSING`, `KEY_UNAVAILABLE`,
+`REVOKED_OR_EXPIRED` or `TARGET_MISMATCH`. The gateway does not retry the
+delegated business request. Its built-in HTTP transports disable automatic
+redirects and connection retries for the call. A custom transport must enforce
+the same target and single-attempt contract. Cancellation cannot undo work a
+backend has already performed. Default metrics and error diagnostics use bounded categories.
+The separately enabled invocation audit sink follows its existing identity
+retention policy. See [invocation audit](../../docs/agent-invocation-audit.md).
+
+**Remote MCP.** The remote catalog continues to use its configured fixed
+service credentials. Supporting delegated identity there requires an explicit
+binding to the remote MCP server and tool, a compatible credential adapter
+and a verifier at that target.
 
 ## Optional structuredContent field deletion
 

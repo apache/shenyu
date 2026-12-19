@@ -21,6 +21,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
 import org.apache.shenyu.admin.mapper.PluginMapper;
+import org.apache.shenyu.admin.mapper.SelectorMapper;
 import org.apache.shenyu.admin.model.entity.MetaDataDO;
 import org.apache.shenyu.admin.model.entity.PluginDO;
 import org.apache.shenyu.admin.model.entity.SelectorDO;
@@ -95,6 +96,9 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
 
     @Mock
     private SelectorService selectorService;
+
+    @Mock
+    private SelectorMapper selectorMapper;
 
     @Mock
     private DiscoveryUpstreamService discoveryUpstreamService;
@@ -461,7 +465,7 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
     }
 
     private void stubDoRegisterURIPath(final SelectorDO selectorDO) {
-        when(selectorService.findByNameAndPluginNameAndNamespaceIdForUpdate(anyString(), anyString(), anyString())).thenReturn(selectorDO);
+        when(selectorMapper.findByNameAndPluginNameAndNamespaceIdForUpdate(anyString(), anyString(), anyString())).thenReturn(selectorDO);
         when(pluginMapper.selectByName(anyString())).thenReturn(PluginDO.builder().id("p1").name("divide").build());
         when(namespacePluginRelMapper.selectByPluginIdAndNamespaceId(anyString(), anyString())).thenReturn(new NamespacePluginVO());
         when(selectorService.buildByNameAndPluginNameAndNamespaceId(anyString(), anyString(), anyString())).thenReturn(new SelectorData());

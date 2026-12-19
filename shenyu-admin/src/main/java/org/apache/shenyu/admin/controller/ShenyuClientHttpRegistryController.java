@@ -23,6 +23,7 @@ import jakarta.validation.Valid;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
 import org.apache.shenyu.admin.model.vo.NamespaceVO;
 import org.apache.shenyu.admin.register.ShenyuClientServerRegisterPublisher;
+import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.service.NamespaceService;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.validation.validator.ShenyuClientRegistryValidator;
@@ -64,6 +65,9 @@ public class ShenyuClientHttpRegistryController {
     @Resource
     private RegistrationFencingGuard registrationFencingGuard;
 
+    @Resource
+    private MachineAccessPolicy machineAccessPolicy;
+
     /**
      * Registers HTTP request validation without adding framework dependencies to protocol DTOs.
      *
@@ -102,6 +106,7 @@ public class ShenyuClientHttpRegistryController {
         if (Objects.isNull(metaDataRegisterDTO.getNamespaceId())) {
             metaDataRegisterDTO.setNamespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID);
         }
+        machineAccessPolicy.requireRegister(metaDataRegisterDTO.getNamespaceId());
         publisher.publish(metaDataRegisterDTO);
         return RegistrationProtocol.SUCCESS;
     }
@@ -118,6 +123,7 @@ public class ShenyuClientHttpRegistryController {
         if (Objects.isNull(uriRegisterDTO.getNamespaceId())) {
             uriRegisterDTO.setNamespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID);
         }
+        machineAccessPolicy.requireRegister(uriRegisterDTO.getNamespaceId());
         if (Objects.nonNull(registrationFencingGuard)) {
             registrationFencingGuard.assertLegacyUriWriteByAddress(uriRegisterDTO.getNamespaceId(), uriRegisterDTO.getHost(), uriRegisterDTO.getPort());
         }
@@ -134,6 +140,8 @@ public class ShenyuClientHttpRegistryController {
     @PostMapping(RegistrationProtocol.API_DOC_PATH)
     @ResponseBody
     public String registerApiDoc(@RequestBody @Valid final ApiDocRegisterDTO apiDocRegisterDTO) {
+        // the api doc payload carries no namespaceId; the call is scoped to the default namespace
+        machineAccessPolicy.requireRegister(null);
         publisher.publish(apiDocRegisterDTO);
         return RegistrationProtocol.SUCCESS;
     }
@@ -150,6 +158,7 @@ public class ShenyuClientHttpRegistryController {
         if (Objects.isNull(discoveryConfigRegisterDTO.getNamespaceId())) {
             discoveryConfigRegisterDTO.setNamespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID);
         }
+        machineAccessPolicy.requireRegister(discoveryConfigRegisterDTO.getNamespaceId());
         publisher.publish(discoveryConfigRegisterDTO);
         return RegistrationProtocol.SUCCESS;
     }
@@ -167,6 +176,7 @@ public class ShenyuClientHttpRegistryController {
         if (Objects.isNull(mcpToolsRegisterDTO.getNamespaceId())) {
             mcpToolsRegisterDTO.setNamespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID);
         }
+        machineAccessPolicy.requireRegister(mcpToolsRegisterDTO.getNamespaceId());
         publisher.publish(mcpToolsRegisterDTO);
         return RegistrationProtocol.SUCCESS;
     }
@@ -183,6 +193,7 @@ public class ShenyuClientHttpRegistryController {
         if (Objects.isNull(offlineDTO.getNamespaceId())) {
             offlineDTO.setNamespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID);
         }
+        machineAccessPolicy.requireRegister(offlineDTO.getNamespaceId());
         if (Objects.nonNull(registrationFencingGuard)) {
             registrationFencingGuard.assertLegacyUriWriteByAddress(offlineDTO.getNamespaceId(), offlineDTO.getHost(), offlineDTO.getPort());
         }

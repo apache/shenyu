@@ -26,7 +26,6 @@ import com.auth0.jwt.exceptions.JWTVerificationException;
 import com.auth0.jwt.interfaces.DecodedJWT;
 import org.apache.shenyu.admin.model.custom.UserInfo;
 import org.apache.shiro.SecurityUtils;
-import org.apache.shiro.util.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -151,7 +150,7 @@ public final class JwtUtils {
         } catch (IllegalArgumentException | JWTCreationException e) {
             LOG.error("JWTToken generate fail ", e);
         }
-        return StringUtils.EMPTY_STRING;
+        return "";
     }
 
     public static boolean verifyToken(final String token, final String key) {
@@ -160,7 +159,8 @@ public final class JwtUtils {
             verifier.verify(token);
             return true;
         } catch (JWTVerificationException e) {
-            LOG.error("jwt decode fail, token: {} ", token, e);
+            // The authentication boundary records one bounded, token-free failure.
+            // Verification exceptions can embed untrusted JWT contents; do not log them here.
         }
         return false;
     }

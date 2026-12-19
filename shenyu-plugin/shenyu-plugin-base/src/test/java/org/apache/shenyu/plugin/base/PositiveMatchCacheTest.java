@@ -23,14 +23,17 @@ import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.enums.MatchModeEnum;
 import org.apache.shenyu.common.enums.SelectorTypeEnum;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
+import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
 import org.apache.shenyu.plugin.base.cache.MatchDataCache;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -51,6 +54,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 /**
  * Positive path cache entries must respect all competing candidates.
@@ -63,12 +69,14 @@ class PositiveMatchCacheTest {
 
     private final StaticApplicationContext context = new StaticApplicationContext();
 
+    private final ShenyuConfig config = new ShenyuConfig();
+
     private ApplicationContext previousContext;
 
     @BeforeEach
     void setUp() {
         previousContext = SpringBeanUtils.getInstance().getApplicationContext();
-        context.getBeanFactory().registerSingleton("shenyuConfig", new ShenyuConfig());
+        context.getBeanFactory().registerSingleton("shenyuConfig", config);
         SpringBeanUtils.getInstance().setApplicationContext(context);
         clearCaches();
         BaseDataCache.getInstance().cachePluginData(PluginData.builder().name(PLUGIN).enabled(true).build());
@@ -115,7 +123,7 @@ class PositiveMatchCacheTest {
         assertSame(generic, plugin.rule);
         execute(true);
         assertSame(special, plugin.rule);
-        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN, "/x"));
+        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", "/x"));
         MatchDataCache.getInstance().cleanRuleDataData();
         execute(true);
         assertSame(special, plugin.rule);
@@ -125,7 +133,86 @@ class PositiveMatchCacheTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void pathOnlyCandidatesStillCacheWithDisabledDynamicCompetitors(final boolean includeDisabled) {
+    void onlyEnabledCacheChecksCandidateEligibility(final boolean selectorCacheEnabled) {
+        config.getSelectorMatchCache().getCache().setEnabled(selectorCacheEnabled);
+        config.getRuleMatchCache().getCache().setEnabled(!selectorCacheEnabled);
+        SelectorData selector = spy(selector("selector", List.of(uriCondition()), true));
+        RuleData rule = spy(rule("generic", List.of(uriCondition())));
+        BaseDataCache.getInstance().cacheSelectData(selector);
+        BaseDataCache.getInstance().cacheRuleData(rule);
+
+        execute(false);
+
+        assertSame(selector, plugin.selector);
+        assertSame(rule, plugin.rule);
+        if (selectorCacheEnabled) {
+            assertSame(selector, MatchDataCache.getInstance().obtainSelectorData(PLUGIN, "/x"));
+            verify(rule, never()).getMatchRestful();
+        } else {
+            assertSame(rule, MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", "/x"));
+            verify(selector, never()).getMatchRestful();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void largeRuleSetMatchesByHeaderWithOrWithoutCaching(final boolean cacheEnabled) {
+        config.getSelectorMatchCache().getCache().setEnabled(cacheEnabled);
+        config.getRuleMatchCache().getCache().setEnabled(cacheEnabled);
+        BaseDataCache cache = BaseDataCache.getInstance();
+        cache.cacheSelectData(selector("selector", List.of(uriCondition()), true));
+        cache.cacheRuleData(rule("fallback", List.of(uriCondition())));
+        for (int index = 1; index < 100; index++) {
+            String tenant = "tenant-" + index;
+            cache.cacheRuleData(rule(tenant, List.of(uriCondition(), condition("header", "X-Tenant", tenant))));
+        }
+
+        for (int pass = 0; pass < 2; pass++) {
+            for (int index = 1; index < 100; index++) {
+                assertMatchedRule("unconfigured", "fallback");
+                String tenant = "tenant-" + index;
+                assertMatchedRule(tenant, tenant);
+            }
+        }
+
+        int executions = plugin.executions;
+        plugin.execute(MockServerWebExchange.from(MockServerHttpRequest.get("/unmatched").header("X-Tenant", "tenant-99")),
+                exchange -> Mono.empty()).block();
+        assertEquals(executions, plugin.executions);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void matchingRequiresBothTenantHeaderAndQuery(final boolean cacheEnabled) {
+        config.getSelectorMatchCache().getCache().setEnabled(cacheEnabled);
+        config.getRuleMatchCache().getCache().setEnabled(cacheEnabled);
+        BaseDataCache cache = BaseDataCache.getInstance();
+        cache.cacheSelectData(selector("selector", List.of(uriCondition()), true));
+        cache.cacheRuleData(rule("fallback", List.of(uriCondition())));
+        cache.cacheRuleData(rule("special", List.of(uriCondition(), dynamicCondition("header"), dynamicCondition("query"))));
+
+        assertMatchedRule(MockServerHttpRequest.get("/x?tenant=a").header("X-Tenant", "a").build(), "special");
+        assertMatchedRule(MockServerHttpRequest.get("/x?tenant=b").header("X-Tenant", "a").build(), "fallback");
+        assertMatchedRule(MockServerHttpRequest.get("/x?tenant=a").build(), "fallback");
+        assertMatchedRule("a", "fallback");
+        assertMatchedRule(MockServerHttpRequest.get("/x?tenant=a").header("X-Tenant", "a").build(), "special");
+    }
+
+    private void assertMatchedRule(final String tenant, final String expectedRule) {
+        assertMatchedRule(MockServerHttpRequest.get("/x").header("X-Tenant", tenant).build(), expectedRule);
+    }
+
+    private void assertMatchedRule(final MockServerHttpRequest request, final String expectedRule) {
+        int executions = plugin.executions;
+        plugin.execute(MockServerWebExchange.from(request), exchange -> Mono.empty()).block();
+        assertEquals(executions + 1, plugin.executions);
+        assertEquals(expectedRule, plugin.rule.getId());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    void pathOnlyCandidatesStillCacheWithDisabledDynamicCompetitors(final boolean sortFirst, final boolean includeDisabled) {
+        config.setMatchSortFirst(sortFirst);
         SelectorData generic = selector("generic", List.of(uriCondition()), true);
         RuleData genericRule = rule("generic", List.of(uriCondition()));
         genericRule.setSelectorId(generic.getId());
@@ -146,11 +233,207 @@ class PositiveMatchCacheTest {
         }
         execute(false);
         assertSame(generic, MatchDataCache.getInstance().obtainSelectorData(PLUGIN, "/x"));
-        assertSame(genericRule, MatchDataCache.getInstance().obtainRuleData(PLUGIN, "/x"));
+        assertSame(genericRule, MatchDataCache.getInstance().obtainRuleData(PLUGIN, generic.getId(), "/x"));
         execute(true);
         assertSame(generic, plugin.selector);
         assertSame(genericRule, plugin.rule);
         assertEquals(2, plugin.executions);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false,false", "false,false,true", "false,true,false", "false,true,true",
+            "true,false,false", "true,false,true", "true,true,false", "true,true,true"})
+    void configuredPrioritySelectsTheWinnerForOverlappingMatches(final boolean sortFirst, final boolean ruleStage, final boolean cacheEnabled) {
+        config.setMatchSortFirst(sortFirst);
+        config.getSelectorMatchCache().getCache().setEnabled(cacheEnabled);
+        config.getRuleMatchCache().getCache().setEnabled(cacheEnabled);
+        prepareStage(ruleStage);
+        addCandidate(ruleStage, "disabled", 0, List.of(uriCondition(), dynamicCondition("header")), false);
+        addCandidate(ruleStage, "unmatched", 1, List.of(condition("uri", "/", "/other")), true);
+        addCandidate(ruleStage, "generic", 10, List.of(uriCondition()), true);
+        addCandidate(ruleStage, "specific", 20, List.of(uriCondition(), dynamicCondition("header")), true);
+
+        assertWinner(ruleStage, false, "generic");
+        assertWinner(ruleStage, true, sortFirst ? "generic" : "specific");
+        assertNull(ruleStage ? MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", "/x")
+                : MatchDataCache.getInstance().obtainSelectorData(PLUGIN, "/x"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void equalSortUsesSpecificityAndPreservesEncounterOrder(final boolean ruleStage) {
+        config.setMatchSortFirst(true);
+        prepareStage(ruleStage);
+        addCandidate(ruleStage, "generic", 10, List.of(uriCondition()), true);
+        addCandidate(ruleStage, "first", 10, List.of(uriCondition(), dynamicCondition("header")), true);
+        addCandidate(ruleStage, "second", 10, List.of(uriCondition(), dynamicCondition("header")), true);
+
+        assertWinner(ruleStage, true, "first");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void fullFlowStillUsesTheLastEnabledRule(final boolean sortFirst) {
+        config.setMatchSortFirst(sortFirst);
+        SelectorData selector = selector("selector", List.of(), true);
+        selector.setType(SelectorTypeEnum.FULL_FLOW.getCode());
+        BaseDataCache.getInstance().cacheSelectData(selector);
+        addCandidate(true, "first", 10, List.of(uriCondition()), true);
+        addCandidate(true, "last-enabled", 20, List.of(), true);
+        addCandidate(true, "disabled", 30, List.of(), false);
+
+        assertWinner(true, false, "last-enabled");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void sortFirstUsesRulesFromTheSelectedSelector(final boolean cacheEnabled) {
+        config.setMatchSortFirst(true);
+        config.getRuleMatchCache().getCache().setEnabled(cacheEnabled);
+        SelectorData fallback = selector("fallback", List.of(uriCondition()), true);
+        fallback.setSort(20);
+        SelectorData special = selector("special", List.of(dynamicCondition("header")), true);
+        special.setMatchMode(MatchModeEnum.OR.getCode());
+        special.setSort(10);
+        BaseDataCache.getInstance().cacheSelectData(fallback);
+        BaseDataCache.getInstance().cacheSelectData(special);
+        RuleData fallbackRule = rule("fallback-rule", List.of(uriCondition()));
+        fallbackRule.setSelectorId(fallback.getId());
+        RuleData specialRule = rule("special-rule", List.of(uriCondition()));
+        specialRule.setSelectorId(special.getId());
+        BaseDataCache.getInstance().cacheRuleData(fallbackRule);
+        BaseDataCache.getInstance().cacheRuleData(specialRule);
+
+        assertWinner(true, false, "fallback-rule");
+        assertWinner(true, true, "special-rule");
+        assertWinner(true, false, "fallback-rule");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    void sortUpdatesUseTheCurrentPriorityWithOrWithoutCaching(final boolean ruleStage, final boolean cacheEnabled) {
+        config.setMatchSortFirst(true);
+        config.getSelectorMatchCache().getCache().setEnabled(cacheEnabled);
+        config.getRuleMatchCache().getCache().setEnabled(cacheEnabled);
+        prepareStage(ruleStage);
+        ConditionData anyPath = condition("uri", "/", "/**");
+        anyPath.setOperator("match");
+        List<ConditionData> specificConditions = List.of(uriCondition(), anyPath);
+        addCandidate(ruleStage, "generic", 10, List.of(uriCondition()), true);
+        addCandidate(ruleStage, "specific", 20, specificConditions, true);
+        assertWinner(ruleStage, false, "generic");
+        assertWinner(ruleStage, false, "generic");
+
+        CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(), config.getSelectorMatchCache(), config.getRuleMatchCache());
+        if (ruleStage) {
+            RuleData updated = rule("specific", specificConditions);
+            updated.setSort(5);
+            subscriber.onRuleSubscribe(updated);
+        } else {
+            SelectorData updated = selector("specific", specificConditions, false);
+            updated.setSort(5);
+            subscriber.onSelectorSubscribe(updated);
+        }
+        assertWinner(ruleStage, false, "specific");
+    }
+
+    @Test
+    void selectorSortUpdateInvalidatesWarmedCache() {
+        config.setMatchSortFirst(true);
+        config.getSelectorMatchCache().getCache().setEnabled(true);
+        List<ConditionData> conditions = List.of(uriCondition());
+        SelectorData original = selector("selector", conditions, false);
+        original.setSort(10);
+        BaseDataCache.getInstance().cacheSelectData(original);
+        MatchDataCache cache = MatchDataCache.getInstance();
+
+        execute(false);
+        assertSame(original, cache.obtainSelectorData(PLUGIN, "/x"));
+
+        SelectorData updated = selector(original.getId(), conditions, false);
+        updated.setSort(5);
+        CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(), config.getSelectorMatchCache(), config.getRuleMatchCache());
+        subscriber.onSelectorSubscribe(updated);
+        assertNull(cache.obtainSelectorData(PLUGIN, "/x"));
+
+        execute(false);
+        assertSame(updated, plugin.selector);
+        assertSame(updated, cache.obtainSelectorData(PLUGIN, "/x"));
+    }
+
+    @Test
+    void ruleSortUpdateInvalidatesWarmedCache() {
+        config.setMatchSortFirst(true);
+        config.getRuleMatchCache().getCache().setEnabled(true);
+        List<ConditionData> conditions = List.of(uriCondition());
+        BaseDataCache.getInstance().cacheSelectData(selector("selector", conditions, true));
+        RuleData original = rule("rule", conditions);
+        original.setSort(10);
+        BaseDataCache.getInstance().cacheRuleData(original);
+        MatchDataCache cache = MatchDataCache.getInstance();
+
+        execute(false);
+        assertSame(original, cache.obtainRuleData(PLUGIN, "selector", "/x"));
+
+        RuleData updated = rule(original.getId(), conditions);
+        updated.setSort(5);
+        CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(), config.getSelectorMatchCache(), config.getRuleMatchCache());
+        subscriber.onRuleSubscribe(updated);
+        assertNull(cache.obtainRuleData(PLUGIN, "selector", "/x"));
+
+        execute(false);
+        assertSame(updated, plugin.rule);
+        assertSame(updated, cache.obtainRuleData(PLUGIN, "selector", "/x"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void retriesInitializationWhenEitherCacheConfigurationWasMissing(final boolean selectorCacheMissing) {
+        ShenyuConfig.SelectorMatchCache selectorConfig = config.getSelectorMatchCache();
+        ShenyuConfig.RuleMatchCache ruleConfig = config.getRuleMatchCache();
+        config.setSelectorMatchCache(selectorCacheMissing ? null : selectorConfig);
+        config.setRuleMatchCache(selectorCacheMissing ? ruleConfig : null);
+        BaseDataCache cache = BaseDataCache.getInstance();
+        // Initialize while the plugin is disabled so the first execution does not use the caches.
+        cache.cachePluginData(PluginData.builder().name(PLUGIN).enabled(false).build());
+        execute(false);
+
+        config.setSelectorMatchCache(selectorConfig);
+        config.setRuleMatchCache(ruleConfig);
+        cache.cachePluginData(PluginData.builder().name(PLUGIN).enabled(true).build());
+        SelectorData selector = selector("selector", List.of(uriCondition()), true);
+        RuleData rule = rule("rule", List.of(uriCondition()));
+        cache.cacheSelectData(selector);
+        cache.cacheRuleData(rule);
+
+        execute(false);
+        assertSame(selector, plugin.selector);
+        assertSame(rule, plugin.rule);
+    }
+
+    private void prepareStage(final boolean ruleStage) {
+        if (ruleStage) {
+            BaseDataCache.getInstance().cacheSelectData(selector("selector", List.of(uriCondition()), true));
+        }
+    }
+
+    private void addCandidate(final boolean ruleStage, final String id, final int sort, final List<ConditionData> conditions, final boolean enabled) {
+        if (ruleStage) {
+            RuleData candidate = rule(id, conditions);
+            candidate.setSort(sort);
+            candidate.setEnabled(enabled);
+            BaseDataCache.getInstance().cacheRuleData(candidate);
+        } else {
+            SelectorData candidate = selector(id, conditions, false);
+            candidate.setSort(sort);
+            candidate.setEnabled(enabled);
+            BaseDataCache.getInstance().cacheSelectData(candidate);
+        }
+    }
+
+    private void assertWinner(final boolean ruleStage, final boolean special, final String expected) {
+        execute(special);
+        assertEquals(expected, ruleStage ? plugin.rule.getId() : plugin.selector.getId());
     }
 
     @ParameterizedTest

@@ -29,6 +29,8 @@ import org.apache.shenyu.register.common.dto.ApiDocRegisterDTO;
 import org.apache.shenyu.register.common.enums.EventType;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
@@ -56,12 +58,14 @@ public class DocManagerImplTest {
     @Mock
     private RegisterApiDocService registerApiDocService;
 
-    @Test
-    public void testAddDocInfo() {
+    @ParameterizedTest
+    @ValueSource(strings = {"http", "https"})
+    public void testAddDocInfo(final String scheme) {
         UpstreamInstance instance = new UpstreamInstance();
         instance.setContextPath("/testClusterName");
         instance.setIp("127.0.0.1");
         instance.setPort(8190);
+        instance.setScheme(scheme);
         AtomicBoolean atomicBoolean = new AtomicBoolean(false);
         docManager.addDocInfo(instance, SwaggerDocParserTest.DOC_INFO_JSON, "", docInfo -> {
             Assertions.assertEquals(docInfo.getTitle(), "shenyu-examples-http-swagger3 API");
@@ -83,11 +87,34 @@ public class DocManagerImplTest {
         Assertions.assertEquals(EventType.REGISTER, document.getEventType());
         DocItem docItem = GsonUtils.getInstance().fromJson(document.getDocument(), DocItem.class);
         Assertions.assertEquals("Get path variable", docItem.getSummary());
-        Assertions.assertEquals(docItem.getName(), document.getApiPath());
+        Assertions.assertEquals("/order/path/{id}/{name}", document.getApiPath());
+        Assertions.assertEquals(document.getApiPath(), docItem.getName());
         ApiDocRegisterDTO.ApiExt ext = GsonUtils.getInstance().fromJson(document.getExt(), ApiDocRegisterDTO.ApiExt.class);
         Assertions.assertEquals("127.0.0.1", ext.getHost());
         Assertions.assertEquals(8190, ext.getPort());
+        Assertions.assertEquals(scheme + "://", ext.getProtocol());
         Assertions.assertEquals("testClusterName", ext.getServiceName());
+    }
+
+    @Test
+    void unresolvedParameterPreventsPartialRegistration() {
+        UpstreamInstance instance = new UpstreamInstance();
+        instance.setContextPath("/shop");
+        String document = """
+                {
+                  "swagger": "2.0",
+                  "info": {"title": "Orders", "version": "1"},
+                  "paths": {
+                    "/health": {"get": {"responses": {"200": {"description": "OK"}}}},
+                    "/orders": {"get": {
+                      "parameters": [{"$ref": "#/parameters/Missing"}],
+                      "responses": {"200": {"description": "OK"}}
+                    }}
+                  }
+                }
+                """;
+        docManager.addDocInfo(instance, document, null, info -> Assertions.fail("Must not advance the document MD5"));
+        verifyNoInteractions(registerApiDocService);
     }
 
     @Test

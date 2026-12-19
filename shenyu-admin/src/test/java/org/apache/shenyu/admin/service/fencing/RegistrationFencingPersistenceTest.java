@@ -40,6 +40,7 @@ import org.apache.shenyu.admin.service.SelectorService;
 import org.apache.shenyu.admin.service.impl.DiscoveryUpstreamServiceImpl;
 import org.apache.shenyu.admin.service.impl.SelectorServiceImpl;
 import org.apache.shenyu.admin.service.impl.UpstreamCheckService;
+import org.apache.shenyu.admin.service.permission.PluginDataPermissionChecker;
 import org.apache.shenyu.admin.service.publish.SelectorEventPublisher;
 import org.apache.shenyu.admin.service.register.FencedRegisterService;
 import org.apache.shenyu.admin.service.register.ShenyuClientRegisterDivideServiceImpl;
@@ -104,6 +105,8 @@ final class RegistrationFencingPersistenceTest {
     private static final String SELECTOR_ID = "fencing-selector";
 
     private static final String TARGET_ID = "fencing-target";
+
+    private static final String DIVIDE_PLUGIN_ID = "5";
 
     private static final String STARTUP_A = "6f9619ff-8b86-d011-b42d-00cf4fc964ff";
 
@@ -376,8 +379,8 @@ final class RegistrationFencingPersistenceTest {
             targets = sessions.getMapper(RegistrationFencingTargetMapper.class);
             selectors = sessions.getMapper(SelectorMapper.class);
             plugins = mock(PluginMapper.class);
-            PluginDO plugin = PluginDO.builder().id("fencing-plugin").name("divide").build();
-            when(plugins.selectById("fencing-plugin")).thenReturn(plugin);
+            PluginDO plugin = PluginDO.builder().id(DIVIDE_PLUGIN_ID).name("divide").build();
+            when(plugins.selectById(DIVIDE_PLUGIN_ID)).thenReturn(plugin);
             when(plugins.selectByName("divide")).thenReturn(plugin);
             when(plugins.selectByNameForUpdate("divide")).thenReturn(plugin);
         }
@@ -398,7 +401,8 @@ final class RegistrationFencingPersistenceTest {
             SelectorServiceImpl target = new SelectorServiceImpl(selectors, mock(SelectorConditionMapper.class), plugins,
                     mock(ApplicationEventPublisher.class), mock(DiscoveryMapper.class), mock(DiscoveryHandlerMapper.class),
                     mock(DiscoveryRelMapper.class), mock(DiscoveryUpstreamMapper.class), mock(DiscoveryProcessorHolder.class),
-                    mock(SelectorEventPublisher.class), mock(DataPermissionChecker.class), guard);
+                    mock(SelectorEventPublisher.class), mock(DataPermissionChecker.class), guard,
+                    mock(PluginDataPermissionChecker.class));
             ProxyFactory proxy = new ProxyFactory(target);
             proxy.addAdvice(new TransactionInterceptor(new DataSourceTransactionManager(dataSource),
                     new AnnotationTransactionAttributeSource()));
@@ -407,7 +411,7 @@ final class RegistrationFencingPersistenceTest {
 
         private void seedTargetSource() {
             jdbc.update("INSERT INTO selector (id, plugin_id, selector_name, match_mode, selector_type, sort_code, handle, enabled, logged, continued, match_restful, namespace_id)"
-                    + " VALUES (?, ?, '/fenced', 0, 0, 1, '[]', 1, 0, 0, 0, ?)", SELECTOR_ID, "fencing-plugin", SYS_DEFAULT_NAMESPACE_ID);
+                    + " VALUES (?, ?, '/fenced', 0, 0, 1, '[]', 1, 0, 0, 0, ?)", SELECTOR_ID, DIVIDE_PLUGIN_ID, SYS_DEFAULT_NAMESPACE_ID);
             jdbc.update("INSERT INTO discovery_handler (id, discovery_id, handler) VALUES (?, ?, ?)", "fencing-handler", "fencing-discovery", "[]");
             jdbc.update("INSERT INTO discovery_upstream (id, discovery_handler_id, namespace_id, protocol, upstream_url, upstream_status, weight)"
                     + " VALUES (?, ?, ?, 'http', '127.0.0.1:18080', 0, 100)", "fencing-upstream", "fencing-handler", SYS_DEFAULT_NAMESPACE_ID);
@@ -418,7 +422,7 @@ final class RegistrationFencingPersistenceTest {
         private void seedTarget() {
             jdbc.update("INSERT INTO selector (id, plugin_id, selector_name, match_mode, selector_type, sort_code, handle, enabled, logged, continued, match_restful, namespace_id)"
                     + " VALUES (?, ?, ?, 0, 0, 1, '[]', 1, 0, 0, 0, ?)",
-                    SELECTOR_ID, "fencing-plugin", "/fenced", SYS_DEFAULT_NAMESPACE_ID);
+                    SELECTOR_ID, DIVIDE_PLUGIN_ID, "/fenced", SYS_DEFAULT_NAMESPACE_ID);
             seedOwnership();
         }
 
@@ -431,7 +435,7 @@ final class RegistrationFencingPersistenceTest {
             target.setDomainId(DOMAIN);
             target.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
             target.setSelectorId(SELECTOR_ID);
-            target.setPluginId("fencing-plugin");
+            target.setPluginId(DIVIDE_PLUGIN_ID);
             target.setProtocol("http");
             target.setHost("127.0.0.1");
             target.setPort(18080);
@@ -452,9 +456,10 @@ final class RegistrationFencingPersistenceTest {
             DiscoveryService discoveryService = mock(DiscoveryService.class);
             when(discoveryService.registerDefaultDiscovery(SELECTOR_ID, "divide", SYS_DEFAULT_NAMESPACE_ID)).thenReturn("fencing-handler");
             NamespacePluginRelMapper namespacePlugins = mock(NamespacePluginRelMapper.class);
-            when(namespacePlugins.selectByPluginIdAndNamespaceId("fencing-plugin", SYS_DEFAULT_NAMESPACE_ID)).thenReturn(new NamespacePluginVO());
+            when(namespacePlugins.selectByPluginIdAndNamespaceId(DIVIDE_PLUGIN_ID, SYS_DEFAULT_NAMESPACE_ID)).thenReturn(new NamespacePluginVO());
             ShenyuClientRegisterDivideServiceImpl writer = new ShenyuClientRegisterDivideServiceImpl();
             ReflectionTestUtils.setField(writer, "selectorService", selectorService(guard));
+            ReflectionTestUtils.setField(writer, "selectorMapper", selectors);
             ReflectionTestUtils.setField(writer, "discoveryUpstreamService", upstreamService);
             ReflectionTestUtils.setField(writer, "discoveryService", discoveryService);
             ReflectionTestUtils.setField(writer, "registrationFencingGuard", guard);

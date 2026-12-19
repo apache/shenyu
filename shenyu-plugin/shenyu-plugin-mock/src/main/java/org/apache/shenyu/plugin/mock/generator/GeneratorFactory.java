@@ -43,7 +43,7 @@ public final class GeneratorFactory {
      * Regular expression to extract rule content.
      */
     private static final Pattern RULE_CONTENT_PATTERN = Pattern
-            .compile("^\\$\\{(.+?)}$", Pattern.MULTILINE);
+            .compile("^\\$\\{(.+?)}$", Pattern.DOTALL);
 
     private GeneratorFactory() {
     }
@@ -77,10 +77,8 @@ public final class GeneratorFactory {
             return rule;
         }
 
-        String[] prefixAndSuffix = generator.getPrefixAndSuffix();
         try {
-            Object generateData = generator.generate(ruleContent, mockRequest);
-            return String.join("", prefixAndSuffix[0], generateData.toString(), prefixAndSuffix[1]);
+            return generator.render(ruleContent, mockRequest);
         } catch (Exception e) {
             LOG.error(e.getMessage(), e);
             return rule;
@@ -103,8 +101,8 @@ public final class GeneratorFactory {
                 generateData = ERROR_PARSE;
             }
             String toString = String.valueOf(generateData);
-            placeHolder = placeHolder.replaceAll("([$|{}()\\]\\[])", "\\\\$1");
-            afterDeal = afterDeal.replaceFirst(placeHolder, toString);
+            // Preserve expression operators and generated JSON escapes as literal text.
+            afterDeal = afterDeal.replaceFirst(Pattern.quote(placeHolder), Matcher.quoteReplacement(toString));
             placeHolder = getPlaceholder(afterDeal);
         }
         return afterDeal;

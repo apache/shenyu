@@ -119,6 +119,11 @@ public enum PluginEnum {
      * Rewrite plugin enum.
      */
     REWRITE(90, 0, "rewrite"),
+
+    /**
+     * Jwe payload plugin enum.
+     */
+    JWE_PAYLOAD(99, 0, "jwePayload"),
     
     /**
      * Cryptor request plugin enum.
@@ -232,7 +237,12 @@ public enum PluginEnum {
      * Uri plugin enum.
      */
     URI(205, 0, "uri"),
-    
+
+    /**
+     * Shadow traffic plugin enum.
+     */
+    SHADOW(207, 0, "shadow"),
+
     /**
      * Web client plugin enum.
      */

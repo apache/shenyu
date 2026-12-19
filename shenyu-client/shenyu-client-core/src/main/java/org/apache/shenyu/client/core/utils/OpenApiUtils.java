@@ -131,28 +131,27 @@ public class OpenApiUtils {
         Pair<Boolean, Annotation[][]> query = isQuery(method);
         if (query.getLeft()) {
             for (Annotation[] annotations : query.getRight()) {
-                if (annotations.length > 0 && isQueryName(annotations[0].annotationType().getName(), QUERY_CLASSES)) {
-                    for (Annotation annotation : annotations) {
-                        String name = "";
-                        boolean required = false;
-                        if (StringUtils.equals(QUERY_CLASSES[0], annotation.annotationType().getName())) {
-                            RequestParam requestParam = (RequestParam) annotation;
-                            name = requestParam.value();
-                            required = requestParam.required();
-                        }
-                        if (StringUtils.equals(QUERY_CLASSES[1], annotation.annotationType().getName())) {
-                            RequestPart requestPart = (RequestPart) annotation;
-                            name = requestPart.value();
-                            required = requestPart.required();
-                        }
-                        Parameter parameter = new Parameter();
-                        parameter.setIn("query");
-                        parameter.setRequired(required);
-                        parameter.setName(name);
-                        parameter.setType("string");
-                        list.add(parameter);
-                    }
+                Annotation annotation = findQueryAnnotation(annotations);
+                if (Objects.isNull(annotation)) {
+                    continue;
                 }
+                String name = "";
+                boolean required = false;
+                if (StringUtils.equals(QUERY_CLASSES[0], annotation.annotationType().getName())) {
+                    RequestParam requestParam = (RequestParam) annotation;
+                    name = StringUtils.defaultIfEmpty(requestParam.name(), requestParam.value());
+                    required = requestParam.required();
+                } else if (StringUtils.equals(QUERY_CLASSES[1], annotation.annotationType().getName())) {
+                    RequestPart requestPart = (RequestPart) annotation;
+                    name = StringUtils.defaultIfEmpty(requestPart.name(), requestPart.value());
+                    required = requestPart.required();
+                }
+                Parameter parameter = new Parameter();
+                parameter.setIn("query");
+                parameter.setRequired(required);
+                parameter.setName(name);
+                parameter.setType("string");
+                list.add(parameter);
             }
         }
         List<String> segments = UrlPathUtils.getSegments(path);
@@ -330,11 +329,20 @@ public class OpenApiUtils {
     private static Pair<Boolean, Annotation[][]> isQuery(final Method method) {
         Annotation[][] parameterAnnotations = method.getParameterAnnotations();
         for (Annotation[] parameterAnnotation : parameterAnnotations) {
-            if (parameterAnnotation.length > 0 && isQueryName(parameterAnnotation[0].annotationType().getName(), QUERY_CLASSES)) {
+            if (Objects.nonNull(findQueryAnnotation(parameterAnnotation))) {
                 return Pair.of(true, parameterAnnotations);
             }
         }
         return Pair.of(false, null);
+    }
+
+    private static Annotation findQueryAnnotation(final Annotation[] annotations) {
+        for (Annotation annotation : annotations) {
+            if (isQueryName(annotation.annotationType().getName(), QUERY_CLASSES)) {
+                return annotation;
+            }
+        }
+        return null;
     }
 
     private static boolean isQueryName(final String name, final String[] names) {
@@ -677,10 +685,16 @@ public class OpenApiUtils {
             responseType.setType("string");
             return responseType;
         } else if (isDateType(clazz)) {
-            responseType.setType("date");
+            // OpenAPI has no "date" type: dates are strings with a date format
+            responseType.setType("string");
             return responseType;
         } else if (isProtobufMessage(clazz)) {
             return parseProtobufClass(responseType, clazz, depth);
+        } else if (Collection.class.isAssignableFrom(clazz)) {
+            // a raw (non-parameterized) collection is an array of unknown items,
+            // not an object built from the collection's internal fields
+            responseType.setType("array");
+            return responseType;
         } else {
             List<ResponseType> refs = new ArrayList<>();
             for (Field field : collectInstanceFields(clazz)) {

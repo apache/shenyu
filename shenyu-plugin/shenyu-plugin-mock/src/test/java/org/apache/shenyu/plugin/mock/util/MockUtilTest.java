@@ -18,13 +18,40 @@
 package org.apache.shenyu.plugin.mock.util;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Test case for {@link MockUtil}.
  */
 public final class MockUtilTest {
+
+    @ParameterizedTest
+    @CsvSource({
+        "0, 2147483647",
+        "-2147483648, 2147483647",
+        "-2147483648, 0",
+        "-2147483648, -1",
+        "2147483647, 2147483647",
+        "-2147483648, -2147483648",
+        "0, 0",
+        "10, 15"
+    })
+    public void randomIntShouldSupportInclusiveIntegerBounds(final int min, final int max) {
+        for (int i = 0; i < 100; i++) {
+            int value = MockUtil.randomInt(min, max);
+            assertTrue(value >= min && value <= max, "Generated value must remain within the inclusive bounds");
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1, 0", "2147483647, -2147483648"})
+    public void randomIntShouldRejectReversedBounds(final int min, final int max) {
+        assertThrows(IllegalArgumentException.class, () -> MockUtil.randomInt(min, max));
+    }
 
     @Test
     public void zhShouldReturnLengthsWithinTheInclusiveRange() {
@@ -43,5 +70,16 @@ public final class MockUtilTest {
             maxLength = Math.max(maxLength, MockUtil.zh(2, 5).length());
         }
         assertTrue(maxLength >= 4, "zh(2,5) must be able to produce lengths up to 5 but max observed was " + maxLength);
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {"yyyy-MM-dd '", "XXX"}, quoteCharacter = '"')
+    void currentShouldUseDefaultWhenPatternCannotFormatLocalTime(final String pattern) {
+        assertTrue(MockUtil.current(pattern).matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}"));
+    }
+
+    @Test
+    void currentShouldKeepValidCustomPattern() {
+        assertTrue(MockUtil.current("yyyy").matches("\\d{4}"));
     }
 }

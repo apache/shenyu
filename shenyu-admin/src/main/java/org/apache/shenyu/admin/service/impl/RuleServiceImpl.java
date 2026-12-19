@@ -26,6 +26,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.aspect.annotation.DataPermission;
 import org.apache.shenyu.admin.aspect.annotation.Pageable;
 import org.apache.shenyu.admin.exception.ShenyuAdminException;
+import org.apache.shenyu.admin.mapper.AgentGatewayImportMapper;
 import org.apache.shenyu.admin.mapper.PluginMapper;
 import org.apache.shenyu.admin.mapper.RuleConditionMapper;
 import org.apache.shenyu.admin.mapper.RuleMapper;
@@ -52,12 +53,14 @@ import org.apache.shenyu.admin.model.vo.RuleVO;
 import org.apache.shenyu.admin.service.DataPermissionChecker;
 import org.apache.shenyu.admin.service.RuleService;
 import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
+import org.apache.shenyu.admin.service.permission.PluginDataPermissionChecker;
 import org.apache.shenyu.admin.service.publish.RuleEventPublisher;
 import org.apache.shenyu.admin.transfer.ConditionTransfer;
 import org.apache.shenyu.admin.utils.Assert;
 import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shenyu.admin.validation.validator.AgentGatewayRuleHandleValidator;
 import org.apache.shenyu.admin.validation.validator.RewriteRuleHandleValidator;
+import org.apache.shenyu.admin.validation.validator.SentinelRuleHandleValidator;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.RuleData;
@@ -105,7 +108,11 @@ public class RuleServiceImpl implements RuleService {
 
     private final ShenyuDictMapper shenyuDictMapper;
 
+    private final AgentGatewayImportMapper agentGatewayImportMapper;
+
     private final DataPermissionChecker dataPermissionChecker;
+
+    private final PluginDataPermissionChecker pluginDataPermissionChecker;
 
     public RuleServiceImpl(final RuleMapper ruleMapper,
                            final RuleConditionMapper ruleConditionMapper,
@@ -113,14 +120,18 @@ public class RuleServiceImpl implements RuleService {
                            final PluginMapper pluginMapper,
                            final RuleEventPublisher ruleEventPublisher,
                            final ShenyuDictMapper shenyuDictMapper,
-                           final DataPermissionChecker dataPermissionChecker) {
+                           final AgentGatewayImportMapper agentGatewayImportMapper,
+                           final DataPermissionChecker dataPermissionChecker,
+                           final PluginDataPermissionChecker pluginDataPermissionChecker) {
         this.ruleMapper = ruleMapper;
         this.ruleConditionMapper = ruleConditionMapper;
         this.selectorMapper = selectorMapper;
         this.pluginMapper = pluginMapper;
         this.ruleEventPublisher = ruleEventPublisher;
         this.shenyuDictMapper = shenyuDictMapper;
+        this.agentGatewayImportMapper = agentGatewayImportMapper;
         this.dataPermissionChecker = dataPermissionChecker;
+        this.pluginDataPermissionChecker = pluginDataPermissionChecker;
     }
 
     @Override
@@ -171,7 +182,6 @@ public class RuleServiceImpl implements RuleService {
             return "";
         }
         validateRuleHandle(ruleDTO);
-        validateCanaryAndStickyConfig(ruleDTO.getSelectorId(), ruleDTO.getHandle());
         RuleDO ruleDO = RuleDO.buildRuleDO(ruleDTO);
         if (StringUtils.isEmpty(ruleDTO.getId())) {
             ruleMapper.insertSelective(ruleDO);
@@ -191,13 +201,14 @@ public class RuleServiceImpl implements RuleService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int createOrUpdate(final RuleDTO ruleDTO) {
+        pluginDataPermissionChecker.checkCreateRule(ruleDTO);
         return RuleService.super.createOrUpdate(ruleDTO);
     }
 
     @Override
     public int create(final RuleDTO ruleDTO) {
         validateRuleHandle(ruleDTO);
-        validateCanaryAndStickyConfig(ruleDTO.getSelectorId(), ruleDTO.getHandle());
+        validateRuleNamespaceMatchesSelector(ruleDTO);
         RuleDO ruleDO = RuleDO.buildRuleDO(ruleDTO);
         final int ruleCount = ruleMapper.insertSelective(ruleDO);
         addCondition(ruleDO, ruleDTO.getRuleConditions());
@@ -212,9 +223,15 @@ public class RuleServiceImpl implements RuleService {
         validateRuleHandle(ruleDTO);
         final RuleDO before = ruleMapper.selectById(ruleDTO.getId());
         Assert.notNull(before, "the updated rule is not found");
-        validateCanaryAndStickyConfig(StringUtils.defaultIfBlank(ruleDTO.getSelectorId(), before.getSelectorId()), ruleDTO.getHandle());
+        validateRuleMove(before, ruleDTO.getSelectorId());
         RuleDO ruleDO = RuleDO.buildRuleDO(ruleDTO);
         final int ruleCount = ruleMapper.updateSelective(ruleDO);
+        if (ruleCount <= 0) {
+            // the id matches but the stored namespace differs: the update intentionally
+            // matched no rows, so the conditions and change event of this (foreign)
+            // rule must be left untouched
+            return 0;
+        }
 
         // need old data for cleaning
         List<RuleConditionDO> beforeRuleCondition = ruleConditionMapper.selectByQuery(new RuleConditionQuery(ruleDO.getId()));
@@ -248,7 +265,7 @@ public class RuleServiceImpl implements RuleService {
         return ruleCount;
     }
 
-    private void validateCanaryAndStickyConfig(final String selectorId, final String handle) {
+    private void validateImportedDivideRule(final String selectorId, final String handle) {
         if (StringUtils.isBlank(handle)) {
             return;
         }
@@ -260,6 +277,13 @@ public class RuleServiceImpl implements RuleService {
         if (Objects.isNull(plugin) || !PluginEnum.DIVIDE.getName().equals(plugin.getName())) {
             return;
         }
+        validateDivideRuleHandle(handle);
+    }
+
+    private void validateDivideRuleHandle(final String handle) {
+        if (StringUtils.isBlank(handle)) {
+            return;
+        }
         try {
             DivideRuleHandle divide = CanaryConfigValidator.parseHandle(handle);
             if (Objects.nonNull(divide.getCanary())) {
@@ -269,6 +293,39 @@ public class RuleServiceImpl implements RuleService {
             StickySessionConfigValidator.validate(divide.getSticky());
         } catch (IllegalArgumentException ex) {
             throw new ShenyuAdminException(ex.getMessage(), ex);
+        }
+    }
+
+    /**
+     * The rule is authorized in the namespace of its selector, so it has to be stored in that namespace.
+     */
+    private void validateRuleNamespaceMatchesSelector(final RuleDTO ruleDTO) {
+        final SelectorDO selector = selectorMapper.selectById(ruleDTO.getSelectorId());
+        if (Objects.nonNull(selector) && !Objects.equals(selector.getNamespaceId(), ruleDTO.getNamespaceId())) {
+            throw new ShenyuAdminException("a rule must belong to the namespace of its selector");
+        }
+    }
+
+    /**
+     * The rule is authorized in the namespace and plugin it is stored under, so its new selector has to keep both.
+     */
+    private void validateRuleMove(final RuleDO before, final String targetSelectorId) {
+        if (Objects.equals(before.getSelectorId(), targetSelectorId)) {
+            return;
+        }
+        final SelectorDO currentSelector = selectorMapper.selectById(before.getSelectorId());
+        if (Objects.isNull(currentSelector)) {
+            throw new ShenyuAdminException("rule selector is not found");
+        }
+        final SelectorDO targetSelector = selectorMapper.selectById(targetSelectorId);
+        if (Objects.isNull(targetSelector)) {
+            throw new ShenyuAdminException("the target selector of the rule is not found");
+        }
+        if (!Objects.equals(currentSelector.getPluginId(), targetSelector.getPluginId())) {
+            throw new ShenyuAdminException("a rule cannot be moved to a selector of another plugin");
+        }
+        if (!Objects.equals(before.getNamespaceId(), targetSelector.getNamespaceId())) {
+            throw new ShenyuAdminException("a rule cannot be moved to a selector of another namespace");
         }
     }
 
@@ -357,13 +414,23 @@ public class RuleServiceImpl implements RuleService {
     }
 
     @Override
+    public List<RuleDO> listBySelectorIdAndName(final String selectorId, final String name) {
+        return ruleMapper.listBySelectorIdAndName(selectorId, name);
+    }
+
+    @Override
+    public boolean hasRulesForSelector(final String selectorId) {
+        return ruleMapper.countByQuery(new RuleQuery(selectorId, null, null)) > 0;
+    }
+
+    @Override
     @Transactional(rollbackFor = Exception.class)
     public ConfigImportResult importData(final List<RuleDTO> ruleList) {
         if (CollectionUtils.isEmpty(ruleList)) {
             return ConfigImportResult.success();
         }
 
-        ruleList.forEach(rule -> validateCanaryAndStickyConfig(rule.getSelectorId(), rule.getHandle()));
+        ruleList.forEach(rule -> validateImportedDivideRule(rule.getSelectorId(), rule.getHandle()));
         Map<String, List<RuleDO>> selectorRuleMap = ruleMapper
                 .selectAll()
                 .stream()
@@ -386,7 +453,7 @@ public class RuleServiceImpl implements RuleService {
                         .append(",");
                 continue;
             }
-            validateRuleHandle(ruleDTO);
+            validateOtherPluginHandle(findRulePlugin(selectorId), ruleDTO.getHandle());
             RuleDO ruleDO = RuleDO.buildRuleDO(ruleDTO);
             final int ruleCount = ruleMapper.insertSelective(ruleDO);
             addCondition(ruleDO, ruleDTO.getRuleConditions());
@@ -410,7 +477,7 @@ public class RuleServiceImpl implements RuleService {
         }
         Map<String, String> selectorIdMapping = context.getSelectorIdMapping();
         ruleList.stream().filter(rule -> selectorIdMapping.containsKey(rule.getSelectorId()))
-                .forEach(rule -> validateCanaryAndStickyConfig(selectorIdMapping.get(rule.getSelectorId()), rule.getHandle()));
+                .forEach(rule -> validateImportedDivideRule(selectorIdMapping.get(rule.getSelectorId()), rule.getHandle()));
         Map<String, Set<String>> selectorRuleMap = ruleMapper
                 .selectAllByNamespaceId(namespace)
                 .stream()
@@ -438,7 +505,7 @@ public class RuleServiceImpl implements RuleService {
                         .append(",");
                 continue;
             }
-            validateRuleHandle(newSelectorId, ruleDTO.getHandle());
+            validateOtherPluginHandle(findRulePlugin(newSelectorId), ruleDTO.getHandle());
             ruleDTO.setNamespaceId(namespace);
             ruleDTO.setSelectorId(newSelectorId);
             String ruleId = UUIDUtils.getInstance().generateShortUuid();
@@ -465,10 +532,15 @@ public class RuleServiceImpl implements RuleService {
     }
 
     private void validateRuleHandle(final RuleDTO ruleDTO) {
-        validateRuleHandle(ruleDTO.getSelectorId(), ruleDTO.getHandle());
+        final PluginDO plugin = findRulePlugin(ruleDTO.getSelectorId());
+        if (PluginEnum.DIVIDE.getName().equals(plugin.getName())) {
+            validateDivideRuleHandle(ruleDTO.getHandle());
+        } else {
+            validateOtherPluginHandle(plugin, ruleDTO.getHandle());
+        }
     }
 
-    private void validateRuleHandle(final String selectorId, final String handle) {
+    private PluginDO findRulePlugin(final String selectorId) {
         final SelectorDO selector = selectorMapper.selectById(selectorId);
         if (Objects.isNull(selector)) {
             throw new ShenyuAdminException("rule selector is not found");
@@ -477,16 +549,23 @@ public class RuleServiceImpl implements RuleService {
         if (Objects.isNull(plugin)) {
             throw new ShenyuAdminException("rule plugin is not found");
         }
+        return plugin;
+    }
+
+    private void validateOtherPluginHandle(final PluginDO plugin, final String handle) {
         if (PluginEnum.AGENT_GATEWAY.getName().equals(plugin.getName())) {
             AgentGatewayRuleHandleValidator.validate(handle);
         } else if (PluginEnum.REWRITE.getName().equals(plugin.getName())) {
             RewriteRuleHandleValidator.validate(handle);
+        } else if (PluginEnum.SENTINEL.getName().equals(plugin.getName())) {
+            SentinelRuleHandleValidator.validate(handle);
         }
     }
     
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Boolean enabledByIdsAndNamespaceId(final List<String> ids, final Boolean enabled, final String namespaceId) {
+        pluginDataPermissionChecker.checkEnableRules(ids);
         ids.forEach(id -> {
             RuleDO ruleDO = ruleMapper.selectById(id);
             if (Objects.isNull(ruleDO) || !Objects.equals(ruleDO.getNamespaceId(), namespaceId)) {
@@ -522,12 +601,27 @@ public class RuleServiceImpl implements RuleService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int deleteByIdsAndNamespaceId(final List<String> ids, final String namespaceId) {
+        return deleteRules(ids, namespaceId, true);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public int deleteForRegistration(final List<String> ids, final String namespaceId) {
+        return deleteRules(ids, namespaceId, false);
+    }
+
+    private int deleteRules(final List<String> ids, final String namespaceId, final boolean checkPermission) {
         List<RuleDO> rules = ruleMapper.selectByIdsAndNamespaceId(ids, namespaceId);
         if (CollectionUtils.isEmpty(rules)) {
             return 0;
         }
         final List<String> ruleIds = map(rules, RuleDO::getId);
+        if (checkPermission) {
+            // authorize the rules of the namespace that are actually deleted, not every requested id
+            pluginDataPermissionChecker.checkDeleteRules(ruleIds);
+        }
         final int deleteCount = ruleMapper.deleteByIdsAndNamespaceId(ruleIds, namespaceId);
+        deleteImportProvenance(rules);
         if (deleteCount > 0) {
             ruleEventPublisher.onDeleted(rules);
             ruleConditionMapper.deleteByRuleIds(ruleIds);
@@ -541,16 +635,22 @@ public class RuleServiceImpl implements RuleService {
      * @param event event
      */
     @EventListener(BatchSelectorDeletedEvent.class)
+    @Transactional(rollbackFor = Exception.class)
     public void onSelectorDeleted(final BatchSelectorDeletedEvent event) {
         List<RuleDO> ruleDOList = ruleMapper.findBySelectorIds(event.getDeletedIds());
         final List<String> ruleIds = map(ruleDOList, RuleDO::getId);
         if (CollectionUtils.isNotEmpty(ruleDOList)) {
             final int deleteCount = ruleMapper.deleteByIds(ruleIds);
             ruleConditionMapper.deleteByRuleIds(ruleIds);
+            deleteImportProvenance(ruleDOList);
             if (deleteCount > 0) {
                 ruleEventPublisher.onDeleted(ruleDOList, event);
             }
         }
+    }
+
+    private void deleteImportProvenance(final List<RuleDO> rules) {
+        rules.forEach(rule -> agentGatewayImportMapper.deleteByRuleId(rule.getId(), rule.getNamespaceId()));
     }
 
     private void addCondition(final RuleDO ruleDO, final List<RuleConditionDTO> ruleConditions) {

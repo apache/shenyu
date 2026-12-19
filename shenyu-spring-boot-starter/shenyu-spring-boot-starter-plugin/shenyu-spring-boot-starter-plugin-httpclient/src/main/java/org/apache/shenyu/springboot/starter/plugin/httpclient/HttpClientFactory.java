@@ -20,32 +20,36 @@ package org.apache.shenyu.springboot.starter.plugin.httpclient;
 import io.netty.channel.ChannelOption;
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import io.netty.handler.timeout.IdleStateHandler;
-import io.netty.handler.timeout.ReadTimeoutHandler;
 import io.netty.handler.timeout.WriteTimeoutHandler;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics;
 import org.apache.shenyu.plugin.httpclient.config.DefaultUpstreamPoolGroupRegistry;
 import org.apache.shenyu.plugin.httpclient.config.HttpClientProperties;
 import org.apache.shenyu.plugin.httpclient.config.HttpClientProperties.Pool;
 import org.apache.shenyu.plugin.httpclient.config.UpstreamPoolGroupRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.config.AbstractFactoryBean;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.boot.context.properties.PropertyMapper;
+import org.springframework.util.ClassUtils;
 import reactor.netty.http.Http11SslContextSpec;
 import reactor.netty.http.Http2SslContextSpec;
 import reactor.netty.http.HttpProtocol;
 import reactor.netty.http.client.HttpClient;
+import reactor.netty.resources.ConnectionPoolMetrics;
 import reactor.netty.resources.ConnectionProvider;
 import reactor.netty.resources.ConnectionProvider.Builder;
 import reactor.netty.resources.LoopResources;
 import reactor.netty.tcp.SslProvider;
 import reactor.netty.transport.ProxyProvider;
 
-import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 
+import java.net.SocketAddress;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -66,23 +70,39 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
      */
     public static final int MAX_POOL_GROUPS = 16;
 
+    private static final Logger LOG = LoggerFactory.getLogger(HttpClientFactory.class);
+
     private final HttpClientProperties properties;
 
     private final LoopResources loopResources;
 
     private final ServerProperties serverProperties;
 
+    private final String providerName;
+
     public HttpClientFactory(final HttpClientProperties httpClientProperties,
                              final LoopResources loopResources,
                              final ServerProperties serverProperties) {
+        this(httpClientProperties, loopResources, serverProperties, null);
+    }
+
+    HttpClientFactory(final HttpClientProperties httpClientProperties, final LoopResources loopResources,
+                      final ServerProperties serverProperties, final String providerName) {
         this.properties = httpClientProperties;
         this.loopResources = loopResources;
         this.serverProperties = serverProperties;
+        this.providerName = providerName;
     }
 
     @Override
     public Class<?> getObjectType() {
         return HttpClient.class;
+    }
+
+    @Override
+    protected void destroyInstance(final HttpClient instance) {
+        // This factory creates and owns the provider; shared providers must not be injected here.
+        instance.configuration().connectionProvider().dispose();
     }
 
     /**
@@ -129,13 +149,22 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
     protected HttpClient createInstance() {
         // configure pool resources.
         HttpClientProperties.Pool pool = properties.getPool();
-        ConnectionProvider connectionProvider = buildConnectionProvider(pool);
-        return configureClient(HttpClient.create(connectionProvider));
+        String name = Objects.isNull(providerName) ? pool.getName() : providerName;
+        ConnectionProvider connectionProvider = buildConnectionProvider(pool, name);
+        return configureClient(HttpClient.create(connectionProvider), pool);
     }
 
-    private HttpClient configureClient(final HttpClient source) {
+    private HttpClient configureClient(final HttpClient source, final Pool pool) {
         HttpClient httpClient = source
                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, properties.getConnectTimeout());
+        if (pool.getType() != Pool.PoolType.DISABLED) {
+            if (source.configuration().connectionProvider() instanceof HttpClientConnectionProvider managed) {
+                httpClient = httpClient.mapConnect(managed::observeConnect)
+                        .observe(managed::onConnectionStateChange);
+            } else {
+                httpClient = httpClient.mapConnect(HttpClientConnectionProvider::propagateCancellation);
+            }
+        }
         Duration responseTimeout = properties.getResponseTimeout();
         if (!responseTimeout.isZero() && !responseTimeout.isNegative()) {
             httpClient = httpClient.responseTimeout(responseTimeout);
@@ -151,9 +180,12 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
             connection.addHandlerLast(new IdleStateHandler(properties.getReaderIdleTime(), properties.getWriterIdleTime(), properties.getAllIdleTime(), TimeUnit.MILLISECONDS));
             connection.addHandlerLast(new WriteTimeoutHandler(properties.getWriteTimeout(), TimeUnit.MILLISECONDS));
             if (properties.getReadTimeout() > 0) {
-                connection.addHandlerLast(new ReadTimeoutHandler(properties.getReadTimeout(), TimeUnit.MILLISECONDS));
+                ResponseBodyIdleTimeoutHandler.addReadTimeout(connection, properties.getReadTimeout());
             }
-        });
+        }).doOnResponse(ResponseBodyIdleTimeoutHandler::onResponse);
+        if (properties.getReadTimeout() > 0) {
+            httpClient = httpClient.doOnRequest((request, connection) -> Http2ReadTimeoutHandler.registerStream(connection));
+        }
         if (Objects.nonNull(loopResources)) {
             httpClient = httpClient.runOn(loopResources);
         }
@@ -198,7 +230,7 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
                 String key = normalizeGroupName(group.getName());
                 ConnectionProvider provider = buildConnectionProvider(group);
                 providers.add(provider);
-                HttpClient client = configureClient(HttpClient.create(provider));
+                HttpClient client = configureClient(HttpClient.create(provider), group);
                 clients.put(key, client);
                 if (webClientStrategy) {
                     webClients.put(key, buildGroupWebClient(client));
@@ -213,6 +245,9 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
 
     private void validateGroups(final List<Pool> groups) {
         Set<String> names = new HashSet<>(groups.size());
+        String configuredDefaultName = StringUtils.isBlank(properties.getPool().getName())
+                ? HttpClientProperties.DEFAULT_POOL_NAME
+                : normalizeGroupName(properties.getPool().getName());
         for (int i = 0; i < groups.size(); i++) {
             Pool group = groups.get(i);
             if (Objects.isNull(group)) {
@@ -222,9 +257,9 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
                 throw new IllegalArgumentException("Upstream pool group " + i + " name must not be blank");
             }
             String key = normalizeGroupName(group.getName());
-            if (HttpClientProperties.DEFAULT_POOL_NAME.equals(key)) {
+            if (HttpClientProperties.DEFAULT_POOL_NAME.equals(key) || configuredDefaultName.equals(key)) {
                 throw new IllegalArgumentException("Upstream pool group " + i + " name must differ from the default pool name '"
-                        + HttpClientProperties.DEFAULT_POOL_NAME + "'");
+                        + configuredDefaultName + "'");
             }
             if (!names.add(key)) {
                 throw new IllegalArgumentException("Duplicate upstream pool group name: " + group.getName());
@@ -268,15 +303,22 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
                 .exchangeStrategies(ExchangeStrategies.builder()
                         .codecs(codecs -> codecs.defaultCodecs().maxInMemorySize(maxInMemorySize))
                         .build())
-                .clientConnector(new ReactorClientHttpConnector(client))
+                .clientConnector(new ToolAwareClientHttpConnector(client))
                 .build();
     }
 
     ConnectionProvider buildConnectionProvider(final HttpClientProperties.Pool pool) {
+        return buildConnectionProvider(pool, pool.getName());
+    }
+
+    private ConnectionProvider buildConnectionProvider(final Pool pool, final String name) {
         if (pool.getType() == HttpClientProperties.Pool.PoolType.DISABLED) {
             return ConnectionProvider.newConnection();
         } else {
-            ConnectionProvider.Builder builder = ConnectionProvider.builder(pool.getName());
+            if (pool.getMetrics() && !ClassUtils.isPresent("io.micrometer.core.instrument.Metrics", ClassUtils.getDefaultClassLoader())) {
+                throw new IllegalStateException("pool.metrics requires micrometer-core on the classpath");
+            }
+            ConnectionProvider.Builder builder = ConnectionProvider.builder(name);
             if (pool.getType() == HttpClientProperties.Pool.PoolType.FIXED) {
                 // reactor remove fixed pool by fixed method from 0.9.4
                 // reason: https://github.com/reactor/reactor-netty/issues/1499 and https://github.com/reactor/reactor-netty/issues/1960
@@ -290,9 +332,31 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
             Optional.ofNullable(pool.getMaxIdleTime()).map(Duration::ofMillis).ifPresent(builder::maxIdleTime);
             Optional.ofNullable(pool.getMaxLifeTime()).map(Duration::ofMillis).ifPresent(builder::maxLifeTime);
             Optional.ofNullable(pool.getEvictionInterval()).map(Duration::ofMillis).ifPresent(builder::evictInBackground);
-            builder.metrics(pool.getMetrics());
-            return builder.build();
+            int maxPendingAcquires = resolvePendingAcquireMaxCount(pool);
+            HttpClientPoolAutoscalingMetrics autoscalingMetrics = Objects.nonNull(name) && !name.isBlank()
+                    ? new HttpClientPoolAutoscalingMetrics(name, pool.getMaxConnections(), maxPendingAcquires)
+                    : null;
+            configurePoolMetrics(builder, pool.getMetrics(), autoscalingMetrics);
+            ConnectionProvider provider = builder.build();
+            return new HttpClientConnectionProvider(provider, pool.getMetrics(), autoscalingMetrics);
         }
+    }
+
+    private void configurePoolMetrics(final Builder builder,
+                                      final boolean micrometerEnabled,
+                                      final HttpClientPoolAutoscalingMetrics autoscalingMetrics) {
+        if (micrometerEnabled) {
+            builder.metrics(true);
+        } else if (Objects.nonNull(autoscalingMetrics)) {
+            builder.metrics(true, () -> new AutoscalingMeterRegistrar(autoscalingMetrics));
+        } else {
+            builder.metrics(false);
+        }
+    }
+
+    private int resolvePendingAcquireMaxCount(final Pool pool) {
+        return Optional.ofNullable(pool.getPendingAcquireMaxCount())
+                .orElseGet(() -> (int) Math.min(2L * pool.getMaxConnections(), Integer.MAX_VALUE));
     }
 
     /**
@@ -303,28 +367,29 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
      */
     public void buildFixedConnectionPool(final Pool pool,
                                          final Builder builder) {
-        if (pool.getMaxConnections() <= 0) {
+        if (Objects.isNull(pool.getMaxConnections()) || pool.getMaxConnections() <= 0) {
             throw new IllegalArgumentException("Max Connections value must be strictly positive");
         }
-        if (pool.getAcquireTimeout() < 0) {
-            throw new IllegalArgumentException("Acquire Timeout value must be positive");
+        if (Objects.isNull(pool.getAcquireTimeout()) || pool.getAcquireTimeout() < 0) {
+            throw new IllegalArgumentException("Acquire Timeout value must be non-negative");
+        }
+        int pendingAcquireMaxCount = resolvePendingAcquireMaxCount(pool);
+        if (pendingAcquireMaxCount != -1 && pendingAcquireMaxCount <= 0) {
+            throw new IllegalArgumentException("Pending Acquire Max Count must be positive or -1");
         }
         builder.maxConnections(pool.getMaxConnections())
-                .pendingAcquireTimeout(Duration.ofMillis(pool.getAcquireTimeout()));
-        // when maxPendingAcquires is not configured, Reactor Netty defaults to 2 * maxConnections
-        validateAndApplyMaxPendingAcquires(pool, builder);
+                .pendingAcquireTimeout(Duration.ofMillis(pool.getAcquireTimeout()))
+                .pendingAcquireMaxCount(pendingAcquireMaxCount);
     }
 
     /**
-     * build elastic connection provider pool.
+     * Build a lazily allocated pool using the configured connection and acquisition limits.
+     * The ELASTIC name is retained for configuration compatibility; it no longer forces unbounded capacity.
      *
      * @param builder connection provider builder
      */
     public void buildElasticConnectionPool(final Builder builder) {
-        // about the args, please see https://projectreactor.io/docs/netty/release/reference/index.html#_connection_pool_2
-        builder.maxConnections(Integer.MAX_VALUE)
-                .pendingAcquireTimeout(Duration.ofMillis(0))
-                .pendingAcquireMaxCount(-1);
+        buildElasticConnectionPool(properties.getPool(), builder);
     }
 
     /**
@@ -335,18 +400,38 @@ public class HttpClientFactory extends AbstractFactoryBean<HttpClient> {
      */
     public void buildElasticConnectionPool(final Pool pool,
                                            final Builder builder) {
-        // default to unbounded (-1), but allow explicit acquisition bounds if configured
-        this.buildElasticConnectionPool(builder);
-        validateAndApplyMaxPendingAcquires(pool, builder);
+        // Both overloads enforce the limits of the supplied pool.
+        buildFixedConnectionPool(pool, builder);
+        int pendingAcquireMaxCount = resolvePendingAcquireMaxCount(pool);
+        LOG.warn("HTTP pool type ELASTIC no longer implies unbounded capacity; effective maxConnections={}, "
+                        + "pendingAcquireMaxCount={}, acquireTimeout={}ms. Review capacity settings or use FIXED explicitly.",
+                pool.getMaxConnections(), pendingAcquireMaxCount, pool.getAcquireTimeout());
     }
 
-    private void validateAndApplyMaxPendingAcquires(final Pool pool,
-                                                    final Builder builder) {
-        if (Objects.nonNull(pool.getMaxPendingAcquires())) {
-            if (pool.getMaxPendingAcquires() <= 0 && pool.getMaxPendingAcquires() != -1) {
-                throw new IllegalArgumentException("Max Pending Acquires value must be strictly positive or -1");
-            }
-            builder.pendingAcquireMaxCount(pool.getMaxPendingAcquires());
+    static final class AutoscalingMeterRegistrar implements ConnectionProvider.MeterRegistrar {
+
+        private final HttpClientPoolAutoscalingMetrics autoscalingMetrics;
+
+        AutoscalingMeterRegistrar(final HttpClientPoolAutoscalingMetrics autoscalingMetrics) {
+            this.autoscalingMetrics = autoscalingMetrics;
+        }
+
+        @Override
+        public void registerMetrics(final String poolName,
+                                    final String id,
+                                    final SocketAddress remoteAddress,
+                                    final ConnectionPoolMetrics metrics) {
+            autoscalingMetrics.registerPoolMetrics(key(poolName, id, remoteAddress), metrics::pendingAcquireSize);
+        }
+
+        @Override
+        public void deRegisterMetrics(final String poolName, final String id, final SocketAddress remoteAddress) {
+            autoscalingMetrics.unregisterPoolMetrics(key(poolName, id, remoteAddress));
+        }
+
+        private String key(final String poolName, final String id, final SocketAddress remoteAddress) {
+            return Objects.toString(poolName, "") + ":" + id + "@" + Objects.toString(remoteAddress, "");
         }
     }
+
 }

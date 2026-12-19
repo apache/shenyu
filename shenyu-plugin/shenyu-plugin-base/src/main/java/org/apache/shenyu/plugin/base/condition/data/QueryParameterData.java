@@ -20,6 +20,8 @@ package org.apache.shenyu.plugin.base.condition.data;
 import org.apache.shenyu.spi.Join;
 import org.springframework.web.server.ServerWebExchange;
 
+import java.util.Objects;
+
 /**
  * The type Query parameter data.
  */
@@ -28,6 +30,9 @@ public class QueryParameterData implements ParameterData {
     
     @Override
     public String builder(final String paramName, final ServerWebExchange exchange) {
-        return exchange.getRequest().getQueryParams().getFirst(paramName);
+        // a missing parameter behaves like a missing header or cookie: empty string,
+        // so the string predicate judges never receive null
+        String value = exchange.getRequest().getQueryParams().getFirst(paramName);
+        return Objects.nonNull(value) ? value : "";
     }
 }

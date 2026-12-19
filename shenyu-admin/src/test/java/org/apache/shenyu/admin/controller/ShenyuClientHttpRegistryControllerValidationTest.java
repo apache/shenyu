@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.shenyu.admin.exception.ExceptionHandlers;
 import org.apache.shenyu.admin.register.ShenyuClientServerRegisterPublisher;
+import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.register.common.dto.McpToolsRegisterDTO;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 import org.apache.shenyu.register.common.protocol.RegistrationProtocol;
@@ -71,6 +72,9 @@ public final class ShenyuClientHttpRegistryControllerValidationTest {
 
     @Mock
     private ShenyuClientServerRegisterPublisher publisher;
+
+    @Mock
+    private MachineAccessPolicy machineAccessPolicy;
 
     @InjectMocks
     private ShenyuClientHttpRegistryController controller;

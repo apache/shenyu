@@ -24,6 +24,7 @@ import org.apache.shenyu.admin.config.RegistrationProtocolInterceptor;
 import org.apache.shenyu.admin.config.properties.InstanceRetentionProperties;
 import org.apache.shenyu.admin.register.ShenyuClientServerRegisterPublisher;
 import org.apache.shenyu.admin.service.InstanceInfoService;
+import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.service.impl.InstanceCheckService;
 import org.apache.shenyu.admin.service.impl.InstanceDiagnosticsService;
@@ -86,12 +87,15 @@ class RegistrationProtocolCompatibilityTest {
     @InjectMocks
     private ShenyuClientHttpRegistryController controller;
 
+    @Mock
+    private MachineAccessPolicy machineAccessPolicy;
+
     private MockMvc mvc;
 
     @BeforeEach
     void setUp() {
         instanceCheckService = spy(new InstanceCheckService(instanceInfoService, Mockito.mock(RegistrationFencingGuard.class), new InstanceRetentionProperties()));
-        mvc = MockMvcBuilders.standaloneSetup(controller, new InstanceController(instanceInfoService, instanceCheckService, instanceDiagnosticsService))
+        mvc = MockMvcBuilders.standaloneSetup(controller, new InstanceController(instanceInfoService, instanceCheckService, instanceDiagnosticsService, Mockito.mock(MachineAccessPolicy.class)))
                 .addInterceptors(new RegistrationProtocolInterceptor()).build();
     }
 

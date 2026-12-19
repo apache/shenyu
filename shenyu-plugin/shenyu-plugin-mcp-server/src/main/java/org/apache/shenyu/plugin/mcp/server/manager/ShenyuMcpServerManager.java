@@ -28,6 +28,7 @@ import org.apache.shenyu.plugin.mcp.server.callback.ShenyuToolCallback;
 import org.apache.shenyu.plugin.mcp.server.definition.ShenyuToolDefinition;
 import org.apache.shenyu.plugin.mcp.server.transport.ShenyuSseServerTransportProvider;
 import org.apache.shenyu.plugin.mcp.server.transport.ShenyuStreamableHttpServerTransportProvider;
+import org.apache.shenyu.plugin.mcp.server.transport.McpSessionPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.mcp.McpToolUtils;
@@ -55,7 +56,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * @since 2.7.0.2
  */
 @Component
-public class ShenyuMcpServerManager {
+public class ShenyuMcpServerManager implements AutoCloseable {
 
     private static final Logger LOG = LoggerFactory.getLogger(ShenyuMcpServerManager.class);
 
@@ -65,6 +66,8 @@ public class ShenyuMcpServerManager {
     private static final String SSE_PROTOCOL = "SSE";
 
     private static final String STREAMABLE_HTTP_PROTOCOL = "Streamable HTTP";
+
+    private static final Duration TOOL_OPERATION_TIMEOUT = Duration.ofSeconds(10);
 
     /**
      * AntPathMatcher for pattern matching.
@@ -80,6 +83,10 @@ public class ShenyuMcpServerManager {
      * CORS allow headers configured by {@code shenyu.cross.allowedHeaders}.
      */
     private final String corsAllowedHeaders;
+
+    private final McpSessionPolicy sessionPolicy;
+
+    private boolean closed;
 
     /**
      * Map to store normalized path to shared McpAsyncServer mapping.
@@ -110,7 +117,18 @@ public class ShenyuMcpServerManager {
      * @param corsAllowedHeaders CORS allow headers configured by {@code shenyu.cross.allowedHeaders}
      */
     public ShenyuMcpServerManager(final String corsAllowedHeaders) {
+        this(corsAllowedHeaders, McpSessionPolicy.unlimited());
+    }
+
+    /**
+     * Create a manager with startup-owned session limits.
+     *
+     * @param corsAllowedHeaders configured CORS headers
+     * @param sessionPolicy per-transport capacity and idle policy
+     */
+    public ShenyuMcpServerManager(final String corsAllowedHeaders, final McpSessionPolicy sessionPolicy) {
         this.corsAllowedHeaders = corsAllowedHeaders;
+        this.sessionPolicy = Objects.requireNonNull(sessionPolicy);
     }
 
     /**
@@ -148,8 +166,11 @@ public class ShenyuMcpServerManager {
      * @return the transport provider
      */
     @SuppressWarnings("unchecked")
-    private <T> T getOrCreateTransport(final String normalizedPath, final String protocol, 
+    private synchronized <T> T getOrCreateTransport(final String normalizedPath, final String protocol,
                                       final java.util.function.Supplier<T> transportFactory) {
+        if (closed) {
+            throw new IllegalStateException("MCP server manager is closed");
+        }
         CompositeTransportProvider compositeTransport = getOrCreateCompositeTransport(normalizedPath);
         
         T transport = switch (protocol) {
@@ -250,6 +271,7 @@ public class ShenyuMcpServerManager {
                 .objectMapper(objectMapper)
                 .sseEndpoint(normalizedPath)
                 .messageEndpoint(messageEndpoint)
+                .sessionPolicy(sessionPolicy)
                 .build();
 
         // Register routes
@@ -267,6 +289,7 @@ public class ShenyuMcpServerManager {
                 .objectMapper(objectMapper)
                 .endpoint(originalUri)
                 .allowedHeaders(corsAllowedHeaders)
+                .sessionPolicy(sessionPolicy)
                 .build();
 
         // Register routes for original URI
@@ -336,7 +359,7 @@ public class ShenyuMcpServerManager {
      *
      * @param uri The URI to remove the server for
      */
-    public void removeMcpServer(final String uri) {
+    public synchronized void removeMcpServer(final String uri) {
         String normalizedPath = processPath(uri);
         LOG.info("Removing MCP server for URI: {} (normalized: {})", uri, normalizedPath);
 
@@ -358,6 +381,23 @@ public class ShenyuMcpServerManager {
         LOG.info("Removed MCP server for path: {}", normalizedPath);
     }
 
+    /** Stop the manager and immediately close the transports it still owns. */
+    @Override
+    public synchronized void close() {
+        closed = true;
+        compositeTransportMap.values().forEach(composite -> {
+            if (Objects.nonNull(composite.getSseTransport())) {
+                composite.getSseTransport().close();
+            }
+            if (Objects.nonNull(composite.getStreamableHttpTransport())) {
+                composite.getStreamableHttpTransport().close();
+            }
+        });
+        compositeTransportMap.clear();
+        sharedServerMap.clear();
+        routeMap.clear();
+    }
+
     /**
      * Adds a tool to the shared server instance, automatically available across all protocols.
      *
@@ -371,12 +411,8 @@ public class ShenyuMcpServerManager {
                         final String requestTemplate, final String inputSchema) {
         String normalizedPath = processPath(serverPath);
 
-        // Remove existing tool first
-        try {
-            removeTool(serverPath, name);
-        } catch (Exception ignored) {
-            // ignore
-        }
+        // Do not replace a tool whose removal failed.
+        removeTool(serverPath, name);
 
         ToolDefinition shenyuToolDefinition = ShenyuToolDefinition.builder()
                 .name(name)
@@ -394,9 +430,9 @@ public class ShenyuMcpServerManager {
         if (Objects.nonNull(sharedServer)) {
             try {
                 for (AsyncToolSpecification asyncToolSpecification : McpToolUtils.toAsyncToolSpecifications(shenyuToolCallback)) {
-                    // Use non-blocking approach with timeout to prevent hanging
+                    // Bound the wait for the shared MCP server.
                     sharedServer.addTool(asyncToolSpecification)
-                            .timeout(Duration.ofSeconds(10))
+                            .timeout(TOOL_OPERATION_TIMEOUT)
                             .doOnSuccess(v -> LOG.debug("Successfully added tool '{}' to server for path: {}", name, normalizedPath))
                             .doOnError(e -> LOG.error("Failed to add tool '{}' to server for path: {}: {}", name, normalizedPath, e.getMessage()))
                             .block();
@@ -416,6 +452,7 @@ public class ShenyuMcpServerManager {
 
     /**
      * Removes a tool from the shared server instance.
+     * A missing tool is already removed. Other failures propagate to the configuration callback.
      *
      * @param serverPath the server path
      * @param name       the tool name
@@ -427,18 +464,19 @@ public class ShenyuMcpServerManager {
         McpAsyncServer sharedServer = sharedServerMap.get(normalizedPath);
         if (Objects.nonNull(sharedServer)) {
             try {
-                sharedServer.removeTool(name).block();
+                sharedServer.removeTool(name).timeout(TOOL_OPERATION_TIMEOUT).block();
 
                 Set<String> protocols = getSupportedProtocols(normalizedPath);
                 LOG.info("Removed tool '{}' from shared server for path: {} (removed from protocols: {})",
                         name, normalizedPath, protocols);
-            } catch (Exception e) {
+            } catch (RuntimeException e) {
                 if (isToolNotFoundError(e)) {
                     LOG.debug("Tool '{}' not found on shared server for path: {} (skip removal)",
                             name, normalizedPath);
                     return;
                 }
                 LOG.error("Failed to remove tool '{}' from shared server for path: {}", name, normalizedPath, e);
+                throw e;
             }
         } else {
             LOG.warn("No shared server found for path: {}", normalizedPath);
