@@ -536,6 +536,7 @@ public class HttpUtilsTest {
 
     @Test
     public void cookieStoreShouldKeepEveryEntryUnderConcurrentSaves() throws Exception {
+        // Exercises concurrent distinct-host saves; same-host concurrent saves remain last-writer-wins by design.
         HttpUtils httpUtils = new HttpUtils();
         CookieJar cookieJar = getCookieJar(httpUtils);
         int threadCount = 8;
@@ -592,6 +593,46 @@ public class HttpUtilsTest {
         List<Cookie> loaded = getCookieJar(httpUtils).loadForRequest(url);
         Assertions.assertEquals(1, loaded.size());
         Assertions.assertEquals("abc", loaded.get(0).value());
+    }
+
+    @Test
+    public void setCookieStoreShouldHandleNullMapAndIgnoreNullEntries() throws Exception {
+        HttpUtils httpUtils = new HttpUtils();
+        CookieJar cookieJar = getCookieJar(httpUtils);
+        HttpUrl clearedUrl = HttpUrl.parse("http://cleared.example.com/");
+        cookieJar.saveFromResponse(clearedUrl, List.of(Cookie.parse(clearedUrl, "token=old; Path=/")));
+        Assertions.assertEquals(1, cookieJar.loadForRequest(clearedUrl).size());
+
+        httpUtils.setCookieStore(null);
+        Assertions.assertTrue(cookieJar.loadForRequest(clearedUrl).isEmpty());
+
+        HttpUrl validUrl = HttpUrl.parse("http://valid.example.com/");
+        Cookie cookie = Cookie.parse(validUrl, "token=valid; Path=/");
+        Map<String, List<Cookie>> storeWithNullEntries = new HashMap<>();
+        storeWithNullEntries.put(null, List.of(cookie));
+        storeWithNullEntries.put("null-val.example.com", null);
+        storeWithNullEntries.put(validUrl.host(), List.of(cookie));
+        httpUtils.setCookieStore(storeWithNullEntries);
+
+        List<Cookie> loaded = cookieJar.loadForRequest(validUrl);
+        Assertions.assertEquals(1, loaded.size());
+        Assertions.assertEquals("valid", loaded.get(0).value());
+        HttpUrl nullValueUrl = HttpUrl.parse("http://null-val.example.com/");
+        Assertions.assertTrue(cookieJar.loadForRequest(nullValueUrl).isEmpty());
+    }
+
+    @Test
+    public void saveFromResponseShouldHandleNullCookieList() throws Exception {
+        HttpUtils httpUtils = new HttpUtils();
+        CookieJar cookieJar = getCookieJar(httpUtils);
+        HttpUrl url = HttpUrl.parse("http://null-list.example.com/");
+        Cookie cookie = Cookie.parse(url, "token=removed; Path=/");
+        cookieJar.saveFromResponse(url, List.of(cookie));
+        Assertions.assertEquals(1, cookieJar.loadForRequest(url).size());
+
+        cookieJar.saveFromResponse(url, null);
+
+        Assertions.assertTrue(cookieJar.loadForRequest(url).isEmpty());
     }
 
     private static CookieJar getCookieJar(final HttpUtils httpUtils) throws ReflectiveOperationException {
