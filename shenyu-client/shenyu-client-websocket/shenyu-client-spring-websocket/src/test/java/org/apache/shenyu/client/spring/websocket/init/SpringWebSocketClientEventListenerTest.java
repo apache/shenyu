@@ -19,10 +19,12 @@ package org.apache.shenyu.client.spring.websocket.init;
 
 import org.apache.shenyu.client.core.constant.ShenyuClientConstants;
 import org.apache.shenyu.client.core.disruptor.ShenyuClientRegisterEventPublisher;
+import org.apache.shenyu.client.core.utils.PortUtils;
 import org.apache.shenyu.client.spring.websocket.annotation.ShenyuServerEndpoint;
 import org.apache.shenyu.client.spring.websocket.annotation.ShenyuSpringWebSocketClient;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
+import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.register.client.api.ShenyuClientRegisterRepository;
 import org.apache.shenyu.register.common.config.PropertiesConfig;
 import org.apache.shenyu.register.common.config.ShenyuClientConfig;
@@ -53,6 +55,7 @@ import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.stream.Stream;
 
@@ -60,6 +63,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeastOnce;
@@ -260,6 +264,23 @@ public class SpringWebSocketClientEventListenerTest {
     }
 
     @Test
+    public void testPortDiscoveryFailureIsReportedOnceWithoutClientSpecificHint() {
+        try (MockedStatic<ShenyuClientRegisterEventPublisher> publisherMockedStatic = mockStatic(ShenyuClientRegisterEventPublisher.class);
+             MockedStatic<PortUtils> portUtilsMockedStatic = mockStatic(PortUtils.class)) {
+            publisherMockedStatic.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(publisher);
+            when(applicationContext.getEnvironment()).thenReturn(environment);
+            when(environment.getProperty("shenyu.discovery.type", ShenyuClientConstants.DISCOVERY_LOCAL_MODE)).thenReturn("local");
+            portUtilsMockedStatic.when(() -> PortUtils.findPort(applicationContext))
+                    .thenThrow(new ShenyuException("can not find port automatically, please configure the advertised port in the client configuration"));
+            SpringWebSocketClientEventListener listener = buildEventListener(true, null);
+            final ShenyuException e = assertThrows(ShenyuException.class,
+                    () -> listener.onApplicationEvent(new ContextRefreshedEvent(applicationContext)));
+            assertEquals("can not find port automatically, please configure the advertised port in the client configuration",
+                    e.getMessage());
+        }
+    }
+
+    @Test
     public void testOnApplicationEventFullModeShouldRegisterOnce() {
         try (MockedStatic<ShenyuClientRegisterEventPublisher> publisherMockedStatic = mockStatic(ShenyuClientRegisterEventPublisher.class)) {
             ShenyuClientRegisterEventPublisher mockPublisher = mock(ShenyuClientRegisterEventPublisher.class);
@@ -305,12 +326,18 @@ public class SpringWebSocketClientEventListenerTest {
     }
 
     private SpringWebSocketClientEventListener buildEventListener(final boolean full) {
+        return buildEventListener(full, "8080");
+    }
+
+    private SpringWebSocketClientEventListener buildEventListener(final boolean full, final String port) {
         Properties properties = new Properties();
         properties.setProperty("appName", "appName");
         properties.setProperty("contextPath", "contextPath");
-        properties.setProperty(ShenyuClientConstants.PORT, "8080");
+        if (Objects.nonNull(port)) {
+            properties.setProperty(ShenyuClientConstants.PORT, port);
+            properties.setProperty(ShenyuClientConstants.IP_PORT, "127.0.0.1:" + port);
+        }
         properties.setProperty(ShenyuClientConstants.HOST, "127.0.0.1");
-        properties.setProperty(ShenyuClientConstants.IP_PORT, "127.0.0.1:8080");
         properties.setProperty(ShenyuClientConstants.IS_FULL, String.valueOf(full));
         properties.setProperty(ShenyuClientConstants.DISCOVERY_LOCAL_MODE_KEY, Boolean.TRUE.toString());
 

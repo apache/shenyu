@@ -26,7 +26,6 @@ import org.apache.shenyu.client.spring.websocket.annotation.ShenyuServerEndpoint
 import org.apache.shenyu.client.spring.websocket.annotation.ShenyuSpringWebSocketClient;
 import org.apache.shenyu.common.enums.ApiHttpMethodEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
-import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.PathUtils;
 import org.apache.shenyu.register.client.api.ShenyuClientRegisterRepository;
 import org.apache.shenyu.register.common.config.ShenyuClientConfig;
@@ -136,20 +135,16 @@ public class SpringWebSocketClientEventListener extends AbstractContextRefreshed
     protected URIRegisterDTO buildURIRegisterDTO(final ApplicationContext context,
                                                  final Map<String, Object> beans,
                                                  final String namespaceId) {
-        try {
-            return URIRegisterDTO.builder()
-                    .contextPath(getContextPath())
-                    .appName(getAppName())
-                    .protocol(protocol)
-                    .host(super.getHost())
-                    .port(Integer.valueOf(getPort()))
-                    .rpcType(RpcTypeEnum.WEB_SOCKET.getName())
-                    .eventType(EventType.REGISTER)
-                    .namespaceId(namespaceId)
-                    .build();
-        } catch (ShenyuException e) {
-            throw new ShenyuException(e.getMessage() + "please config ${shenyu.client.http.props.port} in xml/yml !");
-        }
+        return URIRegisterDTO.builder()
+                .contextPath(getContextPath())
+                .appName(getAppName())
+                .protocol(protocol)
+                .host(super.getHost())
+                .port(Integer.valueOf(getPort()))
+                .rpcType(RpcTypeEnum.WEB_SOCKET.getName())
+                .eventType(EventType.REGISTER)
+                .namespaceId(namespaceId)
+                .build();
     }
 
     @Override
@@ -253,7 +248,7 @@ public class SpringWebSocketClientEventListener extends AbstractContextRefreshed
     @Override
     public String getPort() {
         final int port = Integer.parseInt(Optional.ofNullable(super.getPort()).orElseGet(() -> "-1"));
-        final int mergedPort = port <= 0 ? PortUtils.findPort(getContext().getAutowireCapableBeanFactory()) : port;
+        final int mergedPort = port <= 0 ? PortUtils.findPort(getContext()) : port;
         return String.valueOf(mergedPort);
     }
 
