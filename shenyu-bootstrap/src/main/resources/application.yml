@@ -16,6 +16,8 @@
 server:
   port: 9195
   address: 0.0.0.0
+  # Recommended for Kubernetes rollouts and safe scale-down draining:
+  # shutdown: graceful
   reactive:
     session:
       cookie:
@@ -26,6 +28,8 @@ server:
     minResponseSize: 1MB # If the response data is greater than 1MB, enable compression.
 
 spring:
+  # lifecycle:
+  #   timeout-per-shutdown-phase: 30s
   main:
     allow-bean-definition-overriding: true
   application:
@@ -78,6 +82,9 @@ management:
     health:
       enabled: true
       show-details: always
+      # Enable explicit liveness/readiness probe groups when not auto-detected by KUBERNETES_SERVICE_HOST:
+      # probes:
+      #   enabled: true
   endpoints:
     web:
       exposure:
