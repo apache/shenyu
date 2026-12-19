@@ -20,10 +20,12 @@ package org.apache.shenyu.admin.model.dto;
 import com.google.gson.annotations.SerializedName;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.shenyu.admin.mapper.NamespaceMapper;
 import org.apache.shenyu.admin.validation.annotation.Existed;
 
 import java.io.Serializable;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -97,6 +99,27 @@ public class DiscoveryDTO implements Serializable {
      */
     @Deprecated
     private DiscoveryRelDTO discoveryRel;
+
+    /**
+     * discoveryHandlerList.
+     *
+     * <p>Every handler row of an archived discovery, one for each proxy selector that uses it. Entry i belongs to
+     * entry i of {@link #discoveryRelList}.
+     *
+     * @deprecated Only the configuration import reads it. Omit from discovery insert or update requests. Use POST /proxy-selector/binding for selector bindings.
+     */
+    @Deprecated
+    private List<DiscoveryHandlerDTO> discoveryHandlerList;
+
+    /**
+     * discoveryRelList.
+     *
+     * <p>The relation of each entry of {@link #discoveryHandlerList}, in the same order.
+     *
+     * @deprecated Only the configuration import reads it. Omit from discovery insert or update requests. Use POST /proxy-selector/binding for selector bindings.
+     */
+    @Deprecated
+    private List<DiscoveryRelDTO> discoveryRelList;
 
     /**
      * get id.
@@ -275,12 +298,45 @@ public class DiscoveryDTO implements Serializable {
     }
 
     /**
+     * Get discovery handler list.
+     * @return discovery handler list
+     */
+    public List<DiscoveryHandlerDTO> getDiscoveryHandlerList() {
+        return discoveryHandlerList;
+    }
+
+    /**
+     * Set discovery handler list.
+     * @param discoveryHandlerList discovery handler list
+     */
+    public void setDiscoveryHandlerList(final List<DiscoveryHandlerDTO> discoveryHandlerList) {
+        this.discoveryHandlerList = discoveryHandlerList;
+    }
+
+    /**
+     * Get discovery rel list.
+     * @return discovery rel list
+     */
+    public List<DiscoveryRelDTO> getDiscoveryRelList() {
+        return discoveryRelList;
+    }
+
+    /**
+     * Set discovery rel list.
+     * @param discoveryRelList discovery rel list
+     */
+    public void setDiscoveryRelList(final List<DiscoveryRelDTO> discoveryRelList) {
+        this.discoveryRelList = discoveryRelList;
+    }
+
+    /**
      * Check whether the request includes nested selector binding data.
      *
      * @return whether a handler or relation is present
      */
     public boolean hasDiscoveryBinding() {
-        return Objects.nonNull(discoveryHandler) || Objects.nonNull(discoveryRel);
+        return Objects.nonNull(discoveryHandler) || Objects.nonNull(discoveryRel)
+                || CollectionUtils.isNotEmpty(discoveryHandlerList) || CollectionUtils.isNotEmpty(discoveryRelList);
     }
 
     @Override
@@ -298,11 +354,14 @@ public class DiscoveryDTO implements Serializable {
                 && Objects.equals(level, that.level) && Objects.equals(pluginName, that.pluginName)
                 && Objects.equals(discoveryHandler, that.discoveryHandler)
                 && Objects.equals(discoveryRel, that.discoveryRel)
+                && Objects.equals(discoveryHandlerList, that.discoveryHandlerList)
+                && Objects.equals(discoveryRelList, that.discoveryRelList)
                 && Objects.equals(namespaceId, that.namespaceId);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(id, name, type, serverList, props, level, pluginName, discoveryHandler, discoveryRel, namespaceId);
+        return Objects.hash(id, name, type, serverList, props, level, pluginName, discoveryHandler, discoveryRel,
+                discoveryHandlerList, discoveryRelList, namespaceId);
     }
 }
