@@ -75,6 +75,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -197,6 +198,19 @@ public final class IngressReconcilerTest {
         assertEquals(new Result(false), result);
         verify(shenyuCacheRepository, never()).saveOrUpdateSelectorData(any());
         assertNull(IngressCache.getInstance().get(NAMESPACE, INGRESS_NAME));
+    }
+
+    @Test
+    public void testUnownedIngressCannotEnableGlobalPlugin() {
+        Map<String, String> annotations = new HashMap<>();
+        annotations.put(IngressConstants.K8S_INGRESS_CLASS_ANNOTATION_KEY, "nginx");
+        annotations.put(IngressConstants.PLUGIN_WEB_SOCKET_ENABLED, "true");
+        mockIngress(annotations, "/test", "Prefix", null);
+        clearInvocations(shenyuCacheRepository);
+
+        ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+        verify(shenyuCacheRepository, never()).saveOrUpdatePluginData(any());
     }
 
     @Test

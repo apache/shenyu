@@ -169,12 +169,11 @@ public class IngressReconciler implements Reconciler {
             return new Result(false);
         }
         Map<String, String> annotations = getAnnotations(v1Ingress);
-        enablePluginsBasedOnAnnotations(v1Ingress, annotations, request);
-
         if (!checkIngressClass(v1Ingress)) {
             LOG.info("IngressClass is not match {}", request);
             return new Result(false);
         }
+        enablePluginsBasedOnAnnotations(v1Ingress, annotations, request);
 
         if (Objects.isNull(oldIngress) || needUpdate(oldIngress, v1Ingress)) {
             try {
