@@ -91,8 +91,17 @@ passed MUST NOT be reported as a remaining budget of zero, because zero means
 the deadline had already passed. A deadline that is still alive but has less
 than a millisecond left MUST be reported as one millisecond.
 
-A deadline that has passed MUST be reported as zero, because a zero remaining
-budget is a real fact and not an absent value.
+A remaining budget of zero is the encoding of a deadline that had passed at the
+moment it was observed, and it is a distinct value from an absent remaining
+budget. A caller that observes a passed deadline and publishes that observation
+reports zero.
+
+This does not mean that a request whose deadline has passed produces a
+remaining budget of zero. The paths that refuse a request whose deadline has
+passed refuse it before any admission decision is made, so they publish no
+admission value and start no attempt, and the request reports no remaining
+budget at all. Zero is what a caller publishes when it observes and publishes a
+passed deadline, not what a refusing path produces.
 
 ### Requirement: Unknown values stay absent
 
@@ -100,9 +109,9 @@ The shared contracts MUST leave a remaining budget absent when it was not
 observed. A missing remaining budget MUST NOT be reported as a zero, and the
 audit sink MUST omit the field from its output rather than printing a default.
 
-A remaining budget of zero IS a real fact and MUST be reported, because it
-means the deadline had passed. It is therefore distinct from an unobserved
-remaining budget.
+A remaining budget of zero IS a real fact and MUST be reported, because it means
+a deadline had passed and the caller published that observation. It is therefore
+distinct from an unobserved remaining budget.
 
 ### Requirement: The budget never carries content
 
@@ -130,12 +139,19 @@ message, a credential, a request body, a response body or a header value.
 - **THEN** the attempt still reports the budget it was admitted against
 - **AND** the failure does not remove the budget from the attempt record
 
-#### Scenario: A request that the deadline prevents
+#### Scenario: A request that the deadline prevents before any attempt is admitted
 
-- **WHEN** the deadline expires before an attempt starts
+- **WHEN** the deadline expires before any attempt of the request is admitted
 - **THEN** no attempt record is produced for that attempt
 - **AND** the logical record reports no remaining budget, because no admission
   decision was made for an attempt that never started
+
+#### Scenario: A later attempt that the deadline prevents
+
+- **WHEN** an attempt of the request was already admitted and reported a remaining budget
+- **AND** the deadline expires before a later attempt is admitted
+- **THEN** the later attempt produces no attempt record and no admission decision
+- **AND** the logical record keeps the remaining budget of the most recent decision that was actually made
 
 #### Scenario: A native passthrough attempt
 
@@ -161,7 +177,7 @@ message, a credential, a request body, a response body or a header value.
 
 #### Scenario: A budget that reached zero
 
-- **WHEN** the remaining budget observed at a decision is zero
+- **WHEN** a caller observes a deadline that has passed and publishes that observation
 - **THEN** the zero is reported as an observed remaining budget
 - **AND** it is not treated as an absent value
 
