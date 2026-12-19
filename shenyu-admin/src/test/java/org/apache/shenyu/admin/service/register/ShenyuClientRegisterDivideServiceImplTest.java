@@ -17,8 +17,11 @@
 
 package org.apache.shenyu.admin.service.register;
 
+import com.alibaba.nacos.api.config.ConfigService;
+import com.alibaba.nacos.api.exception.NacosException;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
+import org.apache.shenyu.admin.listener.nacos.NacosDataChangedListener;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
 import org.apache.shenyu.admin.mapper.PluginMapper;
 import org.apache.shenyu.admin.mapper.SelectorMapper;
@@ -36,6 +39,8 @@ import org.apache.shenyu.admin.service.impl.UpstreamCheckService;
 import org.apache.shenyu.admin.service.publish.InstanceInfoReportEventPublisher;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.constant.DefaultNodeConstants;
+import org.apache.shenyu.common.constant.NacosPathConstants;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -64,13 +69,18 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -87,7 +97,9 @@ import static org.mockito.Mockito.when;
 public final class ShenyuClientRegisterDivideServiceImplTest {
     
     public static final String LOCALHOST = "localhost";
-    
+
+    private static final String DIVIDE = "divide";
+
     @InjectMocks
     private ShenyuClientRegisterDivideServiceImpl shenyuClientRegisterDivideService;
     
@@ -332,11 +344,86 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
         DataChangedEvent event = eventCaptor.getValue();
         assertEquals(ConfigGroupEnum.DISCOVER_UPSTREAM, event.getGroupKey());
         // getEventType() is package-private on DataChangedEvent, so read the field reflectively.
-        assertEquals(DataEventTypeEnum.REFRESH, ReflectionTestUtils.getField(event, "eventType"));
+        assertEquals(DataEventTypeEnum.UPDATE, ReflectionTestUtils.getField(event, "eventType"));
         List<DiscoverySyncData> source = (List<DiscoverySyncData>) event.getSource();
         assertEquals(1, source.size());
         assertEquals(1, source.get(0).getUpstreamDataList().size());
         assertEquals(1, source.get(0).getUpstreamDataList().get(0).getStatus());
+    }
+
+    /**
+     * A heartbeat carries the discovery data of its own selector only. Applied by the Nacos
+     * listener (the Apollo listener shares the same base class), it must keep the discovery
+     * nodes of the other selectors of the same plugin instead of deleting them.
+     *
+     * @throws NacosException never, the config service is a mock
+     */
+    @Test
+    public void testDoHeartbeatKeepsDiscoveryNodesOfOtherSelectorsOnNacos() throws NacosException {
+        SelectorDO selectorDO = SelectorDO.builder().id("s1").selectorName("selector-central").build();
+        when(selectorService.findByNameAndPluginNameAndNamespaceIdForUpdate(anyString(), anyString(), anyString())).thenReturn(selectorDO);
+        when(discoveryUpstreamService.findBySelectorId("s1")).thenReturn(buildHeartbeatUpstreamDataList());
+        Map<String, String> nacosConfigs = new HashMap<>();
+        NacosDataChangedListener nacosListener = new NacosDataChangedListener(mockNacosConfigService(nacosConfigs));
+        nacosListener.onDiscoveryUpstreamChanged(Arrays.asList(buildDiscoverySyncData("s1"), buildDiscoverySyncData("s2")),
+                DataEventTypeEnum.UPDATE);
+        assertNotNull(nacosConfigs.get(discoveryNodeKey("s2")));
+
+        String result = shenyuClientRegisterDivideService.doHeartbeat("selector-central", buildHeartbeatUriList(), Constants.SYS_DEFAULT_NAMESPACE_ID);
+
+        assertEquals(ShenyuResultMessage.SUCCESS, result);
+        DataChangedEvent event = captureDataChangedEvent();
+        assertEquals(ConfigGroupEnum.DISCOVER_UPSTREAM, event.getGroupKey());
+        // DataChangedEventDispatcher hands a DISCOVER_UPSTREAM event to every listener exactly like this.
+        nacosListener.onDiscoveryUpstreamChanged((List<DiscoverySyncData>) event.getSource(),
+                (DataEventTypeEnum) ReflectionTestUtils.getField(event, "eventType"));
+        assertEquals(Arrays.asList("s1", "s2"),
+                GsonUtils.getInstance().fromList(nacosConfigs.get(discoveryNodeKey(DefaultNodeConstants.LIST_STR)), String.class));
+        assertNotNull(nacosConfigs.get(discoveryNodeKey("s2")), "the heartbeat of s1 deleted the discovery node of s2");
+    }
+
+    private DataChangedEvent captureDataChangedEvent() {
+        ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        return eventCaptor.getValue();
+    }
+
+    private ConfigService mockNacosConfigService(final Map<String, String> configs) throws NacosException {
+        ConfigService configService = mock(ConfigService.class);
+        when(configService.publishConfig(anyString(), anyString(), anyString(), anyString())).thenAnswer(invocation -> {
+            configs.put(invocation.getArgument(0), invocation.getArgument(2));
+            return true;
+        });
+        when(configService.getConfig(anyString(), anyString(), anyLong()))
+                .thenAnswer(invocation -> configs.get(invocation.<String>getArgument(0)));
+        when(configService.removeConfig(anyString(), anyString()))
+                .thenAnswer(invocation -> Objects.nonNull(configs.remove(invocation.<String>getArgument(0))));
+        return configService;
+    }
+
+    private String discoveryNodeKey(final String suffix) {
+        return String.join(DefaultNodeConstants.JOIN_POINT, Constants.SYS_DEFAULT_NAMESPACE_ID,
+                NacosPathConstants.DISCOVERY_DATA_ID, DIVIDE, suffix);
+    }
+
+    private DiscoverySyncData buildDiscoverySyncData(final String selectorId) {
+        DiscoverySyncData discoverySyncData = new DiscoverySyncData();
+        discoverySyncData.setNamespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID);
+        discoverySyncData.setPluginName(DIVIDE);
+        discoverySyncData.setSelectorId(selectorId);
+        discoverySyncData.setSelectorName("selector-" + selectorId);
+        discoverySyncData.setUpstreamDataList(buildHeartbeatUpstreamDataList());
+        return discoverySyncData;
+    }
+
+    private List<DiscoveryUpstreamData> buildHeartbeatUpstreamDataList() {
+        DiscoveryUpstreamData enabled = new DiscoveryUpstreamData();
+        enabled.setUrl("localhost:8080");
+        enabled.setProtocol("http://");
+        enabled.setStatus(0);
+        List<DiscoveryUpstreamData> list = new ArrayList<>();
+        list.add(enabled);
+        return list;
     }
 
     /**
