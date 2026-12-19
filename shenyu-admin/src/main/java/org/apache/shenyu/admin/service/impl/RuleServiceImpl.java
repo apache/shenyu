@@ -26,6 +26,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.aspect.annotation.DataPermission;
 import org.apache.shenyu.admin.aspect.annotation.Pageable;
 import org.apache.shenyu.admin.exception.ShenyuAdminException;
+import org.apache.shenyu.admin.mapper.AgentGatewayImportMapper;
 import org.apache.shenyu.admin.mapper.PluginMapper;
 import org.apache.shenyu.admin.mapper.RuleConditionMapper;
 import org.apache.shenyu.admin.mapper.RuleMapper;
@@ -58,6 +59,8 @@ import org.apache.shenyu.admin.transfer.ConditionTransfer;
 import org.apache.shenyu.admin.utils.Assert;
 import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shenyu.admin.validation.validator.AgentGatewayRuleHandleValidator;
+import org.apache.shenyu.admin.validation.validator.RewriteRuleHandleValidator;
+import org.apache.shenyu.admin.validation.validator.SentinelRuleHandleValidator;
 import org.apache.shenyu.common.config.contract.ConfigurationContractRegistry;
 import org.apache.shenyu.common.config.contract.ConfigurationScope;
 import org.apache.shenyu.common.config.contract.ConfigurationValidation;
@@ -109,6 +112,8 @@ public class RuleServiceImpl implements RuleService {
 
     private final ShenyuDictMapper shenyuDictMapper;
 
+    private final AgentGatewayImportMapper agentGatewayImportMapper;
+
     private final DataPermissionChecker dataPermissionChecker;
 
     private final PluginDataPermissionChecker pluginDataPermissionChecker;
@@ -119,6 +124,7 @@ public class RuleServiceImpl implements RuleService {
                            final PluginMapper pluginMapper,
                            final RuleEventPublisher ruleEventPublisher,
                            final ShenyuDictMapper shenyuDictMapper,
+                           final AgentGatewayImportMapper agentGatewayImportMapper,
                            final DataPermissionChecker dataPermissionChecker,
                            final PluginDataPermissionChecker pluginDataPermissionChecker) {
         this.ruleMapper = ruleMapper;
@@ -127,6 +133,7 @@ public class RuleServiceImpl implements RuleService {
         this.pluginMapper = pluginMapper;
         this.ruleEventPublisher = ruleEventPublisher;
         this.shenyuDictMapper = shenyuDictMapper;
+        this.agentGatewayImportMapper = agentGatewayImportMapper;
         this.dataPermissionChecker = dataPermissionChecker;
         this.pluginDataPermissionChecker = pluginDataPermissionChecker;
     }
@@ -558,6 +565,10 @@ public class RuleServiceImpl implements RuleService {
     private void validateOtherPluginHandle(final PluginDO plugin, final String handle) {
         if (PluginEnum.AGENT_GATEWAY.getName().equals(plugin.getName())) {
             AgentGatewayRuleHandleValidator.validate(handle);
+        } else if (PluginEnum.REWRITE.getName().equals(plugin.getName())) {
+            RewriteRuleHandleValidator.validate(handle);
+        } else if (PluginEnum.SENTINEL.getName().equals(plugin.getName())) {
+            SentinelRuleHandleValidator.validate(handle);
         }
         validateRegisteredHandle(plugin.getName(), handle);
     }
@@ -628,6 +639,7 @@ public class RuleServiceImpl implements RuleService {
             pluginDataPermissionChecker.checkDeleteRules(ruleIds);
         }
         final int deleteCount = ruleMapper.deleteByIdsAndNamespaceId(ruleIds, namespaceId);
+        deleteImportProvenance(rules);
         if (deleteCount > 0) {
             ruleEventPublisher.onDeleted(rules);
             ruleConditionMapper.deleteByRuleIds(ruleIds);
@@ -641,16 +653,22 @@ public class RuleServiceImpl implements RuleService {
      * @param event event
      */
     @EventListener(BatchSelectorDeletedEvent.class)
+    @Transactional(rollbackFor = Exception.class)
     public void onSelectorDeleted(final BatchSelectorDeletedEvent event) {
         List<RuleDO> ruleDOList = ruleMapper.findBySelectorIds(event.getDeletedIds());
         final List<String> ruleIds = map(ruleDOList, RuleDO::getId);
         if (CollectionUtils.isNotEmpty(ruleDOList)) {
             final int deleteCount = ruleMapper.deleteByIds(ruleIds);
             ruleConditionMapper.deleteByRuleIds(ruleIds);
+            deleteImportProvenance(ruleDOList);
             if (deleteCount > 0) {
                 ruleEventPublisher.onDeleted(ruleDOList, event);
             }
         }
+    }
+
+    private void deleteImportProvenance(final List<RuleDO> rules) {
+        rules.forEach(rule -> agentGatewayImportMapper.deleteByRuleId(rule.getId(), rule.getNamespaceId()));
     }
 
     private void addCondition(final RuleDO ruleDO, final List<RuleConditionDTO> ruleConditions) {

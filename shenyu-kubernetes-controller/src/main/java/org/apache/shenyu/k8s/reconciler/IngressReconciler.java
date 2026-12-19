@@ -169,12 +169,11 @@ public class IngressReconciler implements Reconciler {
             return new Result(false);
         }
         Map<String, String> annotations = getAnnotations(v1Ingress);
-        enablePluginsBasedOnAnnotations(v1Ingress, annotations, request);
-
         if (!checkIngressClass(v1Ingress)) {
             LOG.info("IngressClass is not match {}", request);
             return new Result(false);
         }
+        enablePluginsBasedOnAnnotations(v1Ingress, annotations, request);
 
         if (Objects.isNull(oldIngress) || needUpdate(oldIngress, v1Ingress)) {
             try {
@@ -328,7 +327,7 @@ public class IngressReconciler implements Reconciler {
         String zookeeperUrl = null;
         String zookeeperK8sIpUrl = getZookeeperHost(zookeeperK8sUrl);
         if (isCompleteHost(zookeeperK8sIpUrl)) {
-            zookeeperUrl = annotations.get(IngressConstants.ZOOKEEPER_REGISTER_ADDRESS);
+            zookeeperUrl = zookeeperK8sIpUrl;
         } else {
             Lister<V1Endpoints> endpointsLister = ingressParser.getEndpointsLister();
             LOG.info("endpointsLister:{}", JsonUtils.toJson(endpointsLister));
@@ -482,6 +481,10 @@ public class IngressReconciler implements Reconciler {
     private void processShenyuMemoryConfig(final ShenyuMemoryConfig shenyuMemoryConfig, final V1Ingress v1Ingress, final String pluginName) throws IOException {
         List<IngressConfiguration> routeConfigList = shenyuMemoryConfig.getRouteConfigList();
 
+        // Process global default backend if present. The parsers build one only from an ingress without rules,
+        // which has no route, so it must be handled before a configuration without routes is skipped.
+        processGlobalDefaultBackend(shenyuMemoryConfig, v1Ingress, pluginName);
+
         if (CollectionUtils.isEmpty(routeConfigList)) {
             return;
         }
@@ -499,9 +502,6 @@ public class IngressReconciler implements Reconciler {
                 processMetaDataList(metaDataList);
             }
         }
-
-        // Process global default backend if present
-        processGlobalDefaultBackend(shenyuMemoryConfig, v1Ingress, pluginName);
 
         // Process TLS configurations
         processTlsConfigurations(shenyuMemoryConfig, v1Ingress);
@@ -556,7 +556,10 @@ public class IngressReconciler implements Reconciler {
                     SelectorData selectorData = ingressConfiguration.getSelectorData();
                     shenyuCacheRepository.saveOrUpdateSelectorData(selectorData);
                     ingressConfiguration.getRuleDataList().forEach(shenyuCacheRepository::saveOrUpdateRuleData);
-                    ingressConfiguration.getMetaDataList().forEach(shenyuCacheRepository::saveOrUpdateMetaData);
+                    List<MetaData> metaDataList = ingressConfiguration.getMetaDataList();
+                    if (Objects.nonNull(metaDataList)) {
+                        metaDataList.forEach(shenyuCacheRepository::saveOrUpdateMetaData);
+                    }
                     globalDefaultBackend = configurationPair;
                     IngressSelectorCache.getInstance().put(
                             Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace(),

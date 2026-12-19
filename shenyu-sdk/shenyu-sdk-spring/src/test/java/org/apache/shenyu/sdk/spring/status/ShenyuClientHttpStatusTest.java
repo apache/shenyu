@@ -27,6 +27,7 @@ import org.apache.shenyu.sdk.spring.EnableShenyuClients;
 import org.apache.shenyu.sdk.spring.FallbackFactory;
 import org.apache.shenyu.sdk.spring.NoFallbackAvailableException;
 import org.apache.shenyu.sdk.spring.ShenyuClient;
+import org.apache.shenyu.sdk.spring.annotation.RequestHeaderParameterProcessor;
 import org.apache.shenyu.sdk.spring.support.SpringMvcContract;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -34,6 +35,7 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.client.HttpClientErrorException;
 
 import java.io.IOException;
@@ -42,6 +44,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -68,6 +71,16 @@ class ShenyuClientHttpStatusTest {
     @EnumSource(Transport.class)
     void decodesUnlistedSuccessfulStatus(final Transport transport) throws Exception {
         withProxy(transport, context -> assertEquals(42, context.getBean(StatusClient.class).readValue()));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void forwardsAnUnnamedRequestHeaderMap(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            final StatusClient client = context.getBean(StatusClient.class);
+            assertEquals("sample|", client.readNamedHeader("sample"));
+            assertEquals("sample|first", client.readHeaderMap(Map.of("X-Mode", "sample", "X-Label", "first")));
+        });
     }
 
     @ParameterizedTest
@@ -170,6 +183,7 @@ class ShenyuClientHttpStatusTest {
             serveBody(server, "/text", 200, PLAIN_TEXT, TEXT);
             serveBody(server, "/whitespace", 200, PLAIN_TEXT, " \t");
             serveBody(server, "/json-string", 200, "application/json", "\"hello world\"");
+            serveRequestHeaders(server);
             server.start();
             final String address = "127.0.0.1:" + server.getAddress().getPort();
 
@@ -181,6 +195,7 @@ class ShenyuClientHttpStatusTest {
             context.getEnvironment().getPropertySources().addFirst(new MapPropertySource(
                     "sdk-status-test", Collections.singletonMap("sdk.status.test.url", "http://" + address + basePath)));
             context.register(ClientConfiguration.class, SpringMvcContract.class, StatusFallbackFactory.class, ThrowingFallback.class);
+            context.register(RequestHeaderParameterProcessor.class);
             context.getBeanFactory().registerSingleton("shenyuSdkClient", client);
             context.refresh();
             test.accept(context);
@@ -191,6 +206,21 @@ class ShenyuClientHttpStatusTest {
 
     private static void serve(final HttpServer server, final String path, final int status) {
         serveBody(server, path, status, "application/json", "42");
+    }
+
+    private static void serveRequestHeaders(final HttpServer server) {
+        server.createContext("/headers", exchange -> {
+            try {
+                final String mode = Objects.toString(exchange.getRequestHeaders().getFirst("X-Mode"), "");
+                final String label = Objects.toString(exchange.getRequestHeaders().getFirst("X-Label"), "");
+                final byte[] body = (mode + "|" + label).getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", PLAIN_TEXT);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            } finally {
+                exchange.close();
+            }
+        });
     }
 
     private static void serveBody(final HttpServer server, final String path, final int status, final String contentType, final String text) {
@@ -238,6 +268,12 @@ class ShenyuClientHttpStatusTest {
 
         @GetMapping("value")
         Integer readRelativeValue();
+
+        @GetMapping("/headers")
+        String readNamedHeader(@RequestHeader("X-Mode") String mode);
+
+        @GetMapping("/headers")
+        String readHeaderMap(@RequestHeader Map<String, String> headers);
 
         @GetMapping("/item")
         Item readItem();
