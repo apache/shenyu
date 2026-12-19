@@ -71,6 +71,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Timestamp;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -703,7 +704,10 @@ public class DiscoveryServiceImpl implements DiscoveryService {
                 discoveryHandlerMapper.insertSelective(discoveryHandlerDO);
             }
             for (DiscoveryRelDTO discoveryRelDTO : exportedRelations(discoveryDTO)) {
-                discoveryRelMapper.insertSelective(DiscoveryTransfer.INSTANCE.mapToDO(discoveryRelDTO));
+                // the archive holds null where a handler has no relation
+                if (Objects.nonNull(discoveryRelDTO)) {
+                    discoveryRelMapper.insertSelective(DiscoveryTransfer.INSTANCE.mapToDO(discoveryRelDTO));
+                }
             }
         }
 
@@ -786,14 +790,27 @@ public class DiscoveryServiceImpl implements DiscoveryService {
 
     /**
      * The relation rows an archived discovery carries, in the order of {@link #exportedHandlers}: every entry of its
-     * relation list, or the single relation of an archive written before the list existed.
+     * relation list, or the single relation of an archive written before the list existed. A relation belongs to the
+     * handler at its position; {@link #exportedHandlers} leaves out a handler the archive leaves empty, so the
+     * relation at that position is left out with it.
      *
      * @param discoveryDTO the archived discovery
-     * @return the relation rows to import, one for each handler row
+     * @return the relation rows to import, one for each handler row, null where the handler has no relation
      */
     private static List<DiscoveryRelDTO> exportedRelations(final DiscoveryDTO discoveryDTO) {
-        if (CollectionUtils.isNotEmpty(discoveryDTO.getDiscoveryHandlerList())) {
-            return Objects.isNull(discoveryDTO.getDiscoveryRelList()) ? Collections.emptyList() : discoveryDTO.getDiscoveryRelList();
+        List<DiscoveryHandlerDTO> handlerList = discoveryDTO.getDiscoveryHandlerList();
+        if (CollectionUtils.isNotEmpty(handlerList)) {
+            if (Objects.isNull(discoveryDTO.getDiscoveryRelList())) {
+                return Collections.emptyList();
+            }
+            List<DiscoveryRelDTO> relList = discoveryDTO.getDiscoveryRelList();
+            List<DiscoveryRelDTO> relationsOfHandlers = new ArrayList<>(relList.size());
+            for (int i = 0; i < relList.size(); i++) {
+                if (i >= handlerList.size() || Objects.nonNull(handlerList.get(i))) {
+                    relationsOfHandlers.add(relList.get(i));
+                }
+            }
+            return relationsOfHandlers;
         }
         return Objects.isNull(discoveryDTO.getDiscoveryRel()) ? Collections.emptyList() : Collections.singletonList(discoveryDTO.getDiscoveryRel());
     }

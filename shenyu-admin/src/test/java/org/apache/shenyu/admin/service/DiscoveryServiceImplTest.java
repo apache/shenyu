@@ -866,6 +866,62 @@ public final class DiscoveryServiceImplTest {
     }
 
     @Test
+    public void testLegacyImportDataSkipsTheRelationOfAHandlerWithoutOne() {
+        // the export writes null where the second handler of the shared discovery has no relation
+        when(discoveryMapper.selectAllByNamespaceId("source")).thenReturn(Collections.singletonList(sharedDiscovery()));
+        when(discoveryHandlerMapper.selectByDiscoveryIds(any())).thenReturn(Arrays.asList(handler("h1", "d", "/shenyu/discovery/one"),
+                handler("h2", "d", "/shenyu/discovery/two")));
+        when(discoveryRelMapper.selectAll()).thenReturn(Collections.singletonList(relation("r1", "h1", "p1")));
+        String archive = JsonUtils.toJson(discoveryService.listAllDataByNamespaceId("source"));
+        JsonNode archivedRelations = JsonUtils.toJsonNode(archive).get(0).get("discoveryRelList");
+        assertEquals(2, archivedRelations.size());
+        assertTrue(archivedRelations.get(1).isNull());
+
+        // the global import reads the archive as it was written
+        when(discoveryMapper.selectAll()).thenReturn(Collections.emptyList());
+        when(discoveryMapper.insert(any())).thenReturn(1);
+
+        assertEquals(1, discoveryService.importData(GsonUtils.getInstance().fromList(archive, DiscoveryDTO.class)).getSuccessCount());
+
+        verify(discoveryHandlerMapper, times(2)).insertSelective(any());
+        ArgumentCaptor<DiscoveryRelDO> relationCaptor = ArgumentCaptor.forClass(DiscoveryRelDO.class);
+        verify(discoveryRelMapper, times(1)).insertSelective(relationCaptor.capture());
+        assertEquals(Collections.singletonList("r1"), ids(relationCaptor.getAllValues(), DiscoveryRelDO::getId));
+    }
+
+    @Test
+    public void testNamespaceImportKeepsEachRelationWithItsHandlerWhenAnArchiveLeavesAHandlerEmpty() {
+        // a malformed archive: its second handler is empty, which must not hand the relation of that position to the
+        // third handler
+        final DiscoveryDTO dto = sharedDiscoveryArchiveEntry();
+        dto.setDiscoveryHandlerList(Arrays.asList(archivedHandler("h1", "/shenyu/discovery/one"), null,
+                archivedHandler("h3", "/shenyu/discovery/three")));
+        dto.setDiscoveryRelList(Arrays.asList(archivedRelation("r1", "h1", "p1"), archivedRelation("r2", "h2", "p2"),
+                archivedRelation("r3", "h3", "p3")));
+        ConfigsImportContext context = new ConfigsImportContext();
+        context.getProxySelectorIdMapping().put("p1", "p1-new");
+        context.getProxySelectorIdMapping().put("p2", "p2-new");
+        context.getProxySelectorIdMapping().put("p3", "p3-new");
+        when(discoveryMapper.selectAllByNamespaceId("ns")).thenReturn(Collections.emptyList());
+        when(discoveryMapper.insert(any())).thenReturn(1);
+
+        assertEquals(1, discoveryService.importData("ns", Collections.singletonList(dto), context).getSuccessCount());
+
+        ArgumentCaptor<DiscoveryHandlerDO> handlerCaptor = ArgumentCaptor.forClass(DiscoveryHandlerDO.class);
+        verify(discoveryHandlerMapper, times(2)).insertSelective(handlerCaptor.capture());
+        List<DiscoveryHandlerDO> handlers = handlerCaptor.getAllValues();
+        assertEquals(context.getDiscoveryHandlerIdMapping().get("h1"), handlers.get(0).getId());
+        assertEquals(context.getDiscoveryHandlerIdMapping().get("h3"), handlers.get(1).getId());
+        ArgumentCaptor<DiscoveryRelDO> relationCaptor = ArgumentCaptor.forClass(DiscoveryRelDO.class);
+        verify(discoveryRelMapper, times(2)).insertSelective(relationCaptor.capture());
+        List<DiscoveryRelDO> relations = relationCaptor.getAllValues();
+        // the relation of the empty position is left out, and each relation kept goes with its own handler
+        assertEquals(Arrays.asList("p1-new", "p3-new"), ids(relations, DiscoveryRelDO::getProxySelectorId));
+        assertEquals(handlers.get(0).getId(), relations.get(0).getDiscoveryHandlerId());
+        assertEquals(handlers.get(1).getId(), relations.get(1).getDiscoveryHandlerId());
+    }
+
+    @Test
     public void testExportImportExportKeepsEveryBindingOfASharedDiscovery() {
         when(discoveryMapper.selectAllByNamespaceId("source")).thenReturn(Collections.singletonList(sharedDiscovery()));
         when(discoveryHandlerMapper.selectByDiscoveryIds(any())).thenReturn(Arrays.asList(handler("h1", "d", "/shenyu/discovery/one"),
