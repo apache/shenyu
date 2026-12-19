@@ -57,6 +57,7 @@ function fixture(body, options = {}) {
             createReview: endpoint('lgtm', {state: 'APPROVED'}),
             dismissReview: endpoint('unlgtm', {}),
             listReviews: () => {},
+            listFiles: () => {},
         },
         issues: {
             createComment: endpoint('cc', {}),
@@ -67,18 +68,27 @@ function fixture(body, options = {}) {
             })),
             removeAssignees: endpoint('unassign', {}),
         },
-        repos: {getCollaboratorPermissionLevel: endpoint('permission', {permission: options.permission ?? 'read'})},
+        repos: {getCollaboratorPermissionLevel: endpoint('permission', options.permissionResponse ?? {permission: options.permission ?? 'read'})},
         reactions: {createForIssueComment: endpoint('reaction', {})},
         actions: {
             listWorkflowRunsForRepo: () => {},
             getWorkflowRun: endpoint('get-run', {}),
             reRunWorkflowFailedJobs: endpoint('retest', {}),
+            createWorkflowDispatch: endpoint('dispatch', {}),
         },
     }};
     github.paginate = async (method, args) => {
-        calls.push({name: method === github.rest.pulls.listReviews ? 'list-reviews' : 'list-runs', args});
+        const name = method === github.rest.pulls.listReviews
+            ? 'list-reviews'
+            : method === github.rest.pulls.listFiles
+                ? 'list-files'
+                : 'list-runs';
+        calls.push({name, args});
         if (options.fail === 'paginate') {
             throw new Error('API unavailable');
+        }
+        if (name === 'list-files') {
+            return options.files ?? [{filename: 'shenyu-plugin/Example.java'}];
         }
         return options.reviews ?? [];
     };
@@ -205,6 +215,36 @@ const WRITE_PERMISSION_RESPONSE = {
     role_name: 'committers',
     user: {permissions: {admin: false, maintain: false, push: true, triage: true, pull: true}},
 };
+
+test('/classify requires write+ permission, guards high-risk paths, and dispatches policy refresh', async () => {
+    const unauthorized = fixture('/classify lightweight', {permissionResponse: TRIAGE_PERMISSION_RESPONSE, user: 'author'});
+    await unauthorized.run(['classify']);
+    assert.deepEqual(unauthorized.calls.map(call => call.name), ['get', 'permission']);
+
+    const light = fixture('/classify lightweight', {
+        permissionResponse: WRITE_PERMISSION_RESPONSE,
+        files: [{filename: 'shenyu-plugin/shenyu-plugin-proxy/src/main/java/Fix.java'}],
+    });
+    await light.run(['classify']);
+    assert.deepEqual(light.calls.map(call => call.name), ['get', 'permission', 'list-files', 'unhold', 'hold', 'dispatch', 'reaction']);
+    assert.deepEqual(light.calls[4].args.labels, ['issuespec:lightweight']);
+    assert.equal(light.calls[5].args.inputs.pull_request, '42');
+
+    const highRisk = fixture('/classify lightweight', {
+        permissionResponse: WRITE_PERMISSION_RESPONSE,
+        files: [{filename: '.github/workflows/ci.yml'}],
+    });
+    await highRisk.run(['classify']);
+    assert.deepEqual(highRisk.calls.map(call => call.name), ['get', 'permission', 'list-files', 'cc']);
+    assert.match(highRisk.calls[3].args.body, /IssueSpec-Classification: lightweight/);
+
+    const fullMode = fixture('/classify full', {
+        permissionResponse: {permission: 'write', role_name: 'maintain', user: {permissions: {admin: false, maintain: true, push: true, triage: true, pull: true}}},
+    });
+    await fullMode.run(['classify']);
+    assert.deepEqual(fullMode.calls.map(call => call.name), ['get', 'permission', 'unhold', 'hold', 'dispatch', 'reaction']);
+    assert.deepEqual(fullMode.calls[3].args.labels, ['issuespec:required']);
+});
 
 function runIssueManager(t, event, permissionResponse = READ_PERMISSION_RESPONSE) {
     const directory = mkdtempSync(join(root, '.pr-comment-test-'));
