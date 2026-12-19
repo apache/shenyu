@@ -207,9 +207,60 @@ public class AiResponseTransformerPlugin extends AbstractShenyuPlugin {
             if (closingFence < contentStart) {
                 return aiResponse;
             }
-            final String cleanedResponse = aiResponse.substring(contentStart, closingFence).trim();
+            final int bodyStart = skipOpeningFenceInfoLine(aiResponse, contentStart, closingFence);
+            final String cleanedResponse = aiResponse.substring(bodyStart, closingFence).trim();
             LOG.debug("Removed code block markers, cleaned response: {}", cleanedResponse);
             return cleanedResponse;
+        }
+
+        /**
+         * Skip the opening fence info line, such as a language tag, when it is present.
+         *
+         * @param aiResponse the AI response
+         * @param contentStart index immediately after the opening fence
+         * @param closingFence index of the closing fence
+         * @return index where the fenced body starts
+         */
+        private static int skipOpeningFenceInfoLine(final String aiResponse, final int contentStart, final int closingFence) {
+            final int lineEnd = findLineEnd(aiResponse, contentStart, closingFence);
+            if (lineEnd >= closingFence) {
+                return contentStart;
+            }
+            final String infoLine = aiResponse.substring(contentStart, lineEnd).trim();
+            if (!infoLine.isEmpty() && isResponseContentLine(infoLine)) {
+                return contentStart;
+            }
+            return skipLineTerminator(aiResponse, lineEnd, closingFence);
+        }
+
+        private static int findLineEnd(final String aiResponse, final int start, final int limit) {
+            int index = start;
+            while (index < limit) {
+                final char current = aiResponse.charAt(index);
+                if (current == '\n' || current == '\r') {
+                    return index;
+                }
+                index++;
+            }
+            return limit;
+        }
+
+        private static boolean isResponseContentLine(final String line) {
+            if (line.isEmpty()) {
+                return false;
+            }
+            final char first = line.charAt(0);
+            return first == '{' || first == '['
+                    || STATUS_LINE_PATTERN.matcher(line).matches()
+                    || REQUEST_LINE_PATTERN.matcher(line).matches();
+        }
+
+        private static int skipLineTerminator(final String aiResponse, final int lineEnd, final int limit) {
+            int next = lineEnd + 1;
+            if (aiResponse.charAt(lineEnd) == '\r' && next < limit && aiResponse.charAt(next) == '\n') {
+                next++;
+            }
+            return next;
         }
 
         /**
