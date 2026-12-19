@@ -22,6 +22,9 @@ import io.prometheus.client.CounterMetricFamily;
 import io.prometheus.client.GaugeMetricFamily;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics.ThreadPoolSnapshot;
+import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics;
+import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics.Outcome;
+import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics.PoolSnapshot;
 import org.apache.shenyu.plugin.metrics.constant.LabelNames;
 
 import java.util.ArrayList;
@@ -31,7 +34,8 @@ import java.util.List;
 
 /**
  * On-scrape Prometheus collector for bounded gateway in-flight request,
- * active SSE/WebSocket stream, draining state, and shared thread-pool metrics.
+ * active SSE/WebSocket stream, draining state, shared thread-pool,
+ * and HTTP client connection-pool saturation metrics.
  */
 public final class GatewayAutoscalingMetricsCollector extends Collector implements Collector.Describable {
 
@@ -39,25 +43,29 @@ public final class GatewayAutoscalingMetricsCollector extends Collector implemen
 
     private static final List<String> POOL_LABELS = List.of("pool");
 
+    private static final List<String> POOL_OUTCOME_LABELS = List.of("pool", "outcome");
+
     private static final String PROTOCOL_SSE = "sse";
 
     private static final String PROTOCOL_WEBSOCKET = "websocket";
 
     @Override
     public List<MetricFamilySamples> collect() {
-        return buildSamples(GatewayRuntimeMetrics.threadPoolSnapshots(), true);
+        return buildSamples(GatewayRuntimeMetrics.threadPoolSnapshots(), HttpClientPoolAutoscalingMetrics.snapshots(), true);
     }
 
     @Override
     public List<MetricFamilySamples> describe() {
-        return buildSamples(Collections.emptyList(), false);
+        return buildSamples(Collections.emptyList(), Collections.emptyList(), false);
     }
 
     private List<MetricFamilySamples> buildSamples(final Collection<ThreadPoolSnapshot> threadPools,
+                                                   final Collection<PoolSnapshot> httpPools,
                                                    final boolean includeLiveValues) {
         List<MetricFamilySamples> families = new ArrayList<>();
         addCoreSamples(families, includeLiveValues);
         addThreadPoolSamples(families, threadPools);
+        addHttpPoolSamples(families, httpPools);
         return families;
     }
 
@@ -110,5 +118,38 @@ public final class GatewayAutoscalingMetricsCollector extends Collector implemen
         families.add(max);
         families.add(queue);
         families.add(rejected);
+    }
+
+    private void addHttpPoolSamples(final List<MetricFamilySamples> families,
+                                    final Collection<PoolSnapshot> httpPools) {
+        GaugeMetricFamily pending = new GaugeMetricFamily(
+                LabelNames.HTTPCLIENT_POOL_PENDING_ACQUIRES,
+                "Current pending HTTP client connection acquisitions",
+                POOL_LABELS);
+        GaugeMetricFamily maxConn = new GaugeMetricFamily(
+                LabelNames.HTTPCLIENT_POOL_MAX_CONNECTIONS,
+                "Configured maximum connections per HTTP client pool",
+                POOL_LABELS);
+        GaugeMetricFamily maxPending = new GaugeMetricFamily(
+                LabelNames.HTTPCLIENT_POOL_MAX_PENDING_ACQUIRES,
+                "Configured maximum pending connection acquisitions per HTTP client pool",
+                POOL_LABELS);
+        CounterMetricFamily acquire = new CounterMetricFamily(
+                LabelNames.HTTPCLIENT_POOL_ACQUIRE_TOTAL,
+                "Cumulative HTTP client connection acquisitions by pool and terminal outcome",
+                POOL_OUTCOME_LABELS);
+        for (PoolSnapshot pool : httpPools) {
+            List<String> poolLabel = List.of(pool.poolName());
+            pending.addMetric(poolLabel, pool.pendingAcquires());
+            maxConn.addMetric(poolLabel, pool.maxConnections());
+            maxPending.addMetric(poolLabel, pool.maxPendingAcquires());
+            for (Outcome outcome : Outcome.values()) {
+                acquire.addMetric(List.of(pool.poolName(), outcome.labelValue()), pool.outcomeCount(outcome));
+            }
+        }
+        families.add(pending);
+        families.add(maxConn);
+        families.add(maxPending);
+        families.add(acquire);
     }
 }

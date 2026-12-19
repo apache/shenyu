@@ -69,7 +69,7 @@ public final class AgentInvocationAuditBridge {
                 safely(() -> emit(audit, event.context(), event.outcome().name(), event.httpStatus(), AgentInvocationAuditEvent.logical()
                         .httpStatus(event.httpStatus()).elapsedMillis(event.elapsedMillis())
                         .usage(event.usage()).usageTotals(event.usageTotals()).retryCount(event.retryCount())
-                        .downstreamFlushMillis(event.downstreamFlushMillis())));
+                        .downstreamFlushMillis(event.downstreamFlushMillis()).budgetFacts(event.budgetFacts())));
                 if (Objects.nonNull(existing)) {
                     safely(() -> existing.record(event));
                 }
@@ -82,7 +82,8 @@ public final class AgentInvocationAuditBridge {
                         .provider(optionalMetadata(event.provider())).clientProtocol(optionalMetadata(event.clientProtocol()))
                         .targetProtocol(optionalMetadata(event.targetProtocol())).requestedModel(optionalMetadata(event.requestedModel()))
                         .resolvedModel(optionalMetadata(event.resolvedModel())).usage(event.usage())
-                        .timing(event.timing()).fallbackFacts(event.fallbackFacts())));
+                        .timing(event.timing()).fallbackFacts(event.fallbackFacts())
+                        .budgetFacts(event.budgetFacts())));
                 if (Objects.nonNull(existing)) {
                     safely(() -> existing.recordAttempt(event));
                 }

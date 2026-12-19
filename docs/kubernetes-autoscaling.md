@@ -17,7 +17,7 @@
 
 # Gateway Autoscaling Metrics
 
-Apache ShenYu exposes bounded Prometheus metrics for gateway request concurrency, long-lived stream sessions, draining state, and shared executor saturation when the `metrics` plugin is enabled.
+Apache ShenYu exposes bounded Prometheus metrics for gateway request concurrency, long-lived stream sessions, draining state, shared executor saturation, and upstream HTTP client connection pools when the `metrics` plugin is enabled.
 
 ## Exported Metrics
 
@@ -30,14 +30,19 @@ Apache ShenYu exposes bounded Prometheus metrics for gateway request concurrency
 | `shenyu_gateway_threadpool_max_threads` | Gauge | `pool` (`shared`) | Configured maximum worker threads in registered data-plane thread pools. |
 | `shenyu_gateway_threadpool_queue_size` | Gauge | `pool` (`shared`) | Queued task backlog in registered data-plane thread pools. |
 | `shenyu_gateway_threadpool_rejected_total` | Counter | `pool` (`shared`) | Cumulative executions rejected after queue retry. |
+| `shenyu_httpclient_pool_pending_acquires` | Gauge | `pool` | Current queued acquisitions aggregated across all destinations in the pool (for HTTP/2, sums Reactor Netty's pending stream gauge, whose stream queue is not bounded by `pendingAcquireMaxCount`). |
+| `shenyu_httpclient_pool_max_connections` | Gauge | `pool` | Configured per-destination maximum connections for the HTTP client pool (summed if multiple active providers share the pool name). |
+| `shenyu_httpclient_pool_max_pending_acquires` | Gauge | `pool` | Configured per-destination maximum pending acquires for the HTTP client pool (`-1` when unbounded). |
+| `shenyu_httpclient_pool_acquire_total` | Counter | `pool`, `outcome` (`success`, `timeout`, `rejected`, `cancelled`, `error`) | Cumulative connection or HTTP/2 stream acquisition outcomes by pool and terminal state. |
 
-> **Population note:** An active SSE or proxied WebSocket exchange can be counted in both `shenyu_gateway_requests_inflight` and `shenyu_gateway_streams_active`. Do not treat these gauges as disjoint populations or sum them together.
+> **Population & scope notes:** An active SSE or proxied WebSocket exchange can be counted in both `shenyu_gateway_requests_inflight` and `shenyu_gateway_streams_active`; do not treat them as disjoint or sum them. For HTTP client pools, `maxConnections` and `pendingAcquireMaxCount` apply per destination in Reactor Netty, whereas `shenyu_httpclient_pool_pending_acquires` aggregates queued borrowers across all destinations in the named pool.
 
 ## Enabling Collection
 
 | Configuration / Activation | Default | Effect |
 | --- | --- | --- |
 | `shenyu.metrics.enabled` (with Prometheus `metrics` plugin active) | `false` | Enables `PrometheusMetricsService`, registers `GatewayAutoscalingMetricsCollector`, and activates request/stream tracking hooks in `ShenyuWebHandler` and `WebSocketPlugin`. When disabled, tracking hooks are skipped on the hot path. |
+| `shenyu.httpclient.pool.metrics` | `false` | When `false`, registers Reactor Netty `ConnectionProvider.MeterRegistrar` directly with `HttpClientPoolAutoscalingMetrics` without Micrometer. When `true`, preserves existing `shenyu.httpclient.pool.acquire` Micrometer timers and bridges Reactor Netty's `pending.connections`/`pending.streams` gauges into `shenyu_httpclient_pool_pending_acquires`. |
 
 ## Graceful Shutdown and Drain Ordering
 

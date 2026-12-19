@@ -45,7 +45,6 @@ import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.base.circuitbreaker.ShenyuLocalRejectException;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
-import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
 import org.apache.shenyu.plugin.api.result.ShenyuResultWrap;
 import org.apache.shenyu.plugin.api.tracing.TraceContextCarrier;
@@ -54,6 +53,8 @@ import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
+import org.apache.shenyu.plugin.base.circuitbreaker.LocalPoolRejectionException;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.apache.shenyu.spi.ExtensionLoader;
 import org.slf4j.Logger;
@@ -71,6 +72,7 @@ import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
+import reactor.netty.internal.shaded.reactor.pool.PoolAcquirePendingLimitException;
 import reactor.util.context.ContextView;
 
 
@@ -158,11 +160,11 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
     }
 
     private void logRequestFailure(final HttpToolDispatchGuard guard, final Throwable error) {
-        if (Objects.nonNull(guard)) {
+        if (Objects.nonNull(guard) && !LocalPoolRejectionException.isLocalRejection(error)) {
             // A connector exception may embed the outbound Authorization header.
             LOG.error("Delegated HTTP transport failed ({})", error.getClass().getName());
         } else {
-            LOG.error(error.getMessage(), error);
+            LocalPoolRejectionReporter.INSTANCE.logAttemptError(LOG, error);
         }
     }
 
@@ -241,7 +243,7 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         HttpRouteDeadline request = exchange.getAttribute(HttpRouteDeadline.REQUEST);
         SharedHttpRequestDeadline shared = exchange.getAttribute(SharedHttpRequestDeadline.ATTRIBUTE);
         if (Objects.isNull(request) && Objects.isNull(shared) && !exchange.getAttributes().containsKey(Constants.STREAM_IDLE_TIMEOUT)) {
-            return limitHeaders(send.get(), duration);
+            return limitHeaders(markLocalPoolRejection(send.get()), duration);
         }
         return Mono.deferContextual(context -> {
             if (Objects.nonNull(shared) && shared.expired()) {
@@ -254,10 +256,17 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
             HttpRouteDeadline attempt = new HttpRouteDeadline(Objects.isNull(request) ? 0 : duration.toMillis());
             exchange.getAttributes().put(HttpRouteDeadline.ATTEMPT, attempt);
             ResponseBodyIdleTimeout idle = context.getOrDefault(ResponseBodyIdleTimeout.class, null);
-            Mono<T> sendAttempt = Objects.isNull(idle) ? send.get() : idle.bindAttempt(send.get());
+            Mono<T> timedAttempt = markLocalPoolRejection(send.get());
+            Mono<T> sendAttempt = Objects.isNull(idle) ? timedAttempt : idle.bindAttempt(timedAttempt);
             Mono<T> response = Objects.isNull(request) ? limitHeaders(sendAttempt, duration) : attempt.limit(sendAttempt);
             return response.doOnError(error -> attempt.abandon()).doOnCancel(attempt::abandon);
         });
+    }
+
+    private static <T> Mono<T> markLocalPoolRejection(final Mono<T> attempt) {
+        return attempt.onErrorMap(error -> !LocalPoolRejectionException.isLocalRejection(error)
+                        && ExceptionUtils.indexOfType(error, PoolAcquirePendingLimitException.class) >= 0,
+                LocalPoolRejectionException::new);
     }
 
     private static <T> Mono<T> limitHeaders(final Mono<T> response, final Duration duration) {

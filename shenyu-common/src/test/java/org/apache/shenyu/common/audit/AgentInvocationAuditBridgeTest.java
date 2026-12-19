@@ -19,6 +19,7 @@ package org.apache.shenyu.common.audit;
 
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
+import org.apache.shenyu.common.metrics.AiBudgetFacts;
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiCallOutcome;
 import org.apache.shenyu.common.metrics.AiFallbackFacts;
@@ -311,6 +312,25 @@ class AgentInvocationAuditBridgeTest {
                 && event.getSelectorId().orElseThrow().equals(boundary) && event.getRuleId().orElseThrow().equals(boundary)));
         assertEquals(boundary, records.get(0).getRequestedModel().orElseThrow());
         assertEquals(boundary, records.get(0).getResolvedModel().orElseThrow());
+    }
+
+    @Test
+    void invalidOptionalMetadataDoesNotSuppressAttemptBudgetFacts() {
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentRequestContext context = new AgentRequestContext("budget", "llm", "selector", "rule")
+                .withIdentity(" padded", "subject");
+        AiBudgetFacts budget = new AiBudgetFacts(1000L, 500L);
+        AiAttemptEvent attempt = mock(AiAttemptEvent.class);
+        when(attempt.context()).thenReturn(context);
+        when(attempt.attemptNumber()).thenReturn(1);
+        when(attempt.outcome()).thenReturn(AiCallOutcome.ERROR);
+        when(attempt.provider()).thenReturn(" padded");
+        when(attempt.budgetFacts()).thenReturn(budget);
+        AgentInvocationAuditBridge.ai(null, records::add).recordAttempt(attempt);
+        assertEquals(1, records.size());
+        assertTrue(records.get(0).getTenant().isEmpty());
+        assertTrue(records.get(0).getProvider().isEmpty());
+        assertEquals(budget, records.get(0).getBudgetFacts().orElseThrow());
     }
 
 }

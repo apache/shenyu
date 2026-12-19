@@ -282,6 +282,16 @@ public final class UpstreamCircuitBreakerTest {
 
     @Test
     public void testLocalRejectReleasesProbeWithoutConsumingWaitWindow() throws Exception {
+        assertLocalRejectReleasesProbe(new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE, "request entity is too large"));
+    }
+
+    @Test
+    public void testWrappedLocalPoolRejectionReleasesProbeWithoutConsumingWaitWindow() throws Exception {
+        RuntimeException rejected = new LocalPoolRejectionException(new IllegalStateException("pool full"));
+        assertLocalRejectReleasesProbe(new IllegalStateException(rejected));
+    }
+
+    private void assertLocalRejectReleasesProbe(final RuntimeException rejection) throws Exception {
         UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
         breaker.reset(KEY);
         try {
@@ -293,10 +303,8 @@ public final class UpstreamCircuitBreakerTest {
             // an invalid probe: the gateway rejected the request before it reached the
             // upstream, so the slot is released and the breaker re-opens with the wait
             // window already elapsed
-            StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(
-                            Mono.error(new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE, "request entity is too large")),
-                            KEY, true))
-                    .expectError(ShenyuLocalRejectException.class)
+            StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(Mono.error(rejection), KEY, true))
+                    .expectErrorMatches(error -> error == rejection)
                     .verify();
             // a fresh probe is granted immediately, without waiting another window
             assertTrue(breaker.tryAcquireHalfOpenProbe(KEY),
@@ -410,6 +418,57 @@ public final class UpstreamCircuitBreakerTest {
         breaker.recordFailure(KEY);
         assertFalse(breaker.isBlocking(KEY));
         breaker.reset(KEY);
+    }
+
+    @Test
+    public void testPrimaryPoolRejectionDoesNotInheritStandbyFailureOrSuccess() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(3, 100L);
+        breaker.reset(KEY);
+        try {
+            breaker.recordFailure(KEY);
+            breaker.recordFailure(KEY);
+            StepVerifier.create(breaker.trackOutcome(Mono.error(new IllegalStateException("standby down")), KEY, () -> true))
+                    .expectError(IllegalStateException.class).verify();
+            assertTrue(breaker.isRequestAllowed(KEY));
+            StepVerifier.create(breaker.trackOutcome(Mono.empty(), KEY, () -> true)).verifyComplete();
+            breaker.recordFailure(KEY);
+            assertTrue(breaker.isBlocking(KEY));
+        } finally {
+            breaker.reset(KEY);
+        }
+    }
+
+    @Test
+    public void testStandbyPoolRejectionDoesNotHidePrimaryFailure() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(3, 100L);
+        breaker.reset(KEY);
+        try {
+            breaker.recordFailure(KEY);
+            breaker.recordFailure(KEY);
+            StepVerifier.create(breaker.trackOutcome(
+                            Mono.error(new LocalPoolRejectionException(new RuntimeException("standby pool full"))), KEY,
+                            () -> false))
+                    .expectError(LocalPoolRejectionException.class).verify();
+            assertTrue(breaker.isBlocking(KEY));
+        } finally {
+            breaker.reset(KEY);
+        }
+    }
+
+    @Test
+    public void testWrappedLocalRejectionIsNeutralWithoutFailover() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        breaker.reset(KEY);
+        try {
+            breaker.recordFailure(KEY);
+            breaker.recordFailure(KEY);
+            RuntimeException wrapped = new IllegalStateException(new LocalPoolRejectionException(new RuntimeException("pool full")));
+            StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(Mono.error(wrapped), KEY))
+                    .expectErrorMatches(error -> error == wrapped).verify();
+            assertFalse(breaker.isBlocking(KEY));
+        } finally {
+            breaker.reset(KEY);
+        }
     }
 
     @Test
