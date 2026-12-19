@@ -70,12 +70,16 @@ public final class WebFluxResultUtils {
      * @return the result
      */
     public static Mono<Void> result(final ServerWebExchange exchange, final Object result) {
+        return result(exchange, result, true);
+    }
+
+    private static Mono<Void> result(final ServerWebExchange exchange, final Object result, final boolean inheritContentType) {
         if (Objects.isNull(result)) {
             return Mono.empty();
         }
         final ShenyuResult<?> shenyuResult = ShenyuResultWrap.shenyuResult();
         Object resultData = shenyuResult.format(exchange, result);
-        if (Objects.isNull(exchange.getResponse().getHeaders().getFirst(HttpHeaders.CONTENT_TYPE))) {
+        if (inheritContentType && Objects.isNull(exchange.getResponse().getHeaders().getFirst(HttpHeaders.CONTENT_TYPE))) {
             // basic data use text/plain
             MediaType mediaType = MediaType.TEXT_PLAIN;
             if (!ObjectTypeUtils.isBasicType(result)) {
@@ -88,7 +92,7 @@ public final class WebFluxResultUtils {
         final byte[] bytes;
         try {
             bytes = responseData instanceof byte[] ? (byte[]) responseData
-                    : encodeResponse(exchange.getResponse().getHeaders(), responseData.toString());
+                    : encodeResponse(exchange.getResponse().getHeaders(), responseData.toString(), false);
         } catch (CharacterCodingException ex) {
             return Mono.error(ex);
         }
@@ -97,11 +101,29 @@ public final class WebFluxResultUtils {
                 .doOnNext(data -> exchange.getResponse().getHeaders().setContentLength(data.readableByteCount())));
     }
 
-    private static byte[] encodeResponse(final HttpHeaders headers, final String body) throws CharacterCodingException {
+    /**
+     * Write a rewritten upstream body as bytes using the final response headers.
+     * Unlike gateway-generated JSON, upstream bodies can have an explicit non-UTF-8 encoding.
+     *
+     * @param exchange the current exchange
+     * @param body the rewritten upstream body
+     * @param inheritContentType whether to supply a default when the header is missing
+     * @return completion of the response write
+     */
+    public static Mono<Void> rewrittenResult(final ServerWebExchange exchange, final String body, final boolean inheritContentType) {
+        try {
+            byte[] bytes = encodeResponse(exchange.getResponse().getHeaders(), body, true);
+            return result(exchange, bytes, inheritContentType);
+        } catch (CharacterCodingException ex) {
+            return Mono.error(ex);
+        }
+    }
+
+    private static byte[] encodeResponse(final HttpHeaders headers, final String body, final boolean rewritten) throws CharacterCodingException {
         MediaType contentType = resolveContentType(headers);
-        // Only text responses honor a declared charset; networked JSON must remain UTF-8 (RFC 8259).
+        // Gateway-generated JSON stays UTF-8 (RFC 8259).
         Charset charset = Optional.ofNullable(contentType)
-                .filter(mediaType -> MediaType.TEXT_PLAIN.getType().equalsIgnoreCase(mediaType.getType()))
+                .filter(mediaType -> rewritten || MediaType.TEXT_PLAIN.getType().equalsIgnoreCase(mediaType.getType()))
                 .map(MediaType::getCharset).orElse(StandardCharsets.UTF_8);
         ByteBuffer encoded;
         try {
@@ -111,7 +133,8 @@ public final class WebFluxResultUtils {
             charset = StandardCharsets.UTF_8;
             encoded = charset.newEncoder().encode(CharBuffer.wrap(body));
         }
-        if (Objects.nonNull(contentType) && !charset.equals(contentType.getCharset())) {
+        if (Objects.nonNull(contentType) && !charset.equals(contentType.getCharset())
+                && (!rewritten || Objects.nonNull(contentType.getCharset()))) {
             headers.setContentType(new MediaType(contentType, charset));
         }
         byte[] bytes = new byte[encoded.remaining()];
