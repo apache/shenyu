@@ -45,6 +45,7 @@ import java.util.concurrent.TimeoutException;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -104,7 +105,11 @@ public final class SnapshotOrderingTest {
             });
             assertTrue(started.await(5, TimeUnit.SECONDS));
             assertThrows(TimeoutException.class, () -> second.get(500, TimeUnit.MILLISECONDS));
-            assertThat(blockedRefresh.cacheConfigData().getMd5(), is("v2"));
+            if (group == ConfigGroupEnum.RULE) {
+                assertNull(blockedRefresh.cacheConfigData());
+            } else {
+                assertThat(blockedRefresh.cacheConfigData().getMd5(), is("v2"));
+            }
             release.countDown();
             assertTrue(first.get(5, TimeUnit.SECONDS));
             assertTrue(second.get(5, TimeUnit.SECONDS));

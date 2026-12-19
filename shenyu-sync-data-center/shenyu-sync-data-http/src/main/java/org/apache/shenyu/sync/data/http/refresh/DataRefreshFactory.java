@@ -110,6 +110,15 @@ public final class DataRefreshFactory {
     }
 
     /**
+     * Whether a rule snapshot may have changed subscriber state without completing successfully.
+     *
+     * @return true if the next poll must request the current rules
+     */
+    public boolean isRuleRecoveryRequired() {
+        return ((RuleDataRefresh) ENUM_MAP.get(ConfigGroupEnum.RULE)).isRecoveryRequired();
+    }
+
+    /**
      * Cache config data.
      *
      * @param group the group

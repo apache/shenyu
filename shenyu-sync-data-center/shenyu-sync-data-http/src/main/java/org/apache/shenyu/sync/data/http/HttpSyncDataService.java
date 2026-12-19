@@ -81,6 +81,9 @@ public class HttpSyncDataService implements SyncDataService {
 
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
 
+    // Admin expects a digest and a timestamp for every group. This cannot match an applied MD5.
+    private static final String UNAPPLIED_RULE_VERSION = "0,0";
+
     private ExecutorService executor;
 
     private final List<String> serverList;
@@ -218,11 +221,11 @@ public class HttpSyncDataService implements SyncDataService {
         }
         // update local cache
         boolean updated = this.updateCacheWithJson(json);
-        if (updated) {
+        // A successful update to another group must not bypass the retry delay for failed rules.
+        if (updated && !(factory.isRuleRecoveryRequired() && Arrays.asList(groups).contains(ConfigGroupEnum.RULE))) {
             return;
         }
-        // not updated. it is likely that the current config server has not been updated yet. wait a moment.
-        LOG.info("The config of the server[{}] has not been updated or is out of date. Wait for listening for changes again.", server);
+        LOG.info("Configuration from [{}] was unchanged or not fully applied, delaying the next poll", server);
         ThreadUtils.sleep(TimeUnit.SECONDS, 5);
     }
 
@@ -242,6 +245,11 @@ public class HttpSyncDataService implements SyncDataService {
     private void doLongPolling(final String server) {
         MultiValueMap<String, String> params = new LinkedMultiValueMap<>(8);
         for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
+            // The server may already have rolled back to the last good digest.
+            if (group == ConfigGroupEnum.RULE && factory.isRuleRecoveryRequired()) {
+                params.put(group.name(), Lists.newArrayList(UNAPPLIED_RULE_VERSION));
+                continue;
+            }
             ConfigData<?> cacheConfig = factory.cacheConfigData(group);
             if (Objects.nonNull(cacheConfig)) {
                 String value = String.join(",", cacheConfig.getMd5(), String.valueOf(cacheConfig.getLastModifyTime()));
