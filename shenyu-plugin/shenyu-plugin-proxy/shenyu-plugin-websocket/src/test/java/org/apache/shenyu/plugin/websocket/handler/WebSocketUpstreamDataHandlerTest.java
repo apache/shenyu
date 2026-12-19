@@ -111,12 +111,13 @@ public class WebSocketUpstreamDataHandlerTest {
         Properties properties = new Properties();
         properties.setProperty("warmup", "20");
         properties.setProperty("healthCheckEnabled", "false");
+        Timestamp created = Timestamp.valueOf("2025-01-02 03:04:05");
         DiscoveryUpstreamData discoveryUpstreamData = DiscoveryUpstreamData.builder()
                 .url("mock-props")
                 .status(0)
                 .weight(10)
                 .props(GsonUtils.getInstance().toJson(properties))
-                .dateCreated(new Timestamp(System.currentTimeMillis()))
+                .dateCreated(created)
                 .build();
         when(discoverySyncData.getUpstreamDataList()).thenReturn(List.of(discoveryUpstreamData));
 
@@ -124,6 +125,7 @@ public class WebSocketUpstreamDataHandlerTest {
 
         Upstream upstream = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("handler").get(0);
         assertEquals(20, upstream.getWarmup());
+        assertEquals(created.getTime(), upstream.getTimestamp());
         assertFalse(upstream.isHealthCheckEnabled());
     }
 

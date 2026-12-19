@@ -47,17 +47,38 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
 
     private final DivideProfileRoutes profileRoutes;
 
+    private final UpstreamCircuitBreaker circuitBreaker;
+
     public DivideUpstreamDataHandler() {
         this(null);
     }
 
     public DivideUpstreamDataHandler(final DivideEligibilityEvidence evidence) {
-        this(evidence, DivideProfileRoutes.DEFAULT);
+        this(evidence, Objects.isNull(evidence) ? UpstreamCircuitBreaker.getInstance() : evidence.getBreaker());
     }
 
-    public DivideUpstreamDataHandler(final DivideEligibilityEvidence evidence, final DivideProfileRoutes profileRoutes) {
+    /**
+     * Retire removed upstreams in the same breaker that Divide uses for admission.
+     *
+     * @param evidence optional diagnostic store
+     * @param circuitBreaker the gateway's upstream circuit breaker
+     */
+    public DivideUpstreamDataHandler(final DivideEligibilityEvidence evidence, final UpstreamCircuitBreaker circuitBreaker) {
+        this(evidence, DivideProfileRoutes.DEFAULT, circuitBreaker);
+    }
+
+    /**
+     * Apply discovery updates to both the namespace profile and the gateway breaker.
+     *
+     * @param evidence optional diagnostic store
+     * @param profileRoutes namespace profile policy
+     * @param circuitBreaker the gateway's upstream circuit breaker
+     */
+    public DivideUpstreamDataHandler(final DivideEligibilityEvidence evidence, final DivideProfileRoutes profileRoutes,
+                                     final UpstreamCircuitBreaker circuitBreaker) {
         this.evidence = evidence;
-        this.profileRoutes = profileRoutes;
+        this.profileRoutes = Objects.requireNonNull(profileRoutes);
+        this.circuitBreaker = Objects.requireNonNull(circuitBreaker);
     }
 
     @Override
@@ -123,7 +144,7 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
     @Override
     protected void submitUpstreamData(final String selectorId, final List<Upstream> upstreamList) {
         UpstreamCacheManager.getInstance().submitDiscovery(selectorId, upstreamList);
-        UpstreamCircuitBreaker.getInstance().evictRemoved(selectorId, upstreamList);
+        circuitBreaker.evictRemoved(selectorId, upstreamList);
     }
 
     @Override
@@ -137,11 +158,15 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
     protected void removeUpstreamData(final String selectorId) {
         profileRoutes.applyDiscovery(selectorId, null, () -> {
             if (Objects.isNull(evidence)) {
-                UpstreamCacheManager.getInstance().removeByKey(selectorId);
+                clearUpstreams(selectorId);
             } else {
-                evidence.apply(null, selectorId, List.of(), () -> UpstreamCacheManager.getInstance().removeByKey(selectorId));
+                evidence.apply(null, selectorId, List.of(), () -> clearUpstreams(selectorId));
             }
-            UpstreamCircuitBreaker.getInstance().evictRemoved(selectorId, Collections.emptyList());
         });
+    }
+
+    private void clearUpstreams(final String selectorId) {
+        UpstreamCacheManager.getInstance().removeByKey(selectorId);
+        circuitBreaker.evictRemoved(selectorId, Collections.emptyList());
     }
 }

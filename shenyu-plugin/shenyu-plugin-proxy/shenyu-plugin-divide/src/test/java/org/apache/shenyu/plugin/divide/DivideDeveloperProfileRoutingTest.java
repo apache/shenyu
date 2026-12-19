@@ -100,7 +100,7 @@ class DivideDeveloperProfileRoutingTest {
 
     private final DividePluginDataHandler data = new DividePluginDataHandler(null, profiles, UpstreamCircuitBreaker.getInstance());
 
-    private final DivideUpstreamDataHandler discovery = new DivideUpstreamDataHandler(null, profiles);
+    private final DivideUpstreamDataHandler discovery = new DivideUpstreamDataHandler(null, profiles, UpstreamCircuitBreaker.getInstance());
 
     private final SelectorData selector = new SelectorData();
 

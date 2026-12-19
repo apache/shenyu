@@ -25,6 +25,7 @@ import org.apache.shenyu.admin.model.custom.UserInfo;
 import org.apache.shenyu.admin.model.dto.NamespacePluginDTO;
 import org.apache.shenyu.admin.model.dto.PluginDTO;
 import org.apache.shenyu.admin.model.dto.RuleDTO;
+import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
 import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
@@ -125,6 +126,18 @@ class DivideProfilePublicationTest extends AbstractSpringIntegrationTest {
         assertThrows(ShenyuAdminException.class, () -> update(config));
         assertEquals(List.of(config, shared, "{}"), published());
         assertEquals("{}", snapshot());
+    }
+
+    @Test
+    void namespaceImportRejectsCanaryOnTheMappedProfileSelector() {
+        update(policy(SELECTOR));
+        RuleDTO rule = canary();
+        rule.setSelectorId("source-selector");
+        ConfigsImportContext context = new ConfigsImportContext();
+        context.getSelectorIdMapping().put(rule.getSelectorId(), SELECTOR);
+        ShenyuAdminException conflict = assertThrows(ShenyuAdminException.class, () -> rules.importData(NAMESPACE, List.of(rule), context));
+        assertTrue(conflict.getMessage().contains("Enabled canary conflicts"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM rule WHERE namespace_id = ?", Integer.class, NAMESPACE));
     }
 
     @Test

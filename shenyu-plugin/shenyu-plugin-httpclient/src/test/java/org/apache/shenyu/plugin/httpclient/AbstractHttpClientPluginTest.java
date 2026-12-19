@@ -26,6 +26,7 @@ import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
 import org.apache.shenyu.plugin.api.result.ShenyuResultWrap;
 import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -248,6 +249,24 @@ public final class AbstractHttpClientPluginTest {
         StepVerifier.create(plugin.execute(exchange, chain)).expectError(IllegalStateException.class).verify();
         verify(guard).verify(exchange, exchange.getRequiredAttribute(Constants.HTTP_URI));
         assertEquals(1, attempts.get());
+    }
+
+    @Test
+    public void profileAttemptRechecksTheGatewayBreakerBeforeDispatch() {
+        ServerWebExchange exchange = createExchange(0, null, null);
+        String selector = "profile-orders";
+        Upstream upstream = Upstream.builder().protocol("http://").url("localhost:8080").build();
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, 10000L);
+        exchange.getAttributes().put(UpstreamCircuitBreaker.ATTRIBUTE, breaker);
+        exchange.getAttributes().put(Constants.DIVIDE_SELECTOR_ID, selector);
+        exchange.getAttributes().put(UpstreamRoutingContext.ATTRIBUTE, new UpstreamRoutingContext(selector, Map.of(), labels -> List.of(upstream)));
+        TestHttpClientPlugin plugin = new TestHttpClientPlugin(request -> Mono.error(new AssertionError("Unexpected dispatch")));
+        Mono<Void> attempt = plugin.execute(exchange, chain);
+        breaker.recordFailure(UpstreamCircuitBreaker.buildKey(selector, upstream));
+        StepVerifier.create(attempt)
+                .expectErrorSatisfies(error -> assertEquals(HttpStatus.SERVICE_UNAVAILABLE, assertInstanceOf(ResponseStatusException.class, error).getStatusCode()))
+                .verify();
+        verifyNoInteractions(chain);
     }
 
     @Test

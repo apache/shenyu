@@ -33,10 +33,11 @@ import org.apache.shenyu.common.dto.AgentRequestContext;
  * @param completion independent stream evidence and framing; SUCCESS is transport/HTTP outcome only
  * @param timing timing boundaries observed during this attempt; unobserved boundaries stay absent
  * @param fallbackFacts facts of the fallback transition this attempt started, null when it started none
+ * @param budgetFacts the budget this attempt ran under and what was left of it, null when not observed
  */
 public record AiAttemptEvent(AgentRequestContext context, int attemptNumber, Kind kind, AiAttemptRoute route, boolean streaming,
                              AiCallOutcome outcome, Integer httpStatus, long elapsedMillis, AiUsage usage, AiStreamCompletion completion,
-                             AiAttemptTiming timing, AiFallbackFacts fallbackFacts) {
+                             AiAttemptTiming timing, AiFallbackFacts fallbackFacts, AiBudgetFacts budgetFacts) {
 
     /**
      * Preserve the existing event constructor with explicitly uninspected stream evidence.
@@ -54,7 +55,7 @@ public record AiAttemptEvent(AgentRequestContext context, int attemptNumber, Kin
     public AiAttemptEvent(final AgentRequestContext context, final int attemptNumber, final Kind kind, final String provider, final String protocol,
                           final boolean streaming, final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis, final AiUsage usage) {
         this(context, attemptNumber, kind, new AiAttemptRoute(provider, protocol, null, null, null),
-                streaming, outcome, httpStatus, elapsedMillis, usage, AiStreamCompletion.NOT_INSPECTED, AiAttemptTiming.UNOBSERVED, null);
+                streaming, outcome, httpStatus, elapsedMillis, usage, AiStreamCompletion.NOT_INSPECTED, AiAttemptTiming.UNOBSERVED, null, null);
     }
 
     /**
@@ -76,7 +77,7 @@ public record AiAttemptEvent(AgentRequestContext context, int attemptNumber, Kin
                           final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis, final AiUsage usage,
                           final AiStreamCompletion completion) {
         this(context, attemptNumber, kind, new AiAttemptRoute(provider, protocol, null, null, null),
-                streaming, outcome, httpStatus, elapsedMillis, usage, completion, AiAttemptTiming.UNOBSERVED, null);
+                streaming, outcome, httpStatus, elapsedMillis, usage, completion, AiAttemptTiming.UNOBSERVED, null, null);
     }
 
     /**
@@ -95,7 +96,7 @@ public record AiAttemptEvent(AgentRequestContext context, int attemptNumber, Kin
                           final AiAttemptRoute route, final boolean streaming,
                           final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis, final AiUsage usage) {
         this(context, attemptNumber, kind, route, streaming, outcome, httpStatus, elapsedMillis, usage,
-                AiStreamCompletion.NOT_INSPECTED, AiAttemptTiming.UNOBSERVED, null);
+                AiStreamCompletion.NOT_INSPECTED, AiAttemptTiming.UNOBSERVED, null, null);
     }
 
     /**
@@ -116,7 +117,7 @@ public record AiAttemptEvent(AgentRequestContext context, int attemptNumber, Kin
                           final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis, final AiUsage usage,
                           final AiStreamCompletion completion) {
         this(context, attemptNumber, kind, route, streaming, outcome, httpStatus, elapsedMillis, usage,
-                completion, AiAttemptTiming.UNOBSERVED, null);
+                completion, AiAttemptTiming.UNOBSERVED, null, null);
     }
 
     /**
@@ -143,7 +144,35 @@ public record AiAttemptEvent(AgentRequestContext context, int attemptNumber, Kin
                           final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis, final AiUsage usage,
                           final AiStreamCompletion completion, final AiAttemptTiming timing) {
         this(context, attemptNumber, kind, route, streaming, outcome, httpStatus, elapsedMillis, usage,
-                completion, timing, null);
+                completion, timing, null, null);
+    }
+
+    /**
+     * Preserve the canonical constructor that reported the fallback transition facts.
+     *
+     * <p>The canonical constructor of this record grew the budget component, so a client that was
+     * compiled against the previous signature would fail to link against it. This overload keeps
+     * that signature alive and reports no observed budget.</p>
+     *
+     * @param context trusted request
+     * @param attemptNumber attempt sequence
+     * @param kind selection phase
+     * @param route resolved route
+     * @param streaming selected mode
+     * @param outcome outcome
+     * @param httpStatus received status
+     * @param elapsedMillis elapsed time
+     * @param usage observed usage
+     * @param completion independent stream completion evidence
+     * @param timing timing boundaries observed during this attempt
+     * @param fallbackFacts facts of the fallback transition this attempt started
+     */
+    public AiAttemptEvent(final AgentRequestContext context, final int attemptNumber, final Kind kind,
+                          final AiAttemptRoute route, final boolean streaming,
+                          final AiCallOutcome outcome, final Integer httpStatus, final long elapsedMillis, final AiUsage usage,
+                          final AiStreamCompletion completion, final AiAttemptTiming timing, final AiFallbackFacts fallbackFacts) {
+        this(context, attemptNumber, kind, route, streaming, outcome, httpStatus, elapsedMillis, usage,
+                completion, timing, fallbackFacts, null);
     }
 
     /**

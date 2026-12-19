@@ -97,6 +97,11 @@ public interface AgentInvocationAuditConsumer {
             }
         });
         event.getDownstreamFlushMillis().ifPresent(value -> prefix.append("downstreamFlushMs=").append(value).append(' '));
+        event.getBudgetFacts().ifPresent(facts -> {
+            if (Objects.nonNull(facts.timeoutBudgetMillis())) {
+                prefix.append("timeoutBudgetMs=").append(facts.timeoutBudgetMillis()).append(' ');
+            }
+        });
         return prefix.toString().stripTrailing();
     }
 
