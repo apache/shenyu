@@ -79,7 +79,7 @@ public abstract class AbstractDataRefresh<T> implements DataRefresh {
         }
 
         final ConfigData<T> result = fromJson(jsonObject);
-        // A slow callback delays this group so a newer snapshot cannot finish before the older one.
+        // Keep the digest check and synchronous callbacks together so the next snapshot cannot overtake this one.
         synchronized (snapshotLock) {
             if (!updateCacheIfNeed(result)) {
                 return false;

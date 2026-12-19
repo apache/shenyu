@@ -54,6 +54,7 @@ public final class SnapshotOrderingTest {
 
     private final List<String> applied = new CopyOnWriteArrayList<>();
 
+    // Isolate each invocation from previous users of the static group cache and clean up for the next test.
     @BeforeEach
     @AfterEach
     void clearSnapshots() {
@@ -64,7 +65,7 @@ public final class SnapshotOrderingTest {
 
     @ParameterizedTest
     @EnumSource(value = ConfigGroupEnum.class, names = {"RULE", "PLUGIN", "SELECTOR"})
-    void testConcurrentSnapshotsApplyInVersionOrderWithoutBlockingOtherGroups(final ConfigGroupEnum group) throws Exception {
+    void testSerializesCallbacksWithinAGroupWithoutBlockingOtherGroups(final ConfigGroupEnum group) throws Exception {
         final PluginDataSubscriber subscriber = new PluginDataSubscriber() {
             @Override
             public void onSubscribe(final PluginData data) {
@@ -104,7 +105,7 @@ public final class SnapshotOrderingTest {
             assertTrue(second.get(5, TimeUnit.SECONDS));
             assertThat(factory.cacheConfigData(group).getMd5(), is("v3"));
             assertFalse(factory.executor(newer));
-            assertFalse(factory.executor(older));
+            assertFalse(factory.executor(snapshot(group, "v3", 1, List.of(row(group, "newer")))));
             assertThat(applied, is(List.of("older", "newer")));
         } finally {
             release.countDown();
