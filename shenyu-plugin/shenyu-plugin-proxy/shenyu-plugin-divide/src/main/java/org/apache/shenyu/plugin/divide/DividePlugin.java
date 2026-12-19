@@ -468,8 +468,13 @@ public class DividePlugin extends AbstractShenyuPlugin {
         // recording stays here.
         final int retryTimes = (int) Optional.ofNullable(exchange.getAttribute(Constants.HTTP_RETRY)).orElse(0);
         if (retryTimes > 0) {
+            exchange.getAttributes().remove(UpstreamCircuitBreaker.CLIENT_ACCOUNTING);
             exchange.getAttributes().put(UpstreamCircuitBreaker.INITIAL_BREAKER_KEY, breakerKey);
-            return response;
+            // the HTTP client marks CLIENT_ACCOUNTING and records each attempt's outcome itself;
+            // when no client handles the chain (or it never starts), keep the ordinary
+            // whole-chain recording as a fallback so the configured breaker still counts
+            return circuitBreaker.trackOutcomeIf(response, breakerKey,
+                    () -> !Boolean.TRUE.equals(exchange.getAttributes().get(UpstreamCircuitBreaker.CLIENT_ACCOUNTING)));
         }
         return circuitBreaker.trackOutcome(response, breakerKey);
     }

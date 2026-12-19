@@ -32,6 +32,7 @@ import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import reactor.test.StepVerifier;
 
 import java.net.URI;
@@ -190,6 +191,23 @@ class InitialAttemptBreakerAttributionTest {
         }
         assertTrue(breaker.isBlocking(initialKey),
                 "header success without a completed body leaves the consecutive failures untouched");
+    }
+
+    @Test
+    void lateCompletionOfOlderServingBodyCannotCloseBreakerOpenedByNewerFailures() {
+        stubsByHost.put("a", Mono.just("served-by-a"));
+        final Sinks.Empty<Void> servingBody = Sinks.empty();
+        when(chain.execute(exchange)).thenReturn(servingBody.asMono());
+
+        final UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        breaker.recordFailure(initialKey);
+        plugin.execute(exchange, chain).subscribe();
+        breaker.recordFailure(initialKey);
+        breaker.recordFailure(initialKey);
+        assertTrue(breaker.isBlocking(initialKey));
+        servingBody.tryEmitEmpty();
+        assertTrue(breaker.isBlocking(initialKey),
+                "a late body completion from an older serving attempt must not close the opened breaker");
     }
 
     @Test
