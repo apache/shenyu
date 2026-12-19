@@ -292,6 +292,27 @@ public class GsonUtilsTest {
     }
 
     @Test
+    public void testConvertToMapPreservesNestedArrays() {
+        Map<String, Object> parseMap = GsonUtils.getInstance().convertToMap(
+                "{\"nested\":[[1,2]],\"single\":[[1]],\"deep\":[[[1,2]]],"
+                        + "\"empty\":[[],[]],\"nulls\":[[null,1],null],"
+                        + "\"objects\":[[{\"b\":1}]],\"flat\":[1,2],\"flatObjects\":[{\"b\":1}]}");
+
+        assertEquals(List.of(List.of("1", "2")), parseMap.get("nested"));
+        assertEquals(List.of(List.of("1")), parseMap.get("single"));
+        assertEquals(List.of(List.of(List.of("1", "2"))), parseMap.get("deep"));
+        List<?> empty = (List<?>) parseMap.get("empty");
+        assertEquals(2, empty.size());
+        assertTrue(((List<?>) empty.get(0)).isEmpty());
+        assertTrue(((List<?>) empty.get(1)).isEmpty());
+        assertEquals(Arrays.asList(Arrays.asList(null, "1"), null), parseMap.get("nulls"));
+        assertEquals(1, ((List<?>) ((List<?>) parseMap.get("objects")).get(0)).size());
+        assertEquals("1", ((Map<?, ?>) ((List<?>) ((List<?>) parseMap.get("objects")).get(0)).get(0)).get("b").toString());
+        assertEquals(List.of("1", "2"), parseMap.get("flat"));
+        assertEquals("1", ((Map<?, ?>) ((List<?>) parseMap.get("flatObjects")).get(0)).get("b").toString());
+    }
+
+    @Test
     public void testPairGson() {
         Pair<String, String> testPair = Pair.of("1", "2");
 

@@ -329,6 +329,10 @@ public class GsonUtils {
                 list.add(null);
                 continue;
             }
+            if (jsonElement instanceof JsonArray) {
+                list.add(jsonArrayToListInConvertToMap((JsonArray) jsonElement));
+                continue;
+            }
             String objStr;
             if (jsonElement instanceof JsonObject) {
                 JsonObject asJsonObject = jsonElement.getAsJsonObject();
