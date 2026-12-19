@@ -27,6 +27,7 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.serialization.StringSerializer;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.plugin.logging.common.client.AbstractLogConsumeClient;
@@ -143,15 +144,18 @@ public class KafkaLogCollectClient extends AbstractLogConsumeClient<KafkaLogColl
     }
 
     private ProducerRecord<String, String> toProducerRecord(final String logTopic, final ShenyuRequestLog log) {
-        byte[] bytes = JsonUtils.toJson(log).getBytes(StandardCharsets.UTF_8);
         String compressAlg = StringUtils.defaultIfBlank(KafkaLogCollectConfig.INSTANCE.getKafkaLogConfig().getCompressAlg(), "");
         if ("LZ4".equalsIgnoreCase(compressAlg.trim())) {
+            byte[] bytes = JsonUtils.toJson(log).getBytes(StandardCharsets.UTF_8);
             LZ4CompressData lz4CompressData = new LZ4CompressData(bytes.length, compressedByte(bytes));
             return new ProducerRecord<>(logTopic, JsonUtils.toJson(lz4CompressData));
-
-        } else {
-            return new ProducerRecord<>(logTopic, JsonUtils.toJson(log));
         }
+        String json = JsonUtils.toJson(log);
+        // Preserve the second attempt if a deferred header failed during serialization.
+        if (Constants.EMPTY_JSON.equals(json)) {
+            json = JsonUtils.toJson(log);
+        }
+        return new ProducerRecord<>(logTopic, json);
     }
 
     private byte[] compressedByte(final byte[] srcByte) {
