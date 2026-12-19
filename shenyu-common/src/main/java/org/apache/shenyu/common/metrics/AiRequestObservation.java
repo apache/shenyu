@@ -186,14 +186,6 @@ public final class AiRequestObservation {
     }
 
     /**
-     * The published initial request budget, or null when no layer published one.
-     * @return the initial budget in milliseconds
-     */
-    public synchronized Long requestBudgetMillis() {
-        return timeoutBudgetMillis;
-    }
-
-    /**
      * Record the moment the response bytes were handed to the downstream write path.
      *
      * <p>The measurement is the gateway-side handover, not the moment the client received the

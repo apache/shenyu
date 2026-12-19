@@ -40,6 +40,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 import reactor.test.StepVerifier;
 
 import java.nio.charset.StandardCharsets;
@@ -60,20 +61,6 @@ class AiExecutionCoordinatorBudgetTest {
     private static final String REQUEST_BODY = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}";
 
     private static final Duration BUDGET = Duration.ofSeconds(30);
-
-    @Test
-    void theCoordinatorPublishesTheInitialBudget() {
-        final Sink sink = new Sink();
-        final AiRequestObservation observation = observation(sink);
-
-        StepVerifier.create(coordinator().execute(request(), response -> Mono.empty())
-                        .contextWrite(context -> context.put(AiRequestObservation.REACTOR_KEY, observation)))
-                .verifyComplete();
-
-        assertEquals(Long.valueOf(BUDGET.toMillis()), observation.requestBudgetMillis(),
-                "the coordinator must publish the initial request budget");
-    }
-
 
     @Test
     void theAttemptReportsTheInitialBudgetItRanUnder() {
@@ -103,7 +90,16 @@ class AiExecutionCoordinatorBudgetTest {
         // A later publication cannot narrow a budget an already running attempt was
         // admitted against, so the first publication wins.
         observation.requestBudget(1_000L);
-        assertEquals(Long.valueOf(BUDGET.toMillis()), observation.requestBudgetMillis());
+
+        // The logical request reports the budget it ran under once the request is
+        // finished, which is where the gateway observes it.
+        observation.finish(SignalType.ON_COMPLETE, 200);
+
+        assertEquals(1, sink.terminals.size());
+        final AiBudgetFacts facts = sink.terminals.get(0).budgetFacts();
+        assertNotNull(facts, "the logical request must report the budget it ran under");
+        assertEquals(Long.valueOf(BUDGET.toMillis()), facts.timeoutBudgetMillis(),
+                "a later publication must not narrow the budget of the logical request");
     }
 
     private AiExecutionCoordinator coordinator() {
