@@ -33,9 +33,15 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -49,7 +55,12 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.zip.GZIPOutputStream;
 
@@ -222,6 +233,94 @@ public final class ShadowDispatcherTest {
             shadowRelease.countDown();
             dispatcher.close();
         }
+    }
+
+    @Test
+    @Timeout(15)
+    public void testConcurrentDispatchUsesFreeQueueSlot() throws Exception {
+        CountDownLatch subscribed = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        WebClient client = WebClient.builder().exchangeFunction(request -> Mono.fromCallable(() -> {
+            subscribed.countDown();
+            if (!release.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("test did not release the shadow request");
+            }
+            return ClientResponse.create(HttpStatus.OK).header(HttpHeaders.CONTENT_TYPE, "application/json").body(JSON_BODY).build();
+        })).build();
+        ShadowHandle handle = handle();
+        handle.setMaxConcurrent(1);
+        handle.setQueueCapacity(1);
+        RecordingReporter reporter = new RecordingReporter();
+        ExecutorService producer = Executors.newSingleThreadExecutor();
+        try (ShadowDispatcher dispatcher = new ShadowDispatcher(client, handle, "rule", reporter)) {
+            Future<Boolean> first = producer.submit(() -> dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            try {
+                assertTrue(subscribed.await(5, TimeUnit.SECONDS));
+                assertTimeoutPreemptively(DISPATCH_ASSERTION_WINDOW,
+                        () -> assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY))));
+                assertFalse(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            } finally {
+                release.countDown();
+            }
+            assertTrue(first.get(5, TimeUnit.SECONDS));
+            await().atMost(Duration.ofSeconds(5)).until(() -> reporter.size() == 2);
+            assertEquals(List.of(ShadowOutcome.MATCH, ShadowOutcome.MATCH), reporter.snapshot().stream().map(Recording::outcome).collect(Collectors.toList()));
+        } finally {
+            producer.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    public void testZeroQueueCapacityKeepsOneWaitingCall(final int concurrency) {
+        Sinks.One<ClientResponse> response = Sinks.one();
+        AtomicInteger calls = new AtomicInteger();
+        WebClient client = WebClient.builder().exchangeFunction(request -> {
+            calls.incrementAndGet();
+            return response.asMono();
+        }).build();
+        ShadowHandle handle = handle();
+        handle.setMaxConcurrent(concurrency);
+        handle.setQueueCapacity(0);
+        RecordingReporter reporter = new RecordingReporter();
+        try (ShadowDispatcher dispatcher = new ShadowDispatcher(client, handle, "rule", reporter)) {
+            for (int i = 0; i < concurrency; i++) {
+                assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            }
+            assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            assertFalse(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            assertEquals(concurrency, calls.get());
+
+            assertEquals(Sinks.EmitResult.OK, response.tryEmitError(new IllegalStateException("failed attempt")));
+            await().atMost(Duration.ofSeconds(5)).until(() -> reporter.size() == concurrency + 1);
+            assertEquals(concurrency + 1, calls.get());
+            assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            await().atMost(Duration.ofSeconds(5)).until(() -> reporter.size() == concurrency + 2);
+            assertTrue(reporter.snapshot().stream().allMatch(recording -> recording.outcome() == ShadowOutcome.SHADOW_FAILED));
+        }
+    }
+
+    @Test
+    public void testCloseCancelsActiveCallAndReleasesQueuedWork() {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicBoolean cancelled = new AtomicBoolean();
+        WebClient client = WebClient.builder().exchangeFunction(request -> {
+            calls.incrementAndGet();
+            return Mono.<ClientResponse>never().doOnCancel(() -> cancelled.set(true));
+        }).build();
+        ShadowHandle handle = handle();
+        handle.setMaxConcurrent(1);
+        handle.setQueueCapacity(1);
+        ShadowDispatcher dispatcher = new ShadowDispatcher(client, handle, "rule", new RecordingReporter());
+        try {
+            assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+        } finally {
+            dispatcher.close();
+        }
+        assertTrue(cancelled.get());
+        assertEquals(1, calls.get());
+        assertFalse(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
     }
 
     @Test
