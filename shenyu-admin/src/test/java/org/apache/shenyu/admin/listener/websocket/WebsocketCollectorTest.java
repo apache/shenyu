@@ -28,6 +28,7 @@ import jakarta.websocket.Session;
 import org.apache.shenyu.admin.config.properties.ClusterProperties;
 import org.apache.shenyu.admin.mode.cluster.service.ClusterSelectMasterService;
 import org.apache.shenyu.admin.model.event.instance.InstanceInfoReportEvent;
+import org.apache.shenyu.admin.service.NamespaceRevisionAssignmentService;
 import org.apache.shenyu.admin.service.SyncDataService;
 import org.apache.shenyu.admin.service.publish.InstanceInfoReportEventPublisher;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
@@ -35,6 +36,7 @@ import org.apache.shenyu.admin.utils.ThreadLocalUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.InstanceTypeConstants;
 import org.apache.shenyu.common.dto.MetaData;
+import org.apache.shenyu.common.dto.NamespaceConfigRevision;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.WebsocketData;
 import org.apache.shenyu.common.dto.WebsocketSyncFrame;
@@ -66,6 +68,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -186,6 +189,39 @@ public final class WebsocketCollectorTest {
         assertEquals(1L, getSessionSetSize());
         doNothing().when(loggerSpy).warn(anyString(), anyString());
         websocketCollector.onClose(session);
+    }
+
+    @Test
+    void revisionReplayUsesOnlyTheAssignmentOfTheNegotiatedTarget() {
+        String namespace = Constants.SYS_DEFAULT_NAMESPACE_ID;
+        session.getUserProperties().put(NamespaceConfigRevision.TARGET_HEADER, "blue");
+        Session unassigned = mock(Session.class);
+        when(unassigned.isOpen()).thenReturn(true);
+        when(unassigned.getUserProperties()).thenReturn(Map.of(Constants.SHENYU_NAMESPACE_ID, namespace, NamespaceConfigRevision.TARGET_HEADER, "green"));
+        RemoteEndpoint.Async blue = mockSuccessfulAsyncRemote(session);
+        RemoteEndpoint.Async green = mockSuccessfulAsyncRemote(unassigned);
+        NamespaceRevisionAssignmentService assignments = mock(NamespaceRevisionAssignmentService.class);
+        when(SpringBeanUtils.getInstance().getBean(NamespaceRevisionAssignmentService.class)).thenReturn(assignments);
+        when(assignments.findAssignedRevision(namespace, "blue")).thenReturn(Optional.of(new NamespaceConfigRevision(namespace, 2L, 1L, "digest", "full-content")));
+        websocketCollector.onOpen(session);
+        websocketCollector.onOpen(unassigned);
+        try {
+            WebsocketCollector.refreshConfigRevision(namespace);
+            websocketCollector.onMessage(NamespaceConfigRevision.EVENT_TYPE, session);
+            ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
+            verify(blue, times(2)).sendText(messages.capture(), any(SendHandler.class));
+            for (String message : messages.getAllValues()) {
+                JsonObject frame = GsonUtils.getInstance().fromJson(message, JsonObject.class);
+                assertEquals("blue", frame.get("target").getAsString());
+                assertEquals(2L, frame.get("revision").getAsLong());
+                assertEquals("full-content", frame.get("payload").getAsString());
+                assertEquals(NamespaceConfigRevision.EVENT_TYPE, frame.get("eventType").getAsString());
+            }
+            verify(green, never()).sendText(anyString(), any(SendHandler.class));
+        } finally {
+            websocketCollector.onClose(session);
+            websocketCollector.onClose(unassigned);
+        }
     }
 
     @Test

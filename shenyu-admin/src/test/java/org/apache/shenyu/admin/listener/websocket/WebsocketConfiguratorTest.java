@@ -26,6 +26,7 @@ import org.apache.shenyu.admin.config.properties.WebsocketSyncProperties;
 import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.NamespaceConfigRevision;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -208,14 +209,16 @@ public class WebsocketConfiguratorTest {
         when(sec.getUserProperties()).thenReturn(userProperties);
         HandshakeRequest request = mock(HandshakeRequest.class);
         // no shared sync token at all: the validated scoped handshake alone must be sufficient
-        when(request.getHeaders()).thenReturn(Collections.singletonMap(Constants.X_ACCESS_TOKEN, List.of("valid-token")));
+        when(request.getHeaders()).thenReturn(Map.of(Constants.X_ACCESS_TOKEN, List.of("valid-token"),
+                NamespaceConfigRevision.TARGET_HEADER, List.of("blue")));
         HttpSession httpSession = mock(HttpSession.class);
         when(request.getHttpSession()).thenReturn(httpSession);
         when(httpSession.getAttribute(Constants.SHENYU_NAMESPACE_ID)).thenReturn("ns-123");
 
         websocketConfigurator.modifyHandshake(sec, request, mock(HandshakeResponse.class));
 
-        assertTrue(userProperties.containsKey(Constants.SHENYU_NAMESPACE_ID));
+        assertEquals("ns-123", userProperties.get(Constants.SHENYU_NAMESPACE_ID));
+        assertEquals("blue", userProperties.get(NamespaceConfigRevision.TARGET_HEADER));
     }
 
     @Test

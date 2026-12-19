@@ -23,6 +23,7 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.listener.DataChangedListener;
 import org.apache.shenyu.admin.model.dto.DiscoverySyncPayload;
+import org.apache.shenyu.admin.service.NamespaceRevisionAssignmentService;
 import org.apache.shenyu.common.dto.AppAuthData;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.MetaData;
@@ -37,6 +38,8 @@ import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -45,6 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * The type Websocket data changed listener.
@@ -56,6 +60,8 @@ public class WebsocketDataChangedListener implements DataChangedListener {
     private static final Logger LOG = LoggerFactory.getLogger(WebsocketDataChangedListener.class);
 
     private final boolean compactDiscoveryPayload;
+
+    private Predicate<String> managedNamespace = namespace -> false;
 
     /**
      * Create a listener using the legacy payload.
@@ -71,6 +77,11 @@ public class WebsocketDataChangedListener implements DataChangedListener {
      */
     public WebsocketDataChangedListener(final boolean compactDiscoveryPayload) {
         this.compactDiscoveryPayload = compactDiscoveryPayload;
+    }
+
+    @Autowired
+    void setRevisionAssignments(@Lazy final NamespaceRevisionAssignmentService assignments) {
+        this.managedNamespace = assignments::isRevisionManaged;
     }
 
     @Override
@@ -120,6 +131,7 @@ public class WebsocketDataChangedListener implements DataChangedListener {
     public void onRuleChanged(final List<RuleData> changed, final DataEventTypeEnum eventType,
                               final String namespaceId) {
         if (eventType == DataEventTypeEnum.REFRESH && StringUtils.isNotBlank(namespaceId)) {
+            WebsocketCollector.refreshConfigRevision(namespaceId);
             sendNamespaceSnapshot(ConfigGroupEnum.RULE, namespaceId, changed);
             return;
         }
@@ -156,7 +168,8 @@ public class WebsocketDataChangedListener implements DataChangedListener {
      * @param dataList complete group of the namespace, possibly empty
      */
     private <T> void sendNamespaceSnapshot(final ConfigGroupEnum group, final String namespaceId, final List<T> dataList) {
-        WebsocketData<T> websocketData = new WebsocketData<>(group.name(), DataEventTypeEnum.REFRESH.name(), dataList);
+        WebsocketData<T> websocketData = new WebsocketData<>(group.name(), DataEventTypeEnum.REFRESH.name(),
+                NamespaceRevisionDraftFilter.visible(group, namespaceId, dataList, managedNamespace));
         websocketData.setNamespaceId(namespaceId);
         websocketData.setFullSnapshot(true);
         WebsocketCollector.send(namespaceId, GsonUtils.getInstance().toJson(websocketData), DataEventTypeEnum.REFRESH);
@@ -215,7 +228,10 @@ public class WebsocketDataChangedListener implements DataChangedListener {
             return;
         }
         for (Map.Entry<String, List<T>> entry : groupByNamespace(changed, namespaceOf).entrySet()) {
-            List<T> groupData = entry.getValue();
+            List<T> groupData = NamespaceRevisionDraftFilter.visible(group, entry.getKey(), entry.getValue(), managedNamespace);
+            if (groupData.isEmpty()) {
+                continue;
+            }
             WebsocketData<T> websocketData = new WebsocketData<>(group.name(), eventType.name(), groupData);
             WebsocketCollector.sendConfiguration(entry.getKey(), websocketData, eventType);
             LOG.info("websocket config delivered, group={}, eventType={}, namespaceId={}, count={}",

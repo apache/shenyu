@@ -428,6 +428,20 @@ class Engine:
         if scalar(self.sql("SELECT LENGTH(header) FROM mock_request_record WHERE id='sql-header-long';")) != "6000":
             raise AssertionError("Long request header was truncated")
 
+    def check_namespace_revision(self):
+        # Exercise the payload and the assignment join on the real database after each schema flow.
+        payload = ("TO_CLOB(RPAD('x',3000,'x'))||TO_CLOB(RPAD('x',3000,'x'))"
+                   if self.dialect == "oracle" else "REPEAT('x',6000)")
+        self.sql("INSERT INTO rewrite_revision_scope (namespace_id,latest_revision) VALUES ('matrix-rewrite',1);")
+        self.sql("INSERT INTO rewrite_revision (namespace_id,revision,base_revision,digest,payload) "
+                 f"VALUES ('matrix-rewrite',1,0,'{'d' * 64}',{payload});")
+        self.sql("INSERT INTO rewrite_revision_target (namespace_id,target_id,revision) VALUES ('matrix-rewrite','one',1);")
+        size = scalar(self.sql("SELECT LENGTH(r.payload) FROM rewrite_revision r JOIN rewrite_revision_target t "
+                               "ON t.namespace_id=r.namespace_id AND t.revision=r.revision "
+                               "WHERE t.namespace_id='matrix-rewrite' AND t.target_id='one';"))
+        if size != "6000":
+            raise AssertionError("Assigned namespace revision payload was truncated")
+
     def insert_data_permissions(self, duplicates=False):
         grants = [("1", "sql-matrix-user", "sql-matrix-data", 0),
                   ("4", "sql-matrix-user-other", "sql-matrix-data", 0),
@@ -580,6 +594,7 @@ def execute_matrix(dialect, root, output):
             engine.check_data_permission_uniqueness(indexes)
             engine.check_instance_identity(indexes, root / "shenyu-admin/src/main/resources/mappers/instance-info-sqlmap.xml")
 
+            engine.check_namespace_revision()
             engine.check_mock_headers(upgrade=flow == "upgrade")
             if flow == "fresh" and dialect in ("mysql", "ob"):
                 engine.check_fresh_mysql_schema(schema, indexes)

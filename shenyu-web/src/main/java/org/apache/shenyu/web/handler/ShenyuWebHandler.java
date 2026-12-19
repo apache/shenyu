@@ -36,6 +36,7 @@ import org.apache.shenyu.plugin.api.utils.TraceIdUtils;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.plugin.base.cache.PluginHandlerEvent;
+import org.apache.shenyu.plugin.base.revision.NamespaceRevisionRegistry;
 import org.apache.shenyu.plugin.base.utils.ResponseCachePolicy;
 import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
@@ -92,6 +93,8 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
     private final Set<String> cacheBypassWarnings = ConcurrentHashMap.newKeySet();
 
     private Scheduler scheduler;
+
+    private NamespaceRevisionRegistry revisions = new NamespaceRevisionRegistry();
     
     /**
      * Instantiates a new shenyu web handler.
@@ -114,6 +117,14 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
                 this.scheduler = Schedulers.boundedElastic();
             }
         }
+    }
+
+    /**
+     * Attach the revision store shared with the configuration subscriber.
+     * @param revisions registry owned by this gateway application
+     */
+    public void setNamespaceRevisionRegistry(final NamespaceRevisionRegistry revisions) {
+        this.revisions = Objects.requireNonNull(revisions);
     }
 
     /**
@@ -180,7 +191,7 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
             // Preserve the original request's restrictions across downstream header and method rewrites.
             exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
         }
-        Mono<Void> execute = new DefaultShenyuPluginChain(plugins, this::warnCacheBypassOnce, null).execute(exchange);
+        Mono<Void> execute = revisions.execute(exchange, () -> new DefaultShenyuPluginChain(plugins, this::warnCacheBypassOnce, null).execute(exchange));
         if (scheduled) {
             execute = execute.subscribeOn(scheduler);
         }
