@@ -27,11 +27,15 @@ import org.apache.shenyu.register.common.dto.URIRegisterDTO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * FallbackShenyuClientRegisterService .
@@ -63,8 +67,9 @@ public abstract class FallbackShenyuClientRegisterService implements ShenyuClien
         String result;
         String key = key(selectorName, namespaceId);
         try {
-            this.removeFallBack(key);
             result = this.doRegisterURI(selectorName, uriList, namespaceId);
+            // Only these addresses are done; a pending retry of another instance of the selector stays queued.
+            this.removeRegistered(key, uriList);
             LOG.info("Register success: {},{},{}", namespaceId, selectorName, uriList);
         } catch (Exception ex) {
             if (ex instanceof RegistrationFencingException) {
@@ -98,34 +103,74 @@ public abstract class FallbackShenyuClientRegisterService implements ShenyuClien
     }
     
     private void addFallback(final String key, final FallbackHolder holder) {
-        FallbackHolder oldObj = fallsRegisters.get(key);
-        if (Objects.nonNull(oldObj)) {
-            return;
+        final AtomicBoolean created = new AtomicBoolean();
+        final FallbackHolder pending = fallsRegisters.compute(key, (k, old) -> {
+            if (Objects.isNull(old)) {
+                created.set(true);
+                return holder;
+            }
+            // The scheduled retry of this key registers the merged list.
+            return old.merge(holder.uriList());
+        });
+        if (created.get()) {
+            timer.add(new FallbackRegisterTask(key, this));
         }
-        FallbackRegisterTask registryTask = new FallbackRegisterTask(key, this);
-        fallsRegisters.put(key, holder);
-        timer.add(registryTask);
-        LOG.info("Add to Fallback and wait for execution, {}:{}:{}", holder.namespaceId(), holder.selectorName(), holder.uriList());
+        LOG.info("Add to Fallback and wait for execution, {}:{}:{}", pending.namespaceId(), pending.selectorName(), pending.uriList());
     }
 
-    private void removeFallBack(final String key) {
-        fallsRegisters.remove(key);
+    /**
+     * Removes registered addresses from the pending retry of the key.
+     *
+     * @param key        the fallback key
+     * @param registered the registrations that are done
+     * @return the retry still pending, or null when nothing is left
+     */
+    private FallbackHolder removeRegistered(final String key, final List<URIRegisterDTO> registered) {
+        return fallsRegisters.computeIfPresent(key, (k, pending) -> pending.without(registered));
     }
 
     private void recover(final String key) {
         FallbackHolder fallbackHolder = fallsRegisters.get(key);
-        if (Objects.nonNull(fallbackHolder)) {
-            List<URIRegisterDTO> uriList = fallbackHolder.uriList();
-            String selectorName = fallbackHolder.selectorName();
-            try {
-                this.doRegisterURI(selectorName, uriList, fallbackHolder.namespaceId());
-                LOG.info("Register success: {},{}", selectorName, uriList);
-            } catch (RegistrationFencingException ex) {
-                // A protected target never accepts a queued legacy registration; drop it instead of retrying.
-                LOG.warn("Discard fenced fallback registration {}:{}: {}", fallbackHolder.namespaceId(),
-                        selectorName, ex.getMessage());
+        if (Objects.isNull(fallbackHolder)) {
+            return;
+        }
+        List<URIRegisterDTO> uriList = fallbackHolder.uriList();
+        String selectorName = fallbackHolder.selectorName();
+        List<URIRegisterDTO> done = uriList;
+        try {
+            this.doRegisterURI(selectorName, uriList, fallbackHolder.namespaceId());
+            LOG.info("Register success: {},{}", selectorName, uriList);
+        } catch (RegistrationFencingException ex) {
+            // A protected target never accepts a queued legacy registration; drop it instead of retrying.
+            LOG.warn("Discard fenced fallback registration {}:{}: {}", fallbackHolder.namespaceId(),
+                    selectorName, ex.getMessage());
+            if (uriList.size() > 1) {
+                // One fenced address rejects the whole list, which may hold other instances.
+                done = this.recoverOneByOne(fallbackHolder);
             }
         }
+        // What is left (failed again, or merged in while this retry ran) needs another retry.
+        if (Objects.nonNull(this.removeRegistered(key, done))) {
+            timer.add(new FallbackRegisterTask(key, this));
+        }
+    }
+
+    private List<URIRegisterDTO> recoverOneByOne(final FallbackHolder fallbackHolder) {
+        List<URIRegisterDTO> done = new ArrayList<>();
+        for (URIRegisterDTO uri : fallbackHolder.uriList()) {
+            try {
+                this.doRegisterURI(fallbackHolder.selectorName(), Collections.singletonList(uri), fallbackHolder.namespaceId());
+                done.add(uri);
+            } catch (RegistrationFencingException ex) {
+                LOG.warn("Discard fenced fallback registration {}:{}:{}: {}", fallbackHolder.namespaceId(),
+                        fallbackHolder.selectorName(), uri.getHost(), ex.getMessage());
+                done.add(uri);
+            } catch (RuntimeException ex) {
+                LOG.warn("Fallback registration {}:{}:{} failed again: {}", fallbackHolder.namespaceId(),
+                        fallbackHolder.selectorName(), uri.getHost(), ex.getMessage());
+            }
+        }
+        return done;
     }
 
     private String key(final String selectorName, final String namespaceId) {
@@ -225,6 +270,43 @@ public abstract class FallbackShenyuClientRegisterService implements ShenyuClien
         public String namespaceId() {
             return namespaceId;
         }
+
+        /**
+         * Adds newer registrations; one of an address already pending replaces it.
+         *
+         * @param newer the newer registrations
+         * @return the merged holder
+         */
+        private FallbackHolder merge(final List<URIRegisterDTO> newer) {
+            Map<String, URIRegisterDTO> byAddress = byAddress(uriList);
+            byAddress.putAll(byAddress(newer));
+            return new FallbackHolder(selectorName, new ArrayList<>(byAddress.values()), namespaceId);
+        }
+
+        /**
+         * Removes the registrations of the given addresses.
+         *
+         * @param registered the registrations that are done
+         * @return the holder of what is left, or null when nothing is left
+         */
+        private FallbackHolder without(final List<URIRegisterDTO> registered) {
+            Map<String, URIRegisterDTO> byAddress = byAddress(uriList);
+            registered.forEach(uri -> byAddress.remove(address(uri)));
+            if (byAddress.isEmpty()) {
+                return null;
+            }
+            return new FallbackHolder(selectorName, new ArrayList<>(byAddress.values()), namespaceId);
+        }
+
+        private static Map<String, URIRegisterDTO> byAddress(final List<URIRegisterDTO> uris) {
+            Map<String, URIRegisterDTO> byAddress = new LinkedHashMap<>();
+            uris.forEach(uri -> byAddress.put(address(uri), uri));
+            return byAddress;
+        }
+
+        private static String address(final URIRegisterDTO uri) {
+            return String.join(":", uri.getHost(), String.valueOf(uri.getPort()));
+        }
     }
 
     /**
@@ -254,7 +336,6 @@ public abstract class FallbackShenyuClientRegisterService implements ShenyuClien
         @Override
         protected void doRetry(final String key, final TimerTask timerTask) {
             registerService.recover(key);
-            registerService.removeFallBack(key);
         }
     }
 }
