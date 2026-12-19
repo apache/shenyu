@@ -192,7 +192,15 @@ public final class AdaptiveConcurrencyLimiter {
      */
     public void updateConfig(final AdaptiveConcurrencyConfig updated) {
         ResolvedConfig resolved = ResolvedConfig.from(updated);
-        controlState.updateAndGet(cur -> cur.withConfig(resolved, isCold(cur)));
+        ControlState before;
+        ControlState after;
+        do {
+            before = controlState.get();
+            after = before.withConfig(resolved, isCold(before));
+        } while (!controlState.compareAndSet(before, after));
+        if (before.isProbing() && !after.isProbing()) {
+            reconcileActiveWindowEpoch(before.activeProbeEpoch());
+        }
     }
 
     private boolean isCold(final ControlState state) {
@@ -397,7 +405,30 @@ public final class AdaptiveConcurrencyLimiter {
             long nextGeneration = Math.max(cur.generation, evaluatedGeneration) + 1L;
             SampleWindow probeWindow = new SampleWindow(nanoClock.getAsLong(), nextGeneration, probeEpoch);
             if (activeWindow.compareAndSet(cur, probeWindow)) {
+                cur.closeAndSnapshot();
+                if (controlState.get().activeProbeEpoch() != probeEpoch) {
+                    reconcileActiveWindowEpoch(probeEpoch);
+                }
                 return;
+            }
+        }
+    }
+
+    private void reconcileActiveWindowEpoch(final long staleProbeEpoch) {
+        long staleEpoch = staleProbeEpoch;
+        while (true) {
+            SampleWindow cur = activeWindow.get();
+            long targetEpoch = controlState.get().activeProbeEpoch();
+            if (cur.probeEpoch != staleEpoch || cur.probeEpoch == targetEpoch) {
+                return;
+            }
+            SampleWindow replacement = new SampleWindow(nanoClock.getAsLong(), cur.generation + 1L, targetEpoch);
+            if (activeWindow.compareAndSet(cur, replacement)) {
+                cur.closeAndSnapshot();
+                if (controlState.get().activeProbeEpoch() == targetEpoch) {
+                    return;
+                }
+                staleEpoch = targetEpoch;
             }
         }
     }
@@ -409,6 +440,9 @@ public final class AdaptiveConcurrencyLimiter {
         }
         if (current.isProbing()) {
             return computeProbeNextState(current, stats, windowGeneration, windowProbeEpoch);
+        }
+        if (windowProbeEpoch > 0L) {
+            return current.withGeneration(windowGeneration);
         }
         ResolvedConfig cfg = current.config();
         long total = stats.successes() + stats.drops();

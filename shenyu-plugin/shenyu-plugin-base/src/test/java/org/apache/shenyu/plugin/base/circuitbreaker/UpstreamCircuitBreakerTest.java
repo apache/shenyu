@@ -625,7 +625,7 @@ public final class UpstreamCircuitBreakerTest {
         final String key = UpstreamCircuitBreaker.buildKey("selector-concurrency-reject", upstream);
         final UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
         try {
-            // Seed 4 genuine upstream failures (one shy of DEFAULT_FAILURE_THRESHOLD = 5).
+            // Seed DEFAULT_FAILURE_THRESHOLD - 1 genuine upstream failures (one shy of opening).
             for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD - 1; i++) {
                 StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(
                                 Mono.error(new RuntimeException("upstream error")), key))
@@ -682,7 +682,7 @@ public final class UpstreamCircuitBreakerTest {
         final String key = UpstreamCircuitBreaker.buildKey("selector-should-record", upstream);
         final UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
         try {
-            // Seed 4 genuine upstream failures (one shy of DEFAULT_FAILURE_THRESHOLD = 5).
+            // Seed DEFAULT_FAILURE_THRESHOLD - 1 genuine upstream failures (one shy of opening).
             for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD - 1; i++) {
                 StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(
                                 Mono.error(new RuntimeException("upstream error")), key, () -> true))
@@ -700,12 +700,53 @@ public final class UpstreamCircuitBreakerTest {
                     .verify();
             assertTrue(breaker.isRequestAllowed(key), "Ignored error with shouldRecord=false must not open breaker");
 
-            // One genuine failure with shouldRecord=true completes the streak of 5 and opens the breaker.
+            // One genuine failure with shouldRecord=true completes DEFAULT_FAILURE_THRESHOLD and opens the breaker.
             StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(
                             Mono.error(new RuntimeException("real failure")), key, () -> true))
                     .expectError(RuntimeException.class)
                     .verify();
             assertFalse(breaker.isRequestAllowed(key), "Completion with shouldRecord=false must not reset streak");
+        } finally {
+            breaker.reset(key);
+        }
+    }
+
+    @Test
+    public void trackOutcomeFourArgHandlesNullSuppliersAndFailoverPrecedence() {
+        final Upstream upstream = Upstream.builder().url("http://localhost:8090").build();
+        final String key = UpstreamCircuitBreaker.buildKey("selector-four-arg", upstream);
+        final UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(2, 10000L);
+        try {
+            // Null suppliers behave like ordinary tracking: local reject is skipped, genuine error counts.
+            StepVerifier.create(breaker.trackOutcome(
+                            Mono.error(new AdaptiveConcurrencyRejectedException("svc", 503)), key, null, null))
+                    .expectError(AdaptiveConcurrencyRejectedException.class)
+                    .verify();
+            assertTrue(breaker.isRequestAllowed(key));
+            StepVerifier.create(breaker.trackOutcome(
+                            Mono.error(new RuntimeException("primary error")), key, null, null))
+                    .expectError(RuntimeException.class)
+                    .verify();
+            assertTrue(breaker.isRequestAllowed(key));
+
+            // shouldRecord=false takes precedence over initialLocalRejection=false for both failure and success.
+            StepVerifier.create(breaker.trackOutcome(
+                            Mono.error(new AdaptiveConcurrencyRejectedException("svc", 503)),
+                            key, () -> false, () -> false))
+                    .expectError(AdaptiveConcurrencyRejectedException.class)
+                    .verify();
+            StepVerifier.create(breaker.trackOutcome(Mono.empty(), key, () -> false, () -> false))
+                    .verifyComplete();
+            assertTrue(breaker.isRequestAllowed(key));
+
+            // With shouldRecord=true, initialLocalRejection=false overrides standby local reject and trips breaker.
+            StepVerifier.create(breaker.trackOutcome(
+                            Mono.error(new AdaptiveConcurrencyRejectedException("svc", 503)),
+                            key, () -> false, () -> true))
+                    .expectError(AdaptiveConcurrencyRejectedException.class)
+                    .verify();
+            assertFalse(breaker.isRequestAllowed(key),
+                    "Non-null initialLocalRejection=false must preserve primary-failure attribution");
         } finally {
             breaker.reset(key);
         }

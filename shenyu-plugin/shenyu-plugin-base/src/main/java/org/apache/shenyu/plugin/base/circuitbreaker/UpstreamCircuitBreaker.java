@@ -313,13 +313,14 @@ public final class UpstreamCircuitBreaker {
 
     /**
      * Track an outcome using the primary attempt's rejection status when failover ran, recording
-     * only when {@code shouldRecord} holds and the terminal error is not a local rejection.
+     * only when {@code shouldRecord} holds and the attempt is not attributed to a local rejection
+     * (a non-null {@code initialLocalRejection} takes precedence over the standby's terminal error).
      *
      * @param <T> source element type
      * @param source the upstream call, including any failover
      * @param key the primary breaker key
      * @param initialLocalRejection whether the primary was rejected locally, or null when it did not fail over
-     * @param shouldRecord predicate evaluated at termination; false skips recording
+     * @param shouldRecord predicate evaluated at termination; false skips recording (null treated as true)
      * @return the wrapped call
      */
     public <T> Mono<T> trackOutcome(final Mono<T> source,

@@ -28,8 +28,11 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -623,6 +626,64 @@ public final class AdaptiveConcurrencyLimiterTest {
                 AdaptiveConcurrencyLimiter.MAX_PROBE_SAMPLES, 10L * MILLIS);
         assertEquals(wouldBeforeProbe, healthyObserve.snapshot().wouldReject(),
                 "Temporary minLimit during probe must not inflate OBSERVE would_reject");
+    }
+
+    @Test
+    void disablingProbingDuringActiveProbeRestoresNormalAdaptation() {
+        AtomicLong clock = new AtomicLong(0L);
+        AdaptiveConcurrencyConfig cfg = baseConfig(Mode.ENFORCE, 4, 20, 10);
+        cfg.setMinSamples(4);
+        cfg.setProbeIntervalWindows(1);
+        AdaptiveConcurrencyLimiter limiter = new AdaptiveConcurrencyLimiter("probe-disable", cfg, clock::get, 0L);
+
+        // Complete one healthy window so the limiter enters active probing at minLimit (4).
+        runWindow(limiter, clock, Mode.ENFORCE, 10, 4, 10L * MILLIS, 0);
+        assertEquals(4, limiter.getLimit(), "Limiter should enter probe at minLimit");
+
+        // Disabling probing mid-probe must exit probing AND reset activeWindow to epoch 0.
+        AdaptiveConcurrencyConfig updated = baseConfig(Mode.ENFORCE, 4, 20, 10);
+        updated.setMinSamples(4);
+        updated.setProbeIntervalWindows(0);
+        limiter.updateConfig(updated);
+        int restoredLimit = limiter.getLimit();
+        assertTrue(restoredLimit > 4, "Disabling probing must restore pre-probe limit: " + restoredLimit);
+
+        // A subsequent overload window through new permits must still rotate and contract the limit.
+        runWindow(limiter, clock, Mode.ENFORCE, restoredLimit, 4, 10L * MILLIS, 4);
+        assertTrue(limiter.getLimit() < restoredLimit,
+                "Adaptation must resume after disabling probing mid-probe: " + limiter.getLimit());
+    }
+
+    @Test
+    void disablingProbingMidProbeWindowInstallationStillRestoresAdaptation() {
+        final AtomicLong clock = new AtomicLong(0L);
+        final AtomicBoolean injected = new AtomicBoolean(false);
+        final AtomicReference<AdaptiveConcurrencyLimiter> limiterRef = new AtomicReference<>();
+        AdaptiveConcurrencyConfig cfg = baseConfig(Mode.ENFORCE, 4, 20, 10);
+        cfg.setMinSamples(4);
+        cfg.setProbeIntervalWindows(1);
+        AdaptiveConcurrencyConfig disabled = baseConfig(Mode.ENFORCE, 4, 20, 10);
+        disabled.setMinSamples(4);
+        disabled.setProbeIntervalWindows(0);
+        LongSupplier hookedClock = () -> {
+            AdaptiveConcurrencyLimiter current = limiterRef.get();
+            // Fires inside installFreshProbeWindow right between its controlState check and its CAS.
+            if (Objects.nonNull(current) && current.getLimit() == 4 && injected.compareAndSet(false, true)) {
+                current.updateConfig(disabled);
+            }
+            return clock.get();
+        };
+        AdaptiveConcurrencyLimiter limiter = new AdaptiveConcurrencyLimiter("probe-install-race", cfg, hookedClock, 0L);
+        limiterRef.set(limiter);
+
+        runWindow(limiter, clock, Mode.ENFORCE, 10, 4, 10L * MILLIS, 0);
+        assertTrue(injected.get(), "Expected interleaving hook to fire during probe window installation");
+        int restoredLimit = limiter.getLimit();
+        assertTrue(restoredLimit > 4, "Pre-probe limit should be restored after exit: " + restoredLimit);
+
+        runWindow(limiter, clock, Mode.ENFORCE, restoredLimit, 4, 10L * MILLIS, 4);
+        assertTrue(limiter.getLimit() < restoredLimit,
+                "Adaptation must not freeze after stale probe installation race: " + limiter.getLimit());
     }
 
     private static int findFirstProbeWindow(final AdaptiveConcurrencyConfig cfg, final long jitterSeed) {
