@@ -233,6 +233,32 @@ public class SwaggerDocParserTest {
     }
 
     @Test
+    void resolvesSwagger2OperationParameters() {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "swagger": "2.0",
+                  "info": {"title": "Orders", "version": "1"},
+                  "paths": {"/orders": {"get": {
+                    "parameters": [
+                      {"$ref": "#/parameters/PageSize"},
+                      {"$ref": "#/parameters/Region"}
+                    ],
+                    "responses": {"200": {"description": "OK"}}
+                  }}},
+                  "parameters": {
+                    "PageSize": {"name": "limit", "in": "query", "type": "integer"},
+                    "Region": {"name": "X-Region", "in": "header", "required": true, "type": "string"}
+                  }
+                }
+                """, JsonObject.class);
+        DocItem item = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems().get(0);
+        assertEquals(List.of("limit"), item.getRequestParameters().stream().map(DocParameter::getName).toList());
+        assertEquals("integer", item.getRequestParameters().get(0).getType());
+        assertEquals("X-Region", item.getRequestHeaders().get(0).getName());
+        assertTrue(item.getRequestHeaders().get(0).isRequired());
+    }
+
+    @Test
     void testOpenApiSchemaReferenceWithScalarSibling() {
         JsonObject root = GsonUtils.getInstance().fromJson("""
                 {

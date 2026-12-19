@@ -25,6 +25,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.exception.ShenyuAdminException;
+import org.apache.shenyu.admin.mapper.AgentGatewayImportMapper;
 import org.apache.shenyu.admin.mapper.DataPermissionMapper;
 import org.apache.shenyu.admin.mapper.PluginMapper;
 import org.apache.shenyu.admin.mapper.RuleConditionMapper;
@@ -41,6 +42,7 @@ import org.apache.shenyu.admin.model.entity.RuleConditionDO;
 import org.apache.shenyu.admin.model.entity.RuleDO;
 import org.apache.shenyu.admin.model.entity.SelectorDO;
 import org.apache.shenyu.admin.model.entity.ShenyuDictDO;
+import org.apache.shenyu.admin.model.event.selector.BatchSelectorDeletedEvent;
 import org.apache.shenyu.admin.model.page.CommonPager;
 import org.apache.shenyu.admin.model.page.PageCondition;
 import org.apache.shenyu.admin.model.page.PageParameter;
@@ -62,6 +64,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
@@ -110,6 +113,9 @@ public final class RuleServiceTest {
     @Mock
     private ShenyuDictMapper shenyuDictMapper;
 
+    @Mock
+    private AgentGatewayImportMapper agentGatewayImportMapper;
+
     @InjectMocks
     private RuleServiceImpl ruleService;
 
@@ -140,8 +146,8 @@ public final class RuleServiceTest {
     @BeforeEach
     public void setUp() {
         when(dataPermissionMapper.listByUserId("1")).thenReturn(Collections.singletonList(DataPermissionDO.buildPermissionDO(new DataPermissionDTO())));
-        ruleService = new RuleServiceImpl(ruleMapper, ruleConditionMapper, selectorMapper, pluginMapper, ruleEventPublisher, shenyuDictMapper, dataPermissionChecker,
-                pluginDataPermissionChecker);
+        ruleService = new RuleServiceImpl(ruleMapper, ruleConditionMapper, selectorMapper, pluginMapper, ruleEventPublisher, shenyuDictMapper,
+                agentGatewayImportMapper, dataPermissionChecker, pluginDataPermissionChecker);
     }
 
     @Test
@@ -174,6 +180,44 @@ public final class RuleServiceTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "false,query,=,tenant,''",
+        "true,query,=,tenant,''",
+        "false,query,=,'',legacy",
+        "true,query,=,'',legacy",
+        "false,customSource,=,key,North West",
+        "true,customSource,=,key,North West",
+        "false,header,customOperator,X-Route,Team/A",
+        "true,header,customOperator,X-Route,Team/A"
+    })
+    public void testGlobalImportPreservesLegacyConditions(final boolean strict, final String source, final String operator,
+                                                         final String name, final String value) {
+        RuleDTO rule = buildRuleDTO("123");
+        rule.setRuleConditions(Collections.singletonList(RuleConditionDTO.builder()
+                .paramType(source).operator(operator).paramName(name).paramValue(value).build()));
+        given(ruleMapper.insertSelective(any())).willReturn(1);
+        given(selectorMapper.selectById("456")).willReturn(buildSelectorDO());
+        given(pluginMapper.selectById("789")).willReturn(buildPluginDO());
+        boolean previous = MatchingConditionEnforcement.isStrictValidation();
+        try {
+            MatchingConditionEnforcement.setStrictValidation(strict);
+            ConfigImportResult result = ruleService.importData(Collections.singletonList(rule));
+            assertEquals(1, result.getSuccessCount());
+        } finally {
+            MatchingConditionEnforcement.setStrictValidation(previous);
+        }
+
+        ArgumentCaptor<RuleConditionDO> saved = ArgumentCaptor.forClass(RuleConditionDO.class);
+        verify(ruleConditionMapper).insertSelective(saved.capture());
+        RuleConditionDO condition = saved.getValue();
+        assertEquals("123", condition.getRuleId());
+        assertEquals(source, condition.getParamType());
+        assertEquals(operator, condition.getOperator());
+        assertEquals(name, condition.getParamName());
+        assertEquals(value, condition.getParamValue());
+    }
+
     @Test
     public void testDelete() {
         publishEvent();
@@ -183,6 +227,7 @@ public final class RuleServiceTest {
         given(this.ruleMapper.deleteByIdsAndNamespaceId(ids, SYS_DEFAULT_NAMESPACE_ID)).willReturn(ids.size());
         assertEquals(this.ruleService.deleteByIdsAndNamespaceId(ids, SYS_DEFAULT_NAMESPACE_ID), ids.size());
         verify(this.ruleConditionMapper).deleteByRuleIds(ids);
+        verify(agentGatewayImportMapper).deleteByRuleId(ruleDO.getId(), SYS_DEFAULT_NAMESPACE_ID);
     }
 
     @Test
@@ -205,6 +250,7 @@ public final class RuleServiceTest {
         verify(ruleMapper, never()).updateSelective(any());
         verify(ruleMapper, never()).updateEnable(anyString(), any());
         verify(ruleMapper, never()).deleteByIdsAndNamespaceId(any(), any());
+        verifyNoInteractions(agentGatewayImportMapper);
     }
 
     @Test
@@ -217,6 +263,8 @@ public final class RuleServiceTest {
         assertEquals(1, ruleService.deleteByIdsAndNamespaceId(ids, SYS_DEFAULT_NAMESPACE_ID));
 
         verify(pluginDataPermissionChecker).checkDeleteRules(namespaceRuleIds);
+        verify(agentGatewayImportMapper).deleteByRuleId("123", SYS_DEFAULT_NAMESPACE_ID);
+        verify(agentGatewayImportMapper, never()).deleteByRuleId("rule-of-other-namespace", SYS_DEFAULT_NAMESPACE_ID);
     }
 
     @Test
@@ -229,6 +277,7 @@ public final class RuleServiceTest {
         assertEquals(1, ruleService.deleteForRegistration(ids, SYS_DEFAULT_NAMESPACE_ID));
 
         verify(ruleConditionMapper).deleteByRuleIds(ids);
+        verify(agentGatewayImportMapper).deleteByRuleId("123", SYS_DEFAULT_NAMESPACE_ID);
         verifyNoInteractions(pluginDataPermissionChecker);
     }
 
@@ -239,6 +288,51 @@ public final class RuleServiceTest {
 
         assertEquals(this.ruleService.deleteByIdsAndNamespaceId(ids, SYS_DEFAULT_NAMESPACE_ID), 0);
         verify(this.ruleMapper, never()).deleteByIdsAndNamespaceId(ids, SYS_DEFAULT_NAMESPACE_ID);
+        verifyNoInteractions(agentGatewayImportMapper);
+    }
+
+    @Test
+    public void testDeleteCleansStaleImportProvenanceWhenRuleWasAlreadyDeleted() {
+        List<String> ids = Collections.singletonList("123");
+        given(ruleMapper.selectByIdsAndNamespaceId(ids, SYS_DEFAULT_NAMESPACE_ID)).willReturn(Collections.singletonList(buildRuleDO("123")));
+
+        assertEquals(0, ruleService.deleteByIdsAndNamespaceId(ids, SYS_DEFAULT_NAMESPACE_ID));
+
+        verify(agentGatewayImportMapper).deleteByRuleId("123", SYS_DEFAULT_NAMESPACE_ID);
+        verifyNoInteractions(ruleConditionMapper, ruleEventPublisher);
+    }
+
+    @Test
+    public void testSelectorDeletionCleansImportProvenanceInEachRuleNamespace() {
+        RuleDO first = buildRuleDO("123");
+        RuleDO second = buildRuleDO("other");
+        second.setNamespaceId("other-namespace");
+        List<String> selectorIds = Collections.singletonList("456");
+        BatchSelectorDeletedEvent event = new BatchSelectorDeletedEvent(Collections.singletonList(buildSelectorDO()), "admin", Collections.emptyList());
+        given(ruleMapper.findBySelectorIds(selectorIds)).willReturn(Arrays.asList(first, second));
+        given(ruleMapper.deleteByIds(Arrays.asList("123", "other"))).willReturn(2);
+
+        ruleService.onSelectorDeleted(event);
+
+        verify(agentGatewayImportMapper).deleteByRuleId("123", SYS_DEFAULT_NAMESPACE_ID);
+        verify(agentGatewayImportMapper).deleteByRuleId("other", "other-namespace");
+        verify(ruleEventPublisher).onDeleted(Arrays.asList(first, second), event);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testSelectorDeletionOnlyCleansProvenanceForFoundRules(final boolean found) {
+        BatchSelectorDeletedEvent event = new BatchSelectorDeletedEvent(Collections.singletonList(buildSelectorDO()), "admin", Collections.emptyList());
+        given(ruleMapper.findBySelectorIds(Collections.singletonList("456"))).willReturn(found ? Collections.singletonList(buildRuleDO("123")) : Collections.emptyList());
+
+        ruleService.onSelectorDeleted(event);
+
+        if (found) {
+            verify(agentGatewayImportMapper).deleteByRuleId("123", SYS_DEFAULT_NAMESPACE_ID);
+        } else {
+            verifyNoInteractions(agentGatewayImportMapper);
+        }
+        verifyNoInteractions(ruleEventPublisher);
     }
 
     @Test
@@ -324,6 +418,16 @@ public final class RuleServiceTest {
         assertNotNull(configImportResult);
         assertEquals(configImportResult.getSuccessCount(), ruleDTOS.size());
 
+    }
+
+    @Test
+    public void testImportRejectsInvalidRuleBeforeWrite() {
+        RuleDTO invalid = new RuleDTO();
+        invalid.setName("invalid-rule");
+
+        assertThrows(ShenyuAdminException.class, () -> ruleService.importData(Collections.singletonList(invalid)));
+
+        verify(ruleMapper, never()).insertSelective(any());
     }
 
     @Test
@@ -1109,6 +1213,10 @@ public final class RuleServiceTest {
         RuleDTO ruleDTO = RuleDTO.builder()
                 .selectorId("456")
                 .matchMode(0)
+                .sort(0)
+                .enabled(true)
+                .logged(false)
+                .matchRestful(false)
                 .handle("{\"test1\":\"\"}")
                 .name("456")
                 .namespaceId(SYS_DEFAULT_NAMESPACE_ID)

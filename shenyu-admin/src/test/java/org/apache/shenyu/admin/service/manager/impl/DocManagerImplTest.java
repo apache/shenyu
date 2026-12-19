@@ -97,6 +97,27 @@ public class DocManagerImplTest {
     }
 
     @Test
+    void unresolvedParameterPreventsPartialRegistration() {
+        UpstreamInstance instance = new UpstreamInstance();
+        instance.setContextPath("/shop");
+        String document = """
+                {
+                  "swagger": "2.0",
+                  "info": {"title": "Orders", "version": "1"},
+                  "paths": {
+                    "/health": {"get": {"responses": {"200": {"description": "OK"}}}},
+                    "/orders": {"get": {
+                      "parameters": [{"$ref": "#/parameters/Missing"}],
+                      "responses": {"200": {"description": "OK"}}
+                    }}
+                  }
+                }
+                """;
+        docManager.addDocInfo(instance, document, null, info -> Assertions.fail("Must not advance the document MD5"));
+        verifyNoInteractions(registerApiDocService);
+    }
+
+    @Test
     public void testUnchangedDocIsNotRegisteredAgain() {
         UpstreamInstance instance = new UpstreamInstance();
         instance.setContextPath("/testClusterName");

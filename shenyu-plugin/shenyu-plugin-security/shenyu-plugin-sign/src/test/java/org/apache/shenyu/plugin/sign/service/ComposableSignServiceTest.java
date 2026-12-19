@@ -17,7 +17,10 @@
 
 package org.apache.shenyu.plugin.sign.service;
 
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.sign.api.SignParameters;
+import org.apache.shenyu.plugin.sign.api.VerifyResult;
 import org.apache.shenyu.plugin.sign.extractor.DefaultExtractor;
 import org.apache.shenyu.plugin.sign.provider.DefaultSignProvider;
 import org.junit.jupiter.api.BeforeEach;
@@ -28,6 +31,10 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.net.URI;
+import java.util.function.BiFunction;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -91,5 +98,36 @@ public final class ComposableSignServiceTest {
         assertFalse(ComposableSignService.matchesDefaultModule("divide-http", "dubbo", "divide"));
         assertFalse(ComposableSignService.matchesDefaultModule("custom-http", "http", "divide"));
         assertFalse(ComposableSignService.matchesDefaultModule(null, "http", "divide"));
+    }
+
+    @Test
+    public void testVerifySignRejectsNullAndMismatchedSignatures() {
+        BiFunction<String, SignParameters, String> fixedSign = (key, params) -> "abcdef0123456789";
+        BiFunction<String, SignParameters, String> nullSign = (key, params) -> null;
+
+        SignParameters validParams = new SignParameters("1.0.0", "appKey", "1700000000000", "abcdef0123456789", URI.create("/uri"), "MD5");
+        VerifyResult validResult = ReflectionTestUtils.invokeMethod(this.signService, "verifySign", "secret", validParams, fixedSign);
+        assertEquals(VerifyResult.success(), validResult);
+
+        SignParameters prefixMatchParams = new SignParameters("1.0.0", "appKey", "1700000000000", "abcdef0123456780", URI.create("/uri"), "MD5");
+        VerifyResult prefixMismatchResult = ReflectionTestUtils.invokeMethod(this.signService, "verifySign", "secret", prefixMatchParams, fixedSign);
+        assertEquals(VerifyResult.fail(Constants.SIGN_VALUE_IS_ERROR), prefixMismatchResult);
+
+        SignParameters nullSignatureParams = new SignParameters("1.0.0", "appKey", "1700000000000", null, URI.create("/uri"), "MD5");
+        VerifyResult bothNullResult = ReflectionTestUtils.invokeMethod(this.signService, "verifySign", "secret", nullSignatureParams, nullSign);
+        assertEquals(VerifyResult.fail(Constants.SIGN_VALUE_IS_ERROR), bothNullResult);
+    }
+
+    @Test
+    public void testSignatureEquals() {
+        assertTrue(ComposableSignService.signatureEquals("abcdef0123456789", "abcdef0123456789"));
+        assertTrue(ComposableSignService.signatureEquals("", ""));
+        assertFalse(ComposableSignService.signatureEquals("abcdef0123456789", "0bcdef0123456789"));
+        assertFalse(ComposableSignService.signatureEquals("abcdef0123456789", "abcdef0123456780"));
+        assertFalse(ComposableSignService.signatureEquals("abcdef0123456789", "abcdef012345678"));
+        assertFalse(ComposableSignService.signatureEquals("abcdef0123456789", "ABCDEF0123456789"));
+        assertFalse(ComposableSignService.signatureEquals(null, "abcdef0123456789"));
+        assertFalse(ComposableSignService.signatureEquals("abcdef0123456789", null));
+        assertFalse(ComposableSignService.signatureEquals(null, null));
     }
 }

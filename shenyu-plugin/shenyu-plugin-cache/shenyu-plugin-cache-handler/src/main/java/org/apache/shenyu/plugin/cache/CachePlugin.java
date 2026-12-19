@@ -27,6 +27,7 @@ import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
+import org.apache.shenyu.plugin.base.utils.ResponseCachePolicy;
 import org.apache.shenyu.plugin.cache.cache.ApplicationConfigCache;
 import org.apache.shenyu.plugin.cache.cache.ResponseSingleFlight;
 import org.apache.shenyu.plugin.cache.handler.CachePluginDataHandler;
@@ -37,7 +38,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.server.reactive.ServerHttpRequestDecorator;
 import org.springframework.http.server.reactive.ServerHttpResponseDecorator;
@@ -49,7 +49,6 @@ import reactor.util.annotation.NonNull;
 
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -59,17 +58,10 @@ public class CachePlugin extends AbstractShenyuPlugin {
 
     private static final Logger LOG = LoggerFactory.getLogger(CachePlugin.class);
 
-    private static final Set<String> ORIGIN_REQUEST_HEADERS = Set.of(HttpHeaders.AUTHORIZATION, HttpHeaders.COOKIE, HttpHeaders.RANGE,
-            HttpHeaders.IF_MATCH, HttpHeaders.IF_NONE_MATCH, HttpHeaders.IF_MODIFIED_SINCE, HttpHeaders.IF_UNMODIFIED_SINCE, HttpHeaders.IF_RANGE,
-            HttpHeaders.CACHE_CONTROL, HttpHeaders.PRAGMA);
-
     @Override
     public Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain,
                                 final SelectorData selector, final RuleData rule) {
-        if (!HttpMethod.GET.equals(exchange.getRequest().getMethod())
-                || exchange.getRequest().getHeaders().getContentLength() > 0
-                || exchange.getRequest().getHeaders().containsKey(HttpHeaders.TRANSFER_ENCODING)
-                || ORIGIN_REQUEST_HEADERS.stream().anyMatch(exchange.getRequest().getHeaders()::containsKey)) {
+        if (Boolean.TRUE.equals(exchange.getAttribute(ResponseCachePolicy.BYPASS_ATTRIBUTE)) || ResponseCachePolicy.requiresOrigin(exchange.getRequest())) {
             return chain.execute(exchange);
         }
         final CacheRuleHandle cacheRuleHandle = buildRuleHandle(rule);
@@ -276,10 +268,17 @@ public class CachePlugin extends AbstractShenyuPlugin {
                 return;
             }
             final byte[] packet = response.get().encode();
-            storeCache(packet);
             if (Objects.nonNull(fill)) {
-                fill.complete(Optional.of(packet));
+                // Claim the fill first, so a leader released after the fill timeout does not store and
+                // overwrite a fresher entry a newer fill already cached, although its own caller still
+                // gets this response. Complete the cache write before notifying followers: with an
+                // asynchronous backend the write is still in flight after it is scheduled, and a
+                // follower that cannot replay this packet fills the key itself and caches a fresher
+                // entry, which this leader's late store must not overwrite afterwards.
+                fill.complete(Optional.of(packet), () -> storeCache(packet));
+                return;
             }
+            storeCache(packet).subscribe();
         }
 
         private void releaseFill() {
@@ -288,18 +287,33 @@ public class CachePlugin extends AbstractShenyuPlugin {
             }
         }
 
-        private void storeCache(final byte[] packet) {
+        private Mono<Boolean> storeCache(final byte[] packet) {
+            // Resolve the cache and start the write on the caller thread, as before: backends such as
+            // the memory cache store eagerly inside cacheData, so an immediate follow-up request sees
+            // the entry, and lookup semantics (including thread-local state) are unchanged. Only the
+            // subscription of the returned publisher -- the actual write for lazy asynchronous
+            // backends such as Redis -- runs on boundedElastic, and followers are still notified only
+            // after that publisher terminates.
+            final Mono<Boolean> pending;
             try {
                 ICache selectorCache = ApplicationConfigCache.getInstance().get(selectorId);
                 ICache cache = Objects.isNull(selectorCache) ? CacheUtils.getCache() : selectorCache;
-                if (Objects.nonNull(cache)) {
-                    cache.cacheData(responseKey, packet, cacheRuleHandle.getTimeoutSeconds())
-                            .subscribeOn(Schedulers.boundedElastic())
-                            .subscribe(ignored -> { }, error -> LOG.warn("Failed to store response cache entry", error));
+                if (Objects.isNull(cache)) {
+                    return Mono.just(Boolean.FALSE);
                 }
-            } catch (RuntimeException ex) {
-                LOG.warn("Failed to store response cache entry", ex);
+                pending = cache.cacheData(responseKey, packet, cacheRuleHandle.getTimeoutSeconds());
+            } catch (RuntimeException error) {
+                LOG.warn("Failed to store response cache entry", error);
+                return Mono.just(Boolean.FALSE);
             }
+            if (Objects.isNull(pending)) {
+                return Mono.just(Boolean.FALSE);
+            }
+            return pending.subscribeOn(Schedulers.boundedElastic())
+                    .onErrorResume(error -> {
+                        LOG.warn("Failed to store response cache entry", error);
+                        return Mono.just(Boolean.FALSE);
+                    });
         }
     }
 }
