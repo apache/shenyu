@@ -342,8 +342,20 @@ public final class UpstreamCircuitBreaker {
                             servingAttemptSink.accept(new ServingAttempt(key, initial, generation));
                         }
                     })
+                    .doOnError(error -> {
+                        // The failure is charged here and not in doFinally: a retry strategy
+                        // cancels the failed attempt's subscription before the sequence
+                        // terminates, so doFinally observes that cancellation instead of the
+                        // error and the attempt's failure would never reach the breaker
+                        // (#8156). The error is delivered before the cancellation, so
+                        // charging it here keeps every attempt accounted for.
+                        if (!condition.getAsBoolean() || localReject.get()) {
+                            return;
+                        }
+                        recordAttemptOutcome(key, initial, generation, SignalType.ON_ERROR);
+                    })
                     .doFinally(signal -> {
-                        if (signal != SignalType.ON_COMPLETE && signal != SignalType.ON_ERROR) {
+                        if (signal != SignalType.ON_COMPLETE) {
                             return;
                         }
                         if (!condition.getAsBoolean()) {
@@ -352,11 +364,11 @@ public final class UpstreamCircuitBreaker {
                         if (localReject.get()) {
                             return;
                         }
-                        if (signal == SignalType.ON_COMPLETE && Objects.nonNull(servingAttemptSink)) {
+                        if (Objects.nonNull(servingAttemptSink)) {
                             // the success credit is deferred to the body-terminal recording
                             return;
                         }
-                        recordAttemptOutcome(key, initial, generation, signal);
+                        recordAttemptOutcome(key, initial, generation, SignalType.ON_COMPLETE);
                     });
         });
     }

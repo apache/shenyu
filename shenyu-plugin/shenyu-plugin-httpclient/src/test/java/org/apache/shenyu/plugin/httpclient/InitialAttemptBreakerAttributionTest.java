@@ -30,6 +30,7 @@ import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
+import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
@@ -61,6 +62,8 @@ class InitialAttemptBreakerAttributionTest {
 
     private final AtomicInteger initialCalls = new AtomicInteger();
 
+    private final AtomicInteger standbyCalls = new AtomicInteger();
+
     private ServerWebExchange exchange;
 
     private ShenyuPluginChain chain;
@@ -69,9 +72,13 @@ class InitialAttemptBreakerAttributionTest {
 
     private Upstream standby;
 
+    private Upstream secondStandby;
+
     private String initialKey;
 
     private String standbyKey;
+
+    private String secondStandbyKey;
 
     private TestHttpClientPlugin plugin;
 
@@ -89,11 +96,14 @@ class InitialAttemptBreakerAttributionTest {
         exchange.getAttributes().put(Constants.LOAD_BALANCE, "random");
         initial = Upstream.builder().protocol("http://").url("a:8080").build();
         standby = Upstream.builder().protocol("http://").url("b:8080").build();
+        secondStandby = Upstream.builder().protocol("http://").url("c:8080").build();
         initialKey = UpstreamCircuitBreaker.buildKey(SELECTOR_ID, initial);
         standbyKey = UpstreamCircuitBreaker.buildKey(SELECTOR_ID, standby);
+        secondStandbyKey = UpstreamCircuitBreaker.buildKey(SELECTOR_ID, secondStandby);
         exchange.getAttributes().put(UpstreamCircuitBreaker.INITIAL_BREAKER_KEY, initialKey);
         UpstreamCircuitBreaker.getInstance().reset(initialKey);
         UpstreamCircuitBreaker.getInstance().reset(standbyKey);
+        UpstreamCircuitBreaker.getInstance().reset(secondStandbyKey);
         UpstreamCacheManager.getInstance().submit(SELECTOR_ID, Arrays.asList(initial, standby));
     }
 
@@ -101,6 +111,7 @@ class InitialAttemptBreakerAttributionTest {
     void tearDown() {
         UpstreamCircuitBreaker.getInstance().reset(initialKey);
         UpstreamCircuitBreaker.getInstance().reset(standbyKey);
+        UpstreamCircuitBreaker.getInstance().reset(secondStandbyKey);
         UpstreamCacheManager.getInstance().removeByKey(SELECTOR_ID);
     }
 
@@ -226,6 +237,79 @@ class InitialAttemptBreakerAttributionTest {
                 "a fully drained serving body credits the serving upstream");
     }
 
+    @Test
+    void multipleFailoverTargetsAreChargedToTheirOwnUpstream() {
+        // three upstreams and two failover slots: the first failover target fails too, so
+        // the request walks more than one failover before a healthy upstream answers.
+        // Every failure must land on the upstream that produced it, never on the one
+        // that finally served the request.
+        UpstreamCacheManager.getInstance().submit(SELECTOR_ID, Arrays.asList(initial, standby, secondStandby));
+        stubsByHost.put("a", Mono.error(new RuntimeException("down")));
+        stubsByHost.put("b", Mono.error(new RuntimeException("down")));
+        stubsByHost.put("c", Mono.just("served-by-c"));
+        exchange.getAttributes().put(Constants.HTTP_RETRY, 2);
+        whenChainCompletes();
+
+        final UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD; i++) {
+            StepVerifier.create(plugin.execute(exchange, chain))
+                    .verifyComplete();
+        }
+        assertTrue(breaker.isBlocking(initialKey),
+                "the initial upstream fails on every request and must open its own breaker");
+        assertFalse(breaker.isBlocking(secondStandbyKey),
+                "the healthy upstream that finally served the request is credited and must stay closed");
+    }
+
+    @Test
+    void currentRetryStrategyChargesTheFailedAttemptToTheInitialUpstream() {
+        // the CURRENT strategy retries the same upstream instead of failing over, so the
+        // failed attempt belongs to the initial upstream's breaker. The retry operator
+        // cancels the failed attempt's subscription, so the failure must still be charged
+        // through the error path.
+        exchange.getAttributes().put(Constants.RETRY_STRATEGY, org.apache.shenyu.common.enums.RetryEnum.CURRENT.getName());
+        exchange.getAttributes().put(Constants.HTTP_RETRY, 2);
+        stubsByHost.put("a", Mono.error(new RuntimeException("down")));
+        whenChainErrors();
+
+        final UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD; i++) {
+            StepVerifier.create(plugin.execute(exchange, chain))
+                    .expectError()
+                    .verify();
+        }
+        assertTrue(breaker.isBlocking(initialKey),
+                "every failed attempt against the initial upstream must open its breaker");
+        assertFalse(breaker.isBlocking(standbyKey),
+                "the CURRENT strategy never fails over, so the standby upstream stays untouched");
+        assertEquals(0, standbyCalls.get(),
+                "the CURRENT strategy must never contact the failover target");
+    }
+
+    @Test
+    void cancelledServingChainRecordsNothing() {
+        // a cancelled request has no terminal outcome: neither a success credit nor a
+        // failure may be charged to the serving upstream
+        stubsByHost.put("a", Mono.just("served-by-a"));
+        final Sinks.Empty<Void> servingBody = Sinks.empty();
+        when(chain.execute(exchange)).thenReturn(servingBody.asMono());
+
+        final UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD - 1; i++) {
+            breaker.recordFailure(initialKey);
+        }
+        assertFalse(breaker.isBlocking(initialKey));
+
+        final Disposable subscription = plugin.execute(exchange, chain).subscribe();
+        subscription.dispose();
+
+        assertFalse(breaker.isBlocking(initialKey),
+                "a cancelled request must not charge the serving upstream");
+        breaker.recordFailure(initialKey);
+        assertTrue(breaker.isBlocking(initialKey),
+                "the cancelled attempt must not have been counted as a failure");
+    }
+
     private void whenChainErrors() {
         when(chain.execute(exchange)).thenReturn(Mono.error(new RuntimeException("propagated")));
     }
@@ -248,6 +332,9 @@ class InitialAttemptBreakerAttributionTest {
                                          final URI uri, final Flux<DataBuffer> body) {
             if ("a".equals(uri.getHost())) {
                 initialCalls.incrementAndGet();
+            }
+            if ("b".equals(uri.getHost())) {
+                standbyCalls.incrementAndGet();
             }
             final Mono<String> stub = stubsByHost.get(uri.getHost());
             return Objects.nonNull(stub) ? stub : Mono.error(new RuntimeException("no stub for " + uri.getHost()));
