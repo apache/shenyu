@@ -162,4 +162,18 @@ public final class ScaleRlueControllerTest {
                 .andExpect(jsonPath("$.code", is(CommonErrorCode.SUCCESSFUL)))
                 .andExpect(jsonPath("$.data", is(2)));
     }
+
+    @Test
+    public void testUpdateRuleIsRejectedForAnIdWhichMatchesNoRow() throws Exception {
+        // the statement behind existed() is `SELECT 1 ... limit 1`: without a row it answers null
+        final ScaleRuleDTO missingRule = new ScaleRuleDTO("missing", "cpu", 0, 1, 1, "10", "80");
+        when(scaleRuleMapper.existed("missing")).thenReturn(null);
+        mockMvc.perform(MockMvcRequestBuilders.put("/scale/rule")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(GsonUtils.getInstance().toJson(missingRule)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code", is(CommonErrorCode.ERROR)))
+                .andExpect(jsonPath("$.message", is("scale rule is not existed")));
+        verify(scaleRuleService, never()).createOrUpdate(missingRule);
+    }
 }
