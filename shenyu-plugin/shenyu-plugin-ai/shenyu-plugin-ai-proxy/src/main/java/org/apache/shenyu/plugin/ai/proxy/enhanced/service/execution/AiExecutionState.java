@@ -192,11 +192,14 @@ public record AiExecutionState(
         /**
          * Convert a remaining duration into the remaining budget the contract reports.
          *
-         * <p>A deadline with less than a millisecond left rounds up to one millisecond,
-         * because the deadline has not passed and the budget is still there. A deadline
-         * that has passed reports zero, which is the real fact the contract asks for,
-         * rather than a negative value that a reader could not interpret. A deadline that
-         * has not passed never reports zero, so the two cases stay distinguishable.</p>
+         * <p>The conversion truncates, the same way the effective request budget
+         * converts its own duration, so the reported budget never exceeds what the
+         * deadline actually has left. A deadline with less than a millisecond left
+         * reports one millisecond, because the deadline has not passed and the
+         * budget is still there. A deadline that has passed reports zero, which is
+         * the real fact the contract asks for, rather than a negative value that a
+         * reader could not interpret. A deadline that has not passed never reports
+         * zero, so the two cases stay distinguishable.</p>
          *
          * @param remainingNanos the remaining duration in nanoseconds, negative when the
          *                       deadline has passed

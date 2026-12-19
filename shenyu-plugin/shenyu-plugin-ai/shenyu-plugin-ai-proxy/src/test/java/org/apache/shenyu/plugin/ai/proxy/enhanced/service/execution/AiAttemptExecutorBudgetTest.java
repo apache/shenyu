@@ -107,15 +107,20 @@ class AiAttemptExecutorBudgetTest {
     void theRemainingBudgetFollowsTheContractAtEveryBoundary() {
         // The mapping from the remaining time to the remaining budget the contract
         // reports: a deadline that is alive reports what is left, a deadline with less
-        // than a millisecond left rounds up, and a deadline that has passed reports zero.
+        // than a millisecond left reports one millisecond, and a deadline that has
+        // passed reports zero.
         assertEquals(5_000L, AiExecutionState.RequestDeadline.budgetMillis(5_000_000_000L),
                 "a deadline with seconds left reports what is left");
         assertEquals(1L, AiExecutionState.RequestDeadline.budgetMillis(1_000_000L),
                 "a deadline with exactly one millisecond left reports one millisecond");
+        assertEquals(1L, AiExecutionState.RequestDeadline.budgetMillis(1_900_000L),
+                "a deadline with one millisecond and a fraction left reports the whole milliseconds it has, not more");
+        assertEquals(2L, AiExecutionState.RequestDeadline.budgetMillis(2_900_000L),
+                "a deadline with two milliseconds and a fraction left reports the whole milliseconds it has, not more");
         assertEquals(1L, AiExecutionState.RequestDeadline.budgetMillis(500_000L),
-                "a deadline with less than a millisecond left rounds up, because zero means the deadline passed");
+                "a deadline with less than a millisecond left reports one millisecond, because zero means the deadline passed");
         assertEquals(1L, AiExecutionState.RequestDeadline.budgetMillis(1L),
-                "a deadline with a single nanosecond left rounds up as well");
+                "a deadline with a single nanosecond left reports one millisecond as well");
         assertEquals(0L, AiExecutionState.RequestDeadline.budgetMillis(0L),
                 "a deadline that has exactly run out reports zero");
         assertEquals(0L, AiExecutionState.RequestDeadline.budgetMillis(-1L),
