@@ -21,9 +21,13 @@ import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiCallOutcome;
+import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.common.metrics.AiAttemptRoute;
 import org.apache.shenyu.common.metrics.AiUsage;
+import org.apache.shenyu.common.metrics.AgentMcpCallObserver;
+import org.apache.shenyu.common.metrics.AgentMcpTerminalEvent;
+import org.apache.shenyu.common.metrics.AgentMcpTerminalObserver;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -32,12 +36,14 @@ import reactor.core.scheduler.Schedulers;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentInvocationAuditBridgeTest {
@@ -55,6 +61,8 @@ class AgentInvocationAuditBridgeTest {
         primary.finish(SignalType.ON_ERROR, AiCallOutcome.ERROR);
         AiRequestObservation.Attempt fallback = observation.startAttempt(observation.getContext().withTarget("fallback", "chat", null),
                 AiAttemptEvent.Kind.FALLBACK, "openai", "chat", false);
+        fallback.fallbackFacts(new AiFallbackFacts("openai", "upstream-model", "anthropic", "claude-model",
+                AiFallbackFacts.Reason.UPSTREAM_STATUS));
         fallback.status(200);
         fallback.finish(SignalType.ON_COMPLETE, null);
         observation.finish(SignalType.ON_COMPLETE, 200);
@@ -76,6 +84,17 @@ class AgentInvocationAuditBridgeTest {
         assertEquals("upstream-model", records.get(0).getResolvedModel().orElseThrow());
         assertEquals(3L, records.get(0).getUsage().orElseThrow().promptTokens());
         assertEquals(1, records.get(2).getUsageTotals().orElseThrow().reportedAttemptCount());
+        // The attempt that failed was published before the fallback decision, so it carries no facts.
+        assertTrue(records.get(0).getFallbackFacts().isEmpty());
+        // The attempt that started the fallback carries the transition facts.
+        final AiFallbackFacts facts = records.get(1).getFallbackFacts().orElseThrow();
+        assertEquals("openai", facts.fromProvider());
+        assertEquals("upstream-model", facts.fromModel());
+        assertEquals("anthropic", facts.toProvider());
+        assertEquals("claude-model", facts.toModel());
+        assertEquals(AiFallbackFacts.Reason.UPSTREAM_STATUS, facts.reason());
+        // The logical record describes the request, not one transition.
+        assertTrue(records.get(2).getFallbackFacts().isEmpty());
     }
 
     @Test
@@ -110,6 +129,103 @@ class AgentInvocationAuditBridgeTest {
         }), context("one"));
         observation.finish(SignalType.ON_COMPLETE, 200);
         assertEquals(1, delivered.get());
+    }
+
+    @Test
+    void onlyLogicalRecordsMayCarryARetryCount() {
+        assertThrows(IllegalArgumentException.class, () -> AgentInvocationAuditEvent.attempt(1)
+                .requestId("attempt").outcome("SUCCESS").retryCount(1).build());
+        assertThrows(IllegalArgumentException.class, () -> AgentInvocationAuditEvent.governance()
+                .requestId("governance").outcome("ALLOW").retryCount(1).build());
+        assertThrows(IllegalArgumentException.class, () -> AgentInvocationAuditEvent.logical()
+                .requestId("negative").outcome("SUCCESS").retryCount(-1).build());
+        assertEquals(Optional.of(0), AgentInvocationAuditEvent.logical().requestId("zero").outcome("SUCCESS")
+                .retryCount(0).build().getRetryCount());
+    }
+
+    @Test
+    void projectsStartedRetryCountOntoTheLogicalAuditRecord() {
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentRequestContext base = context("retry");
+        AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, records::add), base);
+        AiRequestObservation.Attempt primary = observation.startAttempt(base.withTarget("primary", "chat", null),
+                AiAttemptEvent.Kind.PRIMARY, "openai", "chat", false);
+        primary.status(429);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        AiRequestObservation.Attempt retry = observation.startAttempt(base.withTarget("retry", "chat", null),
+                AiAttemptEvent.Kind.RETRY, "openai", "chat", false);
+        retry.status(429);
+        retry.finish(SignalType.ON_COMPLETE, null);
+        AiRequestObservation.Attempt fallback = observation.startAttempt(base.withTarget("fallback", "chat", null),
+                AiAttemptEvent.Kind.FALLBACK, "anthropic", "messages", false);
+        fallback.status(200);
+        fallback.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        AgentInvocationAuditEvent logical = records.stream()
+                .filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL)
+                .findFirst().orElseThrow();
+        assertEquals(Optional.of(1), logical.getRetryCount());
+        // An attempt record describes one attempt, so it never carries the logical retry count.
+        assertTrue(records.stream().filter(event -> event.getAttempt().isPresent())
+                .allMatch(event -> event.getRetryCount().isEmpty()));
+    }
+
+    @Test
+    void aCancelledRetryBackoffReportsNoStartedRetry() {
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentRequestContext base = context("cancelled");
+        AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, records::add), base);
+        AiRequestObservation.Attempt primary = observation.startAttempt(base.withTarget("primary", "chat", null),
+                AiAttemptEvent.Kind.PRIMARY, "openai", "chat", false);
+        primary.status(429);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.CANCEL, null);
+        AgentInvocationAuditEvent logical = records.stream()
+                .filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL)
+                .findFirst().orElseThrow();
+        assertEquals(Optional.of(0), logical.getRetryCount());
+        assertEquals("DOWNSTREAM_CANCELLED", logical.getReason());
+    }
+
+    @Test
+    void aRequestThatNeverReachedAnAttemptReportsNoRetryCount() {
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentRequestContext base = context("rejected");
+        AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, records::add), base);
+        // The request was rejected before any upstream attempt, so no retry count was observed.
+        observation.failure(AiCallOutcome.REJECTED);
+        observation.finish(SignalType.ON_COMPLETE, 403);
+        AgentInvocationAuditEvent logical = records.stream()
+                .filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL)
+                .findFirst().orElseThrow();
+        assertTrue(logical.getRetryCount().isEmpty());
+    }
+
+    @Test
+    void anExecutedRequestWithoutRetriesReportsZero() {
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentRequestContext base = context("executed");
+        AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, records::add), base);
+        AiRequestObservation.Attempt primary = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "chat", false);
+        primary.status(200);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        AgentInvocationAuditEvent logical = records.stream()
+                .filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL)
+                .findFirst().orElseThrow();
+        assertEquals(Optional.of(0), logical.getRetryCount());
+    }
+
+    @Test
+    void theMcpPathCarriesNoFallbackFacts() {
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentMcpTerminalObserver observer = AgentInvocationAuditBridge.mcp(null, records::add);
+        AgentRequestContext context = new AgentRequestContext("mcp-request", "mcp", "selector", "rule")
+                .withConfigurationVersion(7);
+        observer.record(new AgentMcpTerminalEvent(context, AgentMcpCallObserver.Outcome.SUCCESS, 12L, 200));
+        observer.recordAttempt(new AgentMcpTerminalEvent(context, AgentMcpCallObserver.Outcome.SUCCESS, 12L, 200));
+        assertEquals(2, records.size());
+        assertTrue(records.stream().allMatch(event -> event.getFallbackFacts().isEmpty()));
     }
 
     private AgentRequestContext context(final String id) {

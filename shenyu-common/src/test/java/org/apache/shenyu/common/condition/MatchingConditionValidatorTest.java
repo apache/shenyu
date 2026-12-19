@@ -71,6 +71,23 @@ final class MatchingConditionValidatorTest {
     }
 
     @Test
+    void shouldRetainFirstInvalidPathWhenSeveralErrorsFallOutsideTheLimit() {
+        List<MatchingConditionCandidate> candidates = IntStream.range(0, MAX_DIAGNOSTICS + 2)
+                .mapToObj(index -> new MatchingConditionCandidate(index < MAX_DIAGNOSTICS ? "custom" : "", "=", "name", "value"))
+                .toList();
+
+        List<MatchingConditionDiagnostic> diagnostics = MatchingConditionValidator.validate(candidates).diagnostics();
+
+        assertEquals(MAX_DIAGNOSTICS, diagnostics.size());
+        for (int index = 0; index < MAX_DIAGNOSTICS - 1; index++) {
+            assertEquals("conditions[" + index + "].paramType", diagnostics.get(index).path());
+        }
+        MatchingConditionDiagnostic last = diagnostics.get(MAX_DIAGNOSTICS - 1);
+        assertEquals("conditions[" + MAX_DIAGNOSTICS + "].paramType", last.path());
+        assertEquals(MatchingConditionDiagnostic.Code.SOURCE_REQUIRED, last.code());
+    }
+
+    @Test
     void shouldUseDeclaredConditionPaths() {
         MatchingConditionValidation validation = MatchingConditionValidator.validate(List.of(
                 new MatchingConditionCandidate("uri", "=", "", "")));
