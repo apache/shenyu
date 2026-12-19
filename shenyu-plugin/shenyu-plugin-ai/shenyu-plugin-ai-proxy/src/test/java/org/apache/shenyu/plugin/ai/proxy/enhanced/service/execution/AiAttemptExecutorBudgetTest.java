@@ -152,8 +152,14 @@ class AiAttemptExecutorBudgetTest {
     void anExpiredDeadlineIsReportedAsAZeroRemainingBudget() {
         final Sink sink = new Sink();
         final AiRequestObservation observation = observation(sink);
-        // The deadline has already passed. Zero is the real fact the contract asks for,
-        // so it must be reported rather than being dropped as an unobserved value.
+        // This test calls the attempt executor directly, with a deadline that has
+        // already passed, so it exercises the encoding of an observed and published
+        // passed deadline. Zero is a distinct value from an absent remaining budget,
+        // so it must be reported rather than being dropped as unobserved.
+        //
+        // The paths that refuse a request whose deadline has passed do not reach
+        // this point: they refuse the request before any admission decision is made,
+        // publish no admission value and start no attempt.
         final AiExecutionState state = executionState(observation, Duration.ofMillis(-50L));
         assertTrue(state.lifecycle().requestDeadline().expired(),
                 "the deadline of this test must have passed before the attempt is admitted");
@@ -166,9 +172,9 @@ class AiAttemptExecutorBudgetTest {
         assertEquals(1, sink.attempts.size());
         final AiBudgetFacts facts = sink.attempts.get(0).budgetFacts();
         assertNotNull(facts, "the attempt must report the budget it was admitted against");
-        assertNotNull(facts.remainingBudgetMillis(), "an expired deadline must report a zero remaining budget");
+        assertNotNull(facts.remainingBudgetMillis(), "a published passed deadline must report a zero remaining budget");
         assertEquals(Long.valueOf(0L), facts.remainingBudgetMillis(),
-                "an expired deadline must report a zero remaining budget, not an absent one");
+                "a published passed deadline must report a zero remaining budget, not an absent one");
     }
 
     /**
