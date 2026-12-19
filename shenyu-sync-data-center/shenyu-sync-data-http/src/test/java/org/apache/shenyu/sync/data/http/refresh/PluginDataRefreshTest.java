@@ -88,9 +88,29 @@ public final class PluginDataRefreshTest {
         assertNull(refresh.cacheConfigData());
         assertTrue(refresh.refresh(first));
         assertFalse(refresh.refresh(first));
-        assertFalse(refresh.refresh(batch(1, List.of())));
-        assertTrue(refresh.refresh(batch(3, List.of())));
+        assertTrue(refresh.refresh(batch("empty", 1, List.of())));
+        assertFalse(refresh.refresh(batch("empty", 3, List.of())));
+        assertThat(refresh.cacheConfigData().getLastModifyTime(), is(1L));
         verify(subscriber).applyPluginDataSnapshot("a", List.of());
+    }
+
+    @Test
+    void scopedPluginRefreshAppliesChangedPromptsWhenAdminTimeMovesBackwardsOrStaysEqual() {
+        PluginDataSubscriber subscriber = mock(PluginDataSubscriber.class);
+        DataRefreshFactory factory = new DataRefreshFactory(subscriber, List.of(), List.of(), List.of(), List.of(), List.of(), "a");
+        PluginData first = PluginData.builder().name("aiPrompt").namespaceId("a").build();
+        first.setPromptRegistry("{\"generation\":1}");
+        PluginData second = PluginData.builder().name("aiPrompt").namespaceId("a").build();
+        second.setPromptRegistry("{\"generation\":2}");
+
+        assertTrue(factory.executor(batch("empty", 2, List.of())));
+        assertTrue(factory.executor(batch("first", 1, List.of(first))));
+        verify(subscriber).applyPluginDataSnapshot("a", List.of(first));
+        assertTrue(factory.executor(batch("second", 1, List.of(second))));
+        assertFalse(factory.executor(batch("second", 3, List.of(second))));
+        verify(subscriber).applyPluginDataSnapshot("a", List.of(second));
+        assertThat(factory.cacheConfigData(ConfigGroupEnum.PLUGIN).getMd5(), is("second"));
+        assertThat(factory.cacheConfigData(ConfigGroupEnum.PLUGIN).getLastModifyTime(), is(1L));
     }
 
     @Test
@@ -111,8 +131,12 @@ public final class PluginDataRefreshTest {
     }
 
     private JsonObject batch(final int cursor, final List<PluginData> rows) {
+        return batch("digest-" + cursor, cursor, rows);
+    }
+
+    private JsonObject batch(final String digest, final long timestamp, final List<PluginData> rows) {
         JsonObject data = new JsonObject();
-        data.add(ConfigGroupEnum.PLUGIN.name(), GsonUtils.getGson().toJsonTree(new ConfigData<>("digest-" + cursor, cursor, rows)));
+        data.add(ConfigGroupEnum.PLUGIN.name(), GsonUtils.getGson().toJsonTree(new ConfigData<>(digest, timestamp, rows)));
         return data;
     }
 

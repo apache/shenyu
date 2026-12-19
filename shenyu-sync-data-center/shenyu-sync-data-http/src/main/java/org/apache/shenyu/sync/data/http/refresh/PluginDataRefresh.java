@@ -73,7 +73,8 @@ public class PluginDataRefresh extends AbstractDataRefresh<PluginData> {
             return false;
         }
         ConfigData<PluginData> candidate = fromJson(group);
-        if (Objects.nonNull(applied) && (Objects.equals(applied.getMd5(), candidate.getMd5()) || candidate.getLastModifyTime() <= applied.getLastModifyTime())) {
+        // Admin clocks can differ, so a changed snapshot may have an earlier timestamp.
+        if (Objects.nonNull(applied) && Objects.equals(applied.getMd5(), candidate.getMd5())) {
             return false;
         }
         List<PluginData> rows = Objects.isNull(candidate.getData()) ? Collections.emptyList() : candidate.getData();
