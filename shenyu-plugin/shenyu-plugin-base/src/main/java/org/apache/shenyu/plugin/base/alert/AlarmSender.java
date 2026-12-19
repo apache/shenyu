@@ -62,7 +62,8 @@ public class AlarmSender {
      * @param alarmContent alarm content
      */
     public static void alarm(final AlarmContent alarmContent) {
-        if (StringUtils.isNotEmpty(alarmContent.getNamespaceId())) {
+        // an alarm built without a namespace belongs to the namespace this gateway serves, a caller's namespace is kept
+        if (StringUtils.isEmpty(alarmContent.getNamespaceId())) {
             ShenyuConfig shenyuConfig = SpringBeanUtils.getInstance().getBean(ShenyuConfig.class);
             namespaceId = shenyuConfig.getNamespace();
             alarmContent.setNamespaceId(namespaceId);

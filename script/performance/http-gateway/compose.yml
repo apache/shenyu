@@ -1,0 +1,81 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements. See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License. You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+x-gateway: &gateway
+  image: ${GATEWAY_IMAGE:?set GATEWAY_IMAGE}
+  mem_limit: 1500m
+  cpus: 2
+  environment:
+    JAVA_OPTS: -javaagent:/measure/meter.jar -Xms384m -Xmx768m -XX:ActiveProcessorCount=2 -Xlog:gc
+    SPRING_APPLICATION_JSON: >-
+      {"shenyu.sync.websocket.urls":"false","shenyu.sync.http.url":"http://admin:9095",
+       "shenyu.sync.http.username":"admin","shenyu.sync.http.password":"123456",
+       "logging.level.root":"WARN","logging.level.org.apache.shenyu":"WARN",
+       "logging.level.org.apache.shenyu.plugin.shadow.report":"DEBUG"}
+  volumes:
+    - ./console.xml:/opt/shenyu/conf/logback.xml:ro
+    - ${METER_JAR:?}:/measure/meter.jar:ro
+  ports: ["127.0.0.1::9195"]
+
+services:
+  db:
+    image: postgres:16-bookworm
+    mem_limit: 1g
+    cpus: 2
+    tmpfs: [/var/lib/postgresql/data]
+    environment:
+      POSTGRES_PASSWORD: ${LAB_PASSWORD:?}
+      POSTGRES_DB: shenyu
+    command: [postgres, -c, shared_preload_libraries=pg_stat_statements]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 1s
+      timeout: 4s
+      retries: 60
+  admin:
+    image: ${ADMIN_IMAGE:?set ADMIN_IMAGE}
+    mem_limit: 1500m
+    cpus: 2
+    environment:
+      JAVA_OPTS: -javaagent:/measure/meter.jar -Xms384m -Xmx768m -XX:ActiveProcessorCount=2 -Xlog:gc
+      SPRING_PROFILES_ACTIVE: pg
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/shenyu
+      SPRING_DATASOURCE_USERNAME: bench
+      SPRING_DATASOURCE_PASSWORD: ${LAB_PASSWORD}
+      SPRING_APPLICATION_JSON: >-
+        {"shenyu.jwt.secretKey":"${LAB_PASSWORD}","shenyu.database.init_enable":false,
+         "shenyu.register.props.checked":false,"shenyu.sync.websocket.enabled":false,
+         "shenyu.sync.http.enabled":true,"shenyu.sync.http.cache-rebuild-window":"${WINDOW_MS:-0}ms"}
+    volumes:
+      - ${PG_JDBC:?set PG_JDBC}:/opt/shenyu/lib/bench-pg.jar:ro
+      - ${METER_JAR:?}:/measure/meter.jar:ro
+      - ./console.xml:/opt/shenyu/conf/logback.xml:ro
+    ports: ["127.0.0.1::9095"]
+  gateway:
+    <<: *gateway
+  second:
+    <<: *gateway
+    command: [--shenyu.namespace=78390000-0000-4000-8000-000000000002]
+  backend: &server
+    image: python:3.12-alpine
+    cpus: 1
+    mem_limit: 128m
+    command: [python, -u, /srv/backend.py]
+    volumes: ["./backend.py:/srv/backend.py:ro"]
+    ports: ["127.0.0.1::8080"]
+  candidate:
+    <<: *server
+    environment:
+      MODE: ${SHADOW_MODE:-healthy}
