@@ -52,6 +52,71 @@ Profiling runs also dump each gateway's JFR recording before stopping only the
 processes started by the script. No externally running service is stopped.
 The harness binds only to loopback and uses automatically assigned ports.
 
+## Matching cache comparison
+
+Build the gateway and generate the classpath as above. If offline Maven cannot
+resolve the dependency plugin prefix, use the pinned goal:
+
+```powershell
+./mvnw.cmd -o -Pdivide-gateway-benchmark -pl :shenyu-plugin-divide org.apache.maven.plugins:maven-dependency-plugin:3.6.1:build-classpath '-Dmdep.outputFile=target/gateway-classpath.txt'
+./docs/benchmarks/divide-gateway/run-matching.ps1 -Sizes 100 -Samples 1 -Requests 200 -Rate 100
+./docs/benchmarks/divide-gateway/run-matching.ps1
+```
+
+The fixture keeps one loopback upstream and one custom-flow selector. It
+generates 100, 1,000 and 10,000 URI-condition and header rules using deterministic
+IDs, alternates requests with and without a tenant header on the same path,
+and checks the selected rule and response body for every warmup and measured
+request. At each size only the selector/rule cache setting changes between
+paired runs. Alternating cache order reduces systematic process-start bias.
+The direct-upstream control uses the same target rate and response size.
+
+Use `-UriMode` to vary only the URI condition on each rule, including the
+fallback. The selector still checks `/test` for equality. The request path,
+tenant sequence and expected rules stay fixed across modes.
+
+| Mode | Rule operator | Value |
+| --- | --- | --- |
+| `exact` (default) | `=` | `/test` |
+| `prefix` | `startsWith` | `/te` |
+| `regex` | `regex` | `^/te[a-z]{2}$` |
+| `pathPattern` | `pathPattern` | `/te??` |
+
+For example, run `./docs/benchmarks/divide-gateway/run-matching.ps1 -UriMode regex -MixedConditions`.
+The summary CSV, per-run JSON and environment file record the mode.
+Every rule uses the same matching expression, so this compares repeated
+successful URI checks.
+It does not measure misses or the cost of many distinct patterns.
+
+To require both a tenant header and a query parameter, add `-MixedConditions`:
+
+```powershell
+./docs/benchmarks/divide-gateway/run-matching.ps1 -MixedConditions -Sizes 100,1000,10000 -Samples 1 -Requests 400 -Rate 100
+```
+
+For each tenant, four requests use the same `/test` path. Matching
+`X-Benchmark-Tenant` and `tenant` values must select that tenant's rule.
+A mismatched query value, a query alone and a header alone must each select
+`fallback`. Only the first request in each group should match a tenant.
+The direct control still sends plain requests. The configured rule count
+includes the fallback. A short sample visits only a subset of the tenants.
+Each group advances by 97 tenants, or by one if the tenant count is a
+multiple of 97. For example, with 98 rules (97 tenants and one fallback),
+194 header-only requests or 388 mixed requests cover all 97 tenant rules.
+Run one mixed cycle with both cache settings:
+
+```powershell
+./docs/benchmarks/divide-gateway/run-matching.ps1 -MixedConditions -Sizes 98 -Samples 1 -Requests 388 -Rate 100
+```
+
+Raw per-request CSV, per-run JSON, process logs and the summary CSV are saved
+under the Divide module's `target/matching-<timestamp>/` directory. The
+summary includes successful throughput, response and scheduled P99, errors,
+gateway process CPU and estimated gateway allocation per request. The latter
+is a JVM thread-allocation-counter delta, and includes gateway work beyond
+route matching. This short comparison is a smoke baseline at a fixed offered
+rate. Capacity conclusions require longer runs, profiling and a rate sweep.
+
 ## Controlled configuration
 
 - 1, 10 and 128 upstream addresses; healthy, alternating blocked/healthy and

@@ -268,10 +268,17 @@ public class CachePlugin extends AbstractShenyuPlugin {
                 return;
             }
             final byte[] packet = response.get().encode();
-            storeCache(packet);
             if (Objects.nonNull(fill)) {
-                fill.complete(Optional.of(packet));
+                // Claim the fill first, so a leader released after the fill timeout does not store and
+                // overwrite a fresher entry a newer fill already cached, although its own caller still
+                // gets this response. Complete the cache write before notifying followers: with an
+                // asynchronous backend the write is still in flight after it is scheduled, and a
+                // follower that cannot replay this packet fills the key itself and caches a fresher
+                // entry, which this leader's late store must not overwrite afterwards.
+                fill.complete(Optional.of(packet), () -> storeCache(packet));
+                return;
             }
+            storeCache(packet).subscribe();
         }
 
         private void releaseFill() {
@@ -280,18 +287,33 @@ public class CachePlugin extends AbstractShenyuPlugin {
             }
         }
 
-        private void storeCache(final byte[] packet) {
+        private Mono<Boolean> storeCache(final byte[] packet) {
+            // Resolve the cache and start the write on the caller thread, as before: backends such as
+            // the memory cache store eagerly inside cacheData, so an immediate follow-up request sees
+            // the entry, and lookup semantics (including thread-local state) are unchanged. Only the
+            // subscription of the returned publisher -- the actual write for lazy asynchronous
+            // backends such as Redis -- runs on boundedElastic, and followers are still notified only
+            // after that publisher terminates.
+            final Mono<Boolean> pending;
             try {
                 ICache selectorCache = ApplicationConfigCache.getInstance().get(selectorId);
                 ICache cache = Objects.isNull(selectorCache) ? CacheUtils.getCache() : selectorCache;
-                if (Objects.nonNull(cache)) {
-                    cache.cacheData(responseKey, packet, cacheRuleHandle.getTimeoutSeconds())
-                            .subscribeOn(Schedulers.boundedElastic())
-                            .subscribe(ignored -> { }, error -> LOG.warn("Failed to store response cache entry", error));
+                if (Objects.isNull(cache)) {
+                    return Mono.just(Boolean.FALSE);
                 }
-            } catch (RuntimeException ex) {
-                LOG.warn("Failed to store response cache entry", ex);
+                pending = cache.cacheData(responseKey, packet, cacheRuleHandle.getTimeoutSeconds());
+            } catch (RuntimeException error) {
+                LOG.warn("Failed to store response cache entry", error);
+                return Mono.just(Boolean.FALSE);
             }
+            if (Objects.isNull(pending)) {
+                return Mono.just(Boolean.FALSE);
+            }
+            return pending.subscribeOn(Schedulers.boundedElastic())
+                    .onErrorResume(error -> {
+                        LOG.warn("Failed to store response cache entry", error);
+                        return Mono.just(Boolean.FALSE);
+                    });
         }
     }
 }

@@ -22,6 +22,7 @@ import org.apache.shenyu.common.enums.RetryEnum;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.httpclient.exception.ShenyuUpstreamStatusException;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -57,6 +58,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -87,6 +89,7 @@ class HttpClientFailoverTest {
             assertEquals(Collections.singletonList(REQUEST_PATH), fixture.primaryRequests);
             assertEquals(Collections.singletonList(REQUEST_PATH), fixture.standbyRequests);
             assertEquals(1, fixture.chainCalls.get());
+            assertEquals(1, fixture.chainSubscriptions.get());
             assertEquals(HttpStatus.OK, fixture.exchange.getResponse().getStatusCode());
         }
     }
@@ -102,6 +105,37 @@ class HttpClientFailoverTest {
             assertEquals(Collections.emptyList(), fixture.standbyRequests);
             assertEquals(1, fixture.chainCalls.get());
             assertEquals(HttpStatus.OK, fixture.exchange.getResponse().getStatusCode());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"netty", "webclient"})
+    void exhaustedFailoverDoesNotInvokeTheChain(final String client) {
+        try (UpstreamFixture fixture = new UpstreamFixture(client, PrimaryBehavior.SERVER_ERROR).start(HttpStatus.BAD_GATEWAY)) {
+            assertThrows(ShenyuUpstreamStatusException.class,
+                    () -> fixture.execute(RetryEnum.FAILOVER, "default", 1).block(TEST_TIMEOUT));
+
+            assertEquals(Collections.singletonList(REQUEST_PATH), fixture.primaryRequests);
+            assertEquals(Collections.singletonList(REQUEST_PATH), fixture.standbyRequests);
+            assertEquals(0, fixture.chainCalls.get());
+            assertEquals(0, fixture.chainSubscriptions.get());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"netty", "webclient"})
+    void downstreamFailureAfterAnAcceptedResponseDoesNotTriggerFailover(final String client) {
+        try (UpstreamFixture fixture = new UpstreamFixture(client, PrimaryBehavior.SUCCESS).start()) {
+            IllegalStateException failure = new IllegalStateException("downstream failed after reading the body");
+            IllegalStateException actual = assertThrows(IllegalStateException.class,
+                    () -> fixture.execute(RetryEnum.FAILOVER, "default", 1, Mono.error(failure)).block(TEST_TIMEOUT));
+
+            assertSame(failure, actual);
+            assertEquals("primary-success", fixture.payload.get());
+            assertEquals(Collections.singletonList(REQUEST_PATH), fixture.primaryRequests);
+            assertEquals(Collections.emptyList(), fixture.standbyRequests);
+            assertEquals(1, fixture.chainCalls.get());
+            assertEquals(1, fixture.chainSubscriptions.get());
         }
     }
 
@@ -134,6 +168,8 @@ class HttpClientFailoverTest {
 
     private enum PrimaryBehavior {
 
+        SUCCESS,
+
         SERVER_ERROR,
 
         DISCONNECT,
@@ -150,6 +186,8 @@ class HttpClientFailoverTest {
         private final List<String> standbyRequests = new CopyOnWriteArrayList<>();
 
         private final AtomicInteger chainCalls = new AtomicInteger();
+
+        private final AtomicInteger chainSubscriptions = new AtomicInteger();
 
         private final AtomicReference<String> payload = new AtomicReference<>();
 
@@ -181,10 +219,17 @@ class HttpClientFailoverTest {
         }
 
         private UpstreamFixture start() {
+            return start(HttpStatus.OK);
+        }
+
+        private UpstreamFixture start(final HttpStatus standbyStatus) {
             try {
                 primary = HttpServer.create().host("127.0.0.1").port(0).handle(this::respondPrimary).bindNow(TEST_TIMEOUT);
                 standby = HttpServer.create().host("127.0.0.1").port(0).handle((request, response) -> {
                     standbyRequests.add(request.uri());
+                    if (standbyStatus.isError()) {
+                        return response.status(standbyStatus.value()).send();
+                    }
                     return response.sendString(Flux.just("standby-", "success"));
                 }).bindNow(TEST_TIMEOUT);
                 selectorId = "http-client-failover-" + primary.port() + "-" + standby.port();
@@ -217,6 +262,10 @@ class HttpClientFailoverTest {
         }
 
         private Mono<Void> execute(final RetryEnum retryStrategy, final String backoff, final int retries) {
+            return execute(retryStrategy, backoff, retries, Mono.empty());
+        }
+
+        private Mono<Void> execute(final RetryEnum retryStrategy, final String backoff, final int retries, final Mono<Void> afterResponse) {
             exchange = MockServerWebExchange.from(MockServerHttpRequest.get(REQUEST_PATH).build());
             exchange.getAttributes().put(Constants.CONTEXT, new ShenyuContext());
             exchange.getAttributes().put(Constants.HTTP_URI, URI.create("http://127.0.0.1:" + primary.port() + REQUEST_PATH));
@@ -227,7 +276,11 @@ class HttpClientFailoverTest {
             exchange.getAttributes().put(Constants.HTTP_TIME_OUT, 3000L);
             exchange.getAttributes().put(Constants.DIVIDE_SELECTOR_ID, selectorId);
             exchange.getAttributes().put(Constants.LOAD_BALANCE, "roundRobin");
-            return plugin.execute(exchange, this::consumeResponse);
+            // Removing the upstreams does not clear standby failures from the shared breaker.
+            exchange.getAttributes().put(UpstreamCircuitBreaker.ATTRIBUTE, UpstreamCircuitBreaker.create(
+                    UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD, UpstreamCircuitBreaker.DEFAULT_HALF_OPEN_WAIT_MILLIS));
+            return plugin.execute(exchange, current -> consumeResponse(current).then(afterResponse)
+                    .doOnSubscribe(ignored -> chainSubscriptions.incrementAndGet()));
         }
 
         private Mono<Void> consumeResponse(final ServerWebExchange serverExchange) {
