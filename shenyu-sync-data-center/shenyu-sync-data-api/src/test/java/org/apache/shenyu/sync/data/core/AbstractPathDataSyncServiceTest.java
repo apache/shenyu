@@ -231,6 +231,28 @@ public class AbstractPathDataSyncServiceTest {
         assertEquals("/http/test/findById", captor.getValue().getPath());
     }
 
+    @Test
+    public void testMetadataDeleteWithMalformedPercentEscapeStillNotifiesSubscribers() {
+        String registerPath = "/namespace" + DefaultPathConstants.META_DATA;
+        List<String> malformedPaths = List.of("http/test/%", "http/test/%2", "http/test/bad%ZZ");
+
+        for (String malformedPath : malformedPaths) {
+            assertDoesNotThrow(() -> pathDataSyncService.event("/namespace", registerPath + "/" + malformedPath,
+                    null, registerPath, AbstractPathDataSyncService.EventType.DELETE));
+        }
+
+        ArgumentCaptor<MetaData> captor = ArgumentCaptor.forClass(MetaData.class);
+        verify(metaDataSubscriber, times(malformedPaths.size() * 2)).unSubscribe(captor.capture());
+        List<String> expectedPaths = new ArrayList<>();
+        for (String malformedPath : malformedPaths) {
+            expectedPaths.add(malformedPath);
+            expectedPaths.add("/" + malformedPath);
+        }
+        assertEquals(expectedPaths, captor.getAllValues().stream()
+                .map(MetaData::getPath)
+                .collect(Collectors.toList()));
+    }
+
     // Mock implementation
     static class AbstractPathDataSyncServiceImpl extends AbstractPathDataSyncService {
 
