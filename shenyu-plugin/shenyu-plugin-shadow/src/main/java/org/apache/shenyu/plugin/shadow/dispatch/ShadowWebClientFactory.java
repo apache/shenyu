@@ -39,10 +39,16 @@ public final class ShadowWebClientFactory {
     /**
      * Build a dedicated shadow WebClient.
      *
+     * <p>The client advertises gzip and decodes compressed responses so the
+     * comparison sees the same representation the upstream produced. The decoded
+     * copy is still bounded by {@code maxResponseBodyBytes}; the dispatcher stops
+     * reading once that bound is crossed.</p>
+     *
      * @return the shadow WebClient
      */
     public static WebClient create() {
         HttpClient httpClient = HttpClient.create()
+                .compress(true)
                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, CONNECT_TIMEOUT_MILLIS);
         return WebClient.builder()
                 .clientConnector(new ReactorClientHttpConnector(httpClient))

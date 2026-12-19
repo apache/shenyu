@@ -48,9 +48,7 @@ public class UriApiRegistrarImplImpl extends BaseApiRegistrarImpl {
 
     private final ShenyuClientRegisterEventPublisher publisher = ShenyuClientRegisterEventPublisher.getInstance();
 
-    private final ClientRegisterConfig clientRegisterConfig;
-
-    private final List<ClientRegisterConfig> protocolConfigurations;
+    private final ProtocolClientConfigurations configurations;
 
     private final Set<UriIdentity> publishedIdentities = new HashSet<>();
 
@@ -67,8 +65,7 @@ public class UriApiRegistrarImplImpl extends BaseApiRegistrarImpl {
      * @param protocolConfigurations the available protocol configurations
      */
     public UriApiRegistrarImplImpl(final ClientRegisterConfig clientRegisterConfig, final List<ClientRegisterConfig> protocolConfigurations) {
-        this.clientRegisterConfig = clientRegisterConfig;
-        this.protocolConfigurations = List.copyOf(protocolConfigurations);
+        this.configurations = new ProtocolClientConfigurations(clientRegisterConfig, protocolConfigurations);
     }
 
     @Override
@@ -87,7 +84,7 @@ public class UriApiRegistrarImplImpl extends BaseApiRegistrarImpl {
     }
 
     private synchronized void registerUri(final String rpcType) {
-        ClientRegisterConfig configuration = configurationFor(rpcType);
+        ClientRegisterConfig configuration = configurations.forLocalUri(rpcType);
         int port = advertisedPort(configuration);
         if (isPendingPort(rpcType, port)) {
             if (awaitingPorts.add(rpcType)) {
@@ -112,22 +109,6 @@ public class UriApiRegistrarImplImpl extends BaseApiRegistrarImpl {
                     .build();
             publish(uri);
         }
-    }
-
-    private ClientRegisterConfig configurationFor(final String rpcType) {
-        if (protocolConfigurations.isEmpty() || matchesProtocol(clientRegisterConfig, rpcType)) {
-            return clientRegisterConfig;
-        }
-        List<ClientRegisterConfig> matching = protocolConfigurations.stream().filter(configuration -> matchesProtocol(configuration, rpcType)).toList();
-        if (matching.size() != 1) {
-            throw new IllegalStateException("Local URI registration requires one client configuration for RPC type " + rpcType);
-        }
-        return matching.get(0);
-    }
-
-    private static boolean matchesProtocol(final ClientRegisterConfig configuration, final String rpcType) {
-        RpcTypeEnum protocol = configuration.getRpcTypeEnum();
-        return Objects.nonNull(protocol) && protocol.getName().equals(rpcType);
     }
 
     private static int advertisedPort(final ClientRegisterConfig configuration) {
