@@ -35,6 +35,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.ApplicationContext;
 import org.springframework.http.HttpHeaders;
@@ -49,11 +50,15 @@ import reactor.core.publisher.Sinks;
 import reactor.test.StepVerifier;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -75,8 +80,14 @@ class CacheSingleFlightTest {
 
     private ICache cache;
 
+    private ResponseSingleFlight previousSingleFlight;
+
+    private ApplicationContext previousContext;
+
     @BeforeEach
     void setUp() {
+        previousSingleFlight = Singleton.INST.get(ResponseSingleFlight.class);
+        previousContext = SpringBeanUtils.getInstance().getApplicationContext();
         selector.setId(SELECTOR);
         selector.setHandle("{\"cacheType\":\"memory\",\"url\":\"memory://single-flight\"}");
         rule.setSelectorId(SELECTOR);
@@ -92,8 +103,12 @@ class CacheSingleFlightTest {
     void tearDown() {
         ApplicationConfigCache.getInstance().invalidateCache(SELECTOR);
         CachePluginDataHandler.CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(rule));
-        Singleton.INST.single(ResponseSingleFlight.class, ResponseSingleFlight.disabled());
-        SpringBeanUtils.getInstance().setApplicationContext(null);
+        if (Objects.isNull(previousSingleFlight)) {
+            Singleton.INST.remove(ResponseSingleFlight.class);
+        } else {
+            Singleton.INST.single(ResponseSingleFlight.class, previousSingleFlight);
+        }
+        SpringBeanUtils.getInstance().setApplicationContext(previousContext);
     }
 
     @Test
@@ -124,6 +139,34 @@ class CacheSingleFlightTest {
         } finally {
             leaderSubscription.dispose();
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"en, 1", "fr, 2"})
+    void testFollowerRespectsVaryAcceptLanguage(final String followerLanguage, final int expectedCalls) {
+        Singleton.INST.single(ResponseSingleFlight.class, new ResponseSingleFlight(64, 64, 5000L, 30000L, 1048576L));
+        Sinks.One<Void> gate = Sinks.one();
+        AtomicInteger calls = new AtomicInteger();
+        ShenyuPluginChain chain = exchange -> {
+            calls.incrementAndGet();
+            String language = exchange.getRequest().getHeaders().getFirst(HttpHeaders.ACCEPT_LANGUAGE);
+            exchange.getResponse().getHeaders().setVary(List.of(HttpHeaders.ACCEPT_LANGUAGE));
+            exchange.getResponse().getHeaders().set(HttpHeaders.CONTENT_LANGUAGE, language);
+            return gate.asMono().then(Mono.defer(() -> write(exchange, language)));
+        };
+        MockServerWebExchange leader = request("en");
+        MockServerWebExchange follower = request(followerLanguage);
+
+        StepVerifier.create(Mono.when(execute(leader, chain), execute(follower, chain)))
+                .then(() -> assertEquals(1, calls.get()))
+                .then(() -> assertEquals(Sinks.EmitResult.OK, gate.tryEmitEmpty()))
+                .expectComplete()
+                .verify(Duration.ofSeconds(5));
+
+        assertEquals(expectedCalls, calls.get());
+        assertEquals("en", leader.getResponse().getBodyAsString().block());
+        assertEquals(followerLanguage, follower.getResponse().getHeaders().getFirst(HttpHeaders.CONTENT_LANGUAGE));
+        assertEquals(followerLanguage, follower.getResponse().getBodyAsString().block());
     }
 
     @Test
@@ -311,31 +354,34 @@ class CacheSingleFlightTest {
     }
 
     @Test
-    void testCancelledFollowerReleasesItsSlot() throws Exception {
-        Singleton.INST.single(ResponseSingleFlight.class, new ResponseSingleFlight(64, 64, 5000L, 30000L, 1048576L));
+    void testCancelledFollowerReleasesItsSlot() {
+        Singleton.INST.single(ResponseSingleFlight.class, new ResponseSingleFlight(64, 2, 5000L, 30000L, 1048576L));
         Sinks.One<Void> gate = Sinks.one();
-        CountDownLatch leaderStarted = new CountDownLatch(1);
+        Sinks.One<Void> cancel = Sinks.one();
+        AtomicInteger calls = new AtomicInteger();
         ShenyuPluginChain chain = exchange -> {
+            calls.incrementAndGet();
             exchange.getResponse().getHeaders().setContentType(MediaType.APPLICATION_JSON);
-            leaderStarted.countDown();
-            return gate.asMono().then(write(exchange, "shared"));
+            return gate.asMono().then(Mono.defer(() -> write(exchange, "shared")));
         };
         MockServerWebExchange leader = request();
-        Disposable leaderSubscription = execute(leader, chain).subscribe();
-        try {
-            assertTrue(leaderStarted.await(5, TimeUnit.SECONDS));
-            MockServerWebExchange cancelled = request();
-            StepVerifier.create(execute(cancelled, chain)).thenCancel().verify();
+        MockServerWebExchange follower = request();
+        MockServerWebExchange cancelled = request();
+        MockServerWebExchange replacement = request();
 
-            MockServerWebExchange follower = request();
-            StepVerifier.create(execute(follower, chain))
-                    .then(() -> gate.tryEmitEmpty())
-                    .verifyComplete();
+        // Both waiter slots are occupied until the cancelled follower makes room for its replacement.
+        Mono<Void> replaceWaiter = execute(cancelled, chain).takeUntilOther(cancel.asMono())
+                .then(Mono.defer(() -> execute(replacement, chain)));
+        StepVerifier.create(Mono.when(execute(leader, chain), execute(follower, chain), replaceWaiter))
+                .then(() -> assertEquals(Sinks.EmitResult.OK, cancel.tryEmitEmpty()))
+                .then(() -> assertEquals(Sinks.EmitResult.OK, gate.tryEmitEmpty()))
+                .expectComplete()
+                .verify(Duration.ofSeconds(5));
 
-            assertEquals("shared", follower.getResponse().getBodyAsString().block());
-        } finally {
-            leaderSubscription.dispose();
-        }
+        assertEquals(1, calls.get());
+        assertFalse(cancelled.getResponse().isCommitted());
+        assertEquals("shared", follower.getResponse().getBodyAsString().block());
+        assertEquals("shared", replacement.getResponse().getBodyAsString().block());
     }
 
     @Test
@@ -446,5 +492,9 @@ class CacheSingleFlightTest {
 
     private static MockServerWebExchange request() {
         return MockServerWebExchange.from(MockServerHttpRequest.get(URI).build());
+    }
+
+    private static MockServerWebExchange request(final String language) {
+        return MockServerWebExchange.from(MockServerHttpRequest.get(URI).header(HttpHeaders.ACCEPT_LANGUAGE, language).build());
     }
 }

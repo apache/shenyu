@@ -201,7 +201,7 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
         private boolean isJsonResponse() {
             String value = getHeaders().getFirst(HttpHeaders.CONTENT_TYPE);
             if (Objects.isNull(value)) {
-                return true;
+                return false;
             }
             // Charset errors must not hide a malformed JSON response.
             MediaType contentType = MediaType.parseMediaType(value.split(";", 2)[0]);

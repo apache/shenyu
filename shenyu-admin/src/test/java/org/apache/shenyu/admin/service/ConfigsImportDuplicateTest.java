@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.service;
 
 import org.apache.shenyu.admin.discovery.DiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessorHolder;
+import org.apache.shenyu.admin.mapper.AgentGatewayImportMapper;
 import org.apache.shenyu.admin.mapper.AppAuthMapper;
 import org.apache.shenyu.admin.mapper.AuthParamMapper;
 import org.apache.shenyu.admin.mapper.AppAuthRequestMapper;
@@ -165,7 +166,7 @@ public final class ConfigsImportDuplicateTest {
     @ValueSource(booleans = {false, true})
     public void testRulesDeduplicateAfterSelectorRemapping(final boolean existing) {
         final RuleServiceImpl service = new RuleServiceImpl(ruleMapper, mock(RuleConditionMapper.class), selectorMapper, pluginMapper,
-                mock(RuleEventPublisher.class), dictMapper, mock(DataPermissionChecker.class), mock(PluginDataPermissionChecker.class));
+                mock(RuleEventPublisher.class), dictMapper, mock(AgentGatewayImportMapper.class), mock(DataPermissionChecker.class), mock(PluginDataPermissionChecker.class));
         final ConfigsImportContext context = new ConfigsImportContext();
         context.getSelectorIdMapping().put("source", "target");
         context.getSelectorIdMapping().put("alias", "target");
@@ -270,8 +271,7 @@ public final class ConfigsImportDuplicateTest {
         final DiscoveryProcessor processor = mock(DiscoveryProcessor.class);
         final DiscoveryHandlerMapper handlerMapper = mock(DiscoveryHandlerMapper.class);
         final DiscoveryServiceImpl service = new DiscoveryServiceImpl(discoveryMapper, proxySelectorMapper, mock(DiscoveryRelMapper.class),
-                handlerMapper, mock(SelectorService.class), selectorMapper, holder,
-                mock(RegistrationFencingGuard.class), mock(PlatformTransactionManager.class));
+                handlerMapper, selectorMapper, holder, mock(RegistrationFencingGuard.class), mock(PlatformTransactionManager.class), mock(PluginMapper.class), mock(DiscoveryUpstreamMapper.class));
         when(holder.chooseProcessor("local")).thenReturn(processor);
         when(discoveryMapper.selectAllByNamespaceId(NAMESPACE)).thenReturn(existing
                 ? Collections.singletonList(DiscoveryDO.builder().pluginName("divide").discoveryName("same").build()) : Collections.emptyList());
@@ -335,8 +335,7 @@ public final class ConfigsImportDuplicateTest {
         final DiscoveryHandlerMapper handlerMapper = mock(DiscoveryHandlerMapper.class);
         final DiscoveryRelMapper relMapper = mock(DiscoveryRelMapper.class);
         final DiscoveryServiceImpl discoveries = new DiscoveryServiceImpl(discoveryMapper, proxySelectorMapper, relMapper,
-                handlerMapper, mock(SelectorService.class), selectorMapper, holder,
-                mock(RegistrationFencingGuard.class), mock(PlatformTransactionManager.class));
+                handlerMapper, selectorMapper, holder, mock(RegistrationFencingGuard.class), mock(PlatformTransactionManager.class), mock(PluginMapper.class), mock(DiscoveryUpstreamMapper.class));
         final DiscoveryUpstreamServiceImpl upstreams = new DiscoveryUpstreamServiceImpl(upstreamMapper, handlerMapper, proxySelectorMapper,
                 discoveryMapper, relMapper, selectorMapper, pluginMapper, holder, mock(RegistrationFencingGuard.class));
         final ConfigsImportContext context = new ConfigsImportContext();
