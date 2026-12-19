@@ -23,6 +23,8 @@ import org.apache.dubbo.rpc.service.GenericService;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.plugin.apache.dubbo.cache.ApacheDubboConfigCache;
+import org.apache.shenyu.plugin.base.cache.CommonMetaDataSubscriber;
+import org.apache.shenyu.plugin.base.cache.MetaDataCache;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -111,6 +113,45 @@ public final class ApacheDubboMetaDataHandlerTest {
             verify(unrelated, never()).destroy();
         } finally {
             configCache.invalidateAll();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @SuppressWarnings("unchecked")
+    public void testPartialDeleteRetiresReferencesEvenAfterGlobalEviction(final boolean byId) {
+        ApacheDubboConfigCache cache = new ApacheDubboConfigCache();
+        LoadingCache<String, ReferenceConfig<GenericService>> references =
+                (LoadingCache<String, ReferenceConfig<GenericService>>) ReflectionTestUtils.getField(cache, "cache");
+        CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(apacheDubboMetaDataHandler));
+        MetaDataCache global = MetaDataCache.getInstance();
+        MetaData event = byId ? MetaData.builder().id(metaData.getId()).build() : MetaData.builder().path(metaData.getPath()).build();
+        String tenantKey = "tenant-a:" + metaData.getPath();
+        String upstreamKey = "|selector|rule|" + metaData.getId() + "|registry|";
+        ReferenceConfig<GenericService> tenant = mock(ReferenceConfig.class);
+        ReferenceConfig<GenericService> upstream = mock(ReferenceConfig.class);
+        try (MockedStatic<ApacheDubboConfigCache> singleton = mockStatic(ApacheDubboConfigCache.class)) {
+            singleton.when(ApacheDubboConfigCache::getInstance).thenReturn(cache);
+            global.cache(metaData);
+            subscriber.onSubscribe(metaData);
+            references.put(tenantKey, tenant);
+            references.put(upstreamKey, upstream);
+            global.remove(event);
+            subscriber.unSubscribe(event);
+            subscriber.unSubscribe(event);
+            assertNull(global.obtain(metaData.getPath()));
+            assertNull(references.getIfPresent(tenantKey));
+            assertNull(references.getIfPresent(upstreamKey));
+            verify(tenant).destroy();
+            verify(upstream).destroy();
+            MetaData replacement = MetaData.builder().id("replacement").path(metaData.getPath()).rpcType(metaData.getRpcType()).build();
+            subscriber.onSubscribe(replacement);
+            assertNull(references.getIfPresent(tenantKey));
+            subscriber.unSubscribe(replacement);
+        } finally {
+            global.remove(metaData);
+            apacheDubboMetaDataHandler.remove(metaData);
+            cache.invalidateAll();
         }
     }
 
