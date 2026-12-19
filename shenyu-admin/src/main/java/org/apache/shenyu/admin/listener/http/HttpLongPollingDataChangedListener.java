@@ -64,6 +64,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -235,11 +236,15 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
     }
 
     private void notifyChanged(final ConfigGroupEnum group, final String namespaceId) {
+        notifyChanged(Collections.singletonList(group), namespaceId);
+    }
+
+    private void notifyChanged(final Collection<ConfigGroupEnum> groups, final String namespaceId) {
         // Intentionally a no-op when coalescing is enabled: the coalesced rebuild in refreshCache issues
         // the DataChangeTask after it publishes the new snapshot, so notifying here would wake clients
         // before the cache they compare against has changed.
         if (Objects.isNull(cacheRebuildCoordinator)) {
-            scheduler.execute(new DataChangeTask(group, namespaceId));
+            scheduler.execute(new DataChangeTask(groups, namespaceId));
         }
     }
 
@@ -357,7 +362,8 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
     protected void afterPluginChanged(final List<PluginData> changed, final DataEventTypeEnum eventType, final String namespaceId) {
         super.afterPluginChanged(changed, eventType, namespaceId);
         if (containsAiProxyPlugin(changed)) {
-            notifyChanged(ConfigGroupEnum.AI_PROXY_API_KEY, namespaceId);
+            notifyChanged(Lists.newArrayList(ConfigGroupEnum.AI_PROXY_API_KEY, ConfigGroupEnum.PLUGIN), namespaceId);
+            return;
         }
         notifyChanged(ConfigGroupEnum.PLUGIN, namespaceId);
     }
@@ -535,9 +541,9 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
     class DataChangeTask implements Runnable {
 
         /**
-         * The Group where the data has changed.
+         * The groups where the data has changed.
          */
-        private final ConfigGroupEnum groupKey;
+        private final List<ConfigGroupEnum> groupKeys;
 
         /**
          * The Change time.
@@ -555,7 +561,17 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
          * @param groupKey the group key
          */
         DataChangeTask(final ConfigGroupEnum groupKey, final String namespaceId) {
-            this.groupKey = groupKey;
+            this(Collections.singletonList(groupKey), namespaceId);
+        }
+
+        /**
+         * Instantiates a new Data change task for several changed groups.
+         *
+         * @param groupKeys the group keys
+         * @param namespaceId the namespaceId
+         */
+        DataChangeTask(final Collection<ConfigGroupEnum> groupKeys, final String namespaceId) {
+            this.groupKeys = new ArrayList<>(new LinkedHashSet<>(groupKeys));
             this.namespaceId = namespaceId;
         }
 
@@ -565,29 +581,64 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
             if (CollectionUtils.isEmpty(namespaceClients)) {
                 return;
             }
-            List<LongPollingClient> targetClients = new ArrayList<>(namespaceClients.size());
-            ConfigDataCache published = CACHE.get(buildCacheKey(namespaceId, groupKey.name()));
+            Map<ConfigGroupEnum, ConfigDataCache> publishedByGroup = new EnumMap<>(ConfigGroupEnum.class);
+            for (ConfigGroupEnum groupKey : groupKeys) {
+                ConfigDataCache published = CACHE.get(buildCacheKey(namespaceId, groupKey.name()));
+                if (Objects.nonNull(published)) {
+                    publishedByGroup.put(groupKey, published);
+                }
+            }
+            List<ClientNotification> targetClients = new ArrayList<>(namespaceClients.size());
             // The previously notified digest may differ from what each waiting gateway fetched.
             namespaceClients.removeIf(client -> {
-                if (Objects.nonNull(published) && StringUtils.equals(published.getMd5(), client.groupMd5s.get(groupKey))) {
+                List<ConfigGroupEnum> changedGroups = changedGroupsFor(client, publishedByGroup);
+                if (changedGroups.isEmpty()) {
                     return false;
                 }
-                targetClients.add(client);
+                targetClients.add(new ClientNotification(client, changedGroups));
                 return true;
             });
+            if (targetClients.isEmpty()) {
+                return;
+            }
             if (targetClients.size() > httpSyncProperties.getNotifyBatchSize()) {
-                List<List<LongPollingClient>> partitionClients = Lists.partition(targetClients, httpSyncProperties.getNotifyBatchSize());
+                List<List<ClientNotification>> partitionClients = Lists.partition(targetClients, httpSyncProperties.getNotifyBatchSize());
                 partitionClients.forEach(item -> scheduler.execute(() -> doRun(item)));
             } else {
                 doRun(targetClients);
             }
         }
 
-        private void doRun(final Collection<LongPollingClient> clients) {
-            for (LongPollingClient client : clients) {
-                client.sendResponse(Collections.singletonList(groupKey));
-                LOG.info("send response with the changed group,ip={}, group={}, changeTime={}", client.ip, groupKey, changeTime);
+        private List<ConfigGroupEnum> changedGroupsFor(final LongPollingClient client,
+                                                       final Map<ConfigGroupEnum, ConfigDataCache> publishedByGroup) {
+            List<ConfigGroupEnum> changedGroups = new ArrayList<>(groupKeys.size());
+            for (ConfigGroupEnum groupKey : groupKeys) {
+                ConfigDataCache published = publishedByGroup.get(groupKey);
+                if (Objects.isNull(published) || !StringUtils.equals(published.getMd5(), client.groupMd5s.get(groupKey))) {
+                    changedGroups.add(groupKey);
+                }
             }
+            return changedGroups;
+        }
+
+        private void doRun(final Collection<ClientNotification> notifications) {
+            for (ClientNotification notification : notifications) {
+                notification.client.sendResponse(notification.changedGroups);
+                LOG.info("send response with the changed groups,ip={}, groups={}, changeTime={}",
+                        notification.client.ip, notification.changedGroups, changeTime);
+            }
+        }
+    }
+
+    private static final class ClientNotification {
+
+        private final LongPollingClient client;
+
+        private final List<ConfigGroupEnum> changedGroups;
+
+        private ClientNotification(final LongPollingClient client, final List<ConfigGroupEnum> changedGroups) {
+            this.client = client;
+            this.changedGroups = changedGroups;
         }
     }
 

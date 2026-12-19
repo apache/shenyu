@@ -132,7 +132,7 @@ public final class S03AiProxyKeyCacheReproTest {
         assertEquals("new-proxy-key", after.getProxyApiKey(),
                 "HTTP long-polling afterPluginChanged did not refresh the AI proxy API key cache: cached="
                         + after.getProxyApiKey());
-        assertNotified(client, response, "AI_PROXY_API_KEY");
+        assertNotified(client, response, "AI_PROXY_API_KEY", "PLUGIN");
     }
 
     private AsyncContext registerLongPollClient(final MockHttpServletResponse response) throws Exception {
@@ -159,10 +159,13 @@ public final class S03AiProxyKeyCacheReproTest {
     }
 
     private void assertNotified(final AsyncContext client, final MockHttpServletResponse response,
-                                final String expectedGroup) throws Exception {
+                                final String... expectedGroups) throws Exception {
         verify(client, timeout(5000L)).complete();
-        assertTrue(response.getContentAsString().contains(expectedGroup),
-                "Long-polling client was not notified for " + expectedGroup + ": " + response.getContentAsString());
+        String content = response.getContentAsString();
+        for (String expectedGroup : expectedGroups) {
+            assertTrue(content.contains("\"" + expectedGroup + "\""),
+                    "Long-polling client was not notified for " + expectedGroup + ": " + content);
+        }
     }
 
     private ProxyApiKeyData cachedKey() {
