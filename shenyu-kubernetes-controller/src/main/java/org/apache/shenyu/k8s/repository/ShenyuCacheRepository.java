@@ -218,11 +218,22 @@ public class ShenyuCacheRepository {
             Properties properties = new Properties();
             properties.setProperty("warmup", String.valueOf(up.getWarmup()));
             properties.setProperty("upstreamHost", String.valueOf(up.getUpstreamHost()));
-            upstreamData.setDateUpdated(Optional.of(up.getTimestamp()).map(Timestamp::new).orElse(new Timestamp(System.currentTimeMillis())));
+            upstreamData.setDateUpdated(registeredAt(up));
             upstreamData.setProps(GsonUtils.getInstance().toJson(properties));
-            upstreamData.setDateCreated(Optional.of(up.getTimestamp()).map(Timestamp::new).orElse(new Timestamp(System.currentTimeMillis())));
+            upstreamData.setDateCreated(registeredAt(up));
             return upstreamData;
         }).collect(Collectors.toList());
+    }
+
+    /**
+     * The timestamp of an upstream is a primitive long, so an upstream without one, such as those built by
+     * {@code HttpRouteParser}, arrives with 0.
+     *
+     * @param upstream the upstream of the selector handle
+     * @return the time the upstream was registered, or the current time when it has none
+     */
+    private static Timestamp registeredAt(final DivideUpstream upstream) {
+        return upstream.getTimestamp() > 0 ? new Timestamp(upstream.getTimestamp()) : new Timestamp(System.currentTimeMillis());
     }
 
     /**

@@ -120,7 +120,7 @@ Only the locally encoded W3C `traceparent`/`tracestate` are passed through the
 request-scoped JDK MCP client for `tools/call`. Shared initialization, initialized
 notification and catalog discovery are not attributed to the first Agent request.
 
-AI WebClient transport similarly uses the explicit gateway Reactor tracing parent.
+AI Reactor Netty transport similarly uses the explicit gateway Reactor tracing parent.
 It does not create another SDK, exporter or ambient thread-local scope. Baggage,
 client credentials and tenant/subject headers are not copied to the upstream.
 Outbound service credentials retain their existing target-owned resolution.
