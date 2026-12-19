@@ -306,7 +306,7 @@ public class SelectorServiceImpl implements SelectorService {
                         .paramType(selectorConditionDO.getParamType())
                         .paramValue(selectorConditionDO.getParamValue())
                         .build()).collect(Collectors.toList());
-        List<RuleConditionDTO> currentCondition = selectorDTO.getSelectorConditions().stream().map(selectorConditionDTO ->
+        List<RuleConditionDTO> currentCondition = CollectionUtils.emptyIfNull(selectorDTO.getSelectorConditions()).stream().map(selectorConditionDTO ->
                 SelectorConditionDTO.builder()
                         .selectorId(selectorConditionDTO.getSelectorId())
                         .operator(selectorConditionDTO.getOperator())
@@ -380,7 +380,15 @@ public class SelectorServiceImpl implements SelectorService {
     }
 
     private int deleteSelectors(final List<String> ids) {
+        // the lookup takes a non-empty set, and an empty batch has nothing to delete
+        if (CollectionUtils.isEmpty(ids)) {
+            return 0;
+        }
         final List<SelectorDO> selectors = selectorMapper.selectByIdSet(new TreeSet<>(ids));
+        // the plugin lookup takes a non-empty list, and nothing is left to delete or unbind without a selector
+        if (CollectionUtils.isEmpty(selectors)) {
+            return 0;
+        }
         List<PluginDO> pluginDOS = new ArrayList<>(pluginMapper.selectByIds(ListUtil.map(selectors, SelectorDO::getPluginId)));
         selectors.forEach(selector -> registrationFencingGuard.assertSelectorWriteAllowed(selector.getId()));
         unbindDiscovery(selectors, pluginDOS);
@@ -781,7 +789,8 @@ public class SelectorServiceImpl implements SelectorService {
     }
 
     private void createCondition(final String selectorId, final List<SelectorConditionDTO> selectorConditions) {
-        for (SelectorConditionDTO condition : selectorConditions) {
+        // a full-flow selector carries no conditions when the request leaves the member out
+        for (SelectorConditionDTO condition : CollectionUtils.emptyIfNull(selectorConditions)) {
             condition.setSelectorId(selectorId);
             selectorConditionMapper.insertSelective(SelectorConditionDO.buildSelectorConditionDO(condition));
         }

@@ -17,15 +17,31 @@
 
 package org.apache.shenyu.admin.scale.monitor.subject;
 
-import org.apache.shenyu.admin.model.entity.ScaleRuleDO;
-import org.apache.shenyu.admin.scale.collector.provider.MetricData;
 import org.apache.shenyu.admin.scale.monitor.observer.Observer;
+import org.apache.shenyu.admin.scale.monitor.observer.RuleObservation;
+
+import java.util.List;
 
 public interface Subject {
 
+    /**
+     * Register an observer.
+     *
+     * @param observer scaling observer
+     */
     void addObserver(Observer observer);
 
+    /**
+     * Unregister an observer.
+     *
+     * @param observer scaling observer
+     */
     void removeObserver(Observer observer);
 
-    void notifyObservers(MetricData metricData, ScaleRuleDO rule);
+    /**
+     * Notify observers with the complete set of rule observations for one monitoring tick.
+     *
+     * @param observations enabled rule observations
+     */
+    void notifyObservers(List<RuleObservation> observations);
 }
