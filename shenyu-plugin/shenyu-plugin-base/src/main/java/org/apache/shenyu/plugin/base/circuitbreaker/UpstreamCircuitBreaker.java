@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.base.circuitbreaker;
 
 import org.apache.shenyu.loadbalancer.entity.Upstream;
+import org.apache.shenyu.plugin.base.concurrency.AdaptiveConcurrencyRejectedException;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 
@@ -28,6 +29,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -273,12 +275,15 @@ public final class UpstreamCircuitBreaker {
 
     /**
      * Whether an attempt was rejected by the gateway before contacting the upstream.
+     *
      * @param error the attempt failure
      * @return true for explicitly marked gateway rejections
      */
     public static boolean isLocalReject(final Throwable error) {
         // A 408 from an exhausted upstream timeout still counts as a failure.
-        return error instanceof ShenyuLocalRejectException || LocalPoolRejectionException.isLocalRejection(error);
+        return error instanceof ShenyuLocalRejectException
+                || LocalPoolRejectionException.isLocalRejection(error)
+                || error instanceof AdaptiveConcurrencyRejectedException;
     }
 
     /**
@@ -290,7 +295,7 @@ public final class UpstreamCircuitBreaker {
      * @return the wrapped call
      */
     public <T> Mono<T> trackOutcome(final Mono<T> source, final String key) {
-        return trackOutcome(source, key, () -> null);
+        return trackOutcome(source, key, () -> null, () -> true);
     }
 
     /**
@@ -303,19 +308,42 @@ public final class UpstreamCircuitBreaker {
      * @return the wrapped call
      */
     public <T> Mono<T> trackOutcome(final Mono<T> source, final String key, final Supplier<Boolean> initialLocalRejection) {
+        return trackOutcome(source, key, initialLocalRejection, () -> true);
+    }
+
+    /**
+     * Track an outcome using the primary attempt's rejection status when failover ran, recording
+     * only when {@code shouldRecord} holds and the attempt is not attributed to a local rejection
+     * (a non-null {@code initialLocalRejection} takes precedence over the standby's terminal error).
+     *
+     * @param <T> source element type
+     * @param source the upstream call, including any failover
+     * @param key the primary breaker key
+     * @param initialLocalRejection whether the primary was rejected locally, or null when it did not fail over
+     * @param shouldRecord predicate evaluated at termination; false skips recording (null treated as true)
+     * @return the wrapped call
+     */
+    public <T> Mono<T> trackOutcome(final Mono<T> source,
+                                    final String key,
+                                    final Supplier<Boolean> initialLocalRejection,
+                                    final BooleanSupplier shouldRecord) {
         return Mono.defer(() -> {
             CircuitBreakerState initial = breakers.get(key);
             long generation = Objects.isNull(initial) ? 0 : initial.getGeneration();
-            // a client-caused 4xx (e.g. the gateway's own request-body limit) is not an
-            // upstream failure; counting it would open the breaker for a healthy backend,
-            // so classify the terminal error before the outcome reaches the state machine
+            // gateway-local rejections (e.g. request-body limit, local pool rejection, or adaptive concurrency shedding)
+            // are not upstream outcomes; classify the terminal error before the state machine
             final AtomicBoolean localReject = new AtomicBoolean(false);
             return source.doOnError(error -> localReject.set(isLocalReject(error)))
                     .doFinally(signal -> {
                         if (signal != SignalType.ON_COMPLETE && signal != SignalType.ON_ERROR) {
                             return;
                         }
-                        final Boolean primaryRejected = initialLocalRejection.get();
+                        if (Objects.nonNull(shouldRecord) && !shouldRecord.getAsBoolean()) {
+                            return;
+                        }
+                        final Boolean primaryRejected = Objects.nonNull(initialLocalRejection)
+                                ? initialLocalRejection.get()
+                                : null;
                         // The standby may end differently from the primary attempt.
                         if (Objects.isNull(primaryRejected) ? localReject.get() : primaryRejected) {
                             return;
@@ -336,6 +364,20 @@ public final class UpstreamCircuitBreaker {
      */
     public static <T> Mono<T> recordOutcome(final Mono<T> source, final String key) {
         return INSTANCE.trackOutcome(source, key);
+    }
+
+    /**
+     * Wrap a forwarded {@link Mono} so that its terminal signal is recorded as a success or
+     * failure only when {@code shouldRecord} holds and the error is not a local concurrency rejection.
+     *
+     * @param <T> the element type of the source mono
+     * @param source the mono executing the upstream call
+     * @param key the breaker key
+     * @param shouldRecord predicate evaluated at termination; false skips both success and failure recording
+     * @return the wrapped mono with outcome recording attached
+     */
+    public static <T> Mono<T> recordOutcome(final Mono<T> source, final String key, final BooleanSupplier shouldRecord) {
+        return INSTANCE.trackOutcome(source, key, () -> null, shouldRecord);
     }
 
     /**
