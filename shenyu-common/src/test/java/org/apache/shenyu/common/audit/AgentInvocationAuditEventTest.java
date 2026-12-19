@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.common.audit;
 
+import org.apache.shenyu.common.metrics.AiBudgetFacts;
 import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.junit.jupiter.api.Test;
 
@@ -51,6 +52,21 @@ class AgentInvocationAuditEventTest {
         assertEquals(AgentInvocationAuditEvent.Decision.ALLOWED, event.getDecision());
         assertEquals("internal-key-id", event.getApiKeyId().orElseThrow());
         assertEquals(Instant.EPOCH, event.getTimestamp());
+    }
+
+    @Test
+    void anOptionalBudgetDoesNotChangeTheSharedVersion() {
+        // A record that carries the new budget facts reports the same version as one that
+        // does not. The budget is an optional field inside a version 2 record, not a new
+        // version of the record.
+        final AgentInvocationAuditEvent withoutBudget = AgentInvocationAuditEvent.logical()
+                .requestId("request").outcome("SUCCESS").reason("COMPLETED").build();
+        final AgentInvocationAuditEvent withBudget = AgentInvocationAuditEvent.logical()
+                .requestId("request").outcome("SUCCESS").reason("COMPLETED")
+                .budgetFacts(new AiBudgetFacts(300_000L, 297_500L)).build();
+
+        assertEquals(2, withBudget.getSchemaVersion());
+        assertEquals(withoutBudget.getSchemaVersion(), withBudget.getSchemaVersion());
     }
 
     @Test

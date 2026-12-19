@@ -326,6 +326,8 @@ public final class SelectorServiceTest {
     public void testImportAcceptsAFullFlowSelectorWithoutConditions() {
         SelectorDTO selector = buildSelectorDTO("123");
         selector.setSelectorConditions(null);
+        selector.setMatchRestful(null);
+        selector.setMatchMode(null);
         given(selectorMapper.insertSelective(any())).willReturn(1);
         given(pluginMapper.selectById("789")).willReturn(buildPluginDO());
         ConfigImportResult result = selectorService.importData(Collections.singletonList(selector));
@@ -584,6 +586,29 @@ public final class SelectorServiceTest {
     }
 
     @Test
+    public void testImportRequiresMatchingFieldsForCustomFlow() {
+        SelectorDTO selector = buildSelectorDTO("123");
+        selector.setType(SelectorTypeEnum.CUSTOM_FLOW.getCode());
+        selector.setMatchRestful(null);
+        assertThrows(ShenyuAdminException.class, () -> selectorService.importData(Collections.singletonList(selector)));
+
+        selector.setMatchRestful(false);
+        selector.setSelectorConditions(null);
+        assertThrows(ShenyuAdminException.class, () -> selectorService.importData(Collections.singletonList(selector)));
+        verify(selectorMapper, never()).insertSelective(any());
+    }
+
+    @Test
+    public void testImportRejectsInvalidSelectorBeforeWrite() {
+        SelectorDTO invalid = new SelectorDTO();
+        invalid.setName("invalid-selector");
+
+        assertThrows(ShenyuAdminException.class, () -> selectorService.importData(Collections.singletonList(invalid)));
+
+        verify(selectorMapper, never()).insertSelective(any());
+    }
+
+    @Test
     public void testGlobalImportPublishesOneEventPerNamespace() {
         SelectorDTO first = buildSelectorDTO("first");
         first.setNamespaceId("namespace-a");
@@ -721,6 +746,7 @@ public final class SelectorServiceTest {
         selectorDTO.setMatchMode(1);
         selectorDTO.setContinued(true);
         selectorDTO.setSort(1);
+        selectorDTO.setMatchRestful(false);
         selectorDTO.setLogged(true);
         SelectorConditionDTO selectorConditionDTO1 = new SelectorConditionDTO();
         selectorConditionDTO1.setId("111");

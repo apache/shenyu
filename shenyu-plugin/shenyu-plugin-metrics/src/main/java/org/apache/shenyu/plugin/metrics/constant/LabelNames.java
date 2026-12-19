@@ -158,4 +158,16 @@ public final class LabelNames {
 
     /** Cumulative rejected executions in the gateway data-plane thread pool. */
     public static final String GATEWAY_THREADPOOL_REJECTED_TOTAL = "shenyu_gateway_threadpool_rejected_total";
+
+    /** Current pending HTTP client connection acquisitions grouped by bounded pool label. */
+    public static final String HTTPCLIENT_POOL_PENDING_ACQUIRES = "shenyu_httpclient_pool_pending_acquires";
+
+    /** Configured maximum connections per HTTP client pool. */
+    public static final String HTTPCLIENT_POOL_MAX_CONNECTIONS = "shenyu_httpclient_pool_max_connections";
+
+    /** Configured maximum pending connection acquisitions per HTTP client pool. */
+    public static final String HTTPCLIENT_POOL_MAX_PENDING_ACQUIRES = "shenyu_httpclient_pool_max_pending_acquires";
+
+    /** Cumulative HTTP client connection acquisitions grouped by pool and outcome labels. */
+    public static final String HTTPCLIENT_POOL_ACQUIRE_TOTAL = "shenyu_httpclient_pool_acquire_total";
 }
