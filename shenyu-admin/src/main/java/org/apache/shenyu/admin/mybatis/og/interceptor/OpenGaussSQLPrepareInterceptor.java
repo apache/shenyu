@@ -24,10 +24,10 @@ import org.apache.ibatis.plugin.Intercepts;
 import org.apache.ibatis.plugin.Invocation;
 import org.apache.ibatis.plugin.Plugin;
 import org.apache.ibatis.plugin.Signature;
+import org.apache.shenyu.admin.mybatis.PostgreSqlNormalizer;
 
 import java.lang.reflect.Field;
 import java.sql.Connection;
-import java.util.Locale;
 import java.util.Properties;
 
 /**
@@ -60,7 +60,7 @@ public class OpenGaussSQLPrepareInterceptor implements Interceptor {
         // reflect modify sql file
         Field field = boundSql.getClass().getDeclaredField("sql");
         field.setAccessible(true);
-        field.set(boundSql, boundSql.getSql().replace("`", "\"").toLowerCase(Locale.ROOT));
+        field.set(boundSql, PostgreSqlNormalizer.normalize(boundSql.getSql()));
 
         return invocation.proceed();
     }
