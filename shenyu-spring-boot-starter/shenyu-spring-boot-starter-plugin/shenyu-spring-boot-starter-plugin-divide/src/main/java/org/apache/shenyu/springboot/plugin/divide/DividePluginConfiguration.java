@@ -118,11 +118,13 @@ public class DividePluginConfiguration {
      * divide discovery upstream data handler.
      *
      * @param evidence optional diagnostic store
+     * @param divideCircuitBreaker the breaker shared with the Divide plugin
      * @return the discovery upstream data handler
      */
     @Bean
-    public DivideUpstreamDataHandler divideUpstreamDataHandler(final ObjectProvider<DivideEligibilityEvidence> evidence) {
-        return new DivideUpstreamDataHandler(evidence.getIfAvailable());
+    public DivideUpstreamDataHandler divideUpstreamDataHandler(final ObjectProvider<DivideEligibilityEvidence> evidence,
+                                                               final UpstreamCircuitBreaker divideCircuitBreaker) {
+        return new DivideUpstreamDataHandler(evidence.getIfAvailable(), divideCircuitBreaker);
     }
 
     /**
