@@ -246,12 +246,14 @@ public class HttpClientRegisterRepository extends FailbackRegistryRepository {
         if (RuntimeUtils.listenByOther(heartbeatDTO.getPort())) {
             return;
         }
-        heartbeatDTO.setEventType(EventType.HEARTBEAT);
+        // The caller keeps this DTO, and a failed registration retries the same object, so only a copy may carry HEARTBEAT.
+        URIRegisterDTO heartbeat = GsonUtils.getInstance().fromJson(GsonUtils.getInstance().toJson(heartbeatDTO), URIRegisterDTO.class);
+        heartbeat.setEventType(EventType.HEARTBEAT);
         if (fencingEnabled()) {
-            fencedMutate(heartbeatDTO, RegistrationFencingProtocol.HEARTBEAT);
+            fencedMutate(heartbeat, RegistrationFencingProtocol.HEARTBEAT);
             return;
         }
-        doHeartbeat(heartbeatDTO, Constants.URI_PATH);
+        doHeartbeat(heartbeat, Constants.URI_PATH);
     }
 
     @Override
