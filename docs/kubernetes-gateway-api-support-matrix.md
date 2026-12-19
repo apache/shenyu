@@ -433,7 +433,11 @@ changes. A failed patch should requeue with backoff.
 ### 7.14 Out of scope for #8067
 
 `GRPCRoute`, `TLSRoute` and `BackendTLSPolicy` are deliberately not covered here; they are
-separate follow-ups after the HTTP profile is stable.
+separate follow-ups after the HTTP profile is stable. `GRPCRoute` and `BackendTLSPolicy` were
+evaluated in #8171; see
+[`docs/grpcroute-and-backendtlspolicy-evaluation.md`](grpcroute-and-backendtlspolicy-evaluation.md)
+for the reuse analysis, prerequisites and the decision to defer both until the native gRPC core
+and per-upstream TLS support exist. `TLSRoute` remains untracked by that note.
 
 ### 7.15 Claims checked and withdrawn
 
