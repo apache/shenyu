@@ -20,6 +20,9 @@ The opt-in `shenyu-bootstrap-http` assembly addresses [#7649](https://github.com
 The default reactor, `shenyu-bootstrap`, existing full archives and their Docker build remain unchanged.
 No integration is removed from the main repository by this assembly.
 
+See the [2026-12-08 Linux ARM64 comparison](results/minimal-http-2026-12-08/README.md)
+for same-revision Docker packaging, paired load measurements and their limits.
+
 See the [2026-10-15 local comparison](results/minimal-http-2026-10-15/README.md)
 for historical, relative-only same-host observations, dependency inventories and
 remaining validation. The Windows/JDK 21 timings, throughput and resource values

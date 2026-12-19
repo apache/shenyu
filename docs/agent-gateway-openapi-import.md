@@ -251,10 +251,13 @@ target rule:
 
 The manifest is not synchronized to gateways and is not read on the request
 path. There is no per-apply history; a repeated import updates the row in place.
-There is no foreign key to `rule`. Deleting a target rule leaves an unreachable
-provenance row; rule IDs are generated UUIDs and are not reused, so it cannot
-silently bind to another rule. Operators may remove orphan rows manually.
-Configuration export/import does not carry provenance.
+There is no foreign key to `rule`. Ordinary rule deletion, registration cleanup
+and selector cascade deletion remove the matching provenance in the same
+transaction as the rule. Cleanup is scoped to the rule ID and its namespace and
+preserves provenance for rules that still exist. Failures roll back the database
+changes together. This does not retroactively remove orphan rows left by older
+versions; operators may remove those manually after checking that the rules no
+longer exist. Configuration export/import does not carry provenance.
 
 Generated plans can exceed the previous H2 `VARCHAR(1024)`, MySQL `TEXT`
 (65,535-byte) and operation-log limits, so the 2.7.2-to-2.7.3 migration:
@@ -274,7 +277,9 @@ The migration guide documents the required backup and restart procedure.
 Tests cover generation against both production parsers, unsupported OpenAPI
 features, duplicate names, preview/apply selection, stale revisions, manual-edit
 conflicts, source removal, multi-source ownership, namespace isolation and the
-provenance mapper. A routing test feeds generated plans through the ordinary
+provenance mapper. Rule-deletion tests use real H2/MyBatis transactions to check
+namespace isolation, partial batch deletion and rollback after cleanup or
+selector-event failure. A routing test feeds generated plans through the ordinary
 `ShenyuWebHandler` → `AgentHttpToolExecutor` → route chain and verifies the final
 upstream URI, UTF-8 and reserved-character query values, POST body mapping,
 private-header isolation and JSON result handling.
@@ -288,7 +293,7 @@ Known boundaries:
 
 - no dashboard UI in this repository;
 - no import history or audit table beyond the existing operation log;
-- no automatic cleanup of provenance when a target rule is deleted;
+- no retroactive cleanup of orphan provenance left by older versions;
 - no collision visibility for startup-local providers or remote catalogs, as
   described above.
 

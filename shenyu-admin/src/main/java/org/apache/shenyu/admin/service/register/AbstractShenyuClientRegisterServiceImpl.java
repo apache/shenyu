@@ -260,6 +260,7 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
             // update db
             selectorService.updateSelectiveForRegistration(selectorDO);
             // publish change event.
+            eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.SELECTOR, DataEventTypeEnum.UPDATE, Collections.singletonList(selectorData)));
         }
         // A new fenced session must re-claim an existing address and clear a prior drain,
         // even when the selector handle is otherwise unchanged.
