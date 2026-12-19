@@ -18,3 +18,8 @@ Run focused meaningful checks first and broaden for concrete risk or repository
 requirements. Report exact commands, actual results and important unrun checks.
 Update the selected TASKs and durable behavior specifications without claiming
 that a planning check proves tests, human approval or merge readiness.
+
+When a PR lands, check the linked TASK's implementation checklist. If a check
+depends on a second PR, keep the TASK in progress and link the outstanding PR
+beside the unchecked item. After verifying the combined changes, record the
+tested revision and result on the TASK, then mark it done when all items are met.

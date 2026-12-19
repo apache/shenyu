@@ -26,6 +26,7 @@ import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.impl.DivideRuleHandle;
+import org.apache.shenyu.common.enums.SelectorTypeEnum;
 import org.apache.shenyu.common.utils.Singleton;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
@@ -80,10 +81,18 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Supplier;
 
 /** Standalone, loopback-only HTTP gateway benchmark. See README.md beside this file. */
 public final class DivideGatewayBenchmark {
     private static final String SELECTOR = "gateway-benchmark";
+    private static final String TENANT_HEADER = "X-Benchmark-Tenant";
+    private static final boolean MIXED_CONDITIONS = Boolean.getBoolean("benchmark.mixedConditions");
+    private static final String URI_MODE = System.getProperty("benchmark.uriMode", "exact");
+    private static final String TENANT_QUERY = "tenant";
+    private static final int MIXED_CASES = 4;
+    private static final int TENANT_STRIDE = 97;
+    private static final String RULE_HEADER = "X-Benchmark-Rule";
     private static final Gson GSON = new Gson();
     private static final String BODY = "benchmark-ok-" + "x".repeat(1011);
     private static final ThreadMXBean THREADS = (ThreadMXBean) ManagementFactory.getThreadMXBean();
@@ -98,30 +107,39 @@ public final class DivideGatewayBenchmark {
 
     public static void main(final String[] args) throws Exception {
         switch (args[0]) {
-            case "upstream" -> upstream(Path.of(args[1]));
-            case "gateway" -> gateway(Path.of(args[1]), Path.of(args[2]), args.length > 3 && args[3].equals("config-views"));
+            case "upstream" -> upstream(Path.of(args[1]), args.length > 2 ? Integer.parseInt(args[2]) : 128);
+            case "gateway" -> gateway(Path.of(args[1]), Path.of(args[2]), 0, false,
+                    args.length > 3 && args[3].equals("config-views"));
+            case "matching-gateway" -> gateway(Path.of(args[1]), Path.of(args[2]), Integer.parseInt(args[3]),
+                    Boolean.parseBoolean(args[4]), false);
             case "load-config" -> {
                 load(Integer.parseInt(args[1]), Integer.parseInt(args[2]), Integer.parseInt(args[3]), Path.of(args[4]),
-                        args[5], Integer.parseInt(args[6]), Integer.parseInt(args[7]));
+                        -1, args[5], Integer.parseInt(args[6]), Integer.parseInt(args[7]));
+                System.exit(0);
+            }
+            case "matching-load" -> {
+                load(Integer.parseInt(args[1]), Integer.parseInt(args[2]), Integer.parseInt(args[3]), Path.of(args[4]),
+                        Integer.parseInt(args[5]), null, 0, 0);
                 System.exit(0);
             }
             case "load" -> {
-                load(Integer.parseInt(args[1]), Integer.parseInt(args[2]), Integer.parseInt(args[3]), Path.of(args[4]));
+                load(Integer.parseInt(args[1]), Integer.parseInt(args[2]), Integer.parseInt(args[3]), Path.of(args[4]), -1);
                 System.exit(0);
             }
             case "verify" -> {
                 verify(Integer.parseInt(args[1]), Path.of(args[2]), Path.of(args[3]));
                 System.exit(0);
             }
-            default -> throw new IllegalArgumentException("mode: upstream, gateway [config-views], load, load-config or verify");
+            default -> throw new IllegalArgumentException(
+                    "mode: upstream, gateway [config-views], matching-gateway, load, load-config, matching-load or verify");
         }
     }
 
-    private static void upstream(final Path ready) throws Exception {
+    private static void upstream(final Path ready, final int count) throws Exception {
         LoopResources loops = LoopResources.create("benchmark-upstream", 4, true);
         List<Integer> ports = new ArrayList<>();
         List<Endpoint> endpoints = new ArrayList<>();
-        for (int index = 0; index < 128; index++) {
+        for (int index = 0; index < count; index++) {
             Endpoint endpoint = new Endpoint();
             endpoints.add(endpoint);
             DisposableServer server = HttpServer.create().host("127.0.0.1").port(0).runOn(loops).handle((request, response) -> {
@@ -157,13 +175,14 @@ public final class DivideGatewayBenchmark {
         new CountDownLatch(1).await();
     }
 
-    private static void gateway(final Path upstreamFile, final Path ready, final boolean configViews) throws Exception {
+    private static void gateway(final Path upstreamFile, final Path ready, final int matchingRules, final boolean cacheEnabled,
+                                final boolean configViews) throws Exception {
         int[] ports = GSON.fromJson(Files.readString(upstreamFile), int[].class);
         ShenyuConfig config = new ShenyuConfig();
         config.getUpstreamCheck().setEnabled(false);
         config.getScheduler().setEnabled(false);
-        config.getSelectorMatchCache().getCache().setEnabled(false);
-        config.getRuleMatchCache().getCache().setEnabled(false);
+        config.getSelectorMatchCache().getCache().setEnabled(cacheEnabled);
+        config.getRuleMatchCache().getCache().setEnabled(cacheEnabled);
         Singleton.INST.single(ShenyuConfig.class, config);
         GenericApplicationContext context = new GenericApplicationContext();
         context.registerBean(ShenyuConfig.class, () -> config);
@@ -183,6 +202,14 @@ public final class DivideGatewayBenchmark {
         selector.setSort(0);
         selector.setLogged(false);
         selector.setContinued(false);
+        if (matchingRules > 0) {
+            selector.setType(SelectorTypeEnum.CUSTOM_FLOW.getCode());
+            selector.setMatchMode(0);
+            selector.setContinued(true);
+            selector.setConditionList(List.of(condition("uri", "/", "/test")));
+            configure(ports, 1, "ok");
+            installMatchingRules(matchingRules);
+        }
         BaseDataCache.getInstance().cacheSelectData(selector);
         DivideRuleHandle rule = new DivideRuleHandle();
         rule.setRetry(0);
@@ -192,6 +219,8 @@ public final class DivideGatewayBenchmark {
         reactor.netty.http.client.HttpClient netty = reactor.netty.http.client.HttpClient.create(pool)
                 .runOn(LoopResources.create("gateway-client", 4, true)).disableRetry(true);
         ConfigViews views = configViews ? new ConfigViews(config, ports[0]) : null;
+        DividePlugin divide = configViews ? new ConfigDividePlugin()
+                : matchingRules > 0 ? new RecordingDividePlugin() : new DividePlugin();
         List<ShenyuPlugin> plugins = List.of(new GlobalPlugin(exchange -> {
             ShenyuContext value = new ShenyuContext();
             value.setRpcType("http");
@@ -199,7 +228,7 @@ public final class DivideGatewayBenchmark {
             value.setRealUrl(exchange.getRequest().getURI().getRawPath());
             value.setHttpMethod(exchange.getRequest().getMethod().name());
             return value;
-        }), configViews ? new ConfigDividePlugin() : new DividePlugin(), new URIPlugin(), new NettyHttpClientPlugin(netty, 1024 * 1024),
+        }), divide, new URIPlugin(), new NettyHttpClientPlugin(netty, 1024 * 1024),
                 new ResponsePlugin(Map.of("http", new NettyClientMessageWriter())));
         ShenyuWebHandler handler = new ShenyuWebHandler(plugins, null, config);
         ReactorHttpHandlerAdapter adapter = new ReactorHttpHandlerAdapter(WebHttpHandlerBuilder.webHandler(exchange -> {
@@ -499,6 +528,56 @@ public final class DivideGatewayBenchmark {
         }
     }
 
+    private static void installMatchingRules(final int size) {
+        DivideRuleHandle handle = new DivideRuleHandle();
+        handle.setRetry(0);
+        handle.setTimeout(60000);
+        Supplier<ConditionData> pathCondition = switch (URI_MODE) {
+            case "exact" -> () -> condition("uri", "/", "/test");
+            case "prefix" -> () -> condition("uri", "/", "startsWith", "/te");
+            case "regex" -> () -> condition("uri", "/", "regex", "^/te[a-z]{2}$");
+            case "pathPattern" -> () -> condition("uri", "/", "pathPattern", "/te??");
+            // Direct Java invocations bypass the PowerShell ValidateSet.
+            default -> throw new IllegalArgumentException("Unknown URI mode: " + URI_MODE);
+        };
+        for (int index = 0; index < size; index++) {
+            String id = index == 0 ? "fallback" : "tenant-" + index;
+            List<ConditionData> conditions = new ArrayList<>();
+            conditions.add(pathCondition.get());
+            if (index > 0) {
+                conditions.add(condition("header", TENANT_HEADER, id));
+                if (MIXED_CONDITIONS) {
+                    conditions.add(condition("query", TENANT_QUERY, id));
+                }
+            }
+            RuleData rule = RuleData.builder().id(id).selectorId(SELECTOR).pluginName("divide").enabled(true)
+                    .logged(false).matchRestful(false).matchMode(0).sort(0).conditionDataList(conditions).build();
+            BaseDataCache.getInstance().cacheRuleData(rule);
+            DividePluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(SELECTOR, id), handle);
+        }
+    }
+
+    private static ConditionData condition(final String type, final String name, final String value) {
+        return condition(type, name, "=", value);
+    }
+
+    private static ConditionData condition(final String type, final String name, final String operator, final String value) {
+        ConditionData result = new ConditionData();
+        result.setParamType(type);
+        result.setParamName(name);
+        result.setOperator(operator);
+        result.setParamValue(value);
+        return result;
+    }
+
+    private static final class RecordingDividePlugin extends DividePlugin {
+        @Override
+        protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
+            exchange.getResponse().getHeaders().set(RULE_HEADER, rule.getId());
+            return super.doExecute(exchange, chain, selector, rule);
+        }
+    }
+
     private static Map<String, Long> metrics() {
         Map<String, Long> result = new LinkedHashMap<>();
         long allocated = 0;
@@ -512,23 +591,26 @@ public final class DivideGatewayBenchmark {
         return result;
     }
 
-    private static void load(final int port, final int count, final int rate, final Path output) throws Exception {
-        load(port, count, rate, output, null, 0, 0);
-    }
-
-    private static void load(final int port, final int count, final int rate, final Path output,
+    private static void load(final int port, final int count, final int rate, final Path output, final int matchingRules,
                              final String state, final int size, final int burst) throws Exception {
         boolean configViews = state != null;
         if (count < 2 || rate < 1) {
             throw new IllegalArgumentException("count >= 2 and rate >= 1 required");
         }
-        String path = configViews ? state.equals("no-match") ? "/config/no-match/test" : matchedPath(size) : "/test";
+        int stride = tenantStride(matchingRules);
+        String path = configViews ? state.equals("no-match") ? "/config/no-match/test" : matchedPath(size) : null;
         boolean miss = configViews && state.equals("no-match");
-        // Warm the load-generator JVM's connection and JIT before measuring.
+        // Warm the load-generator JVM's connection and JIT before measuring; check routing when a rule is expected.
         for (int index = 0; index < 100; index++) {
-            HttpResponse<String> warm = CLIENT.send(request(port, path), HttpResponse.BodyHandlers.ofString());
             if (configViews) {
-                check(expected(warm, miss), "config-view warmup response", null);
+                check(expected(CLIENT.send(request(port, path), HttpResponse.BodyHandlers.ofString()), miss), "config-view warmup response", null);
+            } else {
+                MatchSample warmup = sampleFor(matchingRules, index, stride);
+                HttpResponse<String> response = CLIENT.send(warmup.request(port), HttpResponse.BodyHandlers.ofString());
+                if (matchingRules >= 0 && !successful(response, warmup.expectedRule())) {
+                    throw new IllegalStateException("warmup failed: " + response.statusCode() + " expected rule " + warmup.expectedRule()
+                            + " received " + response.headers().firstValue(RULE_HEADER));
+                }
             }
         }
         if (configViews) {
@@ -537,7 +619,9 @@ public final class DivideGatewayBenchmark {
             check(expected(CLIENT.send(request(port, "/config/" + (size - 1) + "/no-rule"), HttpResponse.BodyHandlers.ofString()), true), "rule miss", null);
             checkVersion(port, matchedPath(size), "v0");
         }
-        get(port, "/_bench/start");
+        if (configViews || matchingRules != 0) {
+            get(port, "/_bench/start");
+        }
         CompletableFuture<Map<String, Object>> update = null;
         Semaphore concurrent = new Semaphore(128);
         CountDownLatch completed = new CountDownLatch(count);
@@ -545,13 +629,15 @@ public final class DivideGatewayBenchmark {
         AtomicInteger errors = new AtomicInteger();
         long[] latency = new long[count];
         long[] scheduledLatency = new long[count];
+        boolean[] verified = new boolean[count];
         long started = System.nanoTime();
         for (int index = 0; index < count; index++) {
             final int sample = index;
             final long due = started + index * 1000000000L / rate;
             long wait = due - System.nanoTime();
-            if (wait > 0) {
+            while (wait > 0) {
                 LockSupport.parkNanos(wait);
+                wait = due - System.nanoTime();
             }
             if (configViews && burst > 0 && index == count / 2) {
                 update = CompletableFuture.supplyAsync(() -> {
@@ -571,11 +657,15 @@ public final class DivideGatewayBenchmark {
             }
             concurrent.acquire();
             long sent = System.nanoTime();
-            CLIENT.sendAsync(request(port, path), HttpResponse.BodyHandlers.ofString()).whenComplete((response, error) -> {
+            MatchSample input = configViews ? null : sampleFor(matchingRules, sample, stride);
+            HttpRequest send = configViews ? request(port, path) : input.request(port);
+            CLIENT.sendAsync(send, HttpResponse.BodyHandlers.ofString()).whenComplete((response, error) -> {
                 long finished = System.nanoTime();
                 latency[sample] = finished - sent;
                 scheduledLatency[sample] = finished - due;
-                if (error == null && expected(response, miss)) {
+                verified[sample] = error == null
+                        && (configViews ? expected(response, miss) : successful(response, input.expectedRule()));
+                if (verified[sample]) {
                     successes.incrementAndGet();
                 } else {
                     errors.incrementAndGet();
@@ -589,7 +679,7 @@ public final class DivideGatewayBenchmark {
         }
         long elapsed = System.nanoTime() - started;
         Map<String, Object> updateResult = update == null ? Map.of() : update.get(30, java.util.concurrent.TimeUnit.SECONDS);
-        Map<String, Object> result = GSON.fromJson(get(port, "/_bench/metrics"), Map.class);
+        Map<String, Object> result = matchingRules == 0 ? new LinkedHashMap<>() : GSON.fromJson(get(port, "/_bench/metrics"), Map.class);
         if (configViews) {
             result.put("update", updateResult);
             result.put("state", state);
@@ -598,6 +688,20 @@ public final class DivideGatewayBenchmark {
             if (burst > 0) {
                 checkVersion(port, matchedPath(size), (String) updateResult.get("version"));
             }
+        }
+        if (matchingRules >= 0) {
+            List<String> samples = new ArrayList<>();
+            samples.add("index,expected_rule,verified,latency_ns,scheduled_latency_ns");
+            for (int index = 0; index < count; index++) {
+                if (scheduledLatency[index] < latency[index]) {
+                    throw new IllegalStateException("request " + index + " was sent before its scheduled arrival");
+                }
+                samples.add(index + "," + sampleFor(matchingRules, index, stride).expectedRule() + "," + verified[index] + ","
+                        + latency[index] + "," + scheduledLatency[index]);
+            }
+            Files.write(Path.of(output + ".samples.csv"), samples);
+            result.put("rules", matchingRules);
+            result.put("uri_mode", URI_MODE);
         }
         Arrays.sort(latency);
         Arrays.sort(scheduledLatency);
@@ -622,6 +726,45 @@ public final class DivideGatewayBenchmark {
         check(expected(response, false) && version.equals(response.headers().firstValue("X-Bench-Version").orElse(null)),
                 "first post-publication request must see " + version, null);
         return response;
+    }
+
+    private static int tenantStride(final int matchingRules) {
+        // A unit stride is coprime to every tenant count, even when the count is a multiple of 97.
+        return (matchingRules - 1) % TENANT_STRIDE == 0 ? 1 : TENANT_STRIDE;
+    }
+
+    private static MatchSample sampleFor(final int matchingRules, final int index, final int stride) {
+        if (matchingRules <= 0) {
+            return new MatchSample("/test", null, "");
+        }
+        int group = index / (MIXED_CONDITIONS ? MIXED_CASES : 2);
+        int tenantCount = matchingRules - 1;
+        String tenant = "tenant-" + (1 + ((long) group * stride) % tenantCount);
+        if (!MIXED_CONDITIONS) {
+            return index % 2 == 0 ? new MatchSample("/test", null, "fallback") : new MatchSample("/test", tenant, tenant);
+        }
+        String path = "/test?" + TENANT_QUERY + "=" + tenant;
+        return switch (index % MIXED_CASES) {
+            case 0 -> new MatchSample(path, tenant, tenant);
+            case 1 -> new MatchSample("/test?" + TENANT_QUERY + "=other", tenant, "fallback");
+            case 2 -> new MatchSample(path, null, "fallback");
+            default -> new MatchSample("/test", tenant, "fallback");
+        };
+    }
+
+    private record MatchSample(String path, String header, String expectedRule) {
+        HttpRequest request(final int port) {
+            if (header == null) {
+                return DivideGatewayBenchmark.request(port, path);
+            }
+            return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                    .timeout(Duration.ofSeconds(30)).header(TENANT_HEADER, header).GET().build();
+        }
+    }
+
+    private static boolean successful(final HttpResponse<String> response, final String expected) {
+        return response.statusCode() == 200 && BODY.equals(response.body())
+                && (expected.isEmpty() || response.headers().firstValue(RULE_HEADER).filter(expected::equals).isPresent());
     }
 
     private static HttpRequest request(final int port, final String path) {

@@ -32,6 +32,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -520,6 +522,26 @@ public final class CommonPluginDataSubscriberTest {
 
         assertNull(baseDataCache.obtainRuleData(mockSelectorId1));
         assertNull(matchDataCache.obtainRuleData(mockPluginName1, "/rule"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testRuleHandlerFailureStillInvalidatesCachedMatches(final boolean delete) {
+        MatchDataCache matchDataCache = MatchDataCache.getInstance();
+        RuleData rule = RuleData.builder().id("rule").selectorId(mockSelectorId1).pluginName("divide").build();
+        baseDataCache.cacheRuleData(rule);
+        matchDataCache.cacheRuleData("/rule", rule, 100, 100);
+        assertNotNull(matchDataCache.obtainRuleData("divide", "/rule"));
+
+        if (delete) {
+            doThrow(new IllegalStateException("rule removal failed")).when(handler).removeRule(rule);
+            commonPluginDataSubscriber.unRuleSubscribe(rule);
+        } else {
+            doThrow(new IllegalStateException("rule update failed")).when(handler).handlerRule(rule);
+            commonPluginDataSubscriber.onRuleSubscribe(rule);
+        }
+
+        assertNull(matchDataCache.obtainRuleData("divide", "/rule"));
     }
 
     @Test

@@ -23,6 +23,8 @@ import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
+import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.handler.AbstractDiscoveryUpstreamDataHandler;
 import org.apache.shenyu.plugin.base.utils.UpstreamProps;
 import org.springframework.util.ObjectUtils;
@@ -40,13 +42,29 @@ import java.util.stream.Collectors;
  */
 public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHandler<Upstream> {
 
+    private final DivideEligibilityEvidence evidence;
+
+    public DivideUpstreamDataHandler() {
+        this(null);
+    }
+
+    public DivideUpstreamDataHandler(final DivideEligibilityEvidence evidence) {
+        this.evidence = evidence;
+    }
+
     @Override
     public void handlerDiscoveryUpstreamData(final DiscoverySyncData discoverySyncData) {
         if (Objects.isNull(discoverySyncData) || Objects.isNull(discoverySyncData.getSelectorId())) {
             return;
         }
         // A selector may serve both Canary and legacy rules; retain both pools for per-request selection.
-        submitUpstreamData(discoverySyncData.getSelectorId(), convertUpstreamList(discoverySyncData.getUpstreamDataList()));
+        String selector = discoverySyncData.getSelectorId();
+        List<Upstream> endpoints = convertUpstreamList(discoverySyncData.getUpstreamDataList());
+        if (Objects.isNull(evidence)) {
+            submitUpstreamData(selector, endpoints);
+        } else {
+            evidence.apply(discoverySyncData.getNamespaceId(), selector, endpoints, () -> submitUpstreamData(selector, endpoints));
+        }
         afterSubmitUpstreamData(discoverySyncData.getSelectorId());
     }
 
@@ -72,6 +90,7 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
                     .healthCheckEnabled(props.isHealthCheckEnabled())
                     .draining(props.isDraining())
                     .ready(props.isReady())
+                    .instanceId(props.getInstanceId())
                     .status(0 == u.getStatus())
                     .timestamp(Optional.ofNullable(u.getDateCreated()).map(Timestamp::getTime).orElse(System.currentTimeMillis()))
                     .build();
@@ -88,7 +107,8 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
 
     @Override
     protected void submitUpstreamData(final String selectorId, final List<Upstream> upstreamList) {
-        UpstreamCacheManager.getInstance().submit(selectorId, upstreamList);
+        UpstreamCacheManager.getInstance().submitDiscovery(selectorId, upstreamList);
+        UpstreamCircuitBreaker.getInstance().evictRemoved(selectorId, upstreamList);
     }
 
     @Override
@@ -100,6 +120,11 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
 
     @Override
     protected void removeUpstreamData(final String selectorId) {
-        UpstreamCacheManager.getInstance().removeByKey(selectorId);
+        if (Objects.isNull(evidence)) {
+            UpstreamCacheManager.getInstance().removeByKey(selectorId);
+        } else {
+            evidence.apply(null, selectorId, List.of(), () -> UpstreamCacheManager.getInstance().removeByKey(selectorId));
+        }
+        UpstreamCircuitBreaker.getInstance().evictRemoved(selectorId, Collections.emptyList());
     }
 }

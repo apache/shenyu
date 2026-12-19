@@ -17,113 +17,195 @@
 
 package org.apache.shenyu.admin.scale.collector;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.admin.config.properties.DeploymentProperties;
 import org.apache.shenyu.admin.scale.collector.provider.MetricData;
 import org.apache.shenyu.admin.scale.collector.provider.MetricsProvider;
-import org.apache.shenyu.admin.config.properties.DeploymentProperties;
 import org.apache.shenyu.admin.scale.config.PrometheusProperties;
+import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.time.Instant;
+import java.util.IllegalFormatException;
+import java.util.Map;
 import java.util.Objects;
 
+/**
+ * Fetches and validates scalar/single-series Prometheus instant query results for scaling rules.
+ */
 @Component
 public class PrometheusMetricsProvider implements MetricsProvider {
 
     private static final Logger LOG = LoggerFactory.getLogger(PrometheusMetricsProvider.class);
 
+    private static final double MILLIS_PER_SECOND = 1000.0;
+
+    private static final String RESULT_TYPE_SCALAR = "scalar";
+
+    private static final String RESULT_TYPE_VECTOR = "vector";
+
     private final PrometheusProperties prometheusProperties;
 
     private final DeploymentProperties deploymentProperties;
+
+    private final ScaleProperties scaleProperties;
 
     private final OkHttpClient httpClient;
 
     private final ObjectMapper objectMapper;
 
+    @Autowired
     public PrometheusMetricsProvider(final PrometheusProperties prometheusProperties,
-                                     final DeploymentProperties deploymentProperties) {
+                                     final DeploymentProperties deploymentProperties,
+                                     final ScaleProperties scaleProperties) {
         this.prometheusProperties = prometheusProperties;
         this.deploymentProperties = deploymentProperties;
+        this.scaleProperties = Objects.requireNonNull(scaleProperties, "scaleProperties must not be null");
         this.httpClient = new OkHttpClient();
         this.objectMapper = new ObjectMapper();
     }
 
     @Override
     public MetricData getMetricData(final String metricName) {
-
-        String queryTemplate = prometheusProperties.getQueries().get(metricName);
-        if (Objects.isNull(queryTemplate)) {
-            LOG.error("No query template found for metric: {}", metricName);
+        Map<String, String> queries = prometheusProperties.getQueries();
+        String queryTemplate = Objects.nonNull(queries) ? queries.get(metricName) : null;
+        if (StringUtils.isBlank(queryTemplate) || StringUtils.isBlank(prometheusProperties.getUrl())) {
+            LOG.warn("Prometheus URL or query template is blank for metric: {}", metricName);
             return null;
         }
-
-        String query = String.format(queryTemplate, deploymentProperties.getNamespace(), deploymentProperties.getName());
-        String queryUrl = String.format("%s/api/v1/query?query=%s", prometheusProperties.getUrl(), query);
-
+        String query = formatQuery(metricName, queryTemplate);
+        if (Objects.isNull(query)) {
+            return null;
+        }
+        HttpUrl baseUrl = HttpUrl.parse(prometheusProperties.getUrl());
+        if (Objects.isNull(baseUrl)) {
+            LOG.error("Invalid Prometheus URL: {}", prometheusProperties.getUrl());
+            return null;
+        }
+        HttpUrl queryUrl = baseUrl.newBuilder()
+                .addPathSegments("api/v1/query")
+                .setQueryParameter("query", query)
+                .build();
         Request request = new Request.Builder()
                 .url(queryUrl)
                 .get()
                 .build();
-
         try (Response response = httpClient.newCall(request).execute()) {
-
-            if (!response.isSuccessful()) {
-                LOG.error("Failed to fetch metrics from Prometheus: {}", response.message());
+            if (!response.isSuccessful() || Objects.isNull(response.body())) {
+                LOG.error("Failed to fetch metrics from Prometheus for {}: {}", metricName, response.message());
                 return null;
             }
-
-            if (Objects.isNull(response.body())) {
-                LOG.error("Response body is null for metric: {}", metricName);
-                return null;
-            }
-
             JsonNode jsonNode = objectMapper.readTree(response.body().string());
             return parseMetricData(metricName, jsonNode);
-
         } catch (IOException e) {
-            LOG.error("Failed to get metric data. cause: {} ", e.getMessage());
+            LOG.error("Failed to get metric data for {}. cause: {}", metricName, e.getMessage());
             return null;
         }
     }
 
-    /**
-     * parseMetricData.
-     *
-     * @param metricName metricName
-     * @param jsonNode jsonNode
-     * @return MetricData
-     */
+    private String formatQuery(final String metricName, final String queryTemplate) {
+        try {
+            return String.format(queryTemplate, deploymentProperties.getNamespace(), deploymentProperties.getName());
+        } catch (IllegalFormatException e) {
+            LOG.error("Invalid PromQL format template for metric {}: {}", metricName, e.getMessage());
+            return null;
+        }
+    }
+
     private MetricData parseMetricData(final String metricName, final JsonNode jsonNode) {
         JsonNode statusNode = jsonNode.get("status");
         if (Objects.isNull(statusNode) || !"success".equals(statusNode.asText())) {
-            LOG.error("Failed to fetch metric: {} ", metricName);
+            LOG.error("Failed to fetch metric: {}", metricName);
             return null;
         }
-
-        JsonNode dataNode = jsonNode.get("data").get("result");
-        if (dataNode.isEmpty()) {
-            LOG.error("No data found for metric: {} ", metricName);
+        JsonNode valueNode = extractSingleValuePair(metricName, jsonNode.path("data"));
+        if (Objects.isNull(valueNode) || !valueNode.isArray() || valueNode.size() < 2) {
+            LOG.error("Invalid metric data format for: {}", metricName);
             return null;
         }
+        boolean warned = hasWarnings(metricName, jsonNode);
+        return buildMetricData(metricName, valueNode, warned);
+    }
 
-        JsonNode valueNode = dataNode.get(0).get("value");
-        if (Objects.isNull(valueNode) || valueNode.size() < 2) {
-            LOG.error("Invalid metric data format for: {} ", metricName);
-            return null;
+    private static boolean hasWarnings(final String metricName, final JsonNode jsonNode) {
+        JsonNode warningsNode = jsonNode.get("warnings");
+        if (Objects.nonNull(warningsNode) && warningsNode.isArray() && !warningsNode.isEmpty()) {
+            LOG.warn("Prometheus returned warnings for metric {}: {}; treating sample as degraded (blocks scale-down)",
+                    metricName, warningsNode);
+            return true;
         }
+        return false;
+    }
 
+    private MetricData buildMetricData(final String metricName, final JsonNode valueNode, final boolean warned) {
         try {
-            double value = Double.parseDouble(valueNode.get(1).asText());
-            return new MetricData(metricName, value);
+            Instant sampleTime = parseSampleTime(valueNode.get(0));
+            if (Objects.isNull(sampleTime) && scaleProperties.getMaxMetricStalenessMs() > 0L) {
+                LOG.warn("Missing Prometheus sample timestamp for metric: {}", metricName);
+                return null;
+            }
+            JsonNode rawValueNode = valueNode.get(1);
+            if (Objects.isNull(rawValueNode) || (!rawValueNode.isNumber() && !rawValueNode.isTextual())) {
+                LOG.error("Invalid metric value node for: {}", metricName);
+                return null;
+            }
+            double value = Double.parseDouble(rawValueNode.asText());
+            if (!Double.isFinite(value)) {
+                LOG.warn("Non-finite metric value {} for: {}", value, metricName);
+                return null;
+            }
+            return new MetricData(metricName, value, sampleTime, warned);
         } catch (NumberFormatException e) {
-            LOG.error("Failed to parse metric value for: {} ", metricName);
+            LOG.error("Failed to parse metric value for: {}", metricName);
             return null;
         }
+    }
+
+    private static JsonNode extractSingleValuePair(final String metricName, final JsonNode dataObject) {
+        JsonNode resultNode = dataObject.path("result");
+        if (!resultNode.isArray() || resultNode.isEmpty()) {
+            LOG.warn("No data found for metric: {}", metricName);
+            return null;
+        }
+        String resultType = dataObject.path("resultType").asText("");
+        if (RESULT_TYPE_SCALAR.equals(resultType)) {
+            return resultNode;
+        }
+        if (!resultType.isEmpty() && !RESULT_TYPE_VECTOR.equals(resultType)) {
+            LOG.warn("Unsupported Prometheus resultType '{}' for metric: {}", resultType, metricName);
+            return null;
+        }
+        if (resultNode.size() > 1) {
+            LOG.warn("Ambiguous multi-series Prometheus response (size={}) for metric {}; expected a single aggregated series",
+                    resultNode.size(), metricName);
+            return null;
+        }
+        return resultNode.get(0).get("value");
+    }
+
+    private static Instant parseSampleTime(final JsonNode timestampNode) {
+        if (Objects.isNull(timestampNode) || timestampNode.isNull()) {
+            return null;
+        }
+        if (!timestampNode.isNumber() && !timestampNode.isTextual()) {
+            throw new NumberFormatException("Invalid Prometheus timestamp node type");
+        }
+        double epochSeconds = timestampNode.isNumber()
+                ? timestampNode.asDouble()
+                : Double.parseDouble(timestampNode.asText());
+        if (!Double.isFinite(epochSeconds)) {
+            return null;
+        }
+        return Instant.ofEpochMilli(Math.round(epochSeconds * MILLIS_PER_SECOND));
     }
 }

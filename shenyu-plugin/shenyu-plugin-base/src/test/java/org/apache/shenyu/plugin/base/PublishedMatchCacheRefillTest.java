@@ -135,6 +135,30 @@ class PublishedMatchCacheRefillTest {
     }
 
     @Test
+    void doesNotReusePathOnlyRuleAcrossSelectorsChosenByRequestAttributes() {
+        SelectorData selectorA = selector("tenant-a", true, List.of(header("a")));
+        SelectorData selectorB = selector("tenant-b", true, List.of(header("b")));
+        base.cacheSelectData(selectorA);
+        base.cacheSelectData(selectorB);
+        RuleData ruleA = ruleFor("rule-a", "tenant-a", List.of(uri(PATH)));
+        RuleData ruleB = ruleFor("rule-b", "tenant-b", List.of(uri(PATH)));
+        base.cacheRuleData(ruleA);
+        base.cacheRuleData(ruleB);
+        ShenyuPluginChain chain = ignored -> Mono.empty();
+        ServerWebExchange requestA = MockServerWebExchange.from(MockServerHttpRequest.get(PATH).header("X-Tenant", "a"));
+        final ServerWebExchange requestB = MockServerWebExchange.from(MockServerHttpRequest.get(PATH).header("X-Tenant", "b"));
+
+        plugin.execute(requestA, chain).block();
+        assertEquals("rule-a", requestA.getAttribute("rule"));
+        // Because selector choice depends on the header, the shared (plugin, path) read-only rule cache
+        // cannot safely retain selector A's path-only rule for a later request selecting B.
+        assertNull(matches.readOnly().obtainRuleData(PLUGIN, PATH));
+        plugin.execute(requestB, chain).block();
+        assertEquals("tenant-b", requestB.getAttribute("selector"));
+        assertEquals("rule-b", requestB.getAttribute("rule"));
+    }
+
+    @Test
     void ruleRefillAlsoRejectsAChangedSelectorCandidateSet() throws Exception {
         base.cacheSelectData(selector(OLD, true, List.of(uri(PATH))));
         ConditionData original = uri("/*");
@@ -293,6 +317,20 @@ class PublishedMatchCacheRefillTest {
     private RuleData rule(final String id, final List<ConditionData> conditions) {
         return RuleData.builder().id(id).pluginName(PLUGIN).selectorId(OLD).enabled(true).logged(false)
                 .matchMode(0).sort(OLD.equals(id) ? 0 : 1).conditionDataList(conditions).build();
+    }
+
+    private RuleData ruleFor(final String id, final String selectorId, final List<ConditionData> conditions) {
+        return RuleData.builder().id(id).pluginName(PLUGIN).selectorId(selectorId).enabled(true).logged(false)
+                .matchMode(0).conditionDataList(conditions).build();
+    }
+
+    private ConditionData header(final String value) {
+        ConditionData condition = new ConditionData();
+        condition.setParamType("header");
+        condition.setParamName("X-Tenant");
+        condition.setOperator("=");
+        condition.setParamValue(value);
+        return condition;
     }
 
     private ConditionData uri(final String pattern) {

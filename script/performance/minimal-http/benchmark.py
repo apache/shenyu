@@ -41,6 +41,8 @@ from fixture import SyncFixture, Upstream
 from inventory import inventory
 
 HERE = Path(__file__).resolve().parent
+GRACEFUL_STOP_SECONDS = 5
+MEASUREMENT_SLACK_SECONDS = 1
 
 
 def request(url):
@@ -181,26 +183,29 @@ def loaded_classes(args, process, output):
 def load(args, url, body, rate, duration, output, gateway=None):
     output.mkdir(parents=True)
     env = dict(os.environ, URL=url, EXPECTED_BODY=body.decode(), RATE=str(rate), DURATION=str(duration),
+               GRACEFUL_STOP_SECONDS=str(GRACEFUL_STOP_SECONDS),
                SUMMARY=str(output / "summary.json"), P99_MS=str(args.p99_ms), K6_NO_USAGE_REPORT="true")
     command = [args.k6, "run", "--quiet", "--out", f"json={output / 'samples.json'}", str(HERE / "load.js")]
     with (output / "k6.log").open("w", encoding="utf-8") as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env)
-        target = psutil.Process(gateway.pid) if gateway else None
-        cpu_before = sum(target.cpu_times()[:2]) if target else 0
-        started, samples = time.monotonic(), []
         try:
+            target = psutil.Process(gateway.pid) if gateway else None
+            cpu_before = sum(target.cpu_times()[:2]) if target else 0
+            started, samples = time.monotonic(), []
             while process.poll() is None:
                 if target:
                     samples.append(target.memory_info().rss)
                 if time.monotonic() - started > duration + 45:
                     raise TimeoutError("Load generator did not finish")
                 time.sleep(0.2)
+            elapsed = time.monotonic() - started
+            cpu = 100 * (sum(target.cpu_times()[:2]) - cpu_before) / elapsed if target else None
+        except psutil.NoSuchProcess as error:
+            raise RuntimeError(f"Gateway exited during load; inspect {output.parent / 'gateway.log'}") from error
         finally:
             if process.poll() is None:
                 process.kill()
                 process.wait(timeout=5)
-        elapsed = time.monotonic() - started
-        cpu = 100 * (sum(target.cpu_times()[:2]) - cpu_before) / elapsed if target else None
     # 99 is a completed run with failed thresholds, useful when bracketing load.
     # Other exits (including external aborts) must not look like gateway saturation.
     if process.returncode not in (0, 99):
@@ -225,10 +230,14 @@ def load(args, url, body, rate, duration, output, gateway=None):
     # k6 counts requests completed during gracefulStop. Use its actual run duration,
     # not only the offered-load window, to avoid inflating throughput at high load.
     measured_seconds = measured_ms / 1000
+    # A successful k6 exit does not guarantee its reported duration is usable.
+    measurement_valid = (duration - MEASUREMENT_SLACK_SECONDS <= measured_seconds
+                         <= duration + GRACEFUL_STOP_SECONDS + MEASUREMENT_SLACK_SECONDS)
     return {"offered_rps": rate, "offered_duration_s": duration, "measurement_duration_s": measured_seconds,
-            "successful_rps": successful / measured_seconds, "requests": requests,
+            "load_process_elapsed_s": elapsed,
+            "measurement_valid": measurement_valid, "successful_rps": successful / measured_seconds, "requests": requests,
             "errors": requests - successful, "dropped_iterations": count("dropped_iterations") if "dropped_iterations" in metrics else 0,
-            "latency_ms": metrics["http_req_duration"]["values"], "thresholds_passed": process.returncode == 0,
+            "latency_ms": metrics["http_req_duration"]["values"], "thresholds_passed": measurement_valid and process.returncode == 0,
             "cpu_percent_one_core": cpu, "peak_sampled_rss_bytes": max(samples) if samples else None}
 
 
@@ -287,20 +296,33 @@ def main():
                     result["loaded_classes"], jcmd = loaded_classes(args, process, output)
                     if args.jfr:
                         subprocess.run([jcmd, str(process.pid), "JFR.start", "name=assembly", "settings=profile"], check=True, capture_output=True)
+                    warmup_status = ""
                     if not args.smoke_only:
-                        load(args, base + "/bench/ok", upstream_a.body, args.rates[0], args.warmup, output / "warmup", process)
-                        for rate in args.rates:
-                            result["loads"].append(load(args, base + "/bench/ok", upstream_a.body, rate, args.duration, output / f"load-{rate}", process))
+                        warmup = load(args, base + "/bench/ok", upstream_a.body, args.rates[0], args.warmup, output / "warmup", process)
+                        result["warmup"] = warmup
+                        if warmup["thresholds_passed"]:
+                            for rate in args.rates:
+                                result["loads"].append(load(args, base + "/bench/ok", upstream_a.body, rate, args.duration, output / f"load-{rate}", process))
+                            warmup_status = " warmup=passed"
+                        else:
+                            warmup_status = " warmup=failed loads=skipped"
                     if args.jfr:
                         subprocess.run([jcmd, str(process.pid), "JFR.dump", "name=assembly", f'filename="{output / "gateway.jfr"}"'], check=True, capture_output=True)
                     report["runs"].append(result)
                     (args.output / "report.json").write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
-                    print(f"{name} run {repeat + 1}: ready={ready:.3f}s classes={result['loaded_classes']} smoke=passed", flush=True)
+                    print(f"{name} run {repeat + 1}: ready={ready:.3f}s classes={result['loaded_classes']} smoke=passed{warmup_status}", flush=True)
                 finally:
                     stop(process, log)
+        if not args.smoke_only:
+            points = report["direct_controls"] + [point for run in report["runs"] for point in run["loads"]]
+            excluded = sum(not point["measurement_valid"] for point in points)
+            print(f"Excluded {excluded} of {len(points)} capacity points outside the measurement window.")
         for name, _ in assemblies:
-            ready = [row["readiness_s"] for row in report["runs"] if row["assembly"] == name]
+            runs = [row for row in report["runs"] if row["assembly"] == name]
+            ready = [row["readiness_s"] for row in runs]
             print(f"{name}: readiness median={statistics.median(ready):.3f}s range={min(ready):.3f}..{max(ready):.3f}s")
+            if not args.smoke_only and all(not run["loads"] for run in runs):
+                print(f"{name}: all {len(runs)} warmups failed. No steady-state capacity measurements.")
     finally:
         fixture.close()
         upstream_a.close()

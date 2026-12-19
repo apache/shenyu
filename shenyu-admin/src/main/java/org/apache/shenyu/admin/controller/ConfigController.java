@@ -27,13 +27,17 @@ import org.apache.shenyu.admin.exception.ShenyuAdminException;
 import org.apache.shenyu.admin.listener.http.HttpLongPollingDataChangedListener;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
 import org.apache.shenyu.admin.model.vo.NamespaceVO;
+import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.service.NamespaceService;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpHeaders;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -53,11 +57,15 @@ public class ConfigController {
     private final HttpLongPollingDataChangedListener httpLongPollingDataChangedListener;
     
     private final NamespaceService namespaceService;
-    
+
+    private final MachineAccessPolicy machineAccessPolicy;
+
     public ConfigController(final HttpLongPollingDataChangedListener httpLongPollingDataChangedListener,
-                            final NamespaceService namespaceService) {
+                            final NamespaceService namespaceService,
+                            final MachineAccessPolicy machineAccessPolicy) {
         this.httpLongPollingDataChangedListener = httpLongPollingDataChangedListener;
         this.namespaceService = namespaceService;
+        this.machineAccessPolicy = machineAccessPolicy;
     }
     
     /**
@@ -65,10 +73,14 @@ public class ConfigController {
      *
      * @param groupKeys   the group keys
      * @param namespaceId namespaceId
+     * @param capability advertised Discovery representation
+     * @param response HTTP response
      * @return the shenyu result
      */
     @GetMapping("/fetch")
-    public ShenyuAdminResult fetchConfigs(@NotNull final String[] groupKeys, final String namespaceId) {
+    public ShenyuAdminResult fetchConfigs(@NotNull final String[] groupKeys, final String namespaceId,
+                                          @RequestHeader(name = Constants.X_SHENYU_DISCOVERY_PAYLOAD, required = false) final String capability,
+                                          final HttpServletResponse response) {
         if (StringUtils.isEmpty(namespaceId)) {
             throw new ShenyuAdminException("namespaceId is null");
         }
@@ -76,9 +88,11 @@ public class ConfigController {
         if (StringUtils.isNotEmpty(namespaceId) && ObjectUtils.isEmpty(existNamespace)) {
             throw new ShenyuAdminException("namespace is not exist");
         }
+        machineAccessPolicy.requireSync(namespaceId);
+        response.addHeader(HttpHeaders.VARY, Constants.X_SHENYU_DISCOVERY_PAYLOAD);
         Map<String, ConfigData<?>> result = Maps.newHashMap();
         for (String groupKey : groupKeys) {
-            ConfigData<?> data = httpLongPollingDataChangedListener.fetchConfig(ConfigGroupEnum.valueOf(groupKey), namespaceId);
+            ConfigData<?> data = httpLongPollingDataChangedListener.fetchConfig(ConfigGroupEnum.valueOf(groupKey), namespaceId, capability);
             result.put(groupKey, data);
         }
         return ShenyuAdminResult.success(ShenyuResultMessage.SUCCESS, result);
@@ -92,6 +106,7 @@ public class ConfigController {
      */
     @PostMapping(value = "/listener")
     public void listener(final HttpServletRequest request, final HttpServletResponse response) {
+        machineAccessPolicy.requireSync(request.getParameter("namespaceId"));
         httpLongPollingDataChangedListener.doLongPolling(request, response);
     }
     

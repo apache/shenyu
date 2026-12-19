@@ -23,12 +23,14 @@ import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
 import org.apache.shenyu.common.audit.AgentInvocationAuditEvent;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.AgentGatewayMcpConfig;
+import org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AgentMcpCallObserver;
 import org.apache.shenyu.common.metrics.AgentMcpCallObserver.Outcome;
 import org.apache.shenyu.common.metrics.AgentMcpTerminalEvent;
 import org.apache.shenyu.common.metrics.AgentMcpTerminalObserver;
 import org.apache.shenyu.common.metrics.AgentRuntimeMetrics;
+import org.apache.shenyu.plugin.agent.gateway.delegation.AgentIdentityDelegationException;
 import org.apache.shenyu.plugin.agent.gateway.AgentTrafficContext;
 import org.apache.shenyu.plugin.agent.gateway.security.AgentMcpIdentity;
 import org.apache.shenyu.plugin.agent.gateway.security.AgentMcpSecurityResolver;
@@ -99,6 +101,42 @@ class AgentMcpTerminalObservationTest {
         assertEquals(1, events.size());
         assertEquals("REJECTED", events.get(0).getOutcome());
         assertTrue(events.get(0).getSubject().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"global", "local", "timeout"})
+    void localAdmissionRejectionOnlyProducesLogicalAudit(final String scenario) {
+        boolean queued = "timeout".equals(scenario);
+        AgentMcpResourceAdmission.ResourceAdmissionController admission = AgentMcpResourceAdmission.create(
+                new AgentGatewayAdmissionConfig("local".equals(scenario) ? 2 : 1, queued ? 1 : 0, 1, 0, 1, 0));
+        reactor.core.Disposable active = admission.withLocal(java.time.Instant.now().plusSeconds(30), Mono.never()).subscribe();
+        AtomicInteger calls = new AtomicInteger();
+        List<AgentInvocationAuditEvent> events = new java.util.concurrent.CopyOnWriteArrayList<>();
+        AgentMcpHttpHandler handler = new AgentMcpHttpHandler(dispatcher(Mono.fromSupplier(() -> {
+            calls.incrementAndGet();
+            return new JsonObject();
+        }), admission), identity(), null, AgentInvocationAuditBridge.mcp(null, events::add));
+        try {
+            MockServerWebExchange rejected = exchange("tools/call");
+            StepVerifier.create(handler.handle(rejected, config("json", queued ? 150 : 30000), traffic, 7))
+                    .verifyComplete();
+            assertEquals(queued ? 504 : 429, rejected.getResponse().getStatusCode().value());
+            assertEquals(0, calls.get());
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertEquals(1, events.size()));
+            assertEquals(AgentInvocationAuditEvent.RecordType.LOGICAL, events.get(0).getRecordType());
+            assertEquals(queued ? "TIMEOUT" : "REJECTED", events.get(0).getOutcome());
+            active.dispose();
+            events.clear();
+            StepVerifier.create(handler.handle(exchange("tools/call"), config("json", 30000), traffic, 7)).verifyComplete();
+            assertEquals(1, calls.get());
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertEquals(2, events.size()));
+            assertEquals(List.of(AgentInvocationAuditEvent.RecordType.ATTEMPT, AgentInvocationAuditEvent.RecordType.LOGICAL),
+                    events.stream().map(AgentInvocationAuditEvent::getRecordType).toList());
+            assertTrue(events.stream().allMatch(event -> "SUCCESS".equals(event.getOutcome())));
+        } finally {
+            active.dispose();
+            admission.close();
+        }
     }
 
     @ParameterizedTest
@@ -538,6 +576,54 @@ class AgentMcpTerminalObservationTest {
     }
 
     @Test
+    void delegationRejectionReportsOnlyBoundedRuntimeMetricsAndReason() {
+        AgentRuntimeMetrics metrics = mock(AgentRuntimeMetrics.class);
+        var exchange = exchange("tools/call");
+        exchange.getAttributes().put(AgentRuntimeMetrics.KEY, metrics);
+        var failure = new AgentIdentityDelegationException(AgentIdentityDelegationException.Reason.KEY_UNAVAILABLE);
+        var handler = handler(Mono.error(failure), ignored -> Mono.just(new AgentMcpIdentity("private-tenant", "private-subject", Set.of("read"), Set.of())), null);
+        StepVerifier.create(handler.handle(exchange, config("json", 30000), traffic, 1)).verifyComplete();
+        assertEquals(424, exchange.getResponse().getStatusCode().value());
+        String wire = exchange.getResponse().getBodyAsString().block();
+        assertFalse(wire.contains("private-"));
+        assertTrue(wire.contains("KEY_UNAVAILABLE"));
+        verify(metrics).finished(org.mockito.ArgumentMatchers.eq(AgentRuntimeMetrics.Traffic.MCP),
+                org.mockito.ArgumentMatchers.eq(AgentRuntimeMetrics.Outcome.REJECTED), org.mockito.ArgumentMatchers.eq(AgentRuntimeMetrics.Reason.IDENTITY_DELEGATION),
+                org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    @Test
+    void delegationDeadlineUsesTheExistingHttpToolTimeoutEnvelope() {
+        var failure = new AgentIdentityDelegationException(AgentIdentityDelegationException.Reason.DEADLINE_EXCEEDED);
+        var exchange = exchange("tools/call");
+        StepVerifier.create(handler(Mono.error(failure), identity(), null).handle(exchange, config("json", 30000), traffic, 1)).verifyComplete();
+        assertEquals(504, exchange.getResponse().getStatusCode().value());
+        String wire = exchange.getResponse().getBodyAsString().block();
+        assertTrue(wire.contains("-32025"));
+        assertTrue(wire.contains("HTTP tool deadline exceeded"));
+    }
+
+    @Test
+    void handlerDeadlineCancelsPendingDelegationAndRetainsTheRpcEnvelope() {
+        AgentGatewayMcpConfig settings = AgentGatewayMcpConfig.parse(JsonParser.parseString("""
+                {"timeoutMs":100,"allowedTools":["read"],"httpTools":{"read":{"description":"read","inputSchema":{"type":"object","properties":{}},
+                 "identityDelegation":{"credentialRef":"key","credentialVersion":"v1","scopes":["read"],"audience":"orders"},
+                 "requestConfig":{"requestTemplate":{"method":"GET","url":"/orders"},"argsPosition":{}}}}}
+                """), true);
+        var handler = new AgentMcpHttpHandler(new AgentMcpDispatcher(new AgentToolRegistry(List.of()), "server", "1"), identity());
+        var exchange = exchange("tools/call");
+        AtomicBoolean cancelled = new AtomicBoolean();
+        StepVerifier.withVirtualTime(() -> handler.handle(exchange, settings, traffic, 1,
+                        (tool, invocation) -> Mono.<JsonObject>never().doOnCancel(() -> cancelled.set(true))))
+                .thenAwait(Duration.ofMillis(101)).verifyComplete();
+        assertTrue(cancelled.get());
+        assertEquals(504, exchange.getResponse().getStatusCode().value());
+        var wire = JsonParser.parseString(exchange.getResponse().getBodyAsString().block()).getAsJsonObject();
+        assertEquals("same-id", wire.get("id").getAsString());
+        assertEquals(-32025, wire.getAsJsonObject("error").get("code").getAsInt());
+    }
+
+    @Test
     void lateSignalsCannotAlterOrRepeatAnEvent() {
         Recording observer = new Recording();
         AgentMcpTerminalObservation observation = new AgentMcpTerminalObservation(observer, traffic, 1);
@@ -556,13 +642,17 @@ class AgentMcpTerminalObservationTest {
     }
 
     private AgentMcpDispatcher dispatcher(final Mono<JsonObject> action) {
+        return dispatcher(action, AgentMcpResourceAdmission.NOOP);
+    }
+
+    private AgentMcpDispatcher dispatcher(final Mono<JsonObject> action, final AgentMcpResourceAdmission admission) {
         AgentToolProvider tool = mock(AgentToolProvider.class);
         when(tool.getName()).thenReturn("read");
         when(tool.getDescription()).thenReturn("Read test data");
         when(tool.getInputSchema()).thenReturn(JsonParser.parseString("{\"type\":\"object\"}").getAsJsonObject());
         when(tool.getRequiredClientCapabilities()).thenReturn(new JsonObject());
         when(tool.invoke(any())).thenReturn(action);
-        return new AgentMcpDispatcher(new AgentToolRegistry(List.of(tool)), "test", "1");
+        return new AgentMcpDispatcher(new AgentToolRegistry(List.of(tool)), "test", "1", null, admission);
     }
 
     private AgentMcpSecurityResolver identity() {

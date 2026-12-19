@@ -22,6 +22,7 @@ import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.admin.utils.AdminSecurityAudit;
 import org.apache.shenyu.admin.exception.ShenyuAdminException;
 import org.apache.shenyu.admin.mapper.AppAuthMapper;
 import org.apache.shenyu.admin.mapper.AuthPathMapper;
@@ -29,6 +30,7 @@ import org.apache.shenyu.admin.mapper.DiscoveryMapper;
 import org.apache.shenyu.admin.mapper.MetaDataMapper;
 import org.apache.shenyu.admin.mapper.NamespaceMapper;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
+import org.apache.shenyu.admin.mapper.NamespaceUserRoleMapper;
 import org.apache.shenyu.admin.mapper.RuleMapper;
 import org.apache.shenyu.admin.mapper.SelectorMapper;
 import org.apache.shenyu.admin.model.dto.NamespaceDTO;
@@ -94,6 +96,8 @@ public class NamespaceServiceImpl implements NamespaceService {
 
     private final AppAuthMapper appAuthMapper;
 
+    private final NamespaceUserRoleMapper namespaceUserRoleMapper;
+
 
     public NamespaceServiceImpl(final NamespaceMapper namespaceMapper,
                                 final NamespaceUserService namespaceUserService,
@@ -104,7 +108,8 @@ public class NamespaceServiceImpl implements NamespaceService {
                                 final AuthPathMapper authPathMapper,
                                 final MetaDataMapper metaDataMapper,
                                 final DiscoveryMapper discoveryMapper,
-                                final AppAuthMapper appAuthMapper) {
+                                final AppAuthMapper appAuthMapper,
+                                final NamespaceUserRoleMapper namespaceUserRoleMapper) {
         this.namespaceMapper = namespaceMapper;
         this.namespaceUserService = namespaceUserService;
         this.namespaceEventPublisher = namespaceEventPublisher;
@@ -115,6 +120,7 @@ public class NamespaceServiceImpl implements NamespaceService {
         this.metaDataMapper = metaDataMapper;
         this.discoveryMapper = discoveryMapper;
         this.appAuthMapper = appAuthMapper;
+        this.namespaceUserRoleMapper = namespaceUserRoleMapper;
     }
 
     @Override
@@ -151,6 +157,7 @@ public class NamespaceServiceImpl implements NamespaceService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public String delete(final List<String> ids) {
         SecurityUtils.getSubject().checkPermission(DELETE_PERMISSION);
         if (ids.contains(Constants.DEFAULT_NAMESPACE_PRIMARY_KEY)) {
@@ -186,6 +193,8 @@ public class NamespaceServiceImpl implements NamespaceService {
             throw new ShenyuAdminException("discovery exist under those namespace!");
         }
         namespaceMapper.deleteByIds(ids);
+        // a binding left behind would grant its role in a namespace created later under the same namespace id
+        namespaceUserRoleMapper.deleteByNamespaceIdList(namespaceIdList);
         return ShenyuResultMessage.DELETE_SUCCESS;
     }
 
@@ -296,6 +305,7 @@ public class NamespaceServiceImpl implements NamespaceService {
                 namespaceUserService.listNamespaceIdByUserId(SessionUtil.visitorId()), Collections.emptyList());
         for (String namespaceId : namespaceIds) {
             if (!memberNamespaceIds.contains(namespaceId)) {
+                AdminSecurityAudit.denied(AdminSecurityAudit.Reason.NAMESPACE_DENIED, null, namespaceId, null);
                 throw new UnauthorizedException("Current user is not a member of namespace " + namespaceId);
             }
         }
