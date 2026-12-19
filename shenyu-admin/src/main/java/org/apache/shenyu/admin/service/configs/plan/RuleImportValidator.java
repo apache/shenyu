@@ -93,8 +93,21 @@ public final class RuleImportValidator {
     public static void validateCanaryAndStickyConfig(final String pluginName,
                                                      final ShenyuDictMapper dictMapper,
                                                      final String handle) {
-        if (StringUtils.isBlank(handle) || !PluginEnum.DIVIDE.getName().equals(pluginName)) {
-            return;
+        if (PluginEnum.DIVIDE.getName().equals(pluginName)) {
+            validateDivideHandle(dictMapper, handle);
+        }
+    }
+
+    /**
+     * Validate one Divide handle before checking for conflicts with a developer profile.
+     *
+     * @param dictMapper dictionary mapper
+     * @param handle rule handle
+     * @return whether the validated rule enables canary routing
+     */
+    public static boolean validateDivideHandle(final ShenyuDictMapper dictMapper, final String handle) {
+        if (StringUtils.isBlank(handle)) {
+            return false;
         }
         try {
             DivideRuleHandle divide = CanaryConfigValidator.parseHandle(handle);
@@ -104,6 +117,7 @@ public final class RuleImportValidator {
                         name -> validateCanaryDictionary(dictMapper, "operator", name));
             }
             StickySessionConfigValidator.validate(divide.getSticky());
+            return Objects.nonNull(divide.getCanary()) && divide.getCanary().isEnabled();
         } catch (IllegalArgumentException ex) {
             throw new ShenyuAdminException(ex.getMessage(), ex);
         }

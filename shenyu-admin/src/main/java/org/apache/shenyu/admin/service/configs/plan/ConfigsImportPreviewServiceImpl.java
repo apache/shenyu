@@ -40,6 +40,7 @@ import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
 import org.apache.shenyu.admin.utils.PreviewTextSanitizer;
 import org.apache.shenyu.admin.utils.ZipUtil;
 import org.apache.shenyu.admin.validation.validator.AgentGatewayPluginConfigValidator;
+import org.apache.shenyu.admin.validation.validator.DivideProfileValidator;
 import org.apache.shenyu.common.constant.ExportImportConstants;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.UUIDUtils;
@@ -124,6 +125,8 @@ public class ConfigsImportPreviewServiceImpl implements ConfigsImportPreviewServ
     private static final String SECTION_MALFORMED = "SECTION_MALFORMED";
 
     private static final String REPORT_TRUNCATED = "REPORT_TRUNCATED";
+
+    private static final List<String> VALIDATORS_TEMPLATE = List.of("AgentGatewayPluginConfigValidator", "DivideProfileValidator");
 
     private static final List<String> VALIDATORS_PLUGIN = List.of("AgentGatewayPluginConfigValidator");
 
@@ -335,13 +338,13 @@ public class ConfigsImportPreviewServiceImpl implements ConfigsImportPreviewServ
         try {
             pluginList = parse(data, PluginDTO.class);
         } catch (RuntimeException ex) {
-            return malformedSection(ExportImportConstants.PLUGIN_TEMPLATE_JSON, SCOPE_GLOBAL, VALIDATORS_PLUGIN);
+            return malformedSection(ExportImportConstants.PLUGIN_TEMPLATE_JSON, SCOPE_GLOBAL, VALIDATORS_TEMPLATE);
         }
         final String duplicateName = PluginTemplateImportResolver.findDuplicateName(state.snapshot().plugins());
         if (Objects.nonNull(duplicateName)) {
             return new SectionPlan(new ConfigsImportPreview.SectionPreview(
                     ExportImportConstants.PLUGIN_TEMPLATE_JSON, SCOPE_GLOBAL, true, true, true,
-                    VALIDATORS_PLUGIN, List.of(), List.of(DUPLICATE_PLUGIN_NAME)), false);
+                    VALIDATORS_TEMPLATE, List.of(), List.of(DUPLICATE_PLUGIN_NAME)), false);
         }
         PluginTemplateImportResolver resolver = PluginTemplateImportResolver.from(
                 state.snapshot().plugins(), state.context().getPluginTemplateIdMapping());
@@ -365,6 +368,7 @@ public class ConfigsImportPreviewServiceImpl implements ConfigsImportPreviewServ
             }
             try {
                 AgentGatewayPluginConfigValidator.validate(pluginDTO.getName(), pluginDTO.getConfig());
+                DivideProfileValidator.validateTemplate(pluginDTO.getName(), pluginDTO.getConfig());
             } catch (ShenyuAdminException ex) {
                 blocking = true;
                 decisions.add(reject(pluginDTO.getId(), pluginDTO.getName(), INVALID_PLUGIN_CONFIG));
@@ -379,7 +383,7 @@ public class ConfigsImportPreviewServiceImpl implements ConfigsImportPreviewServ
             }
             decisions.add(decision);
         }
-        return new SectionPlan(section(ExportImportConstants.PLUGIN_TEMPLATE_JSON, SCOPE_GLOBAL, blocking, VALIDATORS_PLUGIN, decisions, truncated), true);
+        return new SectionPlan(section(ExportImportConstants.PLUGIN_TEMPLATE_JSON, SCOPE_GLOBAL, blocking, VALIDATORS_TEMPLATE, decisions, truncated), true);
     }
 
     private SectionPlan planNamespacePlugins(final String data, final PlanningState state) {
