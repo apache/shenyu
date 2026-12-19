@@ -31,6 +31,7 @@ import io.kubernetes.client.openapi.models.V1Endpoints;
 import io.kubernetes.client.openapi.models.V1EndpointsBuilder;
 import io.kubernetes.client.openapi.models.V1HTTPIngressPathBuilder;
 import io.kubernetes.client.openapi.models.V1Ingress;
+import io.kubernetes.client.openapi.models.V1IngressBackendBuilder;
 import io.kubernetes.client.openapi.models.V1IngressBuilder;
 import io.kubernetes.client.openapi.models.V1IngressRule;
 import io.kubernetes.client.openapi.models.V1IngressRuleBuilder;
@@ -66,6 +67,7 @@ import java.util.Map;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -209,6 +211,27 @@ public final class IngressReconcilerTest {
     }
 
     @Test
+    public void testReconcileIngressWithoutRulesSavesItsDefaultBackend() {
+        mockIngressWithOnlyADefaultBackend();
+        try {
+            Result result = ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+            assertEquals(new Result(false), result);
+            assertFalse(savedSelectorData.isEmpty(), "the default backend must be saved as the global default");
+            SelectorData globalDefault = savedSelectorData.get(savedSelectorData.size() - 1);
+            assertEquals(PluginEnum.DIVIDE.getName(), globalDefault.getPluginName());
+            assertThat(globalDefault.getHandle(), containsString("10.0.0.1:"));
+            assertNotNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, PluginEnum.DIVIDE.getName()));
+            assertNotNull(IngressCache.getInstance().get(NAMESPACE, INGRESS_NAME));
+        } finally {
+            // deleting the ingress releases the global default backend, which the reconciler keeps for every instance
+            when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(null);
+            ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+        }
+        assertNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, PluginEnum.DIVIDE.getName()));
+    }
+
+    @Test
     public void testReconcileUpdatesConfigWhenIngressChanged() {
         mockIngress(shenyuAnnotations(new HashMap<>()), "/test", "Exact", null);
         ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
@@ -288,6 +311,20 @@ public final class IngressReconcilerTest {
                 .withNewMetadata().withName(INGRESS_NAME).withNamespace(NAMESPACE)
                 .withAnnotations(annotations).withLabels(new HashMap<>()).endMetadata()
                 .withNewSpec().withRules(rule).withIngressClassName(ingressClassName).endSpec()
+                .withKind("Ingress")
+                .build();
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(ingress);
+    }
+
+    private void mockIngressWithOnlyADefaultBackend() {
+        V1Ingress ingress = new V1IngressBuilder()
+                .withNewMetadata().withName(INGRESS_NAME).withNamespace(NAMESPACE)
+                .withAnnotations(shenyuAnnotations(new HashMap<>())).endMetadata()
+                .withNewSpec()
+                    .withDefaultBackend(new V1IngressBackendBuilder()
+                            .withNewService().withName(SERVICE_NAME).withNewPort().withNumber(BACKEND_PORT).endPort().endService()
+                            .build())
+                .endSpec()
                 .withKind("Ingress")
                 .build();
         when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(ingress);
