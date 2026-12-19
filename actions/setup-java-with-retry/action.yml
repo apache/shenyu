@@ -44,12 +44,15 @@ runs:
       run: |
         echo "arch=$(printf '%s' "${RUNNER_ARCH}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
         echo "path=${HOME}/.m2/repository" >> "$GITHUB_OUTPUT"
+    # Hash the same files setup-java hashes: cache-dependency-path when a caller passes it,
+    # otherwise setup-java's Maven default. Callers pass a single pattern; a multi-line
+    # cache-dependency-path would miss the exact key and fall back to restore-keys.
     - name: Restore pull request Maven cache
       if: github.event_name == 'pull_request' && inputs.cache == 'maven'
       uses: actions/cache/restore@v4
       with:
         path: ${{ steps.pr-maven-cache.outputs.path }}
-        key: setup-java-${{ runner.os }}-${{ steps.pr-maven-cache.outputs.arch }}-maven-${{ hashFiles('**/pom.xml') }}
+        key: setup-java-${{ runner.os }}-${{ steps.pr-maven-cache.outputs.arch }}-maven-${{ hashFiles(inputs.cache-dependency-path || '**/pom.xml') }}
         restore-keys: |
           setup-java-${{ runner.os }}-${{ steps.pr-maven-cache.outputs.arch }}-maven-
     - name: Setup Java attempt 1
