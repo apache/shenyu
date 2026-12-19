@@ -19,10 +19,22 @@ package org.apache.shenyu.plugin.base.utils;
 
 import org.springframework.http.MediaType;
 
+import java.util.Objects;
+
 /**
  * MediaTypeUtils.
  */
 public class MediaTypeUtils {
+    /**
+     * Determine whether the final response represents a live stream.
+     * @param contentType the upstream response media type
+     * @return true for SSE or NDJSON
+     */
+    public static boolean isStreamingResponse(final MediaType contentType) {
+        return Objects.nonNull(contentType) && (MediaType.TEXT_EVENT_STREAM.isCompatibleWith(contentType)
+                || MediaType.APPLICATION_NDJSON.isCompatibleWith(contentType));
+    }
+
     /**
      * is byte type .
      * @param mediaType mediaType

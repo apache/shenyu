@@ -1,0 +1,199 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.shenyu.admin.discovery;
+
+import org.apache.shenyu.admin.exception.ShenyuAdminException;
+import org.apache.shenyu.admin.listener.DataChangedEvent;
+import org.apache.shenyu.admin.mapper.DiscoveryUpstreamMapper;
+import org.apache.shenyu.admin.model.dto.DiscoveryHandlerDTO;
+import org.apache.shenyu.admin.model.dto.ProxySelectorDTO;
+import org.apache.shenyu.admin.model.entity.DiscoveryDO;
+import org.apache.shenyu.admin.model.entity.DiscoveryUpstreamDO;
+import org.apache.shenyu.common.dto.DiscoverySyncData;
+import org.apache.shenyu.common.dto.ProxySelectorData;
+import org.apache.shenyu.common.enums.ConfigGroupEnum;
+import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
+import org.apache.shenyu.registry.api.config.RegisterConfig;
+import org.apache.shenyu.registry.api.event.ChangedEventListener;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEvent;
+import org.springframework.context.ApplicationEventPublisher;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * Unit tests for {@link APDiscoveryProcessor}.
+ */
+@ExtendWith(MockitoExtension.class)
+public final class APDiscoveryProcessorTest {
+
+    @RegisterExtension
+    private final DiscoveryRepositoryLoaderExtension repositoryLoader = new DiscoveryRepositoryLoaderExtension();
+
+    @Mock
+    private DiscoveryUpstreamMapper discoveryUpstreamMapper;
+
+    @Mock
+    private ShenyuInstanceRegisterRepository discoveryRepository;
+
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
+
+    private APDiscoveryProcessor processor;
+
+    @BeforeEach
+    public void setUp() {
+        processor = new APDiscoveryProcessor(discoveryUpstreamMapper);
+        processor.setApplicationEventPublisher(eventPublisher);
+
+        DiscoveryDO discoveryDO = new DiscoveryDO();
+        discoveryDO.setId("disc-1");
+        discoveryDO.setDiscoveryType("zookeeper");
+        discoveryDO.setProps("{}");
+        discoveryDO.setServerList("127.0.0.1:2181");
+        repositoryLoader.stubRepositories("zookeeper", discoveryRepository);
+        doNothing().when(discoveryRepository).init(any(RegisterConfig.class));
+        processor.createDiscovery(discoveryDO);
+    }
+
+    @Test
+    public void testCreateProxySelectorThrowsWhenDiscoveryNotInitialized() {
+        DiscoveryHandlerDTO handlerDTO = new DiscoveryHandlerDTO();
+        handlerDTO.setDiscoveryId("missing-disc");
+        handlerDTO.setListenerNode("/shenyu/discovery/svc");
+        assertThrows(ShenyuAdminException.class,
+                () -> processor.createProxySelector(handlerDTO, new ProxySelectorDTO()));
+    }
+
+    @Test
+    public void testCreateProxySelectorForwardsAllEventsAndPublishesCreate() {
+        DiscoveryHandlerDTO handlerDTO = new DiscoveryHandlerDTO();
+        handlerDTO.setId("handler-1");
+        handlerDTO.setDiscoveryId("disc-1");
+        handlerDTO.setListenerNode("/shenyu/discovery/svc");
+        handlerDTO.setHandler("{}");
+
+        ProxySelectorDTO selectorDTO = new ProxySelectorDTO();
+        selectorDTO.setId("sel-1");
+        selectorDTO.setName("svc-selector");
+        selectorDTO.setPluginName("divide");
+        selectorDTO.setNamespaceId("ns-1");
+
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId("handler-1")).thenReturn(Collections.emptyList());
+
+        processor.createProxySelector(handlerDTO, selectorDTO);
+
+        ArgumentCaptor<ChangedEventListener> watcherCaptor = ArgumentCaptor.forClass(ChangedEventListener.class);
+        verify(discoveryRepository, times(1)).watchInstances(eq("/shenyu/discovery/svc"), watcherCaptor.capture());
+
+        ChangedEventListener registered = watcherCaptor.getValue();
+        String payload = "{\"url\":\"127.0.0.1:8080\",\"status\":0}";
+        registered.onEvent("/k", payload, ChangedEventListener.Event.ADDED);
+        registered.onEvent("/k", payload, ChangedEventListener.Event.UPDATED);
+        registered.onEvent("/k", payload, ChangedEventListener.Event.DELETED);
+        registered.onEvent("/k", payload, ChangedEventListener.Event.IGNORED);
+
+        verify(discoveryUpstreamMapper, times(1)).insert(any(DiscoveryUpstreamDO.class));
+        verify(discoveryUpstreamMapper, times(1)).updateDiscoveryHandlerIdAndUrl(any(DiscoveryUpstreamDO.class));
+        verify(discoveryUpstreamMapper, times(1)).deleteByUrl("handler-1", "127.0.0.1:8080");
+        verify(discoveryUpstreamMapper, times(3)).selectByDiscoveryHandlerId("handler-1");
+
+        ArgumentCaptor<ApplicationEvent> eventCaptor = ArgumentCaptor.forClass(ApplicationEvent.class);
+        verify(eventPublisher, times(7)).publishEvent(eventCaptor.capture());
+        List<DataChangedEvent> dataEvents = eventCaptor.getAllValues().stream()
+                .filter(DataChangedEvent.class::isInstance)
+                .map(DataChangedEvent.class::cast)
+                .toList();
+        assertEquals(4, dataEvents.size());
+        assertEquals(ConfigGroupEnum.PROXY_SELECTOR, dataEvents.get(0).getGroupKey());
+        List<?> proxySources = (List<?>) dataEvents.get(0).getSource();
+        assertEquals(1, proxySources.size());
+        assertEquals("sel-1", ((ProxySelectorData) proxySources.get(0)).getId());
+        assertEquals(ConfigGroupEnum.DISCOVER_UPSTREAM, dataEvents.get(1).getGroupKey());
+        assertEquals(ConfigGroupEnum.DISCOVER_UPSTREAM, dataEvents.get(2).getGroupKey());
+        assertEquals(ConfigGroupEnum.DISCOVER_UPSTREAM, dataEvents.get(3).getGroupKey());
+    }
+
+    @Test
+    public void testCreateProxySelectorReusesWatchedKeyWithoutRewatching() {
+        DiscoveryHandlerDTO firstHandler = new DiscoveryHandlerDTO();
+        firstHandler.setId("handler-2");
+        firstHandler.setDiscoveryId("disc-1");
+        firstHandler.setListenerNode("/shenyu/discovery/app");
+        firstHandler.setHandler("{}");
+
+        ProxySelectorDTO firstSelector = new ProxySelectorDTO();
+        firstSelector.setId("sel-1");
+        firstSelector.setName("app-sel-1");
+        firstSelector.setPluginName("divide");
+        firstSelector.setNamespaceId("ns-1");
+
+        processor.createProxySelector(firstHandler, firstSelector);
+
+        DiscoveryHandlerDTO secondHandler = new DiscoveryHandlerDTO();
+        secondHandler.setId("handler-2");
+        secondHandler.setDiscoveryId("disc-1");
+        secondHandler.setListenerNode("/shenyu/discovery/app");
+        secondHandler.setHandler("{}");
+
+        ProxySelectorDTO secondSelector = new ProxySelectorDTO();
+        secondSelector.setId("sel-2");
+        secondSelector.setName("app-sel-2");
+        secondSelector.setPluginName("divide");
+        secondSelector.setNamespaceId("ns-1");
+
+        processor.createProxySelector(secondHandler, secondSelector);
+
+        ArgumentCaptor<ChangedEventListener> watcherCaptor = ArgumentCaptor.forClass(ChangedEventListener.class);
+        verify(discoveryRepository, times(1)).watchInstances(eq("/shenyu/discovery/app"), watcherCaptor.capture());
+
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId("handler-2")).thenReturn(Collections.emptyList());
+        watcherCaptor.getValue().onEvent("/k", "{\"url\":\"127.0.0.1:8081\",\"status\":0}", ChangedEventListener.Event.ADDED);
+
+        ArgumentCaptor<ApplicationEvent> eventCaptor = ArgumentCaptor.forClass(ApplicationEvent.class);
+        verify(eventPublisher, times(5)).publishEvent(eventCaptor.capture());
+        Set<String> updatedSelectors = eventCaptor.getAllValues().stream()
+                .filter(DataChangedEvent.class::isInstance)
+                .map(DataChangedEvent.class::cast)
+                .filter(event -> ConfigGroupEnum.DISCOVER_UPSTREAM.equals(event.getGroupKey()))
+                .flatMap(event -> ((List<DiscoverySyncData>) event.getSource()).stream())
+                .map(DiscoverySyncData::getSelectorId)
+                .collect(Collectors.toSet());
+        assertEquals(Set.of("sel-1", "sel-2"), updatedSelectors);
+        verify(discoveryUpstreamMapper, never()).deleteByUrl(any(), any());
+    }
+}

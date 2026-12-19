@@ -354,7 +354,9 @@ public final class UpstreamCheckTask implements Runnable {
         try {
             pass = UpstreamCheckUtils.checkUrl(target.url(), checkTimeout);
         } catch (RuntimeException e) {
-            // A malformed endpoint is an unsuccessful probe, not an unsuccessful round.
+            // A malformed endpoint is an unsuccessful probe, not an unsuccessful round: checkUrl returns
+            // false for malformed URLs rather than throwing, so treat any unexpected failure as a failed probe
+            // so unhealthy endpoints can still be evicted.
             LOG.error("[Health Check] Selector [{}] upstream {} could not be probed.", target.selectorId(), target.url(), e);
             pass = false;
         } finally {

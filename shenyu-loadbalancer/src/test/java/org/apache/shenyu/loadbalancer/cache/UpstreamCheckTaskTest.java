@@ -555,10 +555,13 @@ public class UpstreamCheckTaskTest {
     }
 
     /**
-     * A malformed upstream URL throws from inside the probe instead of returning {@code false}. That
-     * exception must stay confined to its own endpoint: the round still applies every other probe
+     * An unexpected failure inside one probe (for example a runtime exception from an underlying
+     * resolver) must stay confined to its own endpoint: the round still applies every other probe
      * result, still clears its bookkeeping, and the endpoint transitions like any other failed probe
      * (#8138). Removing it afterwards must not disturb later rounds.
+     *
+     * <p>Since #8796 malformed URLs are parsed up front and return {@code false} instead of
+     * throwing, so the batch also has to keep treating them as ordinary failed probes.
      */
     @Test
     @Timeout(30000)
@@ -569,8 +572,8 @@ public class UpstreamCheckTaskTest {
         task.schedule();
 
         final String selectorId = "future-isolation";
-        // "notaport" makes Integer.parseInt throw inside the probe, so this future would be
-        // exceptional rather than an ordinary unsuccessful TCP probe.
+        // "notaport" is unparsable: since #8796 checkUrl returns false for it instead of throwing,
+        // so this endpoint must fail as an ordinary probe rather than an exceptional future.
         final Upstream malformed = Upstream.builder().url("127.0.0.1:notaport").build();
         malformed.setHealthy(true);
         // An ordinary failed probe that must still be applied in the same round.

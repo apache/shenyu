@@ -66,6 +66,8 @@ public final class ShenyuPluginLoader extends ClassLoader implements Closeable {
 
     private static final Logger LOG = LoggerFactory.getLogger(ShenyuPluginLoader.class);
 
+    private static final String CLASS_SUFFIX = ".class";
+
     static {
         registerAsParallelCapable();
     }
@@ -127,7 +129,7 @@ public final class ShenyuPluginLoader extends ClassLoader implements Closeable {
             while (entries.hasMoreElements()) {
                 JarEntry jarEntry = entries.nextElement();
                 String entryName = jarEntry.getName();
-                if (entryName.endsWith(".class") && !entryName.contains("$")) {
+                if (entryName.endsWith(CLASS_SUFFIX) && !entryName.contains("$") && !PluginJarParser.isModuleDescriptor(entryName)) {
                     String className = entryName.substring(0, entryName.length() - 6).replaceAll("/", ".");
                     if (checkExistence(className)) {
                         LOG.warn("The same plugin {} already exists", className);
@@ -208,7 +210,7 @@ public final class ShenyuPluginLoader extends ClassLoader implements Closeable {
             JarEntry jarEntry;
             while (Objects.nonNull(jarEntry = jarInputStream.getNextJarEntry())) {
                 String entryName = jarEntry.getName();
-                if (!jarEntry.isDirectory() && entryName.endsWith(".class") && !entryName.contains("$")) {
+                if (!jarEntry.isDirectory() && entryName.endsWith(CLASS_SUFFIX) && !entryName.contains("$") && !PluginJarParser.isModuleDescriptor(entryName)) {
                     String className = jarEntry.getName().substring(0, entryName.length() - 6).replaceAll("/", ".");
                     try (ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
                         int data;
@@ -366,7 +368,7 @@ public final class ShenyuPluginLoader extends ClassLoader implements Closeable {
     }
 
     private String classNameToPath(final String className) {
-        return String.join("", className.replace(".", "/"), ".class");
+        return String.join("", className.replace(".", "/"), CLASS_SUFFIX);
     }
 
     private void definePackageInternal(final String packageName, final Manifest manifest) {
