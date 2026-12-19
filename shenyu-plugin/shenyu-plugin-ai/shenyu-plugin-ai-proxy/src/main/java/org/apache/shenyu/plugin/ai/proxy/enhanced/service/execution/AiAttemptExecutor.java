@@ -20,6 +20,8 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiAttemptRoute;
+import org.apache.shenyu.common.metrics.AiBoundedText;
+import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptEvent;
@@ -29,6 +31,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiObservat
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiUpstreamBodyObserver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOutcome;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOutcome.Decision;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptPlan;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.planning.AiPreparedExchange;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import reactor.core.publisher.Mono;
@@ -56,8 +59,35 @@ public final class AiAttemptExecutor {
     }
 
     public Mono<AiAttemptOutcome> execute(final AiExecutionState.AttemptLifecycle lifecycle,
-                                   final AiPreparedExchange prepared,
-                                   final int attemptIndex, final AiProxyAttemptEvent.Phase phase,
+                                   final AiAttemptPlan plan, final int attemptIndex,
+                                   final AiAttemptResponseHandler responseHandler) {
+        return execute(lifecycle, plan.prepared(), attemptIndex, plan.phase(), plan.fallbackFacts(), responseHandler);
+    }
+
+    /**
+     * Execute an attempt that starts no fallback transition.
+     *
+     * <p>The fallback facts stay absent, so a caller that does not observe the transition
+     * yet keeps working against the executor.</p>
+     *
+     * @param lifecycle the attempt lifecycle
+     * @param prepared provider-ready exchange for this attempt
+     * @param attemptIndex the one-based attempt sequence
+     * @param phase primary, fallback or repair execution phase
+     * @param responseHandler the response handler
+     * @return the outcome of the attempt
+     */
+    public Mono<AiAttemptOutcome> execute(final AiExecutionState.AttemptLifecycle lifecycle,
+                                   final AiPreparedExchange prepared, final int attemptIndex,
+                                   final AiProxyAttemptEvent.Phase phase,
+                                   final AiAttemptResponseHandler responseHandler) {
+        return execute(lifecycle, prepared, attemptIndex, phase, null, responseHandler);
+    }
+
+    private Mono<AiAttemptOutcome> execute(final AiExecutionState.AttemptLifecycle lifecycle,
+                                   final AiPreparedExchange prepared, final int attemptIndex,
+                                   final AiProxyAttemptEvent.Phase phase,
+                                   final AiFallbackFacts fallbackFacts,
                                    final AiAttemptResponseHandler responseHandler) {
         Objects.requireNonNull(responseHandler, "responseHandler must not be null");
         return Mono.deferContextual(view -> {
@@ -86,6 +116,7 @@ public final class AiAttemptExecutor {
             AiRequestObservation.Attempt observation = lifecycle.observation().startAttempt(
                     target, attemptKind(phase, attemptIndex), new AiAttemptRoute(prepared.providerName(), prepared.clientProtocol(),
                             prepared.targetProtocol(), observedModel(prepared.requestedModel()), observedModel(prepared.selectedModel())), prepared.stream());
+            observation.fallbackFacts(fallbackFacts);
             // The span covers the whole upstream exchange, so it starts with the attempt and ends
             // where the attempt ends: when the upstream body was consumed.
             AiAttemptTracer.Trace trace = tracer.start(new AiAttemptIdentity(target, observation.number(),
@@ -147,8 +178,7 @@ public final class AiAttemptExecutor {
     }
 
     private static String observedModel(final String model) {
-        return Objects.isNull(model) || model.isBlank() || model.length() > 256 || !model.equals(model.strip())
-                || model.chars().anyMatch(Character::isISOControl) ? null : model;
+        return AiBoundedText.observedModel(model);
     }
 
 }

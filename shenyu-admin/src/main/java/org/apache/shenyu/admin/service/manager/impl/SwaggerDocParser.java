@@ -34,6 +34,7 @@ import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.enums.SwaggerVersion;
 import org.apache.shenyu.common.utils.GsonUtils;
 
+import java.net.URI;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -45,6 +46,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -66,6 +68,12 @@ public class SwaggerDocParser implements DocParser {
     private static final String SCHEMA = "schema";
 
     private static final String SCHEMA_REFERENCE = "$ref";
+
+    private static final String PARAMETERS = "parameters";
+
+    private static final String SWAGGER_PARAMETER_PREFIX = "/parameters/";
+
+    private static final Pattern INVALID_POINTER_ESCAPE = Pattern.compile("~(?![01])");
 
     private static final String SCHEMA_TYPE = "type";
 
@@ -211,7 +219,7 @@ public class SwaggerDocParser implements DocParser {
 
     protected void buildRequestParameterList(final DocItem docItem, final JsonObject docInfo,
                                            final JsonObject docRoot, final SwaggerVersion version) {
-        Optional<JsonArray> parametersOptional = Optional.ofNullable(docInfo.getAsJsonArray("parameters"));
+        Optional<JsonArray> parametersOptional = Optional.ofNullable(docInfo.getAsJsonArray(PARAMETERS));
         JsonArray parameters = parametersOptional.orElse(new JsonArray());
         List<DocParameter> docRequestParameterList = new ArrayList<>();
         Set<DocParameter> literalDottedParameters = new HashSet<>();
@@ -219,6 +227,9 @@ public class SwaggerDocParser implements DocParser {
         
         for (int i = 0; i < parameters.size(); i++) {
             JsonObject fieldJson = parameters.get(i).getAsJsonObject();
+            if (version == SwaggerVersion.V2 && fieldJson.has(SCHEMA_REFERENCE)) {
+                fieldJson = resolveSwaggerParameter(docRoot, fieldJson.get(SCHEMA_REFERENCE));
+            }
             JsonObject schema = fieldJson.getAsJsonObject(SCHEMA);
             
             JsonElement schemaType = Objects.isNull(schema) ? null : schema.get(SCHEMA_TYPE);
@@ -283,6 +294,41 @@ public class SwaggerDocParser implements DocParser {
         }
         docItem.setRequestParameters(requestParameterList);
         docItem.setRequestHeaders(docHeaderParameterList);
+    }
+
+    private String swaggerParameterKey(final JsonElement reference) {
+        if (!reference.isJsonPrimitive() || !reference.getAsString().startsWith("#")) {
+            throw new IllegalArgumentException("Expected a local Swagger 2 parameter reference");
+        }
+        String pointer = URI.create(reference.getAsString()).getFragment();
+        if (!pointer.startsWith(SWAGGER_PARAMETER_PREFIX)) {
+            throw new IllegalArgumentException("Expected a Swagger 2 reference under #/parameters/");
+        }
+        String token = pointer.substring(SWAGGER_PARAMETER_PREFIX.length());
+        if (token.contains(Constants.PATH_SEPARATOR) || INVALID_POINTER_ESCAPE.matcher(token).find()) {
+            throw new IllegalArgumentException("Invalid Swagger 2 parameter pointer");
+        }
+        // Decode ~1 first so that ~01 denotes the literal text ~1.
+        return token.replace("~1", Constants.PATH_SEPARATOR).replace("~0", "~");
+    }
+
+    private JsonObject resolveSwaggerParameter(final JsonObject document, final JsonElement reference) {
+        String key = swaggerParameterKey(reference);
+        JsonObject definitions = document.getAsJsonObject(PARAMETERS);
+        JsonElement target = Objects.isNull(definitions) ? null : definitions.get(key);
+        if (Objects.isNull(target) || !target.isJsonObject()) {
+            throw new IllegalArgumentException("Unresolved Swagger 2 parameter reference: " + reference);
+        }
+        JsonObject parameter = target.getAsJsonObject();
+        if (parameter.has(SCHEMA_REFERENCE) || !parameter.has("name") || parameter.get("name").isJsonNull()) {
+            throw new IllegalArgumentException("Expected a named Swagger 2 parameter at " + reference);
+        }
+        // Referenced bodies must not enter recursive schema expansion.
+        JsonElement location = parameter.get("in");
+        if (Objects.isNull(location) || "body".equals(location.getAsString()) || parameter.has(SCHEMA)) {
+            throw new IllegalArgumentException("Expected a non-body Swagger 2 parameter at " + reference);
+        }
+        return parameter;
     }
 
     private Optional<DocParameter> buildJsonRequestBody(final JsonObject requestBody, final JsonObject docRoot) {
