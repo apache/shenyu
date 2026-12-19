@@ -17,8 +17,11 @@
 
 package org.apache.shenyu.admin.listener;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.apache.shenyu.common.enums.ConfigGroupEnum;
+import org.apache.shenyu.admin.service.prompt.PromptRegistrySync;
 import org.apache.shenyu.admin.config.properties.ClusterProperties;
 import org.apache.shenyu.admin.mode.cluster.service.ClusterSelectMasterService;
 import org.apache.shenyu.admin.service.manager.LoadServiceDocEntry;
@@ -69,8 +72,21 @@ public class DataChangedEventDispatcher implements ApplicationListener<DataChang
     @Nullable
     private ClusterSelectMasterService shenyuClusterSelectMasterService;
 
+    private PromptRegistrySync promptRegistrySync;
+
     public DataChangedEventDispatcher(final ApplicationContext applicationContext) {
         this.applicationContext = applicationContext;
+    }
+
+
+    /**
+     * Connect the optional registry projection to configuration sync.
+     *
+     * @param promptRegistrySync server-owned release projection
+     */
+    @Autowired
+    public void setPromptRegistrySync(final PromptRegistrySync promptRegistrySync) {
+        this.promptRegistrySync = promptRegistrySync;
     }
 
     @Override
@@ -92,6 +108,9 @@ public class DataChangedEventDispatcher implements ApplicationListener<DataChang
 
     @SuppressWarnings("unchecked")
     private void dispatch(final DataChangedEvent event) {
+        if (Objects.nonNull(promptRegistrySync) && ConfigGroupEnum.PLUGIN == event.getGroupKey()) {
+            event.getSource().stream().map(PluginData.class::cast).forEach(promptRegistrySync::project);
+        }
         final boolean master = isMasterOrStandalone();
         if (!master) {
             forwardEventToMaster(event);
@@ -108,7 +127,7 @@ public class DataChangedEventDispatcher implements ApplicationListener<DataChang
                         ? ((java.util.Collection<?>) event.getSource()).size() : 1;
                 LOG.info("received DataChangedEvent, group={}, size={}, type={}",
                         event.getGroupKey(), size, event.getEventType());
-                if (LOG.isDebugEnabled()) {
+                if (LOG.isDebugEnabled() && ConfigGroupEnum.PLUGIN != event.getGroupKey()) {
                     LOG.debug("received DataChangedEvent payload: {}", JsonUtils.toJson(event));
                 }
                 switch (event.getGroupKey()) {

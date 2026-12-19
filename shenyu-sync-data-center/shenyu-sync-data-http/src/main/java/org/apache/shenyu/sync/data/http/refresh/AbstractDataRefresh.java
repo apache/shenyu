@@ -120,10 +120,8 @@ public abstract class AbstractDataRefresh<T> implements DataRefresh {
                 LOG.info("Get the same config, the [{}] config cache will not be updated, md5:{}", groupEnum, oldVal.getMd5());
                 return oldVal;
             }
-            // the md5 already differs, so the content changed; both timestamps come from the
-            // admin side, and an older one (several admin instances, admin clock step) must
-            // not block the fresher content from being applied
-            LOG.info("update {} config: {}", groupEnum, newVal);
+            // Different Admin instances can report an older timestamp for newer content.
+            LOG.info("update {} configuration, md5: {}", groupEnum, newVal.getMd5());
             holder.result = true;
             return newVal;
         });

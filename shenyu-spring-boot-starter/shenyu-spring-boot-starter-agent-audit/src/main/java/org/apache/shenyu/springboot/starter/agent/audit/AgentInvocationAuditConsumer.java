@@ -87,6 +87,8 @@ public interface AgentInvocationAuditConsumer {
      */
     private static String optionalPrefix(final AgentInvocationAuditEvent event) {
         final StringBuilder prefix = new StringBuilder();
+        event.getPromptId().ifPresent(id -> prefix.append("promptId=").append(id).append(' '));
+        event.getPromptVersion().ifPresent(version -> prefix.append("promptVersion=").append(version).append(' '));
         event.getRetryCount().ifPresent(count -> prefix.append("retryCount=").append(count).append(' '));
         event.getTiming().ifPresent(timing -> {
             if (Objects.nonNull(timing.headersMillis())) {

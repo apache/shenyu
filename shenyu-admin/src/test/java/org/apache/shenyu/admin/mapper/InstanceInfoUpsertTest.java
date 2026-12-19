@@ -201,8 +201,9 @@ public final class InstanceInfoUpsertTest {
     }
 
     @Test
-    void migrationRetainsLatestCompleteRowsAndRejectsDuplicates() {
+    void migrationRetainsLatestCompleteRowsAndRejectsDuplicates() throws Exception {
         jdbc.execute("ALTER TABLE instance_info DROP CONSTRAINT uk_instance_info_identity");
+        H2UpgradeResources.create(jdbc);
         jdbc.execute("CREATE TABLE selector (loged INT)");
         jdbc.execute("CREATE TABLE rule (loged INT, handle VARCHAR(1024))");
         jdbc.execute("CREATE TABLE dashboard_user (id VARCHAR(128))");

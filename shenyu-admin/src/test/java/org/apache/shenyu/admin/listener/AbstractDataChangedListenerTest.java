@@ -56,6 +56,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -159,6 +160,43 @@ public final class AbstractDataChangedListenerTest {
 
         // clear first
         listener.getCache().clear();
+    }
+
+    @Test
+    void changedPluginBatchesAdvanceTheGatewayCursorAndOlderReadsCannotReplaceThem() throws Exception {
+        String namespace = "fast-releases";
+        String key = HttpLongPollingDataChangedListener.buildCacheKey(namespace, ConfigGroupEnum.PLUGIN.name());
+        final long previousTime = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(1);
+        listener.getCache().put(key, new ConfigDataCache(key, "[]", "initial", previousTime, namespace));
+        CountDownLatch olderRead = new CountDownLatch(1);
+        CountDownLatch releaseRead = new CountDownLatch(1);
+        when(namespacePluginService.listAll(namespace)).thenAnswer(invocation -> {
+            olderRead.countDown();
+            assertTrue(releaseRead.await(5, TimeUnit.SECONDS));
+            return List.of(PluginData.builder().name("stale").namespaceId(namespace).build());
+        });
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            final Future<?> older = pool.submit(() -> listener.updatePluginCache(namespace));
+            assertTrue(olderRead.await(5, TimeUnit.SECONDS));
+            int changes = 16;
+            IntStream.range(0, changes).forEach(index -> listener.updateCache(ConfigGroupEnum.PLUGIN,
+                    () -> List.of(PluginData.builder().name("plugin-" + index).namespaceId(namespace).build()), namespace));
+            ConfigDataCache published = listener.getCache().get(key);
+            assertEquals(previousTime + changes, published.getLastModifyTime());
+            releaseRead.countDown();
+            older.get(5, TimeUnit.SECONDS);
+            assertSame(published, listener.getCache().get(key));
+
+            listener.updateCache(ConfigGroupEnum.PLUGIN, List::of, namespace);
+            ConfigDataCache empty = listener.getCache().get(key);
+            assertEquals(previousTime + changes + 1, empty.getLastModifyTime());
+            listener.updateCache(ConfigGroupEnum.PLUGIN, List::of, namespace);
+            assertSame(empty, listener.getCache().get(key));
+        } finally {
+            releaseRead.countDown();
+            pool.shutdownNow();
+        }
     }
 
     @Test

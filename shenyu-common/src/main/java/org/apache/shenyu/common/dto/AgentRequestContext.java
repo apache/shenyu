@@ -53,7 +53,7 @@ public final class AgentRequestContext {
 
     private final String sessionId;
 
-    private final String apiKeyId;
+    private final AuditReferences audit;
 
     public AgentRequestContext(final String requestId, final String trafficType, final String selectorId, final String ruleId) {
         this(requestId, trafficType, selectorId, ruleId, null, null, null, null, null, null, null);
@@ -62,12 +62,12 @@ public final class AgentRequestContext {
     public AgentRequestContext(final String requestId, final String trafficType, final String selectorId, final String ruleId,
                                final Long configurationVersion, final String tenant, final String subject, final String target,
                                final String operation, final String protocolVersion, final String sessionId) {
-        this(requestId, trafficType, selectorId, ruleId, configurationVersion, tenant, subject, target, operation, protocolVersion, sessionId, null);
+        this(requestId, trafficType, selectorId, ruleId, configurationVersion, tenant, subject, target, operation, protocolVersion, sessionId, AuditReferences.EMPTY);
     }
 
     private AgentRequestContext(final String requestId, final String trafficType, final String selectorId, final String ruleId,
                                 final Long configurationVersion, final String tenant, final String subject, final String target,
-                                final String operation, final String protocolVersion, final String sessionId, final String apiKeyId) {
+                                final String operation, final String protocolVersion, final String sessionId, final AuditReferences audit) {
         this.requestId = Objects.requireNonNull(requestId, "requestId");
         this.trafficType = Objects.requireNonNull(trafficType, "trafficType");
         this.selectorId = selectorId;
@@ -79,30 +79,43 @@ public final class AgentRequestContext {
         this.operation = operation;
         this.protocolVersion = protocolVersion;
         this.sessionId = sessionId;
-        this.apiKeyId = apiKeyId;
+        this.audit = audit;
     }
 
     public AgentRequestContext withIdentity(final String trustedTenant, final String trustedSubject) {
         return new AgentRequestContext(requestId, trafficType, selectorId, ruleId, configurationVersion, trustedTenant, trustedSubject,
-                target, operation, protocolVersion, sessionId, apiKeyId);
+                target, operation, protocolVersion, sessionId, audit);
     }
 
     public AgentRequestContext withTarget(final String resolvedTarget, final String resolvedOperation, final String resolvedProtocolVersion) {
         return new AgentRequestContext(requestId, trafficType, selectorId, ruleId, configurationVersion, tenant, subject,
-                resolvedTarget, resolvedOperation, resolvedProtocolVersion, sessionId, apiKeyId);
+                resolvedTarget, resolvedOperation, resolvedProtocolVersion, sessionId, audit);
     }
 
     public AgentRequestContext withConfigurationVersion(final long version) {
-        return new AgentRequestContext(requestId, trafficType, selectorId, ruleId, version, tenant, subject, target, operation, protocolVersion, sessionId, apiKeyId);
+        return new AgentRequestContext(requestId, trafficType, selectorId, ruleId, version, tenant, subject, target, operation, protocolVersion, sessionId, audit);
     }
 
     public AgentRequestContext withApiKeyId(final String internalId) {
         return new AgentRequestContext(requestId, trafficType, selectorId, ruleId, configurationVersion, tenant, subject,
-                target, operation, protocolVersion, sessionId, internalId);
+                target, operation, protocolVersion, sessionId, new AuditReferences(internalId, audit.promptId(), audit.promptVersion()));
+    }
+
+    public AgentRequestContext withPromptRevision(final String id, final String version) {
+        return new AgentRequestContext(requestId, trafficType, selectorId, ruleId, configurationVersion, tenant, subject,
+                target, operation, protocolVersion, sessionId, new AuditReferences(audit.apiKeyId(), id, version));
+    }
+
+    public String getPromptId() {
+        return audit.promptId();
+    }
+
+    public String getPromptVersion() {
+        return audit.promptVersion();
     }
 
     public String getApiKeyId() {
-        return apiKeyId;
+        return audit.apiKeyId();
     }
 
     public String getRequestId() {
@@ -147,5 +160,10 @@ public final class AgentRequestContext {
 
     public String getSessionId() {
         return sessionId;
+    }
+
+    private record AuditReferences(String apiKeyId, String promptId, String promptVersion) {
+
+        private static final AuditReferences EMPTY = new AuditReferences(null, null, null);
     }
 }
