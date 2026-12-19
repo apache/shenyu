@@ -27,6 +27,8 @@ import java.util.stream.Collectors;
 /** Immutable deployment-owned routes; hostname targets fail closed until approved. */
 final class RemoteTransportRouteSet {
 
+    private static final int MAX_ROUTE_DECLARATION_LENGTH = 2048;
+
     private final Map<URI, RemoteTransportRoute> routes;
 
     private RemoteTransportRouteSet(final Map<URI, RemoteTransportRoute> routes) {
@@ -49,7 +51,7 @@ final class RemoteTransportRouteSet {
     }
 
     private static RemoteTransportRoute parseRoute(final String declaration) {
-        if (Objects.isNull(declaration) || declaration.length() > 2048) {
+        if (Objects.isNull(declaration) || declaration.length() > MAX_ROUTE_DECLARATION_LENGTH) {
             throw new IllegalArgumentException("Invalid controlled MCP route");
         }
         int separator = declaration.lastIndexOf('=');

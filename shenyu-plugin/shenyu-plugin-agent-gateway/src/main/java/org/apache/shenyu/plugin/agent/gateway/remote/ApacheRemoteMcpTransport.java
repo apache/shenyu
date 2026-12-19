@@ -64,6 +64,16 @@ final class ApacheRemoteMcpTransport implements AutoCloseable {
 
     private static final int MAX_POOL = 8;
 
+    private static final int CONNECT_TIMEOUT_MILLIS = 2000;
+
+    private static final int SOCKET_BUFFER_BYTES = 8192;
+
+    private static final int CONNECTION_TTL_SECONDS = 30;
+
+    private static final int RESPONSE_BUFFER_BYTES = 4096;
+
+    private static final int MAX_RESPONSE_BODY_BYTES = 8192;
+
     private final ConnectingIOReactor reactor;
 
     private final PoolingNHttpClientConnectionManager connections;
@@ -87,11 +97,11 @@ final class ApacheRemoteMcpTransport implements AutoCloseable {
         try {
             IOReactorConfig reactorConfig = IOReactorConfig.custom()
                     .setIoThreadCount(1)
-                    .setConnectTimeout(2000)
+                    .setConnectTimeout(CONNECT_TIMEOUT_MILLIS)
                     .setTcpNoDelay(true)
                     .setSoKeepAlive(true)
-                    .setSndBufSize(8192)
-                    .setRcvBufSize(8192)
+                    .setSndBufSize(SOCKET_BUFFER_BYTES)
+                    .setRcvBufSize(SOCKET_BUFFER_BYTES)
                     .build();
             ConnectingIOReactor reactor = new DefaultConnectingIOReactor(reactorConfig, task -> {
                 Thread thread = new Thread(task, "shenyu-agent-mcp-transport");
@@ -103,14 +113,15 @@ final class ApacheRemoteMcpTransport implements AutoCloseable {
                     .register("http", NoopIOSessionStrategy.INSTANCE)
                     .build();
             PoolingNHttpClientConnectionManager connections = new PoolingNHttpClientConnectionManager(
-                    reactor, ManagedNHttpClientConnectionFactory.INSTANCE, strategies, new FixedAddressResolver(route), 30, TimeUnit.SECONDS);
+                    reactor, ManagedNHttpClientConnectionFactory.INSTANCE, strategies, new FixedAddressResolver(route),
+                    CONNECTION_TTL_SECONDS, TimeUnit.SECONDS);
             connections.setMaxTotal(MAX_POOL);
             connections.setDefaultMaxPerRoute(MAX_POOL);
             CloseableHttpAsyncClient client = HttpAsyncClientBuilder.create()
                     .setConnectionManager(connections)
                     .setMaxConnTotal(MAX_POOL)
                     .setMaxConnPerRoute(MAX_POOL)
-                    .setConnectionTimeToLive(30, TimeUnit.SECONDS)
+                    .setConnectionTimeToLive(CONNECTION_TTL_SECONDS, TimeUnit.SECONDS)
                     .setRedirectStrategy(new NeverRedirectStrategy())
                     .disableConnectionState()
                     .disableCookieManagement()
@@ -286,10 +297,8 @@ final class ApacheRemoteMcpTransport implements AutoCloseable {
         }
     }
 
-    /** Bounded response consumer retaining only headers and at most 8 KiB of body. */
+    /** Bounded response consumer retaining only headers and at most the configured body limit. */
     private static final class BoundedResponseConsumer implements HttpAsyncResponseConsumer<ApacheRemoteHttpResponse> {
-
-        private static final int LIMIT = 8192;
 
         private final ByteArrayOutputStream body = new ByteArrayOutputStream();
 
@@ -308,10 +317,10 @@ final class ApacheRemoteMcpTransport implements AutoCloseable {
 
         @Override
         public void consumeContent(final org.apache.http.nio.ContentDecoder decoder, final IOControl ioControl) throws IOException {
-            ByteBuffer buffer = ByteBuffer.allocate(4096);
+            ByteBuffer buffer = ByteBuffer.allocate(RESPONSE_BUFFER_BYTES);
             int count;
             while ((count = decoder.read(buffer)) > 0) {
-                if (body.size() + count > LIMIT) {
+                if (body.size() + count > MAX_RESPONSE_BODY_BYTES) {
                     throw new IOException("Response byte limit");
                 }
                 buffer.flip();

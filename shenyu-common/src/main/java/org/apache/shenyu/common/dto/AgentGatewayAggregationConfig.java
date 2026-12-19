@@ -33,6 +33,10 @@ import java.util.Set;
 /** Strict, secret-free configuration shared by Admin and gateway. */
 public record AgentGatewayAggregationConfig(String revision, List<Server> servers, AgentGatewayAdmissionConfig admission) {
 
+    private static final int MAX_PORT = 65535;
+
+    private static final int MAX_HOST_LENGTH = 253;
+
     private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
@@ -130,9 +134,9 @@ public record AgentGatewayAggregationConfig(String revision, List<Server> server
     public static void validateFixedEndpoint(final URI endpoint) {
         if (Objects.isNull(endpoint) || Objects.isNull(endpoint.getHost()) || !literalIpv4(endpoint.getHost())
                 || !("https".equals(endpoint.getScheme()) || "http".equals(endpoint.getScheme()) && "127.0.0.1".equals(endpoint.getHost()))
-                || endpoint.getPort() < 1 || endpoint.getPort() > 65535 || Objects.nonNull(endpoint.getRawUserInfo())
+                || endpoint.getPort() < 1 || endpoint.getPort() > MAX_PORT || Objects.nonNull(endpoint.getRawUserInfo())
                 || Objects.nonNull(endpoint.getRawQuery()) || Objects.nonNull(endpoint.getRawFragment())
-                || !endpoint.normalize().equals(endpoint) || !endpoint.getRawPath().matches("/(?:[A-Za-z0-9._~-]+/)*[A-Za-z0-9._~-]+")) {
+                || !endpoint.normalize().equals(endpoint)) {
             throw new IllegalArgumentException("Invalid fixed-IP MCP Server endpoint");
         }
         validatePath(endpoint);
@@ -148,8 +152,8 @@ public record AgentGatewayAggregationConfig(String revision, List<Server> server
 
     private static void validateHttpsHostnameShape(final URI endpoint) {
         if (Objects.isNull(endpoint) || Objects.isNull(endpoint.getHost()) || !endpoint.getHost().matches("(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.){0,5}[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-                || endpoint.getHost().length() > 253 || !"https".equals(endpoint.getScheme())
-                || endpoint.getPort() < 1 || endpoint.getPort() > 65535 || Objects.nonNull(endpoint.getRawUserInfo())
+                || endpoint.getHost().length() > MAX_HOST_LENGTH || !"https".equals(endpoint.getScheme())
+                || endpoint.getPort() < 1 || endpoint.getPort() > MAX_PORT || Objects.nonNull(endpoint.getRawUserInfo())
                 || Objects.nonNull(endpoint.getRawQuery()) || Objects.nonNull(endpoint.getRawFragment())
                 || !endpoint.normalize().equals(endpoint)) {
             throw new IllegalArgumentException("Invalid controlled HTTPS hostname endpoint");
