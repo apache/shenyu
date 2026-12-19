@@ -320,8 +320,8 @@ public final class NamespaceScopedPermissionIntegrationTest extends AbstractSpri
     }
 
     /**
-     * The behavior that existed before namespace roles: every id is authorized, then the objects outside the
-     * namespace named by the request are skipped, except by the selector delete, which ignores that namespace.
+     * Namespace-scoped batch semantics: the permission check covers the objects of the namespace named by
+     * the request, and every batch operation skips the objects outside that namespace.
      */
     private void assertBatchAcrossNamespacesOnlyTouchesTheRequestedNamespace(final String token) throws Exception {
         final String selectorA = createSelector(adminToken, NAMESPACE_A, dividePluginId);
@@ -340,7 +340,7 @@ public final class NamespaceScopedPermissionIntegrationTest extends AbstractSpri
         assertTrue(exists("rule", ruleB));
         assertEquals(CommonErrorCode.SUCCESSFUL, send(token, HttpMethod.DELETE, "/selector/batch", batch(NAMESPACE_A, null, selectorA, selectorB)));
         assertFalse(exists("selector", selectorA));
-        assertFalse(exists("selector", selectorB));
+        assertTrue(exists("selector", selectorB));
     }
 
     private String createSelector(final String token, final String namespace, final String pluginId) throws Exception {
