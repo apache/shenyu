@@ -18,8 +18,8 @@ The deadline ownership of #8121 / #7931 is reused rather than a second deadline
 introduced. The shared contracts only record what the deadline owner decided;
 they add no budget policy and change no attempt decision.
 
-The draft retains audit schema version 2 while adding optional fields, for the
-same reason as in `ai-proxy-retry-count` and `ai-proxy-budget-facts`: the
+The specification retains audit schema version 2 while adding optional fields,
+for the same reason as in `ai-proxy-retry-count` and `ai-proxy-budget-facts`: the
 version is shared by AI and MCP terminal records, so a version bump would also
 affect MCP records. Audit records are backward compatible, and a consumer that
 does not know a field does not read it, so the version is deliberately left
@@ -70,9 +70,10 @@ what it observed.
 An attempt MUST report the remaining budget observed at the decision that
 admitted it.
 
-The attempt failed, was cancelled or never received a byte, the admission
-already happened, so the attempt still reports the budget it was admitted
-against. A failure does not erase the budget the attempt was admitted against.
+The attempt may have failed, been cancelled or never received a byte, but the
+admission already happened, so the attempt still reports the budget it was
+admitted against. A failure does not erase the budget the attempt was admitted
+against.
 
 ### Requirement: The logical request reports the budget of the most recent decision
 
@@ -84,12 +85,19 @@ one remaining budget for the request instead of correlating it across the
 attempt records. The attempt records keep the remaining budget each of them
 was admitted against, so the two views are consistent rather than conflicting.
 
-### Requirement: A remaining budget rounds up to the millisecond it is alive
+### Requirement: A remaining budget reports at least one millisecond while it is alive
 
 The remaining budget MUST be reported in milliseconds. A deadline that has not
 passed MUST NOT be reported as a remaining budget of zero, because zero means
 the deadline had already passed. A deadline that is still alive but has less
 than a millisecond left MUST be reported as one millisecond.
+
+The conversion from the deadline's precision to milliseconds truncates, the
+same way the effective request budget converts its own duration, so a
+remaining budget never reports more than the deadline actually has left. The
+single exception is a deadline that is alive but has less than a millisecond
+left, which is reported as one millisecond rather than as zero, because zero
+would claim that the deadline had passed.
 
 A remaining budget of zero is the encoding of a deadline that had passed at the
 moment it was observed, and it is a distinct value from an absent remaining
