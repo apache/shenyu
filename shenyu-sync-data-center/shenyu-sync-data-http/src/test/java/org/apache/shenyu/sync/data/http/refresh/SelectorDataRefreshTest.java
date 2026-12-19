@@ -136,12 +136,14 @@ public final class SelectorDataRefreshTest {
         assertTrue(factory.executor(snapshot("first", 1, List.of(removed, kept))));
         assertTrue(factory.executor(snapshot("second", 2, List.of(kept))));
         assertFalse(factory.executor(snapshot("second", 3, List.of(kept))));
-        assertFalse(factory.executor(snapshot("older", 1, List.of(removed))));
+        // Different Admin clocks can make changed content look older.
+        assertTrue(factory.executor(snapshot("replacement", 1, List.of(removed))));
         assertTrue(factory.executor(snapshot("empty", 4, List.of())));
 
         final InOrder order = inOrder(subscriber);
         order.verify(subscriber).applySelectorDataSnapshot(namespace, List.of(removed, kept));
         order.verify(subscriber).applySelectorDataSnapshot(namespace, List.of(kept));
+        order.verify(subscriber).applySelectorDataSnapshot(namespace, List.of(removed));
         order.verify(subscriber).applySelectorDataSnapshot(namespace, List.of());
         verifyNoMoreInteractions(subscriber);
     }
@@ -185,7 +187,9 @@ public final class SelectorDataRefreshTest {
         assertThat(active, is(List.of(kept, selector("added", namespace))));
         assertThat(refresh.cacheConfigData().getMd5(), is("mixed"));
         assertFalse(refresh.refresh(mixed));
-        assertFalse(refresh.refresh(snapshot("stale", 1, List.of(removed))));
+        assertTrue(refresh.refresh(snapshot("replacement", 1, List.of(removed))));
+        assertThat(active, is(List.of(removed)));
+        assertThat(refresh.cacheConfigData().getMd5(), is("replacement"));
     }
 
     @Test
