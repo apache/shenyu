@@ -23,6 +23,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
 import org.apache.shenyu.admin.mapper.PluginMapper;
+import org.apache.shenyu.admin.mapper.SelectorMapper;
 import org.apache.shenyu.admin.model.dto.DiscoveryUpstreamDTO;
 import org.apache.shenyu.admin.model.dto.RuleConditionDTO;
 import org.apache.shenyu.admin.model.dto.RuleDTO;
@@ -65,6 +66,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -120,6 +122,9 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
 
     @Resource
     private PluginMapper pluginMapper;
+
+    @Resource
+    private SelectorMapper selectorMapper;
 
     @Resource
     private NamespacePluginRelMapper namespacePluginRelMapper;
@@ -229,7 +234,7 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
             return "";
         }
         String pluginName = PluginNameAdapter.rpcTypeAdapter(rpcType());
-        SelectorDO selectorDO = selectorService.findByNameAndPluginNameAndNamespaceIdForUpdate(selectorName, pluginName, namespaceId);
+        SelectorDO selectorDO = selectorMapper.findByNameAndPluginNameAndNamespaceIdForUpdate(selectorName, pluginName, namespaceId);
         LOG.info("selector info params: selectorName: {}, pluginName: {}, namespaceId: {}, selectorDO info: {}.",
                 selectorName, pluginName, namespaceId, selectorDO);
         if (Objects.isNull(selectorDO)) {
@@ -243,6 +248,10 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
                 .filter(dto -> Objects.nonNull(dto.getPort()) && StringUtils.isNotBlank(dto.getHost()))
                 .collect(Collectors.toList());
         validUriList.forEach(uri -> registrationFencingGuard.assertLegacyUriWrite(selectorDO.getId(), uri.getHost(), uri.getPort()));
+        if (CollectionUtils.isEmpty(validUriList)
+                || Objects.isNull(discoveryService.registerDefaultDiscovery(selectorDO.getId(), pluginName, namespaceId))) {
+            return ShenyuResultMessage.SUCCESS;
+        }
         String handler = buildHandle(validUriList, selectorDO);
         if (Objects.nonNull(handler)) {
             selectorDO.setHandle(handler);
@@ -251,6 +260,7 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
             // update db
             selectorService.updateSelectiveForRegistration(selectorDO);
             // publish change event.
+            eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.SELECTOR, DataEventTypeEnum.UPDATE, Collections.singletonList(selectorData)));
         }
         // A new fenced session must re-claim an existing address and clear a prior drain,
         // even when the selector handle is otherwise unchanged.
@@ -422,8 +432,20 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
             // while heartbeats alone can never do so (#8042)
             discoveryUpstreamService.markReadyBySelectorIdAndUrl(selectorDO.getId(), discoveryUpstreamDTO.getUrl());
         }
-        DiscoverySyncData discoverySyncData = fetch(selectorDO.getId(), selectorDO.getSelectorName(), pluginName, selectorDO.getNamespaceId());
-        eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.DISCOVER_UPSTREAM, DataEventTypeEnum.UPDATE, Collections.singletonList(discoverySyncData)));
+        Runnable publish = () -> {
+            DiscoverySyncData discoverySyncData = fetch(selectorDO.getId(), selectorDO.getSelectorName(), pluginName, selectorDO.getNamespaceId());
+            eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.DISCOVER_UPSTREAM, DataEventTypeEnum.UPDATE, Collections.singletonList(discoverySyncData)));
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    publish.run();
+                }
+            });
+        } else {
+            publish.run();
+        }
     }
 
     protected DiscoverySyncData fetch(final String selectorId, final String selectorName, final String pluginName, final String namespaceId) {
