@@ -28,6 +28,7 @@ import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.RequestUrlUtils;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.LoadbalancerUtils;
+import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.apache.shenyu.plugin.base.utils.UpstreamAttemptOwner;
 import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.apache.shenyu.plugin.httpclient.exception.ShenyuTimeoutException;
@@ -117,23 +118,11 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
     Mono<R> executeFailover(final Mono<R> clientResponse, final ServerWebExchange exchange, final Duration duration,
                            final int retryTimes, final Duration backoff, final Predicate<Throwable> retryFilter) {
         final Set<URI> exclude = new HashSet<>(Collections.singletonList(Objects.requireNonNull(exchange.getAttribute(Constants.HTTP_URI))));
-        final UpstreamAttemptOwner owner = exchange.getAttribute(UpstreamAttemptOwner.ATTRIBUTE);
         // a gateway-local rejection (e.g. the request-body limit) is not an upstream
         // failure: failover must not consume a retry on it and the exhausted-retries
         // mapping must not replace it with a 503 that would count toward the breaker
         final Predicate<Throwable> retryable = th -> !(th instanceof ShenyuLocalRejectException) && retryFilter.test(th);
-        Mono<R> result = rememberPrimaryFailure(clientResponse, exchange);
-        if (Objects.nonNull(owner)) {
-            // Bind the release to the initial attempt itself, not to the composed failover chain:
-            // onErrorResume below consumes the initial error, so a chain-level doFinally would only
-            // run after the retry finished and would keep A reserved through the backoff (#8158).
-            final Upstream initial = owner.current();
-            result = result.doFinally(signal -> {
-                if (signal != SignalType.ON_COMPLETE) {
-                    owner.release(initial);
-                }
-            });
-        }
+        Mono<R> result = trackInitialAttempt(clientResponse, exchange);
         for (int i = 0; i < retryTimes; i++) {
             result = result.onErrorResume(retryable, th -> backoff.isZero()
                     ? resend(exchange, duration, exclude)
@@ -155,15 +144,27 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
         return mapFailoverErrors(Mono.defer(() -> {
             final Set<URI> exclude = new HashSet<>(Collections.singletonList(Objects.requireNonNull(exchange.getAttribute(Constants.HTTP_URI))));
             final AtomicBoolean firstAttempt = new AtomicBoolean(true);
-            final Mono<R> primary = rememberPrimaryFailure(clientResponse, exchange);
-            return Mono.defer(() -> firstAttempt.compareAndSet(true, false) ? primary : resend(exchange, duration, exclude))
+            final Mono<R> initial = trackInitialAttempt(clientResponse, exchange);
+            return Mono.defer(() -> firstAttempt.compareAndSet(true, false) ? initial : resend(exchange, duration, exclude))
                     .retryWhen(retry);
         }));
     }
 
-    private Mono<R> rememberPrimaryFailure(final Mono<R> primary, final ServerWebExchange exchange) {
-        return primary.doOnError(error -> exchange.getAttributes().put(UpstreamCircuitBreaker.INITIAL_FAILOVER_LOCAL_REJECTION,
+    private Mono<R> trackInitialAttempt(final Mono<R> response, final ServerWebExchange exchange) {
+        final Mono<R> primary = response.doOnError(error -> exchange.getAttributes().put(UpstreamCircuitBreaker.INITIAL_FAILOVER_LOCAL_REJECTION,
                 UpstreamCircuitBreaker.isLocalReject(error)));
+        final UpstreamAttemptOwner owner = exchange.getAttribute(UpstreamAttemptOwner.ATTRIBUTE);
+        if (Objects.isNull(owner)) {
+            return primary;
+        }
+        // Release a failed attempt before waiting for a retry (#8158). A successful response
+        // stays reserved until its body finishes. A late callback must not release the standby.
+        final Upstream initial = owner.current();
+        return primary.doFinally(signal -> {
+            if (signal != SignalType.ON_COMPLETE) {
+                owner.release(initial);
+            }
+        });
     }
 
     private Mono<R> mapFailoverErrors(final Mono<R> response) {
@@ -205,6 +206,10 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             // selecting and reserving the next one. The release is idempotent with the failure
             // callback that may run just after this method starts (#8158).
             owner.releaseCurrent();
+        }
+        SharedHttpRequestDeadline shared = exchange.getAttribute(SharedHttpRequestDeadline.ATTRIBUTE);
+        if (Objects.nonNull(shared) && shared.expired()) {
+            return Mono.error(new SharedHttpRequestDeadline.Expired());
         }
         final String selectorId = exchange.getAttribute(Constants.DIVIDE_SELECTOR_ID);
         final String loadBalance = exchange.getAttribute(Constants.LOAD_BALANCE);

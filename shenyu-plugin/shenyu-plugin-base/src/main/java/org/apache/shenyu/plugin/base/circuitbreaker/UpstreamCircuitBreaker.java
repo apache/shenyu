@@ -21,11 +21,15 @@ import org.apache.shenyu.loadbalancer.entity.Upstream;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * A lightweight built-in circuit breaker for divide/http proxy upstreams.
@@ -248,11 +252,32 @@ public final class UpstreamCircuitBreaker {
     }
 
     /**
+     * Evict breaker state for upstreams of {@code selectorId} that are absent from {@code activeUpstreams}.
+     *
+     * @param selectorId selector identifier
+     * @param activeUpstreams current active upstreams for the selector (empty or null evicts all for the selector)
+     */
+    public void evictRemoved(final String selectorId, final List<Upstream> activeUpstreams) {
+        if (Objects.isNull(selectorId) || selectorId.isEmpty() || this.breakers.isEmpty()) {
+            return;
+        }
+        String prefix = selectorId + ":";
+        Set<String> activeKeys = Objects.isNull(activeUpstreams) || activeUpstreams.isEmpty()
+                ? Collections.emptySet()
+                : activeUpstreams.stream()
+                        .filter(Objects::nonNull)
+                        .map(upstream -> buildKey(selectorId, upstream))
+                        .collect(Collectors.toSet());
+        this.breakers.keySet().removeIf(key -> key.startsWith(prefix) && !activeKeys.contains(key));
+    }
+
+    /**
      * Whether an attempt was rejected by the gateway before contacting the upstream.
      * @param error the attempt failure
      * @return true for explicitly marked gateway rejections
      */
     public static boolean isLocalReject(final Throwable error) {
+        // A 408 from an exhausted upstream timeout still counts as a failure.
         return error instanceof ShenyuLocalRejectException || LocalPoolRejectionException.isLocalRejection(error);
     }
 

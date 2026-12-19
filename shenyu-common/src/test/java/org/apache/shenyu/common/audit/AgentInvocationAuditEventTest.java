@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.common.audit;
 
+import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -60,5 +61,19 @@ class AgentInvocationAuditEventTest {
                 .requestId("x".repeat(257)).outcome("SUCCESS").build());
         assertThrows(IllegalArgumentException.class, () -> AgentInvocationAuditEvent.attempt(0)
                 .requestId("request").outcome("FAILED").build());
+    }
+
+    @Test
+    void onlyAttemptRecordsMayCarryTheFallbackTransition() {
+        final AiFallbackFacts facts = new AiFallbackFacts("openai", "gpt-4", "anthropic", "claude",
+                AiFallbackFacts.Reason.UPSTREAM_STATUS);
+        assertThrows(IllegalArgumentException.class, () -> AgentInvocationAuditEvent.logical()
+                .requestId("logical").outcome("SUCCESS").fallbackFacts(facts).build());
+        assertThrows(IllegalArgumentException.class, () -> AgentInvocationAuditEvent.governance()
+                .requestId("governance").outcome("ALLOW").fallbackFacts(facts).build());
+
+        final AgentInvocationAuditEvent attempt = AgentInvocationAuditEvent.attempt(1)
+                .requestId("attempt").outcome("FAILED").fallbackFacts(facts).build();
+        assertEquals(facts, attempt.getFallbackFacts().orElseThrow());
     }
 }
