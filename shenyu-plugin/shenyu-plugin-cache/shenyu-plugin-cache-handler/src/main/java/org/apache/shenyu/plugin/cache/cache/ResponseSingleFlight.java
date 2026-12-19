@@ -27,6 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 /**
  * Coalesces concurrent cache misses for one key into a single upstream fill on this gateway instance.
@@ -143,17 +144,73 @@ public final class ResponseSingleFlight {
      *
      * @param fill the owned fill
      * @param packet the encoded response, empty when the response cannot be reused
+     * @return true when this call claimed the fill with a packet that may be stored, false when the
+     *         packet is empty, the fill had already been released, or it had outlived the fill timeout
+     *         and its packet must no longer be stored
      */
-    public void complete(final Fill fill, final Optional<byte[]> packet) {
+    public boolean complete(final Fill fill, final Optional<byte[]> packet) {
+        return complete(fill, packet, Mono::empty);
+    }
+
+    /**
+     * Publish a reusable response packet and release the key, completing the cache write first.
+     *
+     * <p>The claim is atomic: only the first call takes effect, and a fill that outlived the fill
+     * timeout is expired, so {@code beforeNotify} does not run for it and its packet is not stored.
+     * Otherwise {@code beforeNotify} is subscribed after the claim and followers are notified only
+     * once it completes or fails. Waiting for completion, rather than merely starting the write,
+     * matters for asynchronous backends: a follower that cannot replay the packet, for example when
+     * it exceeds the sharing limit, fills the key itself and caches a fresher entry, and a leader
+     * store still in flight at that point could land afterwards and overwrite that entry. A failed
+     * store still notifies followers, so they can replay the packet or fill the key themselves.</p>
+     *
+     * @param fill the owned fill
+     * @param packet the encoded response, empty when the response cannot be reused
+     * @param beforeNotify subscribed once the fill is claimed; followers are notified after it terminates
+     * @return true when this call claimed the fill with a packet that may be stored, false when the
+     *         packet is empty, the fill had already been released, or it had outlived the fill timeout
+     *         and its packet must no longer be stored
+     */
+    public boolean complete(final Fill fill, final Optional<byte[]> packet, final Supplier<Mono<?>> beforeNotify) {
         if (!fill.finished.compareAndSet(false, true)) {
-            return;
+            return false;
         }
-        final Optional<byte[]> shared = maxResponseBytes <= 0
+        // A leader that outlived the fill timeout may have been superseded by a newer fill that already
+        // cached a fresher response, so its packet is dropped instead of rolling the entry back. The
+        // deadline is checked here as well as in expireStale(), which only runs when a later request
+        // reaches this coordinator.
+        final boolean expired = packet.isPresent()
+                && System.nanoTime() - fill.createdAtNanos > Duration.ofMillis(fillTimeoutMillis).toNanos();
+        final Optional<byte[]> shared = expired || maxResponseBytes <= 0
                 ? Optional.empty()
                 : packet.filter(bytes -> bytes.length <= maxResponseBytes);
-        // Publish before releasing the key so a request arriving in between still replays this fill.
-        fill.signal.tryEmitValue(shared);
-        fills.remove(fill.key, fill);
+        final AtomicBoolean notified = new AtomicBoolean();
+        final Runnable notify = () -> {
+            if (notified.compareAndSet(false, true)) {
+                // Publish before releasing the key so a request arriving in between still replays this fill.
+                fill.signal.tryEmitValue(shared);
+                fills.remove(fill.key, fill);
+            }
+        };
+        if (packet.isEmpty() || expired) {
+            notify.run();
+            return false;
+        }
+        try {
+            final Mono<?> pending = beforeNotify.get();
+            if (Objects.isNull(pending)) {
+                notify.run();
+                return false;
+            }
+            pending.doFinally(ignored -> notify.run())
+                    .subscribe(ignored -> { }, error -> { });
+        } catch (RuntimeException ex) {
+            // The store never started, so nothing may be stored: still notify followers so they can
+            // fill the key themselves, but report false as the javadoc promises.
+            notify.run();
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -203,9 +260,23 @@ public final class ResponseSingleFlight {
          * Publish a reusable response packet and release the key.
          *
          * @param packet the encoded response, empty when the response cannot be reused
+         * @return true when the packet may be stored, false when the packet is empty or this fill was
+         *         already released or expired and a newer fill may have cached a fresher response
          */
-        public void complete(final Optional<byte[]> packet) {
-            owner.complete(this, packet);
+        public boolean complete(final Optional<byte[]> packet) {
+            return owner.complete(this, packet);
+        }
+
+        /**
+         * Publish a reusable response packet and release the key, completing the cache write first.
+         *
+         * @param packet the encoded response, empty when the response cannot be reused
+         * @param beforeNotify subscribed once the fill is claimed; followers are notified after it terminates
+         * @return true when the packet may be stored, false when the packet is empty or this fill was
+         *         already released or expired and a newer fill may have cached a fresher response
+         */
+        public boolean complete(final Optional<byte[]> packet, final Supplier<Mono<?>> beforeNotify) {
+            return owner.complete(this, packet, beforeNotify);
         }
 
         /**

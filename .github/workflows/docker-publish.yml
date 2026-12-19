@@ -17,7 +17,8 @@ name: docker-publish-ghcr
 
 on:
   push:
-    branches: ["master"]
+    # Temporarily pause GHCR publishing for master pushes.
+    # branches: ["master"]
     tags: ["v*.*.*"]
     paths-ignore:
       - '**.md'
