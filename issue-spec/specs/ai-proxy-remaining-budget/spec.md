@@ -52,6 +52,19 @@ no remaining budget rather than inheriting a consumed one.
 The deadline owner decides what the remaining budget was at that moment. The
 shared contracts only record it.
 
+Every execution path that admits an attempt MUST publish the remaining budget
+it observed at that admission decision. This covers the coordinated path, where
+the primary attempt, a retry and a fallback are all admitted, and the native
+passthrough path, which owns its own deadline and admits its attempts,
+including the attempts of its own retry. A path that admits an attempt and
+publishes no remaining budget would leave the attempt and the logical record
+without the fact this capability exists to report.
+
+Each path measures its own deadline with its own monotonic clock, so the
+remaining budget a path reports is the one its own deadline observed. The
+contract does not require the paths to share a clock, only that each publishes
+what it observed.
+
 ### Requirement: The attempt reports the budget it was admitted against
 
 An attempt MUST report the remaining budget observed at the decision that
@@ -123,6 +136,20 @@ message, a credential, a request body, a response body or a header value.
 - **THEN** no attempt record is produced for that attempt
 - **AND** the logical record reports no remaining budget, because no admission
   decision was made for an attempt that never started
+
+#### Scenario: A native passthrough attempt
+
+- **WHEN** the native passthrough path admits an attempt
+- **THEN** the attempt reports the remaining budget the passthrough deadline
+  observed at that admission decision
+- **AND** the logical record reports the remaining budget of that decision
+
+#### Scenario: A native passthrough attempt that retries
+
+- **WHEN** the native passthrough path retries an attempt
+- **THEN** each attempt reports the remaining budget of the decision that
+  admitted it
+- **AND** the earlier attempt does not inherit the budget of the later decision
 
 #### Scenario: An attempt that starts without a new decision
 
