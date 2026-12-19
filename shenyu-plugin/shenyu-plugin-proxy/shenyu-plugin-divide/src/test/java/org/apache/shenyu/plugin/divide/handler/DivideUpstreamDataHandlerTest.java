@@ -128,12 +128,13 @@ public class DivideUpstreamDataHandlerTest {
         properties.setProperty("healthCheckEnabled", "false");
         properties.setProperty("az", "az1");
         properties.setProperty("version", "v2");
+        Timestamp created = Timestamp.valueOf("2025-01-02 03:04:05");
         DiscoveryUpstreamData discoveryUpstreamData = DiscoveryUpstreamData.builder()
                 .url("mock-props")
                 .status(0)
                 .weight(10)
                 .props(GsonUtils.getInstance().toJson(properties))
-                .dateCreated(new Timestamp(System.currentTimeMillis()))
+                .dateCreated(created)
                 .build();
         when(discoverySyncData.getUpstreamDataList()).thenReturn(List.of(discoveryUpstreamData));
 
@@ -144,6 +145,7 @@ public class DivideUpstreamDataHandlerTest {
         assertEquals("v2", upstream.getMetadata().get("version"));
         assertEquals("20", upstream.getMetadata().get("warmup"));
         assertEquals(20, upstream.getWarmup());
+        assertEquals(created.getTime(), upstream.getTimestamp());
         assertEquals(false, upstream.isHealthCheckEnabled());
     }
 
