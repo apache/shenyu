@@ -25,11 +25,9 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 
-SHADED_ARTIFACTS = (
-    "shenyu-admin-listener-apollo",
-    "shenyu-registry-apollo",
-    "shenyu-spring-boot-starter-sync-data-apollo",
-)
+# No in-reactor artifact shades dependency classes after the Apollo externalization.
+# A future shaded module must be listed here so its bundled terms are verified.
+SHADED_ARTIFACTS = ()
 
 
 def check_jar(path, notice):
