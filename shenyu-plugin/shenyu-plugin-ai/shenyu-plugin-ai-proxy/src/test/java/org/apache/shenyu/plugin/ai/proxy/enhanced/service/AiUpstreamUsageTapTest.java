@@ -119,6 +119,22 @@ class AiUpstreamUsageTapTest {
         assertNull(usage.totalTokens());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"delta\":{\"x\":1,\"x\":2}}", "{} {}", "[]", "{\"usage\":null} true", "{\"choices\":[null,",
+            "{\"usage\":{\"total_tokens\":3},\"extra\":1,\"extra\":2}"})
+    void invalidChatDeltasStopInspectionBeforeLaterUsage(final String payload) {
+        String wire = "data: " + payload + "\n\ndata: {\"usage\":{\"total_tokens\":8}}\n\n";
+        assertEquals(AiUsage.Status.INVALID, read(wire, true, Map.of()).status());
+    }
+
+    @Test
+    void chatDeltasPreserveUsageAcrossNullAndNestedMetadata() {
+        String wire = "data: {\"us\\u0061ge\":{\"total_tokens\":7}}\n\n"
+                + "data: {\"usage\":null,\"choices\":[{\"finish_reason\":null,\"delta\":{\"usage\":{\"total_tokens\":42}}}]}\n\n"
+                + "data: {\"choices\":[{\"finish_reason\":null,\"delta\":{\"content\":\"usage\"}}]}\n\ndata: [DONE]\n\n";
+        assertEquals(7L, read(wire, true, Map.of()).totalTokens());
+    }
+
     @Test
     void incompleteSseEventAtEofIsNotInventedAsFinalUsage() {
         assertEquals(AiUsage.Status.UNKNOWN, read("data: {\"usage\":{\"total_tokens\":7}}\n", true, Map.of()).status());

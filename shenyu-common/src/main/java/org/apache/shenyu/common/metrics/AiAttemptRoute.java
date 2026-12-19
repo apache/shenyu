@@ -33,27 +33,12 @@ public record AiAttemptRoute(String provider, String clientProtocol, String targ
                              String requestedModel, String resolvedModel) {
 
     public AiAttemptRoute {
-        requireIdentifier(provider, "AI provider");
-        requireIdentifier(clientProtocol, "client AI protocol");
+        AiBoundedText.requireIdentifier(provider, "AI provider");
+        AiBoundedText.requireIdentifier(clientProtocol, "client AI protocol");
         if (Objects.nonNull(targetProtocol)) {
-            requireIdentifier(targetProtocol, "target AI protocol");
+            AiBoundedText.requireIdentifier(targetProtocol, "target AI protocol");
         }
-        requireModel(requestedModel, "requested AI model");
-        requireModel(resolvedModel, "resolved AI model");
-    }
-
-    private static void requireIdentifier(final String value, final String name) {
-        Objects.requireNonNull(value, name + " is required");
-        if (value.isBlank() || value.length() > 128 || !value.equals(value.strip())
-                || value.chars().anyMatch(Character::isISOControl)) {
-            throw new IllegalArgumentException(name + " must be bounded nonblank text");
-        }
-    }
-
-    private static void requireModel(final String value, final String name) {
-        if (Objects.nonNull(value) && (value.isBlank() || value.length() > 256 || !value.equals(value.strip())
-                || value.chars().anyMatch(Character::isISOControl))) {
-            throw new IllegalArgumentException(name + " must be bounded nonblank text");
-        }
+        AiBoundedText.requireModel(requestedModel, "requested AI model");
+        AiBoundedText.requireModel(resolvedModel, "resolved AI model");
     }
 }

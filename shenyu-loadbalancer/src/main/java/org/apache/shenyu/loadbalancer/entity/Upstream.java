@@ -33,6 +33,10 @@ public final class Upstream {
 
     private static final String DEFAULT_PROTOCOL = "http://";
 
+    private static final String COLON = ":";
+
+    private static final String INSTANCE_ID_DELIMITER = "#";
+
     /**
      * protocol (updated only under discovery cache synchronization while request readers read lock-free).
      */
@@ -98,6 +102,12 @@ public final class Upstream {
      */
     private volatile String version;
 
+    /**
+     * Optional backing instance identifier (such as a Kubernetes Pod UID) to prevent
+     * stale health/breaker/load state reuse when an IP:port is reassigned to a new instance.
+     */
+    private final String instanceId;
+
     private transient volatile UpstreamIdentity identity;
 
     /**
@@ -161,6 +171,7 @@ public final class Upstream {
         this.warmup = builder.warmup;
         this.group = builder.group;
         this.version = builder.version;
+        this.instanceId = StringUtils.trimToNull(builder.instanceId);
         this.gray = builder.gray;
         this.healthCheckEnabled = builder.healthCheckEnabled;
         this.draining = builder.draining;
@@ -632,7 +643,9 @@ public final class Upstream {
             return cached.key;
         }
         String domain = prefix + (Objects.isNull(currentUrl) ? null : currentUrl.trim());
-        SelectorKey updated = new SelectorKey(selectorId, currentUrl, prefix, selectorId + ":" + domain);
+        String baseKey = selectorId + COLON + domain;
+        String key = Objects.nonNull(instanceId) ? baseKey + INSTANCE_ID_DELIMITER + instanceId : baseKey;
+        SelectorKey updated = new SelectorKey(selectorId, currentUrl, prefix, key);
         selectorKey = updated;
         return updated.key;
     }
@@ -680,9 +693,19 @@ public final class Upstream {
         }
         // Derive the domain from the same protocol read, so protocol and prefix cannot be torn.
         String domain = normalizeProtocol(currentProtocol) + Optional.ofNullable(currentUrl).map(String::trim).orElse(null);
-        UpstreamIdentity updated = new UpstreamIdentity(currentProtocol, currentUrl, currentGroup, currentVersion, domain);
+        UpstreamIdentity updated = new UpstreamIdentity(currentProtocol, currentUrl, currentGroup, currentVersion, domain)
+                .withInstanceId(instanceId);
         identity = updated;
         return updated;
+    }
+
+    /**
+     * Get the optional backing instance identifier (such as a Kubernetes Pod UID).
+     *
+     * @return instance identifier, or {@code null} when unspecified
+     */
+    public String getInstanceId() {
+        return instanceId;
     }
 
     @Override
@@ -713,6 +736,7 @@ public final class Upstream {
                 + ", warmup=" + warmup
                 + ", group='" + group
                 + ", version='" + version
+                + ", instanceId='" + instanceId
                 + '}';
     }
     
@@ -785,6 +809,11 @@ public final class Upstream {
          * version.
          */
         private String version;
+
+        /**
+         * instanceId.
+         */
+        private String instanceId;
 
         /**
          * gray.
@@ -951,6 +980,17 @@ public final class Upstream {
          */
         public Builder ready(final boolean ready) {
             this.ready = ready;
+            return this;
+        }
+
+        /**
+         * build instanceId.
+         *
+         * @param instanceId optional backing instance identifier
+         * @return this builder
+         */
+        public Builder instanceId(final String instanceId) {
+            this.instanceId = instanceId;
             return this;
         }
 

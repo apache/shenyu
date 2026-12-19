@@ -115,23 +115,24 @@ class AiProxyRetryCountObservationTest {
 
     @Test
     void aRequestRefusedAfterTheAttemptIsRegisteredReportsZero() {
-        // The transport refuses an oversized request once it is asked to send it, which
+        // The connection to the upstream fails once the transport sends the request, which
         // happens after the gateway registered the attempt. The attempt exists, so the
         // count was observed and is a real zero rather than an absence. The upstream is
-        // never contacted, but that does not make the count unobserved.
+        // never reached, but that does not make the count unobserved.
         final List<AgentInvocationAuditEvent> audits = new CopyOnWriteArrayList<>();
         final AtomicInteger upstreamCalls = new AtomicInteger();
         final WebClient webClient = WebClient.builder().exchangeFunction(request -> {
             upstreamCalls.incrementAndGet();
-            return Mono.just(okResponse());
+            return Mono.error(new IllegalStateException("the upstream connection failed"));
         }).build();
         final AiProxyTransportProperties properties = new AiProxyTransportProperties();
-        properties.setMaxRequestBytes(1);
 
         StepVerifier.create(exchange(webClient, properties, audits, "OpenAI", BODY))
                 .expectError().verify(VERIFY_TIMEOUT);
 
-        assertEquals(0, upstreamCalls.get(), "the upstream must not be contacted");
+        assertEquals(1, upstreamCalls.get(), "the upstream must be contacted");
+        assertTrue(audits.stream().anyMatch(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.ATTEMPT),
+                "a failure after the transport took the request leaves an attempt behind");
         final AgentInvocationAuditEvent logical = logicalRecord(audits);
         assertEquals(Optional.of(0), logical.getRetryCount(),
                 "a registered attempt makes the count a real zero rather than an absence");

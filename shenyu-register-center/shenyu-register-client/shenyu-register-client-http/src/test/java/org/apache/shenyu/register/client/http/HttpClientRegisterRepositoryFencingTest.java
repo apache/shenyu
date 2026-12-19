@@ -27,13 +27,18 @@ import org.apache.shenyu.register.common.config.ShenyuRegisterCenterConfig;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 import org.apache.shenyu.register.common.dto.URIRegisterDTO;
 import org.apache.shenyu.register.common.enums.EventType;
+import org.apache.shenyu.register.common.exception.HttpResponseException;
 import org.apache.shenyu.register.common.protocol.RegistrationFencingProtocol;
 import org.apache.shenyu.register.common.utils.OkHttpTools;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +57,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -78,12 +84,14 @@ public final class HttpClientRegisterRepositoryFencingTest {
 
     private static final String TOKEN = "test-token";
 
+    private static final String REFRESHED_TOKEN = "refreshed-token";
+
     @Test
     public void defaultStartupIdIsUniqueForEachRepositoryInstance() throws IOException {
         final Timer timer = mock(Timer.class);
         final OkHttpTools http = mock(OkHttpTools.class);
         setupLogin(http);
-        when(http.post(anyString(), anyString(), any(Headers.class))).thenAnswer(invocation -> {
+        when(http.postWithUnauthorizedCheck(anyString(), anyString(), any(Headers.class))).thenAnswer(invocation -> {
             String url = invocation.getArgument(0);
             return url.endsWith(RegistrationFencingProtocol.ACQUIRE_PATH) ? acquireJson() : okJson();
         });
@@ -99,7 +107,7 @@ public final class HttpClientRegisterRepositoryFencingTest {
             new HttpClientRegisterRepository(config(domain)).doPersistURI(uri());
 
             ArgumentCaptor<String> acquisitions = ArgumentCaptor.forClass(String.class);
-            verify(http, times(2)).post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH),
+            verify(http, times(2)).postWithUnauthorizedCheck(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH),
                     acquisitions.capture(), any(Headers.class));
             Map<String, Object> first = GsonUtils.getInstance().convertToMap(acquisitions.getAllValues().get(0));
             Map<String, Object> second = GsonUtils.getInstance().convertToMap(acquisitions.getAllValues().get(1));
@@ -112,10 +120,10 @@ public final class HttpClientRegisterRepositoryFencingTest {
         final Timer timer = mock(Timer.class);
         final OkHttpTools http = mock(OkHttpTools.class);
         setupLogin(http);
-        when(http.post(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class))).thenReturn(Constants.SUCCESS);
-        when(http.post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
+        when(http.postWithStatusCheck(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class))).thenReturn(Constants.SUCCESS);
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
                 .thenReturn(acquireJson());
-        when(http.post(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class))).thenReturn(okJson());
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class))).thenReturn(okJson());
 
         try (MockedStatic<WheelTimerFactory> timers = mockStatic(WheelTimerFactory.class);
              MockedStatic<OkHttpTools> clients = mockStatic(OkHttpTools.class);
@@ -133,16 +141,16 @@ public final class HttpClientRegisterRepositoryFencingTest {
             repository.offline(uri());
 
             ArgumentCaptor<String> bodies = ArgumentCaptor.forClass(String.class);
-            verify(http, times(5)).post(eq(SERVER_A + mutatePath()), bodies.capture(), any(Headers.class));
+            verify(http, times(5)).postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), bodies.capture(), any(Headers.class));
             List<String> values = bodies.getAllValues();
             assertMutation(values.get(0), RegistrationFencingProtocol.REGISTER, "1");
             assertMutation(values.get(1), RegistrationFencingProtocol.HEARTBEAT, "2");
             assertReadinessMutation(values.get(2), EventType.NOT_READY, "3");
             assertReadinessMutation(values.get(3), EventType.READY, "4");
             assertMutation(values.get(4), RegistrationFencingProtocol.OFFLINE, "5");
-            verify(http, times(1)).post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH),
+            verify(http, times(1)).postWithUnauthorizedCheck(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH),
                     anyString(), any(Headers.class));
-            verify(http, never()).post(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class));
+            verify(http, never()).postWithStatusCheck(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class));
         }
     }
 
@@ -151,10 +159,10 @@ public final class HttpClientRegisterRepositoryFencingTest {
         final Timer timer = mock(Timer.class);
         final OkHttpTools http = mock(OkHttpTools.class);
         setupLogin(http);
-        when(http.post(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class))).thenReturn(Constants.SUCCESS);
-        when(http.post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
+        when(http.postWithStatusCheck(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class))).thenReturn(Constants.SUCCESS);
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
                 .thenReturn(acquireJson());
-        when(http.post(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class)))
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class)))
                 .thenReturn(okJson())
                 .thenThrow(new IOException("down"))
                 .thenReturn(okJson());
@@ -174,15 +182,15 @@ public final class HttpClientRegisterRepositoryFencingTest {
             repository.ready(dto);
 
             ArgumentCaptor<String> bodies = ArgumentCaptor.forClass(String.class);
-            verify(http, times(4)).post(eq(SERVER_A + mutatePath()), bodies.capture(), any(Headers.class));
+            verify(http, times(4)).postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), bodies.capture(), any(Headers.class));
             List<String> values = bodies.getAllValues();
             assertMutation(values.get(0), RegistrationFencingProtocol.REGISTER, "1");
             assertReadinessMutation(values.get(1), EventType.NOT_READY, "2");
             assertEquals(values.get(1), values.get(2));
             assertReadinessMutation(values.get(3), EventType.READY, "3");
-            verify(http, times(1)).post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH),
+            verify(http, times(1)).postWithUnauthorizedCheck(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH),
                     anyString(), any(Headers.class));
-            verify(http, never()).post(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class));
+            verify(http, never()).postWithStatusCheck(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class));
         }
     }
 
@@ -191,12 +199,12 @@ public final class HttpClientRegisterRepositoryFencingTest {
         final Timer timer = mock(Timer.class);
         final OkHttpTools http = mock(OkHttpTools.class);
         setupLogin(http);
-        when(http.post(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class))).thenReturn(Constants.SUCCESS);
+        when(http.postWithStatusCheck(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class))).thenReturn(Constants.SUCCESS);
         String stale = GsonUtils.getInstance().toJson(Map.of("code", RegistrationFencingProtocol.STALE_SESSION,
                 "message", RegistrationFencingProtocol.STALE_SESSION));
-        when(http.post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
                 .thenReturn(acquireJson()).thenReturn(stale);
-        when(http.post(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class)))
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class)))
                 .thenReturn(okJson()).thenReturn(stale);
 
         try (MockedStatic<WheelTimerFactory> timers = mockStatic(WheelTimerFactory.class);
@@ -215,16 +223,16 @@ public final class HttpClientRegisterRepositoryFencingTest {
             assertTrue(readyFailure.getMessage().contains(RegistrationFencingProtocol.STALE_SESSION));
 
             ArgumentCaptor<String> mutations = ArgumentCaptor.forClass(String.class);
-            verify(http, times(2)).post(eq(SERVER_A + mutatePath()), mutations.capture(), any(Headers.class));
+            verify(http, times(2)).postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), mutations.capture(), any(Headers.class));
             assertReadinessMutation(mutations.getAllValues().get(1), EventType.NOT_READY, "2");
             ArgumentCaptor<String> acquisitions = ArgumentCaptor.forClass(String.class);
-            verify(http, times(2)).post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH),
+            verify(http, times(2)).postWithUnauthorizedCheck(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH),
                     acquisitions.capture(), any(Headers.class));
             Map<String, Object> initial = GsonUtils.getInstance().convertToMap(acquisitions.getAllValues().get(0));
             Map<String, Object> retry = GsonUtils.getInstance().convertToMap(acquisitions.getAllValues().get(1));
             assertEquals(initial.get("startupId"), retry.get("startupId"));
             assertEquals("1", retry.get("expectedGeneration"));
-            verify(http, never()).post(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class));
+            verify(http, never()).postWithStatusCheck(eq(SERVER_A + Constants.URI_PATH), anyString(), any(Headers.class));
         }
     }
 
@@ -233,9 +241,9 @@ public final class HttpClientRegisterRepositoryFencingTest {
         final Timer timer = mock(Timer.class);
         final OkHttpTools http = mock(OkHttpTools.class);
         setupLogin(http);
-        when(http.post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
                 .thenReturn(acquireJson());
-        when(http.post(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class)))
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class)))
                 .thenThrow(new IOException("down"))
                 .thenReturn(okJson());
 
@@ -252,9 +260,49 @@ public final class HttpClientRegisterRepositoryFencingTest {
             repository.doPersistURI(uri());
 
             ArgumentCaptor<String> bodies = ArgumentCaptor.forClass(String.class);
-            verify(http, times(2)).post(eq(SERVER_A + mutatePath()), bodies.capture(), any(Headers.class));
+            verify(http, times(2)).postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), bodies.capture(), any(Headers.class));
             assertMutation(bodies.getAllValues().get(0), RegistrationFencingProtocol.REGISTER, "1");
             assertMutation(bodies.getAllValues().get(1), RegistrationFencingProtocol.REGISTER, "1");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"acquire", "mutate"})
+    public void unauthorizedFencedRequestDropsTheRejectedTokenAndLogsInAgain(final String rejectedStep) throws IOException {
+        final Timer timer = mock(Timer.class);
+        final OkHttpTools http = mock(OkHttpTools.class);
+        final String rejectedUrl = SERVER_A + ("acquire".equals(rejectedStep) ? RegistrationFencingProtocol.ACQUIRE_PATH : mutatePath());
+        final List<String> tokensSentToRejectedUrl = new ArrayList<>();
+        when(http.post(eq(SERVER_A + Constants.LOGIN_PATH), anyString())).thenReturn(loginJson(TOKEN), loginJson(REFRESHED_TOKEN));
+        when(http.postWithUnauthorizedCheck(anyString(), anyString(), any(Headers.class))).thenAnswer(invocation -> {
+            String url = invocation.getArgument(0);
+            String token = invocation.<Headers>getArgument(2).get(Constants.X_ACCESS_TOKEN);
+            if (rejectedUrl.equals(url)) {
+                tokensSentToRejectedUrl.add(token);
+                if (TOKEN.equals(token)) {
+                    throw new HttpResponseException(HttpURLConnection.HTTP_UNAUTHORIZED);
+                }
+            }
+            return url.endsWith(RegistrationFencingProtocol.ACQUIRE_PATH) ? acquireJson() : okJson();
+        });
+
+        try (MockedStatic<WheelTimerFactory> timers = mockStatic(WheelTimerFactory.class);
+             MockedStatic<OkHttpTools> clients = mockStatic(OkHttpTools.class);
+             MockedStatic<RuntimeUtils> runtime = mockStatic(RuntimeUtils.class)) {
+            timers.when(WheelTimerFactory::getSharedTimer).thenReturn(timer);
+            clients.when(OkHttpTools::getInstance).thenReturn(http);
+            runtime.when(() -> RuntimeUtils.listenByOther(anyInt())).thenReturn(false);
+            final HttpClientRegisterRepository repository = new HttpClientRegisterRepository(config(
+                    DOMAIN_A + "|target-a|" + SERVER_A + "|||127.0.0.1|18080|http|ns-1|demo"));
+
+            assertThrows(RuntimeException.class, () -> repository.doPersistURI(uri()));
+            repository.doPersistURI(uri());
+
+            verify(http, times(2)).post(eq(SERVER_A + Constants.LOGIN_PATH), anyString());
+            assertEquals(List.of(TOKEN, REFRESHED_TOKEN), tokensSentToRejectedUrl);
+            ArgumentCaptor<String> mutations = ArgumentCaptor.forClass(String.class);
+            verify(http, atLeastOnce()).postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), mutations.capture(), any(Headers.class));
+            mutations.getAllValues().forEach(body -> assertMutation(body, RegistrationFencingProtocol.REGISTER, "1"));
         }
     }
 
@@ -263,12 +311,12 @@ public final class HttpClientRegisterRepositoryFencingTest {
         final Timer timer = mock(Timer.class);
         final OkHttpTools http = mock(OkHttpTools.class);
         setupLogin(http);
-        when(http.post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
                 .thenReturn(acquireJson());
-        when(http.post(eq(SERVER_B + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
+        when(http.postWithUnauthorizedCheck(eq(SERVER_B + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
                 .thenReturn(acquireJson());
-        when(http.post(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class))).thenReturn(okJson());
-        when(http.post(eq(SERVER_B + mutatePath()), anyString(), any(Headers.class)))
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class))).thenReturn(okJson());
+        when(http.postWithUnauthorizedCheck(eq(SERVER_B + mutatePath()), anyString(), any(Headers.class)))
                 .thenThrow(new IOException("down"))
                 .thenReturn(okJson());
 
@@ -285,9 +333,9 @@ public final class HttpClientRegisterRepositoryFencingTest {
             assertThrows(RuntimeException.class, () -> repository.doPersistURI(uri()));
             repository.doPersistURI(uri());
 
-            verify(http, times(1)).post(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class));
+            verify(http, times(1)).postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class));
             ArgumentCaptor<String> bodies = ArgumentCaptor.forClass(String.class);
-            verify(http, times(2)).post(eq(SERVER_B + mutatePath()), bodies.capture(), any(Headers.class));
+            verify(http, times(2)).postWithUnauthorizedCheck(eq(SERVER_B + mutatePath()), bodies.capture(), any(Headers.class));
             assertMutation(bodies.getAllValues().get(0), RegistrationFencingProtocol.REGISTER, "1");
             assertMutation(bodies.getAllValues().get(1), RegistrationFencingProtocol.REGISTER, "1");
         }
@@ -298,7 +346,7 @@ public final class HttpClientRegisterRepositoryFencingTest {
         final Timer timer = mock(Timer.class);
         final OkHttpTools http = mock(OkHttpTools.class);
         setupLogin(http);
-        when(http.post(anyString(), anyString(), any(Headers.class))).thenAnswer(invocation -> {
+        when(http.postWithUnauthorizedCheck(anyString(), anyString(), any(Headers.class))).thenAnswer(invocation -> {
             String url = invocation.getArgument(0);
             String body = invocation.getArgument(1);
             if (url.endsWith(RegistrationFencingProtocol.ACQUIRE_PATH)) {
@@ -322,10 +370,10 @@ public final class HttpClientRegisterRepositoryFencingTest {
 
             repository.doPersistURI(uri());
 
-            verify(http, times(1)).post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class));
-            verify(http, times(1)).post(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class));
+            verify(http, times(1)).postWithUnauthorizedCheck(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class));
+            verify(http, times(1)).postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class));
             ArgumentCaptor<String> mutationBody = ArgumentCaptor.forClass(String.class);
-            verify(http).post(eq(SERVER_A + mutatePath()), mutationBody.capture(), any(Headers.class));
+            verify(http).postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), mutationBody.capture(), any(Headers.class));
             assertMutation(mutationBody.getValue(), RegistrationFencingProtocol.REGISTER, "1");
         }
     }
@@ -335,9 +383,9 @@ public final class HttpClientRegisterRepositoryFencingTest {
         final Timer timer = mock(Timer.class);
         final OkHttpTools http = mock(OkHttpTools.class);
         setupLogin(http);
-        when(http.post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
                 .thenReturn(acquireJson());
-        when(http.post(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class))).thenReturn(okJson());
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class))).thenReturn(okJson());
 
         try (MockedStatic<WheelTimerFactory> timers = mockStatic(WheelTimerFactory.class);
              MockedStatic<OkHttpTools> clients = mockStatic(OkHttpTools.class);
@@ -351,9 +399,9 @@ public final class HttpClientRegisterRepositoryFencingTest {
 
             repository.doPersistURI(uri());
 
-            verify(http, times(1)).post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class));
-            verify(http, times(1)).post(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class));
-            verify(http, never()).post(eq(SERVER_A + RegistrationFencingProtocol.MUTATE_PATH.replace("{sessionId}", SESSION_B)),
+            verify(http, times(1)).postWithUnauthorizedCheck(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class));
+            verify(http, times(1)).postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class));
+            verify(http, never()).postWithUnauthorizedCheck(eq(SERVER_A + RegistrationFencingProtocol.MUTATE_PATH.replace("{sessionId}", SESSION_B)),
                     anyString(), any(Headers.class));
         }
     }
@@ -365,7 +413,7 @@ public final class HttpClientRegisterRepositoryFencingTest {
         CountDownLatch firstDomainStarted = new CountDownLatch(1);
         CountDownLatch releaseFirstDomain = new CountDownLatch(1);
         CountDownLatch secondDomainCompleted = new CountDownLatch(1);
-        when(http.post(anyString(), anyString(), any(Headers.class))).thenAnswer(invocation -> {
+        when(http.postWithUnauthorizedCheck(anyString(), anyString(), any(Headers.class))).thenAnswer(invocation -> {
             String url = invocation.getArgument(0);
             String body = invocation.getArgument(1);
             if (url.endsWith(RegistrationFencingProtocol.ACQUIRE_PATH)) {
@@ -418,9 +466,9 @@ public final class HttpClientRegisterRepositoryFencingTest {
         final Timer timer = mock(Timer.class);
         final OkHttpTools http = mock(OkHttpTools.class);
         setupLogin(http);
-        when(http.post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
                 .thenReturn(acquireJson());
-        when(http.post(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class)))
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class)))
                 .thenThrow(new IOException("down"))
                 .thenReturn(okJson())
                 .thenReturn(okJson());
@@ -440,7 +488,7 @@ public final class HttpClientRegisterRepositoryFencingTest {
             repository.sendHeartbeat(dto);
 
             ArgumentCaptor<String> bodies = ArgumentCaptor.forClass(String.class);
-            verify(http, times(3)).post(eq(SERVER_A + mutatePath()), bodies.capture(), any(Headers.class));
+            verify(http, times(3)).postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), bodies.capture(), any(Headers.class));
             assertMutation(bodies.getAllValues().get(0), RegistrationFencingProtocol.REGISTER, "1");
             assertMutation(bodies.getAllValues().get(1), RegistrationFencingProtocol.REGISTER, "1");
             assertMutation(bodies.getAllValues().get(2), RegistrationFencingProtocol.HEARTBEAT, "2");
@@ -455,9 +503,9 @@ public final class HttpClientRegisterRepositoryFencingTest {
         final Timer timer = mock(Timer.class);
         final OkHttpTools http = mock(OkHttpTools.class);
         setupLogin(http);
-        when(http.post(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
                 .thenReturn(acquireJson());
-        when(http.post(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class))).thenReturn(okJson());
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class))).thenReturn(okJson());
 
         try (MockedStatic<WheelTimerFactory> timers = mockStatic(WheelTimerFactory.class);
              MockedStatic<OkHttpTools> clients = mockStatic(OkHttpTools.class);
@@ -470,17 +518,21 @@ public final class HttpClientRegisterRepositoryFencingTest {
 
             repository.persistInterface(MetaDataRegisterDTO.builder().path("/demo").build());
 
-            verify(http, never()).post(eq(SERVER_A + Constants.META_PATH), anyString(), any(Headers.class));
+            verify(http, never()).postWithStatusCheck(eq(SERVER_A + Constants.META_PATH), anyString(), any(Headers.class));
         }
     }
 
     private void setupLogin(final OkHttpTools http) throws IOException {
+        when(http.post(anyString(), anyString())).thenReturn(loginJson(TOKEN));
+    }
+
+    private String loginJson(final String token) {
         Map<String, Object> login = new HashMap<>();
         login.put(Constants.ADMIN_RESULT_CODE, 200);
         Map<String, Object> data = new HashMap<>();
-        data.put(Constants.ADMIN_RESULT_TOKEN, TOKEN);
+        data.put(Constants.ADMIN_RESULT_TOKEN, token);
         login.put(Constants.ADMIN_RESULT_DATA, data);
-        when(http.post(anyString(), anyString())).thenReturn(GsonUtils.getInstance().toJson(login));
+        return GsonUtils.getInstance().toJson(login);
     }
 
     private String acquireJson() {

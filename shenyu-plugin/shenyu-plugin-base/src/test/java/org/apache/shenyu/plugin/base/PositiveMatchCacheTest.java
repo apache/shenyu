@@ -54,6 +54,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 /**
  * Positive path cache entries must respect all competing candidates.
@@ -130,6 +133,29 @@ class PositiveMatchCacheTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    void onlyEnabledCacheChecksCandidateEligibility(final boolean selectorCacheEnabled) {
+        config.getSelectorMatchCache().getCache().setEnabled(selectorCacheEnabled);
+        config.getRuleMatchCache().getCache().setEnabled(!selectorCacheEnabled);
+        SelectorData selector = spy(selector("selector", List.of(uriCondition()), true));
+        RuleData rule = spy(rule("generic", List.of(uriCondition())));
+        BaseDataCache.getInstance().cacheSelectData(selector);
+        BaseDataCache.getInstance().cacheRuleData(rule);
+
+        execute(false);
+
+        assertSame(selector, plugin.selector);
+        assertSame(rule, plugin.rule);
+        if (selectorCacheEnabled) {
+            assertSame(selector, MatchDataCache.getInstance().obtainSelectorData(PLUGIN, "/x"));
+            verify(rule, never()).getMatchRestful();
+        } else {
+            assertSame(rule, MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", "/x"));
+            verify(selector, never()).getMatchRestful();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void largeRuleSetMatchesByHeaderWithOrWithoutCaching(final boolean cacheEnabled) {
         config.getSelectorMatchCache().getCache().setEnabled(cacheEnabled);
         config.getRuleMatchCache().getCache().setEnabled(cacheEnabled);
@@ -155,10 +181,30 @@ class PositiveMatchCacheTest {
         assertEquals(executions, plugin.executions);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void matchingRequiresBothTenantHeaderAndQuery(final boolean cacheEnabled) {
+        config.getSelectorMatchCache().getCache().setEnabled(cacheEnabled);
+        config.getRuleMatchCache().getCache().setEnabled(cacheEnabled);
+        BaseDataCache cache = BaseDataCache.getInstance();
+        cache.cacheSelectData(selector("selector", List.of(uriCondition()), true));
+        cache.cacheRuleData(rule("fallback", List.of(uriCondition())));
+        cache.cacheRuleData(rule("special", List.of(uriCondition(), dynamicCondition("header"), dynamicCondition("query"))));
+
+        assertMatchedRule(MockServerHttpRequest.get("/x?tenant=a").header("X-Tenant", "a").build(), "special");
+        assertMatchedRule(MockServerHttpRequest.get("/x?tenant=b").header("X-Tenant", "a").build(), "fallback");
+        assertMatchedRule(MockServerHttpRequest.get("/x?tenant=a").build(), "fallback");
+        assertMatchedRule("a", "fallback");
+        assertMatchedRule(MockServerHttpRequest.get("/x?tenant=a").header("X-Tenant", "a").build(), "special");
+    }
+
     private void assertMatchedRule(final String tenant, final String expectedRule) {
+        assertMatchedRule(MockServerHttpRequest.get("/x").header("X-Tenant", tenant).build(), expectedRule);
+    }
+
+    private void assertMatchedRule(final MockServerHttpRequest request, final String expectedRule) {
         int executions = plugin.executions;
-        plugin.execute(MockServerWebExchange.from(MockServerHttpRequest.get("/x").header("X-Tenant", tenant)),
-                exchange -> Mono.empty()).block();
+        plugin.execute(MockServerWebExchange.from(request), exchange -> Mono.empty()).block();
         assertEquals(executions + 1, plugin.executions);
         assertEquals(expectedRule, plugin.rule.getId());
     }

@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.common.audit;
 
+import org.apache.shenyu.common.metrics.AiAttemptTiming;
+import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.apache.shenyu.common.metrics.AiUsage;
 import org.apache.shenyu.common.metrics.AiUsageSummary;
 
@@ -90,6 +92,24 @@ public final class AgentInvocationAuditEvent {
 
     private final Integer retryCount;
 
+    /**
+     * Timing boundaries observed during the attempt this record describes. Absent on a logical
+     * record, because the boundaries belong to one attempt.
+     */
+    private final AiAttemptTiming timing;
+
+    /**
+     * Elapsed milliseconds until the response bytes were handed to the downstream write path.
+     * Absent on an attempt record, because the handover belongs to the logical request.
+     */
+    private final Long downstreamFlushMillis;
+
+    /**
+     * The transition a started fallback attempt came from. Absent on a logical record and on an
+     * MCP record, because only one attempt can report the transition it started.
+     */
+    private final AiFallbackFacts fallbackFacts;
+
     private final Instant timestamp;
 
     private AgentInvocationAuditEvent(final Builder builder) {
@@ -133,6 +153,23 @@ public final class AgentInvocationAuditEvent {
             if (RecordType.LOGICAL != recordType) {
                 throw new IllegalArgumentException("retryCount is only allowed on logical records");
             }
+        }
+        timing = builder.timing;
+        if (Objects.nonNull(timing) && RecordType.ATTEMPT != recordType) {
+            throw new IllegalArgumentException("timing is only allowed on attempt records");
+        }
+        downstreamFlushMillis = builder.downstreamFlushMillis;
+        if (Objects.nonNull(downstreamFlushMillis)) {
+            if (downstreamFlushMillis < 0) {
+                throw new IllegalArgumentException("downstreamFlushMillis must not be negative");
+            }
+            if (RecordType.LOGICAL != recordType) {
+                throw new IllegalArgumentException("downstreamFlushMillis is only allowed on logical records");
+            }
+        }
+        fallbackFacts = builder.fallbackFacts;
+        if (Objects.nonNull(fallbackFacts) && RecordType.ATTEMPT != recordType) {
+            throw new IllegalArgumentException("fallbackFacts is only allowed on attempt records");
         }
     }
 
@@ -258,6 +295,36 @@ public final class AgentInvocationAuditEvent {
         return Optional.ofNullable(retryCount);
     }
 
+    /**
+     * Timing boundaries observed during the attempt this record describes.
+     * Absent when the record is not an attempt record or when no boundary was observed.
+     *
+     * @return the attempt timing boundaries, or empty
+     */
+    public Optional<AiAttemptTiming> getTiming() {
+        return Optional.ofNullable(timing);
+    }
+
+    /**
+     * Elapsed milliseconds until the response bytes were handed to the downstream write path.
+     * Absent when the record is not a logical record or when the handover was not observed.
+     *
+     * @return the downstream handover boundary, or empty
+     */
+    public Optional<Long> getDownstreamFlushMillis() {
+        return Optional.ofNullable(downstreamFlushMillis);
+    }
+
+    /**
+     * The transition a started fallback attempt came from. Absent when the attempt started
+     * no fallback.
+     *
+     * @return the fallback facts, or empty
+     */
+    public Optional<AiFallbackFacts> getFallbackFacts() {
+        return Optional.ofNullable(fallbackFacts);
+    }
+
     public Instant getTimestamp() {
         return timestamp;
     }
@@ -339,6 +406,12 @@ public final class AgentInvocationAuditEvent {
         private AiUsageSummary usageTotals;
 
         private Integer retryCount;
+
+        private AiAttemptTiming timing;
+
+        private Long downstreamFlushMillis;
+
+        private AiFallbackFacts fallbackFacts;
 
         private Builder(final RecordType recordType) {
             this.recordType = recordType;
@@ -471,6 +544,36 @@ public final class AgentInvocationAuditEvent {
          */
         public Builder retryCount(final Integer value) {
             retryCount = value;
+            return this;
+        }
+
+        /**
+         * Record the timing boundaries observed during one attempt.
+         * @param value attempt timing boundaries, or null when not observed
+         * @return this builder
+         */
+        public Builder timing(final AiAttemptTiming value) {
+            timing = value;
+            return this;
+        }
+
+        /**
+         * Record the handover of the response bytes to the downstream write path.
+         * @param value elapsed milliseconds from the start of the logical request, or null when not observed
+         * @return this builder
+         */
+        public Builder downstreamFlushMillis(final Long value) {
+            downstreamFlushMillis = value;
+            return this;
+        }
+
+        /**
+         * Record the transition a started fallback attempt came from.
+         * @param value fallback facts, or null when the attempt started no fallback
+         * @return this builder
+         */
+        public Builder fallbackFacts(final AiFallbackFacts value) {
+            fallbackFacts = value;
             return this;
         }
 
