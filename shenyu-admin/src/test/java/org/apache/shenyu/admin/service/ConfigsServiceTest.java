@@ -38,6 +38,7 @@ import org.apache.shenyu.admin.service.impl.RuleServiceImpl;
 import org.apache.shenyu.admin.service.permission.PluginDataPermissionChecker;
 import org.apache.shenyu.admin.service.publish.RuleEventPublisher;
 import org.apache.shenyu.admin.utils.ZipUtil;
+import org.apache.shenyu.admin.validation.validator.DivideProfileValidator;
 import org.apache.shenyu.common.constant.ExportImportConstants;
 import org.apache.shenyu.common.exception.CommonErrorCode;
 import org.apache.shenyu.common.utils.JsonUtils;
@@ -226,8 +227,8 @@ public final class ConfigsServiceTest {
         SelectorMapper selectorMapper = mock(SelectorMapper.class);
         PluginMapper pluginMapper = mock(PluginMapper.class);
         RuleService ruleServiceImpl = new RuleServiceImpl(ruleMapper, mock(RuleConditionMapper.class),
-                selectorMapper, pluginMapper, mock(RuleEventPublisher.class), mock(ShenyuDictMapper.class), mock(AgentGatewayImportMapper.class), mock(DataPermissionChecker.class),
-                mock(PluginDataPermissionChecker.class));
+                selectorMapper, pluginMapper, mock(RuleEventPublisher.class), mock(ShenyuDictMapper.class), mock(AgentGatewayImportMapper.class),
+                mock(DataPermissionChecker.class), mock(PluginDataPermissionChecker.class), mock(DivideProfileValidator.class));
         ConfigsServiceImpl importService = new ConfigsServiceImpl(appAuthService, pluginService, namespacePluginService,
                 pluginHandleService, selectorService, ruleServiceImpl, metaDataService, shenyuDictService,
                 proxySelectorService, discoveryService, discoveryUpstreamService, Collections.emptyList());

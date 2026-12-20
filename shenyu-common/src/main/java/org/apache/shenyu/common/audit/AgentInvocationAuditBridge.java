@@ -136,12 +136,20 @@ public final class AgentInvocationAuditBridge {
                              final String outcome, final Integer status, final AgentInvocationAuditEvent.Builder builder) {
         sink.record(builder.requestId(context.getRequestId()).tenant(optionalMetadata(context.getTenant())).subject(optionalMetadata(context.getSubject()))
                 .apiKeyId(optionalMetadata(context.getApiKeyId())).selectorId(optionalMetadata(context.getSelectorId()))
-                .ruleId(optionalMetadata(context.getRuleId())).target(optionalMetadata(context.getTarget()))
+                .ruleId(optionalMetadata(context.getRuleId())).target(auditTarget(context.getTarget()))
+                .modelRoute(auditRoute(context.getModelRoute()))
                 .configurationVersion(configurationVersion(context)).policyVersion(policyVersion(context))
                 .decision(decision(outcome))
                 .outcome(auditOutcome(outcome))
                 .reason(reason(outcome, status))
                 .build());
+    }
+
+    private static AgentRequestContext.ModelRoute auditRoute(final AgentRequestContext.ModelRoute route) {
+        if (Objects.isNull(route) || route.revision() <= 0) {
+            return null;
+        }
+        return Objects.nonNull(auditTarget(route.alias())) && Objects.nonNull(auditTarget(route.targetId())) ? route : null;
     }
 
     private static String configurationVersion(final AgentRequestContext context) {
