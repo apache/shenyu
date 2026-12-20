@@ -41,7 +41,7 @@ public class DiscoveryUpstreamDataRefresh extends AbstractDataRefresh<DiscoveryS
 
     private final List<DiscoveryUpstreamDataSubscriber> discoveryUpstreamDataSubscribers;
 
-    // Only the synchronized refresh method accesses this shared mutable snapshot.
+    // The snapshot lock in AbstractDataRefresh protects the last applied snapshot.
     private final Map<String, DiscoveryUpstreamKey> previousSnapshot = new HashMap<>();
 
     public DiscoveryUpstreamDataRefresh(final List<DiscoveryUpstreamDataSubscriber> discoveryUpstreamDataSubscribers) {
@@ -60,7 +60,7 @@ public class DiscoveryUpstreamDataRefresh extends AbstractDataRefresh<DiscoveryS
     }
 
     @Override
-    protected synchronized void refresh(final List<DiscoverySyncData> data) {
+    protected void refresh(final List<DiscoverySyncData> data) {
         if (CollectionUtils.isEmpty(data)) {
             LOG.info("clear discovery upstream data from the HTTP snapshot");
             discoveryUpstreamDataSubscribers.forEach(DiscoveryUpstreamDataSubscriber::refresh);

@@ -474,3 +474,30 @@ test('Maven wrapper preflight handles cached, downloaded and failed artifacts', 
     });
   }
 });
+
+test('pull requests restore the Maven cache without saving pull-request scoped caches', () => {
+  const action = yaml.load(readFileSync(resolve(root, 'actions/setup-java-with-retry/action.yml'), 'utf8'));
+  const steps = action.runs.steps;
+  const restore = steps.find(step => step.uses?.startsWith('actions/cache/restore@'));
+  assert.ok(restore, 'Pull requests must restore the Maven cache through actions/cache/restore');
+  assert.equal(restore.if, "github.event_name == 'pull_request' && inputs.cache == 'maven'");
+  assert.equal(restore.with.path, '${{ steps.pr-maven-cache.outputs.path }}');
+  const keyStep = steps.find(step => step.id === 'pr-maven-cache');
+  assert.ok(keyStep.run.includes('echo "path=${HOME}/.m2/repository"'), 'The cache path must match setup-java\'s absolute repository path');
+  assert.ok(restore.with.key.includes("hashFiles('**/pom.xml')"), 'The restored key must match the key setup-java saves');
+  assert.ok(restore.with['restore-keys'].includes('setup-java-${{ runner.os }}-'), 'Restore from the base branch cache prefix');
+  const setupSteps = steps.filter(step => step.uses?.startsWith('actions/setup-java@'));
+  assert.ok(setupSteps.length > 0);
+  for (const step of setupSteps) {
+    assert.equal(step.with.cache, "${{ github.event_name != 'pull_request' && inputs.cache || '' }}");
+  }
+  for (const [name, workflow] of workflows) {
+    for (const job of Object.values(workflow.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (step.uses === 'actions/setup-java@v4' && step.with?.cache) {
+          assert.fail(`${name} must use ./actions/setup-java-with-retry to avoid saving pull request caches`);
+        }
+      }
+    }
+  }
+});

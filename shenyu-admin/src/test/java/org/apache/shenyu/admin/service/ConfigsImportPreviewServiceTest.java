@@ -195,6 +195,22 @@ public final class ConfigsImportPreviewServiceTest {
     }
 
     @Test
+    public void testPreviewRejectsDeveloperProfilesInAGlobalDivideTemplate() {
+        String config = """
+                {"developerProfiles":{"selectors":{"s1":{"labelKey":"dev","sharedValue":"shared","fallback":"strict"}},
+                "principals":{"alice":{"labelValue":"alice","selectors":["s1"]}}}}
+                """;
+        byte[] archive = ZipUtil.zip(List.of(new ZipUtil.ZipItem("plugin_template.json",
+                JsonUtils.toJson(List.of(plugin("src-divide", "divide", config))))));
+
+        ConfigsImportPreview.SectionPreview templates = section(service.preview(NAMESPACE, archive), "plugin_template.json");
+        assertThat(templates.blocking()).isTrue();
+        assertThat(outcome(templates, "src-divide").action()).isEqualTo(ConfigImportAction.REJECT);
+        assertThat(outcome(templates, "src-divide").diagnostics()).contains("INVALID_PLUGIN_CONFIG");
+        verify(pluginMapper, never()).insertSelective(any());
+    }
+
+    @Test
     public void testDuplicateTargetPluginNamesBlockPreview() {
         when(pluginMapper.selectAllIdentity()).thenReturn(List.of(
                 PluginDO.builder().id("p-1").name("duplicate").build(),
@@ -445,8 +461,17 @@ public final class ConfigsImportPreviewServiceTest {
 
     @Test
     public void testBlockingRuleValidationMarksSection() {
+        assertBlockingRuleValidation("agentGateway", "not-json");
+    }
+
+    @Test
+    public void testPreviewRejectsInvalidAiRequestIdHandle() {
+        assertBlockingRuleValidation("aiRequestId", "{\"responseHeaderEnabled\":\"true\"}");
+    }
+
+    private void assertBlockingRuleValidation(final String pluginName, final String handle) {
         when(pluginMapper.selectAllIdentity()).thenReturn(List.of(
-                PluginDO.builder().id("p-agent").name("agentGateway").build()));
+                PluginDO.builder().id("p-agent").name(pluginName).build()));
         when(namespacePluginRelMapper.listByNamespaceId(NAMESPACE)).thenReturn(Collections.emptyList());
         when(selectorMapper.selectAllByNamespaceId(NAMESPACE)).thenReturn(List.of(
                 SelectorDO.builder().id("sel-agent").pluginId("p-agent").selectorName("agentSel")
@@ -455,11 +480,11 @@ public final class ConfigsImportPreviewServiceTest {
 
         byte[] archive = ZipUtil.zip(List.of(
                 new ZipUtil.ZipItem("plugin_template.json", JsonUtils.toJson(List.of(
-                        plugin("src-agent", "agentGateway", "{}")))),
+                        plugin("src-agent", pluginName, "{}")))),
                 new ZipUtil.ZipItem("selector.json", JsonUtils.toJson(List.of(
                         selector("sel-src", "src-agent", "agentSel")))),
                 new ZipUtil.ZipItem("rule.json", JsonUtils.toJson(List.of(
-                        rule("rule-bad", "sel-src", "badRule", "not-json"))))));
+                        rule("rule-bad", "sel-src", "badRule", handle))))));
 
         ConfigsImportPreview preview = service.preview(NAMESPACE, archive);
 
