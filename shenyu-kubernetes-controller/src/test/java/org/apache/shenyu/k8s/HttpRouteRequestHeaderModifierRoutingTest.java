@@ -23,6 +23,7 @@ import com.google.gson.JsonParser;
 import io.kubernetes.client.informer.cache.Indexer;
 import io.kubernetes.client.informer.cache.Lister;
 import io.kubernetes.client.openapi.models.V1EndpointAddress;
+import io.kubernetes.client.openapi.models.V1EndpointSlice;
 import io.kubernetes.client.openapi.models.V1EndpointSubsetBuilder;
 import io.kubernetes.client.openapi.models.V1Endpoints;
 import io.kubernetes.client.openapi.models.V1EndpointsBuilder;
@@ -77,7 +78,7 @@ public final class HttpRouteRequestHeaderModifierRoutingTest {
     @Test
     public void testHeaderMatchAndSameHeaderModifierKeepOriginalHeaderForRouteSelection() {
         DynamicKubernetesObject route = buildRouteWithHeaderMatchAndModifier();
-        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockServiceLister(), mockReferenceGrantLister());
+        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockEndpointSliceLister(), mockServiceLister(), mockReferenceGrantLister());
         ShenyuMemoryConfig config = parser.parse(route, List.of());
         Assertions.assertNull(config.getRuleRejectionMessage());
 
@@ -219,6 +220,10 @@ public final class HttpRouteRequestHeaderModifierRoutingTest {
                 .build();
         when(endpointsIndexer.getByKey(NAMESPACE + "/" + SERVICE_NAME)).thenReturn(endpoints);
         return new Lister<>(endpointsIndexer);
+    }
+
+    private Lister<V1EndpointSlice> mockEndpointSliceLister() {
+        return new Lister<>(mock(Indexer.class));
     }
 
     private Lister<V1Service> mockServiceLister() {

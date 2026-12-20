@@ -99,8 +99,9 @@ Consequences that the rest of this document depends on:
 - Informers resync every 60s; ReferenceGrant changes and Namespace create, label update or delete
   events additionally re-queue affected routes. Namespace events include previously rejected routes.
 - Gateway API mode requires cluster-scoped `get`, `list` and `watch` access to core `namespaces`,
-  in addition to Services/Endpoints and Gateway API resources. Namespace informer sync participates
-  in `k8sCacheReadiness`; its lifecycle is owned by the HTTPRoute informer factory.
+  in addition to Services/Endpoints, `discovery.k8s.io` EndpointSlices and Gateway API resources.
+  EndpointSlice informer sync participates in `k8sCacheReadiness`; its lifecycle is owned by the
+  HTTPRoute informer factory.
 
 ## 3. Resource support
 
@@ -158,7 +159,7 @@ where they exist, because that is what decides whether a gap can block core conf
 | `spec.rules[].backendRefs[].port` | Required when the Service has more than one port; omitted with a single-port Service is resolved from it. |
 | `spec.rules[].backendRefs[].weight` | Honoured, default `1`, `0` removes the backend from rotation. Weights are spread proportionally across endpoints, so replica count does not distort the split. |
 | `spec.rules[].backendRefs[].namespace` | Requires a `ReferenceGrant`, otherwise `ResolvedRefs=False`, `RefNotPermitted` — the correct reason for this condition. |
-| Backend resolution | Ready addresses from the Service's `Endpoints`; numeric and named `targetPort` are resolved via the Service spec. No ready address → `ResolvedRefs=False`, `BackendNotFound`. Services whose endpoints exist only as manually created `EndpointSlice` objects are not resolved (§7.5). |
+| Backend resolution | Ready addresses from `EndpointSlice` objects selected by the `kubernetes.io/service-name` label; a slice endpoint is ready unless its `conditions.ready` is `false`. Numeric and named `targetPort` are resolved via the Service spec and the slice ports. When no slice exists for the Service, the deprecated `Endpoints` object is used as a fallback. No ready address → `ResolvedRefs=False`, `BackendNotFound`. See §7.5. |
 | `spec.rules[].filters` | Rule-level `RequestHeaderModifier` (`set`/`add`/`remove` → request plugin, applied by the HTTP client after route selection) and `RequestRedirect` (`scheme`/`hostname`/`port`/`statusCode`/`path` → redirect plugin, static `Location`; see the §7.3 spec deviation for query/suffix loss) are translated; see §7.3 for the mapping and limits. Any other filter type, or a malformed filter, rejects the route with `Accepted=False`, `UnsupportedValue` and no partial application. |
 | `spec.rules[].backendRefs[].filters` | **Rejected** when non-empty: the route's whole config is removed and `Accepted=False`, `UnsupportedValue`. An empty array is accepted. See §5.1 and §7.11. |
 | `spec.rules[].retry` | **Rejected**: the route's whole config is removed and `Accepted=False`, `UnsupportedValue`. The data plane always uses 3 retries. API level: Extended. |
@@ -225,7 +226,7 @@ Unsupported input falls into three classes. The classification is deliberate and
 | Unsupported or malformed route-level `filters` (for example `URLRewrite`, `RequestMirror`, `ResponseHeaderModifier`, a `RequestRedirect` with `backendRefs` or without a `hostname`) | Route config removed entirely, `Accepted=False` / `UnsupportedValue`. Supported `RequestHeaderModifier` and `RequestRedirect` filters are translated per §7.3. |
 | `rules[].retry`, `rules[].sessionPersistence`, non-empty `rules[].backendRefs[].filters` | The rule is rejected instead of silently ignored; the route config is removed entirely and `Accepted=False` / `UnsupportedValue` with the offending field in the message. |
 | Invalid `RegularExpression` in `path`, `headers` or `queryParams` | The rule is rejected; the route config is removed entirely and `Accepted=False` / `UnsupportedValue` with the match index and field in the message (§7.12). |
-| Non-Service `backendRef`, missing Service/Endpoints, denied cross-namespace reference | Only that backend is dropped; its declared weight becomes a fail-target (`127.0.0.1:1`, connection refused) so the invalid share fails instead of silently re-flowing onto healthy backends. `ResolvedRefs=False` with `InvalidKind` / `BackendNotFound` / `RefNotPermitted`. |
+| Non-Service `backendRef`, missing Service/Endpoints/EndpointSlice, denied cross-namespace reference | Only that backend is dropped; its declared weight becomes a fail-target (`127.0.0.1:1`, connection refused) so the invalid share fails instead of silently re-flowing onto healthy backends. `ResolvedRefs=False` with `InvalidKind` / `BackendNotFound` / `RefNotPermitted`. |
 | Namespace selector mismatch, missing Namespace or malformed selector; disallowed route kind | Route not attached to that listener, `Accepted=False` with `NotAllowedByListeners` if no other listener accepts. |
 | Listener with unsupported protocol or port, unmatched `sectionName`/port | Route not attached, `Accepted=False` with `UnsupportedProtocol` / `PortUnavailable` / `UnsupportedValue`. |
 
@@ -293,9 +294,9 @@ including `HTTPRouteMatching`, `HTTPRouteExactPathMatching`, `HTTPRouteHeaderMat
 `HTTPRouteMatchingAcrossRoutes`, `HTTPRouteWeight`, `HTTPRouteCrossNamespace`,
 `HTTPRouteReferenceGrant`, `HTTPRouteObservedGenerationBump` and the invalid-input tests. Most of
 those ShenYu already implements per §3. `HTTPRouteRequestHeaderModifier` and
-`HTTPRouteRedirectHostAndStatus` are covered by the filter translation in §7.3 (unit tests only;
-not yet run by the official suite). The following **core** tests fail today, each because of a
-gap in §7:
+`HTTPRouteRedirectHostAndStatus` are covered by the filter translation in §7.3, and
+`HTTPRouteServiceTypes` by the EndpointSlice resolution in §7.5 (unit tests only; not yet run
+by the official suite). The following **core** tests fail today, each because of a gap in §7:
 
 | Core test | Blocked by |
 | --- | --- |
@@ -303,7 +304,6 @@ gap in §7:
 | `HTTPRouteHTTPSListener` | §7.2 no HTTPS listener |
 | `HTTPRouteInvalidParentRefNotMatchingSectionName`, `HTTPRouteInvalidParentRefNotMatchingListenerPort`, `HTTPRouteInvalidParentRefSectionNameNotMatchingPort` | §7.4 wrong `Accepted` reason (`NoMatchingParent` expected) |
 | `HTTPRouteInvalidCrossNamespaceParentRef` | §7.4 wrong `Accepted` reason (`NotAllowedByListeners` expected) |
-| `HTTPRouteServiceTypes` | §7.5 `Endpoints`-only backend resolution |
 
 A full run of the *Extended* suite (response header modification, rewrites,
 mirrors, CORS, backend-scoped filters, `TLSRoute`-dependent cases such as
@@ -317,8 +317,9 @@ green job with silently skipped features is worse than a red job.
 
 ## 7. Known limitations / open gaps
 
-Ordered by what blocks what. §7.1, §7.2, §7.4 and §7.5 each block the core `GATEWAY-HTTP` run;
-§7.3 records the filter mapping that clears the two filter tests; the rest are correctness or
+Ordered by what blocks what. §7.1, §7.2 and §7.4 each block the core `GATEWAY-HTTP` run;
+§7.3 records the filter mapping that clears the two filter tests and §7.5 the EndpointSlice
+migration that removes the `HTTPRouteServiceTypes` blocker; the rest are correctness or
 completeness gaps to be scheduled. Everything here was verified against the source of this
 repository and, where it concerns the specification, against Gateway API v1.5.1.
 
@@ -402,13 +403,19 @@ selectors and route kinds. Unmatched parent sections/ports still report `Unsuppo
 status alignment is tracked separately in #8163 / PR #8239. `RefNotPermitted` remains reserved
 for denied backend references in `ResolvedRefs`. No official conformance result is claimed.
 
-### 7.5 Backends are resolved only from `Endpoints` *(blocks conformance)*
+### 7.5 Backend resolution uses `EndpointSlice` *(resolved)*
 
-`HttpRouteParser` reads `V1Endpoints`. The core test `HTTPRouteServiceTypes` relies on Services
-whose endpoints exist **only as manually created `EndpointSlice` objects** (no `Endpoints`
-object), so ShenYu reports `ResolvedRefs=False`/`BackendNotFound` and the test fails. Separately,
-`Endpoints` is deprecated upstream, so this is both a conformance blocker and a migration to
-schedule.
+`HttpRouteParser` reads `discovery.k8s.io/v1` `EndpointSlice` objects selected by the
+`kubernetes.io/service-name` label, matching the slice port name or number through the Service
+spec's `targetPort`. This covers Services whose endpoints exist only as manually created
+EndpointSlices (the shape used by `HTTPRouteServiceTypes`) and removes the reliance on the
+deprecated `Endpoints` API for Gateway API routing.
+
+The Endpoints informer stays as a fallback: when no EndpointSlice exists for a Service, the
+controller still resolves the legacy `Endpoints` object, so existing clusters and Ingress
+workloads keep working. Ingress parsers (Divide/Dubbo/SOFA/gRPC/WebSocket) remain on `Endpoints`
+in this change; migrating them is a separate follow-up. EndpointSlice add/update/delete events
+re-queue routes through the same `backendService` index as Endpoints and Service events.
 
 ### 7.6 No cross-Route tie-break
 

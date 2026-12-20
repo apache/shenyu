@@ -24,7 +24,11 @@ import com.google.re2j.PatternSyntaxException;
 import io.kubernetes.client.custom.IntOrString;
 import io.kubernetes.client.informer.cache.Lister;
 import io.kubernetes.client.openapi.models.CoreV1EndpointPort;
+import io.kubernetes.client.openapi.models.DiscoveryV1EndpointPort;
+import io.kubernetes.client.openapi.models.V1Endpoint;
 import io.kubernetes.client.openapi.models.V1EndpointAddress;
+import io.kubernetes.client.openapi.models.V1EndpointConditions;
+import io.kubernetes.client.openapi.models.V1EndpointSlice;
 import io.kubernetes.client.openapi.models.V1EndpointSubset;
 import io.kubernetes.client.openapi.models.V1Endpoints;
 import io.kubernetes.client.openapi.models.V1Service;
@@ -160,14 +164,18 @@ public class HttpRouteParser {
 
     private final Lister<V1Endpoints> endpointsLister;
 
+    private final Lister<V1EndpointSlice> endpointSliceLister;
+
     private final Lister<V1Service> serviceLister;
 
     private final Lister<DynamicKubernetesObject> referenceGrantLister;
 
     public HttpRouteParser(final Lister<V1Endpoints> endpointsLister,
+                           final Lister<V1EndpointSlice> endpointSliceLister,
                            final Lister<V1Service> serviceLister,
                            final Lister<DynamicKubernetesObject> referenceGrantLister) {
         this.endpointsLister = endpointsLister;
+        this.endpointSliceLister = endpointSliceLister;
         this.serviceLister = serviceLister;
         this.referenceGrantLister = referenceGrantLister;
     }
@@ -994,41 +1002,16 @@ public class HttpRouteParser {
                     namespace, routeName, backendNamespace, serviceName);
             return BackendRefOutcome.unresolved(GatewayApiConstants.REASON_REF_NOT_PERMITTED, weight);
         }
-        V1Endpoints v1Endpoints = endpointsLister.namespace(backendNamespace).get(serviceName);
-        if (Objects.isNull(v1Endpoints) || CollectionUtils.isEmpty(v1Endpoints.getSubsets())) {
-            LOG.warn("Cannot find endpoints for service {}/{}", backendNamespace, serviceName);
-            return BackendRefOutcome.unresolved(GatewayApiConstants.REASON_BACKEND_NOT_FOUND, weight);
-        }
-        List<String> readyIps = new ArrayList<>();
-        Set<Long> endpointPorts = new LinkedHashSet<>();
-        Map<String, Long> endpointPortsByName = new HashMap<>();
-        for (V1EndpointSubset subset : v1Endpoints.getSubsets()) {
-            if (Objects.nonNull(subset.getPorts())) {
-                for (CoreV1EndpointPort endpointPort : subset.getPorts()) {
-                    if (Objects.nonNull(endpointPort.getPort())) {
-                        endpointPorts.add(endpointPort.getPort().longValue());
-                        if (Objects.nonNull(endpointPort.getName())) {
-                            endpointPortsByName.putIfAbsent(endpointPort.getName(), endpointPort.getPort().longValue());
-                        }
-                    }
-                }
-            }
-            if (CollectionUtils.isEmpty(subset.getAddresses())) {
-                continue;
-            }
-            for (V1EndpointAddress address : subset.getAddresses()) {
-                if (Objects.nonNull(address.getIp())) {
-                    readyIps.add(address.getIp());
-                }
-            }
-        }
+        ResolvedEndpoints resolvedEndpoints = resolveEndpoints(backendNamespace, serviceName);
         // Endpoints existed but yielded no ready address → treat as unresolved
-        if (readyIps.isEmpty()) {
+        if (resolvedEndpoints.readyIps.isEmpty()) {
+            LOG.warn("Cannot find ready endpoints for service {}/{}", backendNamespace, serviceName);
             return BackendRefOutcome.unresolved(GatewayApiConstants.REASON_BACKEND_NOT_FOUND, weight);
         }
         V1Service service = serviceLister.namespace(backendNamespace).get(serviceName);
-        Long targetPort = resolveTargetPort(service, endpointPorts, endpointPortsByName,
-                JsonFields.getLong(backendRef, FIELD_PORT), namespace, routeName, backendNamespace, serviceName);
+        Long targetPort = resolveTargetPort(service, resolvedEndpoints.endpointPorts,
+                resolvedEndpoints.endpointPortsByName, JsonFields.getLong(backendRef, FIELD_PORT),
+                namespace, routeName, backendNamespace, serviceName);
         if (Objects.isNull(targetPort)) {
             return BackendRefOutcome.unresolved(GatewayApiConstants.REASON_BACKEND_NOT_FOUND, weight);
         }
@@ -1037,10 +1020,120 @@ public class HttpRouteParser {
             return BackendRefOutcome.ok(List.of(), 0);
         }
         List<String> urls = new ArrayList<>();
-        for (String ip : readyIps) {
+        for (String ip : resolvedEndpoints.readyIps) {
             urls.add(ip + ":" + targetPort);
         }
         return BackendRefOutcome.ok(urls, weight);
+    }
+
+    /**
+     * Resolve ready pod addresses and exposed ports for a Service. EndpointSlices selected by
+     * the kubernetes.io/service-name label are authoritative when at least one slice exists;
+     * the deprecated Endpoints object remains only as a fallback for Services without slices.
+     */
+    private ResolvedEndpoints resolveEndpoints(final String namespace, final String serviceName) {
+        ResolvedEndpoints result = new ResolvedEndpoints();
+        List<V1EndpointSlice> slices = matchingEndpointSlices(namespace, serviceName);
+        if (!slices.isEmpty()) {
+            collectEndpointSliceData(slices, result);
+            return result;
+        }
+        V1Endpoints endpoints = endpointsLister.namespace(namespace).get(serviceName);
+        if (Objects.nonNull(endpoints)) {
+            collectEndpointsData(endpoints, result);
+        }
+        return result;
+    }
+
+    private List<V1EndpointSlice> matchingEndpointSlices(final String namespace, final String serviceName) {
+        List<V1EndpointSlice> slices = endpointSliceLister.namespace(namespace).list();
+        if (CollectionUtils.isEmpty(slices)) {
+            return List.of();
+        }
+        List<V1EndpointSlice> matched = new ArrayList<>();
+        for (V1EndpointSlice slice : slices) {
+            if (Objects.isNull(slice) || Objects.isNull(slice.getMetadata())) {
+                continue;
+            }
+            String sliceNamespace = slice.getMetadata().getNamespace();
+            Map<String, String> labels = slice.getMetadata().getLabels();
+            boolean namespaceMatches = Objects.isNull(sliceNamespace) || namespace.equals(sliceNamespace);
+            if (namespaceMatches && Objects.nonNull(labels)
+                    && serviceName.equals(labels.get(GatewayApiConstants.ENDPOINT_SLICE_SERVICE_LABEL))) {
+                matched.add(slice);
+            }
+        }
+        return matched;
+    }
+
+    private void collectEndpointSliceData(final List<V1EndpointSlice> slices, final ResolvedEndpoints result) {
+        for (V1EndpointSlice slice : slices) {
+            if (Objects.nonNull(slice.getPorts())) {
+                for (DiscoveryV1EndpointPort port : slice.getPorts()) {
+                    recordEndpointPort(result, port.getPort(), port.getName(), port.getProtocol());
+                }
+            }
+            if (Objects.isNull(slice.getEndpoints())) {
+                continue;
+            }
+            for (V1Endpoint endpoint : slice.getEndpoints()) {
+                if (isEndpointReady(endpoint)) {
+                    addReadyAddresses(endpoint, result);
+                }
+            }
+        }
+    }
+
+    private boolean isEndpointReady(final V1Endpoint endpoint) {
+        if (Objects.isNull(endpoint)) {
+            return false;
+        }
+        V1EndpointConditions conditions = endpoint.getConditions();
+        // EndpointSlice semantics: an unknown (null) ready condition is interpreted as ready.
+        return Objects.isNull(conditions) || !Boolean.FALSE.equals(conditions.getReady());
+    }
+
+    private void addReadyAddresses(final V1Endpoint endpoint, final ResolvedEndpoints result) {
+        if (Objects.isNull(endpoint.getAddresses())) {
+            return;
+        }
+        for (String address : endpoint.getAddresses()) {
+            if (Objects.nonNull(address) && !address.isEmpty()) {
+                result.readyIps.add(address);
+            }
+        }
+    }
+
+    private void collectEndpointsData(final V1Endpoints endpoints, final ResolvedEndpoints result) {
+        if (CollectionUtils.isEmpty(endpoints.getSubsets())) {
+            return;
+        }
+        for (V1EndpointSubset subset : endpoints.getSubsets()) {
+            if (Objects.nonNull(subset.getPorts())) {
+                for (CoreV1EndpointPort endpointPort : subset.getPorts()) {
+                    recordEndpointPort(result, endpointPort.getPort(), endpointPort.getName(), null);
+                }
+            }
+            if (CollectionUtils.isEmpty(subset.getAddresses())) {
+                continue;
+            }
+            for (V1EndpointAddress address : subset.getAddresses()) {
+                if (Objects.nonNull(address.getIp())) {
+                    result.readyIps.add(address.getIp());
+                }
+            }
+        }
+    }
+
+    private void recordEndpointPort(final ResolvedEndpoints result, final Integer port, final String name, final String protocol) {
+        if (Objects.isNull(port) || (Objects.nonNull(protocol) && !"TCP".equalsIgnoreCase(protocol))) {
+            return;
+        }
+        long portNumber = port.longValue();
+        result.endpointPorts.add(portNumber);
+        if (Objects.nonNull(name)) {
+            result.endpointPortsByName.putIfAbsent(name, portNumber);
+        }
     }
 
     /**
@@ -1376,6 +1469,16 @@ public class HttpRouteParser {
         private String pathType;
 
         private String pathValue;
+    }
+
+    /** Ready addresses and exposed ports resolved from EndpointSlices or the legacy Endpoints fallback. */
+    private static final class ResolvedEndpoints {
+
+        private final List<String> readyIps = new ArrayList<>();
+
+        private final Set<Long> endpointPorts = new LinkedHashSet<>();
+
+        private final Map<String, Long> endpointPortsByName = new HashMap<>();
     }
 
     /** Backend resolution failures across rules; the first reason becomes the route-level one. */
