@@ -625,13 +625,19 @@ public final class RemoteCatalogLifecycle {
         }
     }
 
-    public record Config(String name, String credentialVersion, Supplier<RemoteMcpEndpoint> create) {
+    public record Config(String name, String credentialVersion, AgentGatewayAggregationConfig.ProtocolProfile protocolProfile,
+                         Supplier<RemoteMcpEndpoint> create) {
+        public Config(final String name, final String credentialVersion, final Supplier<RemoteMcpEndpoint> create) {
+            this(name, credentialVersion, AgentGatewayAggregationConfig.ProtocolProfile.LEGACY_2025_06_18, create);
+        }
+
         public Config {
             if (
                 Objects.isNull(name)
                     || !name.matches("[A-Za-z0-9_-]{1,48}")
                     || Objects.isNull(credentialVersion)
                     || credentialVersion.isBlank()
+                    || Objects.isNull(protocolProfile)
                     || Objects.isNull(create)
             ) {
                 throw new IllegalArgumentException("Invalid controlled target configuration");
