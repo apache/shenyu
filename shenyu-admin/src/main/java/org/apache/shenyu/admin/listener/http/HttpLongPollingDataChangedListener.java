@@ -68,6 +68,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
@@ -117,6 +118,8 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
     private final ScheduledExecutorService livenessScheduler;
 
     private final HttpCacheRebuildCoordinator cacheRebuildCoordinator;
+
+    private final Set<String> pendingAiProxyKeyWithPlugin = ConcurrentHashMap.newKeySet();
 
     private long heartbeatIntervalMs;
 
@@ -186,6 +189,14 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
     }
 
     @Override
+    protected void refreshPluginCache(final List<PluginData> changed, final String namespaceId) {
+        if (Objects.nonNull(cacheRebuildCoordinator) && containsAiProxyPlugin(changed)) {
+            pendingAiProxyKeyWithPlugin.add(namespaceId);
+        }
+        super.refreshPluginCache(changed, namespaceId);
+    }
+
+    @Override
     protected void refreshCache(final ConfigGroupEnum group, final String namespaceId, final Runnable rebuild) {
         String cacheKey = buildCacheKey(namespaceId, group.name());
         if (Objects.isNull(cacheRebuildCoordinator)) {
@@ -193,22 +204,43 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
             return;
         }
         Runnable work = () -> {
-            synchronized (refreshLocks.computeIfAbsent(namespaceId, key -> new Object())) {
-                rebuild.run();
-            }
+            List<ConfigGroupEnum> groups = runCoalescedRebuild(group, namespaceId, rebuild);
             // The coalescing path owns its notification: wake long-poll clients only after publication.
             try {
-                scheduler.execute(new DataChangeTask(group, namespaceId));
+                scheduler.execute(new DataChangeTask(groups, namespaceId));
             } catch (RejectedExecutionException ex) {
                 if (!scheduler.isShutdown()) {
                     throw ex;
                 }
-                LOG.debug("skip long-polling notification for {} {}: listener is shutting down", namespaceId, group, ex);
+                LOG.debug("skip long-polling notification for {} {}: listener is shutting down", namespaceId, groups, ex);
             }
         };
         if (!cacheRebuildCoordinator.request(cacheKey, work)) {
             // Bounded memory under overload: new keys apply backpressure to their committing caller.
             work.run();
+        }
+    }
+
+    private List<ConfigGroupEnum> runCoalescedRebuild(final ConfigGroupEnum group,
+                                                      final String namespaceId,
+                                                      final Runnable rebuild) {
+        synchronized (refreshLocks.computeIfAbsent(namespaceId, key -> new Object())) {
+            boolean refreshAiProxyKeys = group == ConfigGroupEnum.PLUGIN
+                    && pendingAiProxyKeyWithPlugin.remove(namespaceId);
+            try {
+                rebuild.run();
+                if (refreshAiProxyKeys) {
+                    this.updateAiProxyApiKeyCache(namespaceId);
+                }
+            } catch (RuntimeException ex) {
+                if (refreshAiProxyKeys) {
+                    pendingAiProxyKeyWithPlugin.add(namespaceId);
+                }
+                throw ex;
+            }
+            return refreshAiProxyKeys
+                    ? Lists.newArrayList(ConfigGroupEnum.AI_PROXY_API_KEY, ConfigGroupEnum.PLUGIN)
+                    : Collections.singletonList(group);
         }
     }
 
@@ -360,6 +392,11 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
 
     @Override
     protected void afterPluginChanged(final List<PluginData> changed, final DataEventTypeEnum eventType, final String namespaceId) {
+        if (Objects.nonNull(cacheRebuildCoordinator)) {
+            // In coalescing mode, refreshPluginCache pairs the AI Proxy API key rebuild with the
+            // PLUGIN drain so both caches are published before a single combined notification runs.
+            return;
+        }
         super.afterPluginChanged(changed, eventType, namespaceId);
         if (containsAiProxyPlugin(changed)) {
             notifyChanged(Lists.newArrayList(ConfigGroupEnum.AI_PROXY_API_KEY, ConfigGroupEnum.PLUGIN), namespaceId);

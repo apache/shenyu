@@ -197,9 +197,19 @@ public abstract class AbstractDataChangedListener implements DataChangedListener
             return;
         }
         groupByNamespace(changed, PluginData::getNamespaceId, ConfigGroupEnum.PLUGIN).forEach((namespaceId, namespaceChanged) -> {
-            this.refreshCache(ConfigGroupEnum.PLUGIN, namespaceId, () -> this.updatePluginCache(namespaceId));
+            this.refreshPluginCache(namespaceChanged, namespaceId);
             this.afterPluginChanged(namespaceChanged, eventType, namespaceId);
         });
+    }
+
+    /**
+     * Refresh plugin cache for a namespace.
+     *
+     * @param changed     the changed plugins in the namespace
+     * @param namespaceId the namespaceId
+     */
+    protected void refreshPluginCache(final List<PluginData> changed, final String namespaceId) {
+        this.refreshCache(ConfigGroupEnum.PLUGIN, namespaceId, () -> this.updatePluginCache(namespaceId));
     }
 
     /**

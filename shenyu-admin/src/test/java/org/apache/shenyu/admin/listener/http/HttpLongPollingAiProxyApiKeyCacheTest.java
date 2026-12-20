@@ -42,11 +42,11 @@ import java.util.Objects;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -146,15 +146,34 @@ public final class HttpLongPollingAiProxyApiKeyCacheTest {
     }
 
     @Test
-    public void aiProxyPluginChangedShouldRefreshApiKeyCacheInCoalescedMode() {
+    public void aiProxyPluginChangedShouldRefreshApiKeyCacheInCoalescedMode() throws Exception {
         recreateListenerWithCoalescing();
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AsyncContext client = registerLongPollClient(response);
 
         listener.onPluginChanged(Collections.singletonList(aiProxyPlugin()), DataEventTypeEnum.UPDATE);
 
-        await().atMost(5, TimeUnit.SECONDS).untilAsserted(
-                () -> assertEquals("new-proxy-key", cachedKey().getProxyApiKey()));
-        verify(aiProxyApiKeyService, timeout(5000L).times(2)).listAllByNamespaceId(NAMESPACE);
-        verify(namespacePluginService, timeout(5000L)).listAll(NAMESPACE);
+        assertNotified(client, response, "AI_PROXY_API_KEY", "PLUGIN");
+        verify(client, times(1)).complete();
+        assertEquals("new-proxy-key", cachedKey().getProxyApiKey());
+        verify(aiProxyApiKeyService, times(2)).listAllByNamespaceId(NAMESPACE);
+        verify(namespacePluginService, times(1)).listAll(NAMESPACE);
+    }
+
+    @Test
+    public void aiProxyPluginFollowingOtherPluginInSameCoalescingWindowShouldNotifyBothGroups() throws Exception {
+        recreateListenerWithCoalescing();
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AsyncContext client = registerLongPollClient(response);
+        PluginData dividePlugin = PluginData.builder().id("p0").name(PluginEnum.DIVIDE.getName())
+                .namespaceId(NAMESPACE).enabled(true).build();
+
+        listener.onPluginChanged(Collections.singletonList(dividePlugin), DataEventTypeEnum.UPDATE);
+        listener.onPluginChanged(Collections.singletonList(aiProxyPlugin()), DataEventTypeEnum.UPDATE);
+
+        assertNotified(client, response, "AI_PROXY_API_KEY", "PLUGIN");
+        verify(client, times(1)).complete();
+        assertEquals("new-proxy-key", cachedKey().getProxyApiKey());
     }
 
     private TestListener createListener(final HttpSyncProperties properties) {
@@ -168,6 +187,7 @@ public final class HttpLongPollingAiProxyApiKeyCacheTest {
         listener.destroy();
         HttpSyncProperties properties = new HttpSyncProperties();
         properties.setCacheRebuildWindow(REBUILD_WINDOW);
+        properties.setCacheRebuildThreads(1);
         listener = createListener(properties);
     }
 
