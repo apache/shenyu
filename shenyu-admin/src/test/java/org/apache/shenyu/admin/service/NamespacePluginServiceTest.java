@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.service;
 
+import org.apache.shenyu.admin.validation.validator.DivideProfileValidator;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
 import org.apache.shenyu.admin.mapper.PluginHandleMapper;
 import org.apache.shenyu.admin.mapper.PluginMapper;
@@ -53,6 +54,9 @@ public final class NamespacePluginServiceTest {
 
     @Mock
     private NamespacePluginRelMapper namespacePluginRelMapper;
+
+    @Mock
+    private DivideProfileValidator divideProfiles;
 
     @Mock
     private SelectorMapper selectorMapper;

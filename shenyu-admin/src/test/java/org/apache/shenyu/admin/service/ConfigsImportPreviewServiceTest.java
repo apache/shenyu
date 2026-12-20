@@ -195,6 +195,22 @@ public final class ConfigsImportPreviewServiceTest {
     }
 
     @Test
+    public void testPreviewRejectsDeveloperProfilesInAGlobalDivideTemplate() {
+        String config = """
+                {"developerProfiles":{"selectors":{"s1":{"labelKey":"dev","sharedValue":"shared","fallback":"strict"}},
+                "principals":{"alice":{"labelValue":"alice","selectors":["s1"]}}}}
+                """;
+        byte[] archive = ZipUtil.zip(List.of(new ZipUtil.ZipItem("plugin_template.json",
+                JsonUtils.toJson(List.of(plugin("src-divide", "divide", config))))));
+
+        ConfigsImportPreview.SectionPreview templates = section(service.preview(NAMESPACE, archive), "plugin_template.json");
+        assertThat(templates.blocking()).isTrue();
+        assertThat(outcome(templates, "src-divide").action()).isEqualTo(ConfigImportAction.REJECT);
+        assertThat(outcome(templates, "src-divide").diagnostics()).contains("INVALID_PLUGIN_CONFIG");
+        verify(pluginMapper, never()).insertSelective(any());
+    }
+
+    @Test
     public void testDuplicateTargetPluginNamesBlockPreview() {
         when(pluginMapper.selectAllIdentity()).thenReturn(List.of(
                 PluginDO.builder().id("p-1").name("duplicate").build(),
