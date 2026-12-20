@@ -27,6 +27,10 @@ public interface Constants {
     /**
      * Per-connection Discovery wire capability advertised during the WebSocket handshake.
      */
+    String X_SHENYU_PROMPT_REGISTRY = "X-Shenyu-Prompt-Registry";
+
+    String PROMPT_REGISTRY_V1 = "v1";
+
     String X_SHENYU_DISCOVERY_PAYLOAD = "X-Shenyu-Discovery-Payload";
 
     /**

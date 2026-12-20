@@ -21,7 +21,7 @@ import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.shenyu.admin.listener.DataChangedListener;
+import org.apache.shenyu.admin.listener.GatewayDataChangedListener;
 import org.apache.shenyu.admin.model.dto.DiscoverySyncPayload;
 import org.apache.shenyu.common.dto.AppAuthData;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
@@ -51,7 +51,7 @@ import java.util.function.Function;
  *
  * @since 2.0.0
  */
-public class WebsocketDataChangedListener implements DataChangedListener {
+public class WebsocketDataChangedListener implements GatewayDataChangedListener {
 
     private static final Logger LOG = LoggerFactory.getLogger(WebsocketDataChangedListener.class);
 

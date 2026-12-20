@@ -27,6 +27,7 @@ import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.enums.AdminPluginOperateEnum;
 import org.apache.shenyu.common.enums.AdminResourceEnum;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.ListUtil;
 
 import java.util.ArrayDeque;
@@ -104,10 +105,29 @@ public final class ResourceUtil {
      * @return resource
      */
     public static List<ResourceDO> buildPluginDataPermissionResource(final String pluginResourceId, final String pluginName) {
-        return NEW_PLUGIN_DATA_PERMISSION.stream()
+        List<ResourceDO> buttons = NEW_PLUGIN_DATA_PERMISSION.stream()
                 .map(p -> buildPluginButtonResource(pluginResourceId, pluginName, p.dataType, p.operate))
                 .collect(Collectors.toList());
-        
+        buttons.addAll(promptRegistryResources(pluginResourceId, pluginName));
+        return buttons;
+    }
+
+    /**
+     * Build actions for an aiPrompt menu created at runtime, including a fresh H2 installation.
+     * @param parentId actual menu resource id
+     * @param pluginName registered plugin name
+     * @return independent grantable registry actions
+     */
+    public static List<ResourceDO> promptRegistryResources(final String parentId, final String pluginName) {
+        if (!PluginEnum.AI_PROMPT.getName().equals(pluginName)) {
+            return Collections.emptyList();
+        }
+        return List.of("read", "edit", "evaluate", "publish").stream()
+                .map(action -> ResourceDO.buildResourceDO(ResourceDTO.builder()
+                        .parentId(parentId).title("Prompt registry " + action).name(StringUtils.EMPTY).url(StringUtils.EMPTY).component(StringUtils.EMPTY)
+                        .resourceType(AdminResourceEnum.THREE_MENU.getCode()).sort(0).icon(StringUtils.EMPTY)
+                        .isLeaf(true).isRoute(0).perms(buildPluginPermission(pluginName, "Registry:" + action)).status(1).build()))
+                .collect(Collectors.toList());
     }
     
     /**

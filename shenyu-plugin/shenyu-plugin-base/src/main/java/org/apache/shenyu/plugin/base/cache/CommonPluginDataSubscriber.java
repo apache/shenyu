@@ -27,9 +27,11 @@ import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.PluginHandlerEventEnum;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
+import org.apache.shenyu.plugin.base.handler.PluginSnapshotDataHandler;
 import org.apache.shenyu.plugin.base.lifecycle.SharedResourcePool.LifecycleException;
 import org.apache.shenyu.plugin.base.lifecycle.SharedResourcePool.Reason;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
@@ -157,6 +159,11 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
     }
     
     @Override
+    public void onPluginSnapshotRow(final PluginData pluginData) {
+        subscribeDataHandler(pluginData, DataEventTypeEnum.UPDATE, true);
+    }
+
+    @Override
     public void unSubscribe(final PluginData pluginData) {
         LOG.info("unSubscribe plugin data for plugin: [id: {}, name: {}]", pluginData.getId(), pluginData.getName());
         subscribeDataHandler(pluginData, DataEventTypeEnum.DELETE);
@@ -218,7 +225,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
         Set<String> candidates = new HashSet<>(BaseDataCache.getInstance().getPluginMap().keySet());
         candidates.addAll(handlerMap.keySet());
         candidates.removeAll(pluginNames);
-        dataList.forEach(this::onSubscribe);
+        dataList.forEach(this::onPluginSnapshotRow);
         candidates.forEach(name -> withPluginUpdate(name, () -> {
             // A handler can still be preparing the first row when the snapshot arrives.
             PluginData current = BaseDataCache.getInstance().obtainPluginData(name);
@@ -474,7 +481,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
 
     @Override
     public boolean trySubscribePlugin(final PluginData pluginData) {
-        return subscribeDataHandler(pluginData, DataEventTypeEnum.UPDATE);
+        return subscribeDataHandler(pluginData, DataEventTypeEnum.UPDATE, true);
     }
 
     @Override
@@ -548,16 +555,24 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
         BaseDataCache.getInstance().cleanRuleDataSelf(ruleDataList);
     }
     
-    private <T> boolean subscribeDataHandler(final T classData, final DataEventTypeEnum dataType) {
+    private <T> void subscribeDataHandler(final T classData, final DataEventTypeEnum dataType) {
+        subscribeDataHandler(classData, dataType, false);
+    }
+
+    private <T> boolean subscribeDataHandler(final T classData, final DataEventTypeEnum dataType, final boolean snapshot) {
         try {
             if (dataType == DataEventTypeEnum.UPDATE) {
                 Optional.ofNullable(classData)
-                        .ifPresent(data -> updateCacheData(classData));
+                        .ifPresent(data -> updateCacheData(classData, snapshot));
             } else if (dataType == DataEventTypeEnum.DELETE) {
                 Optional.ofNullable(classData)
                         .ifPresent(data -> removeCacheData(classData));
             }
         } catch (Exception e) {
+            if (classData instanceof PluginData plugin && PluginEnum.AI_PROMPT.getName().equals(plugin.getName())) {
+                // Propagate the rejection to reconciliation without logging manifests or renderer input.
+                throw new IllegalStateException("Prompt registry configuration application failed");
+            }
             if (InitialSyncApplication.isActive()) {
                 throw new IllegalStateException("Initial configuration application failed", e);
             }
@@ -572,9 +587,10 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
      * update cache data.
      *
      * @param data data is plugin mate data, data is not null
+     * @param snapshot whether the row was received as part of an authoritative snapshot
      * @param <T>  data type, support is [{@link PluginData},{@link SelectorData},{@link RuleData}]
      */
-    private <T> void updateCacheData(@NonNull final T data) {
+    private <T> void updateCacheData(@NonNull final T data, final boolean snapshot) {
         if (data instanceof PluginData) {
             PluginData pluginData = (PluginData) data;
             withPluginUpdate(pluginData.getName(), () -> {
@@ -582,7 +598,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
                 if (outsideResourceNamespace(oldPluginData, pluginData.getNamespaceId())) {
                     return;
                 }
-                Optional.ofNullable(handlerMap.get(pluginData.getName())).ifPresent(handler -> handler.handlerPlugin(pluginData));
+                Optional.ofNullable(handlerMap.get(pluginData.getName())).ifPresent(handler -> applyPluginRow(handler, pluginData, snapshot));
                 BaseDataCache.getInstance().cachePluginData(pluginData);
                 notifyPluginData(oldPluginData, pluginData);
             });
@@ -594,6 +610,14 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
             RuleData ruleData = (RuleData) data;
             BaseDataCache.getInstance().cacheRuleData(ruleData);
             handleRuleData(ruleData);
+        }
+    }
+
+    private void applyPluginRow(final PluginDataHandler handler, final PluginData plugin, final boolean snapshot) {
+        if (snapshot && handler instanceof PluginSnapshotDataHandler aware) {
+            aware.handlerPluginSnapshot(plugin);
+        } else {
+            handler.handlerPlugin(plugin);
         }
     }
 

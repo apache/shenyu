@@ -113,6 +113,7 @@ public final class AgentInvocationAuditBridge {
     private static void emit(final AgentInvocationAuditObserver sink, final AgentRequestContext context,
                              final String outcome, final Integer status, final AgentInvocationAuditEvent.Builder builder) {
         sink.record(builder.requestId(context.getRequestId()).tenant(context.getTenant()).subject(context.getSubject()).apiKeyId(context.getApiKeyId())
+                .promptRevision(context.getPromptId(), context.getPromptVersion())
                 .selectorId(context.getSelectorId()).ruleId(context.getRuleId()).target(auditTarget(context.getTarget()))
                 .modelRoute(auditRoute(context.getModelRoute()))
                 .configurationVersion(configurationVersion(context)).policyVersion(policyVersion(context))

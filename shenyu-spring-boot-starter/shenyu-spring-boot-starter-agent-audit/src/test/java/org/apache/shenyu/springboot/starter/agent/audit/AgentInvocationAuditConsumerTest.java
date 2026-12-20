@@ -70,12 +70,16 @@ public final class AgentInvocationAuditConsumerTest {
         assertFalse(line.contains("fallbackFromProvider"), line);
         assertFalse(line.contains("fallbackReason"), line);
         assertFalse(line.contains("=null fallback"), line);
+        assertFalse(line.contains("promptId="), line);
+        assertFalse(line.contains("promptVersion="), line);
     }
 
     @Test
     void aRecordWithFallbackFactsReportsEveryFallbackField() {
         final AgentInvocationAuditEvent event = AgentInvocationAuditEvent.attempt(2)
                 .requestId("request")
+                .tenant("tenant-a")
+                .promptRevision("summary", "r7")
                 .outcome("SUCCESS")
                 .reason("NONE")
                 .fallbackFacts(new AiFallbackFacts("openai", "gpt-4", "anthropic", "claude",
@@ -84,6 +88,8 @@ public final class AgentInvocationAuditConsumerTest {
 
         final String line = AgentInvocationAuditConsumer.render(event);
 
+        assertTrue(line.contains("tenant=tenant-a"), line);
+        assertTrue(line.contains("promptId=summary promptVersion=r7"), line);
         assertTrue(line.contains("fallbackFromProvider=openai"), line);
         assertTrue(line.contains("fallbackFromModel=gpt-4"), line);
         assertTrue(line.contains("fallbackToProvider=anthropic"), line);

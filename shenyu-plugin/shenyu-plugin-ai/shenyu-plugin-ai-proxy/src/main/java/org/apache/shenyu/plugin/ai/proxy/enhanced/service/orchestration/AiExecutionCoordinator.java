@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration;
 
 
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiExactResponseCache;
@@ -87,6 +88,8 @@ public final class AiExecutionCoordinator {
             };
 
             if (Objects.nonNull(responseCache) && Objects.isNull(routedCall)) {
+                AiPromptRequestFacts prompt = view.getOrDefault(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE, null);
+                request.primary().checkPromptModel(prompt);
                 return responseCache.execute(
                                 new AiExactResponseCache.CacheRequest(
                                         new AiExactResponseCache.CacheKeySource(
@@ -95,7 +98,7 @@ public final class AiExecutionCoordinator {
                                                 request.primary().providerName(), request.primary().clientProtocol(),
                                                 request.primary().targetProtocol()),
                                         !request.primary().stream() && fallback.isEmpty()
-                                                && request.primary().cacheCompatible()),
+                                                && request.primary().cacheCompatible(), prompt),
                                 responseConsumer,
                                 upstream)
                         .timeout(requestDeadline.remainingTimeout(),

@@ -116,4 +116,32 @@ class AgentRequestContextTest {
         assertEquals("v1", replaced.getProtocolVersion());
         assertEquals("api-key", replaced.getApiKeyId());
     }
+
+    @Test
+    void contextCopiesKeepThePromptAndVirtualModelAttributionTogether() {
+        AgentRequestContext initial = new AgentRequestContext("old", "llm", "selector", "rule")
+                .withApiKeyId("key")
+                .withModelRoute("assistant", "target-a", 3);
+        AgentRequestContext selected = initial.withPromptRevision("summary", "r7")
+                .withIdentity("tenant", "subject")
+                .withTarget("vendor-model", "chat", null)
+                .withConfigurationVersion(7L)
+                .withRequestId("new")
+                .withSelectorAndRule("proxy", "proxy-rule");
+        assertNull(initial.getPromptId());
+        assertNull(initial.getPromptVersion());
+        assertEquals("new", selected.getRequestId());
+        assertEquals("proxy", selected.getSelectorId());
+        assertEquals("proxy-rule", selected.getRuleId());
+        assertEquals("key", selected.getApiKeyId());
+        assertEquals(initial.getModelRoute(), selected.getModelRoute());
+        assertEquals("summary", selected.getPromptId());
+        assertEquals("r7", selected.getPromptVersion());
+
+        AgentRequestContext retry = selected.withModelRoute("assistant", "target-b", 3).withApiKeyId("other-key");
+        assertEquals("other-key", retry.getApiKeyId());
+        assertEquals(new AgentRequestContext.ModelRoute("assistant", "target-b", 3), retry.getModelRoute());
+        assertEquals("summary", retry.getPromptId());
+        assertEquals("r7", retry.getPromptVersion());
+    }
 }

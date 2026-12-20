@@ -20,12 +20,20 @@ package org.apache.shenyu.admin.listener.websocket;
 import jakarta.servlet.ServletContext;
 import jakarta.servlet.http.HttpSession;
 import jakarta.websocket.HandshakeResponse;
+import jakarta.websocket.RemoteEndpoint;
+import jakarta.websocket.SendHandler;
+import jakarta.websocket.SendResult;
+import jakarta.websocket.Session;
 import jakarta.websocket.server.HandshakeRequest;
 import jakarta.websocket.server.ServerEndpointConfig;
 import org.apache.shenyu.admin.config.properties.WebsocketSyncProperties;
 import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
+import org.apache.shenyu.admin.service.prompt.PromptRegistryPolicy;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.dto.RuleData;
+import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -47,6 +55,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -60,6 +72,8 @@ public class WebsocketConfiguratorTest {
 
     private WebsocketSyncProperties websocketSyncProperties;
 
+    private ApplicationContext applicationContext;
+
     private MachineAccessPolicy machineAccessPolicy;
 
     @BeforeEach
@@ -72,9 +86,82 @@ public class WebsocketConfiguratorTest {
         ReflectionTestUtils.setField(websocketConfigurator, "websocketSyncProperties", websocketSyncProperties);
         ReflectionTestUtils.setField(websocketConfigurator, "machineAccessPolicy", machineAccessPolicy);
 
-        ApplicationContext applicationContext = mock(ApplicationContext.class);
+        applicationContext = mock(ApplicationContext.class);
         when(applicationContext.getBean(WebsocketSyncProperties.class)).thenReturn(websocketSyncProperties);
         SpringBeanUtils.getInstance().setApplicationContext(applicationContext);
+    }
+
+    @Test
+    void onlyUpgradedWebsocketGatewaysCanJoinAnEnrolledNamespace() {
+        PromptRegistryPolicy enrollment = new PromptRegistryPolicy();
+        enrollment.setNamespaces(Map.of("enrolled", Map.of()));
+        when(applicationContext.getBean(PromptRegistryPolicy.class)).thenReturn(enrollment);
+        websocketSyncProperties.setToken("sync");
+        HandshakeRequest request = mock(HandshakeRequest.class);
+        ServerEndpointConfig config = mock(ServerEndpointConfig.class);
+        Map<String, Object> attributes = new HashMap<>();
+        when(config.getUserProperties()).thenReturn(attributes);
+        HttpSession session = mock(HttpSession.class);
+        when(request.getHttpSession()).thenReturn(session);
+        when(session.getAttribute(Constants.SHENYU_NAMESPACE_ID)).thenReturn("enrolled");
+        when(request.getHeaders()).thenReturn(Map.of(Constants.X_SHENYU_SYNC_TOKEN, List.of("sync")));
+        assertThrows(ShenyuException.class, () -> websocketConfigurator.modifyHandshake(config, request, mock(HandshakeResponse.class)));
+        when(request.getHeaders()).thenReturn(Map.of(Constants.X_SHENYU_SYNC_TOKEN, List.of("sync"), Constants.X_SHENYU_PROMPT_REGISTRY, List.of(Constants.PROMPT_REGISTRY_V1)));
+        websocketConfigurator.modifyHandshake(config, request, mock(HandshakeResponse.class));
+        assertEquals(Boolean.TRUE, attributes.get(Constants.X_SHENYU_PROMPT_REGISTRY));
+
+        when(machineAccessPolicy.tryScopedHandshake("machine", "enrolled")).thenReturn(true);
+        when(request.getHeaders()).thenReturn(Map.of(Constants.X_ACCESS_TOKEN, List.of("machine")));
+        assertThrows(ShenyuException.class, () -> websocketConfigurator.modifyHandshake(config, request, mock(HandshakeResponse.class)));
+        when(request.getHeaders()).thenReturn(Map.of(Constants.X_ACCESS_TOKEN, List.of("machine"),
+                Constants.X_SHENYU_PROMPT_REGISTRY, List.of(Constants.PROMPT_REGISTRY_V1)));
+        websocketConfigurator.modifyHandshake(config, request, mock(HandshakeResponse.class));
+        assertEquals("enrolled", attributes.get(Constants.SHENYU_NAMESPACE_ID));
+    }
+
+    @Test
+    void legacyGatewayReceivesOrdinaryConfigurationWhileAnotherNamespaceUsesPromptReleases() {
+        PromptRegistryPolicy enrollment = new PromptRegistryPolicy();
+        enrollment.setNamespaces(Map.of("enrolled", Map.of()));
+        when(applicationContext.getBean(PromptRegistryPolicy.class)).thenReturn(enrollment);
+        websocketSyncProperties.setToken("sync");
+        HttpSession httpSession = mock(HttpSession.class);
+        when(httpSession.getAttribute(Constants.SHENYU_NAMESPACE_ID)).thenReturn("ordinary-sync");
+        HandshakeRequest request = mock(HandshakeRequest.class);
+        when(request.getHttpSession()).thenReturn(httpSession);
+        when(request.getHeaders()).thenReturn(Map.of(Constants.X_SHENYU_SYNC_TOKEN, List.of("sync")));
+        ServerEndpointConfig config = mock(ServerEndpointConfig.class);
+        final Map<String, Object> attributes = new HashMap<>();
+        when(config.getUserProperties()).thenReturn(attributes);
+        websocketConfigurator.modifyHandshake(config, request, mock(HandshakeResponse.class));
+
+        Session legacy = mock(Session.class);
+        when(legacy.getUserProperties()).thenReturn(attributes);
+        when(legacy.isOpen()).thenReturn(true);
+        RemoteEndpoint.Async remote = mock(RemoteEndpoint.Async.class);
+        when(legacy.getAsyncRemote()).thenReturn(remote);
+        doAnswer(invocation -> {
+            invocation.<SendHandler>getArgument(1).onResult(new SendResult());
+            return null;
+        }).when(remote).sendText(anyString(), any(SendHandler.class));
+        WebsocketCollector collector = new WebsocketCollector();
+        collector.onOpen(legacy);
+        try {
+            assertFalse(WebsocketCollector.acceptsPromptReleases("ordinary-sync", false));
+            final WebsocketDataChangedListener listener = new WebsocketDataChangedListener();
+            PluginData plugin = new PluginData();
+            plugin.setName("ordinary-plugin");
+            plugin.setNamespaceId("ordinary-sync");
+            listener.onPluginChanged(List.of(plugin), DataEventTypeEnum.UPDATE);
+            verify(remote).sendText(contains("ordinary-plugin"), any(SendHandler.class));
+            RuleData rule = new RuleData();
+            rule.setId("ordinary-rule");
+            rule.setNamespaceId("ordinary-sync");
+            listener.onRuleChanged(List.of(rule), DataEventTypeEnum.UPDATE);
+            verify(remote).sendText(contains("ordinary-rule"), any(SendHandler.class));
+        } finally {
+            collector.onClose(legacy);
+        }
     }
 
     @Test
