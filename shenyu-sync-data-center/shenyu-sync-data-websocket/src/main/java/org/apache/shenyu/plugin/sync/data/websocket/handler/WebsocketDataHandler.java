@@ -92,7 +92,18 @@ public class WebsocketDataHandler {
      * @param eventType the event type
      */
     public void executor(final ConfigGroupEnum type, final String json, final String eventType) {
-        applyIncremental(type, json, eventType);
+        executor(type, json, eventType, null);
+    }
+
+    /**
+     * Apply a legacy frame using the receiving namespace for complete plugin refreshes.
+     * @param type group
+     * @param json payload
+     * @param eventType event from Admin
+     * @param namespaceId namespace of the established connection
+     */
+    public void executor(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId) {
+        applyIncremental(type, json, eventType, namespaceId);
     }
 
     /**
@@ -101,9 +112,10 @@ public class WebsocketDataHandler {
      * @param type configuration group
      * @param json configuration rows
      * @param eventType change type
+     * @param namespaceId namespace of the established connection
      * @return whether the payload was applied
      */
-    public CompletableFuture<Boolean> applyIncremental(final ConfigGroupEnum type, final String json, final String eventType) {
+    public CompletableFuture<Boolean> applyIncremental(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId) {
         final String fingerprint = fingerprintOf(json, eventType);
         PayloadApplication previous = lastApplications.get(type);
         if (Objects.nonNull(previous) && previous.matchesAppliedOrPending(fingerprint)) {
@@ -111,7 +123,7 @@ public class WebsocketDataHandler {
             return previous.applied();
         }
         try {
-            CompletableFuture<Boolean> result = apply(type, json, eventType);
+            CompletableFuture<Boolean> result = apply(type, json, eventType, namespaceId);
             lastApplications.put(type, new PayloadApplication(fingerprint, result));
             return result;
         } catch (RuntimeException ex) {
@@ -123,7 +135,7 @@ public class WebsocketDataHandler {
         }
     }
 
-    private CompletableFuture<Boolean> apply(final ConfigGroupEnum type, final String json, final String eventType) {
+    private CompletableFuture<Boolean> apply(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId) {
         DataHandler handler = handlers.get(type);
         if ((ConfigGroupEnum.RULE == type || ConfigGroupEnum.SELECTOR == type) && DataEventTypeEnum.UPDATE.name().equals(eventType)) {
             CompletableFuture<Void> completion = InitialSyncApplication.observe(() -> handler.handle(json, eventType));
@@ -134,7 +146,11 @@ public class WebsocketDataHandler {
             // A rejected ordinary rule or selector update stays replayable on the same connection.
             return completion.handle((ignored, failure) -> Objects.isNull(failure));
         }
-        handler.handle(json, eventType);
+        if (handler instanceof PluginDataHandler plugin && Objects.nonNull(namespaceId)) {
+            plugin.handleNamespace(json, eventType, namespaceId);
+        } else {
+            handler.handle(json, eventType);
+        }
         return APPLIED;
     }
 

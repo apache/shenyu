@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.mapper;
 
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
 import org.apache.shenyu.admin.model.entity.NamespaceUserRelDO;
 
 import java.util.List;
@@ -59,4 +60,12 @@ public interface NamespaceUserRelMapper {
      * @param namespaceUserRelDO {@linkplain NamespaceUserRelDO}
      */
     void insertSelective(NamespaceUserRelDO namespaceUserRelDO);
+
+    /**
+     * delete the user memberships in the namespaces.
+     *
+     * @param namespaceIdList namespace ids
+     * @return the count of deleted rows
+     */
+    int deleteByNamespaceIdList(@Param("namespaceIdList") List<String> namespaceIdList);
 }

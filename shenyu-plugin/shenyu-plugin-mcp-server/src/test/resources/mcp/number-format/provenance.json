@@ -1,0 +1,12 @@
+{
+  "origin": "generated",
+  "summary": "two-powers.json lists every finite positive double that is a power of two, 2^k for k = -1074..1023, and the doubles one ulp below and above each, 6290 values without duplicates, sorted by bit pattern. Each row is the IEEE 754 bit pattern as 16 lowercase hex digits and the text JSON.stringify writes for that double, which is ECMA-262 Number::toString (RFC 8785 section 3.2.2.3).",
+  "rfc8785": "https://www.rfc-editor.org/rfc/rfc8785",
+  "ecma262": "https://tc39.es/ecma262/#sec-numeric-types-number-tostring",
+  "why": "At a power of two the round-trip interval of a double is asymmetric (the neighbour below is half as far as the neighbour above), so a shortest-form search that only rounds the exact value to n digits can miss the shortest decimal; these values are where such a search goes wrong.",
+  "generator": {
+    "runtime": "Node.js v24.12.0",
+    "command": "node -e 'const view = new DataView(new ArrayBuffer(8)); const bitsOf = (d) => { view.setFloat64(0, d); return view.getBigUint64(0); }; const fromBits = (b) => { view.setBigUint64(0, b); return view.getFloat64(0); }; const set = new Set(); for (let k = -1074; k <= 1023; k += 1) { const b = bitsOf(2 ** k); for (const n of [b - 1n, b, b + 1n]) if (n > 0n && n <= 0x7fefffffffffffffn) set.add(n); } const rows = [...set].sort((a, c) => (a < c ? -1 : a > c ? 1 : 0)).map((b) => [b.toString(16).padStart(16, \"0\"), JSON.stringify(fromBits(b))]); process.stdout.write(\"{\\n  \\\"rows\\\": [\\n\" + rows.map((r) => \"    \" + JSON.stringify(r)).join(\",\\n\") + \"\\n  ]\\n}\\n\");' > two-powers.json"
+  },
+  "license": "Apache License 2.0, as the rest of this repository."
+}
