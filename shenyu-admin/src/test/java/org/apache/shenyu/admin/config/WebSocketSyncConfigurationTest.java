@@ -18,9 +18,15 @@
 package org.apache.shenyu.admin.config;
 
 import org.apache.shenyu.admin.config.properties.WebsocketSyncProperties;
+import org.apache.shenyu.admin.listener.websocket.WebsocketHandshakeFilter;
+import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.core.Ordered;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.mockito.Mockito.mock;
 
 public class WebSocketSyncConfigurationTest {
     
@@ -40,5 +46,14 @@ public class WebSocketSyncConfigurationTest {
     public void testServerEndpointExporter() {
         WebSocketSyncConfiguration websocketListener = new WebSocketSyncConfiguration();
         assertNotNull(websocketListener.serverEndpointExporter());
+    }
+
+    @Test
+    public void testWebsocketHandshakeFilterRegistration() {
+        WebSocketSyncConfiguration configuration = new WebSocketSyncConfiguration();
+        FilterRegistrationBean<WebsocketHandshakeFilter> registration =
+                configuration.websocketHandshakeFilter(new WebsocketSyncProperties(), mock(MachineAccessPolicy.class));
+        assertNotNull(registration.getFilter());
+        assertEquals(Ordered.HIGHEST_PRECEDENCE, registration.getOrder());
     }
 }

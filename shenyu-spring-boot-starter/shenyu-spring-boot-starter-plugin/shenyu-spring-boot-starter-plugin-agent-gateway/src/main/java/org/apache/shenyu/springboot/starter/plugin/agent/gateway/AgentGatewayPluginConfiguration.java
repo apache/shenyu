@@ -23,7 +23,11 @@ import org.apache.shenyu.common.audit.AgentInvocationAuditObserver;
 import org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig;
 import org.apache.shenyu.common.dto.AgentGatewayAggregationConfig;
 import org.apache.shenyu.common.metrics.AgentMcpTerminalObserver;
+import org.apache.shenyu.common.metrics.AgentRuntimeMetrics;
 import org.apache.shenyu.common.metrics.AiCallObserver;
+import org.apache.shenyu.plugin.agent.gateway.governance.AgentMcpQuotaConfig;
+import org.apache.shenyu.plugin.agent.gateway.governance.AgentMcpQuotaGovernor;
+import org.apache.shenyu.plugin.agent.gateway.governance.RedisAgentMcpQuotaStore;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpCallTracer;
 import org.apache.shenyu.plugin.agent.gateway.AgentGatewayPlugin;
 import org.apache.shenyu.plugin.agent.gateway.AgentGatewayConstants;
@@ -53,6 +57,7 @@ import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.core.env.Environment;
+import org.springframework.data.redis.core.ReactiveRedisTemplate;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.apache.shenyu.plugin.agent.gateway.remote.ManagedRemoteMcpCatalog;
 import org.apache.shenyu.plugin.agent.gateway.remote.RemoteServiceCredentialResolver;
@@ -72,6 +77,7 @@ import reactor.core.publisher.Mono;
  */
 @Configuration
 @ConditionalOnProperty(value = "shenyu.plugins.agent.gateway.enabled", havingValue = "true", matchIfMissing = false)
+@EnableConfigurationProperties(AgentMcpQuotaProperties.class)
 public class AgentGatewayPluginConfiguration {
 
     private static final String EMPTY_OBJECT_JSON = "{}";
@@ -128,33 +134,29 @@ public class AgentGatewayPluginConfiguration {
                 && !beanFactory.containsBean(JWT_SECURITY_RESOLVER_BEAN_NAME)) {
             throw new IllegalStateException("Enabled MCP JWT identity requires the optional JWT adapter dependencies");
         }
-        return createPlugin(providers, authorities, catalogs.getIfAvailable(), tracer, resources, admissions.getIfAvailable(),
-                new AgentPromptRegistry(promptProviders.orderedStream().toList()),
+        PluginComponents components = new PluginComponents(providers, authorities, catalogs.getIfAvailable(), tracer, resources,
+                admissions.getIfAvailable(), new AgentPromptRegistry(promptProviders.orderedStream().toList()),
                 AgentInvocationAuditBridge.mcp(terminalObservers.getIfAvailable(), auditors.getIfAvailable()),
                 AgentInvocationAuditBridge.ai(aiObservers.getIfAvailable(), auditors.getIfAvailable()),
-                environment.getProperty("shenyu.plugins.agent.gateway.security.llm.enabled", Boolean.class, false), delegators.getIfAvailable());
+                environment.getProperty("shenyu.plugins.agent.gateway.security.llm.enabled", Boolean.class, false),
+                delegators.getIfAvailable(), beanFactory.getBeanProvider(AgentMcpQuotaGovernor.class).getIfAvailable());
+        return createPlugin(components);
     }
 
-    private ShenyuPlugin createPlugin(final ObjectProvider<AgentToolProvider> providers, final List<AgentMcpSecurityResolver> candidates,
-                                      final AgentMcpRemoteCatalog catalog, final AgentMcpCallTracer tracer,
-                                      final ObjectProvider<AgentResourceProvider> resources,
-                                      final AgentMcpResourceAdmission.ResourceAdmissionController admission,
-                                      final AgentPromptRegistry prompts,
-                                      final AgentMcpTerminalObserver terminalObserver, final AiCallObserver aiObserver,
-                                      final boolean llmIdentityEnabled, final AgentHttpIdentityDelegator delegator) {
-        AgentToolRegistry registry = new AgentToolRegistry(providers.orderedStream().toList());
-        AgentMcpSecurityResolver resolver = candidates.isEmpty() ? exchange -> Mono.empty() : candidates.get(0);
-        if (llmIdentityEnabled && candidates.isEmpty()) {
+    private ShenyuPlugin createPlugin(final PluginComponents components) {
+        AgentToolRegistry registry = new AgentToolRegistry(components.providers().orderedStream().toList());
+        AgentMcpSecurityResolver resolver = components.resolvers().isEmpty() ? exchange -> Mono.empty() : components.resolvers().get(0);
+        if (components.llmIdentityEnabled() && components.resolvers().isEmpty()) {
             throw new IllegalStateException("Enabled LLM identity mapping requires an authoritative security resolver");
         }
-        AgentResourceRegistry resourceRegistry = new AgentResourceRegistry(resources.orderedStream().toList());
-        AgentMcpResourceAdmission effectiveAdmission = java.util.Objects.requireNonNullElse(admission,
-                java.util.Objects.isNull(catalog) ? AgentMcpResourceAdmission.NOOP : catalog.admission());
+        AgentResourceRegistry resourceRegistry = new AgentResourceRegistry(components.resources().orderedStream().toList());
+        AgentMcpResourceAdmission effectiveAdmission = java.util.Objects.requireNonNullElse(components.admission(),
+                java.util.Objects.isNull(components.catalog()) ? AgentMcpResourceAdmission.NOOP : components.catalog().admission());
         AgentMcpDispatcher dispatcher = new AgentMcpDispatcher(registry, "shenyu-agent-gateway",
-                AgentGatewayConstants.MCP_SERVER_VERSION, catalog, resourceRegistry,
-                effectiveAdmission, prompts);
-        return new AgentGatewayPlugin(new AgentMcpHttpHandler(dispatcher, resolver, tracer, terminalObserver),
-                llmIdentityEnabled ? resolver : null, aiObserver, delegator);
+                AgentGatewayConstants.MCP_SERVER_VERSION, components.catalog(), resourceRegistry,
+                effectiveAdmission, components.promptRegistry(), components.quotaGovernor());
+        return new AgentGatewayPlugin(new AgentMcpHttpHandler(dispatcher, resolver, components.tracer(), components.terminalObserver()),
+                components.llmIdentityEnabled() ? resolver : null, components.aiObserver(), components.delegator());
     }
 
     /**
@@ -175,6 +177,28 @@ public class AgentGatewayPluginConfiguration {
         } catch (InvalidPathException ex) {
             throw new IllegalArgumentException("Invalid HTTP delegation credentials directory");
         }
+    }
+
+    /**
+     * Opt-in distributed MCP admission. The application remains the sole owner of Redis
+     * connectivity and metrics/audit observers.
+     *
+     * @param properties deployment-owned immutable policy snapshot
+     * @param redis application-provided reactive Redis template
+     * @return quota governor attached only to actual tools/call execution
+     */
+    @Bean
+    @ConditionalOnProperty(value = "shenyu.plugins.agent.gateway.mcp-quota.enabled", havingValue = "true")
+    AgentMcpQuotaGovernor agentMcpQuotaGovernor(final AgentMcpQuotaProperties properties,
+                                                final ObjectProvider<ReactiveRedisTemplate<String, String>> redis,
+                                                final ObjectProvider<AgentInvocationAuditObserver> auditors) {
+        ReactiveRedisTemplate<String, String> template = redis.getIfAvailable();
+        if (java.util.Objects.isNull(template)) {
+            throw new IllegalStateException("Enabled MCP quotas require an application-provided ReactiveRedisTemplate");
+        }
+        AgentMcpQuotaConfig config = properties.toConfig();
+        return new AgentMcpQuotaGovernor(config, new RedisAgentMcpQuotaStore(template),
+                AgentRuntimeMetrics.NOOP, properties.trustedPolicyVersion(), auditors.getIfAvailable());
     }
 
     /**
@@ -398,5 +422,15 @@ public class AgentGatewayPluginConfiguration {
             }
             return new OpenTelemetryAgentMcpCallTracer(shared);
         }
+    }
+
+    private record PluginComponents(ObjectProvider<AgentToolProvider> providers, List<AgentMcpSecurityResolver> resolvers,
+                                    AgentMcpRemoteCatalog catalog, AgentMcpCallTracer tracer,
+                                    ObjectProvider<AgentResourceProvider> resources,
+                                    AgentMcpResourceAdmission.ResourceAdmissionController admission,
+                                    AgentPromptRegistry promptRegistry,
+                                    AgentMcpTerminalObserver terminalObserver, AiCallObserver aiObserver,
+                                    boolean llmIdentityEnabled, AgentHttpIdentityDelegator delegator,
+                                    AgentMcpQuotaGovernor quotaGovernor) {
     }
 }

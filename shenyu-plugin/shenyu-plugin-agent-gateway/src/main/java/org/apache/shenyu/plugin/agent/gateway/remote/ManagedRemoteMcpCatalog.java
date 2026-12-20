@@ -96,13 +96,13 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     private List<AgentGatewayAggregationConfig.Server> publishedServers = List.of();
 
-    private final Scheduler scheduler;
-
     private final Scheduler timer;
 
     private final LongSupplier monotonicTime;
 
     private final AgentMcpCatalogMetrics metrics;
+
+    private final Scheduler scheduler;
 
     private final Sinks.Many<ControlUpdate> updates = Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(CONFIG_QUEUE_CAPACITY));
 
