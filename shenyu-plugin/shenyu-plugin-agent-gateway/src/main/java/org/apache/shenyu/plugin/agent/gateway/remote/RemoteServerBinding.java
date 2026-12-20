@@ -17,11 +17,13 @@
 
 package org.apache.shenyu.plugin.agent.gateway.remote;
 
+import org.apache.shenyu.common.dto.AgentGatewayAggregationConfig.ProtocolProfile;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.URI;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 
 /** Immutable target and independently resolved credential binding. */
@@ -31,10 +33,13 @@ public final class RemoteServerBinding {
 
     private final Config config;
 
+    private ProtocolProfile protocolProfile;
+
     private final String authorization;
 
-    private RemoteServerBinding(final Config config, final Credential credential) {
+    private RemoteServerBinding(final Config config, final ProtocolProfile protocolProfile, final Credential credential) {
         this.config = config;
+        this.protocolProfile = protocolProfile;
         authorization = credential.authorization;
     }
 
@@ -62,7 +67,36 @@ public final class RemoteServerBinding {
         if (Objects.isNull(credential) || !config.equals(credential.target)) {
             throw new SecurityException("Missing or mismatched service credential binding");
         }
-        return new RemoteServerBinding(config, credential);
+        return new RemoteServerBinding(config, ProtocolProfile.LEGACY_2025_06_18, credential);
+    }
+
+    /** Compatibility overload retained for callers using the published protocol contract.
+     * @param config trusted config value
+     * @param allowedEndpoints trusted allowed endpoints
+     * @param localResolver trusted credential resolver
+     * @return resolved binding
+     */
+    public static RemoteServerBinding resolve(final Config config, final Set<URI> allowedEndpoints,
+                                              final Function<Config, Credential> localResolver) {
+        return resolve(config, ProtocolProfile.LEGACY_2025_06_18, allowedEndpoints, localResolver);
+    }
+
+    /** Compatibility overload retained for callers selecting an outbound protocol profile.
+     * @param config trusted config value
+     * @param profile selected protocol profile
+     * @param allowedEndpoints trusted allowed endpoints
+     * @param localResolver trusted credential resolver
+     * @return resolved binding
+     */
+    public static RemoteServerBinding resolve(final Config config, final ProtocolProfile profile,
+                                              final Set<URI> allowedEndpoints, final Function<Config, Credential> localResolver) {
+        if (Objects.isNull(profile) || Objects.isNull(allowedEndpoints)) {
+            throw new IllegalArgumentException("Missing controlled target configuration");
+        }
+        RemoteTransportRouteSet routes = RemoteTransportRouteSet.parse(allowedEndpoints.stream().map(endpoint -> endpoint + "=").toList());
+        RemoteServerBinding binding = resolve(config, routes, localResolver);
+        binding.protocolProfile = profile;
+        return binding;
     }
 
     /**
@@ -71,6 +105,10 @@ public final class RemoteServerBinding {
      */
     public Config config() {
         return config;
+    }
+
+    public ProtocolProfile protocolProfile() {
+        return protocolProfile;
     }
 
     String authorization() {
