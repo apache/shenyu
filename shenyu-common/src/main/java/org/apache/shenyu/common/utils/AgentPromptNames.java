@@ -22,6 +22,8 @@ import java.util.Objects;
 /** Exact local and namespaced MCP prompt identifiers shared by admission and grants. */
 public final class AgentPromptNames {
 
+    public static final int MAX_PERMITTED_NAMES = 32;
+
     public static final int MAX_UPSTREAM_LENGTH = 128;
 
     public static final int MAX_EXPOSED_LENGTH = 177;

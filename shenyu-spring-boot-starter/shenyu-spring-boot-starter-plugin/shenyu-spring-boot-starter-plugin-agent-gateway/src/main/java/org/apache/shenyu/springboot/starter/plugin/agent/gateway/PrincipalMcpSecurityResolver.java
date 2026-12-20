@@ -154,7 +154,7 @@ public final class PrincipalMcpSecurityResolver<T extends Authentication> implem
 
     private static Set<String> promptNames(final Object value) {
         Set<String> names = names(value, false);
-        if (names.size() > 32 || names.stream().anyMatch(name -> !AgentPromptNames.exposed(name))) {
+        if (names.size() > AgentPromptNames.MAX_PERMITTED_NAMES || names.stream().anyMatch(name -> !AgentPromptNames.exposed(name))) {
             throw new IllegalArgumentException("Prompt permissions must be bounded exact names");
         }
         return names;

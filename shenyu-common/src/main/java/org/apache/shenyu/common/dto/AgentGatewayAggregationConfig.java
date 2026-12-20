@@ -47,6 +47,18 @@ public record AgentGatewayAggregationConfig(String revision,
     /** Hard upper bound on concurrent refresh targets. */
     public static final int MAX_REFRESH_CONCURRENCY = 8;
 
+    private static final String AGGREGATION_FIELD = "aggregation";
+
+    private static final String REVISION_FIELD = "revision";
+
+    private static final String SERVERS_FIELD = "servers";
+
+    private static final String REFRESH_CONCURRENCY_FIELD = "refreshConcurrency";
+
+    private static final String REFRESH_POLICY_FIELD = "refreshPolicy";
+
+    private static final String SERVER_NAME_PATTERN = "[A-Za-z0-9_-]{1,48}";
+
     private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
@@ -82,7 +94,7 @@ public record AgentGatewayAggregationConfig(String revision,
     }
 
     public AgentGatewayAggregationConfig {
-        if (Objects.isNull(revision) || !revision.matches("[A-Za-z0-9_-]{1,48}")) {
+        if (Objects.isNull(revision) || !revision.matches(SERVER_NAME_PATTERN)) {
             throw new IllegalArgumentException("Invalid aggregation revision");
         }
         servers = List.copyOf(servers);
@@ -117,8 +129,8 @@ public record AgentGatewayAggregationConfig(String revision,
             if (root.isEmpty()) {
                 return new AgentGatewayAggregationConfig("empty", List.of(), DEFAULT_ADMISSION);
             }
-            boolean hasAggregation = root.has("aggregation");
-            Set<String> pluginFields = new HashSet<>(hasAggregation ? Set.of("aggregation") : Set.of());
+            boolean hasAggregation = root.has(AGGREGATION_FIELD);
+            Set<String> pluginFields = new HashSet<>(hasAggregation ? Set.of(AGGREGATION_FIELD) : Set.of());
             if (root.has("admission")) {
                 pluginFields.add("admission");
             }
@@ -127,22 +139,23 @@ public record AgentGatewayAggregationConfig(String revision,
                 return new AgentGatewayAggregationConfig("empty", List.of(),
                         AgentGatewayAdmissionConfig.parse(root.get("admission")));
             }
-            JsonNode aggregation = root.get("aggregation");
-            fields(aggregation, Set.of("revision", "servers"), Set.of("revision", "servers", "refreshConcurrency", "refreshPolicy"));
-            if (!aggregation.path("servers").isArray()) {
+            JsonNode aggregation = root.get(AGGREGATION_FIELD);
+            fields(aggregation, Set.of(REVISION_FIELD, SERVERS_FIELD), Set.of(REVISION_FIELD, SERVERS_FIELD,
+                    REFRESH_CONCURRENCY_FIELD, REFRESH_POLICY_FIELD));
+            if (!aggregation.path(SERVERS_FIELD).isArray()) {
                 throw new IllegalArgumentException("Expected MCP Server array");
             }
             List<Server> servers = new ArrayList<>();
-            for (JsonNode server : aggregation.get("servers")) {
+            for (JsonNode server : aggregation.get(SERVERS_FIELD)) {
                 fields(server, Set.of("name", "endpoint", "credentialRef", "credentialVersion"));
                 servers.add(new Server(text(server, "name"), URI.create(text(server, "endpoint")),
                         text(server, "credentialRef"), text(server, "credentialVersion")));
             }
             int concurrency = DEFAULT_REFRESH_CONCURRENCY;
-            if (aggregation.has("refreshConcurrency")) {
-                concurrency = integer(aggregation, "refreshConcurrency");
+            if (aggregation.has(REFRESH_CONCURRENCY_FIELD)) {
+                concurrency = integer(aggregation, REFRESH_CONCURRENCY_FIELD);
             }
-            return new AgentGatewayAggregationConfig(text(aggregation, "revision"), servers, concurrency, parseRefreshPolicy(aggregation),
+            return new AgentGatewayAggregationConfig(text(aggregation, REVISION_FIELD), servers, concurrency, parseRefreshPolicy(aggregation),
                     AgentGatewayAdmissionConfig.parse(root.get("admission")));
         } catch (Exception error) {
             // Do not include raw config or a parse exception which could contain a supplied secret.
@@ -151,10 +164,10 @@ public record AgentGatewayAggregationConfig(String revision,
     }
 
     private static AgentGatewayRefreshPolicy parseRefreshPolicy(final JsonNode aggregation) {
-        if (!aggregation.has("refreshPolicy")) {
+        if (!aggregation.has(REFRESH_POLICY_FIELD)) {
             return AgentGatewayRefreshPolicy.defaults();
         }
-        JsonNode policy = aggregation.get("refreshPolicy");
+        JsonNode policy = aggregation.get(REFRESH_POLICY_FIELD);
         fields(policy, Set.of("refreshIntervalMs", "initialBackoffMs", "maxBackoffMs", "maxRetries"));
         return new AgentGatewayRefreshPolicy(
                 Duration.ofMillis(integer(policy, "refreshIntervalMs")),
@@ -229,12 +242,12 @@ public record AgentGatewayAggregationConfig(String revision,
     /** A remote target reference, containing no bearer token. */
     public record Server(String name, URI endpoint, String credentialRef, String credentialVersion) {
         public Server {
-            if (Objects.isNull(name) || !name.matches("[A-Za-z0-9_-]{1,48}")) {
+            if (Objects.isNull(name) || !name.matches(SERVER_NAME_PATTERN)) {
                 throw new IllegalArgumentException("Invalid MCP Server target");
             }
             validateEndpoint(endpoint);
             if (Objects.isNull(credentialRef) || !credentialRef.matches("[A-Za-z0-9_./-]{1,96}") || credentialRef.contains("..")
-                    || Objects.isNull(credentialVersion) || !credentialVersion.matches("[A-Za-z0-9_-]{1,48}")) {
+                    || Objects.isNull(credentialVersion) || !credentialVersion.matches(SERVER_NAME_PATTERN)) {
                 throw new IllegalArgumentException("Invalid service credential reference");
             }
         }

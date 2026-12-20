@@ -218,6 +218,43 @@ class AgentMcpPromptIntegrationTest {
         }
     }
 
+    @Test
+    void invalidCustomRemoteSnapshotResultIsRejectedAtDispatcherBoundary() {
+        AgentMcpRemoteCatalog catalog = operation -> operation.apply(new AgentMcpRemoteCatalog.Snapshot() {
+            @Override
+            public Map<String, ObjectNode> definitions() {
+                return Map.of();
+            }
+
+            @Override
+            public Map<String, ObjectNode> promptDefinitions() {
+                return Map.of("remote.summary", json.createObjectNode().put("name", "remote.summary"));
+            }
+
+            @Override
+            public Mono<ObjectNode> getPrompt(final String name, final Map<String, String> arguments, final AgentMcpExecutionContext context) {
+                return Mono.just(json.createObjectNode().put("unexpected", "unvalidated"));
+            }
+
+            @Override
+            public Mono<ObjectNode> invoke(final String name, final com.google.gson.JsonObject arguments, final AgentMcpExecutionContext context) {
+                return Mono.error(new AssertionError("Prompt dispatch must not invoke tools"));
+            }
+        });
+        AgentMcpIdentity identity = new AgentMcpIdentity("tenant-a", "owner", Set.of(), Set.of(), Set.of())
+                .withPromptPermissions(Set.of("remote.summary"), Set.of());
+        AgentMcpHttpHandler handler = new AgentMcpHttpHandler(new AgentMcpDispatcher(new AgentToolRegistry(List.of()), "gateway", "1", catalog,
+                new AgentResourceRegistry(List.of()), AgentMcpResourceAdmission.NOOP, new AgentPromptRegistry(List.of())), exchange -> Mono.just(identity));
+        MockServerWebExchange exchange = exchange("prompts/get", "remote.summary", "");
+        AgentGatewayMcpConfig config = AgentGatewayMcpConfig.parse(JsonParser.parseString(
+                "{\"allowedPrompts\":[\"remote.summary\"],\"responseMode\":\"json\"}"), true);
+
+        handler.handle(exchange, config, traffic("invalid-remote-result"), 1).block(Duration.ofSeconds(5));
+
+        assertEquals(502, exchange.getResponse().getStatusCode().value());
+        assertFalse(exchange.getResponse().getBodyAsString().block().contains("unvalidated"));
+    }
+
     private AgentMcpIdentity identity(final Set<String> grants, final Set<String> denials) {
         return new AgentMcpIdentity("tenant-a", "owner", Set.of("summary", "lookup"), Set.of(), Set.of()).withPromptPermissions(grants, denials);
     }

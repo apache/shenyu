@@ -233,13 +233,13 @@ class RemoteCatalogLifecycleTest {
         RemoteCatalogLifecycle manager = new RemoteCatalogLifecycle(3);
         AtomicInteger publications = new AtomicInteger();
         try {
-            manager.refresh(List.of(), List.of(), Set.of(), () -> true, 1, version -> {
+            manager.refresh(List.of(), List.of(), Set.of(), new RemoteCatalogLifecycle.RefreshPolicy(() -> true, 1, version -> {
                 assertEquals(version, manager.diagnosticsState().currentVersion());
                 publications.incrementAndGet();
-            }).block(WAIT);
+            }, false)).block(WAIT);
             assertEquals(1, publications.get());
-            assertNull(manager.refresh(List.of(), List.of(), Set.of(), () -> false, 1,
-                    ignored -> publications.incrementAndGet()).block(WAIT));
+            assertNull(manager.refresh(List.of(), List.of(), Set.of(), new RemoteCatalogLifecycle.RefreshPolicy(() -> false, 1,
+                    ignored -> publications.incrementAndGet(), false)).block(WAIT));
             assertEquals(1, publications.get());
         } finally {
             manager.closeGracefully().block(WAIT);

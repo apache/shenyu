@@ -97,7 +97,7 @@ public final class AgentMcpIdentity {
         this.toolGrants = Set.copyOf(effective);
         Set<String> prompts = new HashSet<>(Set.copyOf(promptGrants));
         this.promptDenials = Set.copyOf(promptDenials);
-        if (prompts.size() > 32 || this.promptDenials.size() > 32
+        if (prompts.size() > AgentPromptNames.MAX_PERMITTED_NAMES || this.promptDenials.size() > AgentPromptNames.MAX_PERMITTED_NAMES
                 || java.util.stream.Stream.concat(prompts.stream(), this.promptDenials.stream()).anyMatch(name -> !AgentPromptNames.exposed(name))) {
             throw new IllegalArgumentException("Prompt permissions must be bounded exact names");
         }

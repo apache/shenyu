@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.agent.gateway.prompt;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.utils.AgentPromptNames;
 
 import java.nio.charset.StandardCharsets;
@@ -30,40 +31,68 @@ import java.util.Set;
 /** Frozen bounded prompt metadata shared by local and remote registrations. */
 public final class AgentPromptDefinition {
 
+    private static final String NAME_FIELD = "name";
+
+    private static final String DESCRIPTION_FIELD = "description";
+
+    private static final String ARGUMENTS_FIELD = "arguments";
+
+    private static final String REQUIRED_FIELD = "required";
+
+    private static final int MAX_METADATA_BYTES = 16 * 1024;
+
+    private static final int MAX_ARGUMENTS = 32;
+
+    private static final int MAX_ARGUMENT_NAME_LENGTH = 128;
+
+    private static final int MAX_ARGUMENT_VALUE_LENGTH = 16 * 1024;
+
+    private static final int MAX_RESULT_MESSAGES = 64;
+
+    private static final int MAX_RESULT_BYTES = 1024 * 1024;
+
+    private static final int MAX_DESCRIPTION_LENGTH = 4096;
+
     private final ObjectNode metadata;
 
     public AgentPromptDefinition(final ObjectNode source) {
         Objects.requireNonNull(source, "metadata");
-        text(source.get("name"), AgentPromptNames.MAX_EXPOSED_LENGTH);
-        if (!AgentPromptNames.exposed(source.path("name").asText())) {
+        text(source.get(NAME_FIELD), AgentPromptNames.MAX_EXPOSED_LENGTH);
+        if (!AgentPromptNames.exposed(source.path(NAME_FIELD).asText())) {
             throw new IllegalArgumentException("Invalid prompt name");
         }
-        if (source.has("description")) {
-            description(source.get("description"));
+        if (source.has(DESCRIPTION_FIELD)) {
+            description(source.get(DESCRIPTION_FIELD));
         }
-        if (source.toString().getBytes(StandardCharsets.UTF_8).length > 16384) {
+        if (source.toString().getBytes(StandardCharsets.UTF_8).length > MAX_METADATA_BYTES) {
             throw new IllegalArgumentException("Prompt metadata exceeds limit");
         }
-        Set<String> names = new HashSet<>();
-        if (source.has("arguments")) {
-            if (!source.get("arguments").isArray() || source.get("arguments").size() > 32) {
-                throw new IllegalArgumentException("Invalid prompt arguments");
-            }
-            for (JsonNode argument : source.get("arguments")) {
-                text(argument.get("name"), 128);
-                if (!names.add(argument.get("name").textValue()) || argument.has("required") && !argument.get("required").isBoolean()) {
-                    throw new IllegalArgumentException("Invalid prompt argument");
-                }
-                if (argument.has("description")) {
-                    description(argument.get("description"));
-                }
-            }
-        }
+        validateArguments(source);
         metadata = source.deepCopy();
     }
 
+    private static void validateArguments(final ObjectNode source) {
+        if (!source.has(ARGUMENTS_FIELD)) {
+            return;
+        }
+        JsonNode arguments = source.get(ARGUMENTS_FIELD);
+        if (!arguments.isArray() || arguments.size() > MAX_ARGUMENTS) {
+            throw new IllegalArgumentException("Invalid prompt arguments");
+        }
+        Set<String> names = new HashSet<>();
+        for (JsonNode argument : arguments) {
+            text(argument.get(NAME_FIELD), MAX_ARGUMENT_NAME_LENGTH);
+            if (!names.add(argument.get(NAME_FIELD).textValue()) || argument.has(REQUIRED_FIELD) && !argument.get(REQUIRED_FIELD).isBoolean()) {
+                throw new IllegalArgumentException("Invalid prompt argument");
+            }
+            if (argument.has(DESCRIPTION_FIELD)) {
+                description(argument.get(DESCRIPTION_FIELD));
+            }
+        }
+    }
+
     public String name() {
-        return metadata.get("name").textValue();
+        return metadata.get(NAME_FIELD).textValue();
     }
 
     public ObjectNode metadata() {
@@ -71,51 +100,58 @@ public final class AgentPromptDefinition {
     }
 
     public void validate(final Map<String, String> arguments) {
-        if (arguments.size() > 32) {
+        if (arguments.size() > MAX_ARGUMENTS) {
             throw new IllegalArgumentException("Too many prompt arguments");
         }
         Set<String> names = new HashSet<>();
-        if (metadata.has("arguments")) {
-            for (JsonNode declaration : metadata.get("arguments")) {
-                String name = declaration.get("name").textValue();
+        if (metadata.has(ARGUMENTS_FIELD)) {
+            for (JsonNode declaration : metadata.get(ARGUMENTS_FIELD)) {
+                String name = declaration.get(NAME_FIELD).textValue();
                 names.add(name);
-                if (declaration.path("required").asBoolean(false) && !arguments.containsKey(name)) {
+                if (declaration.path(REQUIRED_FIELD).asBoolean(false) && !arguments.containsKey(name)) {
                     throw new IllegalArgumentException("Missing required prompt argument");
                 }
             }
         }
-        if (!names.containsAll(arguments.keySet()) || arguments.values().stream().anyMatch(value -> Objects.isNull(value) || value.length() > 16384)) {
+        if (!names.containsAll(arguments.keySet()) || arguments.values().stream().anyMatch(value -> Objects.isNull(value) || value.length() > MAX_ARGUMENT_VALUE_LENGTH)) {
             throw new IllegalArgumentException("Invalid prompt arguments");
         }
     }
 
     public static ObjectNode validateResult(final ObjectNode result) {
-        if (!result.path("messages").isArray() || result.path("messages").isEmpty() || result.get("messages").size() > 64
-                || result.toString().getBytes(StandardCharsets.UTF_8).length > 1048576) {
+        if (!result.path(Constants.MESSAGES).isArray() || result.path(Constants.MESSAGES).isEmpty() || result.get(Constants.MESSAGES).size() > MAX_RESULT_MESSAGES
+                || result.toString().getBytes(StandardCharsets.UTF_8).length > MAX_RESULT_BYTES) {
             throw new IllegalArgumentException("Invalid prompt result");
         }
-        if (result.has("description")) {
-            description(result.get("description"));
+        if (result.has(DESCRIPTION_FIELD)) {
+            description(result.get(DESCRIPTION_FIELD));
         }
-        for (JsonNode message : result.get("messages")) {
-            if (!Set.of("user", "assistant").contains(message.path("role").asText())
-                    || !message.path("content").isObject() || !"text".equals(message.path("content").path("type").asText())
-                    || !message.path("content").path("text").isTextual()) {
+        for (JsonNode message : result.get(Constants.MESSAGES)) {
+            if (!isSupportedMessage(message)) {
                 throw new IllegalArgumentException("Unsupported prompt message");
             }
         }
         return result.deepCopy();
     }
 
+    private static boolean isSupportedMessage(final JsonNode message) {
+        JsonNode content = message.path(Constants.CONTENT);
+        return Set.of("user", "assistant").contains(message.path(Constants.ROLE).asText())
+                && content.isObject() && "text".equals(content.path("type").asText()) && content.path("text").isTextual();
+    }
+
     private static void description(final JsonNode value) {
-        if (!value.isTextual() || value.textValue().length() > 4096) {
+        if (!value.isTextual() || value.textValue().length() > MAX_DESCRIPTION_LENGTH) {
             throw new IllegalArgumentException("Invalid prompt description");
         }
     }
 
     private static void text(final JsonNode value, final int maximum) {
-        if (Objects.isNull(value) || !value.isTextual() || value.textValue().isBlank() || value.textValue().length() > maximum
-                || !value.textValue().equals(value.textValue().strip()) || value.textValue().chars().anyMatch(Character::isISOControl)) {
+        if (Objects.isNull(value) || !value.isTextual()) {
+            throw new IllegalArgumentException("Invalid prompt metadata");
+        }
+        String text = value.textValue();
+        if (text.isBlank() || text.length() > maximum || !text.equals(text.strip()) || text.chars().anyMatch(Character::isISOControl)) {
             throw new IllegalArgumentException("Invalid prompt metadata");
         }
     }

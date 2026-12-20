@@ -31,6 +31,8 @@ import java.util.Set;
 /** Immutable explicitly registered local prompt snapshot. */
 public final class AgentPromptRegistry {
 
+    private static final int MAX_LOCAL_PROMPTS = 16;
+
     private final Map<String, AgentPromptProvider> providers;
 
     private final Map<String, AgentPromptDefinition> definitions;
@@ -38,7 +40,7 @@ public final class AgentPromptRegistry {
     public AgentPromptRegistry(final Collection<AgentPromptProvider> source) {
         Map<String, AgentPromptProvider> registered = new LinkedHashMap<>();
         Map<String, AgentPromptDefinition> metadata = new LinkedHashMap<>();
-        if (source.size() > 16) {
+        if (source.size() > MAX_LOCAL_PROMPTS) {
             throw new IllegalArgumentException("Local prompt limit");
         }
         for (AgentPromptProvider provider : source) {

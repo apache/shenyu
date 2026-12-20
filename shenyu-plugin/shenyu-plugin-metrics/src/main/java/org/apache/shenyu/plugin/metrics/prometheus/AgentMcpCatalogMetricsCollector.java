@@ -29,6 +29,8 @@ import java.util.List;
 /** Scrape bounded numeric catalog state without target, tool, revision or credential labels. */
 public final class AgentMcpCatalogMetricsCollector extends Collector implements Collector.Describable {
 
+    private static final double MILLISECONDS_PER_SECOND = 1000.0;
+
     @Override
     public List<MetricFamilySamples> collect() {
         return samples(AgentMcpCatalogMetrics.snapshots());
@@ -58,7 +60,7 @@ public final class AgentMcpCatalogMetricsCollector extends Collector implements 
                 gauge(LabelNames.AGENT_MCP_CATALOG_CONSECUTIVE_FAILURES, "Largest bounded failure streak among active catalogs",
                         sources.stream().mapToInt(Snapshot::consecutiveFailures).max().orElse(0), present),
                 gauge(LabelNames.AGENT_MCP_CATALOG_LAST_SUCCESS_AGE_SECONDS, "Largest live age of last successful publication for current configuration; -1 before success",
-                        ageMillis < 0 ? -1.0 : ageMillis / 1000.0, present));
+                        ageMillis < 0 ? -1.0 : ageMillis / MILLISECONDS_PER_SECOND, present));
     }
 
     private CounterMetricFamily counter(final String name, final String help, final long value, final boolean present) {

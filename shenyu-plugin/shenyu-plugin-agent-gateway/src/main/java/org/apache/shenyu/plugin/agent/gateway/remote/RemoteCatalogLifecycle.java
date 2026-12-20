@@ -44,6 +44,14 @@ import java.util.function.Supplier;
 /** Owns complete directory generations, operation leases and bounded session cleanup. */
 public final class RemoteCatalogLifecycle {
 
+    private static final int MAX_REMOTE_TARGETS = 8;
+
+    private static final int MAX_DISCOVERY_PAGES = 4;
+
+    private static final int MAX_DIRECTORY_ENTRIES = 16;
+
+    private static final int MAX_CLEANUP_QUARANTINE = 16;
+
     private final Object lock;
 
     private final Set<Generation> generations = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -181,43 +189,36 @@ public final class RemoteCatalogLifecycle {
                        final Set<String> reservedNames,
                        final BooleanSupplier stillCurrent,
                        final int concurrency) {
-        return refresh(source, locals, reservedNames, stillCurrent, concurrency, ignored -> { });
+        return refresh(source, locals, reservedNames, new RefreshPolicy(stillCurrent, concurrency, ignored -> { }, false));
     }
 
     // The trusted callback must be nonblocking; it shares the atomic publication boundary.
     Mono<Long> refresh(final List<Config> source,
                        final List<RemoteToolDirectory.LocalTool> locals,
                        final Set<String> reservedNames,
-                       final BooleanSupplier stillCurrent,
-                       final int concurrency,
-                       final LongConsumer published) {
-        return refresh(source, locals, reservedNames, stillCurrent, concurrency, published, false);
-    }
-
-    Mono<Long> refresh(final List<Config> source, final List<RemoteToolDirectory.LocalTool> locals, final Set<String> reservedNames,
-                       final BooleanSupplier stillCurrent, final int concurrency, final LongConsumer published, final boolean preserveCurrent) {
-        Objects.requireNonNull(published, "published");
-        if (concurrency < AgentGatewayAggregationConfig.MIN_REFRESH_CONCURRENCY
-                || concurrency > AgentGatewayAggregationConfig.MAX_REFRESH_CONCURRENCY) {
+                       final RefreshPolicy policy) {
+        Objects.requireNonNull(policy.published(), "published");
+        if (policy.concurrency() < AgentGatewayAggregationConfig.MIN_REFRESH_CONCURRENCY
+                || policy.concurrency() > AgentGatewayAggregationConfig.MAX_REFRESH_CONCURRENCY) {
             return Mono.error(
                     new IllegalArgumentException("Refresh concurrency budget"));
         }
         List<Config> configs = List.copyOf(source);
         List<RemoteToolDirectory.LocalTool> localSnapshot = List.copyOf(locals);
         Set<String> reserved = Set.copyOf(reservedNames);
-        if (configs.size() > 8 || configs.stream().map(Config::name).distinct().count() != configs.size()) {
+        if (configs.size() > MAX_REMOTE_TARGETS || configs.stream().map(Config::name).distinct().count() != configs.size()) {
             return Mono.error(new IllegalArgumentException("Invalid or duplicate target configuration"));
         }
         return Mono.usingWhen(
             Mono.defer(() -> {
-                Generation candidate = reserve(stillCurrent, preserveCurrent);
+                Generation candidate = reserve(policy.stillCurrent(), policy.preserveCurrent());
                 // A fenced control update has no resource and must not enter the build/cleanup paths.
                 return Objects.isNull(candidate) ? Mono.empty() : Mono.just(candidate);
             }),
             candidate ->
                 closeIdle()
-                    .then(build(candidate, configs, concurrency))
-                    .map(directory -> directory.withLocal(localSnapshot, 16))
+                    .then(build(candidate, configs, policy.concurrency()))
+                    .map(directory -> directory.withLocal(localSnapshot, MAX_DIRECTORY_ENTRIES))
                     .map(directory -> {
                         if (directory.names().stream().anyMatch(reserved::contains)) {
                             throw new IllegalArgumentException("Local/remote namespace collision");
@@ -225,24 +226,26 @@ public final class RemoteCatalogLifecycle {
                         return directory;
                     })
                     .timeout(Duration.ofSeconds(5))
-                    .map(directory -> {
-                        synchronized (lock) {
-                            if (closed || candidate.retired || !stillCurrent.getAsBoolean()) {
-                                throw new CatalogUnavailableException();
-                            }
-                            candidate.directory = directory;
-                            if (Objects.nonNull(current)) {
-                                current.retired = true;
-                            }
-                            current = candidate;
-                            published.accept(candidate.version);
-                            return candidate.version;
-                        }
-                    }),
+                    .map(directory -> publish(candidate, directory, policy)),
             this::finishUpdate,
             (candidate, error) -> abandon(candidate),
             this::abandon
         );
+    }
+
+    private long publish(final Generation candidate, final RemoteToolDirectory directory, final RefreshPolicy policy) {
+        synchronized (lock) {
+            if (closed || candidate.retired || !policy.stillCurrent().getAsBoolean()) {
+                throw new CatalogUnavailableException();
+            }
+            candidate.directory = directory;
+            if (Objects.nonNull(current)) {
+                current.retired = true;
+            }
+            current = candidate;
+            policy.published().accept(candidate.version);
+            return candidate.version;
+        }
     }
 
     private Generation reserve(final BooleanSupplier stillCurrent, final boolean preserveCurrent) {
@@ -251,7 +254,8 @@ public final class RemoteCatalogLifecycle {
             if (!stillCurrent.getAsBoolean()) {
                 return null;
             }
-            if (closed || Objects.nonNull(updatingGeneration) || generations.size() >= maxGenerations || cleanupQuarantine.size() >= 16) {
+            if (closed || Objects.nonNull(updatingGeneration) || generations.size() >= maxGenerations
+                    || cleanupQuarantine.size() >= MAX_CLEANUP_QUARANTINE) {
                 throw new CatalogUnavailableException();
             }
             Generation candidate = new Generation(++sequence);
@@ -278,48 +282,54 @@ public final class RemoteCatalogLifecycle {
             // so a cancelled or failed refresh still closes every client already added to the candidate generation.
             .flatMapSequential(config ->
                 Mono.defer(() -> {
-                    RemoteMcpEndpoint client;
-                    synchronized (lock) {
-                        if (closed || candidate.retired || !generations.contains(candidate)) {
-                            return Mono.error(new CatalogUnavailableException());
-                        }
-                        // Managed factories are local, non-blocking constructors; allocation and ownership are atomic.
-                        client = config.create().get();
-                        // Factories must return exclusively owned clients; never borrow another generation's client.
-                        if (Objects.isNull(client)) {
-                            return Mono.error(new IllegalStateException("Null target client"));
-                        }
-                        if (owners.containsKey(client)) {
-                            return Mono.error(new IllegalStateException("Client already owned"));
-                        }
-                        if (cleanupQuarantine.contains(client)) {
-                            return Mono.error(new IllegalStateException("Quarantined client reuse"));
-                        }
-                        candidate.clients.add(client);
-                        owners.put(client, candidate);
-                        client.recoveryGuard(() -> {
-                            synchronized (lock) {
-                                return !closed && !candidate.retired && generations.contains(candidate);
-                            }
-                        });
-                    }
+                    RemoteMcpEndpoint client = allocate(candidate, config);
                     return client
                         .initialize()
                         .switchIfEmpty(Mono.error(new IllegalStateException("Empty handshake")))
-                        .map(handshake -> {
-                            RemoteResourceDirectory.Target resources = resourcesEnabled && Objects.nonNull(handshake.capabilities().resources())
-                                    ? new RemoteResourceDirectory.Target(config.name(), client::listResources, client::listResourceTemplates, client::readResource) : null;
-                            Function<String, Mono<McpSchema.ListToolsResult>> tools = Objects.nonNull(handshake.capabilities().tools())
-                                    ? client::listTools : ignored -> Mono.just(new McpSchema.ListToolsResult(List.of(), null));
-                            RemotePromptDirectory.Target prompts = promptsEnabled && Objects.nonNull(handshake.capabilities().prompts())
-                                    ? new RemotePromptDirectory.Target(config.name(), client::listPrompts, client::getPrompt) : null;
-                            return new RemoteToolDirectory.Target(config.name(), tools, client::callTool, client::callRaw, resources, prompts);
-                        });
+                        .map(handshake -> target(config, client, handshake));
                 }),
                 concurrency
             )
             .collectList()
-            .flatMap(targets -> targets.isEmpty() ? Mono.just(RemoteToolDirectory.empty()) : RemoteToolDirectory.discover(targets, 4, 16, concurrency));
+            .flatMap(targets -> targets.isEmpty() ? Mono.just(RemoteToolDirectory.empty())
+                    : RemoteToolDirectory.discover(targets, MAX_DISCOVERY_PAGES, MAX_DIRECTORY_ENTRIES, concurrency));
+    }
+
+    private RemoteMcpEndpoint allocate(final Generation candidate, final Config config) {
+        synchronized (lock) {
+            if (closed || candidate.retired || !generations.contains(candidate)) {
+                throw new CatalogUnavailableException();
+            }
+            // Managed factories are nonblocking; allocation and generation ownership stay atomic.
+            RemoteMcpEndpoint client = config.create().get();
+            if (Objects.isNull(client)) {
+                throw new IllegalStateException("Null target client");
+            }
+            if (owners.containsKey(client)) {
+                throw new IllegalStateException("Client already owned");
+            }
+            if (cleanupQuarantine.contains(client)) {
+                throw new IllegalStateException("Quarantined client reuse");
+            }
+            candidate.clients.add(client);
+            owners.put(client, candidate);
+            client.recoveryGuard(() -> {
+                synchronized (lock) {
+                    return !closed && !candidate.retired && generations.contains(candidate);
+                }
+            });
+            return client;
+        }
+    }
+
+    private RemoteToolDirectory.Target target(final Config config, final RemoteMcpEndpoint client, final McpSchema.InitializeResult handshake) {
+        RemoteResourceDirectory.Target resources = resourcesEnabled && Objects.nonNull(handshake.capabilities().resources())
+                ? new RemoteResourceDirectory.Target(config.name(), client::listResources, client::listResourceTemplates, client::readResource) : null;
+        Function<String, Mono<McpSchema.ListToolsResult>> tools = Objects.nonNull(handshake.capabilities().tools())
+                ? client::listTools : ignored -> Mono.just(new McpSchema.ListToolsResult(List.of(), null));
+        RemotePromptDirectory.Target prompts = promptsEnabled && Objects.nonNull(handshake.capabilities().prompts())
+                ? new RemotePromptDirectory.Target(config.name(), client::listPrompts, client::getPrompt) : null;
+        return new RemoteToolDirectory.Target(config.name(), tools, client::callTool, client::callRaw, resources, prompts);
     }
 
     private Mono<Void> finishUpdate(final Generation candidate) {
@@ -648,5 +658,8 @@ public final class RemoteCatalogLifecycle {
         Generation(final long version) {
             this.version = version;
         }
+    }
+
+    record RefreshPolicy(BooleanSupplier stillCurrent, int concurrency, LongConsumer published, boolean preserveCurrent) {
     }
 }

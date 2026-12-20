@@ -74,6 +74,8 @@ import reactor.core.publisher.Mono;
 @ConditionalOnProperty(value = "shenyu.plugins.agent.gateway.enabled", havingValue = "true", matchIfMissing = false)
 public class AgentGatewayPluginConfiguration {
 
+    private static final String EMPTY_OBJECT_JSON = "{}";
+
     private static final String JWT_SECURITY_RESOLVER_BEAN_NAME = "agentGatewayJwtSecurityResolver";
 
     private static final String HTTP_DELEGATION_PREFIX = "shenyu.plugins.agent.gateway.delegation.http";
@@ -191,11 +193,11 @@ public class AgentGatewayPluginConfiguration {
             if (java.util.Objects.nonNull(catalog)) {
                 catalog.accept(plugin);
                 String config = plugin.getConfig();
-                AgentGatewayAggregationConfig.parsePluginConfig(java.util.Objects.isNull(config) || config.isBlank() ? "{}" : config);
+                AgentGatewayAggregationConfig.parsePluginConfig(java.util.Objects.isNull(config) || config.isBlank() ? EMPTY_OBJECT_JSON : config);
             }
             if (java.util.Objects.isNull(catalog) && java.util.Objects.nonNull(admission)) {
                 String config = plugin.getConfig();
-                admission.update(java.util.Objects.isNull(config) || config.isBlank() ? "{}" : config);
+                admission.update(java.util.Objects.isNull(config) || config.isBlank() ? EMPTY_OBJECT_JSON : config);
             }
         });
     }
@@ -209,7 +211,7 @@ public class AgentGatewayPluginConfiguration {
     @ConditionalOnMissingBean(AgentMcpResourceAdmission.ResourceAdmissionController.class)
     public AgentMcpResourceAdmission.ResourceAdmissionController agentGatewayResourceAdmission(final Environment environment) {
         AgentGatewayAdmissionConfig initial = AgentGatewayAggregationConfig.parsePluginConfig(
-                environment.getProperty("shenyu.plugins.agent.gateway.admission.config", "{}")).admission();
+                environment.getProperty("shenyu.plugins.agent.gateway.admission.config", EMPTY_OBJECT_JSON)).admission();
         return AgentMcpResourceAdmission.create(initial);
     }
 

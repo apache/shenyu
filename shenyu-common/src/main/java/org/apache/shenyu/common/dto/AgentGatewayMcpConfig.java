@@ -32,8 +32,10 @@ import java.util.Set;
  */
 public final class AgentGatewayMcpConfig {
 
+    private static final String ALLOWED_PROMPTS_FIELD = "allowedPrompts";
+
     private static final Set<String> FIELDS = Set.of("allowedTools", "allowedOrigins", "responseMode", "timeoutMs", "maxRequestBytes", "maxResponseBytes",
-            "structuredContentRemovals", "allowedResources", "allowedPrompts", "httpTools");
+            "structuredContentRemovals", "allowedResources", ALLOWED_PROMPTS_FIELD, "httpTools");
 
     private final Set<String> allowedTools;
 
@@ -58,9 +60,9 @@ public final class AgentGatewayMcpConfig {
     private AgentGatewayMcpConfig(final JsonObject object) {
         allowedTools = strings(object, "allowedTools", false);
         allowedResources = strings(object, "allowedResources", false);
-        allowedPrompts = strings(object, "allowedPrompts", false);
-        if (allowedPrompts.size() > 32 || allowedPrompts.stream().anyMatch(value -> !AgentPromptNames.exposed(value))) {
-            throw invalid("allowedPrompts", "must contain at most 32 exact prompt names");
+        allowedPrompts = strings(object, ALLOWED_PROMPTS_FIELD, false);
+        if (allowedPrompts.size() > AgentPromptNames.MAX_PERMITTED_NAMES || allowedPrompts.stream().anyMatch(value -> !AgentPromptNames.exposed(value))) {
+            throw invalid(ALLOWED_PROMPTS_FIELD, "must contain at most " + AgentPromptNames.MAX_PERMITTED_NAMES + " exact prompt names");
         }
         allowedOrigins = strings(object, "allowedOrigins", true);
         responseMode = text(object, "responseMode", "json");

@@ -176,8 +176,12 @@ class ManagedRemoteMcpCatalogTest {
         try {
             ManagedRemoteMcpCatalog catalog = new ManagedRemoteMcpCatalog(Set.of(), Set.of(), target -> null, admission);
             catalog.close();
+            StepVerifier.create(admission.withLocal(Instant.now().plusSeconds(5), Mono.just("after-close")))
+                    .expectNext("after-close").verifyComplete();
             assertThrows(IllegalArgumentException.class, () -> new ManagedRemoteMcpCatalog(
                     Set.of(URI.create("https://untrusted.example/mcp")), Set.of(), target -> null, admission));
+            StepVerifier.create(admission.withLocal(Instant.now().plusSeconds(5), Mono.just("after-rejected-construction")))
+                    .expectNext("after-rejected-construction").verifyComplete();
             admission.replace(AgentMcpResourceAdmission.create(org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig.parse(null)));
             assertEquals("still-open", admission.withLocal(Instant.now().plusSeconds(5), Mono.just("still-open")).block());
         } finally {
