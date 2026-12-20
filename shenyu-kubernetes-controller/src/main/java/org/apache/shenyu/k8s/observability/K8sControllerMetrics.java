@@ -24,13 +24,12 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 
 /**
- * Bounded Kubernetes controller metrics tracking reconcile latency, errors, work queue pressure,
- * watch/relist recovery, cache readiness, and rejected runtime configuration.
+ * Bounded Kubernetes controller metrics tracking reconcile latency, errors, cache readiness,
+ * and rejected runtime configuration.
  *
  * <p>To protect metric cardinality in Prometheus and other telemetry backends, all metric labels
  * are strictly bounded to finite enum-like identifiers (controller name, result, bounded reason).
@@ -51,12 +50,6 @@ public final class K8sControllerMetrics {
 
     /** kind:reason -> count. */
     private final Map<String, LongAdder> rejectedRouteCounters = Maps.newConcurrentMap();
-
-    /** queueName -> current queue depth. */
-    private final Map<String, AtomicInteger> workQueueDepths = Maps.newConcurrentMap();
-
-    /** resourceType -> watch relist / recovery count. */
-    private final Map<String, LongAdder> watchRecoveryCounters = Maps.newConcurrentMap();
 
     private final AtomicBoolean cacheReady = new AtomicBoolean(false);
 
@@ -115,17 +108,6 @@ public final class K8sControllerMetrics {
     }
 
     /**
-     * Updates work queue depth gauge.
-     *
-     * @param queueName the queue name
-     * @param depth current depth
-     */
-    public void updateWorkQueueDepth(final String queueName, final int depth) {
-        String safeQueue = normalizeLabel(queueName);
-        workQueueDepths.computeIfAbsent(safeQueue, k -> new AtomicInteger()).set(depth);
-    }
-
-    /**
      * Updates informer cache readiness state.
      *
      * @param ready whether informers have synced and queues are drained
@@ -136,16 +118,6 @@ public final class K8sControllerMetrics {
         this.cacheReady.set(ready);
         this.pendingInformers.set(pendingInformersCount);
         this.pendingWorkItems.set(pendingItemsCount);
-    }
-
-    /**
-     * Records a watch relist or recovery event.
-     *
-     * @param resourceType the Kubernetes resource type
-     */
-    public void recordWatchRecovery(final String resourceType) {
-        String safeType = normalizeLabel(resourceType);
-        watchRecoveryCounters.computeIfAbsent(safeType, k -> new LongAdder()).increment();
     }
 
     /**
@@ -192,28 +164,6 @@ public final class K8sControllerMetrics {
      */
     public long getRejectedRouteCount(final String kind, final String reason) {
         LongAdder counter = rejectedRouteCounters.get(normalizeLabel(kind) + ":" + normalizeLabel(reason));
-        return Objects.isNull(counter) ? 0L : counter.sum();
-    }
-
-    /**
-     * Gets queue depth by name.
-     *
-     * @param queueName queue name
-     * @return depth
-     */
-    public int getWorkQueueDepth(final String queueName) {
-        AtomicInteger gauge = workQueueDepths.get(normalizeLabel(queueName));
-        return Objects.isNull(gauge) ? 0 : gauge.get();
-    }
-
-    /**
-     * Gets watch recovery count for a resource type.
-     *
-     * @param resourceType resource type
-     * @return count
-     */
-    public long getWatchRecoveryCount(final String resourceType) {
-        LongAdder counter = watchRecoveryCounters.get(normalizeLabel(resourceType));
         return Objects.isNull(counter) ? 0L : counter.sum();
     }
 
@@ -267,17 +217,6 @@ public final class K8sControllerMetrics {
     }
 
     /**
-     * Snapshot of work queue depths.
-     *
-     * @return unmodifiable map of queue to depth
-     */
-    public Map<String, Integer> getWorkQueueDepthsSnapshot() {
-        Map<String, Integer> snapshot = Maps.newLinkedHashMap();
-        workQueueDepths.forEach((k, v) -> snapshot.put(k, v.get()));
-        return Collections.unmodifiableMap(snapshot);
-    }
-
-    /**
      * Resets all metrics for testing purposes.
      */
     public void resetForTesting() {
@@ -285,8 +224,6 @@ public final class K8sControllerMetrics {
         reconcileDurationNanos.clear();
         reconcileErrorCounters.clear();
         rejectedRouteCounters.clear();
-        workQueueDepths.clear();
-        watchRecoveryCounters.clear();
         cacheReady.set(false);
         pendingInformers.set(0);
         pendingWorkItems.set(0);

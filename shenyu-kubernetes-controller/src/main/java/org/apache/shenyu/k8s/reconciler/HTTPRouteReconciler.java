@@ -34,6 +34,7 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.k8s.observability.K8sControllerMetrics;
+import org.apache.shenyu.k8s.observability.K8sResourceCorrelation;
 import org.apache.shenyu.k8s.observability.K8sResourceCorrelationCache;
 import org.apache.shenyu.k8s.cache.GatewayRouteCache;
 import org.apache.shenyu.k8s.common.GatewayApiConstants;
@@ -130,8 +131,8 @@ public class HTTPRouteReconciler implements Reconciler {
             if (Objects.isNull(httpRoute)) {
                 deleteConfig(namespace, routeName);
                 statusPatchFailures.remove(routeKey(namespace, routeName));
-                K8sResourceCorrelationCache.getInstance().recordDeleted("HTTPRoute", namespace, routeName);
-                K8sControllerMetrics.getInstance().recordReconcile("HTTPRoute", "deleted", System.nanoTime() - startTime);
+                K8sResourceCorrelationCache.getInstance().recordDeleted(GatewayApiConstants.HTTP_ROUTE_KIND, namespace, routeName);
+                K8sControllerMetrics.getInstance().recordReconcile(GatewayApiConstants.HTTP_ROUTE_KIND, "deleted", System.nanoTime() - startTime);
                 return new Result(false);
             }
 
@@ -140,64 +141,48 @@ public class HTTPRouteReconciler implements Reconciler {
                 // Not attached to any ShenYu Gateway: drop config and our status entries.
                 deleteConfig(namespace, routeName);
                 boolean patched = removeShenyuParentStatus(httpRoute, namespace, routeName);
-                K8sResourceCorrelationCache.getInstance().recordDeleted("HTTPRoute", namespace, routeName);
-                K8sControllerMetrics.getInstance().recordReconcile("HTTPRoute", "ignored", System.nanoTime() - startTime);
+                K8sResourceCorrelationCache.getInstance().recordDeleted(GatewayApiConstants.HTTP_ROUTE_KIND, namespace, routeName);
+                K8sControllerMetrics.getInstance().recordReconcile(GatewayApiConstants.HTTP_ROUTE_KIND, "ignored", System.nanoTime() - startTime);
                 return statusPatchResult(namespace, routeName, patched);
             }
 
-            List<ParentDecision> accepted = new ArrayList<>();
-            for (ParentDecision decision : decisions) {
-                if (decision.accepted) {
-                    accepted.add(decision);
-                }
-            }
-
-            JsonObject metadata = JsonFields.getJsonObject(httpRoute.getRaw(), "metadata");
-            ShenyuMemoryConfig config = processRouteDecisions(httpRoute, namespace, routeName,
-                    decisions, accepted, metadata);
+            ShenyuMemoryConfig config = processRouteDecisions(httpRoute, namespace, routeName, decisions);
             boolean patched = updateHTTPRouteStatus(httpRoute, decisions, config, namespace, routeName);
             String outcome = (Objects.isNull(config) || Objects.nonNull(config.getRuleRejectionMessage()))
                     ? "rejected" : "success";
-            K8sControllerMetrics.getInstance().recordReconcile("HTTPRoute", outcome, System.nanoTime() - startTime);
+            K8sControllerMetrics.getInstance().recordReconcile(GatewayApiConstants.HTTP_ROUTE_KIND, outcome, System.nanoTime() - startTime);
             return statusPatchResult(namespace, routeName, patched);
         } catch (Throwable t) {
-            K8sControllerMetrics.getInstance().recordReconcileError("HTTPRoute", t.getClass().getSimpleName());
+            K8sControllerMetrics.getInstance().recordReconcileError(GatewayApiConstants.HTTP_ROUTE_KIND, t.getClass().getSimpleName());
             throw t;
         }
     }
 
     private ShenyuMemoryConfig processRouteDecisions(final DynamicKubernetesObject httpRoute,
-                                                    final String namespace,
-                                                    final String routeName,
-                                                    final List<ParentDecision> decisions,
-                                                    final List<ParentDecision> accepted,
-                                                    final JsonObject metadata) {
-        String uid = JsonFields.getString(metadata, "uid");
-        Long generation = JsonFields.getLong(metadata, "generation");
-        String resourceVersion = JsonFields.getString(metadata, "resourceVersion");
+                                                     final String namespace,
+                                                     final String routeName,
+                                                     final List<ParentDecision> decisions) {
+        JsonObject metadata = JsonFields.getJsonObject(httpRoute.getRaw(), "metadata");
+        List<ParentDecision> accepted = decisions.stream().filter(d -> d.accepted).collect(Collectors.toList());
 
         if (accepted.isEmpty()) {
             deleteConfig(namespace, routeName);
             ParentDecision primaryRejection = decisions.get(0);
-            Set<String> parentGateways = decisions.stream()
-                    .map(d -> d.parentNamespace + "/" + d.parentName)
-                    .collect(Collectors.toSet());
-            K8sResourceCorrelationCache.getInstance().recordRejected("HTTPRoute", namespace, routeName, uid,
-                    generation, resourceVersion, parentGateways, primaryRejection.reason, primaryRejection.message);
-            K8sControllerMetrics.getInstance().recordRejectedRoute("HTTPRoute", primaryRejection.reason);
+            recordRouteRejected(correlationBuilder(namespace, routeName, metadata, decisions)
+                    .rejectionReason(primaryRejection.reason)
+                    .rejectionMessage(primaryRejection.message)
+                    .build());
             return null;
         }
 
         ShenyuMemoryConfig config = httpRouteParser.parse(httpRoute, effectiveHostnames(accepted));
         if (Objects.nonNull(config.getRuleRejectionMessage())) {
             deleteConfig(namespace, routeName);
-            Set<String> parentGateways = accepted.stream()
-                    .map(d -> d.parentNamespace + "/" + d.parentName)
-                    .collect(Collectors.toSet());
             String reason = config.isHasUnsupportedFilters() ? "UnsupportedFilters" : GatewayApiConstants.REASON_UNSUPPORTED_VALUE;
-            K8sResourceCorrelationCache.getInstance().recordRejected("HTTPRoute", namespace, routeName, uid,
-                    generation, resourceVersion, parentGateways, reason, config.getRuleRejectionMessage());
-            K8sControllerMetrics.getInstance().recordRejectedRoute("HTTPRoute", reason);
+            recordRouteRejected(correlationBuilder(namespace, routeName, metadata, accepted)
+                    .rejectionReason(reason)
+                    .rejectionMessage(config.getRuleRejectionMessage())
+                    .build());
             return config;
         }
 
@@ -210,13 +195,37 @@ public class HTTPRouteReconciler implements Reconciler {
         cache.putRouteSelectors(namespace, routeName, PluginEnum.DIVIDE.getName(), newSelectorIds);
         rebindGateways(cache, namespace, routeName, accepted);
 
-        Set<String> parentGateways = accepted.stream()
-                .map(d -> d.parentNamespace + "/" + d.parentName)
-                .collect(Collectors.toSet());
-        List<String> ruleIds = ruleIdsOf(config);
-        K8sResourceCorrelationCache.getInstance().recordAccepted("HTTPRoute", namespace, routeName, uid,
-                generation, resourceVersion, parentGateways, newSelectorIds, ruleIds);
+        K8sResourceCorrelationCache.getInstance().recordAccepted(
+                correlationBuilder(namespace, routeName, metadata, accepted)
+                        .selectorIds(newSelectorIds)
+                        .ruleIds(ruleIdsOf(config))
+                        .build());
         return config;
+    }
+
+    private K8sResourceCorrelation.Builder correlationBuilder(final String namespace, final String routeName,
+                                                              final JsonObject metadata,
+                                                              final List<ParentDecision> sourceDecisions) {
+        return K8sResourceCorrelation.builder()
+                .kind(GatewayApiConstants.HTTP_ROUTE_KIND)
+                .namespace(namespace)
+                .name(routeName)
+                .uid(JsonFields.getString(metadata, "uid"))
+                .generation(JsonFields.getLong(metadata, "generation"))
+                .resourceVersion(JsonFields.getString(metadata, "resourceVersion"))
+                .parentGateways(parentGatewayKeys(sourceDecisions));
+    }
+
+    private void recordRouteRejected(final K8sResourceCorrelation rejection) {
+        K8sResourceCorrelationCache.getInstance().recordRejected(rejection);
+        K8sControllerMetrics.getInstance().recordRejectedRoute(
+                GatewayApiConstants.HTTP_ROUTE_KIND, rejection.getRejectionReason());
+    }
+
+    private Set<String> parentGatewayKeys(final List<ParentDecision> decisions) {
+        return decisions.stream()
+                .map(d -> d.parentNamespace + PATH_SEPARATOR + d.parentName)
+                .collect(Collectors.toSet());
     }
 
     /** Requeue a failed status patch with exponential backoff until the API server accepts it. */
@@ -729,8 +738,8 @@ public class HTTPRouteReconciler implements Reconciler {
         } catch (ApiException e) {
             LOG.warn("Failed to update status of HTTPRoute {}/{}: {}", namespace, routeName, e.getMessage());
             String errorType = e.getCode() > 0 ? "StatusPatch" + e.getCode() : "StatusPatchError";
-            K8sControllerMetrics.getInstance().recordReconcileError("HTTPRoute", errorType);
-            K8sControllerMetrics.getInstance().recordReconcileError("HTTPRoute", e.getClass().getSimpleName());
+            K8sControllerMetrics.getInstance().recordReconcileError(GatewayApiConstants.HTTP_ROUTE_KIND, errorType);
+            K8sControllerMetrics.getInstance().recordReconcileError(GatewayApiConstants.HTTP_ROUTE_KIND, e.getClass().getSimpleName());
             return false;
         }
     }

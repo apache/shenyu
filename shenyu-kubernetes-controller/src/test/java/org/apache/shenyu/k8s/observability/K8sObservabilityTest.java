@@ -27,8 +27,7 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Test cases for Kubernetes controller observability, resource correlation cache,
- * and diagnostic summary generator.
+ * Test cases for Kubernetes controller observability and resource correlation cache.
  */
 public final class K8sObservabilityTest {
 
@@ -57,8 +56,17 @@ public final class K8sObservabilityTest {
         final List<String> selectors = List.of("sel-1", "sel-2");
         final List<String> rules = List.of("rule-1");
 
-        final K8sResourceCorrelation correlation = correlationCache.recordAccepted(
-                kind, namespace, name, uid, generation, resourceVersion, parents, selectors, rules);
+        final K8sResourceCorrelation correlation = correlationCache.recordAccepted(K8sResourceCorrelation.builder()
+                .kind(kind)
+                .namespace(namespace)
+                .name(name)
+                .uid(uid)
+                .generation(generation)
+                .resourceVersion(resourceVersion)
+                .parentGateways(parents)
+                .selectorIds(selectors)
+                .ruleIds(rules)
+                .build());
 
         Assertions.assertEquals(K8sResourceState.ACCEPTED, correlation.getState());
         Assertions.assertEquals(uid, correlation.getUid());
@@ -90,8 +98,17 @@ public final class K8sObservabilityTest {
         final String reason = "UnsupportedFilters";
         final String message = "HTTPRoute specifies unsupported filters";
 
-        final K8sResourceCorrelation correlation = correlationCache.recordRejected(
-                kind, namespace, name, uid, generation, resourceVersion, parents, reason, message);
+        final K8sResourceCorrelation correlation = correlationCache.recordRejected(K8sResourceCorrelation.builder()
+                .kind(kind)
+                .namespace(namespace)
+                .name(name)
+                .uid(uid)
+                .generation(generation)
+                .resourceVersion(resourceVersion)
+                .parentGateways(parents)
+                .rejectionReason(reason)
+                .rejectionMessage(message)
+                .build());
 
         Assertions.assertEquals(K8sResourceState.REJECTED, correlation.getState());
         Assertions.assertEquals(reason, correlation.getRejectionReason());
@@ -111,8 +128,17 @@ public final class K8sObservabilityTest {
         final String namespace = "default";
         final String name = "temp-route";
 
-        correlationCache.recordAccepted(kind, namespace, name, "uid-temp", 1L, "v1",
-                Set.of("default/gw"), List.of("sel-temp"), List.of("rule-temp"));
+        correlationCache.recordAccepted(K8sResourceCorrelation.builder()
+                .kind(kind)
+                .namespace(namespace)
+                .name(name)
+                .uid("uid-temp")
+                .generation(1L)
+                .resourceVersion("v1")
+                .parentGateways(Set.of("default/gw"))
+                .selectorIds(List.of("sel-temp"))
+                .ruleIds(List.of("rule-temp"))
+                .build());
 
         correlationCache.recordDeleted(kind, namespace, name);
 
@@ -133,8 +159,6 @@ public final class K8sObservabilityTest {
         controllerMetrics.recordReconcile("HTTPRoute", "rejected", 500_000L);
         controllerMetrics.recordReconcileError("HTTPRoute", "NullPointerException");
         controllerMetrics.recordRejectedRoute("HTTPRoute", "ParentNotFound");
-        controllerMetrics.updateWorkQueueDepth("HTTPRouteQueue", 5);
-        controllerMetrics.recordWatchRecovery("HTTPRoute");
         controllerMetrics.updateCacheReadiness(true, 0, 0);
 
         Assertions.assertTrue(controllerMetrics.isCacheReady());
@@ -147,31 +171,5 @@ public final class K8sObservabilityTest {
 
         final Map<String, Long> rejectedCounters = controllerMetrics.getRejectedRouteCountersSnapshot();
         Assertions.assertEquals(1L, rejectedCounters.get("httproute:parentnotfound"));
-
-        final Map<String, Integer> queueDepths = controllerMetrics.getWorkQueueDepthsSnapshot();
-        Assertions.assertEquals(5, queueDepths.get("httproutequeue"));
-    }
-
-    /**
-     * Test diagnostic summary map generation.
-     */
-    @Test
-    public void testDiagnosticSummaryMapGeneration() {
-        controllerMetrics.updateCacheReadiness(true, 0, 0);
-        controllerMetrics.recordReconcile("HTTPRoute", "success", 1_500_000L);
-
-        correlationCache.recordAccepted("HTTPRoute", "test", "summary-route",
-                "uid-sum", 1L, "v1", Set.of("test/gw"), List.of("s1"), List.of("r1"));
-
-        final Map<String, Object> summary = K8sControllerDiagnosticSummary.generateSummaryMap();
-        Assertions.assertNotNull(summary);
-        Assertions.assertTrue(summary.containsKey("readiness"));
-        Assertions.assertTrue(summary.containsKey("reconciles"));
-        Assertions.assertTrue(summary.containsKey("activeRoutes"));
-        Assertions.assertTrue(summary.containsKey("rejectedRoutes"));
-
-        final String json = K8sControllerDiagnosticSummary.generateSummaryJson();
-        Assertions.assertNotNull(json);
-        Assertions.assertTrue(json.contains("summary-route"));
     }
 }

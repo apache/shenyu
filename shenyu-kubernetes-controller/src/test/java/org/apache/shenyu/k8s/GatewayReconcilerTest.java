@@ -122,8 +122,17 @@ public final class GatewayReconcilerTest {
         GatewayRouteCache cache = GatewayRouteCache.getInstance();
         cache.bindRouteToGateway("mockedNamespace", "shenyu-gateway", Set.of("http"), "mockedNamespace", "test-route");
         cache.putRouteSelectors("mockedNamespace", "test-route", "divide", List.of("sel-1"));
-        K8sResourceCorrelationCache.getInstance().recordAccepted("HTTPRoute", "mockedNamespace", "test-route",
-                "uid-1", 1L, "v1", Set.of("mockedNamespace/shenyu-gateway"), List.of("sel-1"), List.of());
+        K8sResourceCorrelationCache.getInstance().recordAccepted(K8sResourceCorrelation.builder()
+                .kind("HTTPRoute")
+                .namespace("mockedNamespace")
+                .name("test-route")
+                .uid("uid-1")
+                .generation(1L)
+                .resourceVersion("v1")
+                .parentGateways(Set.of("mockedNamespace/shenyu-gateway"))
+                .selectorIds(List.of("sel-1"))
+                .ruleIds(List.of())
+                .build());
 
         ShenyuCacheRepository shenyuCacheRepository = mock(ShenyuCacheRepository.class);
 
@@ -465,9 +474,17 @@ public final class GatewayReconcilerTest {
         when(httpRouteIndexer.list()).thenReturn(List.of(route));
         when(httpRouteInformer.getIndexer()).thenReturn(httpRouteIndexer);
 
-        K8sResourceCorrelationCache.getInstance().recordRejected(
-                "HTTPRoute", "mockedNamespace", "bad-route", "uid-bad", 1L, "v1",
-                Set.of("mockedNamespace/shenyu-gateway"), "NoMatchingListenerHostname", "mismatch");
+        K8sResourceCorrelationCache.getInstance().recordRejected(K8sResourceCorrelation.builder()
+                .kind("HTTPRoute")
+                .namespace("mockedNamespace")
+                .name("bad-route")
+                .uid("uid-bad")
+                .generation(1L)
+                .resourceVersion("v1")
+                .parentGateways(Set.of("mockedNamespace/shenyu-gateway"))
+                .rejectionReason("NoMatchingListenerHostname")
+                .rejectionMessage("mismatch")
+                .build());
 
         RateLimitingQueue<Request> routeQueue = mock(RateLimitingQueue.class);
         GatewayReconciler gwReconciler = new GatewayReconciler(gatewayInformer, mockGatewayClassInformer(),
@@ -497,8 +514,17 @@ public final class GatewayReconcilerTest {
         cache.bindRouteToGateway("mockedNamespace", "shenyu-gateway", Set.of("http"), "mockedNamespace", "test-route");
         cache.putRouteSelectors("mockedNamespace", "test-route", "divide", List.of("sel-1"));
         K8sResourceCorrelationCache correlationCache = K8sResourceCorrelationCache.getInstance();
-        correlationCache.recordAccepted("HTTPRoute", "mockedNamespace", "test-route", "uid-1", 1L, "v1",
-                Set.of("mockedNamespace/shenyu-gateway"), List.of("sel-1"), List.of("rule-1"));
+        correlationCache.recordAccepted(K8sResourceCorrelation.builder()
+                .kind("HTTPRoute")
+                .namespace("mockedNamespace")
+                .name("test-route")
+                .uid("uid-1")
+                .generation(1L)
+                .resourceVersion("v1")
+                .parentGateways(Set.of("mockedNamespace/shenyu-gateway"))
+                .selectorIds(List.of("sel-1"))
+                .ruleIds(List.of("rule-1"))
+                .build());
 
         ShenyuCacheRepository repository = mock(ShenyuCacheRepository.class);
         RateLimitingQueue<Request> routeQueue = mock(RateLimitingQueue.class);

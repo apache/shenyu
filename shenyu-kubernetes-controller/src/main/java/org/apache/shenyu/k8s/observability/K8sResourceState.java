@@ -34,11 +34,6 @@ public enum K8sResourceState {
     REJECTED,
 
     /**
-     * Superseded by a newer generation or pending relist during watch recovery.
-     */
-    STALE,
-
-    /**
      * Deleted from the cluster and associated configuration removed from the gateway.
      */
     DELETED

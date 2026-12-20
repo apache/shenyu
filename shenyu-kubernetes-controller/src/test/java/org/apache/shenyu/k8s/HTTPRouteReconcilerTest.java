@@ -773,7 +773,7 @@ public final class HTTPRouteReconcilerTest {
                 9195, mock(RateLimitingQueue.class));
 
         Result result = httpRouteReconciler.reconcile(new Request("mockedNamespace", "test-route"));
-        Assertions.assertEquals(new Result(false), result);
+        Assertions.assertEquals(new Result(true, Duration.ofSeconds(1)), result);
         verify(shenyuCacheRepository).saveOrUpdateSelectorData(any());
         verify(shenyuCacheRepository).saveOrUpdateRuleData(any());
 

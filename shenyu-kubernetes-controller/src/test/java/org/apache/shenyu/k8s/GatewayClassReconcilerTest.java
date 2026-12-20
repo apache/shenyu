@@ -30,6 +30,7 @@ import io.kubernetes.client.openapi.ApiException;
 import io.kubernetes.client.util.generic.dynamic.DynamicKubernetesObject;
 import org.apache.shenyu.k8s.cache.GatewayRouteCache;
 import org.apache.shenyu.k8s.common.GatewayApiCrdVersions;
+import org.apache.shenyu.k8s.observability.K8sResourceCorrelation;
 import org.apache.shenyu.k8s.observability.K8sResourceCorrelationCache;
 import org.apache.shenyu.k8s.reconciler.GatewayClassReconciler;
 import org.junit.jupiter.api.Assertions;
@@ -188,9 +189,17 @@ public final class GatewayClassReconcilerTest {
     @Test
     public void testOwnershipLossWithCorrelatedRouteRequeuesGateway() throws Exception {
         DynamicKubernetesObject rejectedClass = gatewayClass("shenyu", "example.com/other-controller", null);
-        K8sResourceCorrelationCache.getInstance().recordRejected(
-                "HTTPRoute", "mockedNamespace", "rejected-route", "uid-rej", 1L, "v1",
-                Set.of("mockedNamespace/shenyu-gateway"), "NoMatchingListenerHostname", "mismatch");
+        K8sResourceCorrelationCache.getInstance().recordRejected(K8sResourceCorrelation.builder()
+                .kind("HTTPRoute")
+                .namespace("mockedNamespace")
+                .name("rejected-route")
+                .uid("uid-rej")
+                .generation(1L)
+                .resourceVersion("v1")
+                .parentGateways(Set.of("mockedNamespace/shenyu-gateway"))
+                .rejectionReason("NoMatchingListenerHostname")
+                .rejectionMessage("mismatch")
+                .build());
 
         GatewayClassReconciler reconciler = reconciler(
                 rejectedClass,
