@@ -289,10 +289,12 @@ shenyu:
       max-metric-staleness-ms: 60000
     prometheus:
       url: http://localhost:9090
+      # Format arguments: %1$s = deployment.namespace, %2$s = raw deployment.name, %3$s = resolved Deployment Pod regex matcher.
+      # Templates referencing %3$s must use explicit positional specifiers (%1$s, %2$s, %3$s); templates without %3$s use standard 2-argument formatting.
       queries:
-        cpu_usage: "sum(rate(container_cpu_usage_seconds_total{namespace='%s', pod=~'%s.*'}[5m]))"
-        memory_usage: "sum(container_memory_usage_bytes{namespace='%s', pod=~'%s.*'})"
-        request_count: "sum(rate(http_requests_total{namespace='%s', pod=~'%s.*'}[1m]))"
+        cpu_usage: "sum(rate(container_cpu_usage_seconds_total{namespace='%1$s', pod=~'%3$s'}[5m]))"
+        memory_usage: "sum(container_memory_usage_bytes{namespace='%1$s', pod=~'%3$s'})"
+        request_count: "sum(rate(http_requests_total{namespace='%1$s', pod=~'%3$s'}[1m]))"
     deployment:
       name: "shenyu-bootstrap"
       namespace: "shenyu"
