@@ -17,12 +17,10 @@
 
 package org.apache.shenyu.plugin.ai.common.view;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.shenyu.common.ai.AiNormalizedRequestView;
 import org.apache.shenyu.plugin.ai.protocol.AiProtocols;
+import org.apache.shenyu.plugin.ai.protocol.OpenAiResponsesProtocol;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -40,7 +38,7 @@ import java.util.Objects;
  */
 final class AiRequestViewParser {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final OpenAiResponsesProtocol RESPONSES = new OpenAiResponsesProtocol();
 
     private static final String OPERATION_CHAT_COMPLETION = "CHAT_COMPLETION";
 
@@ -52,8 +50,7 @@ final class AiRequestViewParser {
     /**
      * Parse one body version into a bounded view.
      *
-     * @param body the body version to interpret
-     * @param parsedRoot the already parsed body, {@code null} lets the parser decode it
+     * @param root parsed body, null for an empty body or a missing node for invalid JSON
      * @param viewKind whether this is the wire or an effective view
      * @param mutator component that produced an effective body, {@code null} for wire views
      * @param generation publication generation, one-based
@@ -62,29 +59,22 @@ final class AiRequestViewParser {
      *                   derives no hint from the body
      * @return the bounded view; unsupported bodies yield a visible unsupported view
      */
-    static AiNormalizedRequestView parse(final String body, final JsonNode parsedRoot,
+    static AiNormalizedRequestView parse(final JsonNode root,
                                          final AiNormalizedRequestView.ViewKind viewKind,
                                          final String mutator, final long generation, final String protocolId) {
-        final JsonNode root;
-        if (Objects.nonNull(parsedRoot)) {
-            root = parsedRoot;
-        } else {
-            if (Objects.isNull(body) || body.isBlank()) {
-                return unsupported(viewKind, mutator, generation, null, "request body is empty");
-            }
-            try {
-                root = MAPPER.readTree(body);
-            } catch (JsonProcessingException error) {
-                return unsupported(viewKind, mutator, generation, null, "request body is not valid JSON");
-            }
-        }
-        if (Objects.isNull(root) || !root.isObject()) {
-            return unsupported(viewKind, mutator, generation, null, "request body is not a JSON object");
-        }
         final String protocol = resolvedProtocol(protocolId);
+        if (Objects.isNull(root)) {
+            return unsupported(viewKind, mutator, generation, protocol, "request body is empty");
+        }
+        if (root.isMissingNode()) {
+            return unsupported(viewKind, mutator, generation, protocol, "request body is not valid JSON");
+        }
+        if (!root.isObject()) {
+            return unsupported(viewKind, mutator, generation, protocol, "request body is not a JSON object");
+        }
         if (AiProtocols.OPENAI_CHAT.equals(protocol)) {
-            JsonNode messages = root.get("messages");
-            if (Objects.isNull(messages) || !messages.isArray()) {
+            JsonNode messages = root.path("messages");
+            if (!messages.isArray()) {
                 return unsupported(viewKind, mutator, generation, protocol,
                         "request body does not match the resolved AI protocol");
             }
@@ -94,7 +84,7 @@ final class AiRequestViewParser {
                     viewKind, mutator, generation, false, null);
         }
         if (AiProtocols.OPENAI_RESPONSES.equals(protocol)) {
-            if (!root.has("input")) {
+            if (!supportsResponsesView(root)) {
                 return unsupported(viewKind, mutator, generation, protocol,
                         "request body does not match the resolved AI protocol");
             }
@@ -106,6 +96,11 @@ final class AiRequestViewParser {
         }
         return unsupported(viewKind, mutator, generation, protocol,
                 Objects.isNull(protocol) ? "no known AI protocol fields" : "unsupported AI protocol view");
+    }
+
+    private static boolean supportsResponsesView(final JsonNode root) {
+        JsonNode input = root.path("input");
+        return RESPONSES.bodyMatches(root) && (input.isTextual() || input.isArray());
     }
 
     private static String resolvedProtocol(final String protocolId) {

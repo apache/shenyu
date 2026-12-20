@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.shenyu.common.ai.AiNormalizedRequestView;
 import org.apache.shenyu.plugin.ai.protocol.AiProtocolDetector;
 import org.apache.shenyu.plugin.ai.protocol.AiProtocols;
+import org.apache.shenyu.plugin.ai.protocol.AiRequestBody;
 import org.springframework.web.server.ServerWebExchange;
 
 import java.util.List;
@@ -65,9 +66,10 @@ public final class AiRequestViewOperations {
      */
     public static AiNormalizedRequestView ensurePublished(final ServerWebExchange exchange, final String body,
                                                           final String mutatorName) {
+        JsonNode root = AiRequestBody.read(body);
         String protocol = AiProtocolDetector.detect(exchange.getRequest().getPath().value(),
-                exchange.getRequest().getHeaders(), body).orElse(AiProtocols.UNKNOWN);
-        return holder(exchange).ensurePublished(body, null, mutatorName, protocol);
+                exchange.getRequest().getHeaders(), root).orElse(AiProtocols.UNKNOWN);
+        return ensurePublished(exchange, body, root, mutatorName, protocol);
     }
 
     /**

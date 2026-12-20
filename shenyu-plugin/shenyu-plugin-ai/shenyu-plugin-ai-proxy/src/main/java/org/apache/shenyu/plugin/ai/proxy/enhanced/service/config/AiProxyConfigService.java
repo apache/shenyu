@@ -17,16 +17,13 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced.service.config;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
 import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
+import org.apache.shenyu.plugin.ai.protocol.AiRequestBody;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyConfigValidator;
 
@@ -39,10 +36,6 @@ import java.util.Optional;
  * AI proxy config service.
  */
 public class AiProxyConfigService {
-
-    private static final ObjectMapper REQUEST_MAPPER = new ObjectMapper()
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
 
     private static final String FALLBACK_CONFIG = "fallbackConfig";
 
@@ -111,7 +104,7 @@ public class AiProxyConfigService {
      */
     public Optional<AiCommonConfig> resolveDynamicFallbackConfig(final AiCommonConfig primaryConfig,
                                                               final AiProxyHandle handle, final String requestBody) {
-        return resolveDynamicFallbackConfig(primaryConfig, handle, requestObject(requestBody));
+        return resolveDynamicFallbackFromPayload(primaryConfig, handle, requestObject(requestBody));
     }
 
     /**
@@ -123,8 +116,8 @@ public class AiProxyConfigService {
      * @param root parsed request body, null when the request has no body
      * @return selected, credential-bound fallback, or empty when none was requested
      */
-    public Optional<AiCommonConfig> resolveDynamicFallbackConfig(final AiCommonConfig primaryConfig,
-                                                              final AiProxyHandle handle, final JsonNode root) {
+    public Optional<AiCommonConfig> resolveDynamicFallbackFromPayload(final AiCommonConfig primaryConfig,
+                                                                    final AiProxyHandle handle, final JsonNode root) {
         if (Objects.isNull(root) || !root.has(FALLBACK_CONFIG)) {
             return Optional.empty();
         }
@@ -132,12 +125,12 @@ public class AiProxyConfigService {
             throw new ShenyuException("Request-selected AI fallback is disabled");
         }
         JsonNode selection = root.get(FALLBACK_CONFIG);
-        if (!selection.isObject() || selection.size() != 1 || !selection.has("target")
-                || !selection.get("target").isTextual() || !selection.get("target").asText().matches("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")) {
+        String targetName = selection.path("target").textValue();
+        if (selection.size() != 1 || Objects.isNull(targetName) || !targetName.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")) {
             throw new ShenyuException("AI fallback must contain only a managed target reference");
         }
         AiProxyHandle.FallbackConfig target = Objects.isNull(handle.getFallbackTargets()) ? null
-                : handle.getFallbackTargets().get(selection.get("target").asText());
+                : handle.getFallbackTargets().get(targetName);
         if (Objects.isNull(target)) {
             throw new ShenyuException("AI fallback target is not authorized for this selector");
         }
@@ -166,12 +159,7 @@ public class AiProxyConfigService {
      * @throws ShenyuException when the body is not a valid JSON object
      */
     public static ObjectNode parseRequestBody(final String requestBody) {
-        final JsonNode root;
-        try {
-            root = REQUEST_MAPPER.readTree(requestBody);
-        } catch (JsonProcessingException e) {
-            throw new ShenyuException("AI request body must be a valid JSON object");
-        }
+        final JsonNode root = AiRequestBody.read(requestBody);
         if (Objects.isNull(root) || !root.isObject()) {
             throw new ShenyuException("AI request body must be a valid JSON object");
         }

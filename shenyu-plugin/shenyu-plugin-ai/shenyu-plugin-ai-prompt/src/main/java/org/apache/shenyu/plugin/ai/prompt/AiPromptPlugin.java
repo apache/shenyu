@@ -17,9 +17,16 @@
 
 package org.apache.shenyu.plugin.ai.prompt;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -32,6 +39,7 @@ import org.apache.shenyu.plugin.ai.common.view.AiRequestViewOperations;
 import org.apache.shenyu.plugin.ai.prompt.handler.AiPromptPluginDataHandler;
 import org.apache.shenyu.plugin.ai.protocol.AiProtocolDetector;
 import org.apache.shenyu.plugin.ai.protocol.AiProtocols;
+import org.apache.shenyu.plugin.ai.protocol.AiRequestBody;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.exception.ResponsiveException;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
@@ -87,30 +95,9 @@ public class AiPromptPlugin extends AbstractShenyuPlugin {
         
         AiPassthroughPolicy.markIncompatible(exchange);
         final AiPromptConfig finalAiPromptConfig = aiPromptConfig;
-        return ServerWebExchangeUtils.rewriteRequestBody(exchange,
-                        messageReaders,
-                        originalBody -> {
-                            final String protocol = AiProtocolDetector.resolve(exchange, originalBody).orElse(null);
-                            final String viewProtocol = Objects.isNull(protocol) ? AiProtocols.UNKNOWN : protocol;
-                            // the first holder of the wire body publishes its bounded view once
-                            AiRequestViewOperations.ensurePublished(exchange, originalBody, null, viewProtocol);
-                            final String decoratedBody;
-                            if (AiProtocols.OPENAI_CHAT.equals(protocol)) {
-                                decoratedBody = decorateBody(originalBody, finalAiPromptConfig);
-                            } else if (AiProtocols.OPENAI_RESPONSES.equals(protocol)) {
-                                decoratedBody = decorateResponsesBody(originalBody, finalAiPromptConfig);
-                            } else {
-                                // unknown protocol: forward the body unchanged
-                                decoratedBody = originalBody;
-                            }
-                            if (!Objects.equals(decoratedBody, originalBody)) {
-                                // only a real mutation creates a new generation
-                                AiRequestViewOperations.ensurePublished(exchange, decoratedBody,
-                                        PluginEnum.AI_PROMPT.getName(), viewProtocol);
-                            }
-                            return Mono.just(decoratedBody);
-                        }
-                ).flatMap(chain::execute)
+        return ServerWebExchangeUtils.rewriteRequestBody(exchange, messageReaders,
+                        originalBody -> Mono.just(decorateRequest(exchange, originalBody, finalAiPromptConfig)))
+                .flatMap(chain::execute)
                 .onErrorResume(error -> {
                     if (error instanceof ResponsiveException) {
                         return WebFluxResultUtils.failedResult((ResponsiveException) error);
@@ -120,6 +107,40 @@ public class AiPromptPlugin extends AbstractShenyuPlugin {
         
     }
     
+    private String decorateRequest(final ServerWebExchange exchange, final String originalBody, final AiPromptConfig config) {
+        final JsonNode root = AiRequestBody.read(originalBody);
+        final String protocol = AiProtocolDetector.resolve(exchange, root).orElse(AiProtocols.UNKNOWN);
+        AiRequestViewOperations.ensurePublished(exchange, originalBody, root, null, protocol);
+        if (Objects.isNull(root) || !root.isObject() || AiProtocols.UNKNOWN.equals(protocol)) {
+            return originalBody;
+        }
+        if (!hasPrepend(config) && !hasAppend(config)) {
+            return originalBody;
+        }
+        // Bind before decoration, even if the expected input field is missing.
+        exchange.getAttributes().putIfAbsent(Constants.AI_REQUIRED_CLIENT_PROTOCOL, protocol);
+        final String decoratedBody;
+        if (AiProtocols.OPENAI_CHAT.equals(protocol) && root.path(Constants.MESSAGES).isArray()) {
+            decoratedBody = decorateBody(originalBody, config);
+        } else if (AiProtocols.OPENAI_RESPONSES.equals(protocol)) {
+            decoratedBody = decorateResponsesBody(originalBody, config);
+        } else {
+            decoratedBody = originalBody;
+        }
+        if (!Objects.equals(decoratedBody, originalBody)) {
+            AiRequestViewOperations.ensurePublished(exchange, decoratedBody, PluginEnum.AI_PROMPT.getName(), protocol);
+        }
+        return decoratedBody;
+    }
+
+    private static boolean hasPrepend(final AiPromptConfig config) {
+        return StringUtils.isNoneBlank(config.getPrepend(), config.getPreRole());
+    }
+
+    private static boolean hasAppend(final AiPromptConfig config) {
+        return StringUtils.isNoneBlank(config.getAppend(), config.getPostRole());
+    }
+
     private String decorateBody(final String originalBody, final AiPromptConfig aiPromptConfig) {
         Map<String, Object> requestBodyMap = GsonUtils.getInstance().convertToMap(originalBody);
         Object rawMessages = requestBodyMap.get(Constants.MESSAGES);
@@ -135,7 +156,7 @@ public class AiPromptPlugin extends AbstractShenyuPlugin {
         
         List<Object> decoratedMessages = Lists.newArrayList();
         // If prepend in aiPromptConfig is not empty, add prepend to the front of message body
-        if (Objects.nonNull(aiPromptConfig.getPrepend()) && Objects.nonNull(aiPromptConfig.getPreRole())) {
+        if (hasPrepend(aiPromptConfig)) {
             // Assemble prepend content role
             Map<String, Object> prependMap = Maps.newHashMap();
             prependMap.put(Constants.CONTENT, aiPromptConfig.getPrepend());
@@ -144,7 +165,7 @@ public class AiPromptPlugin extends AbstractShenyuPlugin {
         }
         decoratedMessages.addAll(messages);
         // If append in aiPromptConfig is not empty, add append to the end of message body
-        if (Objects.nonNull(aiPromptConfig.getAppend()) && Objects.nonNull(aiPromptConfig.getPostRole())) {
+        if (hasAppend(aiPromptConfig)) {
             // Assemble append content role
             Map<String, Object> appendMap = Maps.newHashMap();
             appendMap.put(Constants.CONTENT, aiPromptConfig.getAppend());
@@ -156,49 +177,32 @@ public class AiPromptPlugin extends AbstractShenyuPlugin {
     }
 
     private String decorateResponsesBody(final String originalBody, final AiPromptConfig aiPromptConfig) {
-        boolean injectPrepend = Objects.nonNull(aiPromptConfig.getPrepend()) && Objects.nonNull(aiPromptConfig.getPreRole());
-        boolean injectAppend = Objects.nonNull(aiPromptConfig.getAppend()) && Objects.nonNull(aiPromptConfig.getPostRole());
-        if (!injectPrepend && !injectAppend) {
-            // nothing to inject: the wire body must stay byte identical
-            return originalBody;
+        // Preserve the original decimal precision when serializing the validated request.
+        JsonObject body = JsonParser.parseString(originalBody).getAsJsonObject();
+        JsonArray inputItems = new JsonArray();
+        if (hasPrepend(aiPromptConfig)) {
+            inputItems.add(message(aiPromptConfig.getPreRole(), aiPromptConfig.getPrepend()));
         }
-        Map<String, Object> requestBodyMap = GsonUtils.getInstance().convertToMap(originalBody);
-        if (Objects.isNull(requestBodyMap)) {
-            // a non object body carries no input to decorate; forwarding it unchanged keeps the
-            // failure to the protocol decoder instead of turning it into a server error
-            return originalBody;
-        }
-        Object rawInput = requestBodyMap.get(INPUT);
-        List<Object> inputItems = Lists.newArrayList();
-        if (rawInput instanceof String) {
-            // a string input is equivalent to a single user item and is converted to the items array
-            Map<String, Object> userMap = Maps.newHashMap();
-            userMap.put(Constants.CONTENT, rawInput);
-            userMap.put(Constants.ROLE, "user");
-            inputItems.add(userMap);
-        } else if (rawInput instanceof List) {
-            inputItems.addAll((List) rawInput);
+        JsonElement input = body.get(INPUT);
+        if (input instanceof JsonPrimitive text && text.isString()) {
+            inputItems.add(message("user", text.getAsString()));
+        } else if (input instanceof JsonArray items) {
+            inputItems.addAll(items);
         } else {
             return originalBody;
         }
-        // If prepend in aiPromptConfig is not empty, add prepend to the front of input items
-        if (injectPrepend) {
-            // Assemble prepend content role
-            Map<String, Object> prependMap = Maps.newHashMap();
-            prependMap.put(Constants.CONTENT, aiPromptConfig.getPrepend());
-            prependMap.put(Constants.ROLE, aiPromptConfig.getPreRole());
-            inputItems.add(0, prependMap);
+        if (hasAppend(aiPromptConfig)) {
+            inputItems.add(message(aiPromptConfig.getPostRole(), aiPromptConfig.getAppend()));
         }
-        // If append in aiPromptConfig is not empty, add append to the end of input items
-        if (injectAppend) {
-            // Assemble append content role
-            Map<String, Object> appendMap = Maps.newHashMap();
-            appendMap.put(Constants.CONTENT, aiPromptConfig.getAppend());
-            appendMap.put(Constants.ROLE, aiPromptConfig.getPostRole());
-            inputItems.add(appendMap);
-        }
-        requestBodyMap.put(INPUT, inputItems);
-        return GsonUtils.getInstance().toJson(requestBodyMap);
+        body.add(INPUT, inputItems);
+        return body.toString();
+    }
+
+    private static JsonObject message(final String role, final String content) {
+        JsonObject item = new JsonObject();
+        item.addProperty(Constants.ROLE, role);
+        item.addProperty(Constants.CONTENT, content);
+        return item;
     }
 
     @Override

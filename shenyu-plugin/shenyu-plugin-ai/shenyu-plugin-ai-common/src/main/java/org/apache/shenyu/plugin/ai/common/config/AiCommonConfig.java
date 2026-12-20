@@ -20,6 +20,7 @@ package org.apache.shenyu.plugin.ai.common.config;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
 import org.apache.shenyu.common.dto.convert.rule.AiStructuredOutputConfig;
 import org.apache.shenyu.common.dto.convert.rule.AiEvaluationRouteConfig;
+import org.apache.shenyu.plugin.ai.protocol.AiProtocols;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -68,11 +69,9 @@ public class AiCommonConfig {
     private Boolean stream = false;
 
     /**
-     * AI protocol identifier. The canonical identifiers live in
-     * {@code org.apache.shenyu.plugin.ai.protocol.AiProtocols} (module {@code shenyu-plugin-ai-protocol});
-     * the default literal is kept here to avoid the reverse dependency.
+     * AI protocol identifier.
      */
-    private String protocol = "openai-chat";
+    private String protocol = AiProtocols.OPENAI_CHAT;
 
     /**
      * Request-body patches keyed by native target protocol.

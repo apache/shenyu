@@ -42,6 +42,16 @@ public final class PiiProtocolProfiles {
     }
 
     /**
+     * Preserve body-only selection for callers without a resolved protocol.
+     *
+     * @param root the parsed payload
+     * @return the matching profile, or null for unknown or malformed shapes
+     */
+    public static PiiProtocolProfile select(final JsonObject root) {
+        return select(root, Objects.nonNull(root) && root.has("messages") ? OpenAiChatProfile.ID : OpenAiResponsesProfile.ID);
+    }
+
+    /**
      * Select the profile of a request payload by the protocol identifier
      * resolved from the request evidence, then validated against the
      * extraction shape.

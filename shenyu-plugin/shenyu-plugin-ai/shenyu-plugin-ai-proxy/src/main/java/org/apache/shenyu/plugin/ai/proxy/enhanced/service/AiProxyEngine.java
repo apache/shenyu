@@ -143,10 +143,10 @@ public final class AiProxyEngine {
     }
 
     /**
-     * Execute an exchange, reusing the parsed request for primary and fallback planning.
+     * Execute an exchange using a subscription-local snapshot for primary and fallback planning.
      *
      * @param requestBody original client request
-     * @param parsedPayload parsed request payload, or null to parse the body
+     * @param parsedPayload caller-owned request tree copied at subscription, or null to parse the body
      * @param primaryConfig resolved primary configuration
      * @param fallbackConfig resolved fallback configuration
      * @param responseConsumer response boundary consuming the reactive body once

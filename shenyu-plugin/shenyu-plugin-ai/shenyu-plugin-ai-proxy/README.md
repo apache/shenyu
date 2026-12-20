@@ -389,31 +389,36 @@ configured token field at its Chat endpoint. An explicit client `stream` setting
 takes precedence over the configured default. Existing `maxTokens` and
 `temperature` gateway overrides apply to the selected target protocol.
 
-The selector handle's `protocol` has two states.
+The effective client `protocol` has two states.
 
-**Configured** (the default `openai-chat`, and any other explicit value). The
-value is the client protocol: it decodes the incoming request and encodes the
-response sent back to the client. The upstream protocol is not configured here;
-it is chosen by the provider, natively or through a converter. A configured
-protocol is authoritative and detection never overrides it.
+**Configured**. Omitting `protocol` from a selector JSON object applies the
+selector default `openai-chat`, overriding even a different plugin default.
+Any nonblank value selects the client protocol used to decode requests and
+encode responses. The provider chooses the upstream protocol, natively or
+through a converter. Detection never overrides the configured client protocol.
 
-The AI plugins that run before this one (`aiPrompt`, `piiDetection`) cannot see
-the selector handle, so they can only detect. When their detection contradicts
-the configured protocol, this plugin logs a warning and keeps the configured
-value. The selected protocol checks the envelope and decodes the request.
-Detection is skipped for identifiers without a built-in descriptor, so a
-custom `AiProxyProtocol` bean does not produce that warning.
+Earlier plugins detect the protocol without the proxy selector. Two cases
+require the proxy to use that same client protocol. The prompt plugin has
+at least one nonblank role and content pair and recognizes the protocol,
+or a request PII scan succeeds with `failClosed=true`. Either requirement
+applies independently. A conflicting client protocol, including a custom
+protocol, returns HTTP 403 before ordinary or virtual-model routing. Without
+either requirement the configured decoder remains authoritative. A mismatch
+with a configured built-in protocol also produces a warning.
 
-**Blank**, which opts into detection. This state is reachable only by setting
-`"protocol": ""` on the rule handle: omitting the field or setting `null` keeps
-the `openai-chat` default, and the selector handle default also overrides a
-blank plugin-level value. Detection uses three levels of evidence: the request
-path, exact header hints and, only when the stronger levels are inconclusive,
-the request body shape. The body is parsed once, and the resolved protocol and
-payload are reused by the request view, fallback resolution and the engine. When
-detection is inconclusive, the request fails before reaching the upstream; the
-engine has no second body-shape fallback. This is also the only state in which
-the protocol identity is shared with the plugins that run before this one.
+**Blank**. An empty or whitespace-only string enables detection. The selector
+JSON reader converts an explicit `"protocol": null` to an empty string, which
+also enables detection. The shared detector checks the request path, exact
+header hints and body shape in order. Only a level with no candidates falls
+through. Ambiguous or unknown requests fail before reaching the upstream.
+
+Ordinary requests reuse the parsed payload for the request view, fallback
+selection and engine planning. When callers pass a parsed JSON tree to
+`AiProxyEngine.execute`, each subscription takes a deep copy so later changes
+by the caller cannot alter fallback input. Virtual-model routing parses the body again
+for admission and routing checks. Direct callers of `AiProxyEngine.execute`
+or `buildRequest` must supply a resolved client protocol. The engine rejects
+null or blank protocols without trying a second body-shape match.
 
 ### Per-protocol request-body overrides
 

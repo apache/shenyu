@@ -9,7 +9,9 @@ multiple candidates resolve to unknown instead of a silent order based choice.
 `AiProtocolDetector#detect` and `#resolve` each expose a raw-body overload and an
 already parsed payload overload; both perform the same three-level detection, so a
 caller that parsed the body can reuse it without a second parse. There is no body-only
-detection entry.
+detection entry. The raw-body path uses `AiRequestBody.read` for strict JSON
+parsing. Duplicate fields, trailing values and non-object roots supply no body
+evidence. A path or header match still leaves validation to the consumer.
 
 `AiProtocolDetector#resolve` caches the decision in the `Constants.AI_PROTOCOL` exchange
 attribute: the first AI plugin of a request resolves the protocol (caching an empty

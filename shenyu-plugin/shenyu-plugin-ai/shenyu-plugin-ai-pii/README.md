@@ -55,7 +55,13 @@ extraction and configurable actions.
   shape validation and hits the unsupported failure policy, instead of falling back
   to the chat profile by body shape. This plugin cannot see the ai-proxy selector
   handle, so an explicitly configured `protocol` there does not influence the
-  selection here; align both configurations when the request evidence is ambiguous.
+  selection here. After a successful request scan with `failClosed=true`, the
+  proxy requires the same client protocol before forwarding. A different
+  configured protocol produces HTTP 403. This requirement does not apply to
+  response-only rules or fail-open request scans. These modes leave any
+  protocol requirement from `aiPrompt` in place.
+- Request scanning checks for a single JSON object without duplicate fields
+  before redaction. Invalid input follows the rule's existing failure policy.
 - Redaction happens on the parsed JSON tree and only inside the extracted fields, so the
   JSON structure and the escaping of everything else are preserved. Overlapping detections
   are merged on the original coordinates before anything is replaced, the merged range

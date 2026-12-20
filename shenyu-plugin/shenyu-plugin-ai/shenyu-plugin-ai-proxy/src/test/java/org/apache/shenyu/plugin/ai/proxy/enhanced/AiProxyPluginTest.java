@@ -391,6 +391,43 @@ class AiProxyPluginTest {
         StepVerifier.create(execute(plugin(request -> Mono.just(response(200, "unexpected"))))).verifyComplete();
         assertEquals(HttpStatus.BAD_REQUEST, exchange.getResponse().getStatusCode());
         assertTrue(requests.isEmpty());
+        AiNormalizedRequestView view = AiRequestViewOperations.snapshot(exchange).orElseThrow();
+        assertFalse(view.supported());
+        assertEquals(AiProtocols.OPENAI_CHAT, view.protocol());
+        assertEquals(AiNormalizedRequestView.ViewKind.WIRE, view.viewKind());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "{", "[]", "{\"input\":1,\"input\":2}", "{\"input\":\"hi\"} {}"})
+    void rejectedBodySupersedesAnEarlierInspection(final String body) {
+        handle.setProtocol("");
+        exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/v1/responses").body(body));
+        final AiNormalizedRequestView wire = AiRequestViewOperations.ensurePublished(exchange, "{\"input\":\"before\"}", null);
+        AiRequestViewOperations.snapshotAndRecordInspection(exchange, "consumer");
+        StepVerifier.create(execute(plugin(request -> Mono.just(response(200, "unexpected"))))).verifyComplete();
+
+        assertEquals(HttpStatus.BAD_REQUEST, exchange.getResponse().getStatusCode());
+        assertTrue(requests.isEmpty());
+        AiNormalizedRequestView view = AiRequestViewOperations.snapshot(exchange).orElseThrow();
+        assertFalse(view.supported());
+        assertEquals(AiProtocols.OPENAI_RESPONSES, view.protocol());
+        assertEquals(wire.generation() + 1, view.generation());
+        assertEquals(wire, AiRequestViewOperations.wireSnapshot(exchange).orElseThrow());
+        assertFalse(AiRequestViewOperations.inspectionReport(exchange).get(0).current());
+    }
+
+    @Test
+    void emptyPublisherKeepsTheCachedProtocolOnTheRejectedView() {
+        handle.setProtocol("");
+        exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test").build());
+        exchange.getAttributes().put(Constants.AI_PROTOCOL, AiProtocols.OPENAI_RESPONSES);
+        StepVerifier.create(execute(plugin(request -> Mono.just(response(200, "unexpected"))))).verifyComplete();
+        assertEquals(HttpStatus.BAD_REQUEST, exchange.getResponse().getStatusCode());
+        assertTrue(requests.isEmpty());
+        AiNormalizedRequestView view = AiRequestViewOperations.snapshot(exchange).orElseThrow();
+        assertFalse(view.supported());
+        assertEquals(AiProtocols.OPENAI_RESPONSES, view.protocol());
+        assertEquals("request body is empty", view.unsupportedReason());
     }
 
     @Test

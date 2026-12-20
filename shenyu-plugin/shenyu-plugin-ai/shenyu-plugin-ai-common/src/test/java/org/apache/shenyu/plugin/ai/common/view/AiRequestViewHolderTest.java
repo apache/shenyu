@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.ai.common.view;
 
 import org.apache.shenyu.common.ai.AiNormalizedRequestView;
+import org.apache.shenyu.plugin.ai.protocol.AiProtocols;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -52,7 +53,7 @@ class AiRequestViewHolderTest {
     void testFirstPublishStoresWireViewAndIgnoresMutatorName() {
         AiRequestViewHolder holder = new AiRequestViewHolder();
 
-        AiNormalizedRequestView wire = holder.ensurePublished(INITIAL_BODY, "ignoredMutator");
+        AiNormalizedRequestView wire = holder.ensurePublished(INITIAL_BODY, null, "ignoredMutator", AiProtocols.OPENAI_CHAT);
 
         assertEquals(AiNormalizedRequestView.ViewKind.WIRE, wire.viewKind());
         assertNull(wire.mutator());
@@ -64,9 +65,9 @@ class AiRequestViewHolderTest {
     @Test
     void testSameFingerprintReusesCurrentViewWithoutAdvancingGeneration() {
         AiRequestViewHolder holder = new AiRequestViewHolder();
-        AiNormalizedRequestView first = holder.ensurePublished(INITIAL_BODY, null);
+        AiNormalizedRequestView first = holder.ensurePublished(INITIAL_BODY, null, null, AiProtocols.OPENAI_CHAT);
 
-        AiNormalizedRequestView repeated = holder.ensurePublished(new String(INITIAL_BODY), "aiPrompt");
+        AiNormalizedRequestView repeated = holder.ensurePublished(new String(INITIAL_BODY), null, "aiPrompt", AiProtocols.OPENAI_CHAT);
 
         assertSame(first, repeated);
         assertEquals(1L, repeated.generation());
@@ -77,12 +78,12 @@ class AiRequestViewHolderTest {
     void testNullBodyPublishesUnsupportedWireViewAndTransitionsOnMutation() {
         AiRequestViewHolder holder = new AiRequestViewHolder();
 
-        AiNormalizedRequestView nullView = holder.ensurePublished(null, null);
+        AiNormalizedRequestView nullView = holder.ensurePublished(null, null, null, AiProtocols.UNKNOWN);
         assertFalse(nullView.supported());
         assertEquals(1L, nullView.generation());
-        assertSame(nullView, holder.ensurePublished(null, "aiPrompt"));
+        assertSame(nullView, holder.ensurePublished(null, null, "aiPrompt", AiProtocols.UNKNOWN));
 
-        AiNormalizedRequestView effective = holder.ensurePublished(INITIAL_BODY, "aiPrompt");
+        AiNormalizedRequestView effective = holder.ensurePublished(INITIAL_BODY, null, "aiPrompt", AiProtocols.OPENAI_CHAT);
         assertNotSame(nullView, effective);
         assertEquals(AiNormalizedRequestView.ViewKind.EFFECTIVE, effective.viewKind());
         assertEquals("aiPrompt", effective.mutator());
@@ -94,14 +95,14 @@ class AiRequestViewHolderTest {
     @Test
     void testInspectionReportTracksCurrentnessAndCapsDistinctConsumers() {
         AiRequestViewHolder holder = new AiRequestViewHolder();
-        holder.ensurePublished(INITIAL_BODY, null);
+        holder.ensurePublished(INITIAL_BODY, null, null, AiProtocols.OPENAI_CHAT);
 
         for (int i = 0; i < AiNormalizedRequestView.MAX_INSPECTIONS + 4; i++) {
             assertEquals(1L, holder.recordInspection("consumer-" + i).generation());
         }
         assertEquals(AiNormalizedRequestView.MAX_INSPECTIONS, holder.inspectionReport().size());
 
-        holder.ensurePublished(MUTATED_BODY, "aiRequestTransformer");
+        holder.ensurePublished(MUTATED_BODY, null, "aiRequestTransformer", AiProtocols.OPENAI_CHAT);
         assertEquals(2L, holder.recordInspection("consumer-0").generation());
         assertEquals(2L, holder.recordInspection("overflow-consumer").generation());
 

@@ -65,7 +65,8 @@ public final class AiProxyProtocolFactory {
     }
 
     /**
-     * Detect a protocol from the parsed request payload.
+     * Preserve body-only detection and extension ordering for existing callers of this public factory.
+     * Gateway requests use {@link org.apache.shenyu.plugin.ai.protocol.AiProtocolDetector} before planning.
      *
      * @param payload parsed request payload
      * @return matching protocol

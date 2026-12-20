@@ -1107,6 +1107,11 @@ public interface Constants {
     String AI_PROTOCOL = "aiProtocol";
 
     /**
+     * Client protocol required by prompt injection or a fail-closed PII request scan.
+     */
+    String AI_REQUIRED_CLIENT_PROTOCOL = "aiRequiredClientProtocol";
+
+    /**
      * The constant USAGE.
      */
     String USAGE = "usage";

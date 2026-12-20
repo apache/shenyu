@@ -146,7 +146,7 @@ public final class AiExchangePlanner {
         }
         final JsonNode root;
         try {
-            root = Objects.nonNull(parsedPayload) ? parsedPayload : mapper.readTree(requestBody);
+            root = Objects.nonNull(parsedPayload) ? parsedPayload.deepCopy() : mapper.readTree(requestBody);
         } catch (JsonProcessingException error) {
             throw new AiProxyException(AiProxyException.Kind.REQUEST, "AI request body must be valid JSON", error);
         }

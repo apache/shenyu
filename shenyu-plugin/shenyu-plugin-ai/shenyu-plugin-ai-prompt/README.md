@@ -3,13 +3,16 @@
 The prompt plugin injects fixed prompt items into AI protocol request bodies before
 they are forwarded to the model provider: a prepend item
 (`{"role": preRole, "content": prepend}`) at the head of the conversation and an append
-item (`{"role": postRole, "content": append}`) at its tail. A prepend item is injected
-only when both `prepend` and `preRole` are configured, an append item only when both
-`append` and `postRole` are configured. It is aimed at AI gateways that must enforce a
-system prompt or a suffix instruction on every matched request.
+item (`{"role": postRole, "content": append}`) at its tail. Each item requires
+both a nonblank role and nonblank content. A missing field, JSON `null`, an
+empty string or whitespace alone disables only that item. Valid values retain
+their original whitespace.
 
 ## How it works
 
+- Before rewriting a body, the plugin checks that it contains one JSON object with
+  no duplicate fields. It passes malformed JSON, trailing content and non-object
+  roots through unchanged so downstream validation sees the original input.
 - The plugin resolves the request protocol once through the shared AI protocol detector
   (request path, then header hints, then body shape, only when the stronger levels are
   inconclusive) and injects per protocol:
@@ -20,15 +23,18 @@ system prompt or a suffix instruction on every matched request.
     (`[{"role": "user", "content": <string>}]`), then the configured items are injected,
     and the resulting array replaces `input` before the request is forwarded. An
     `input` that is missing or neither a string nor an array is forwarded unchanged.
-- A recognizable request path takes precedence over the body shape: for example a
-  messages shaped body sent to `/v1/responses` is dispatched as `openai-responses`
-  and, having no `input`, is forwarded unchanged (no injection, no error).
-- When the protocol stays unknown, the body is forwarded unchanged.
-- Injection only adds the configured items; every other top level field of the request
-  body is preserved and re-serialized with the rest of the payload.
+- A recognized path takes precedence over the body shape. With a valid prompt
+  item, the plugin records the detected protocol before attempting injection,
+  even when the expected input field is absent. The AI proxy rejects a different
+  client protocol with HTTP 403 before contacting an upstream.
+- When the protocol stays unknown or neither item is valid, the prompt plugin
+  leaves the body unchanged and adds no protocol requirement.
+- Responses injection preserves the other fields, including explicit nulls, and
+  keeps JSON text in strings such as function arguments intact.
 - The plugin publishes the bounded wire view of the request body once and, when the
-  decoration really changes the body, publishes the effective view with a bumped
-  generation, so consumers of the normalized request view observe the injected items.
+  decoration changes the body, publishes a new effective generation. Chat views
+  include a bounded message overview. Responses views expose structural metadata
+  only and keep the message list empty.
 
 ## Configuration
 

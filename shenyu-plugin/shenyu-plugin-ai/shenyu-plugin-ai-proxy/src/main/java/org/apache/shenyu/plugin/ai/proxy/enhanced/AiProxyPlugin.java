@@ -34,6 +34,7 @@ import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.common.view.AiRequestViewOperations;
 import org.apache.shenyu.plugin.ai.protocol.AiProtocolDetector;
 import org.apache.shenyu.plugin.ai.protocol.AiProtocols;
+import org.apache.shenyu.plugin.ai.protocol.AiRequestBody;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiProxyApiKeyCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScope;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScopeResolver;
@@ -170,34 +171,21 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
                 }
             }
             Supplier<Mono<Void>> forward = () -> DataBufferUtils.join(exchange.getRequest().getBody(), MAX_REQUEST_BODY_SIZE_BYTES)
-                    .switchIfEmpty(Mono.error(new ShenyuException("AI request body must not be empty")))
-                    .flatMap(buffer -> {
-                        final String body;
+                    .map(buffer -> {
                         try {
-                            body = buffer.toString(StandardCharsets.UTF_8);
+                            return buffer.toString(StandardCharsets.UTF_8);
                         } finally {
                             DataBufferUtils.release(buffer);
                         }
-                        final JsonNode payload = AiProxyConfigService.parseRequestBody(body);
-                        String protocol = config.getProtocol();
-                        if (Objects.isNull(protocol) || protocol.isBlank()) {
-                            // a blank protocol opts into detection and must be resolved here: the engine rejects
-                            // an unresolved protocol instead of guessing the body shape
-                            Optional<String> resolved = AiProtocolDetector.resolve(exchange, payload);
-                            resolved.ifPresent(config::setProtocol);
-                            protocol = resolved.orElse(null);
-                        } else {
-                            warnOnDetectionMismatch(exchange, protocol);
-                        }
-                        // the body about to be decoded is authoritative; publishing it keeps the
-                        // view generation current and makes stale consumer inspections observable
-                        AiRequestViewOperations.ensurePublished(exchange, body, payload, PluginEnum.AI_PROXY.getName(),
-                                Objects.isNull(protocol) ? AiProtocols.UNKNOWN : protocol);
+                    })
+                    .defaultIfEmpty("")
+                    .flatMap(body -> {
+                        final JsonNode payload = inspectRequest(exchange, body, config);
                         if (Objects.nonNull(handle) && Objects.nonNull(handle.getModelRouting())) {
                             return aiProxyEngine.executeRouted(body, config, aiProxyPluginHandler.routing(selector, handle), promptFor(exchange, selector),
                                     response -> writeResponse(exchange.getResponse(), response, observation));
                         }
-                        Optional<AiCommonConfig> fallback = aiProxyConfigService.resolveDynamicFallbackConfig(config, handle, payload)
+                        Optional<AiCommonConfig> fallback = aiProxyConfigService.resolveDynamicFallbackFromPayload(config, handle, payload)
                                 .or(() -> aiProxyConfigService.resolveAdminFallbackConfig(config, handle));
                         return cacheScope(exchange, selector, rule).flatMap(scope ->
                                 aiProxyEngine.execute(body, payload, config, fallback, response -> writeResponse(exchange.getResponse(), response, observation))
@@ -213,6 +201,28 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
             }
             return forward.get();
         });
+    }
+
+    private JsonNode inspectRequest(final ServerWebExchange exchange, final String body, final AiCommonConfig config) {
+        JsonNode payload = AiRequestBody.read(body);
+        String protocol = config.getProtocol();
+        if (Objects.isNull(protocol) || protocol.isBlank()) {
+            Optional<String> resolved = AiProtocolDetector.resolve(exchange, payload);
+            resolved.ifPresent(config::setProtocol);
+            protocol = resolved.orElse(AiProtocols.UNKNOWN);
+        } else {
+            warnOnDetectionMismatch(exchange, protocol);
+        }
+        // A rejected body must also supersede earlier inspections.
+        AiRequestViewOperations.ensurePublished(exchange, body, payload, PluginEnum.AI_PROXY.getName(), protocol);
+        if (Objects.isNull(payload) || !payload.isObject()) {
+            throw new ShenyuException("AI request body must be a valid JSON object");
+        }
+        String requiredProtocol = exchange.getAttribute(Constants.AI_REQUIRED_CLIENT_PROTOCOL);
+        if (Objects.nonNull(requiredProtocol) && !requiredProtocol.equals(protocol)) {
+            throw new AiProxyException(AiProxyException.Kind.ACCESS_DENIED, "AI protocol conflicts with the request policy", null);
+        }
+        return payload;
     }
 
     private AiPromptRequestFacts promptFor(final ServerWebExchange exchange, final SelectorData selector) {
@@ -237,8 +247,7 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
     }
 
     private void warnOnDetectionMismatch(final ServerWebExchange exchange, final String configuredProtocol) {
-        // the configured protocol stays authoritative: the plugins before this one can only detect,
-        // so a contradiction is reported and the configured decoder still decides the request validity
+        // Detection never overrides the configured client protocol.
         if (!AiProtocolDetector.isDetectable(configuredProtocol)) {
             return;
         }

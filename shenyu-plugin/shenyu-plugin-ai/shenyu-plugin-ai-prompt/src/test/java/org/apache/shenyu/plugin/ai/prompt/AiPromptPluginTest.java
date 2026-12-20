@@ -17,6 +17,10 @@
 
 package org.apache.shenyu.plugin.ai.prompt;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.convert.plugin.AiPromptConfig;
 import org.apache.shenyu.common.enums.PluginEnum;
@@ -28,6 +32,8 @@ import org.apache.shenyu.plugin.base.utils.AiPassthroughPolicy;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.HttpMessageReader;
 import org.springframework.http.codec.ServerCodecConfigurer;
@@ -259,6 +265,38 @@ class AiPromptPluginTest {
         assertEquals(Boolean.FALSE, result.get("stream"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"key\":1}"})
+    void testResponsesJsonTextRemainsUserContent(final String input) throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        JsonObject body = new JsonObject();
+        body.addProperty("input", input);
+
+        String forwarded = forwardThroughPlugin(config, "/v1/responses", body.toString());
+        JsonObject result = JsonParser.parseString(forwarded).getAsJsonObject();
+        assertTrue(result.get("input").isJsonArray());
+        JsonArray items = result.getAsJsonArray("input");
+        assertEquals(2, items.size());
+        assertEquals(JsonParser.parseString("{\"role\":\"system\",\"content\":\"X\"}"), items.get(0));
+        assertEquals("user", items.get(1).getAsJsonObject().get("role").getAsString());
+        assertEquals(new JsonPrimitive(input), items.get(1).getAsJsonObject().get("content"));
+    }
+
+    @Test
+    void testResponsesInjectionPreservesInputItemsAndOtherFields() throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setAppend("Y");
+        config.setPostRole("assistant");
+        String body = "{\"input\":[{\"type\":\"function_call\",\"arguments\":\"{}\"}],"
+                + "\"instructions\":\"{}\",\"stream\":false,\"metadata\":null,\"max_output_tokens\":42}";
+        JsonObject expected = JsonParser.parseString(body).getAsJsonObject();
+        expected.getAsJsonArray("input").add(JsonParser.parseString("{\"role\":\"assistant\",\"content\":\"Y\"}"));
+
+        assertEquals(expected, JsonParser.parseString(forwardThroughPlugin(config, "/v1/responses", body)));
+    }
+
     @Test
     void testResponsesArrayInputInjectedAtHeadAndTail() throws Exception {
         AiPromptConfig config = new AiPromptConfig();
@@ -279,12 +317,60 @@ class AiPromptPluginTest {
         assertEquals(body, forwardThroughPlugin(new AiPromptConfig(), "/v1/responses", body));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "false", "42", "null"})
+    void testResponsesUnsupportedInputIsForwardedUnchanged(final String input) throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        String body = "{\"input\": " + input + "}";
+        assertEquals(body, forwardThroughPlugin(config, "/v1/responses", body));
+    }
+
     @Test
     void testResponsesNonObjectBodyIsForwardedUnchanged() throws Exception {
         AiPromptConfig config = new AiPromptConfig();
         config.setPrepend("X");
         config.setPreRole("system");
         assertEquals("[]", forwardThroughPlugin(config, "/v1/responses", "[]"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"input\":\"hi\",\"model\":\"a\",\"model\":\"b\"}",
+            "{\"input\":\"a\",\"input\":\"b\"}",
+            "{'input':'hi'}",
+            "{\"input\":\"hi\"} {}",
+            "{\"input\":\"hi\""
+    })
+    void testResponsesInvalidJsonIsForwardedVerbatim(final String body) throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        assertEquals(body, forwardThroughPlugin(config, "/v1/responses", body));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"messages\":[{\"role\":\"user\",\"content\":\"first\",\"content\":\"second\"}]}",
+            "{\"messages\":\"invalid\"}"
+    })
+    void testChatInvalidRequestsAreForwardedVerbatim(final String body) throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        assertEquals(body, forwardThroughPlugin(config, "/v1/chat/completions", body));
+    }
+
+    @Test
+    void testResponsesInjectionPreservesDecimalPrecision() throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        String body = "{\"input\":\"hi\",\"temperature\":0.1234567890123456789}";
+        JsonObject result = JsonParser.parseString(forwardThroughPlugin(config, "/v1/responses", body)).getAsJsonObject();
+        assertEquals(2, result.getAsJsonArray("input").size());
+        assertEquals("0.1234567890123456789", result.get("temperature").getAsString());
     }
 
     @Test

@@ -17,9 +17,7 @@
 
 package org.apache.shenyu.plugin.ai.protocol;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.shenyu.common.constant.Constants;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.server.ServerWebExchange;
@@ -40,8 +38,6 @@ import java.util.stream.Collectors;
  * choice.
  */
 public final class AiProtocolDetector {
-
-    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static final List<AiProtocolDescriptor> DESCRIPTORS = List.of(new OpenAiChatProtocol(), new OpenAiResponsesProtocol());
 
@@ -70,7 +66,7 @@ public final class AiProtocolDetector {
 
     static Optional<String> detect(final List<AiProtocolDescriptor> descriptors, final String path,
                                    final HttpHeaders headers, final String rawBody) {
-        return detect(descriptors, path, headers, () -> parseBody(rawBody));
+        return detect(descriptors, path, headers, () -> AiRequestBody.read(rawBody));
     }
 
     /**
@@ -214,19 +210,8 @@ public final class AiProtocolDetector {
         return true;
     }
 
-    private static JsonNode parseBody(final String rawBody) {
-        if (Objects.isNull(rawBody)) {
-            return null;
-        }
-        try {
-            return MAPPER.readTree(rawBody);
-        } catch (JsonProcessingException e) {
-            return null;
-        }
-    }
-
     private static List<String> bodyCandidates(final List<AiProtocolDescriptor> descriptors, final JsonNode payload) {
-        if (Objects.isNull(payload)) {
+        if (Objects.isNull(payload) || !payload.isObject()) {
             return Collections.emptyList();
         }
         return descriptors.stream()

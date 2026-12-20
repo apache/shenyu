@@ -38,6 +38,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public final class PiiProtocolProfilesTest {
 
     @Test
+    public void testSelectByShape() {
+        assertEquals(OpenAiChatProfile.ID,
+                PiiProtocolProfiles.select(parse("{\"messages\":[]}")).id());
+        assertEquals(OpenAiResponsesProfile.ID,
+                PiiProtocolProfiles.select(parse("{\"input\":\"hi\"}")).id());
+        assertNull(PiiProtocolProfiles.select(parse("{\"tools\":[]}")));
+        assertNull(PiiProtocolProfiles.select(null));
+    }
+
+    @Test
+    public void testLegacySelectionPrioritizesMessagesEvenWhenMalformed() {
+        JsonObject both = parse("{\"messages\":[],\"input\":\"hi\"}");
+        assertEquals(OpenAiChatProfile.ID, PiiProtocolProfiles.select(both).id());
+        assertEquals(OpenAiResponsesProfile.ID, PiiProtocolProfiles.select(both, OpenAiResponsesProfile.ID).id());
+        assertNull(PiiProtocolProfiles.select(parse("{\"messages\":null,\"input\":\"hi\"}")));
+    }
+
+    @Test
     public void testSelectByProtocolId() {
         assertEquals(OpenAiChatProfile.ID,
                 PiiProtocolProfiles.select(parse("{\"messages\":[]}"), OpenAiChatProfile.ID).id());

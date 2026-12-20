@@ -108,6 +108,33 @@ class AiProxyEngineOrchestrationTest {
     }
 
     @Test
+    void fallbackUsesTheParsedPayloadSnapshotFromSubscription() throws Exception {
+        final ObjectMapper mapper = new ObjectMapper();
+        JsonNode payload = mapper.readTree(BODY);
+        List<AiUpstreamRequest> requests = new ArrayList<>();
+        AiProxyEngine engine = engine(request -> {
+            requests.add(request);
+            if (requests.size() == 1) {
+                ((ObjectNode) payload.at("/messages/0")).put("content", "changed");
+                return Mono.just(response(503, Flux.just(bytes("busy"))));
+            }
+            return Mono.just(response(200, Flux.just(bytes("ok"))));
+        }, new AiProxyRetryProperties(0, 0, Duration.ZERO));
+
+        StepVerifier.create(engine.execute(BODY, payload, config(false, "main"), Optional.of(config(false, "fallback")),
+                response -> response.getBody().then())).verifyComplete();
+
+        assertEquals(2, requests.size());
+        JsonNode primary = mapper.readTree(requests.get(0).getBody());
+        JsonNode fallback = mapper.readTree(requests.get(1).getBody());
+        assertEquals("main", primary.get("model").asText());
+        assertEquals("fallback", fallback.get("model").asText());
+        assertEquals("hi", primary.at("/messages/0/content").asText());
+        assertEquals(primary.get("messages"), fallback.get("messages"));
+        assertEquals("changed", payload.at("/messages/0/content").asText());
+    }
+
+    @Test
     void doesNotRetryResponsesAfterAConvertedEvent() {
         AtomicInteger calls = new AtomicInteger();
         List<String> received = new ArrayList<>();

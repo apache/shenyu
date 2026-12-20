@@ -108,6 +108,21 @@ class AiProtocolDetectorTest {
     }
 
     @Test
+    void ambiguousPathOrHeaderDoesNotFallBackToUniqueBodyMatch() {
+        List<String> paths = List.of("/ambiguous");
+        Map<String, String> hints = Map.of("x-stub-protocol", "shared");
+        List<AiProtocolDescriptor> descriptors = List.of(
+                new StubDescriptor("stub-a", paths, hints, payload -> true),
+                new StubDescriptor("stub-b", paths, hints, payload -> false));
+        HttpHeaders headers = new HttpHeaders();
+        headers.add("x-stub-protocol", "shared");
+
+        assertEquals(Optional.of("stub-a"), AiProtocolDetector.detect(descriptors, "/infer", null, "{}"));
+        assertTrue(AiProtocolDetector.detect(descriptors, "/ambiguous", null, "{}").isEmpty());
+        assertTrue(AiProtocolDetector.detect(descriptors, "/infer", headers, "{}").isEmpty());
+    }
+
+    @Test
     void unknownEvidenceResolvesToEmpty() {
         HttpHeaders headers = new HttpHeaders();
         assertEquals(Optional.empty(), AiProtocolDetector.detect("/health", headers, "{\"foo\":\"bar\"}"));
@@ -116,6 +131,13 @@ class AiProtocolDetectorTest {
     @Test
     void malformedBodyResolvesToEmpty() {
         assertEquals(Optional.empty(), AiProtocolDetector.detect("/infer", null, "{not json"));
+    }
+
+    @Test
+    void bodyEvidenceRequiresOneStrictJsonObject() {
+        assertTrue(AiProtocolDetector.detect("/infer", null, RESPONSES_BODY + CHAT_BODY).isEmpty());
+        assertTrue(AiProtocolDetector.detect("/infer", null, "{\"input\":1,\"input\":2}").isEmpty());
+        assertEquals(Optional.of(AiProtocols.OPENAI_RESPONSES), AiProtocolDetector.detect("/v1/responses", null, RESPONSES_BODY + CHAT_BODY));
     }
 
     @Test

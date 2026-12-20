@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.ai.common.view;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.shenyu.common.ai.AiNormalizedRequestView;
+import org.apache.shenyu.plugin.ai.protocol.AiRequestBody;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -74,7 +75,8 @@ final class AiRequestViewHolder {
             }
             AiNormalizedRequestView.ViewKind kind = Objects.isNull(original)
                     ? AiNormalizedRequestView.ViewKind.WIRE : AiNormalizedRequestView.ViewKind.EFFECTIVE;
-            AiNormalizedRequestView view = AiRequestViewParser.parse(body, parsedRoot, kind,
+            JsonNode root = Objects.nonNull(parsedRoot) ? parsedRoot : AiRequestBody.read(body);
+            AiNormalizedRequestView view = AiRequestViewParser.parse(root, kind,
                     kind == AiNormalizedRequestView.ViewKind.EFFECTIVE ? mutatorName : null, nextGeneration, protocolId);
             Versioned versioned = new Versioned(view, fingerprint, protocolId);
             current = versioned;

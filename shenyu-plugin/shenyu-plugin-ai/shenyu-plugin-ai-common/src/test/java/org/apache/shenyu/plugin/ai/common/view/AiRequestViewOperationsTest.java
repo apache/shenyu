@@ -177,6 +177,7 @@ class AiRequestViewOperationsTest {
     @Test
     void malformedBodiesStayVisibleAsUnsupportedViews() {
         assertUnsupported("{\"messages\":[", "request body is not valid JSON");
+        assertUnsupported(CHAT_BODY + " {}", "request body is not valid JSON");
         assertUnsupported("", "request body is empty");
         assertUnsupported("[1,2]", "request body is not a JSON object");
         assertUnsupported("{\"unrelated\":true}", "no known AI protocol fields");
@@ -189,6 +190,17 @@ class AiRequestViewOperationsTest {
         assertEquals(expectedReason, view.unsupportedReason());
         assertNull(view.protocol());
         assertEquals(1L, view.generation());
+    }
+
+    @Test
+    void invalidJsonKeepsTheProtocolIdentifiedByPath() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/v1/responses"));
+
+        AiNormalizedRequestView view = AiRequestViewOperations.ensurePublished(exchange, "{", null);
+
+        assertFalse(view.supported());
+        assertEquals("request body is not valid JSON", view.unsupportedReason());
+        assertEquals(AiProtocols.OPENAI_RESPONSES, view.protocol());
     }
 
     @Test
