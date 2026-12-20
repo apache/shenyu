@@ -63,6 +63,8 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    private static final int CONFIG_QUEUE_CAPACITY = 16;
+
     private final RemoteCatalogLifecycle lifecycle;
 
     private final Set<URI> allowedEndpoints;
@@ -73,9 +75,9 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     private final AgentMcpResourceAdmission.ResourceAdmissionController admission;
 
-    private final Scheduler scheduler = Schedulers.newBoundedElastic(1, 16, "agent-mcp-config");
+    private final Scheduler scheduler = Schedulers.newBoundedElastic(1, CONFIG_QUEUE_CAPACITY, "agent-mcp-config");
 
-    private final Sinks.Many<ControlUpdate> updates = Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(16));
+    private final Sinks.Many<ControlUpdate> updates = Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(CONFIG_QUEUE_CAPACITY));
 
     private final AtomicLong revision = new AtomicLong();
 
