@@ -129,13 +129,10 @@ public final class AgentMcpQuotaGovernor {
                                 ? decision(signal.get(), normalizedCorrelation, configuration, effectiveTime)
                                 : policyError(!shortLease && config.isFailOpen(), normalizedCorrelation, configuration, effectiveTime);
                         report(decision, selectedMetrics, requestContext);
-                        if (decision.getResult() == AgentGovernanceDecision.Result.WOULD_DENY) {
-                            shadowLedger.observe(decision);
-                        }
                         if (decision.deniesTraffic()) {
                             return Mono.error(new AgentMcpQuotaException(decision, signal.getThrowable()));
                         }
-                        if (!signal.hasValue()) {
+                        if (!signal.hasValue() || !signal.get().allowed()) {
                             return execution;
                         }
                         return executeWithLease(request.tenant(), request.subject(), normalizedCorrelation, signal.get(), execution);
@@ -152,6 +149,9 @@ public final class AgentMcpQuotaGovernor {
     }
 
     private void report(final AgentGovernanceDecision decision, final AgentRuntimeMetrics selectedMetrics, final AgentRequestContext requestContext) {
+        if (decision.getResult() == AgentGovernanceDecision.Result.WOULD_DENY) {
+            shadowLedger.observe(decision);
+        }
         AgentRuntimeMetrics.safely(() -> selectedMetrics.governanceDecision(decision));
         if (Objects.nonNull(requestContext) && Objects.nonNull(audit)
                 && decision.getReason() != AgentGovernanceDecision.Reason.ALLOWED) {

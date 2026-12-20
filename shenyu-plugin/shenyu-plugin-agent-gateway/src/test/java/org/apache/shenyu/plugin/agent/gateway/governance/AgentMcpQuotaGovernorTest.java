@@ -54,16 +54,25 @@ final class AgentMcpQuotaGovernorTest {
     }
 
     @Test
-    void shadowDenyStillExecutesAndReleasesShadowLease() {
+    void shadowDenyExecutesWithoutReleasingAnUnownedLease() {
         RecordingStore store = new RecordingStore(new AgentMcpQuotaStore.Admission(false, true, false, ""));
         AgentMcpQuotaGovernor governor = governor(AgentMcpQuotaConfig.Mode.SHADOW, store, false, false);
         StepVerifier.create(governor.withQuota("tenant", "subject", "request", 1, Mono.just("value")))
                 .expectNext("value")
                 .verifyComplete();
         assertEquals(1, store.admissions);
-        assertTrue(awaitRelease(store.releaseCount));
+        assertEquals(0, store.releases);
         assertEquals(AgentGovernanceDecision.Result.WOULD_DENY, decisions.get(0).getResult());
         assertEquals(1, governor.shadowSnapshot().observedDenials());
+    }
+
+    @Test
+    void shadowAllowReleasesTheOwnedLeaseOnce() {
+        RecordingStore store = new RecordingStore(new AgentMcpQuotaStore.Admission(true, false, false, "owned"));
+        AgentMcpQuotaGovernor governor = governor(AgentMcpQuotaConfig.Mode.SHADOW, store, false, false);
+        StepVerifier.create(governor.withQuota("tenant", "subject", "request", 1, Mono.just("value")))
+                .expectNext("value").verifyComplete();
+        assertEquals(1, store.releases);
     }
 
     @Test
