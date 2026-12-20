@@ -162,6 +162,32 @@ public final class DefaultJwtPayloadParseStrategyTest {
     }
 
     @Test
+    public void testParseReturnsNullForASignedTokenWhichCarriesANestedToken() {
+        // RFC 7519 section 5.2: the payload of a token whose content type is JWT is a nested token
+        final String nestedToken = Jwts.builder()
+                .claim("sub", "user-1")
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)))
+                .compact();
+        final String token = Jwts.builder()
+                .header().contentType("JWT").and()
+                .content(nestedToken)
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)))
+                .compact();
+
+        assertNull(Assertions.assertDoesNotThrow(() -> strategy.parse(SECRET, token)));
+    }
+
+    @Test
+    public void testParseReturnsNullForASignedTokenWhosePayloadIsNotJson() {
+        final String token = Jwts.builder()
+                .content("not a JSON object")
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)))
+                .compact();
+
+        assertNull(Assertions.assertDoesNotThrow(() -> strategy.parse(SECRET, token)));
+    }
+
+    @Test
     public void testParseReturnsNullWhenSecretKeyIsTooShort() {
         assertNull(strategy.parse("short-key", "a.b.c"));
     }
