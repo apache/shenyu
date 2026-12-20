@@ -24,7 +24,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -71,54 +70,34 @@ public final class K8sResourceCorrelationCache {
     /**
      * Records an accepted and applied Kubernetes resource.
      *
-     * @param kind resource kind
-     * @param namespace resource namespace
-     * @param name resource name
-     * @param uid resource UID
-     * @param generation resource generation
-     * @param resourceVersion resource version
-     * @param parentGateways parent gateways
-     * @param selectorIds generated selector IDs
-     * @param ruleIds generated rule IDs
+     * @param input correlation attributes describing the accepted resource and generated runtime IDs
      * @return recorded correlation
      */
-    public K8sResourceCorrelation recordAccepted(final String kind,
-                                                 final String namespace,
-                                                 final String name,
-                                                 final String uid,
-                                                 final Long generation,
-                                                 final String resourceVersion,
-                                                 final Set<String> parentGateways,
-                                                 final List<String> selectorIds,
-                                                 final List<String> ruleIds) {
-        String key = buildResourceKey(kind, namespace, name);
+    public K8sResourceCorrelation recordAccepted(final K8sResourceCorrelation input) {
+        String key = buildResourceKey(input.getKind(), input.getNamespace(), input.getName());
         // Clean previous selector/rule mappings for this resource
         removeIndexMappings(key);
 
         K8sResourceCorrelation correlation = K8sResourceCorrelation.builder()
-                .kind(kind)
-                .namespace(namespace)
-                .name(name)
-                .uid(uid)
-                .generation(generation)
-                .resourceVersion(resourceVersion)
+                .kind(input.getKind())
+                .namespace(input.getNamespace())
+                .name(input.getName())
+                .uid(input.getUid())
+                .generation(input.getGeneration())
+                .resourceVersion(input.getResourceVersion())
                 .state(K8sResourceState.ACCEPTED)
-                .parentGateways(parentGateways)
-                .selectorIds(selectorIds)
-                .ruleIds(ruleIds)
+                .parentGateways(input.getParentGateways())
+                .selectorIds(input.getSelectorIds())
+                .ruleIds(input.getRuleIds())
                 .lastReconciledTime(System.currentTimeMillis())
                 .build();
 
         correlations.put(key, correlation);
-        if (Objects.nonNull(selectorIds)) {
-            for (String selectorId : selectorIds) {
-                selectorToResourceMap.put(selectorId, key);
-            }
+        for (String selectorId : correlation.getSelectorIds()) {
+            selectorToResourceMap.put(selectorId, key);
         }
-        if (Objects.nonNull(ruleIds)) {
-            for (String ruleId : ruleIds) {
-                ruleToResourceMap.put(ruleId, key);
-            }
+        for (String ruleId : correlation.getRuleIds()) {
+            ruleToResourceMap.put(ruleId, key);
         }
         return correlation;
     }
@@ -126,40 +105,24 @@ public final class K8sResourceCorrelationCache {
     /**
      * Records a rejected Kubernetes resource with a bounded failure reason.
      *
-     * @param kind resource kind
-     * @param namespace resource namespace
-     * @param name resource name
-     * @param uid resource UID
-     * @param generation resource generation
-     * @param resourceVersion resource version
-     * @param parentGateways parent gateways
-     * @param rejectionReason bounded failure reason
-     * @param rejectionMessage bounded failure message
+     * @param input correlation attributes describing the rejected resource and failure details
      * @return recorded correlation
      */
-    public K8sResourceCorrelation recordRejected(final String kind,
-                                                 final String namespace,
-                                                 final String name,
-                                                 final String uid,
-                                                 final Long generation,
-                                                 final String resourceVersion,
-                                                 final Set<String> parentGateways,
-                                                 final String rejectionReason,
-                                                 final String rejectionMessage) {
-        String key = buildResourceKey(kind, namespace, name);
+    public K8sResourceCorrelation recordRejected(final K8sResourceCorrelation input) {
+        String key = buildResourceKey(input.getKind(), input.getNamespace(), input.getName());
         removeIndexMappings(key);
 
         K8sResourceCorrelation correlation = K8sResourceCorrelation.builder()
-                .kind(kind)
-                .namespace(namespace)
-                .name(name)
-                .uid(uid)
-                .generation(generation)
-                .resourceVersion(resourceVersion)
+                .kind(input.getKind())
+                .namespace(input.getNamespace())
+                .name(input.getName())
+                .uid(input.getUid())
+                .generation(input.getGeneration())
+                .resourceVersion(input.getResourceVersion())
                 .state(K8sResourceState.REJECTED)
-                .parentGateways(parentGateways)
-                .rejectionReason(rejectionReason)
-                .rejectionMessage(rejectionMessage)
+                .parentGateways(input.getParentGateways())
+                .rejectionReason(input.getRejectionReason())
+                .rejectionMessage(input.getRejectionMessage())
                 .selectorIds(Collections.emptyList())
                 .ruleIds(Collections.emptyList())
                 .lastReconciledTime(System.currentTimeMillis())

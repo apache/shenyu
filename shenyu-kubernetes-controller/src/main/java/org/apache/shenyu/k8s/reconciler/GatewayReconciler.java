@@ -284,7 +284,7 @@ public class GatewayReconciler implements Reconciler {
 
     private void deleteRouteConfig(final String routeNamespace, final String routeName,
                                    final GatewayRouteCache cache) {
-        K8sResourceCorrelationCache.getInstance().recordDeleted("HTTPRoute", routeNamespace, routeName);
+        K8sResourceCorrelationCache.getInstance().recordDeleted(GatewayApiConstants.HTTP_ROUTE_KIND, routeNamespace, routeName);
         for (String pluginName : GatewayApiConstants.HTTP_ROUTE_PLUGIN_NAMES) {
             List<String> selectorIds = cache.removeRouteSelectors(routeNamespace, routeName, pluginName);
             if (CollectionUtils.isEmpty(selectorIds)) {
