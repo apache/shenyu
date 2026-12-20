@@ -110,6 +110,8 @@ public class ShenyuClientRegisterDivideServiceImpl extends AbstractContextPathRe
 
     @Override
     public String offline(final String selectorName, final List<URIRegisterDTO> uriList, final String namespaceId) {
+        // outside the transaction: it waits for a running retry of the selector, which takes the selector row lock
+        cancelPendingRegistration(selectorName, uriList, namespaceId);
         return executeRegistrationTransaction(() -> offlineInTransaction(selectorName, uriList, namespaceId));
     }
 

@@ -124,6 +124,8 @@ public class ShenyuClientRegisterGrpcServiceImpl extends AbstractShenyuClientReg
 
     @Override
     public String offline(final String selectorName, final List<URIRegisterDTO> offlineList, final String namespaceId) {
+        // outside the transaction: it waits for a running retry of the selector, which takes the selector row lock
+        cancelPendingRegistration(selectorName, offlineList, namespaceId);
         return executeRegistrationTransaction(() -> offlineInTransaction(selectorName, offlineList, namespaceId));
     }
 
