@@ -144,7 +144,7 @@ where they exist, because that is what decides whether a gap can block core conf
 | `spec.parentRefs[].sectionName` | Honoured — but a non-matching value reports the wrong reason (§7.4). |
 | `spec.parentRefs[].port` | Honoured — same reason problem. |
 | `spec.hostnames` | Exact names and `*.` suffix wildcards (`*.example.com` matches one or more leading labels, so both `a.example.com` and `a.b.example.com` qualify, while the bare domain `example.com` does not). Empty means "any host". Response precedence across routes deviates for wildcard/wildcard ties (§7.7). |
-| `spec.rules[].matches[].path` | `Exact`, `PathPrefix` (default), `RegularExpression`. `PathPrefix` matches on path element boundaries (`/foo` does not match `/foobar`). API level: Core for Exact/PathPrefix, implementation-specific for RegularExpression. |
+| `spec.rules[].matches[].path` | `Exact`, `PathPrefix` (default), `RegularExpression`. `PathPrefix` matches on path element boundaries (`/foo` does not match `/foobar`). `RegularExpression` values are compiled with RE2 during parsing; an invalid pattern rejects the route with `Accepted=False`, `UnsupportedValue` (§7.12). API level: Core for Exact/PathPrefix, implementation-specific for RegularExpression. |
 | `spec.rules[].matches[].method` | Honoured. API level: Extended, but exercised by a core test. |
 | `spec.rules[].matches[].headers` | `Exact` and `RegularExpression`, name + value; header **names** are matched case-insensitively (Spring's header map), values case-sensitively. |
 | `spec.rules[].matches[].queryParams` | `Exact` and `RegularExpression`, name + value. API level: Extended. |
@@ -157,10 +157,10 @@ where they exist, because that is what decides whether a gap can block core conf
 | `spec.rules[].backendRefs[].namespace` | Requires a `ReferenceGrant`, otherwise `ResolvedRefs=False`, `RefNotPermitted` — the correct reason for this condition. |
 | Backend resolution | Ready addresses from the Service's `Endpoints`; numeric and named `targetPort` are resolved via the Service spec. No ready address → `ResolvedRefs=False`, `BackendNotFound`. Services whose endpoints exist only as manually created `EndpointSlice` objects are not resolved (§7.5). |
 | `spec.rules[].filters` | Rule-level `RequestHeaderModifier` (`set`/`add`/`remove` → request plugin) and `RequestRedirect` (`scheme`/`hostname`/`port`/`statusCode`/`path` → redirect plugin) are translated; see §7.3 for the mapping and limits. Any other filter type, or a malformed filter, rejects the route with `Accepted=False`, `UnsupportedValue` and no partial application. |
-| `spec.rules[].backendRefs[].filters` | **Silently ignored** (see §5.2). The spec marks this implementation-specific, so ignoring it is permitted — but then it must be documented, which is what this row does. |
-| `spec.rules[].retry` | **Silently ignored** (see §5.2). The data plane always uses 3 retries. API level: Extended. |
+| `spec.rules[].backendRefs[].filters` | **Rejected** when non-empty: the route's whole config is removed and `Accepted=False`, `UnsupportedValue`. An empty array is accepted. See §5.1 and §7.11. |
+| `spec.rules[].retry` | **Rejected**: the route's whole config is removed and `Accepted=False`, `UnsupportedValue`. The data plane always uses 3 retries. API level: Extended. |
 | `spec.rules[].timeouts` | Extended. `request` bounds proxy execution through downstream completion, including retries and backoff. `backendRequest` bounds each backend call through the full response body. See §7.10. |
-| `spec.rules[].sessionPersistence` | **Silently ignored** (see §5.2). Load balancing is always random. API level: Extended. |
+| `spec.rules[].sessionPersistence` | **Rejected**: the route's whole config is removed and `Accepted=False`, `UnsupportedValue`. Load balancing is always random. API level: Extended. |
 | `spec.rules[].name` | Ignored; carries no routing semantics. API level: Extended. |
 | `status.parents[]` | Written per parentRef with `controllerName`, `parentRef`, and `conditions[Accepted,ResolvedRefs]` including `observedGeneration`. |
 
@@ -206,8 +206,9 @@ Invariants that the implementation maintains:
 - `HTTPRoute.status.parents` entries written by **other** controllers are preserved verbatim;
   ShenYu only replaces its own `controllerName` entries. Multiple Gateways in the same
   `parentRefs` each get their own status entry.
-- A status patch that the API server rejects is logged and **not requeued**; the route recovers
-  at the next 60 s informer resync. See §7.13.
+- A status patch that the API server rejects is requeued with exponential backoff (1 s, 2 s,
+  4 s, 8 s, 16 s, capped at 30 s) until it succeeds; the backoff resets after a successful
+  patch. See §7.13.
 
 ## 5. What happens to unsupported input
 
@@ -219,6 +220,8 @@ Unsupported input falls into three classes. The classification is deliberate and
 | Input | Outcome |
 | --- | --- |
 | Unsupported or malformed route-level `filters` (for example `URLRewrite`, `RequestMirror`, `ResponseHeaderModifier`, a `RequestRedirect` with `backendRefs` or without a `hostname`) | Route config removed entirely, `Accepted=False` / `UnsupportedValue`. Supported `RequestHeaderModifier` and `RequestRedirect` filters are translated per §7.3. |
+| `rules[].retry`, `rules[].sessionPersistence`, non-empty `rules[].backendRefs[].filters` | The rule is rejected instead of silently ignored; the route config is removed entirely and `Accepted=False` / `UnsupportedValue` with the offending field in the message. |
+| Invalid `RegularExpression` in `path`, `headers` or `queryParams` | The rule is rejected; the route config is removed entirely and `Accepted=False` / `UnsupportedValue` with the match index and field in the message (§7.12). |
 | Non-Service `backendRef`, missing Service/Endpoints, denied cross-namespace reference | Only that backend is dropped; its declared weight becomes a fail-target (`127.0.0.1:1`, connection refused) so the invalid share fails instead of silently re-flowing onto healthy backends. `ResolvedRefs=False` with `InvalidKind` / `BackendNotFound` / `RefNotPermitted`. |
 | Namespace selector mismatch, missing Namespace or malformed selector; disallowed route kind | Route not attached to that listener, `Accepted=False` with `NotAllowedByListeners` if no other listener accepts. |
 | Listener with unsupported protocol or port, unmatched `sectionName`/port | Route not attached, `Accepted=False` with `UnsupportedProtocol` / `PortUnavailable` / `UnsupportedValue`. |
@@ -233,20 +236,18 @@ that share of traffic, which is why it must stay a loopback address.
 
 ### 5.2 Silently ignored — documented, not rejected
 
-The following fields are read by the CRD, accepted by the controller, **and then not honoured**.
-The route remains `Accepted=True` and `ResolvedRefs=True`.
+The following Gateway-level fields are read by the CRD, accepted by the controller, **and then
+not honoured**. The Gateway remains `Accepted=True`. Route-level fields are no longer ignored:
+`rules[].retry`, `rules[].sessionPersistence` and non-empty `rules[].backendRefs[].filters` are
+rejected with `Accepted=False` / `UnsupportedValue` (§5.1).
 
 | Field | Current behaviour |
 | --- | --- |
-| `HTTPRoute.rules[].backendRefs[].filters` | Ignored entirely; the backend is programmed as if no filter existed. Permitted by the spec (implementation-specific support). |
-| `HTTPRoute.rules[].retry` | Ignored; fixed 3 retries apply. |
-| `HTTPRoute.rules[].sessionPersistence` | Ignored; random load balancing applies. |
 | `Gateway.spec.addresses` | Ignored; the controller does not bind the requested address. |
 | `Gateway.spec.infrastructure` | Ignored; nothing is propagated to generated resources. |
 
-None of these broadens routing, so they are not correctness bugs of the kind §5.1 prevents, but
-they are the weakest part of the current support claim and should be closed in one of two ways:
-honour the field, or reject the route (`Accepted=False` / `UnsupportedValue`).
+Neither broadens routing, so they are not correctness bugs of the kind §5.1 prevents; they are
+documented here as the remaining gaps of the Gateway support claim.
 
 ### 5.3 Narrowed
 
@@ -365,7 +366,7 @@ Limits of the static translation, all visible in the code and tests:
   the port is explicit); the default scheme when omitted is `http`.
 - `RequestHeaderModifier` combined with `RequestRedirect` is accepted, but the redirect
   short-circuits before the request plugin so the header change has no upstream to apply to.
-- `backendRefs[].filters` remain silently ignored (§5.2 and §7.11).
+- `backendRefs[].filters` are rejected when non-empty, as are `retry` and `sessionPersistence` (§5.1, §7.11 and §7.10).
 
 ### 7.4 Route rejection reasons deviate from the specification *(blocks conformance)*
 
@@ -437,34 +438,40 @@ greater than a finite explicit request duration withdraws the route and reports
 The request budget starts at Divide execution and includes backend selection, all attempts, backoff,
 and downstream writing. Each backend attempt has a fresh budget through backend body completion.
 A terminal timeout before downstream commitment yields 504. After commitment the stream terminates.
-The controller still ignores `rules[].retry` and `sessionPersistence` (§5.2).
+The controller does not honour `rules[].retry` and `rules[].sessionPersistence`: a rule declaring
+either is rejected with `Accepted=False/UnsupportedValue` (§5.1).
 
-### 7.11 `backendRefs[].filters` is ignored while the route reports success
+### 7.11 `backendRefs[].filters` is rejected instead of ignored
 
-A backend-scoped filter (for example `BackendRequestHeaderModifier`) is silently dropped and
-`ResolvedRefs` stays `True`. The spec marks backend-scoped filter support implementation-specific,
-so ignoring it is allowed; the problem is that nothing in the status says so. Either honour it or
-reject the route.
+A non-empty backend-scoped filter list (for example `BackendRequestHeaderModifier`) rejects the
+rule: the route config is removed and status reports `Accepted=False` / `UnsupportedValue` with
+`backendRefs[].filters is not supported by ShenYu`. An empty array is accepted. The spec marks
+backend-scoped filter support implementation-specific, so rejecting is allowed and keeps the
+status honest instead of silently dropping the filter.
 
-### 7.12 `RegularExpression` values are never validated at reconcile time
+### 7.12 `RegularExpression` values are validated at reconcile time
 
-A pattern that is malformed for RE2 (a PCRE-only lookahead, a backreference) is passed straight to
-the data plane and throws at request time: every request reaching that selector fails, and no
-condition, reason or log line on the route says why. Compiling the pattern during parsing and
-rejecting the route with `Accepted=False` / `UnsupportedValue` would turn a runtime failure into a
-visible one.
+`path`, `headers` and `queryParams` values with `type: RegularExpression` are compiled with RE2
+(`com.google.re2j`) during parsing, matching the data plane's engine. A pattern that is malformed
+for RE2 (a PCRE-only lookahead, a backreference) rejects the rule and reports `Accepted=False` /
+`UnsupportedValue` with `matches[i].<field> has an invalid RegularExpression: ...` instead of
+failing every request at runtime.
 
-### 7.13 A rejected status patch is never retried
+### 7.13 A rejected status patch is requeued with backoff
 
-`sendStatusPatch` logs an `ApiException` and returns `Result(false)` (no requeue). Status therefore
-converges only on the next informer resync (60 s) or the next unrelated event, which is weak
-against the #8067 acceptance criterion that status stays accurate after edits under concurrent
-changes. A failed patch should requeue with backoff.
+`sendStatusPatch` reports whether the API server accepted the patch. A rejected patch requeues
+the route with exponential backoff starting at 1 s and capped at 30 s; the failure counter resets
+after a successful patch, so status converges without waiting for the 60 s informer resync.
 
 ### 7.14 Out of scope for #8067
 
 `GRPCRoute`, `TLSRoute` and `BackendTLSPolicy` are deliberately not covered here; they are
-separate follow-ups after the HTTP profile is stable.
+separate follow-ups after the HTTP profile is stable. `GRPCRoute` and `BackendTLSPolicy` were
+evaluated in #8171; see
+[`docs/grpcroute-and-backendtlspolicy-evaluation.md`](grpcroute-and-backendtlspolicy-evaluation.md)
+for the reuse analysis, prerequisites and the decision to defer each: `GRPCRoute` pending the
+native gRPC core and HTTP/2 listener support, and `BackendTLSPolicy` as a separate follow-up
+pending per-upstream TLS and controller support. `TLSRoute` remains untracked by that note.
 
 ### 7.15 Claims checked and withdrawn
 

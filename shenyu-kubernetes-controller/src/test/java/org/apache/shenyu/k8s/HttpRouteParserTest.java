@@ -940,6 +940,79 @@ public final class HttpRouteParserTest {
         return new DynamicKubernetesObject(raw);
     }
 
+    /** Route fields the controller cannot honour are rejected with a clear status message instead of being silently ignored. */
+    @Test
+    public void testUnsupportedRouteFieldsAreRejected() {
+        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockServiceLister(), mockReferenceGrantLister());
+
+        DynamicKubernetesObject retry = buildHTTPRoute(NAMESPACE, "retry", NAMESPACE, "gateway", SERVICE_NAME, SERVICE_PORT,
+                "/test", "Exact", null, null);
+        retry.getRaw().getAsJsonObject("spec").getAsJsonArray("rules").get(0).getAsJsonObject()
+                .add("retry", JsonParser.parseString("{\"attempts\":2}"));
+        ShenyuMemoryConfig retryConfig = parser.parse(retry, List.of());
+        Assertions.assertTrue(retryConfig.getRouteConfigList().isEmpty());
+        Assertions.assertEquals("rule 0: retry is not supported by ShenYu", retryConfig.getRuleRejectionMessage());
+
+        DynamicKubernetesObject session = buildHTTPRoute(NAMESPACE, "session", NAMESPACE, "gateway", SERVICE_NAME, SERVICE_PORT,
+                "/test", "Exact", null, null);
+        session.getRaw().getAsJsonObject("spec").getAsJsonArray("rules").get(0).getAsJsonObject()
+                .add("sessionPersistence", JsonParser.parseString("{\"type\":\"Cookie\"}"));
+        ShenyuMemoryConfig sessionConfig = parser.parse(session, List.of());
+        Assertions.assertTrue(sessionConfig.getRouteConfigList().isEmpty());
+        Assertions.assertEquals("rule 0: sessionPersistence is not supported by ShenYu", sessionConfig.getRuleRejectionMessage());
+
+        DynamicKubernetesObject backendFilters = buildHTTPRoute(NAMESPACE, "backend-filters", NAMESPACE, "gateway",
+                SERVICE_NAME, SERVICE_PORT, "/test", "Exact", null, null);
+        JsonObject backendRef = backendFilters.getRaw().getAsJsonObject("spec").getAsJsonArray("rules").get(0)
+                .getAsJsonObject().getAsJsonArray("backendRefs").get(0).getAsJsonObject();
+        backendRef.add("filters", JsonParser.parseString("[{\"type\":\"BackendRequestHeaderModifier\"}]"));
+        ShenyuMemoryConfig backendFilterConfig = parser.parse(backendFilters, List.of());
+        Assertions.assertTrue(backendFilterConfig.getRouteConfigList().isEmpty());
+        Assertions.assertEquals("rule 0: backendRefs[].filters is not supported by ShenYu", backendFilterConfig.getRuleRejectionMessage());
+
+        backendRef.add("filters", new JsonArray());
+        ShenyuMemoryConfig emptyFiltersConfig = parser.parse(backendFilters, List.of());
+        Assertions.assertNull(emptyFiltersConfig.getRuleRejectionMessage());
+        Assertions.assertFalse(emptyFiltersConfig.getRouteConfigList().isEmpty());
+    }
+
+    /** RegularExpression values are compiled with RE2 at parse time so unsupported PCRE syntax rejects the route. */
+    @Test
+    public void testRegularExpressionValuesAreValidatedWithRe2() {
+        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockServiceLister(), mockReferenceGrantLister());
+
+        DynamicKubernetesObject invalidPath = buildHTTPRoute(NAMESPACE, "invalid-regex", NAMESPACE, "gateway",
+                SERVICE_NAME, SERVICE_PORT, "(?=orders)", "RegularExpression", null, null);
+        ShenyuMemoryConfig invalidPathConfig = parser.parse(invalidPath, List.of());
+        Assertions.assertTrue(invalidPathConfig.getRouteConfigList().isEmpty());
+        Assertions.assertTrue(invalidPathConfig.getRuleRejectionMessage()
+                .startsWith("rule 0: matches[0].path has an invalid RegularExpression"));
+
+        DynamicKubernetesObject validPath = buildHTTPRoute(NAMESPACE, "valid-regex", NAMESPACE, "gateway",
+                SERVICE_NAME, SERVICE_PORT, "^/orders/[0-9]+$", "RegularExpression", null, null);
+        ShenyuMemoryConfig validPathConfig = parser.parse(validPath, List.of());
+        Assertions.assertNull(validPathConfig.getRuleRejectionMessage());
+        Assertions.assertEquals(OperatorEnum.REGEX.getAlias(), firstRealCondition(
+                extractSelectors(validPathConfig).get(0).getConditionList()).getOperator());
+
+        DynamicKubernetesObject invalidHeader = buildHTTPRoute(NAMESPACE, "invalid-header-regex", NAMESPACE, "gateway",
+                SERVICE_NAME, SERVICE_PORT, "/orders", "Exact", "X-Trace", "(?=abc)");
+        invalidHeader.getRaw().getAsJsonObject("spec").getAsJsonArray("rules").get(0).getAsJsonObject()
+                .getAsJsonArray("matches").get(0).getAsJsonObject().getAsJsonArray("headers").get(0)
+                .getAsJsonObject().addProperty("type", "RegularExpression");
+        Assertions.assertTrue(parser.parse(invalidHeader, List.of()).getRuleRejectionMessage()
+                .startsWith("rule 0: matches[0].headers has an invalid RegularExpression"));
+
+        DynamicKubernetesObject invalidQuery = buildHTTPRouteWithQueryParams(NAMESPACE, "invalid-query-regex", NAMESPACE,
+                "gateway", SERVICE_NAME, SERVICE_PORT, "/orders", "Exact", "q", "(?=abc)", "RegularExpression");
+        Assertions.assertTrue(parser.parse(invalidQuery, List.of()).getRuleRejectionMessage()
+                .startsWith("rule 0: matches[0].queryParams has an invalid RegularExpression"));
+
+        DynamicKubernetesObject validQuery = buildHTTPRouteWithQueryParams(NAMESPACE, "valid-query-regex", NAMESPACE,
+                "gateway", SERVICE_NAME, SERVICE_PORT, "/orders", "Exact", "q", "a[0-9]+", "RegularExpression");
+        Assertions.assertNull(parser.parse(validQuery, List.of()).getRuleRejectionMessage());
+    }
+
     private List<SelectorData> extractSelectors(final ShenyuMemoryConfig config) {
         return config.getRouteConfigList().stream().map(r -> r.getSelectorData()).toList();
     }

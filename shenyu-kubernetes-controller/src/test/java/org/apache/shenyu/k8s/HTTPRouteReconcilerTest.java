@@ -50,6 +50,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -59,6 +60,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -784,6 +786,59 @@ public final class HTTPRouteReconcilerTest {
         gateway.getRaw().getAsJsonObject("spec").getAsJsonArray("listeners")
                 .get(0).getAsJsonObject().add("allowedRoutes", allowedRoutes);
         return gateway;
+    }
+
+    /** A rejected status patch requeues the route with exponential backoff and resets after success. */
+    @Test
+    public void testRejectedStatusPatchRequeuesWithBackoff() throws Exception {
+        Indexer<V1Endpoints> endpointsIndexer = mock(Indexer.class);
+        V1Endpoints mockedEndpoints = new V1EndpointsBuilder().withKind("Endpoints")
+                .withNewMetadata().withNamespace("mockedNamespace").withName("testService").endMetadata()
+                .withSubsets(new V1EndpointSubsetBuilder().withAddresses(new V1EndpointAddress().ip("127.0.0.1")).build())
+                .build();
+        when(endpointsIndexer.getByKey("mockedNamespace/testService")).thenReturn(mockedEndpoints);
+        Lister<V1Endpoints> endpointsLister = new Lister<>(endpointsIndexer);
+        HttpRouteParser httpRouteParser = new HttpRouteParser(endpointsLister,
+                new Lister<>(mock(Indexer.class)), new Lister<>(mock(Indexer.class)));
+
+        SharedIndexInformer<DynamicKubernetesObject> gatewayInformer = mock(SharedIndexInformer.class);
+        Indexer<DynamicKubernetesObject> gatewayIndexer = mock(Indexer.class);
+        DynamicKubernetesObject gateway = buildGateway("mockedNamespace", "shenyu-gateway", "shenyu");
+        when(gatewayIndexer.getByKey("mockedNamespace/shenyu-gateway")).thenReturn(gateway);
+        when(gatewayInformer.getIndexer()).thenReturn(gatewayIndexer);
+
+        SharedIndexInformer<DynamicKubernetesObject> httpRouteInformer = mock(SharedIndexInformer.class);
+        Indexer<DynamicKubernetesObject> httpRouteIndexer = mock(Indexer.class);
+        DynamicKubernetesObject httpRoute = buildHTTPRoute("mockedNamespace", "test-route",
+                "mockedNamespace", "shenyu-gateway", "testService", 8189, "/**");
+        when(httpRouteIndexer.getByKey("mockedNamespace/test-route")).thenReturn(httpRoute);
+        when(httpRouteInformer.getIndexer()).thenReturn(httpRouteIndexer);
+
+        ApiClient apiClient = mockApiClientWithStatusPatch();
+        when(apiClient.execute(any(okhttp3.Call.class)))
+                .thenThrow(new ApiException(500, "status patch rejected"))
+                .thenThrow(new ApiException(503, "status patch busy"))
+                .thenReturn(null);
+        ShenyuCacheRepository shenyuCacheRepository = mock(ShenyuCacheRepository.class);
+        HTTPRouteReconciler httpRouteReconciler = new HTTPRouteReconciler(httpRouteInformer, gatewayInformer,
+                mockGatewayClassInformer(), mockNamespaceInformer(), httpRouteParser, shenyuCacheRepository,
+                apiClient, 9195, mock(RateLimitingQueue.class));
+
+        Request request = new Request("mockedNamespace", "test-route");
+        Result first = httpRouteReconciler.reconcile(request);
+        Assertions.assertTrue(first.isRequeue());
+        Assertions.assertEquals(Duration.ofMillis(1000), first.getRequeueAfter());
+        Result second = httpRouteReconciler.reconcile(request);
+        Assertions.assertTrue(second.isRequeue());
+        Assertions.assertEquals(Duration.ofMillis(2000), second.getRequeueAfter());
+        Result third = httpRouteReconciler.reconcile(request);
+        Assertions.assertEquals(new Result(false), third);
+        verify(apiClient, times(3)).execute(any(okhttp3.Call.class));
+
+        when(apiClient.execute(any(okhttp3.Call.class))).thenThrow(new ApiException(500, "status patch rejected"));
+        Result fourth = httpRouteReconciler.reconcile(request);
+        Assertions.assertTrue(fourth.isRequeue());
+        Assertions.assertEquals(Duration.ofMillis(1000), fourth.getRequeueAfter());
     }
 
     private DynamicKubernetesObject buildGatewayClass(final String name, final String controllerName) {

@@ -43,6 +43,7 @@ import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -50,6 +51,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Reconciler for HTTPRoute resources. Every parentRef is evaluated and reported in
@@ -60,6 +62,18 @@ import java.util.Set;
 public class HTTPRouteReconciler implements Reconciler {
 
     private static final Logger LOG = LoggerFactory.getLogger(HTTPRouteReconciler.class);
+
+    private static final long STATUS_PATCH_RETRY_BASE_MILLIS = 1000L;
+
+    private static final long STATUS_PATCH_RETRY_MAX_MILLIS = 30_000L;
+
+    private static final int STATUS_PATCH_RETRY_MAX_DOUBLINGS = 5;
+
+    private static final String PATH_SEPARATOR = "/";
+
+    private static final String GATEWAY_PREFIX = "Gateway ";
+
+    private final Map<String, Integer> statusPatchFailures = new ConcurrentHashMap<>();
 
     private final Lister<DynamicKubernetesObject> httpRouteLister;
 
@@ -109,6 +123,7 @@ public class HTTPRouteReconciler implements Reconciler {
         DynamicKubernetesObject httpRoute = httpRouteLister.namespace(namespace).get(routeName);
         if (Objects.isNull(httpRoute)) {
             deleteConfig(namespace, routeName);
+            statusPatchFailures.remove(routeKey(namespace, routeName));
             return new Result(false);
         }
 
@@ -116,8 +131,8 @@ public class HTTPRouteReconciler implements Reconciler {
         if (decisions.isEmpty()) {
             // Not attached to any ShenYu Gateway: drop config and our status entries.
             deleteConfig(namespace, routeName);
-            removeShenyuParentStatus(httpRoute, namespace, routeName);
-            return new Result(false);
+            boolean patched = removeShenyuParentStatus(httpRoute, namespace, routeName);
+            return statusPatchResult(namespace, routeName, patched);
         }
 
         List<ParentDecision> accepted = new ArrayList<>();
@@ -149,8 +164,25 @@ public class HTTPRouteReconciler implements Reconciler {
             }
         }
 
-        updateHTTPRouteStatus(httpRoute, decisions, config, namespace, routeName);
-        return new Result(false);
+        boolean patched = updateHTTPRouteStatus(httpRoute, decisions, config, namespace, routeName);
+        return statusPatchResult(namespace, routeName, patched);
+    }
+
+    /** Requeue a failed status patch with exponential backoff until the API server accepts it. */
+    private Result statusPatchResult(final String namespace, final String routeName, final boolean statusPatched) {
+        String key = routeKey(namespace, routeName);
+        if (statusPatched) {
+            statusPatchFailures.remove(key);
+            return new Result(false);
+        }
+        int failures = statusPatchFailures.merge(key, 1, Integer::sum);
+        long delayMillis = Math.min(STATUS_PATCH_RETRY_MAX_MILLIS,
+                STATUS_PATCH_RETRY_BASE_MILLIS << Math.min(failures - 1, STATUS_PATCH_RETRY_MAX_DOUBLINGS));
+        return new Result(true, Duration.ofMillis(delayMillis));
+    }
+
+    private String routeKey(final String namespace, final String routeName) {
+        return namespace + PATH_SEPARATOR + routeName;
     }
 
     private Map<String, List<String>> selectorIdsByPlugin(final ShenyuMemoryConfig config) {
@@ -242,7 +274,7 @@ public class HTTPRouteReconciler implements Reconciler {
             if (Objects.isNull(gateway)) {
                 decisions.add(ParentDecision.rejected(parentRef, parentNamespace, parentName,
                         GatewayApiConstants.REASON_NO_MATCHING_PARENT,
-                        "Gateway " + parentNamespace + "/" + parentName + " does not exist"));
+                        GATEWAY_PREFIX + parentNamespace + PATH_SEPARATOR + parentName + " does not exist"));
                 continue;
             }
             if (!isShenyuGateway(gateway)) {
@@ -266,14 +298,14 @@ public class HTTPRouteReconciler implements Reconciler {
         if (selected.isEmpty()) {
             String message;
             if (Objects.nonNull(sectionName)) {
-                message = "no listener named '" + sectionName + "' on Gateway " + parentNamespace + "/" + parentName;
+                message = "no listener named '" + sectionName + "' on Gateway " + parentNamespace + PATH_SEPARATOR + parentName;
                 if (Objects.nonNull(parentPort)) {
                     message = message + " serving port " + parentPort;
                 }
             } else if (Objects.nonNull(parentPort)) {
-                message = "Gateway " + parentNamespace + "/" + parentName + " has no listener on port " + parentPort;
+                message = GATEWAY_PREFIX + parentNamespace + PATH_SEPARATOR + parentName + " has no listener on port " + parentPort;
             } else {
-                message = "Gateway " + parentNamespace + "/" + parentName + " has no listeners";
+                message = GATEWAY_PREFIX + parentNamespace + PATH_SEPARATOR + parentName + " has no listeners";
             }
             return ParentDecision.rejected(parentRef, parentNamespace, parentName,
                     GatewayApiConstants.REASON_UNSUPPORTED_VALUE, message);
@@ -387,8 +419,8 @@ public class HTTPRouteReconciler implements Reconciler {
         queueGateways(affectedGateways);
     }
 
-    private void updateHTTPRouteStatus(final DynamicKubernetesObject httpRoute, final List<ParentDecision> decisions,
-                                       final ShenyuMemoryConfig config, final String namespace, final String routeName) {
+    private boolean updateHTTPRouteStatus(final DynamicKubernetesObject httpRoute, final List<ParentDecision> decisions,
+                                          final ShenyuMemoryConfig config, final String namespace, final String routeName) {
         Long generation = JsonFields.getLong(JsonFields.getJsonObject(httpRoute.getRaw(), "metadata"), "generation");
         JsonArray desiredParents = new JsonArray();
         for (ParentDecision decision : decisions) {
@@ -401,14 +433,14 @@ public class HTTPRouteReconciler implements Reconciler {
             JsonArray existingParents = JsonFields.getJsonArray(currentStatus, "parents");
             retainForeignParentEntries(existingParents, desiredParents);
             if (existingStatusMatches(existingParents, desiredParents)) {
-                return;
+                return true;
             }
             preserveTransitionTimes(existingParents, desiredParents);
         }
 
         JsonObject status = new JsonObject();
         status.add("parents", desiredParents);
-        sendStatusPatch(httpRoute, namespace, routeName, status);
+        return sendStatusPatch(httpRoute, namespace, routeName, status);
     }
 
     private JsonObject buildParentStatus(final ParentDecision decision, final ShenyuMemoryConfig config,
@@ -601,12 +633,12 @@ public class HTTPRouteReconciler implements Reconciler {
     }
 
     /** Remove ShenYu's parents entries, preserving other controllers'. */
-    private void removeShenyuParentStatus(final DynamicKubernetesObject httpRoute, final String namespace,
-                                          final String routeName) {
+    private boolean removeShenyuParentStatus(final DynamicKubernetesObject httpRoute, final String namespace,
+                                             final String routeName) {
         JsonObject status = JsonFields.getJsonObject(httpRoute.getRaw(), "status");
         JsonArray existingParents = JsonFields.getJsonArray(status, "parents");
         if (Objects.isNull(existingParents)) {
-            return;
+            return true;
         }
         JsonArray kept = new JsonArray();
         boolean hasShenyuEntry = false;
@@ -622,17 +654,17 @@ public class HTTPRouteReconciler implements Reconciler {
             }
         }
         if (!hasShenyuEntry) {
-            return;
+            return true;
         }
         JsonObject newStatus = new JsonObject();
         newStatus.add("parents", kept);
-        sendStatusPatch(httpRoute, namespace, routeName, newStatus);
+        return sendStatusPatch(httpRoute, namespace, routeName, newStatus);
     }
 
-    private void sendStatusPatch(final DynamicKubernetesObject httpRoute, final String namespace,
-                                 final String routeName, final JsonObject status) {
+    private boolean sendStatusPatch(final DynamicKubernetesObject httpRoute, final String namespace,
+                                    final String routeName, final JsonObject status) {
         JsonObject patch = new JsonObject();
-        patch.addProperty("apiVersion", GatewayApiConstants.GATEWAY_API_GROUP + "/" + GatewayApiConstants.GATEWAY_API_VERSION);
+        patch.addProperty("apiVersion", GatewayApiConstants.GATEWAY_API_GROUP + PATH_SEPARATOR + GatewayApiConstants.GATEWAY_API_VERSION);
         patch.addProperty("kind", GatewayApiConstants.HTTP_ROUTE_KIND);
         JsonObject metadata = new JsonObject();
         metadata.addProperty("namespace", namespace);
@@ -640,13 +672,15 @@ public class HTTPRouteReconciler implements Reconciler {
         patch.add("metadata", metadata);
         patch.add("status", status);
 
-        String path = "/apis/" + GatewayApiConstants.GATEWAY_API_GROUP + "/" + GatewayApiConstants.GATEWAY_API_VERSION
+        String path = "/apis/" + GatewayApiConstants.GATEWAY_API_GROUP + PATH_SEPARATOR + GatewayApiConstants.GATEWAY_API_VERSION
                 + "/namespaces/" + namespace + "/httproutes/" + routeName + "/status";
         try {
             StatusMergePatch.patch(apiClient, path, patch);
             LOG.debug("Updated status of HTTPRoute {}/{}", namespace, routeName);
+            return true;
         } catch (ApiException e) {
             LOG.warn("Failed to update status of HTTPRoute {}/{}: {}", namespace, routeName, e.getMessage());
+            return false;
         }
     }
 

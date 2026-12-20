@@ -20,6 +20,7 @@ package org.apache.shenyu.k8s.parser;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.re2j.PatternSyntaxException;
 import io.kubernetes.client.custom.IntOrString;
 import io.kubernetes.client.informer.cache.Lister;
 import io.kubernetes.client.openapi.models.CoreV1EndpointPort;
@@ -88,6 +89,12 @@ public class HttpRouteParser {
 
     private static final String NO_HOSTNAME_PLACEHOLDER = "_";
 
+    private static final String REGULAR_EXPRESSION = "RegularExpression";
+
+    private static final String RULE_RETRY = "retry";
+
+    private static final String RULE_SESSION_PERSISTENCE = "sessionPersistence";
+
     private static final String FIELD_TYPE = "type";
 
     private static final String FIELD_NAME = "name";
@@ -102,6 +109,10 @@ public class HttpRouteParser {
 
     private static final String FIELD_MATCHES = "matches";
 
+    private static final String FIELD_HEADERS = "headers";
+
+    private static final String FIELD_QUERY_PARAMS = "queryParams";
+
     private static final String NAME_SEPARATOR = "-";
 
     private static final String SLASH = "/";
@@ -111,6 +122,10 @@ public class HttpRouteParser {
 
     /** Condition-list length selectors are padded to, defeating the data plane's count-first tie-breaking. */
     private static final int CONDITION_COUNT_FLOOR = 16;
+
+    private static final int HEADER_COUNT_SHIFT = 8;
+
+    private static final int QUERY_COUNT_SHIFT = 4;
 
     /** Loopback port 1 has no listener in the pod: connections are refused instantly, failing the invalid share with a 500. */
     private static final String FAIL_TARGET_URL = "127.0.0.1:1";
@@ -206,6 +221,17 @@ public class HttpRouteParser {
             return;
         }
         RouteContext route = new RouteContext(namespace, routeName, ruleIndex, routeConfigList);
+        String ignoredField = ignoredRuleField(rule);
+        if (Objects.nonNull(ignoredField)) {
+            resolveState.reject(ruleIndex, ignoredField + " is not supported by ShenYu");
+            return;
+        }
+        try {
+            validateRegularExpressions(rule);
+        } catch (IllegalArgumentException ex) {
+            resolveState.reject(ruleIndex, ex.getMessage());
+            return;
+        }
         if (Objects.nonNull(filters.redirect)) {
             processRedirectRule(rule, filters.redirect, hostnames, route, resolveState);
             return;
@@ -743,6 +769,77 @@ public class HttpRouteParser {
                 .build();
     }
 
+    /** Fields accepted by the CRD that the controller does not honour are rejected instead of silently ignored. */
+    private static String ignoredRuleField(final JsonObject rule) {
+        if (rule.has(RULE_RETRY) && !rule.get(RULE_RETRY).isJsonNull()) {
+            return RULE_RETRY;
+        }
+        if (rule.has(RULE_SESSION_PERSISTENCE) && !rule.get(RULE_SESSION_PERSISTENCE).isJsonNull()) {
+            return RULE_SESSION_PERSISTENCE;
+        }
+        JsonArray backendRefs = JsonFields.getJsonArray(rule, "backendRefs");
+        if (Objects.nonNull(backendRefs)) {
+            for (JsonElement element : backendRefs) {
+                if (!element.isJsonObject()) {
+                    continue;
+                }
+                JsonArray filters = JsonFields.getJsonArray(element.getAsJsonObject(), "filters");
+                if (Objects.nonNull(filters) && !filters.isEmpty()) {
+                    return "backendRefs[].filters";
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Compile RegularExpression values with the data plane's RE2 engine so a bad pattern fails the route at parse time. */
+    private static void validateRegularExpressions(final JsonObject rule) {
+        JsonArray matches = JsonFields.getJsonArray(rule, "matches");
+        if (Objects.isNull(matches)) {
+            return;
+        }
+        for (int matchIndex = 0; matchIndex < matches.size(); matchIndex++) {
+            if (!matches.get(matchIndex).isJsonObject()) {
+                continue;
+            }
+            JsonObject match = matches.get(matchIndex).getAsJsonObject();
+            JsonObject path = JsonFields.getJsonObject(match, FIELD_PATH);
+            if (Objects.nonNull(path) && REGULAR_EXPRESSION.equals(JsonFields.getString(path, FIELD_TYPE))) {
+                validateRegularExpression(matchIndex, FIELD_PATH, JsonFields.getString(path, FIELD_VALUE));
+            }
+            validateRegularExpressionConditions(matchIndex, match, FIELD_HEADERS);
+            validateRegularExpressionConditions(matchIndex, match, FIELD_QUERY_PARAMS);
+        }
+    }
+
+    private static void validateRegularExpressionConditions(final int matchIndex, final JsonObject match, final String field) {
+        JsonArray conditions = JsonFields.getJsonArray(match, field);
+        if (Objects.isNull(conditions)) {
+            return;
+        }
+        for (JsonElement element : conditions) {
+            if (!element.isJsonObject()) {
+                continue;
+            }
+            JsonObject condition = element.getAsJsonObject();
+            if (REGULAR_EXPRESSION.equals(JsonFields.getString(condition, FIELD_TYPE))) {
+                validateRegularExpression(matchIndex, field, JsonFields.getString(condition, FIELD_VALUE));
+            }
+        }
+    }
+
+    private static void validateRegularExpression(final int matchIndex, final String field, final String value) {
+        if (Objects.isNull(value)) {
+            return;
+        }
+        try {
+            com.google.re2j.Pattern.compile(value.trim());
+        } catch (PatternSyntaxException ex) {
+            throw new IllegalArgumentException("matches[" + matchIndex + "]." + field
+                    + " has an invalid RegularExpression: " + ex.getMessage());
+        }
+    }
+
     private static DivideRuleHandle parseDivideRuleHandle(final JsonObject rule) {
         DivideRuleHandle handle = new DivideRuleHandle();
         handle.setLoadBalance(LoadBalanceEnum.RANDOM.getName());
@@ -1029,7 +1126,7 @@ public class HttpRouteParser {
             conditions.add(methodCondition);
         }
 
-        JsonArray headers = JsonFields.getJsonArray(match, "headers");
+        JsonArray headers = JsonFields.getJsonArray(match, FIELD_HEADERS);
         if (Objects.nonNull(headers)) {
             for (JsonElement headerElement : headers) {
                 if (!headerElement.isJsonObject()) {
@@ -1045,7 +1142,7 @@ public class HttpRouteParser {
             }
         }
 
-        JsonArray queryParams = JsonFields.getJsonArray(match, "queryParams");
+        JsonArray queryParams = JsonFields.getJsonArray(match, FIELD_QUERY_PARAMS);
         if (Objects.nonNull(queryParams)) {
             for (JsonElement queryElement : queryParams) {
                 if (!queryElement.isJsonObject()) {
@@ -1076,8 +1173,8 @@ public class HttpRouteParser {
         int score = hostnameScore(hostname) << 24
                 | pathScore(match) << 13
                 | (Objects.isNull(JsonFields.getString(match, "method")) ? 0 : 1) << 12
-                | matchCount(match, "headers") << 8
-                | matchCount(match, "queryParams") << 4
+                | matchCount(match, FIELD_HEADERS) << HEADER_COUNT_SHIFT
+                | matchCount(match, FIELD_QUERY_PARAMS) << QUERY_COUNT_SHIFT
                 | 15 - Math.min(ruleIndex, 15);
         return SORT_PRECEDENCE_BASE - score;
     }
@@ -1104,7 +1201,7 @@ public class HttpRouteParser {
         if (PATH_TYPE_EXACT.equals(pathType)) {
             return 2047;
         }
-        if ("RegularExpression".equals(pathType)) {
+        if (REGULAR_EXPRESSION.equals(pathType)) {
             return 1;
         }
         return 2 + Math.min(pathValue.length() - 1, 2044);
@@ -1120,7 +1217,7 @@ public class HttpRouteParser {
         if (PATH_TYPE_EXACT.equals(pathType)) {
             return OperatorEnum.EQ.getAlias();
         }
-        if ("RegularExpression".equals(pathType)) {
+        if (REGULAR_EXPRESSION.equals(pathType)) {
             return OperatorEnum.REGEX.getAlias();
         }
         return OperatorEnum.STARTS_WITH.getAlias();
@@ -1128,7 +1225,7 @@ public class HttpRouteParser {
 
     /** Regex must map to REGEX: the MATCH judge compares by substring containment, not regex semantics. */
     private String exactOrRegex(final String matchType) {
-        return "RegularExpression".equals(matchType) ? OperatorEnum.REGEX.getAlias() : OperatorEnum.EQ.getAlias();
+        return REGULAR_EXPRESSION.equals(matchType) ? OperatorEnum.REGEX.getAlias() : OperatorEnum.EQ.getAlias();
     }
 
     /** One backendRef outcome: URLs with declared weight, or the failure reason. */
