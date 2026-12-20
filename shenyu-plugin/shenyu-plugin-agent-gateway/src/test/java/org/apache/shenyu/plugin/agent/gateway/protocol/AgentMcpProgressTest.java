@@ -26,10 +26,13 @@ import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.math.BigInteger;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -63,13 +66,31 @@ class AgentMcpProgressTest {
     }
 
     @Test
+    void enforcesStringAndIntegerTokenBounds() {
+        for (Object token : List.of("x".repeat(128), Long.MIN_VALUE, Long.MAX_VALUE)) {
+            assertNotNull(AgentMcpProgress.forRequest(request(token), rule, rule.getAllowedTools()));
+        }
+        for (Object token : List.of("x".repeat(129), BigInteger.valueOf(Long.MIN_VALUE).subtract(BigInteger.ONE), BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.ONE))) {
+            AgentMcpProtocolException failure = assertThrows(AgentMcpProtocolException.class,
+                    () -> AgentMcpProgress.forRequest(request(token), rule, rule.getAllowedTools()));
+            assertEquals(-32602, failure.getCode());
+        }
+    }
+
+    @Test
+    void rejectsEmptyExecutionInsteadOfSilentlyDroppingTheTerminalResponse() {
+        AgentMcpProgress session = AgentMcpProgress.forRequest(request("caller"), rule, rule.getAllowedTools());
+        StepVerifier.create(session.responses(Mono.empty())).verifyErrorMessage("Missing terminal tool response");
+    }
+
+    @Test
     void aStalledWriterHasABoundedQueue() {
         AgentMcpProgress session = AgentMcpProgress.forRequest(request("caller"), rule, rule.getAllowedTools());
         StepVerifier.create(session.responses(Mono.fromRunnable(() -> {
             for (int i = 0; i < 32; i++) {
                 session.publish(IntNode.valueOf(i), null);
             }
-        })), 0).expectError(IllegalStateException.class).verify();
+        })), 0).verifyErrorMessage("Progress consumer unavailable");
     }
 
     @Test

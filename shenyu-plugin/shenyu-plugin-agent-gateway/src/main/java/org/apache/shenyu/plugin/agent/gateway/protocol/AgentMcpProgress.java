@@ -88,8 +88,22 @@ public final class AgentMcpProgress {
     Flux<ObjectNode> responses(final Mono<ObjectNode> execution) {
         AtomicReference<ObjectNode> result = new AtomicReference<>();
         Mono<ObjectNode> run = execution.contextWrite(context -> context.put(AgentMcpProgress.class, this))
+                .switchIfEmpty(Mono.error(() -> new IllegalStateException("Missing terminal tool response")))
                 .doOnNext(result::set).doOnSuccess(ignored -> updates.tryEmitComplete()).then(Mono.empty());
         return Flux.merge(1, updates.asFlux(), run).concatWith(Mono.fromSupplier(result::get));
+    }
+
+    /** A progress-enabled remote call must return an HTTP 200 event stream. */
+    public static final class UpstreamStreamException extends IllegalStateException {
+
+        static final String MESSAGE = "Upstream did not return a progress stream";
+
+        private static final long serialVersionUID = 1L;
+
+        /** Report the protocol mismatch without disclosing the upstream response. */
+        public UpstreamStreamException() {
+            super(MESSAGE);
+        }
     }
 
     /** A legacy adapter must reject progress before starting any upstream handshake. */

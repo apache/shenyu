@@ -84,7 +84,7 @@ final class ProgressBody implements HttpResponse.BodySubscriber<byte[]> {
         if (supported) {
             value.request(1);
         } else {
-            fail(new IllegalArgumentException("Expected a successful upstream progress stream"));
+            fail(new AgentMcpProgress.UpstreamStreamException());
         }
     }
 

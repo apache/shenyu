@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.node.IntNode;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpProgress;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.http.HttpHeaders;
@@ -33,6 +34,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.Flow;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -50,12 +52,35 @@ class ProgressBodyTest {
     private final Flow.Subscription subscription = mock(Flow.Subscription.class);
 
     private ProgressBody body() {
+        return body(200, "text/event-stream");
+    }
+
+    private ProgressBody body(final int status, final String type) {
         HttpResponse.ResponseInfo info = mock(HttpResponse.ResponseInfo.class);
-        when(info.statusCode()).thenReturn(200);
-        when(info.headers()).thenReturn(HttpHeaders.of(Map.of("Content-Type", List.of("text/event-stream")), (key, value) -> true));
+        when(info.statusCode()).thenReturn(status);
+        when(info.headers()).thenReturn(HttpHeaders.of(Map.of("Content-Type", List.of(type)), (key, value) -> true));
         ProgressBody subscriber = new ProgressBody(info, "up", progress);
         subscriber.onSubscribe(subscription);
         return subscriber;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"200,application/json", "503,text/event-stream"})
+    void rejectsIncompatibleUpstreamBeforeReadingTheBody(final int status, final String type) {
+        ProgressBody body = body(status, type);
+        verify(subscription).cancel();
+        CompletionException error = assertThrows(CompletionException.class, () -> body.getBody().toCompletableFuture().join());
+        assertInstanceOf(AgentMcpProgress.UpstreamStreamException.class, error.getCause());
+    }
+
+    @Test
+    void joinsMultipleDataLinesInOneMessageEvent() {
+        ProgressBody body = body();
+        String input = "event: message\n" + UPDATE.replace(",\"method\"", ",\ndata: \"method\"") + FINAL;
+        body.onNext(List.of(ByteBuffer.wrap(input.getBytes(StandardCharsets.UTF_8))));
+        body.onComplete();
+        verify(progress).publish(IntNode.valueOf(1), null);
+        assertArrayEquals(FINAL.getBytes(StandardCharsets.UTF_8), body.getBody().toCompletableFuture().join());
     }
 
     @Test
@@ -73,12 +98,13 @@ class ProgressBodyTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"token", "repeat", "wrong-method", "bad-json", "late-bom", "oversize", "duplicate-final", "after-final", "id", "count", "total-bytes"})
+    @ValueSource(strings = {"token", "repeat", "wrong-method", "wrong-event", "bad-json", "late-bom", "oversize", "duplicate-final", "after-final", "id", "count", "total-bytes"})
     void rejectsInvalidOrExcessiveStreamsAndCancelsTheirSubscription(final String kind) {
         ProgressBody body = body();
         String input = switch (kind) {
             case "token" -> UPDATE.replace("up\"", "other\"");
             case "repeat" -> UPDATE + UPDATE;
+            case "wrong-event" -> "event: ping\n" + UPDATE;
             case "wrong-method" -> UPDATE.replace("notifications/progress", "notifications/other");
             case "bad-json" -> "data: [}\n\n";
             case "late-bom" -> ": keepalive\n\n" + (char) 0xFEFF + UPDATE.replace("\n\n", "\ndata:\n\n");

@@ -65,7 +65,7 @@ function nativeHandler(mode) {
                 remoteStopped.resolve();
                 throw new Error('Controlled work stopped after disconnect');
             }
-            if (token !== undefined) {
+            if (mode === 'sse' && token !== undefined) {
                 for (const progress of [1, 2]) await mcpReq.notify({ method: 'notifications/progress',
                     params: { progressToken: token, progress, total: 3, message: 'private report details' } });
                 await readBothUpdates.promise;
@@ -195,8 +195,10 @@ async function exercise(ports) {
         readBothUpdates.resolve();
         await client.close();
     }
-    // The rejected requests must not add any calls to the upstream wire log.
-    for (const [name, token, denied, status] of [['legacy.count', 1, false, 400], ['sse.count', true, true, 403]]) {
+    // Only the JSON-only upstream is dispatched. Its incompatible response must not trigger a retry.
+    for (const [name, token, denied, status] of [
+        ['legacy.count', 1, false, 400], ['sse.count', true, true, 403], ['json.count', 1, false, 502]
+    ]) {
         const rejected = await fetch(url(1), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
@@ -209,7 +211,11 @@ async function exercise(ports) {
         assert.equal(rejected.status, status);
         const failure = await rejected.json();
         assert.equal(failure.id, 'rejected');
-        assert.equal(failure.error.code, -32602);
+        if (status === 502) {
+            assert.deepEqual(failure.error, { code: -32028, message: 'Upstream did not return a progress stream' });
+        } else {
+            assert.equal(failure.error.code, -32602);
+        }
     }
     const abort = new AbortController();
     const ongoing = await fetch(url(1), {
@@ -259,12 +265,11 @@ async function report() {
     assert.deepEqual(progressEvents.map(entry => entry.event), [
         'client-progress', 'client-progress', 'upstream-return', 'client-result', 'client-disconnect', 'upstream-stopped'
     ]);
-    assert.deepEqual(effects, { json: 2, sse: 3, legacy: 1 });
+    assert.deepEqual(effects, { json: 3, sse: 3, legacy: 1 });
     assert.equal(sessions.size, 0);
     for (const mode of Object.keys(modes)) {
         const expected = ['server/discover', 'tools/list', 'server/discover', 'tools/list', 'tools/call'];
-        expected.push('tools/call');
-        if (mode === 'sse') expected.push('tools/call');
+        expected.push('tools/call', 'tools/call');
         assert.deepEqual(wire[mode], expected);
     }
     assert.deepEqual(wire.legacy, ['initialize', 'notifications/initialized', 'tools/list',

@@ -584,8 +584,11 @@ SHENYU_MCP_SDK_INTEROP=true ./mvnw -pl shenyu-plugin/shenyu-plugin-agent-gateway
   -Dtest=McpSdkInteropTest -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-The test starts local SDK processes and two independent gateways. The Surefire
-report for `McpSdkInteropTest` should show one executed test and zero skips.
+This opt-in Maven command runs two tests. One invokes
+`node --test src/test/interop/progress.test.mjs` to verify progress ordering
+with the published SDK alone. The other routes SDK calls through two independent
+gateways. The Surefire report for `McpSdkInteropTest` should show two executed
+tests and zero skips.
 Inspect `progress.events` in the module's `target/mcp-interop-8196.json` for
 monotonic timestamps. Both SDK callbacks must precede the upstream return
 and the final client result. A separate call checks upstream termination on
@@ -681,6 +684,17 @@ the caller's token, numeric progress and optional total. The same authorization,
 admission, deadline and terminal audit apply to the whole call. Updates do not
 create extra attempts or expose upstream message text. The filtered final result
 is sent once. Without a token, the existing single-response behavior applies.
+A progress call requires HTTP 200 and `text/event-stream` from the upstream.
+A different status or content type (including JSON) returns HTTP 502 with
+JSON-RPC `-32028`, “Upstream did not return a progress stream”. The tool may
+already have run, so the gateway never retries the call.
+
+The queue holds eight updates per call, plus one item requested by the merge
+stage. If a slow reader fills the queue, the next update aborts the call and
+cancels the upstream exchange. The gateway does not combine or drop updates
+to keep the call running. After streaming starts, a failure closes the stream
+without a second response.
+
 Upgrade gateways before enabling the field in Admin. See the [MCP tool progress contract](../../issue-spec/specs/mcp-tool-progress/spec.md).
 
 ### Legacy outbound session recovery
