@@ -192,6 +192,14 @@ public final class AgentInvocationAuditBridge {
         }
     }
 
+    private static String auditTarget(final String value) {
+        try {
+            return AgentInvocationAuditEvent.nullableText(value, "target");
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
     private static void safely(final Runnable action) {
         try {
             action.run();
