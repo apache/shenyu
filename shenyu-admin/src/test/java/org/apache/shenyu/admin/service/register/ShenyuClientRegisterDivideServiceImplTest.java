@@ -180,6 +180,7 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
         context.registerBean("mockDiscoveryService", DiscoveryService.class, () -> discoveryService);
         context.registerBean("mockDiscoveryUpstreamService", DiscoveryUpstreamService.class, () -> discoveryUpstreamService);
         context.registerBean("mockPluginMapper", PluginMapper.class, () -> pluginMapper);
+        context.registerBean("mockSelectorMapper", SelectorMapper.class, () -> selectorMapper);
         context.registerBean("mockNamespacePluginRelMapper", NamespacePluginRelMapper.class, () -> namespacePluginRelMapper);
         context.registerBean("mockInstanceInfoReportEventPublisher", InstanceInfoReportEventPublisher.class, () -> publisher);
         context.registerBean("mockRegistrationFencingGuard", RegistrationFencingGuard.class, () -> registrationFencingGuard);
