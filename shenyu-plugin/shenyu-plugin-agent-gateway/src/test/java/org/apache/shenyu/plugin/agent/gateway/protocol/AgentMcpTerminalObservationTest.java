@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.plugin.agent.gateway.protocol;
 
+import com.fasterxml.jackson.databind.node.IntNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
@@ -634,6 +636,58 @@ class AgentMcpTerminalObservationTest {
         observation.failure(new IllegalStateException(), null);
         observation.finish(SignalType.ON_COMPLETE, 200);
         assertEquals("original", observer.only(Outcome.CANCELLED).getSubject());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"write", "upstream", "timeout", "cancel"})
+    void progressFailureRecordsOneTerminalAndNeverResubscribes(final String ending) {
+        Recording observer = new Recording();
+        AtomicInteger calls = new AtomicInteger();
+        AtomicBoolean cancelled = new AtomicBoolean();
+        AtomicReference<AgentMcpProgress> channel = new AtomicReference<>();
+        Sinks.One<ObjectNode> upstream = Sinks.one();
+        AgentMcpDispatcher dispatcher = mock(AgentMcpDispatcher.class);
+        when(dispatcher.dispatch(any(), any())).thenReturn(Mono.deferContextual(context -> {
+            calls.incrementAndGet();
+            channel.set(context.get(AgentMcpProgress.class));
+            return upstream.asMono().doOnCancel(() -> cancelled.set(true));
+        }));
+        AgentMcpHttpHandler handler = new AgentMcpHttpHandler(dispatcher, identity(), null, observer);
+        MockServerWebExchange exchange = MockServerWebExchange.from(builder("tools/call")
+                .body(body("tools/call").replace("\"_meta\":{", "\"_meta\":{\"progressToken\":1,")));
+        if ("write".equals(ending)) {
+            exchange.getResponse().setWriteHandler(buffers -> buffers.next().doOnNext(DataBufferUtils::release)
+                    .then(Mono.error(new IllegalStateException("writer closed"))));
+        }
+        AgentGatewayMcpConfig rule = AgentGatewayMcpConfig.parse(JsonParser.parseString("""
+                {"allowedTools":["read"],"progressTools":["read"],"responseMode":"sse","timeoutMs":1000}
+                """), true);
+        var run = StepVerifier.withVirtualTime(() -> handler.handle(exchange, rule, traffic, 1))
+                .then(() -> channel.get().publish(IntNode.valueOf(1), null));
+        Outcome outcome;
+        switch (ending) {
+            case "cancel" -> {
+                run.thenCancel().verify();
+                outcome = Outcome.CANCELLED;
+            }
+            case "timeout" -> {
+                run.thenAwait(Duration.ofSeconds(2)).expectError().verify();
+                outcome = Outcome.TIMEOUT;
+            }
+            case "upstream" -> {
+                run.then(() -> assertEquals(Sinks.EmitResult.OK, upstream.tryEmitError(new IllegalStateException("upstream terminated")))).expectError().verify();
+                outcome = Outcome.SERVER_ERROR;
+            }
+            default -> {
+                run.expectError().verify();
+                outcome = Outcome.SERVER_ERROR;
+            }
+        }
+        observer.only(outcome);
+        assertEquals(1, calls.get());
+        if (!"upstream".equals(ending)) {
+            assertTrue(cancelled.get());
+        }
     }
 
     private AgentMcpHttpHandler handler(final Mono<JsonObject> action, final AgentMcpSecurityResolver resolver, final AgentMcpTerminalObserver observer) {

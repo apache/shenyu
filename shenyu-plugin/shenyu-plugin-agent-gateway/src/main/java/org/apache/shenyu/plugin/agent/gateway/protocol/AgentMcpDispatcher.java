@@ -167,6 +167,9 @@ public final class AgentMcpDispatcher {
             }
             return route(request, context).contextWrite(reactorContext -> reactorContext.put(AgentMcpExecutionContext.class, context));
         }).onErrorMap(error -> {
+            if (error instanceof AgentMcpProgress.UnsupportedProfileException) {
+                return failure(request, HttpStatus.BAD_REQUEST.value(), AgentMcpProgress.INVALID_PARAMS, "Progress requires a native remote tool");
+            }
             if (error instanceof AgentIdentityDelegationException delegation) {
                 return delegationFailure(request, delegation);
             }
@@ -301,7 +304,8 @@ public final class AgentMcpDispatcher {
             case "tools/list":
                 return Mono.fromSupplier(() -> list(request, context));
             case "tools/call":
-                return call(request, context);
+                return Mono.deferContextual(subscriber -> subscriber.hasKey(AgentMcpProgress.class)
+                        ? Mono.error(failure(request, HttpStatus.BAD_REQUEST.value(), AgentMcpProgress.INVALID_PARAMS, "Progress requires a native remote tool")) : call(request, context));
             default:
                 return Mono.error(failure(request, 404, -32601, "Method not found"));
         }

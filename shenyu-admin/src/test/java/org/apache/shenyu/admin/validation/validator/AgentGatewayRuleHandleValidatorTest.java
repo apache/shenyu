@@ -31,6 +31,16 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 public final class AgentGatewayRuleHandleValidatorTest {
 
     @Test
+    void shouldOnlyEnableProgressOnExplicitSseTools() {
+        String handle = """
+                {"trafficType":"mcp","mcp":{"allowedTools":["remote.read"],"progressTools":["%s"],"responseMode":"%s"}}
+                """;
+        assertDoesNotThrow(() -> AgentGatewayRuleHandleValidator.validate(handle.formatted("remote.read", "sse")));
+        assertThrows(ShenyuAdminException.class, () -> AgentGatewayRuleHandleValidator.validate(handle.formatted("remote.read", "json")));
+        assertThrows(ShenyuAdminException.class, () -> AgentGatewayRuleHandleValidator.validate(handle.formatted("remote.other", "sse")));
+    }
+
+    @Test
     public void testValidHandles() {
         assertDoesNotThrow(() -> AgentGatewayRuleHandleValidator.validate("{\"trafficType\":\"LLM\"}"));
         assertDoesNotThrow(() -> AgentGatewayRuleHandleValidator.validate("{\"trafficType\":\"LLM\",\"responseRequestId\":false}"));

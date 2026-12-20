@@ -90,6 +90,11 @@ final class RemoteMcpHttpSupport {
 
     Mono<HttpResponse<byte[]>> post(final HttpRequest.Builder builder, final ObjectNode message, final McpTransportContext context,
                                     final Function<byte[], HttpRequest.BodyPublisher> publisher) {
+        return post(builder, message, context, publisher, ignored -> new BoundedBody(BYTE_LIMIT));
+    }
+
+    Mono<HttpResponse<byte[]>> post(final HttpRequest.Builder builder, final ObjectNode message, final McpTransportContext context,
+                                    final Function<byte[], HttpRequest.BodyPublisher> publisher, final HttpResponse.BodyHandler<byte[]> handler) {
         Instant deadline = context.get("deadline") instanceof Instant value ? value : Instant.now().plus(DEFAULT_REQUEST_TIMEOUT);
         Duration budget = Duration.between(Instant.now(), deadline);
         if (budget.isNegative() || budget.isZero()) {
@@ -112,7 +117,7 @@ final class RemoteMcpHttpSupport {
                 if (inFlight.size() >= MAX_IN_FLIGHT) {
                     return Mono.error(new IllegalStateException("Client concurrency limit"));
                 }
-                future = http.sendAsync(request, ignored -> new BoundedBody(BYTE_LIMIT));
+                future = http.sendAsync(request, handler);
                 inFlight.add(future);
             }
             return requestSignal(future).timeout(budget).doFinally(ignored -> {
@@ -222,6 +227,24 @@ final class RemoteMcpHttpSupport {
             throw new IllegalArgumentException("Missing final SSE response");
         }
         return result;
+    }
+
+    static ObjectNode progressEnvelope(final byte[] frame, final boolean first) {
+        try {
+            String block = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(frame)).toString();
+            if (!block.isEmpty() && block.charAt(0) == BYTE_ORDER_MARK) {
+                if (!first) {
+                    throw new IllegalArgumentException("Unexpected byte order mark inside progress stream");
+                }
+                block = block.substring(1);
+            }
+            if (Objects.isNull(eventData(block, true, true))) {
+                return null;
+            }
+            return decodeEnvelope(frame, "text/event-stream", true);
+        } catch (CharacterCodingException error) {
+            throw new IllegalArgumentException("Invalid upstream progress encoding");
+        }
     }
 
     private static String eventData(final String block, final boolean terminated, final boolean requireMessageEvent) {
