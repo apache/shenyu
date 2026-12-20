@@ -26,6 +26,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.AgentGatewayHttpToolConfig;
+import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.plugin.agent.gateway.AgentGatewayConstants;
 import org.apache.shenyu.plugin.agent.gateway.delegation.AgentHttpIdentityDelegator;
 import org.apache.shenyu.plugin.agent.gateway.delegation.AgentIdentityDelegationException;
@@ -57,6 +58,7 @@ import org.springframework.web.server.ServerWebExchangeDecorator;
 import org.springframework.web.server.WebSession;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.util.context.ContextView;
 
 import java.io.IOException;
 import java.net.URI;
@@ -120,7 +122,7 @@ public final class AgentHttpToolExecutor implements AgentHttpToolInvoker {
      * @return bounded tool result
      */
     public Mono<JsonObject> invoke(final AgentGatewayHttpToolConfig.Tool tool, final AgentToolInvocation invocation, final BooleanSupplier currentPolicy) {
-        return Mono.defer(() -> {
+        return Mono.deferContextual(view -> {
             boolean delegated = tool.getIdentityDelegation().isPresent();
             if (delegated && Objects.isNull(identityDelegator)) {
                 return Mono.error(new AgentIdentityDelegationException(Reason.UNCONFIGURED));
@@ -137,13 +139,13 @@ public final class AgentHttpToolExecutor implements AgentHttpToolInvoker {
             }
             URI target = URI.create("http://localhost" + path);
             if (!delegated) {
-                return dispatch(tool, target, body, null).timeout(remaining);
+                return dispatch(tool, target, body, null, view).timeout(remaining);
             }
             return resolveCredential(tool, invocation, currentPolicy)
                     .flatMap(credential -> {
                         DelegatedHttpRoute route = new DelegatedHttpRoute(tool, credential, invocation.getDeadline(), currentPolicy);
                         route.checkValidity();
-                        return dispatch(tool, target, body, route);
+                        return dispatch(tool, target, body, route, view);
                     }).timeout(remaining.compareTo(MAX_TIMER_DURATION) > 0 ? MAX_TIMER_DURATION : remaining,
                             Mono.error(() -> new AgentIdentityDelegationException(Reason.DEADLINE_EXCEEDED)));
         });
@@ -161,7 +163,8 @@ public final class AgentHttpToolExecutor implements AgentHttpToolInvoker {
                 .onErrorMap(error -> !(error instanceof AgentIdentityDelegationException), error -> new AgentIdentityDelegationException(Reason.KEY_UNAVAILABLE));
     }
 
-    private Mono<JsonObject> dispatch(final AgentGatewayHttpToolConfig.Tool tool, final URI target, final byte[] body, final DelegatedHttpRoute route) {
+    private Mono<JsonObject> dispatch(final AgentGatewayHttpToolConfig.Tool tool, final URI target, final byte[] body,
+                                      final DelegatedHttpRoute route, final ContextView view) {
         CapturedResponse response = new CapturedResponse(origin.getResponse().bufferFactory(), maxResponseBytes);
         ShenyuContext context = new ShenyuContext();
         context.setRpcType("http");
@@ -173,6 +176,10 @@ public final class AgentHttpToolExecutor implements AgentHttpToolInvoker {
         ServerHttpRequest base = privateRequest(target, tool.getMethod(), body.length, route);
         ChildExchange child = new ChildExchange(origin, new ToolRequest(base, body, response.bufferFactory()), response);
         child.getAttributes().put(Constants.CONTEXT, context);
+        AgentRequestContext parent = parentContext(origin, view);
+        if (Objects.nonNull(parent)) {
+            child.getAttributes().put(AgentRequestContext.EXCHANGE_ATTRIBUTE, parent);
+        }
         child.getAttributes().put(AgentGatewayConstants.HTTP_TOOL_CALL_ATTRIBUTE, true);
         child.getAttributes().put("MCP_TOOL_CALL", true);
         if (Objects.isNull(route)) {
@@ -181,6 +188,17 @@ public final class AgentHttpToolExecutor implements AgentHttpToolInvoker {
         child.getAttributes().put(HttpToolDispatchGuard.ATTRIBUTE, route);
         return chain.fork(route).execute(route.protect(child)).then(Mono.fromCallable(response::result))
                 .contextWrite(contextView -> contextView.put(HttpToolDispatchGuard.class, route));
+    }
+
+    private AgentRequestContext parentContext(final ServerWebExchange origin, final ContextView view) {
+        // Agent Gateway installs the MCP parent context in the Reactor context; the AI request id
+        // plugin installs its context in exchange attributes for the LLM path.
+        Object subscribed = view.getOrDefault(AgentRequestContext.REACTOR_KEY, null);
+        if (subscribed instanceof AgentRequestContext context) {
+            return context;
+        }
+        Object attributed = origin.getAttribute(AgentRequestContext.EXCHANGE_ATTRIBUTE);
+        return attributed instanceof AgentRequestContext context ? context : null;
     }
 
     private ServerHttpRequest privateRequest(final URI target, final String method, final int length, final DelegatedHttpRoute route) {

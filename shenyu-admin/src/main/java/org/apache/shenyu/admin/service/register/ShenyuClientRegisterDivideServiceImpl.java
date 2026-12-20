@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.service.register;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.admin.config.properties.DivideRegistrationProperties;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.model.entity.MetaDataDO;
 import org.apache.shenyu.admin.model.entity.SelectorDO;
@@ -37,6 +38,7 @@ import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.PluginNameAdapter;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 import org.apache.shenyu.register.common.dto.URIRegisterDTO;
+import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
 
 import java.util.Collections;
@@ -51,6 +53,9 @@ import java.util.stream.Collectors;
 @Service
 public class ShenyuClientRegisterDivideServiceImpl extends AbstractContextPathRegisterService {
 
+    @Resource
+    private DivideRegistrationProperties divideRegistrationProperties;
+
     @Override
     public String rpcType() {
         return RpcTypeEnum.HTTP.getName();
@@ -63,7 +68,10 @@ public class ShenyuClientRegisterDivideServiceImpl extends AbstractContextPathRe
 
     @Override
     protected String ruleHandler() {
-        return new DivideRuleHandle().toJson();
+        DivideRuleHandle ruleHandle = DivideRuleHandle.newInstance();
+        ruleHandle.setRetry(divideRegistrationProperties.getRetry());
+        ruleHandle.setTimeout(divideRegistrationProperties.getTimeout());
+        return ruleHandle.toJson();
     }
 
     @Override

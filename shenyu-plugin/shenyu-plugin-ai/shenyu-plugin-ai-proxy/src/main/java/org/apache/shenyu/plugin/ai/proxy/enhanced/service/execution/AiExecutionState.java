@@ -21,13 +21,13 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiRoutedCall;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.structured.AiStructuredOutputSession;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiTransportException;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.util.Objects;
-import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -97,19 +97,33 @@ public record AiExecutionState(
 
         private final AtomicInteger attemptIndex = new AtomicInteger();
 
-        private final String invocationId = UUID.randomUUID().toString();
+        private final String invocationId;
 
         private final RequestDeadline requestDeadline;
+
+        private final AiRoutedCall routedCall;
 
         private final AiRequestObservation observation;
 
         public AttemptLifecycle(final RequestDeadline requestDeadline, final AiRequestObservation observation) {
+            this(requestDeadline, observation, null);
+        }
+
+        public AttemptLifecycle(final RequestDeadline requestDeadline, final AiRequestObservation observation, final AiRoutedCall routedCall) {
+            this.routedCall = routedCall;
             this.requestDeadline = Objects.requireNonNull(requestDeadline, "requestDeadline must not be null");
             this.observation = Objects.requireNonNull(observation, "observation must not be null");
+            // Attempt events share the installed logical request id, so retries and fallbacks
+            // stay correlated with the response header and audit events.
+            this.invocationId = observation.getContext().getRequestId();
         }
 
         public int nextAttemptIndex() {
             return attemptIndex.getAndIncrement();
+        }
+
+        public AiRoutedCall routedCall() {
+            return routedCall;
         }
 
         public String invocationId() {
