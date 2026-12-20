@@ -35,10 +35,12 @@ import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
@@ -57,6 +59,46 @@ public class OpenApiUtilsTest {
         ResponseType returnType = OpenApiUtils.parseReturnType(method);
         assertThat(returnType.getType(), is("array"));
         assertThat(returnType.getRefs(), nullValue());
+    }
+
+    @Test
+    void testParseReturnTypeEndsWhereATypeVariableResolvesToItself() throws Exception {
+        Method method = LinkedNodeService.class.getMethod("linkedNode");
+        ResponseType returnType = OpenApiUtils.parseReturnType(method);
+
+        assertThat(returnType.getType(), is("object"));
+        assertThat(field(returnType, "value").getType(), is("string"));
+        assertThat(field(returnType, "name").getType(), is("string"));
+        // like every recursive structure, the chain of nodes ends with an object that has no fields
+        assertThat(linksUntilTheEnd(returnType), is(6));
+    }
+
+    @Test
+    void testGenerateRpcRequestDocParametersEndsWhereABoundNamesTheVariable() throws Exception {
+        Method method = MenuTreeService.class.getMethod("move", MenuTree.class);
+        List<Parameter> parameters = OpenApiUtils.generateRpcRequestDocParameters(method);
+
+        assertThat(parameters, hasSize(1));
+        Parameter parameter = parameters.get(0);
+        assertThat(parameter.getType(), is("object"));
+        assertThat(parameter.getRefs().stream().filter(ref -> "parent".equals(ref.getName())).findFirst().orElseThrow().getType(), is("object"));
+        assertThat(parameter.getRefs().stream().filter(ref -> "children".equals(ref.getName())).findFirst().orElseThrow().getType(), is("array"));
+        assertThat(parameter.getRefs().stream().filter(ref -> "label".equals(ref.getName())).findFirst().orElseThrow().getType(), is("string"));
+    }
+
+    private static ResponseType field(final ResponseType type, final String name) {
+        return type.getRefs().stream().filter(ref -> name.equals(ref.getName())).findFirst().orElseThrow();
+    }
+
+    private static int linksUntilTheEnd(final ResponseType root) {
+        int links = 0;
+        ResponseType node = root;
+        while (Objects.nonNull(node.getRefs())) {
+            node = field(node, "next");
+            links++;
+            assertThat(links, lessThan(100));
+        }
+        return links;
     }
 
     @Test
@@ -591,6 +633,46 @@ public class OpenApiUtilsTest {
         }
 
         public void deleteById(final String id) {
+        }
+    }
+
+    /**
+     * A node which is linked to nodes of the same element type. Its type variable resolves to itself.
+     */
+    public static class LinkedNode<T> {
+
+        private T value;
+
+        private LinkedNode<T> next;
+
+        private String name;
+    }
+
+    public static class LinkedNodeService {
+
+        public LinkedNode<String> linkedNode() {
+            return null;
+        }
+    }
+
+    /**
+     * A tree whose nodes are of the type of the subclass, as a menu or a region tree is.
+     */
+    public static class BaseTree<T extends BaseTree<T>> {
+
+        private T parent;
+
+        private List<T> children;
+    }
+
+    public static class MenuTree extends BaseTree<MenuTree> {
+
+        private String label;
+    }
+
+    public static class MenuTreeService {
+
+        public void move(final MenuTree node) {
         }
     }
 }
