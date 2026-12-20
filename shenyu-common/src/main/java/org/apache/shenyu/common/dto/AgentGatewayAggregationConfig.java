@@ -147,9 +147,11 @@ public record AgentGatewayAggregationConfig(String revision,
             }
             List<Server> servers = new ArrayList<>();
             for (JsonNode server : aggregation.get(SERVERS_FIELD)) {
-                fields(server, Set.of("name", "endpoint", "credentialRef", "credentialVersion"));
+                fields(server, Set.of("name", "endpoint", "credentialRef", "credentialVersion"),
+                        Set.of("name", "endpoint", "credentialRef", "credentialVersion", "protocolProfile"));
                 servers.add(new Server(text(server, "name"), URI.create(text(server, "endpoint")),
-                        text(server, "credentialRef"), text(server, "credentialVersion")));
+                        text(server, "credentialRef"), text(server, "credentialVersion"),
+                        server.has("protocolProfile") ? ProtocolProfile.parse(text(server, "protocolProfile")) : ProtocolProfile.LEGACY_2025_06_18));
             }
             int concurrency = DEFAULT_REFRESH_CONCURRENCY;
             if (aggregation.has(REFRESH_CONCURRENCY_FIELD)) {
@@ -239,10 +241,46 @@ public record AgentGatewayAggregationConfig(String revision,
         return node.get(field).textValue();
     }
 
+    /** Outbound wire contract selected by the operator for one MCP server. */
+    public enum ProtocolProfile {
+        LEGACY_2025_06_18("legacy-2025-06-18", "2025-06-18"),
+        NATIVE_2026_07_28("native-2026-07-28", "2026-07-28");
+
+        private final String id;
+
+        private final String version;
+
+        ProtocolProfile(final String id, final String version) {
+            this.id = id;
+            this.version = version;
+        }
+
+        public String id() {
+            return id;
+        }
+
+        public String version() {
+            return version;
+        }
+
+        public static ProtocolProfile parse(final String value) {
+            for (ProtocolProfile profile : values()) {
+                if (profile.id.equals(value)) {
+                    return profile;
+                }
+            }
+            throw new IllegalArgumentException("Unknown MCP protocol profile");
+        }
+    }
+
     /** A remote target reference, containing no bearer token. */
-    public record Server(String name, URI endpoint, String credentialRef, String credentialVersion) {
+    public record Server(String name, URI endpoint, String credentialRef, String credentialVersion, ProtocolProfile protocolProfile) {
+        public Server(final String name, final URI endpoint, final String credentialRef, final String credentialVersion) {
+            this(name, endpoint, credentialRef, credentialVersion, ProtocolProfile.LEGACY_2025_06_18);
+        }
+
         public Server {
-            if (Objects.isNull(name) || !name.matches(SERVER_NAME_PATTERN)) {
+            if (Objects.isNull(protocolProfile) || Objects.isNull(name) || !name.matches(SERVER_NAME_PATTERN)) {
                 throw new IllegalArgumentException("Invalid MCP Server target");
             }
             validateEndpoint(endpoint);
