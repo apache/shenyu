@@ -126,7 +126,8 @@ public class ScaleRlueController {
      */
     @PutMapping
     public ShenyuAdminResult updateRule(@Valid @RequestBody final ScaleRuleDTO scaleRuleDTO) {
-        if (!scaleRuleMapper.existed(scaleRuleDTO.getId())) {
+        // the statement behind existed() answers null for an id which matches no row, not false
+        if (!Boolean.TRUE.equals(scaleRuleMapper.existed(scaleRuleDTO.getId()))) {
             throw new ShenyuAdminException("scale rule is not existed");
         }
         return ShenyuAdminResult.success(ShenyuResultMessage.UPDATE_SUCCESS, scaleRuleService.createOrUpdate(scaleRuleDTO));

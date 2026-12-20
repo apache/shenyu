@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -55,6 +56,11 @@ public final class UpstreamCircuitBreaker {
      * Exchange attribute marking an exclusive, single-attempt recovery probe.
      */
     public static final String HALF_OPEN_PROBE = "shenyu.upstreamCircuitBreaker.halfOpenProbe";
+
+    /**
+     * Whether the primary failure was a local rejection, present only after a primary error during failover.
+     */
+    public static final String INITIAL_FAILOVER_LOCAL_REJECTION = "shenyu.upstreamCircuitBreaker.initialFailoverLocalRejection";
 
     /**
      * The default number of consecutive failures before the breaker opens.
@@ -265,11 +271,14 @@ public final class UpstreamCircuitBreaker {
         this.breakers.keySet().removeIf(key -> key.startsWith(prefix) && !activeKeys.contains(key));
     }
 
-    private static boolean isLocalReject(final Throwable error) {
-        // classified by the explicit marker type, not by status: a 408 mapped by the
-        // retry strategy from an exhausted upstream timeout is an upstream failure and
-        // must keep counting toward the breaker
-        return error instanceof ShenyuLocalRejectException;
+    /**
+     * Whether an attempt was rejected by the gateway before contacting the upstream.
+     * @param error the attempt failure
+     * @return true for explicitly marked gateway rejections
+     */
+    public static boolean isLocalReject(final Throwable error) {
+        // A 408 from an exhausted upstream timeout still counts as a failure.
+        return error instanceof ShenyuLocalRejectException || LocalPoolRejectionException.isLocalRejection(error);
     }
 
     /**
@@ -281,6 +290,19 @@ public final class UpstreamCircuitBreaker {
      * @return the wrapped call
      */
     public <T> Mono<T> trackOutcome(final Mono<T> source, final String key) {
+        return trackOutcome(source, key, () -> null);
+    }
+
+    /**
+     * Track an outcome using the primary attempt's rejection status when failover ran.
+     *
+     * @param <T> source element type
+     * @param source the upstream call, including any failover
+     * @param key the primary breaker key
+     * @param initialLocalRejection whether the primary was rejected locally, or null when it did not fail over
+     * @return the wrapped call
+     */
+    public <T> Mono<T> trackOutcome(final Mono<T> source, final String key, final Supplier<Boolean> initialLocalRejection) {
         return Mono.defer(() -> {
             CircuitBreakerState initial = breakers.get(key);
             long generation = Objects.isNull(initial) ? 0 : initial.getGeneration();
@@ -293,21 +315,12 @@ public final class UpstreamCircuitBreaker {
                         if (signal != SignalType.ON_COMPLETE && signal != SignalType.ON_ERROR) {
                             return;
                         }
-                        if (localReject.get()) {
+                        final Boolean primaryRejected = initialLocalRejection.get();
+                        // The standby may end differently from the primary attempt.
+                        if (Objects.isNull(primaryRejected) ? localReject.get() : primaryRejected) {
                             return;
                         }
-                        CircuitBreakerState current = breakers.get(key);
-                        if (Objects.isNull(initial)) {
-                            if (Objects.isNull(current) && signal == SignalType.ON_ERROR) {
-                                current = breakers.computeIfAbsent(key,
-                                        ignored -> new CircuitBreakerState(failureThreshold, halfOpenWaitMillis));
-                            }
-                        } else if (current != initial) {
-                            return;
-                        }
-                        if (Objects.nonNull(current)) {
-                            current.recordOrdinaryOutcome(generation, signal);
-                        }
+                        recordOrdinaryOutcome(key, initial, generation, signal);
                     });
         });
     }
@@ -344,6 +357,21 @@ public final class UpstreamCircuitBreaker {
         }
         synchronized (state) {
             return INSTANCE.new HalfOpenProbe(key, state, state.generation).recordOutcome(source);
+        }
+    }
+
+    private void recordOrdinaryOutcome(final String key, final CircuitBreakerState initial, final long generation, final SignalType signal) {
+        CircuitBreakerState current = breakers.get(key);
+        if (Objects.isNull(initial)) {
+            if (Objects.isNull(current) && signal == SignalType.ON_ERROR) {
+                current = breakers.computeIfAbsent(key,
+                        ignored -> new CircuitBreakerState(failureThreshold, halfOpenWaitMillis));
+            }
+        } else if (current != initial) {
+            return;
+        }
+        if (Objects.nonNull(current)) {
+            current.recordOrdinaryOutcome(generation, signal);
         }
     }
 
@@ -530,6 +558,7 @@ public final class UpstreamCircuitBreaker {
                 if (signal == SignalType.ON_COMPLETE) {
                     recordSuccess();
                 } else if (signal == SignalType.ON_ERROR || signal == SignalType.CANCEL) {
+                    // A failed or cancelled upstream attempt leaves recovery unconfirmed.
                     open();
                 }
             }

@@ -87,6 +87,8 @@ public interface AgentInvocationAuditConsumer {
      */
     private static String optionalPrefix(final AgentInvocationAuditEvent event) {
         final StringBuilder prefix = new StringBuilder();
+        event.getModelRoute().ifPresent(route -> prefix.append("logicalModel=").append(route.alias())
+                .append(" modelTarget=").append(route.targetId()).append(" modelRoutingRevision=").append(route.revision()).append(' '));
         event.getRetryCount().ifPresent(count -> prefix.append("retryCount=").append(count).append(' '));
         event.getTiming().ifPresent(timing -> {
             if (Objects.nonNull(timing.headersMillis())) {
@@ -97,6 +99,11 @@ public interface AgentInvocationAuditConsumer {
             }
         });
         event.getDownstreamFlushMillis().ifPresent(value -> prefix.append("downstreamFlushMs=").append(value).append(' '));
+        event.getBudgetFacts().ifPresent(facts -> {
+            if (Objects.nonNull(facts.timeoutBudgetMillis())) {
+                prefix.append("timeoutBudgetMs=").append(facts.timeoutBudgetMillis()).append(' ');
+            }
+        });
         return prefix.toString().stripTrailing();
     }
 

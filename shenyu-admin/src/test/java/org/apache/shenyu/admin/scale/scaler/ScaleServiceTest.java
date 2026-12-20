@@ -23,6 +23,7 @@ import org.apache.shenyu.admin.scale.collector.PrometheusMetricsProvider;
 import org.apache.shenyu.admin.scale.collector.provider.MetricData;
 import org.apache.shenyu.admin.scale.config.ScaleControllerMode;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
+import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery;
 import org.apache.shenyu.admin.scale.monitor.observer.ScaleObserver;
 import org.apache.shenyu.admin.scale.monitor.subject.MetricsMonitor;
 import org.apache.shenyu.admin.scale.monitor.subject.cache.ScaleRuleCache;
@@ -532,7 +533,8 @@ public final class ScaleServiceTest {
 
         final PrometheusMetricsProvider provider = mock(PrometheusMetricsProvider.class);
         final ScaleObserver realObserver = new ScaleObserver(kubernetesScaler, new ScaleRuleEvaluator(), props);
-        final MetricsMonitor realMonitor = new MetricsMonitor(provider, ruleCache, List.of(realObserver), props);
+        final MetricsMonitor realMonitor = new MetricsMonitor(
+                provider, ruleCache, List.of(realObserver), props, mock(DeploymentPodDiscovery.class));
         final ScaleService wiredService = new ScaleService(
                 realMonitor, schedulerManager, policyCache, props, kubernetesScaler, clock);
         policyCache.initialize(List.of(policy("3", 1, 0)));

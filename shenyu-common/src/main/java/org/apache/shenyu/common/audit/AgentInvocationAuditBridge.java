@@ -48,7 +48,7 @@ public final class AgentInvocationAuditBridge {
                 safely(() -> emit(audit, event.context(), event.outcome().name(), event.httpStatus(), AgentInvocationAuditEvent.logical()
                         .httpStatus(event.httpStatus()).elapsedMillis(event.elapsedMillis())
                         .usage(event.usage()).usageTotals(event.usageTotals()).retryCount(event.retryCount())
-                        .downstreamFlushMillis(event.downstreamFlushMillis())));
+                        .downstreamFlushMillis(event.downstreamFlushMillis()).budgetFacts(event.budgetFacts())));
                 if (Objects.nonNull(existing)) {
                     safely(() -> existing.record(event));
                 }
@@ -60,7 +60,8 @@ public final class AgentInvocationAuditBridge {
                         .httpStatus(event.httpStatus()).elapsedMillis(event.elapsedMillis())
                         .provider(event.provider()).clientProtocol(event.clientProtocol()).targetProtocol(event.targetProtocol())
                         .requestedModel(event.requestedModel()).resolvedModel(event.resolvedModel()).usage(event.usage())
-                        .timing(event.timing()).fallbackFacts(event.fallbackFacts())));
+                        .timing(event.timing()).fallbackFacts(event.fallbackFacts())
+                        .budgetFacts(event.budgetFacts())));
                 if (Objects.nonNull(existing)) {
                     safely(() -> existing.recordAttempt(event));
                 }
@@ -113,11 +114,19 @@ public final class AgentInvocationAuditBridge {
                              final String outcome, final Integer status, final AgentInvocationAuditEvent.Builder builder) {
         sink.record(builder.requestId(context.getRequestId()).tenant(context.getTenant()).subject(context.getSubject()).apiKeyId(context.getApiKeyId())
                 .selectorId(context.getSelectorId()).ruleId(context.getRuleId()).target(auditTarget(context.getTarget()))
+                .modelRoute(auditRoute(context.getModelRoute()))
                 .configurationVersion(configurationVersion(context)).policyVersion(policyVersion(context))
                 .decision(decision(outcome))
                 .outcome(auditOutcome(outcome))
                 .reason(reason(outcome, status))
                 .build());
+    }
+
+    private static AgentRequestContext.ModelRoute auditRoute(final AgentRequestContext.ModelRoute route) {
+        if (Objects.isNull(route) || route.revision() <= 0) {
+            return null;
+        }
+        return Objects.nonNull(auditTarget(route.alias())) && Objects.nonNull(auditTarget(route.targetId())) ? route : null;
     }
 
     private static String configurationVersion(final AgentRequestContext context) {

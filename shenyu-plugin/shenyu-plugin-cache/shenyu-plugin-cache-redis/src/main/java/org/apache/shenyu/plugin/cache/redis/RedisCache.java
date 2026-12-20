@@ -23,8 +23,10 @@ import org.apache.shenyu.infra.redis.serializer.ShenyuRedisSerializationContext;
 import org.apache.shenyu.plugin.cache.ICache;
 import org.springframework.data.redis.connection.ReactiveRedisConnection;
 import org.springframework.data.redis.connection.ReactiveRedisConnectionFactory;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.ReactiveRedisTemplate;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.time.Duration;
 import java.util.Objects;
@@ -36,9 +38,19 @@ public final class RedisCache implements ICache {
 
     private final ReactiveRedisTemplate<String, byte[]> redisTemplate;
 
+    private final LettuceConnectionFactory factory;
+
     public RedisCache(final RedisConfigProperties redisConfigProperties) {
-        this.redisTemplate = new ReactiveRedisTemplate<>(new RedisConnectionFactory(redisConfigProperties).getLettuceConnectionFactory(),
-                ShenyuRedisSerializationContext.bytesSerializationContext());
+        factory = new RedisConnectionFactory(redisConfigProperties).getLettuceConnectionFactory();
+        boolean prepared = false;
+        try {
+            redisTemplate = new ReactiveRedisTemplate<>(factory, ShenyuRedisSerializationContext.bytesSerializationContext());
+            prepared = true;
+        } finally {
+            if (!prepared) {
+                factory.destroy();
+            }
+        }
     }
 
     /**
@@ -71,6 +83,26 @@ public final class RedisCache implements ICache {
     @Override
     public Mono<byte[]> getData(final String key) {
         return this.redisTemplate.opsForValue().get(key);
+    }
+
+    /**
+     * Check the effective connection and credentials before admitting traffic to a leased candidate.
+     * @param timeout maximum validation time
+     */
+    public void validate(final Duration timeout) {
+        ReactiveRedisConnectionFactory connectionFactory = factory;
+        String reply = Mono.usingWhen(Mono.fromSupplier(connectionFactory::getReactiveConnection), ReactiveRedisConnection::ping,
+                ReactiveRedisConnection::closeLater).subscribeOn(Schedulers.boundedElastic()).block(timeout);
+        if (!"PONG".equals(reply)) {
+            throw new IllegalStateException("Redis candidate failed validation");
+        }
+    }
+
+    /**
+     * Dispose the owning factory and propagate failures so the lease pool can account for uncertain resources.
+     */
+    public void closeManaged() {
+        factory.destroy();
     }
 
     /**

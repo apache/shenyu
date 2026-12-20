@@ -49,6 +49,7 @@ import org.apache.shenyu.admin.model.vo.AppAuthVO;
 import org.apache.shenyu.admin.model.vo.AuthParamVO;
 import org.apache.shenyu.admin.model.vo.AuthPathVO;
 import org.apache.shenyu.admin.service.AppAuthService;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.transfer.AppAuthTransfer;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.AdminConstants;
@@ -83,6 +84,8 @@ public class AppAuthServiceImpl implements AppAuthService {
 
     private static final Logger LOG = LoggerFactory.getLogger(AppAuthServiceImpl.class);
 
+    private static final String EDIT_PERMISSION = "system:authen:edit";
+
     private final AppAuthMapper appAuthMapper;
 
     private final ApplicationEventPublisher eventPublisher;
@@ -93,16 +96,20 @@ public class AppAuthServiceImpl implements AppAuthService {
 
     private final AppAuthRequestMapper appAuthRequestMapper;
 
+    private final NamespacePermissionResolver namespacePermissionResolver;
+
     public AppAuthServiceImpl(final AppAuthMapper appAuthMapper,
                               final ApplicationEventPublisher eventPublisher,
                               final AuthParamMapper authParamMapper,
                               final AuthPathMapper authPathMapper,
-                              final AppAuthRequestMapper appAuthRequestMapper) {
+                              final AppAuthRequestMapper appAuthRequestMapper,
+                              final NamespacePermissionResolver namespacePermissionResolver) {
         this.appAuthMapper = appAuthMapper;
         this.eventPublisher = eventPublisher;
         this.authParamMapper = authParamMapper;
         this.authPathMapper = authPathMapper;
         this.appAuthRequestMapper = appAuthRequestMapper;
+        this.namespacePermissionResolver = namespacePermissionResolver;
     }
 
     @Override
@@ -162,6 +169,13 @@ public class AppAuthServiceImpl implements AppAuthService {
         if (Objects.isNull(appAuthDO)) {
             return ShenyuAdminResult.error(ShenyuResultMessage.APPKEY_NOT_EXIST_ERROR);
         }
+        AuthParamDO authParamDO = authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName());
+        boolean replacesAppParam = Objects.nonNull(authParamDO) && Objects.nonNull(authApplyDTO.getAppParam())
+                && !Objects.equals(authParamDO.getAppParam(), authApplyDTO.getAppParam());
+        if (replacesAppParam) {
+            // replacing a stored parameter is an edit, checked before any write in the namespace the auth is stored in
+            namespacePermissionResolver.requirePermission(appAuthDO.getNamespaceId(), EDIT_PERMISSION);
+        }
         appAuthDO.setUserId(authApplyDTO.getUserId());
         appAuthDO.setPhone(authApplyDTO.getPhone());
         appAuthDO.setExtInfo(authApplyDTO.getExtInfo());
@@ -170,10 +184,11 @@ public class AppAuthServiceImpl implements AppAuthService {
         }
         appAuthMapper.updateSelective(appAuthDO);
 
-        AuthParamDO authParamDO = authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName());
         if (Objects.isNull(authParamDO)) {
-            // save authParam
             authParamMapper.save(AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), authApplyDTO.getAppParam()));
+        } else if (replacesAppParam) {
+            authParamDO.setAppParam(authApplyDTO.getAppParam());
+            authParamMapper.update(authParamDO);
         }
 
         if (Boolean.TRUE.equals(authApplyDTO.getOpen())) {
@@ -189,8 +204,7 @@ public class AppAuthServiceImpl implements AppAuthService {
             authPathMapper.batchSave(collect);
         }
 
-        // publish create Event of APP_AUTH
-        eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.APP_AUTH, DataEventTypeEnum.CREATE,
+        eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.APP_AUTH, DataEventTypeEnum.UPDATE,
                 Collections.singletonList(buildByEntity(appAuthDO))));
 
         return ShenyuAdminResult.success(ShenyuResultMessage.UPDATE_SUCCESS);
