@@ -110,12 +110,12 @@ public final class DataRefreshFactory {
     }
 
     /**
-     * Whether a rule snapshot may have changed subscriber state without completing successfully.
+     * Delay polling while a rule snapshot is pending or needs to be retried.
      *
-     * @return true if the next poll must request the current rules
+     * @return the delay in seconds, or zero when no rule recovery is needed
      */
-    public boolean isRuleRecoveryRequired() {
-        return ((RuleDataRefresh) ENUM_MAP.get(ConfigGroupEnum.RULE)).isRecoveryRequired();
+    public int ruleRecoveryDelaySeconds() {
+        return ((RuleDataRefresh) ENUM_MAP.get(ConfigGroupEnum.RULE)).recoveryDelaySeconds();
     }
 
     /**

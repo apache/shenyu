@@ -244,11 +244,14 @@ public final class RuleDataRefreshTest {
         final JsonObject newer = snapshot("newer", 3, List.of(rule("newer")));
         assertFalse(refresh.refresh(newer));
         assertThat(refresh.cacheConfigData().getMd5(), is("original"));
+        assertThat(refresh.recoveryDelaySeconds(), is(5));
         first.completeExceptionally(new IllegalStateException("deferred failure"));
         assertThat(refresh.cacheConfigData().getMd5(), is("original"));
         assertFalse(refresh.refresh(empty));
         verify(subscriber, times(2)).applyRuleDataSnapshot(namespace, List.of());
+        assertThat(refresh.recoveryDelaySeconds(), is(10));
         second.complete(null);
+        assertThat(refresh.recoveryDelaySeconds(), is(0));
         assertThat(refresh.cacheConfigData().getMd5(), is("empty"));
         assertFalse(refresh.refresh(empty));
         assertTrue(refresh.refresh(newer));

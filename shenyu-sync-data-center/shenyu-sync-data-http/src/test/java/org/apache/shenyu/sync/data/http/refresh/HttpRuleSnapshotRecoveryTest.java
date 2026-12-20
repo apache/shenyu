@@ -23,6 +23,7 @@ import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 import org.apache.shenyu.common.config.ShenyuConfig;
+import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.common.utils.SystemInfoUtils;
@@ -45,8 +46,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
@@ -84,7 +87,40 @@ final class HttpRuleSnapshotRecoveryTest {
                 assertEquals(List.of("0,0", "0,0"), advertised);
                 verify(subscriber, times(3)).applyRuleDataSnapshot(anyString(), anyList());
                 assertEquals("selectors-3", AbstractDataRefresh.GROUP_CACHE.get(ConfigGroupEnum.SELECTOR).getMd5());
-                delay.verify(() -> ThreadUtils.sleep(TimeUnit.SECONDS, 5), times(3));
+                delay.verify(() -> ThreadUtils.sleep(TimeUnit.SECONDS, 5));
+                delay.verify(() -> ThreadUtils.sleep(TimeUnit.SECONDS, 10));
+                delay.verify(() -> ThreadUtils.sleep(TimeUnit.SECONDS, 20));
+                delay.verifyNoMoreInteractions();
+            } finally {
+                service.close();
+            }
+        }
+    }
+
+    @Test
+    void capsBackoffForPermanentlyRejectedRowAndResetsOnChangeOrSuccess() throws Exception {
+        doAnswer(invocation -> {
+            final List<RuleData> rows = invocation.getArgument(1);
+            if (rows.stream().anyMatch(row -> "broken".equals(row.getId()))) {
+                InitialSyncApplication.reportFailure(new IllegalArgumentException("invalid rule"));
+            }
+            return null;
+        }).when(subscriber).applyRuleDataSnapshot(anyString(), anyList());
+        final List<Integer> sleeps = new ArrayList<>();
+        try (MockedStatic<ThreadUtils> delay = mockStatic(ThreadUtils.class)) {
+            delay.when(() -> ThreadUtils.sleep(eq(TimeUnit.SECONDS), anyInt())).thenAnswer(invocation -> {
+                sleeps.add(invocation.getArgument(1));
+                return null;
+            });
+            final List<String> digests = List.of("bad", "bad", "bad", "bad", "bad", "bad", "changed", "changed", "good", "changed");
+            final HttpSyncDataService service = service(digests);
+            try {
+                for (int i = 1; i < digests.size(); i++) {
+                    poll(service);
+                }
+                assertEquals(List.of(5, 10, 20, 40, 60, 60, 5, 10, 5), sleeps);
+                assertEquals(List.of("0,0", "0,0", "0,0", "0,0", "0,0", "0,0", "0,0", "0,0", "good,1"), advertised);
+                verify(subscriber, times(digests.size())).applyRuleDataSnapshot(anyString(), anyList());
             } finally {
                 service.close();
             }
@@ -132,10 +168,11 @@ final class HttpRuleSnapshotRecoveryTest {
             }
             final int number = digests.size() - remaining.size() + 1;
             final String digest = remaining.remove(0);
+            final String rows = "good".equals(digest) ? "[]" : "[{\"id\":\"broken\",\"selectorId\":\"s\",\"pluginName\":\"divide\"}]";
             return response("""
-                    {"data":{"RULE":{"md5":"%s","lastModifyTime":%d,"data":[]},
+                    {"data":{"RULE":{"md5":"%s","lastModifyTime":%d,"data":%s},
                              "SELECTOR":{"md5":"selectors-%d","lastModifyTime":%d,"data":[]}}}
-                    """.formatted(digest, "good".equals(digest) ? 1 : 2, number, number));
+                    """.formatted(digest, "good".equals(digest) ? 1 : 2, rows, number, number));
         });
         final HttpConfig config = new HttpConfig();
         config.setUrl(SERVER);

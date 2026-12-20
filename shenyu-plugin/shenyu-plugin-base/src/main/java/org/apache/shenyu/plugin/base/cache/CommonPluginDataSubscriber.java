@@ -434,16 +434,34 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
             return runCallback(propagateHandlerFailures, data, removal);
         }
         // Track just this row so one rejected cleanup does not retain every stale rule.
-        final CompletableFuture<Void> completion = InitialSyncApplication.observe(() -> runGuarded(data, removal));
-        if (completion.isDone()) {
-            return !completion.isCompletedExceptionally();
+        final CompletableFuture<Void> completion = InitialSyncApplication.observe(() -> {
+            try {
+                removal.run();
+            } catch (Exception failure) {
+                // Wait for work registered before the throw and report the row once at completion.
+                InitialSyncApplication.reportFailure(failure);
+            }
+        });
+        if (completion.isDone() && !completion.isCompletedExceptionally()) {
+            return true;
         }
         // Keep the row discoverable for retry until both the handler and cache cleanup finish.
-        InitialSyncApplication.register(completion.thenRun(() -> {
-            BaseDataCache.getInstance().removeRuleDataIfCurrent(data);
-            invalidateRuleMatchCacheByPlugins(Set.of(data.getPluginName()));
+        InitialSyncApplication.register(completion.thenRun(() -> finishRuleRemoval(data)).whenComplete((ignored, failure) -> {
+            if (Objects.nonNull(failure)) {
+                LOG.error("Snapshot removal failed for rule {} in selector {}", data.getId(), data.getSelectorId(), failure);
+            }
         }));
         return false;
+    }
+
+    private void finishRuleRemoval(final RuleData data) {
+        BaseDataCache.getInstance().removeRuleDataIfCurrent(data);
+        final String pluginName = data.getPluginName();
+        if (StringUtils.isBlank(pluginName)) {
+            invalidateDanglingRuleMatchCache(List.of(), List.of(data));
+        } else {
+            invalidateRuleMatchCacheByPlugins(Set.of(pluginName));
+        }
     }
 
     private <T> Set<String> scopeKeys(final List<T> dataList, final Function<T, String> keyOf) {
@@ -765,7 +783,11 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
                 throw new IllegalStateException("Initial configuration application failed", e);
             }
             InitialSyncApplication.reportFailure(e);
-            LOG.error("Snapshot handler failed for {}", data.getClass().getSimpleName(), e);
+            if (data instanceof RuleData rule) {
+                LOG.error("Snapshot handler failed for rule {} in selector {}", rule.getId(), rule.getSelectorId(), e);
+            } else {
+                LOG.error("Snapshot handler failed for {}", data.getClass().getSimpleName(), e);
+            }
             return false;
         }
     }

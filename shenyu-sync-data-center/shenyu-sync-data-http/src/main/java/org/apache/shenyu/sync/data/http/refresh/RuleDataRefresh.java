@@ -40,6 +40,10 @@ public class RuleDataRefresh extends AbstractDataRefresh<RuleData> {
 
     private static final Logger LOG = LoggerFactory.getLogger(RuleDataRefresh.class);
 
+    private static final int INITIAL_RETRY_SECONDS = 5;
+
+    private static final int MAX_RETRY_SECONDS = 60;
+
     private final PluginDataSubscriber pluginDataSubscriber;
 
     private final String namespaceId;
@@ -49,7 +53,10 @@ public class RuleDataRefresh extends AbstractDataRefresh<RuleData> {
 
     private volatile ConfigData<RuleData> appliedConfig;
 
-    private volatile boolean incomplete;
+    // Zero once applied. Polls during an in-flight attempt share the same delay.
+    private volatile int recoveryDelaySeconds;
+
+    private String attemptedDigest;
 
     private boolean applying;
 
@@ -81,16 +88,18 @@ public class RuleDataRefresh extends AbstractDataRefresh<RuleData> {
             }
             // Even a rejected snapshot can already have changed some rows in the subscriber.
             applying = true;
-            incomplete = true;
+            recoveryDelaySeconds = recoveryDelaySeconds > 0 && Objects.equals(attemptedDigest, result.getMd5())
+                    ? Math.min(MAX_RETRY_SECONDS, recoveryDelaySeconds * 2) : INITIAL_RETRY_SECONDS;
+            attemptedDigest = result.getMd5();
             InitialSyncApplication.observe(() -> applySnapshot(result.getData()))
                     .whenComplete((ignored, failure) -> completeSnapshot(result, failure));
-            return !incomplete;
+            return recoveryDelaySeconds == 0;
         }
     }
 
     private boolean shouldApply(final ConfigData<RuleData> result) {
         // Replay the last good digest too if a partial update needs repair. Admin clocks can differ.
-        return incomplete || Objects.isNull(appliedConfig) || !Objects.equals(appliedConfig.getMd5(), result.getMd5());
+        return recoveryDelaySeconds > 0 || Objects.isNull(appliedConfig) || !Objects.equals(appliedConfig.getMd5(), result.getMd5());
     }
 
     private void applySnapshot(final List<RuleData> data) {
@@ -106,18 +115,25 @@ public class RuleDataRefresh extends AbstractDataRefresh<RuleData> {
         synchronized (applicationLock) {
             applying = false;
             if (Objects.nonNull(failure)) {
-                LOG.warn("HTTP rule snapshot application failed, requesting another snapshot", failure);
+                LOG.warn("HTTP rule snapshot application failed, retry delay is {} seconds", recoveryDelaySeconds, failure);
                 return;
             }
             appliedConfig = result;
-            incomplete = false;
+            recoveryDelaySeconds = 0;
+            attemptedDigest = null;
         }
     }
 
-    boolean isRecoveryRequired() {
-        return incomplete;
+    int recoveryDelaySeconds() {
+        return recoveryDelaySeconds;
     }
 
+    /**
+     * Each RULE subscriber acknowledges its own completed application, so a shared group cache
+     * could advertise another subscriber's digest before this one has applied it.
+     *
+     * @return the last successfully applied snapshot, or null until the first application succeeds
+     */
     @Override
     public ConfigData<?> cacheConfigData() {
         return appliedConfig;

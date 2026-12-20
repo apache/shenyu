@@ -81,7 +81,10 @@ public class HttpSyncDataService implements SyncDataService {
 
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
 
-    // Admin expects a digest and a timestamp for every group. This cannot match an applied MD5.
+    private static final int UNCHANGED_POLL_DELAY_SECONDS = 5;
+
+    // Older Admin versions already compare digest,timestamp. "0" cannot match an MD5 and
+    // timestamp zero allows redelivery even if Admin rolled back to an older snapshot.
     private static final String UNAPPLIED_RULE_VERSION = "0,0";
 
     private ExecutorService executor;
@@ -222,11 +225,12 @@ public class HttpSyncDataService implements SyncDataService {
         // update local cache
         boolean updated = this.updateCacheWithJson(json);
         // A successful update to another group must not bypass the retry delay for failed rules.
-        if (updated && !(factory.isRuleRecoveryRequired() && Arrays.asList(groups).contains(ConfigGroupEnum.RULE))) {
+        final int retryDelay = Arrays.asList(groups).contains(ConfigGroupEnum.RULE) ? factory.ruleRecoveryDelaySeconds() : 0;
+        if (updated && retryDelay == 0) {
             return;
         }
         LOG.info("Configuration from [{}] was unchanged or not fully applied, delaying the next poll", server);
-        ThreadUtils.sleep(TimeUnit.SECONDS, 5);
+        ThreadUtils.sleep(TimeUnit.SECONDS, retryDelay > 0 ? retryDelay : UNCHANGED_POLL_DELAY_SECONDS);
     }
 
 
@@ -246,7 +250,7 @@ public class HttpSyncDataService implements SyncDataService {
         MultiValueMap<String, String> params = new LinkedMultiValueMap<>(8);
         for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
             // The server may already have rolled back to the last good digest.
-            if (group == ConfigGroupEnum.RULE && factory.isRuleRecoveryRequired()) {
+            if (group == ConfigGroupEnum.RULE && factory.ruleRecoveryDelaySeconds() > 0) {
                 params.put(group.name(), Lists.newArrayList(UNAPPLIED_RULE_VERSION));
                 continue;
             }

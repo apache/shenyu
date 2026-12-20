@@ -1002,6 +1002,35 @@ public final class CommonPluginDataSubscriberTest {
     }
 
     @Test
+    public void testDeferredRemovalSweepsMatchCacheWhenRuleLosesPluginName() {
+        final RuleMatchCache ruleConfig = new RuleMatchCache();
+        ruleConfig.getCache().setEnabled(true);
+        commonPluginDataSubscriber = new CommonPluginDataSubscriber(List.of(handler), eventPublisher, new SelectorMatchCache(), ruleConfig);
+        final RuleData stale = RuleData.builder().id("old").selectorId("s").pluginName("divide").namespaceId("ns").sort(1).build();
+        baseDataCache.cacheRuleData(stale);
+        final CompletableFuture<Void> removal = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            InitialSyncApplication.register(removal);
+            return null;
+        }).when(handler).removeRule(stale);
+
+        final CompletableFuture<Void> result = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applyRuleDataSnapshot("ns", List.of()));
+        assertFalse(result.isDone());
+        // A match can be cached again while the stale row is still visible.
+        final MatchDataCache matches = MatchDataCache.getInstance();
+        matches.cacheRuleData("/old", RuleData.builder().id("old").selectorId("s").pluginName("divide").build(), 100, 100);
+        assertNotNull(matches.obtainRuleData("divide", "/old"));
+        stale.setPluginName(null);
+        removal.complete(null);
+
+        assertTrue(result.isDone());
+        assertFalse(result.isCompletedExceptionally());
+        assertNull(baseDataCache.obtainRuleData("s"));
+        assertNull(matches.obtainRuleData("divide", "/old"));
+    }
+
+    @Test
     public void testLateRemovalCannotEvictReplacementWithSameId() {
         final RuleData old = RuleData.builder().id("r").selectorId("s").pluginName("divide").namespaceId("ns").sort(1).build();
         final RuleData replacement = RuleData.builder().id("r").selectorId("s").pluginName("divide").namespaceId("ns").sort(2).build();
@@ -1406,6 +1435,19 @@ public final class CommonPluginDataSubscriberTest {
         commonPluginDataSubscriber.applyRuleDataSnapshot("namespace-a", List.of());
 
         assertNull(matches.obtainRuleData("divide", "/dangle"));
+    }
+
+    @Test
+    public void testObservedRemovalAcceptsRuleWithoutPluginName() {
+        final RuleData stale = RuleData.builder().id("old").selectorId("s").namespaceId("ns").sort(1).build();
+        baseDataCache.cacheRuleData(stale);
+
+        final CompletableFuture<Void> result = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applyRuleDataSnapshot("ns", List.of()));
+
+        assertTrue(result.isDone());
+        assertFalse(result.isCompletedExceptionally());
+        assertNull(baseDataCache.obtainRuleData("s"));
     }
 
     @Test
