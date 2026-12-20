@@ -17,27 +17,37 @@
 
 package org.apache.shenyu.plugin.logging.kafka.kafka;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import net.jpountz.lz4.LZ4Factory;
 import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.plugin.logging.common.entity.ShenyuRequestLog;
 import org.apache.shenyu.plugin.logging.kafka.client.KafkaLogCollectClient;
 import org.apache.shenyu.plugin.logging.kafka.config.KafkaLogCollectConfig;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedConstruction;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -84,6 +94,66 @@ public class KafkaLogCollectClientTest {
             Assertions.assertFalse(kafkaLogCollectClient.initClient0(globalLogConfig));
             verify(construction.constructed().get(0)).close();
             verify(construction.constructed().get(0), never()).send(any());
+        }
+    }
+
+    @Test
+    public void testPlainRecordSerializesLogOnce() {
+        ShenyuRequestLog log = spy(shenyuRequestLog);
+        String value = sendRecord(log, "none");
+        verify(log).getRequestHeader();
+        Assertions.assertEquals(JsonUtils.toJson(shenyuRequestLog), value);
+    }
+
+    @Test
+    public void testPlainRecordRecoversFromTransientHeaderFailure() {
+        AtomicInteger reads = new AtomicInteger();
+        shenyuRequestLog.setRequestHeader(() -> {
+            if (reads.incrementAndGet() == 1) {
+                throw new IllegalStateException("temporary header failure");
+            }
+            return "recovered";
+        });
+        String value = sendRecord(shenyuRequestLog, "");
+        Assertions.assertEquals("recovered", JsonUtils.toJsonNode(value).path("requestHeader").asText());
+        Assertions.assertEquals(2, reads.get());
+    }
+
+    @Test
+    public void testPlainRecordRetriesPersistentFailureOnlyOnce() {
+        AtomicInteger reads = new AtomicInteger();
+        shenyuRequestLog.setResponseHeader(() -> {
+            reads.incrementAndGet();
+            throw new IllegalStateException("persistent header failure");
+        });
+        Assertions.assertEquals(Constants.EMPTY_JSON, sendRecord(shenyuRequestLog, null));
+        Assertions.assertEquals(2, reads.get());
+    }
+
+    @Test
+    public void testLz4RecordPreservesUtf8Log() throws IOException {
+        shenyuRequestLog.setRequestBody("café");
+        byte[] expected = JsonUtils.toJson(shenyuRequestLog).getBytes(StandardCharsets.UTF_8);
+        JsonNode envelope = JsonUtils.toJsonNode(sendRecord(shenyuRequestLog, " lz4 "));
+        Assertions.assertEquals(expected.length, envelope.get("length").asInt());
+        byte[] compressed = envelope.get("compressedData").binaryValue();
+        Assertions.assertArrayEquals(expected, LZ4Factory.fastestInstance().fastDecompressor().decompress(compressed, expected.length));
+    }
+
+    private String sendRecord(final ShenyuRequestLog log, final String compression) {
+        KafkaLogCollectConfig.KafkaLogConfig previous = KafkaLogCollectConfig.INSTANCE.getKafkaLogConfig();
+        try (MockedConstruction<KafkaProducer> construction = mockConstruction(KafkaProducer.class)) {
+            globalLogConfig.setCompressAlg(compression);
+            KafkaLogCollectConfig.INSTANCE.setKafkaLogConfig(globalLogConfig);
+            Assertions.assertTrue(kafkaLogCollectClient.initClient0(globalLogConfig));
+            kafkaLogCollectClient.consume0(Collections.singletonList(log));
+            ArgumentCaptor<ProducerRecord<String, String>> record = ArgumentCaptor.captor();
+            verify(construction.constructed().get(0)).send(record.capture(), any());
+            Assertions.assertEquals(globalLogConfig.getTopic(), record.getValue().topic());
+            return record.getValue().value();
+        } finally {
+            KafkaLogCollectConfig.INSTANCE.setKafkaLogConfig(previous);
+            kafkaLogCollectClient.close0();
         }
     }
 
