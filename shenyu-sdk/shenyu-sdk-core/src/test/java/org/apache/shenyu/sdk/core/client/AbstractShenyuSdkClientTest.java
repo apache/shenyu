@@ -25,6 +25,7 @@ import org.apache.shenyu.sdk.core.ShenyuResponse;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.util.Collections;
@@ -63,6 +64,18 @@ public class AbstractShenyuSdkClientTest {
         }
         if (fromRegistry) {
             verify(repository).selectInstances("gateway");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {" 127.0.0.1:9195 ", " http://127.0.0.1:9195 ", " , 127.0.0.1:9195 , "})
+    void testExecuteWithWhitespaceInLocalServerList(final String servers) throws IOException {
+        RegisterConfig config = new RegisterConfig("local", servers, new Properties());
+        ShenyuRequest request = ShenyuRequest.create(ShenyuRequest.HttpMethod.GET, "http://original.invalid/health",
+                Collections.emptyMap(), null, "gateway", null);
+        try (TestShenyuSdkClient client = new TestShenyuSdkClient()) {
+            client.init(config, Collections.emptyList(), null);
+            assertEquals("http://127.0.0.1:9195/health", client.execute(request).getRequest().getUrl());
         }
     }
 

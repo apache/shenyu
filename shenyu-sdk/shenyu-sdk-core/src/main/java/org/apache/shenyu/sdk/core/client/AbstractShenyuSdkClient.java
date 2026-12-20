@@ -150,7 +150,10 @@ public abstract class AbstractShenyuSdkClient implements ShenyuSdkClient {
         // all addresses of registry
         final List<Upstream> upstreams;
         if (Objects.isNull(registerRepository)) {
-            List<String> serverList = Arrays.asList(registerConfig.getServerLists().split(","));
+            List<String> serverList = Arrays.stream(Objects.toString(registerConfig.getServerLists(), "").split(","))
+                    .map(String::trim)
+                    .filter(address -> !address.isEmpty())
+                    .collect(Collectors.toList());
             if (serverList.isEmpty()) {
                 throw new ShenyuException("illegal param, serverLists configuration required if registerType equals local.");
             }
