@@ -72,13 +72,25 @@ public class PluginDataRefresh extends AbstractDataRefresh<PluginData> {
         return GROUP_CACHE.get(ConfigGroupEnum.PLUGIN);
     }
 
-    synchronized boolean refresh(final JsonObject groups, final String namespaceId) {
-        if (Objects.isNull(namespaceId)) {
-            return refresh(groups);
-        }
+    boolean refresh(final JsonObject groups, final String namespaceId) {
         JsonObject group = convert(groups);
-        if (Objects.isNull(group)) {
-            return false;
+        // The factory visits every refresher. Only responses carrying PLUGIN need to wait for its callbacks.
+        return Objects.nonNull(group) && applyPluginGroup(groups, group, namespaceId);
+    }
+
+    @Override
+    protected void refresh(final List<PluginData> data) {
+        pluginDataSubscriber.refreshPluginDataAll(data);
+        if (CollectionUtils.isEmpty(data)) {
+            LOG.info("clear all plugin data cache");
+            return;
+        }
+        data.forEach(pluginDataSubscriber::onSubscribe);
+    }
+
+    private synchronized boolean applyPluginGroup(final JsonObject groups, final JsonObject group, final String namespaceId) {
+        if (Objects.isNull(namespaceId)) {
+            return super.refresh(groups);
         }
         ConfigData<PluginData> desired = fromJson(group);
         PluginDataSubscriber.verifyPluginNamespaces(namespaceId, desired.getData());
@@ -98,16 +110,6 @@ public class PluginDataRefresh extends AbstractDataRefresh<PluginData> {
             });
         }
         return true;
-    }
-
-    @Override
-    protected void refresh(final List<PluginData> data) {
-        pluginDataSubscriber.refreshPluginDataAll();
-        if (CollectionUtils.isEmpty(data)) {
-            LOG.info("clear all plugin data cache");
-            return;
-        }
-        data.forEach(pluginDataSubscriber::onSubscribe);
     }
 
     private void apply(final PluginData row) {

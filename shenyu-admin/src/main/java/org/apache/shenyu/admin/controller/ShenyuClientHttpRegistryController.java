@@ -21,6 +21,7 @@ import jakarta.annotation.Resource;
 
 import org.apache.shenyu.admin.model.vo.NamespaceVO;
 import org.apache.shenyu.admin.register.ShenyuClientServerRegisterPublisher;
+import org.apache.shenyu.admin.register.UriRegistrationValidator;
 import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.service.NamespaceService;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
@@ -31,11 +32,13 @@ import org.apache.shenyu.register.common.dto.McpToolsRegisterDTO;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 import org.apache.shenyu.register.common.dto.URIRegisterDTO;
 import org.apache.shenyu.register.common.protocol.RegistrationProtocol;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseBody;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Objects;
 
@@ -84,10 +87,17 @@ public class ShenyuClientHttpRegistryController {
     @PostMapping(RegistrationProtocol.URI_PATH)
     @ResponseBody
     public String registerURI(@RequestBody final URIRegisterDTO uriRegisterDTO) {
+        return publishUriEvent(uriRegisterDTO);
+    }
+
+    private String publishUriEvent(final URIRegisterDTO uriRegisterDTO) {
         if (Objects.isNull(uriRegisterDTO.getNamespaceId())) {
             uriRegisterDTO.setNamespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID);
         }
         machineAccessPolicy.requireRegister(uriRegisterDTO.getNamespaceId());
+        if (!UriRegistrationValidator.hasValidReadinessProbe(uriRegisterDTO)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid readiness capability");
+        }
         if (Objects.nonNull(registrationFencingGuard)) {
             registrationFencingGuard.assertLegacyUriWriteByAddress(uriRegisterDTO.getNamespaceId(), uriRegisterDTO.getHost(), uriRegisterDTO.getPort());
         }
@@ -153,15 +163,7 @@ public class ShenyuClientHttpRegistryController {
     @PostMapping(RegistrationProtocol.OFFLINE_PATH)
     @ResponseBody
     public String offline(@RequestBody final URIRegisterDTO offlineDTO) {
-        if (Objects.isNull(offlineDTO.getNamespaceId())) {
-            offlineDTO.setNamespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID);
-        }
-        machineAccessPolicy.requireRegister(offlineDTO.getNamespaceId());
-        if (Objects.nonNull(registrationFencingGuard)) {
-            registrationFencingGuard.assertLegacyUriWriteByAddress(offlineDTO.getNamespaceId(), offlineDTO.getHost(), offlineDTO.getPort());
-        }
-        publisher.publish(offlineDTO);
-        return RegistrationProtocol.SUCCESS;
+        return publishUriEvent(offlineDTO);
     }
 
     public void checkClientNamespaceExist(final String namespaceId) {

@@ -100,6 +100,23 @@ class RegistrationProtocolCompatibilityTest {
     }
 
     @ParameterizedTest
+    @MethodSource("readinessRequests")
+    void acceptsReadinessDeclarationAndRejectsInvalidInputBeforeEnqueue(final String fixture, final String path) throws Exception {
+        ObjectNode body = (ObjectNode) mapper.readTree(fixture(fixture));
+        body.putObject("readinessProbe").put("type", "HTTP").put("method", "GET").put("path", "/readyz").put("expectedStatus", "200");
+        mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsBytes(body)))
+                .andExpect(status().isOk()).andExpect(content().string(RegistrationProtocol.SUCCESS));
+        ArgumentCaptor<DataTypeParent> published = ArgumentCaptor.forClass(DataTypeParent.class);
+        verify(publisher).publish(published.capture());
+        assertEquals(body.get("readinessProbe"), mapper.valueToTree(published.getValue()).get("readinessProbe"));
+        body.putObject("readinessProbe").put("type", "unsupported");
+        mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsBytes(body)))
+                .andExpect(status().isBadRequest());
+        verify(machineAccessPolicy, Mockito.times(2)).requireRegister(Constants.SYS_DEFAULT_NAMESPACE_ID);
+        Mockito.verifyNoMoreInteractions(publisher);
+    }
+
+    @ParameterizedTest
     @MethodSource("acceptedRequests")
     void acceptsV1Fixtures(final String fixture, final String path, final String version, final boolean unknownFields) throws Exception {
         ObjectNode expected = (ObjectNode) mapper.readTree(fixture(fixture));
@@ -164,6 +181,10 @@ class RegistrationProtocolCompatibilityTest {
         assertFalse(captured.getValue().getAddPrefixed());
         assertEquals(0, captured.getValue().getTimeMillis());
         assertEquals(Constants.SYS_DEFAULT_NAMESPACE_ID, captured.getValue().getNamespaceId());
+    }
+
+    private static Stream<String[]> readinessRequests() {
+        return fixtures().filter(entry -> RegistrationProtocol.URI_PATH.equals(entry[1]) || RegistrationProtocol.OFFLINE_PATH.equals(entry[1]));
     }
 
     private static Stream<Arguments> acceptedRequests() {

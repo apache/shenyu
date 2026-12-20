@@ -27,6 +27,7 @@ import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.PluginHandlerEventEnum;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
@@ -479,6 +480,16 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
 
     @Override
     public void refreshPluginDataAll() {
+        refreshPluginDataAll(List.of());
+    }
+
+    @Override
+    public void refreshPluginDataAll(final List<PluginData> retained) {
+        String divide = PluginEnum.DIVIDE.getName();
+        PluginData applied = BaseDataCache.getInstance().obtainPluginData(divide);
+        if (Objects.nonNull(applied) && (Objects.isNull(retained) || retained.stream().noneMatch(plugin -> divide.equals(plugin.getName())))) {
+            Optional.ofNullable(handlerMap.get(divide)).ifPresent(handler -> handler.removePlugin(applied));
+        }
         BaseDataCache.getInstance().cleanPluginData();
     }
     
@@ -558,6 +569,10 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
                         .ifPresent(data -> removeCacheData(classData));
             }
         } catch (Exception e) {
+            if (classData instanceof PluginData plugin && PluginEnum.DIVIDE.getName().equals(plugin.getName())) {
+                reportDivideConfigurationFailure(dataType);
+                return false;
+            }
             if (InitialSyncApplication.isActive()) {
                 throw new IllegalStateException("Initial configuration application failed", e);
             }
@@ -566,6 +581,14 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
             return !(e instanceof LifecycleException failure) || !Set.of(Reason.CAPACITY, Reason.BUSY, Reason.PREPARATION_FAILED).contains(failure.reason());
         }
         return true;
+    }
+
+    private void reportDivideConfigurationFailure(final DataEventTypeEnum dataType) {
+        // A rejected probe configuration or its handler exception may contain credentials.
+        if (InitialSyncApplication.isActive()) {
+            throw new IllegalStateException("Initial Divide plugin configuration application failed");
+        }
+        LOG.error("Failed to apply Divide plugin configuration for event {}", dataType);
     }
     
     /**

@@ -45,6 +45,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ConfigurationContractRegistryTest {
 
     @Test
+    void divideContractAcceptsExistingSettingsAndRejectsInvalidReadinessPolicies() {
+        ConfigurationContractRegistry registry = ConfigurationContractRegistry.shared();
+        assertEquals(ConfigurationValidation.Status.VALID, registry.validate("divide", ConfigurationScope.PLUGIN, "1", "{\"otherSetting\":true}").status());
+        ConfigurationValidation failed = registry.validate("divide", ConfigurationScope.PLUGIN, "1", "{\"readinessProbes\":{}}");
+        assertEquals(ConfigurationValidation.Status.INVALID, failed.status());
+        assertEquals("readinessProbes", failed.violations().get(0).path());
+    }
+
+    @Test
+    void rejectDividePolicyThatCannotAccumulateTwoSuccesses() {
+        String config = """
+                {"readinessProbes":[{"selectorId":"one","targets":["127.0.0.1:8080"],"probe":{"type":"TCP"},
+                "intervalMillis":1000,"freshnessMillis":1000,"successThreshold":2}]}
+                """;
+        ConfigurationValidation result = ConfigurationContractRegistry.shared().validate("divide", ConfigurationScope.PLUGIN, "1", config);
+        assertEquals(ConfigurationValidation.Status.INVALID, result.status());
+        assertEquals("readinessProbes", result.violations().get(0).path());
+    }
+
+    @Test
     void absentEnumerationIsOptional() {
         ConfigurationContract.Field shortForm = new ConfigurationContract.Field(STRING, false, false, null, null, false, null, null, null);
         assertEquals(List.of(), shortForm.values());

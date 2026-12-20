@@ -19,12 +19,17 @@ package org.apache.shenyu.common.utils;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ProxySelector;
 import java.net.ServerSocket;
+import java.net.Socket;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -75,6 +80,28 @@ public final class UpstreamCheckUtilsTest {
         assertNull(UpstreamCheckUtils.parseHostPort("[2001:db8::1]:notaport"));
         assertNull(UpstreamCheckUtils.parseHostPort("127.0.0.1:70000"));
         assertFalse(UpstreamCheckUtils.checkUrl("[2001:db8::1]:notaport"));
+    }
+
+    @Test
+    public void testProbeRejectsPortWithoutListener() throws IOException {
+        try (Socket reservedPort = new Socket()) {
+            // Keep the port reserved without listening so another process cannot claim it.
+            reservedPort.bind(new InetSocketAddress("127.0.0.1", 0));
+            assertFalse(UpstreamCheckUtils.checkUrl("127.0.0.1:" + reservedPort.getLocalPort()));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "http://", "https://"})
+    public void testProbeConnectsWithoutSendingApplicationData(final String scheme) throws IOException {
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            listener.setSoTimeout(5000);
+            assertTrue(UpstreamCheckUtils.checkUrl(scheme + "127.0.0.1:" + listener.getLocalPort()));
+            try (Socket connection = assertDoesNotThrow(listener::accept, "The TCP probe did not connect to the loopback listener")) {
+                connection.setSoTimeout(3000);
+                assertEquals(-1, connection.getInputStream().read());
+            }
+        }
     }
 
     @Test

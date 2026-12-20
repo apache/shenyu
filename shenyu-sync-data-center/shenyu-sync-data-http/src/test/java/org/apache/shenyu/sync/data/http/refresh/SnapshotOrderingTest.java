@@ -28,6 +28,7 @@ import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -66,6 +67,15 @@ public final class SnapshotOrderingTest {
     @ParameterizedTest
     @EnumSource(value = ConfigGroupEnum.class, names = {"RULE", "PLUGIN", "SELECTOR"})
     void testSerializesCallbacksWithinAGroupWithoutBlockingOtherGroups(final ConfigGroupEnum group) throws Exception {
+        verifySnapshotOrdering(group, null);
+    }
+
+    @Test
+    void legacyPluginDeliveryWaitsForScopedPluginApplicationWhileOtherGroupsProceed() throws Exception {
+        verifySnapshotOrdering(ConfigGroupEnum.PLUGIN, Constants.SYS_DEFAULT_NAMESPACE_ID);
+    }
+
+    private void verifySnapshotOrdering(final ConfigGroupEnum group, final String namespaceId) throws Exception {
         final PluginDataSubscriber subscriber = new PluginDataSubscriber() {
             @Override
             public void onSubscribe(final PluginData data) {
@@ -90,9 +100,9 @@ public final class SnapshotOrderingTest {
         final JsonObject unrelated = snapshot(other, "unrelated", 1, List.of());
         final ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
-            final Future<Boolean> first = executor.submit(() -> factory.executor(older));
+            final Future<Boolean> first = executor.submit(() -> factory.executor(older, namespaceId));
             assertTrue(applying.await(5, TimeUnit.SECONDS));
-            assertTrue(executor.submit(() -> factory.executor(unrelated)).get(2, TimeUnit.SECONDS));
+            assertTrue(executor.submit(() -> factory.executor(unrelated, namespaceId)).get(2, TimeUnit.SECONDS));
             final Future<Boolean> second = executor.submit(() -> {
                 started.countDown();
                 return factory.executor(newer);
