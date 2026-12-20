@@ -43,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -64,7 +65,9 @@ public final class KubernetesScalerTest {
         final DeploymentProperties deploymentProperties = new DeploymentProperties();
         deploymentProperties.setName(DEPLOY_NAME);
         deploymentProperties.setNamespace(DEPLOY_NAMESPACE);
-        kubernetesScaler = new KubernetesScaler(Optional.of(appsV1Api), deploymentProperties, adminScaleProperties());
+        final ActiveStreamsScaleDownGuard guard = mock(ActiveStreamsScaleDownGuard.class);
+        kubernetesScaler = new KubernetesScaler(
+                Optional.of(appsV1Api), deploymentProperties, adminScaleProperties(), guard);
     }
 
     /**
@@ -118,14 +121,16 @@ public final class KubernetesScalerTest {
      */
     @Test
     public void testScaleByNumWithoutClientIsSafeNoOp() {
-        final KubernetesScaler clientlessScaler = new KubernetesScaler(Optional.empty(), props(), adminScaleProperties());
+        final KubernetesScaler clientlessScaler = new KubernetesScaler(
+                Optional.empty(), props(), adminScaleProperties(), mock(ActiveStreamsScaleDownGuard.class));
 
         assertFalse(clientlessScaler.scaleByNum(3));
     }
 
     @Test
     public void testScaleByActionWithoutClientIsSafeNoOp() {
-        final KubernetesScaler clientlessScaler = new KubernetesScaler(Optional.empty(), props(), adminScaleProperties());
+        final KubernetesScaler clientlessScaler = new KubernetesScaler(
+                Optional.empty(), props(), adminScaleProperties(), mock(ActiveStreamsScaleDownGuard.class));
 
         assertDoesNotThrow(() -> clientlessScaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP)));
     }
