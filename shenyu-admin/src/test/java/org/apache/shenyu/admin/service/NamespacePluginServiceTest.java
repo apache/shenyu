@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.service;
 
+import org.apache.shenyu.admin.validation.validator.DivideProfileValidator;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
 import org.apache.shenyu.admin.mapper.PluginHandleMapper;
 import org.apache.shenyu.admin.mapper.PluginMapper;
@@ -53,6 +54,9 @@ public final class NamespacePluginServiceTest {
 
     @Mock
     private NamespacePluginRelMapper namespacePluginRelMapper;
+
+    @Mock
+    private DivideProfileValidator divideProfiles;
 
     @Mock
     private SelectorMapper selectorMapper;
@@ -98,6 +102,29 @@ public final class NamespacePluginServiceTest {
         Assertions.assertThrows(ShenyuAdminException.class, () -> namespacePluginService.update(dto));
         Mockito.verify(namespacePluginRelMapper, Mockito.never()).updateSelective(Mockito.any());
         Mockito.verifyNoInteractions(namespacePluginEventPublisher);
+    }
+
+    @Test
+    public void testCacheLeaseValidationPrecedesPersistenceAndPublication() {
+        NamespacePluginDTO dto = new NamespacePluginDTO();
+        dto.setId("cache-id");
+        dto.setNamespaceId("ns");
+        dto.setName("untrusted-name");
+        NamespacePluginVO stored = Mockito.mock(NamespacePluginVO.class);
+        Mockito.when(stored.getName()).thenReturn("cache");
+        Mockito.when(stored.getNamespaceId()).thenReturn("ns");
+        Mockito.when(namespacePluginRelMapper.selectById("cache-id")).thenReturn(stored);
+
+        dto.setConfig("{\"cacheType\":\"redis\",\"password\":\"test-value\",\"resourceLease\":null}");
+        ShenyuAdminException invalid = Assertions.assertThrows(ShenyuAdminException.class, () -> namespacePluginService.update(dto));
+        Assertions.assertFalse(invalid.getMessage().contains("test-value"));
+        Mockito.verify(namespacePluginRelMapper, Mockito.never()).updateSelective(Mockito.any());
+        Mockito.verifyNoInteractions(namespacePluginEventPublisher);
+
+        dto.setConfig("{\"cacheType\":\"redis\",\"url\":\"localhost:6379\",\"resourceLease\":{\"securityScope\":\"a\",\"credentialVersion\":\"none\"}}");
+        Mockito.when(namespacePluginRelMapper.updateSelective(Mockito.any())).thenReturn(1);
+        namespacePluginService.update(dto);
+        Mockito.verify(namespacePluginEventPublisher).onUpdated(stored, stored);
     }
 
     @Test

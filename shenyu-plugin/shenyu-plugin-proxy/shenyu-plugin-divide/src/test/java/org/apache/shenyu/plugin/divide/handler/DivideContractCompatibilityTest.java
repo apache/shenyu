@@ -64,7 +64,8 @@ class DivideContractCompatibilityTest {
             assertNotNull(active);
             if ("REPLACE".equals(action)) {
                 assertNotSame(previous, active);
-                assertEquals(GsonUtils.getInstance().toJson(CanaryConfigValidator.parseHandle(source)), GsonUtils.getInstance().toJson(active));
+                final DivideRuleHandle expected = source.isBlank() ? DivideRuleHandle.newInstance() : CanaryConfigValidator.parseHandle(source);
+                assertEquals(GsonUtils.getInstance().toJson(expected), GsonUtils.getInstance().toJson(active));
             } else {
                 assertSame(previous, active);
             }

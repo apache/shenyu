@@ -15,7 +15,7 @@
 #
 # id\tsharedStatus\tadminAccepted\tgatewayAction\tsource\tpath\tcode\tdictionaryName
 missing	VALID	true	RETAIN	@missing	-	-	-
-blank	VALID	true	THROW_RETAIN	@blank	-	-	-
+blank	VALID	true	REPLACE	@blank	-	-	-
 empty	VALID	true	REPLACE	{}	-	-	-
 literal-null	INVALID	false	REJECT_RETAIN	null	$	INVALID_TYPE	-
 malformed	INVALID	false	REJECT_RETAIN	{	$	INVALID_JSON	-

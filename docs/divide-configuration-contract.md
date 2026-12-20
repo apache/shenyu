@@ -93,7 +93,7 @@ Both failures use bounded field paths and codes; a missing binding is explicitly
 | --- | --- |
 | missing Java update value | no-op; previous typed handle remains |
 | blank Admin value | accepted legacy input |
-| blank gateway update | existing parse failure; previous typed handle remains |
+| blank gateway update | parsed as the default empty handle; replaces the previous typed handle |
 | malformed/invalid candidate | rejected before replacing the previous handle |
 | `{}` | parsed DTO defaults replace the previous handle |
 | `removeRule`, null or non-null handle | removes the cached typed handle and unregisters its label subsets; repeated removal is safe |

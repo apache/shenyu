@@ -22,6 +22,7 @@ import org.apache.shenyu.admin.scale.collector.PrometheusMetricsProvider;
 import org.apache.shenyu.admin.scale.collector.provider.MetricData;
 import org.apache.shenyu.admin.scale.config.ScaleControllerMode;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
+import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery;
 import org.apache.shenyu.admin.scale.monitor.subject.MetricsMonitor;
 import org.apache.shenyu.admin.scale.monitor.subject.cache.ScaleRuleCache;
 import org.apache.shenyu.admin.scale.scaler.KubernetesScaler;
@@ -84,7 +85,8 @@ public final class ScaleObserverGuardsTest {
         when(clock.instant()).thenAnswer(inv -> now);
 
         observer = new ScaleObserver(kubernetesScaler, new ScaleRuleEvaluator(), scaleProperties, clock);
-        monitor = new MetricsMonitor(metricsProvider, scaleRuleCache, List.of(observer), scaleProperties);
+        monitor = new MetricsMonitor(
+                metricsProvider, scaleRuleCache, List.of(observer), scaleProperties, mock(DeploymentPodDiscovery.class));
     }
 
     @Test

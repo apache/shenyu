@@ -171,7 +171,7 @@ class DiscoveryPayloadBenchmark {
         return GSON.fromList(GSON.toJson(envelope.getData()), DiscoverySyncData.class);
     }
 
-    private DiscoverySyncData snapshot(final int count, final int metadataBytes) {
+    static DiscoverySyncData snapshot(final int count, final int metadataBytes) {
         DiscoverySyncData data = new DiscoverySyncData();
         data.setSelectorId("1000000000000000001");
         data.setSelectorName("/orders/**");

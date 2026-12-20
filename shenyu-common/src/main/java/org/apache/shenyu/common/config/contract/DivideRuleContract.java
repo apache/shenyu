@@ -37,7 +37,7 @@ public final class DivideRuleContract implements ConfigurationContractProvider {
 
     private static final ConfigurationContract CONTRACT = new ConfigurationContract("divide", ConfigurationScope.RULE, "1", false,
             ConfigurationContract.UnknownFields.ALLOW, fields(),
-            Map.of("missingUpdate", "retain", "blankAdmin", "accepted legacy input", "blankGatewayUpdate", "parse failure; retain",
+            Map.of("missingUpdate", "retain", "blankAdmin", "accepted legacy input", "blankGatewayUpdate", "empty default handle replaces",
                     "invalidUpdate", "reject; retain", "remove", "any input removes the cached handle and unregisters label subsets",
                     "disable", "matching/lifecycle owned; no universal cache clearing", "defaults", "descriptive only; never persisted"));
 
@@ -48,7 +48,7 @@ public final class DivideRuleContract implements ConfigurationContractProvider {
 
     @Override
     public List<ConfigurationViolation> validateSemantic(final String source) {
-        // Admin historically permits blank handles; the gateway's parser still rejects blank updates.
+        // Admin historically permits blank handles; the gateway treats a blank update as the default empty handle.
         if (StringUtils.isBlank(source)) {
             return List.of();
         }

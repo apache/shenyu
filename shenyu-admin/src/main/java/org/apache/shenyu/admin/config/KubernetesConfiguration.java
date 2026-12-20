@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.config;
 
 import io.kubernetes.client.openapi.ApiClient;
 import io.kubernetes.client.openapi.apis.AppsV1Api;
+import io.kubernetes.client.openapi.apis.CoreV1Api;
 import io.kubernetes.client.util.Config;
 import org.apache.shenyu.admin.config.properties.DeploymentProperties;
 import org.apache.shenyu.admin.scale.config.ScaleControllerMode;
@@ -36,6 +37,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.Objects;
 
 /**
  * Spring configuration for Kubernetes scaling clients.
@@ -99,6 +101,23 @@ public class KubernetesConfiguration {
             logger.error("kubernetes apiClient create error", e);
         }
         return null;
+    }
+
+    /**
+     * kubernetes coreV1Api derived from {@link AppsV1Api} client configuration.
+     *
+     * @param appsV1ApiProvider optional AppsV1Api bean provider
+     * @return CoreV1Api, or {@code null} when AppsV1Api is unavailable (inherits ADMIN mode gate)
+     */
+    @Bean
+    @ConditionalOnMissingBean(CoreV1Api.class)
+    public CoreV1Api coreV1Api(final ObjectProvider<AppsV1Api> appsV1ApiProvider) {
+        // apiClient(...) returns null unless ScaleControllerMode is ADMIN, so CoreV1Api inherits the same gate.
+        AppsV1Api appsV1Api = appsV1ApiProvider.getIfAvailable();
+        if (Objects.isNull(appsV1Api) || Objects.isNull(appsV1Api.getApiClient())) {
+            return null;
+        }
+        return new CoreV1Api(appsV1Api.getApiClient());
     }
 
 }
