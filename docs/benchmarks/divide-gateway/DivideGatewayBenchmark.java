@@ -82,7 +82,7 @@ import java.util.function.Supplier;
 
 /** Standalone, loopback-only HTTP gateway benchmark. See README.md beside this file. */
 public final class DivideGatewayBenchmark {
-    private static final String SELECTOR = "gateway-benchmark";
+    public static final String SELECTOR = "gateway-benchmark";
     private static final String TENANT_HEADER = "X-Benchmark-Tenant";
     private static final boolean MIXED_CONDITIONS = Boolean.getBoolean("benchmark.mixedConditions");
     private static final String URI_MODE = System.getProperty("benchmark.uriMode", "exact");
@@ -166,6 +166,13 @@ public final class DivideGatewayBenchmark {
 
     private static void gateway(final Path upstreamFile, final Path ready, final int matchingRules, final boolean cacheEnabled) throws Exception {
         int[] ports = GSON.fromJson(Files.readString(upstreamFile), int[].class);
+        DisposableServer server = startGateway(ports, matchingRules, cacheEnabled);
+        THREADS.setThreadAllocatedMemoryEnabled(true);
+        Files.writeString(ready, Integer.toString(server.port()));
+        new CountDownLatch(1).await();
+    }
+
+    public static DisposableServer startGateway(final int[] ports, final int matchingRules, final boolean cacheEnabled) {
         ShenyuConfig config = new ShenyuConfig();
         config.getUpstreamCheck().setEnabled(false);
         config.getScheduler().setEnabled(false);
@@ -250,11 +257,8 @@ public final class DivideGatewayBenchmark {
                 return exchange.getResponse().setComplete();
             });
         }).build());
-        DisposableServer server = HttpServer.create().host("127.0.0.1").port(0)
+        return HttpServer.create().host("127.0.0.1").port(0)
                 .runOn(LoopResources.create("gateway-server", 4, true)).handle(adapter).bindNow();
-        THREADS.setThreadAllocatedMemoryEnabled(true);
-        Files.writeString(ready, Integer.toString(server.port()));
-        new CountDownLatch(1).await();
     }
 
     private static void configure(final int[] ports, final int size, final String state) {
