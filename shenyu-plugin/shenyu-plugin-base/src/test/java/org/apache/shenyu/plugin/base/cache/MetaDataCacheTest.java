@@ -22,8 +22,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MetaDataCacheTest {
 
@@ -93,6 +95,21 @@ class MetaDataCacheTest {
         assertDoesNotThrow(() -> cache.remove(idOnly));
         assertDoesNotThrow(() -> cache.remove(pathOnly));
         assertDoesNotThrow(() -> cache.remove(idOnly));
+    }
+
+    @Test
+    void removeAllForgetsIndexedPathsAndCachedMisses() {
+        MetaData wildcard = createMetaData("w", "/api/**");
+        cache.cache(wildcard);
+        assertSame(wildcard, cache.obtain("/api/users/42"));
+        assertNull(cache.obtain("/missing"));
+        assertTrue(cache.getMetaDataCache().containsKey("/missing"));
+
+        cache.removeAll();
+
+        assertTrue(cache.getMetaDataMap().isEmpty());
+        assertFalse(cache.getMetaDataCache().containsKey("/missing"));
+        assertNull(cache.obtain("/api/users/42"), "the path index must not keep metadata that removeAll dropped");
     }
 
     private MetaData createMetaData(final String id, final String path) {
