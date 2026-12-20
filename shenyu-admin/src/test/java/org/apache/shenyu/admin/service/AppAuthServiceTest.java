@@ -313,7 +313,8 @@ public final class AppAuthServiceTest {
     }
 
     @ParameterizedTest
-    @CsvSource(delimiter = '|', value = {"tenant=a | tenant=b", "{\"env\":\"old\"} | {\"env\":\"old\"}x", "{\"env\":\"old\"} | {\"env\":\"new\"}"})
+    @CsvSource(delimiter = '|', value = {"tenant=a | tenant=b", "{\"env\":\"old\"} | {\"env\":\"old\"}x", "{\"env\":\"old\"} | {\"env\":\"new\"}",
+        "{\"env\":1} | {\"env\":1.0}", "'' | '   '"})
     public void testApplyUpdateTreatsDifferentAppParamAsReplacement(final String stored, final String requested) {
         final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
         authApplyDTO.setOpen(null);
@@ -388,6 +389,7 @@ public final class AppAuthServiceTest {
         assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, appAuthService.applyUpdate(authApplyDTO).getMessage());
 
         verifyNoInteractions(namespacePermissionResolver);
+        verify(authPathMapper).batchSave(argThat(paths -> List.of("/b", "/a").equals(paths.stream().map(AuthPathDO::getPath).toList())));
     }
 
     @ParameterizedTest

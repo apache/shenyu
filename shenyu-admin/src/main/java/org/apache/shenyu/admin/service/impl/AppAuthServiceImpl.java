@@ -210,8 +210,10 @@ public class AppAuthServiceImpl implements AppAuthService {
             if (CollectionUtils.isNotEmpty(existList)) {
                 authPathMapper.deleteByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName());
             }
+            // a resend may repeat a path; auth_path has no unique key, so write each path once
             List<AuthPathDO> collect = authApplyDTO.getPathList()
                     .stream()
+                    .distinct()
                     .map(path -> AuthPathDO.create(path, appAuthDO.getId(), authApplyDTO.getAppName()))
                     .collect(Collectors.toList());
             retainPathStates(collect, existList);
@@ -903,7 +905,8 @@ public class AppAuthServiceImpl implements AppAuthService {
         try {
             JsonNode storedNode = STRICT_JSON_READER.readTree(stored);
             JsonNode requestedNode = STRICT_JSON_READER.readTree(requested);
-            return Objects.nonNull(storedNode) && !storedNode.isMissingNode() && storedNode.equals(requestedNode);
+            // blank input reads as a missing node instead of failing, and would equal any other blank input
+            return !storedNode.isMissingNode() && storedNode.equals(requestedNode);
         } catch (JsonProcessingException e) {
             return false;
         }
