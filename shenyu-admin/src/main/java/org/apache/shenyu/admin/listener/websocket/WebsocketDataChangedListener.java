@@ -181,6 +181,17 @@ public class WebsocketDataChangedListener implements DataChangedListener {
     }
 
     @Override
+    public void onMetaDataChanged(final List<MetaData> changed, final DataEventTypeEnum eventType,
+                                  final String namespaceId) {
+        if (CollectionUtils.isEmpty(changed)) {
+            // A plain empty frame: gateways apply it through doRefresh, while they reject a metadata snapshot frame.
+            sendEmptySnapshot(ConfigGroupEnum.META_DATA, eventType, namespaceId);
+            return;
+        }
+        onMetaDataChanged(changed, eventType);
+    }
+
+    @Override
     public void onProxySelectorChanged(final List<ProxySelectorData> proxySelectorDataList, final DataEventTypeEnum eventType) {
         sendByNamespace(proxySelectorDataList, eventType, ConfigGroupEnum.PROXY_SELECTOR, ProxySelectorData::getNamespaceId);
     }

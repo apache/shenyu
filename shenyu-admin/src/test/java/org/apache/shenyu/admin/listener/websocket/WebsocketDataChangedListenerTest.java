@@ -207,6 +207,21 @@ public final class WebsocketDataChangedListenerTest {
     }
 
     /**
+     * test an empty metadata list of a namespace is sent as a plain empty frame, not as a namespace snapshot.
+     */
+    @Test
+    public void testOnMetaDataChangedSendsAnEmptyNamespaceFrame() {
+        String namespaceId = "namespace-id";
+        try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
+            websocketDataChangedListener.onMetaDataChanged(Collections.emptyList(), DataEventTypeEnum.REFRESH, namespaceId);
+            websocketDataChangedListener.onMetaDataChanged(Collections.emptyList(), DataEventTypeEnum.MYSELF, namespaceId);
+            verifyEmptySnapshot(mockedStatic, namespaceId, "META_DATA", DataEventTypeEnum.REFRESH);
+            verifyEmptySnapshot(mockedStatic, namespaceId, "META_DATA", DataEventTypeEnum.MYSELF);
+            mockedStatic.verify(() -> WebsocketCollector.send(anyString(), anyString(), any()), never());
+        }
+    }
+
+    /**
      * test empty namespace snapshots.
      */
     @Test
