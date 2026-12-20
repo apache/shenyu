@@ -18,6 +18,7 @@
 package org.apache.shenyu.springboot.starter.plugin.httpclient;
 
 import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
+import org.apache.shenyu.plugin.httpclient.ProfileHttpClientConnector;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.client.reactive.ClientHttpConnector;
 import org.springframework.http.client.reactive.ClientHttpRequest;
@@ -39,7 +40,8 @@ final class ToolAwareClientHttpConnector implements ClientHttpConnector {
     private final ClientHttpConnector singleAttempt;
 
     ToolAwareClientHttpConnector(final HttpClient client) {
-        ordinary = new ReactorClientHttpConnector(client);
+        // Non-delegated requests may still be scoped to a developer profile.
+        ordinary = ProfileHttpClientConnector.create(client);
         singleAttempt = new ReactorClientHttpConnector(client.disableRetry(true).followRedirect(false));
     }
 

@@ -408,6 +408,22 @@ class Engine:
         else:
             raise AssertionError("Duplicate discovery upstream was accepted")
 
+    def insert_legacy_model_selector(self, upgrade):
+        logged = "loged" if upgrade else "logged"
+        self.sql("INSERT INTO selector (id,plugin_id,selector_name,match_mode,selector_type,sort_code,handle,"
+                 f"enabled,{logged},continued,match_restful,namespace_id) VALUES ('sql-model-policy','50','sql-model-policy',"
+                 "0,0,0,'{}',1,0,1,0,'649330b6-c2d7-4edc-be8e-8a54df9eb385');")
+
+    def check_model_selector_capacity(self):
+        if scalar(self.sql("SELECT handle FROM selector WHERE id='sql-model-policy';")) != "{}":
+            raise AssertionError("Existing selector handle changed when widening the column")
+        prefix = '{"modelRouting":{"revision":1,"targets":{},"tenants":{}},"note":"'
+        handle = prefix + ("x" * (4000 - len(prefix) - 2)) + '"}'
+        self.sql(f"UPDATE selector SET handle='{handle}' WHERE id='sql-model-policy';")
+        if scalar(self.sql("SELECT LENGTH(handle) FROM selector WHERE id='sql-model-policy';")) != str(len(handle)):
+            raise AssertionError("Versioned selector handle was truncated")
+        self.sql("DELETE FROM selector WHERE id='sql-model-policy';")
+
     def insert_legacy_mock_header(self):
         self.sql("INSERT INTO mock_request_record (id,api_id,host,port,url,path_variable,query,header,body) "
                  "VALUES ('sql-header-legacy','sql-header-api','localhost',9195,'http://localhost/test','path','query',"
@@ -557,6 +573,7 @@ def execute_matrix(dialect, root, output):
             engine.insert_sentinel()
             original_listing = engine.sql("SELECT " + ",".join(listing) + f" FROM plugin WHERE id='{SENTINEL}';")
             before = {table: set(engine.sql("SELECT id FROM " + engine.table(table) + ";").split()) for table in TABLES}
+            engine.insert_legacy_model_selector(upgrade=flow == "upgrade")
             if flow == "upgrade":
                 engine.insert_data_permissions(duplicates=True)
                 engine.insert_legacy_mock_header()
@@ -569,6 +586,7 @@ def execute_matrix(dialect, root, output):
                 engine.insert_data_permissions()
                 engine.insert_instance_observations()
             engine.check_data(listing, detail)
+            engine.check_model_selector_capacity()
             current_listing = engine.sql("SELECT " + ",".join(listing) + f" FROM plugin WHERE id='{SENTINEL}';")
             if current_listing != original_listing:
                 raise AssertionError("Plugin list metadata changed during migration")

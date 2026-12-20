@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.scale.collector;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import okhttp3.FormBody;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -29,16 +30,25 @@ import org.apache.shenyu.admin.scale.collector.provider.MetricData;
 import org.apache.shenyu.admin.scale.collector.provider.MetricsProvider;
 import org.apache.shenyu.admin.scale.config.PrometheusProperties;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
+import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery;
+import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery.LookupStatus;
+import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery.PodSnapshot;
+import org.apache.shenyu.admin.scale.monitor.RateLimitedWarnLogger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.IllegalFormatException;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Fetches and validates scalar/single-series Prometheus instant query results for scaling rules.
@@ -50,15 +60,41 @@ public class PrometheusMetricsProvider implements MetricsProvider {
 
     private static final double MILLIS_PER_SECOND = 1000.0;
 
+    private static final int MAX_UNTRUNCATED_DEPLOYMENT_NAME_LENGTH = 46;
+
+    private static final int MAX_GENERATED_POD_PREFIX_LENGTH = 58;
+
+    private static final int MAX_GET_QUERY_LENGTH = 2048;
+
+    private static final String DEPLOYMENT_POD_SUFFIX_REGEX = "-[a-z0-9]{1,10}-[a-z0-9]{5}";
+
+    private static final String RE2_META_CHARS = ".+*?()|[]{}^$";
+
+    private static final String WARN_KEY_TRUNCATION_FALLBACK = "truncation-fallback";
+
+    private static final String WARN_KEY_INVALID_TEMPLATE = "invalid-template";
+
+    private static final String WARN_KEY_INVALID_RESOURCE_NAME = "invalid-resource-name";
+
+    private static final String POD_MATCHER_PLACEHOLDER = "%3$s";
+
+    private static final String PROMQL_INVALID_NAME_CHARS = "'\"`\r\n";
+
     private static final String RESULT_TYPE_SCALAR = "scalar";
 
     private static final String RESULT_TYPE_VECTOR = "vector";
+
+    private static final Pattern UNINDEXED_OR_RELATIVE_SPECIFIER_PATTERN = Pattern.compile("%(?!n|\\d+\\$)");
 
     private final PrometheusProperties prometheusProperties;
 
     private final DeploymentProperties deploymentProperties;
 
     private final ScaleProperties scaleProperties;
+
+    private final DeploymentPodDiscovery podDiscovery;
+
+    private final RateLimitedWarnLogger warnLogger;
 
     private final OkHttpClient httpClient;
 
@@ -67,10 +103,22 @@ public class PrometheusMetricsProvider implements MetricsProvider {
     @Autowired
     public PrometheusMetricsProvider(final PrometheusProperties prometheusProperties,
                                      final DeploymentProperties deploymentProperties,
-                                     final ScaleProperties scaleProperties) {
+                                     final ScaleProperties scaleProperties,
+                                     final DeploymentPodDiscovery podDiscovery) {
+        this(prometheusProperties, deploymentProperties, scaleProperties, podDiscovery, Clock.systemUTC());
+    }
+
+    PrometheusMetricsProvider(final PrometheusProperties prometheusProperties,
+                              final DeploymentProperties deploymentProperties,
+                              final ScaleProperties scaleProperties,
+                              final DeploymentPodDiscovery podDiscovery,
+                              final Clock clock) {
         this.prometheusProperties = prometheusProperties;
         this.deploymentProperties = deploymentProperties;
         this.scaleProperties = Objects.requireNonNull(scaleProperties, "scaleProperties must not be null");
+        this.podDiscovery = Objects.requireNonNull(podDiscovery, "podDiscovery must not be null");
+        this.warnLogger = new RateLimitedWarnLogger(
+                LOG, Objects.nonNull(clock) ? clock : Clock.systemUTC(), RateLimitedWarnLogger.DEFAULT_WARN_INTERVAL);
         this.httpClient = new OkHttpClient();
         this.objectMapper = new ObjectMapper();
     }
@@ -92,14 +140,19 @@ public class PrometheusMetricsProvider implements MetricsProvider {
             LOG.error("Invalid Prometheus URL: {}", prometheusProperties.getUrl());
             return null;
         }
-        HttpUrl queryUrl = baseUrl.newBuilder()
+        HttpUrl endpointUrl = baseUrl.newBuilder()
                 .addPathSegments("api/v1/query")
-                .setQueryParameter("query", query)
                 .build();
-        Request request = new Request.Builder()
-                .url(queryUrl)
-                .get()
-                .build();
+        HttpUrl getUrl = endpointUrl.newBuilder().setQueryParameter("query", query).build();
+        Request request = getUrl.toString().length() > MAX_GET_QUERY_LENGTH
+                ? new Request.Builder()
+                        .url(endpointUrl)
+                        .post(new FormBody.Builder().add("query", query).build())
+                        .build()
+                : new Request.Builder()
+                        .url(getUrl)
+                        .get()
+                        .build();
         try (Response response = httpClient.newCall(request).execute()) {
             if (!response.isSuccessful() || Objects.isNull(response.body())) {
                 LOG.error("Failed to fetch metrics from Prometheus for {}: {}", metricName, response.message());
@@ -114,10 +167,101 @@ public class PrometheusMetricsProvider implements MetricsProvider {
     }
 
     private String formatQuery(final String metricName, final String queryTemplate) {
+        String namespace = deploymentProperties.getNamespace();
+        String deploymentName = deploymentProperties.getName();
+        String stripped = queryTemplate.replace("%%", "");
+        if (!stripped.contains(POD_MATCHER_PLACEHOLDER)) {
+            return applyFormat(metricName, queryTemplate, namespace, deploymentName);
+        }
+        if (UNINDEXED_OR_RELATIVE_SPECIFIER_PATTERN.matcher(stripped).find()) {
+            warnLogger.warn(WARN_KEY_INVALID_TEMPLATE,
+                    "PromQL template for metric {} mixes %3$s with unindexed or relative format specifiers; use explicit %1$s/%2$s/%3$s",
+                    metricName);
+            return null;
+        }
+        String resolvedPodRegex = resolvePodMatcher(metricName, deploymentName);
+        if (Objects.isNull(resolvedPodRegex)) {
+            return null;
+        }
+        return applyFormat(metricName, queryTemplate, namespace, deploymentName, resolvedPodRegex);
+    }
+
+    private String resolvePodMatcher(final String metricName, final String deploymentName) {
+        if (!isSafeResourceName(deploymentName)) {
+            warnLogger.warn(WARN_KEY_INVALID_RESOURCE_NAME,
+                    "Invalid Kubernetes Deployment name for metric {}; skipping metric", metricName);
+            return null;
+        }
+        if (deploymentName.length() <= MAX_UNTRUNCATED_DEPLOYMENT_NAME_LENGTH) {
+            return escapePromQlRegex(deploymentName) + DEPLOYMENT_POD_SUFFIX_REGEX;
+        }
+        PodSnapshot snapshot = podDiscovery.listActivePodsForQuery();
+        if (snapshot.status() == LookupStatus.OK) {
+            warnLogger.clear(WARN_KEY_TRUNCATION_FALLBACK);
+            if (snapshot.activePodNames().isEmpty()) {
+                LOG.info("Target Deployment {}/{} has zero non-terminal owned Pods; skipping rule metric {}",
+                        deploymentProperties.getNamespace(), deploymentName, metricName);
+                return null;
+            }
+            return joinEscapedPodNames(metricName, snapshot.activePodNames());
+        }
+        warnLogger.warn(WARN_KEY_TRUNCATION_FALLBACK,
+                "Deployment name '{}' exceeds {} characters and Pod discovery is unavailable for {}/{} (ensure pods/list RBAC); "
+                        + "falling back to prefix PromQL matcher for metric {}",
+                deploymentName, MAX_UNTRUNCATED_DEPLOYMENT_NAME_LENGTH,
+                deploymentProperties.getNamespace(), deploymentName, metricName);
+        String survivingPrefix = deploymentName.length() > MAX_GENERATED_POD_PREFIX_LENGTH
+                ? deploymentName.substring(0, MAX_GENERATED_POD_PREFIX_LENGTH)
+                : deploymentName;
+        return escapePromQlRegex(survivingPrefix) + ".*";
+    }
+
+    private String joinEscapedPodNames(final String metricName, final Set<String> podNames) {
+        List<String> escaped = new ArrayList<>(podNames.size());
+        for (String podName : podNames) {
+            if (!isSafeResourceName(podName)) {
+                warnLogger.warn(WARN_KEY_INVALID_RESOURCE_NAME,
+                        "Invalid Kubernetes Pod name encountered for metric {}; skipping metric", metricName);
+                return null;
+            }
+            escaped.add(escapePromQlRegex(podName));
+        }
+        return String.join("|", escaped);
+    }
+
+    private static boolean isSafeResourceName(final String name) {
+        if (StringUtils.isBlank(name)) {
+            return false;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            if (PROMQL_INVALID_NAME_CHARS.indexOf(name.charAt(i)) >= 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String escapePromQlRegex(final String literal) {
+        StringBuilder sb = new StringBuilder(literal.length() * 2);
+        for (int i = 0; i < literal.length(); i++) {
+            char ch = literal.charAt(i);
+            if (ch == '\\') {
+                sb.append("\\\\\\\\");
+            } else if (RE2_META_CHARS.indexOf(ch) >= 0) {
+                sb.append("\\\\").append(ch);
+            } else {
+                sb.append(ch);
+            }
+        }
+        return sb.toString();
+    }
+
+    private String applyFormat(final String metricName, final String template, final Object... args) {
         try {
-            return String.format(queryTemplate, deploymentProperties.getNamespace(), deploymentProperties.getName());
+            return String.format(template, args);
         } catch (IllegalFormatException e) {
-            LOG.error("Invalid PromQL format template for metric {}: {}", metricName, e.getMessage());
+            warnLogger.warn(WARN_KEY_INVALID_TEMPLATE,
+                    "Invalid PromQL format template for metric {}: {}", metricName, e.getMessage());
             return null;
         }
     }

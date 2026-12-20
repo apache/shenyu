@@ -91,6 +91,13 @@ public interface RuleMapper extends ExistProvider {
     List<RuleDO> findBySelectorIds(List<String> selectorIds);
 
     /**
+     * Read current handles under the namespace plugin write lock, including concurrently committed changes.
+     * @param selectorIds selected service IDs
+     * @return stored rule handles
+     */
+    List<String> findHandlesBySelectorIdsForUpdate(@Param("selectorIds") List<String> selectorIds);
+
+    /**
      * select rule by name.
      *
      * @param name the name

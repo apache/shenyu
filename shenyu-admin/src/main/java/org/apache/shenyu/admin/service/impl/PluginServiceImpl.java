@@ -46,6 +46,7 @@ import org.apache.shenyu.admin.utils.Assert;
 import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.admin.validation.validator.AgentGatewayPluginConfigValidator;
+import org.apache.shenyu.admin.validation.validator.DivideProfileValidator;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
@@ -111,6 +112,7 @@ public class PluginServiceImpl implements PluginService {
     @Override
     public String createOrUpdate(final PluginDTO pluginDTO) {
         AgentGatewayPluginConfigValidator.validate(pluginDTO.getName(), pluginDTO.getConfig());
+        DivideProfileValidator.validateTemplate(pluginDTO.getName(), pluginDTO.getConfig());
         return StringUtils.isBlank(pluginDTO.getId()) ? this.create(pluginDTO) : this.update(pluginDTO);
     }
 
@@ -267,6 +269,7 @@ public class PluginServiceImpl implements PluginService {
         for (PluginDTO pluginDTO : pluginList) {
             String pluginName = pluginDTO.getName();
             AgentGatewayPluginConfigValidator.validate(pluginName, pluginDTO.getConfig());
+            DivideProfileValidator.validateTemplate(pluginName, pluginDTO.getConfig());
             ConfigImportDecision decision = resolver.resolve(pluginDTO);
             if (decision.action() == ConfigImportAction.REUSE) {
                 errorMsgBuilder
@@ -327,6 +330,7 @@ public class PluginServiceImpl implements PluginService {
         final PluginDO before = pluginMapper.selectById(pluginDTO.getId());
         if (Objects.nonNull(before)) {
             AgentGatewayPluginConfigValidator.validate(before.getName(), pluginDTO.getConfig());
+            DivideProfileValidator.validateTemplate(before.getName(), pluginDTO.getConfig());
         }
         PluginDO pluginDO = PluginDO.buildPluginDO(pluginDTO);
         if (pluginMapper.updateSelective(pluginDO) > 0) {

@@ -32,9 +32,11 @@ import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Test cases for {@link AiObservationSupport}.
@@ -42,10 +44,70 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 class AiObservationSupportTest {
 
     @Test
+    void invalidIdReplacementPreservesAttributionFacts() {
+        AgentRequestContext existing = new AgentRequestContext("bad id", "llm", "old-selector", "old-rule")
+                .withIdentity("tenant", "subject")
+                .withTarget("target", "operation", "v1")
+                .withConfigurationVersion(7L)
+                .withApiKeyId("api-key");
+
+        AgentRequestContext replaced = AiObservationSupport.context(
+                Context.of(AgentRequestContext.REACTOR_KEY, existing), "proxy-selector", "proxy-rule");
+
+        assertNotSame(existing, replaced);
+        assertNotEquals("bad id", replaced.getRequestId());
+        assertTrue(AgentRequestContext.isReusableRequestId(replaced.getRequestId()));
+        assertEquals("proxy-selector", replaced.getSelectorId());
+        assertEquals("proxy-rule", replaced.getRuleId());
+        assertEquals("tenant", replaced.getTenant());
+        assertEquals("subject", replaced.getSubject());
+        assertEquals("target", replaced.getTarget());
+        assertEquals("operation", replaced.getOperation());
+        assertEquals("v1", replaced.getProtocolVersion());
+        assertEquals(Long.valueOf(7L), replaced.getConfigurationVersion());
+        assertEquals("api-key", replaced.getApiKeyId());
+    }
+
+    @Test
+    void invalidIdReplacementWithoutOwnerKeepsExistingRouteIdentity() {
+        AgentRequestContext existing = new AgentRequestContext("bad id", "llm", "old-selector", "old-rule")
+                .withIdentity("tenant", "subject");
+
+        AgentRequestContext replaced = AiObservationSupport.context(
+                Context.of(AgentRequestContext.REACTOR_KEY, existing), null, null);
+
+        assertNotEquals("bad id", replaced.getRequestId());
+        assertEquals("old-selector", replaced.getSelectorId());
+        assertEquals("old-rule", replaced.getRuleId());
+        assertEquals("tenant", replaced.getTenant());
+        assertEquals("subject", replaced.getSubject());
+    }
+
+    @Test
+    void validIdRefreshesRouteIdentityAndPreservesAttribution() {
+        AgentRequestContext existing = new AgentRequestContext("existing", "llm", "old-selector", "old-rule")
+                .withApiKeyId("api-key");
+
+        AgentRequestContext refreshed = AiObservationSupport.context(
+                Context.of(AgentRequestContext.REACTOR_KEY, existing), "proxy-selector", "proxy-rule");
+
+        assertEquals("existing", refreshed.getRequestId());
+        assertEquals("proxy-selector", refreshed.getSelectorId());
+        assertEquals("proxy-rule", refreshed.getRuleId());
+        assertEquals("api-key", refreshed.getApiKeyId());
+    }
+
+    @Test
     void testContextReusesAuthoritativeContextAndBuildsAnonymousStandaloneContext() {
         AgentRequestContext existing = new AgentRequestContext("req-1", "llm", "selector-1", "rule-1");
 
-        assertSame(existing, AiObservationSupport.context(Context.of(AgentRequestContext.REACTOR_KEY, existing), "ignored", "ignored"));
+        assertSame(existing, AiObservationSupport.context(
+                Context.of(AgentRequestContext.REACTOR_KEY, existing), null, null));
+        AgentRequestContext refreshed = AiObservationSupport.context(
+                Context.of(AgentRequestContext.REACTOR_KEY, existing), "ignored-selector", "ignored-rule");
+        assertEquals("req-1", refreshed.getRequestId());
+        assertEquals("ignored-selector", refreshed.getSelectorId());
+        assertEquals("ignored-rule", refreshed.getRuleId());
 
         AgentRequestContext standalone = AiObservationSupport.context(Context.empty(), "selector-2", "rule-2");
         assertNotNull(standalone.getRequestId());
