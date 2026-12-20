@@ -502,7 +502,7 @@ class AgentMcpDispatcherTest {
         boolean successful = "success".equals(scenario) || shadowOutage;
         AgentMcpQuotaGovernor governor = new AgentMcpQuotaGovernor(
                 AgentMcpQuotaConfig.of(rejected || backendFailure ? AgentMcpQuotaConfig.Mode.ENFORCE : AgentMcpQuotaConfig.Mode.SHADOW,
-                        2, Duration.ofSeconds(60), 2, Duration.ofSeconds(60), "fail-open".equals(scenario)),
+                        new AgentMcpQuotaConfig.Limits(2, Duration.ofSeconds(60), 2, Duration.ofSeconds(60), "fail-open".equals(scenario))),
                 backendFailure || shadowOutage ? failingStore() : recordingStore(new AgentMcpQuotaStore.Admission(false, true, false, ""), new CopyOnWriteArrayList<>()),
                 AgentRuntimeMetrics.NOOP, "test", records::add);
         AgentToolProvider tool = provider("order_status", input -> {
@@ -562,8 +562,8 @@ class AgentMcpDispatcherTest {
         CountDownLatch subscribed = new CountDownLatch(1);
         AtomicBoolean cancelled = new AtomicBoolean();
         AgentMcpQuotaGovernor governor = new AgentMcpQuotaGovernor(
-                AgentMcpQuotaConfig.of(AgentMcpQuotaConfig.Mode.ENFORCE, 2, Duration.ofSeconds(60),
-                        2, Duration.ofSeconds(60), false),
+                AgentMcpQuotaConfig.of(AgentMcpQuotaConfig.Mode.ENFORCE,
+                        new AgentMcpQuotaConfig.Limits(2, Duration.ofSeconds(60), 2, Duration.ofSeconds(60), false)),
                 recordingStore(new AgentMcpQuotaStore.Admission(true, false, false, "lease"), releases),
                 AgentRuntimeMetrics.NOOP, "test");
         AgentMcpDispatcher dispatcher = new AgentMcpDispatcher(
@@ -586,8 +586,8 @@ class AgentMcpDispatcherTest {
     void toolsListAndDiscoveryDoNotConsumeMcpQuota() {
         AtomicInteger admissions = new AtomicInteger();
         AgentMcpQuotaGovernor governor = new AgentMcpQuotaGovernor(
-                AgentMcpQuotaConfig.of(AgentMcpQuotaConfig.Mode.ENFORCE, 2, Duration.ofSeconds(60),
-                        2, Duration.ofSeconds(60), false),
+                AgentMcpQuotaConfig.of(AgentMcpQuotaConfig.Mode.ENFORCE,
+                        new AgentMcpQuotaConfig.Limits(2, Duration.ofSeconds(60), 2, Duration.ofSeconds(60), false)),
                 recordingStore(new AgentMcpQuotaStore.Admission(true, false, false, "lease"), new CopyOnWriteArrayList<>() {
                     @Override
                     public boolean add(final String value) {
@@ -609,8 +609,8 @@ class AgentMcpDispatcherTest {
     @Test
     void quotaPolicyOutageMapsFailClosedToServiceUnavailable() {
         AgentMcpQuotaGovernor governor = new AgentMcpQuotaGovernor(
-                AgentMcpQuotaConfig.of(AgentMcpQuotaConfig.Mode.ENFORCE, 2, Duration.ofSeconds(60),
-                        2, Duration.ofSeconds(60), false), failingStore(),
+                AgentMcpQuotaConfig.of(AgentMcpQuotaConfig.Mode.ENFORCE,
+                        new AgentMcpQuotaConfig.Limits(2, Duration.ofSeconds(60), 2, Duration.ofSeconds(60), false)), failingStore(),
                 AgentRuntimeMetrics.NOOP, "test");
         AgentMcpDispatcher dispatcher = new AgentMcpDispatcher(
                 new AgentToolRegistry(List.of(provider("order_status", input -> Mono.just(input.getArguments())))),
@@ -694,7 +694,8 @@ class AgentMcpDispatcherTest {
                 AgentMcpDispatcher dispatcher = new AgentMcpDispatcher(new AgentToolRegistry(List.of()), "fixture", "1", catalog,
                         new AgentResourceRegistry(List.of()), admission,
                         new AgentMcpQuotaGovernor(AgentMcpQuotaConfig.of(AgentMcpQuotaConfig.Mode.ENFORCE,
-                                10, Duration.ofSeconds(60), 10, Duration.ofSeconds(60), false), store, AgentRuntimeMetrics.NOOP, "test"));
+                                new AgentMcpQuotaConfig.Limits(10, Duration.ofSeconds(60), 10, Duration.ofSeconds(60), false)),
+                                store, AgentRuntimeMetrics.NOOP, "test"));
                 StepVerifier.create(dispatcher.dispatch(request("tools/call", "1", "remote.lookup"),
                         () -> context("owner", Set.of("remote.lookup"), Set.of("remote.lookup"))))
                         .expectErrorSatisfies(error -> assertEquals(429, ((AgentMcpProtocolException) error).getHttpStatus())).verify();
@@ -754,7 +755,7 @@ class AgentMcpDispatcherTest {
 
     private static AgentMcpQuotaGovernor quotaGovernor(final boolean failOpen, final AgentMcpQuotaStore.Admission admission) {
         return new AgentMcpQuotaGovernor(AgentMcpQuotaConfig.of(AgentMcpQuotaConfig.Mode.ENFORCE,
-                2, Duration.ofSeconds(60), 2, Duration.ofSeconds(60), failOpen),
+                new AgentMcpQuotaConfig.Limits(2, Duration.ofSeconds(60), 2, Duration.ofSeconds(60), failOpen)),
                 Objects.isNull(admission) ? failingStore() : recordingStore(admission, new CopyOnWriteArrayList<>()),
                 AgentRuntimeMetrics.NOOP, "test");
     }

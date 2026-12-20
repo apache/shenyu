@@ -32,6 +32,8 @@ import java.util.UUID;
 /** Redis implementation using one atomic admission script and one idempotent release script. */
 public final class RedisAgentMcpQuotaStore implements AgentMcpQuotaStore {
 
+    private static final int ADMISSION_LEASE_INDEX = 3;
+
     private static final RedisScript<List> ADMIT = RedisScript.of(new ClassPathResource("mcp-quota.lua"), List.class);
 
     private static final RedisScript<Long> RELEASE = RedisScript.of(new ClassPathResource("mcp-quota-release.lua"), Long.class);
@@ -57,7 +59,7 @@ public final class RedisAgentMcpQuotaStore implements AgentMcpQuotaStore {
                 .next()
                 .map(values -> new Admission(flag(values, 0),
                         flag(values, 1), flag(values, 2),
-                        Objects.toString(values.get(3), "")));
+                        Objects.toString(values.get(ADMISSION_LEASE_INDEX), "")));
     }
 
     @Override

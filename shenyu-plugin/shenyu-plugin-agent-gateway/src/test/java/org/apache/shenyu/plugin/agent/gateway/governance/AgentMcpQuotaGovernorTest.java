@@ -95,7 +95,7 @@ final class AgentMcpQuotaGovernorTest {
         RecordingStore store = new RecordingStore(null);
         store.fail = true;
         AgentMcpQuotaGovernor governor = governor(AgentMcpQuotaConfig.Mode.SHADOW, store, false, true);
-        StepVerifier.create(governor.withQuota("tenant", "subject", "request-1", 1, deadline, Mono.just("value"))
+        StepVerifier.create(governor.withQuota(new AgentMcpQuotaGovernor.QuotaRequest("tenant", "subject", "request-1", 1, deadline), Mono.just("value"))
                 .contextWrite(context -> context.put(AgentRequestContext.REACTOR_KEY,
                         new AgentRequestContext("request-1", "mcp", "selector", "rule").withIdentity("tenant", "subject"))))
                 .expectNext("value")
@@ -143,7 +143,8 @@ final class AgentMcpQuotaGovernorTest {
     void deadlineCannotOutliveItsConcurrencyLeaseEvenWhenFailOpen() {
         RecordingStore store = new RecordingStore(new AgentMcpQuotaStore.Admission(true, false, false, "lease"));
         AgentMcpQuotaGovernor governor = governor(AgentMcpQuotaConfig.Mode.ENFORCE, store, true);
-        StepVerifier.create(governor.withQuota("tenant", "subject", "request", 1, Instant.now().plusSeconds(3600), Mono.just("value")))
+        StepVerifier.create(governor.withQuota(new AgentMcpQuotaGovernor.QuotaRequest("tenant", "subject", "request", 1,
+                        Instant.now().plusSeconds(3600)), Mono.just("value")))
                 .expectErrorSatisfies(error -> assertEquals(AgentGovernanceDecision.Reason.POLICY_ERROR,
                         ((AgentMcpQuotaException) error).getDecision().getReason())).verify();
         assertEquals(0, store.admissions);
@@ -205,8 +206,9 @@ final class AgentMcpQuotaGovernorTest {
             }
         };
         AgentMcpQuotaGovernor governor = new AgentMcpQuotaGovernor(
-                AgentMcpQuotaConfig.of(AgentMcpQuotaConfig.Mode.ENFORCE, 2, Duration.ofSeconds(1), 2,
-                        Duration.ofSeconds(1), false), store, broken, "test");
+                AgentMcpQuotaConfig.of(AgentMcpQuotaConfig.Mode.ENFORCE,
+                        new AgentMcpQuotaConfig.Limits(2, Duration.ofSeconds(1), 2, Duration.ofSeconds(1), false)),
+                store, broken, "test");
         StepVerifier.create(governor.withQuota("tenant", "subject", "request", 1, Mono.just("value")))
                 .expectNext("value")
                 .verifyComplete();
@@ -242,8 +244,9 @@ final class AgentMcpQuotaGovernorTest {
                 decisions.add(decision);
             }
         };
-        return new AgentMcpQuotaGovernor(AgentMcpQuotaConfig.of(mode, 1, Duration.ofSeconds(60),
-                1, Duration.ofSeconds(60), failOpen), store, metrics, "test", audited ? audits::add : null);
+        return new AgentMcpQuotaGovernor(AgentMcpQuotaConfig.of(mode,
+                new AgentMcpQuotaConfig.Limits(1, Duration.ofSeconds(60), 1, Duration.ofSeconds(60), failOpen)),
+                store, metrics, "test", audited ? audits::add : null);
     }
 
     private AgentMcpQuotaGovernor governor(final AgentMcpQuotaConfig.Mode mode,

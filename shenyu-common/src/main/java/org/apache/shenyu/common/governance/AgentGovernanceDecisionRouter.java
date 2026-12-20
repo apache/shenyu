@@ -41,9 +41,9 @@ public final class AgentGovernanceDecisionRouter {
                                          final String ledgerGeneration) {
         this.consumer = Objects.requireNonNull(consumer, "consumer");
         this.mode = Objects.requireNonNull(mode, "mode");
-        this.policyVersion = AgentGovernanceText.require(policyVersion, "policyVersion", 128);
-        this.configurationVersion = AgentGovernanceText.require(configurationVersion, "configurationVersion", 128);
-        this.ledgerGeneration = AgentGovernanceText.require(ledgerGeneration, "ledgerGeneration", 128);
+        this.policyVersion = AgentGovernanceText.require(policyVersion, "policyVersion", AgentGovernanceText.MAX_METADATA_CHARACTERS);
+        this.configurationVersion = AgentGovernanceText.require(configurationVersion, "configurationVersion", AgentGovernanceText.MAX_METADATA_CHARACTERS);
+        this.ledgerGeneration = AgentGovernanceText.require(ledgerGeneration, "ledgerGeneration", AgentGovernanceText.MAX_METADATA_CHARACTERS);
     }
 
     public AgentGovernanceDecision allow(final String correlationId, final Instant effectiveTime) {

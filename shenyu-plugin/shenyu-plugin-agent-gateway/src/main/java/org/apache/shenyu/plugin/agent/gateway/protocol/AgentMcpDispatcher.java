@@ -56,6 +56,10 @@ public final class AgentMcpDispatcher {
 
     private static final int DELEGATION_FAILURE_CODE = -32026;
 
+    private static final String ARGUMENTS_FIELD = "arguments";
+
+    private static final int QUOTA_FAILURE_CODE = -32027;
+
     private final AgentToolRegistry registry;
 
     private final AgentMcpRemoteCatalog remoteCatalog;
@@ -237,7 +241,8 @@ public final class AgentMcpDispatcher {
     private AgentMcpProtocolException quotaFailure(final AgentMcpRequest request, final AgentMcpQuotaException rejected) {
         boolean unavailable = rejected.getDecision().getReason() == AgentGovernanceDecision.Reason.POLICY_ERROR;
         boolean missingIdentity = rejected.getDecision().getReason() == AgentGovernanceDecision.Reason.AUTHENTICATION_REJECTED;
-        AgentMcpProtocolException failure = failure(request, unavailable ? 503 : missingIdentity ? 403 : 429, -32027,
+        AgentMcpProtocolException failure = failure(request,
+                unavailable ? HttpStatus.SERVICE_UNAVAILABLE.value() : missingIdentity ? HttpStatus.FORBIDDEN.value() : HttpStatus.TOO_MANY_REQUESTS.value(), QUOTA_FAILURE_CODE,
                 unavailable ? "MCP quota policy is unavailable"
                         : missingIdentity ? "MCP quota requires tenant and subject identity"
                         : rejected.getDecision().getReason() == AgentGovernanceDecision.Reason.MCP_CONCURRENCY_LIMIT
@@ -306,7 +311,8 @@ public final class AgentMcpDispatcher {
             if (definitions.containsKey(name)) {
                 final AgentMcpResultFilter filter = prepareResultFilter(request, context, name, definitions.get(name).get("outputSchema"));
                 ObjectNode params = request.getParams();
-                JsonObject arguments = params.has("arguments") ? JsonParser.parseString(params.get("arguments").toString()).getAsJsonObject() : new JsonObject();
+                JsonObject arguments = params.has(ARGUMENTS_FIELD)
+                        ? JsonParser.parseString(params.get(ARGUMENTS_FIELD).toString()).getAsJsonObject() : new JsonObject();
                 return Mono.defer(() -> {
                     return admission.withRemote(remoteServer(name), context.getDeadline(),
                             withQuota(context, Mono.fromRunnable(context::notifyAttempt).then(Mono.defer(() -> snapshot.invoke(name, arguments, context)))));
@@ -377,7 +383,7 @@ public final class AgentMcpDispatcher {
             return Mono.error(failure(request, 403, -32602, "Tool is not available"));
         }
         final AgentMcpResultFilter filter = prepareResultFilter(request, context, name, null);
-        JsonObject arguments = params.has("arguments") ? JsonParser.parseString(params.get("arguments").toString()).getAsJsonObject() : new JsonObject();
+        JsonObject arguments = params.has(ARGUMENTS_FIELD) ? JsonParser.parseString(params.get(ARGUMENTS_FIELD).toString()).getAsJsonObject() : new JsonObject();
         JsonObject capabilities = request.getClientCapabilities();
         return registry.invoke(name, context.getAllowedTools(),
                 () -> new AgentToolInvocation(new AgentToolInvocation(context.getRequestId(), context.getSubject(), arguments,
@@ -434,8 +440,8 @@ public final class AgentMcpDispatcher {
         if (Objects.isNull(quotaGovernor)) {
             return execution;
         }
-        return quotaGovernor.withQuota(context.getTenant().orElse(null), context.getSubject(),
-                context.getRequestId(), context.getConfigurationVersion(), context.getDeadline(), execution);
+        return quotaGovernor.withQuota(new AgentMcpQuotaGovernor.QuotaRequest(context.getTenant().orElse(null), context.getSubject(),
+                context.getRequestId(), context.getConfigurationVersion(), context.getDeadline()), execution);
     }
 
     private AgentMcpResultFilter prepareResultFilter(final AgentMcpRequest request, final AgentMcpExecutionContext context,

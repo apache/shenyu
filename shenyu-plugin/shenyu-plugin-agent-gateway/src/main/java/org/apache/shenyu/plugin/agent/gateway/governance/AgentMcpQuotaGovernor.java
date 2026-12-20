@@ -39,6 +39,8 @@ public final class AgentMcpQuotaGovernor {
 
     private static final Logger LOG = LoggerFactory.getLogger(AgentMcpQuotaGovernor.class);
 
+    private static final int MAX_IDENTITY_CHARACTERS = 256;
+
     private final AgentMcpQuotaConfig config;
 
     private final AgentMcpQuotaStore store;
@@ -90,40 +92,37 @@ public final class AgentMcpQuotaGovernor {
      */
     public <T> Mono<T> withQuota(final String tenant, final String subject, final String correlationId,
                                  final long configurationVersion, final Mono<T> execution) {
-        return withQuota(tenant, subject, correlationId, configurationVersion, null, execution);
+        return withQuota(new QuotaRequest(tenant, subject, correlationId, configurationVersion, null), execution);
     }
 
     /**
      * Admit only identities and deadlines that can be represented by this policy.
      * @param <T> execution result
-     * @param tenant trusted tenant
-     * @param subject trusted subject
-     * @param correlationId request identity
-     * @param configurationVersion rule generation
-     * @param deadline absolute tool deadline, if present
+     * @param request trusted identity and request facts
      * @param execution actual deferred execution
      * @return governed result
      */
-    public <T> Mono<T> withQuota(final String tenant, final String subject, final String correlationId,
-                                 final long configurationVersion, final Instant deadline, final Mono<T> execution) {
+    public <T> Mono<T> withQuota(final QuotaRequest request, final Mono<T> execution) {
+        Objects.requireNonNull(request, "request");
         Objects.requireNonNull(execution, "execution");
-        String normalizedCorrelation = bounded(correlationId, "correlationId");
-        String configuration = Long.toString(configurationVersion);
+        String normalizedCorrelation = bounded(request.correlationId(), "correlationId");
+        String configuration = Long.toString(request.configurationVersion());
         return Mono.deferContextual(context -> Mono.just(new GovernorContext(context)))
                 .flatMap(governorContext -> {
                     Instant effectiveTime = Instant.now();
                     AgentRuntimeMetrics selectedMetrics = governorContext.metrics == AgentRuntimeMetrics.NOOP
                             ? metrics : governorContext.metrics;
                     AgentRequestContext requestContext = governorContext.requestContext;
-                    if (!validIdentity(tenant) || !validIdentity(subject)) {
+                    if (!validIdentities(request.tenant(), request.subject())) {
                         AgentGovernanceDecision rejected = router(configuration).mandatoryDeny(normalizedCorrelation, effectiveTime,
                                 AgentGovernanceDecision.Reason.AUTHENTICATION_REJECTED);
                         report(rejected, selectedMetrics, requestContext);
                         return Mono.error(new AgentMcpQuotaException(rejected));
                     }
-                    boolean shortLease = Objects.nonNull(deadline) && deadline.isAfter(effectiveTime.plus(config.getLeaseTtl()));
+                    boolean shortLease = Objects.nonNull(request.deadline())
+                            && request.deadline().isAfter(effectiveTime.plus(config.getLeaseTtl()));
                     Mono<AgentMcpQuotaStore.Admission> admission = shortLease ? Mono.empty()
-                            : Mono.defer(() -> store.admit(config, tenant, subject, normalizedCorrelation, effectiveTime));
+                            : Mono.defer(() -> store.admit(config, request.tenant(), request.subject(), normalizedCorrelation, effectiveTime));
                     // Only admission failures belong to the policy. A tool error must never replay execution.
                     return admission.materialize().flatMap(signal -> {
                         AgentGovernanceDecision decision = signal.hasValue()
@@ -139,11 +138,7 @@ public final class AgentMcpQuotaGovernor {
                         if (!signal.hasValue()) {
                             return execution;
                         }
-                        return Mono.usingWhen(Mono.just(signal.get()),
-                                ignored -> config.getMode() == AgentMcpQuotaConfig.Mode.ENFORCE ? execution.timeout(config.getLeaseTtl()) : execution,
-                                grant -> releaseOnce(tenant, subject, normalizedCorrelation, grant.lease()),
-                                (grant, error) -> releaseOnce(tenant, subject, normalizedCorrelation, grant.lease()),
-                                grant -> releaseOnce(tenant, subject, normalizedCorrelation, grant.lease()));
+                        return executeWithLease(request.tenant(), request.subject(), normalizedCorrelation, signal.get(), execution);
                     });
                 });
     }
@@ -164,8 +159,18 @@ public final class AgentMcpQuotaGovernor {
         }
     }
 
-    private static boolean validIdentity(final String value) {
-        return AgentGovernanceText.valid(value, 256);
+    private static boolean validIdentities(final String tenant, final String subject) {
+        return AgentGovernanceText.valid(tenant, MAX_IDENTITY_CHARACTERS)
+                && AgentGovernanceText.valid(subject, MAX_IDENTITY_CHARACTERS);
+    }
+
+    private <T> Mono<T> executeWithLease(final String tenant, final String subject, final String correlationId,
+                                        final AgentMcpQuotaStore.Admission admission, final Mono<T> execution) {
+        return Mono.usingWhen(Mono.just(admission),
+                ignored -> config.getMode() == AgentMcpQuotaConfig.Mode.ENFORCE ? execution.timeout(config.getLeaseTtl()) : execution,
+                grant -> releaseOnce(tenant, subject, correlationId, grant.lease()),
+                (grant, error) -> releaseOnce(tenant, subject, correlationId, grant.lease()),
+                grant -> releaseOnce(tenant, subject, correlationId, grant.lease()));
     }
 
     private Mono<Boolean> releaseOnce(final String tenant, final String subject, final String correlationId, final String lease) {
@@ -207,7 +212,7 @@ public final class AgentMcpQuotaGovernor {
     }
 
     private static String bounded(final String value, final String name) {
-        return AgentGovernanceText.require(value, name, 128);
+        return AgentGovernanceText.require(value, name, AgentGovernanceText.MAX_METADATA_CHARACTERS);
     }
 
     private static final class GovernorContext {
@@ -221,5 +226,9 @@ public final class AgentMcpQuotaGovernor {
             metrics = requestMetrics == AgentRuntimeMetrics.NOOP ? AgentRuntimeMetrics.NOOP : requestMetrics;
             requestContext = context.getOrDefault(AgentRequestContext.REACTOR_KEY, null);
         }
+    }
+
+    /** Trusted identity and request facts used for one quota-governed execution. */
+    public record QuotaRequest(String tenant, String subject, String correlationId, long configurationVersion, Instant deadline) {
     }
 }

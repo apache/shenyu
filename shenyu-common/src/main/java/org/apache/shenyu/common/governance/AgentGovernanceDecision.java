@@ -135,7 +135,7 @@ public final class AgentGovernanceDecision {
     }
 
     private static String boundedText(final String value, final String name) {
-        return AgentGovernanceText.require(value, name, 128);
+        return AgentGovernanceText.require(value, name, AgentGovernanceText.MAX_METADATA_CHARACTERS);
     }
 
     public enum Consumer {

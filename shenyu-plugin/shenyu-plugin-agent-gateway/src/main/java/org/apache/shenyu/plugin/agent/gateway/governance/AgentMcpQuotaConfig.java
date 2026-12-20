@@ -23,6 +23,12 @@ import java.util.Objects;
 /** Immutable deployment-owned MCP quota policy. */
 public final class AgentMcpQuotaConfig {
 
+    private static final long MAX_INVOCATION_LIMIT = 1_000_000_000L;
+
+    private static final int MAX_CONCURRENCY_LIMIT = 100_000;
+
+    private static final Duration MAX_LEASE_TTL = Duration.ofMinutes(10);
+
     private final Mode mode;
 
     private final long invocationLimit;
@@ -38,22 +44,23 @@ public final class AgentMcpQuotaConfig {
     private AgentMcpQuotaConfig(final Mode mode, final long invocationLimit, final Duration invocationWindow,
                                 final int concurrencyLimit, final Duration leaseTtl, final boolean failOpen) {
         this.mode = Objects.requireNonNull(mode, "mode");
-        if (invocationLimit < 1 || invocationLimit > 1_000_000_000L) {
+        if (invocationLimit < 1 || invocationLimit > MAX_INVOCATION_LIMIT) {
             throw new IllegalArgumentException("invocationLimit must be between 1 and 1000000000");
         }
         this.invocationLimit = invocationLimit;
         this.invocationWindow = requireBounded(invocationWindow, Duration.ofSeconds(1), Duration.ofDays(1), "invocationWindow");
-        if (concurrencyLimit < 1 || concurrencyLimit > 100_000) {
+        if (concurrencyLimit < 1 || concurrencyLimit > MAX_CONCURRENCY_LIMIT) {
             throw new IllegalArgumentException("concurrencyLimit must be between 1 and 100000");
         }
         this.concurrencyLimit = concurrencyLimit;
-        this.leaseTtl = requireBounded(leaseTtl, Duration.ofSeconds(1), Duration.ofMinutes(10), "leaseTtl");
+        this.leaseTtl = requireBounded(leaseTtl, Duration.ofSeconds(1), MAX_LEASE_TTL, "leaseTtl");
         this.failOpen = failOpen;
     }
 
-    public static AgentMcpQuotaConfig of(final Mode mode, final long invocationLimit, final Duration invocationWindow,
-                                         final int concurrencyLimit, final Duration leaseTtl, final boolean failOpen) {
-        return new AgentMcpQuotaConfig(mode, invocationLimit, invocationWindow, concurrencyLimit, leaseTtl, failOpen);
+    public static AgentMcpQuotaConfig of(final Mode mode, final Limits limits) {
+        Objects.requireNonNull(limits, "limits");
+        return new AgentMcpQuotaConfig(mode, limits.invocationLimit(), limits.invocationWindow(),
+                limits.concurrencyLimit(), limits.leaseTtl(), limits.failOpen());
     }
 
     public Mode getMode() {
@@ -90,5 +97,10 @@ public final class AgentMcpQuotaConfig {
     public enum Mode {
         SHADOW,
         ENFORCE
+    }
+
+    /** Immutable invocation and concurrency bounds. */
+    public record Limits(long invocationLimit, Duration invocationWindow, int concurrencyLimit,
+                         Duration leaseTtl, boolean failOpen) {
     }
 }

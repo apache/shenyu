@@ -227,7 +227,7 @@ public class AgentGatewayPlugin extends AbstractShenyuPlugin {
                             .selectorId(selector.getId()).ruleId(rule.getId()).configurationVersion("unknown").policyVersion("agent-rule-admission-v1")
                             .decision(AgentInvocationAuditEvent.Decision.REJECTED)
                             .outcome(signal == SignalType.CANCEL ? "CANCELLED" : "SERVER_ERROR").reason("INVALID_CONFIGURATION")
-                            .httpStatus(500).elapsedMillis(TimeUnit.NANOSECONDS.toMillis(Math.max(0, System.nanoTime() - started))).build());
+                            .httpStatus(HttpStatus.INTERNAL_SERVER_ERROR.value()).elapsedMillis(TimeUnit.NANOSECONDS.toMillis(Math.max(0, System.nanoTime() - started))).build());
                 } catch (RuntimeException ignored) {
                     // Do not expose the rejected configuration or alter its response.
                 }

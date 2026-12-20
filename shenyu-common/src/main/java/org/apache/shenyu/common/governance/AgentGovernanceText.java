@@ -22,6 +22,8 @@ import java.util.Objects;
 /** Shared exact-text validation; invalid identities are never silently normalized. */
 public final class AgentGovernanceText {
 
+    public static final int MAX_METADATA_CHARACTERS = 128;
+
     private AgentGovernanceText() {
     }
 
@@ -32,8 +34,10 @@ public final class AgentGovernanceText {
      * @return whether the field is valid
      */
     public static boolean valid(final String value, final int maximum) {
-        return Objects.nonNull(value) && !value.isBlank() && value.length() <= maximum
-                && value.equals(value.strip()) && value.chars().noneMatch(Character::isISOControl);
+        if (Objects.isNull(value) || value.isBlank() || value.length() > maximum) {
+            return false;
+        }
+        return value.equals(value.strip()) && value.chars().noneMatch(Character::isISOControl);
     }
 
     /**

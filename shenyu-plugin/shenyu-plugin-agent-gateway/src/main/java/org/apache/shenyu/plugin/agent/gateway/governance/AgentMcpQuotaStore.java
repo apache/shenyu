@@ -56,6 +56,9 @@ public interface AgentMcpQuotaStore {
      * @param lease opaque lease required for release
      */
     record Admission(boolean allowed, boolean invocationLimited, boolean concurrencyLimited, String lease) {
+
+        private static final int MAX_LEASE_CHARACTERS = 128;
+
         public Admission {
             if (allowed && (invocationLimited || concurrencyLimited)) {
                 throw new IllegalArgumentException("An admitted decision cannot carry a limit flag");
@@ -63,11 +66,15 @@ public interface AgentMcpQuotaStore {
             if (!allowed && invocationLimited == concurrencyLimited) {
                 throw new IllegalArgumentException("A rejected decision must identify one first limit");
             }
+            validateLease(allowed, lease);
+        }
+
+        private static void validateLease(final boolean allowed, final String lease) {
             if (allowed && Objects.isNull(lease)) {
                 throw new IllegalArgumentException("An admitted decision requires a lease");
             }
             if (allowed) {
-                AgentGovernanceText.require(lease, "lease", 128);
+                AgentGovernanceText.require(lease, "lease", MAX_LEASE_CHARACTERS);
             }
             if (!allowed && !Objects.toString(lease, "").isEmpty()) {
                 throw new IllegalArgumentException("A rejected decision must not retain a lease");

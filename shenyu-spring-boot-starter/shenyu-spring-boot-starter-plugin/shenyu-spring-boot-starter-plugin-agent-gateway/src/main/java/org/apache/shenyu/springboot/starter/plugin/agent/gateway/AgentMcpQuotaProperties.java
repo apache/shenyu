@@ -116,12 +116,12 @@ public class AgentMcpQuotaProperties {
      * @return validated quota policy
      */
     public AgentMcpQuotaConfig toConfig() {
-        return AgentMcpQuotaConfig.of(mode, invocationLimit,
-                invocationWindow, concurrencyLimit, leaseTtl, failOpen);
+        return AgentMcpQuotaConfig.of(mode, new AgentMcpQuotaConfig.Limits(invocationLimit,
+                invocationWindow, concurrencyLimit, leaseTtl, failOpen));
     }
 
     public String trustedPolicyVersion() {
-        return AgentGovernanceText.require(policyVersion, "policyVersion", 128);
+        return AgentGovernanceText.require(policyVersion, "policyVersion", AgentGovernanceText.MAX_METADATA_CHARACTERS);
     }
 
 }

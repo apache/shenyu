@@ -141,7 +141,7 @@ final class AgentMcpQuotaRedisStoreTest {
     void aLaterArrivalCannotReclaimAnUnexpiredLease() {
         Assumptions.assumeTrue(isRedisAvailable(), "Start Redis to run distributed quota tests");
         AgentMcpQuotaConfig policy = AgentMcpQuotaConfig.of(AgentMcpQuotaConfig.Mode.ENFORCE,
-                100, Duration.ofSeconds(60), 1, Duration.ofSeconds(30), false);
+                new AgentMcpQuotaConfig.Limits(100, Duration.ofSeconds(60), 1, Duration.ofSeconds(30), false));
         RedisAgentMcpQuotaStore store = new RedisAgentMcpQuotaStore(template());
         String tenant = tenant();
         String subject = subject();
@@ -161,7 +161,7 @@ final class AgentMcpQuotaRedisStoreTest {
         String tenant = tenant();
         String subject = subject();
         AgentMcpQuotaConfig policy = AgentMcpQuotaConfig.of(AgentMcpQuotaConfig.Mode.ENFORCE,
-                100, Duration.ofSeconds(60), 1, Duration.ofSeconds(1), false);
+                new AgentMcpQuotaConfig.Limits(100, Duration.ofSeconds(60), 1, Duration.ofSeconds(1), false));
         RedisAgentMcpQuotaStore store = new RedisAgentMcpQuotaStore(template);
         assertTrue(store.admit(policy, tenant, subject, UUID.randomUUID().toString(), Instant.now())
                 .block(Duration.ofSeconds(5)).allowed());
@@ -224,7 +224,7 @@ final class AgentMcpQuotaRedisStoreTest {
         ReactiveRedisTemplate<String, String> template = template();
         RedisAgentMcpQuotaStore store = new RedisAgentMcpQuotaStore(template);
         AgentMcpQuotaConfig policy = AgentMcpQuotaConfig.of(AgentMcpQuotaConfig.Mode.ENFORCE,
-                100, Duration.ofSeconds(60), 1, Duration.ofSeconds(1), false);
+                new AgentMcpQuotaConfig.Limits(100, Duration.ofSeconds(60), 1, Duration.ofSeconds(1), false));
         AgentMcpQuotaGovernor governor = new AgentMcpQuotaGovernor(policy, store, AgentRuntimeMetrics.NOOP, "test");
         String tenant = tenant();
         String subject = subject();
@@ -265,7 +265,7 @@ final class AgentMcpQuotaRedisStoreTest {
         String tenant = tenant();
         String subject = subject();
         AgentMcpQuotaConfig policy = AgentMcpQuotaConfig.of(AgentMcpQuotaConfig.Mode.ENFORCE,
-                1, Duration.ofSeconds(1), 100, Duration.ofSeconds(60), false);
+                new AgentMcpQuotaConfig.Limits(1, Duration.ofSeconds(1), 100, Duration.ofSeconds(60), false));
         RedisAgentMcpQuotaStore store = new RedisAgentMcpQuotaStore(template);
         long stableWindow = Math.floorDiv(Instant.now().plusSeconds(60).getEpochSecond(), 60) * 60L;
         assertTrue(store.admit(policy, tenant, subject, UUID.randomUUID().toString(), Instant.ofEpochSecond(stableWindow))
@@ -293,7 +293,7 @@ final class AgentMcpQuotaRedisStoreTest {
         ReactiveRedisTemplate<String, String> template = template();
         String subject = subject();
         AgentMcpQuotaConfig policy = AgentMcpQuotaConfig.of(AgentMcpQuotaConfig.Mode.ENFORCE,
-                1, Duration.ofSeconds(60), 100, Duration.ofSeconds(60), false);
+                new AgentMcpQuotaConfig.Limits(1, Duration.ofSeconds(60), 100, Duration.ofSeconds(60), false));
         RedisAgentMcpQuotaStore store = new RedisAgentMcpQuotaStore(template);
         assertTrue(store.admit(policy, tenant(), subject, UUID.randomUUID().toString(), Instant.now())
                 .block(Duration.ofSeconds(5)).allowed());
@@ -324,7 +324,7 @@ final class AgentMcpQuotaRedisStoreTest {
 
     private static AgentMcpQuotaConfig policy(final AgentMcpQuotaConfig.Mode mode,
                                               final long invocationLimit, final int concurrencyLimit) {
-        return AgentMcpQuotaConfig.of(mode, invocationLimit, Duration.ofSeconds(60),
-                concurrencyLimit, Duration.ofSeconds(60), false);
+        return AgentMcpQuotaConfig.of(mode, new AgentMcpQuotaConfig.Limits(invocationLimit, Duration.ofSeconds(60),
+                concurrencyLimit, Duration.ofSeconds(60), false));
     }
 }

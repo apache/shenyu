@@ -108,8 +108,7 @@ public class AgentGatewayPluginConfiguration {
                                            final ObjectProvider<AiCallObserver> aiObservers,
                                            final ObjectProvider<AgentInvocationAuditObserver> auditors,
                                            final ObjectProvider<AgentHttpIdentityDelegator> delegators,
-                                           final Environment environment, final BeanFactory beanFactory,
-                                           final ObjectProvider<AgentMcpQuotaGovernor> quota) {
+                                           final Environment environment, final BeanFactory beanFactory) {
         AgentMcpCallTracer tracer = tracers.getIfAvailable();
         if (environment.getProperty("shenyu.plugins.agent.gateway.tracing.enabled", Boolean.class, false) && java.util.Objects.isNull(tracer)) {
             throw new IllegalStateException("Enabled MCP tracing requires an application tracing bridge");
@@ -130,33 +129,37 @@ public class AgentGatewayPluginConfiguration {
                 && !beanFactory.containsBean(JWT_SECURITY_RESOLVER_BEAN_NAME)) {
             throw new IllegalStateException("Enabled MCP JWT identity requires the optional JWT adapter dependencies");
         }
-        return createPlugin(providers, authorities, catalogs.getIfAvailable(), tracer, resources, admissions.getIfAvailable(),
-                AgentInvocationAuditBridge.mcp(terminalObservers.getIfAvailable(), auditors.getIfAvailable()),
+        PluginComponents components = new PluginComponents(providers, authorities, catalogs.getIfAvailable(), tracer, resources,
+                admissions.getIfAvailable(), AgentInvocationAuditBridge.mcp(terminalObservers.getIfAvailable(), auditors.getIfAvailable()),
                 AgentInvocationAuditBridge.ai(aiObservers.getIfAvailable(), auditors.getIfAvailable()),
                 environment.getProperty("shenyu.plugins.agent.gateway.security.llm.enabled", Boolean.class, false),
-                delegators.getIfAvailable(), quota.getIfAvailable());
+                delegators.getIfAvailable(), beanFactory.getBeanProvider(AgentMcpQuotaGovernor.class).getIfAvailable());
+        return createPlugin(components);
     }
 
-    private ShenyuPlugin createPlugin(final ObjectProvider<AgentToolProvider> providers, final List<AgentMcpSecurityResolver> candidates,
-                                      final AgentMcpRemoteCatalog catalog, final AgentMcpCallTracer tracer,
-                                      final ObjectProvider<AgentResourceProvider> resources,
-                                      final AgentMcpResourceAdmission.ResourceAdmissionController admission,
-                                      final AgentMcpTerminalObserver terminalObserver, final AiCallObserver aiObserver,
-                                      final boolean llmIdentityEnabled, final AgentHttpIdentityDelegator delegator,
-                                      final AgentMcpQuotaGovernor quotaGovernor) {
-        AgentToolRegistry registry = new AgentToolRegistry(providers.orderedStream().toList());
-        AgentMcpSecurityResolver resolver = candidates.isEmpty() ? exchange -> Mono.empty() : candidates.get(0);
-        if (llmIdentityEnabled && candidates.isEmpty()) {
+    private ShenyuPlugin createPlugin(final PluginComponents components) {
+        AgentToolRegistry registry = new AgentToolRegistry(components.providers().orderedStream().toList());
+        AgentMcpSecurityResolver resolver = components.resolvers().isEmpty() ? exchange -> Mono.empty() : components.resolvers().get(0);
+        if (components.llmIdentityEnabled() && components.resolvers().isEmpty()) {
             throw new IllegalStateException("Enabled LLM identity mapping requires an authoritative security resolver");
         }
-        AgentResourceRegistry resourceRegistry = new AgentResourceRegistry(resources.orderedStream().toList());
-        AgentMcpResourceAdmission effectiveAdmission = java.util.Objects.requireNonNullElse(admission,
-                java.util.Objects.isNull(catalog) ? AgentMcpResourceAdmission.NOOP : catalog.admission());
+        AgentResourceRegistry resourceRegistry = new AgentResourceRegistry(components.resources().orderedStream().toList());
+        AgentMcpResourceAdmission effectiveAdmission = java.util.Objects.requireNonNullElse(components.admission(),
+                java.util.Objects.isNull(components.catalog()) ? AgentMcpResourceAdmission.NOOP : components.catalog().admission());
         AgentMcpDispatcher dispatcher = new AgentMcpDispatcher(registry, "shenyu-agent-gateway",
-                AgentGatewayConstants.MCP_SERVER_VERSION, catalog, resourceRegistry,
-                effectiveAdmission, quotaGovernor);
-        return new AgentGatewayPlugin(new AgentMcpHttpHandler(dispatcher, resolver, tracer, terminalObserver),
-                llmIdentityEnabled ? resolver : null, aiObserver, delegator);
+                AgentGatewayConstants.MCP_SERVER_VERSION, components.catalog(), resourceRegistry,
+                effectiveAdmission, components.quotaGovernor());
+        return new AgentGatewayPlugin(new AgentMcpHttpHandler(dispatcher, resolver, components.tracer(), components.terminalObserver()),
+                components.llmIdentityEnabled() ? resolver : null, components.aiObserver(), components.delegator());
+    }
+
+    private record PluginComponents(ObjectProvider<AgentToolProvider> providers, List<AgentMcpSecurityResolver> resolvers,
+                                    AgentMcpRemoteCatalog catalog, AgentMcpCallTracer tracer,
+                                    ObjectProvider<AgentResourceProvider> resources,
+                                    AgentMcpResourceAdmission.ResourceAdmissionController admission,
+                                    AgentMcpTerminalObserver terminalObserver, AiCallObserver aiObserver,
+                                    boolean llmIdentityEnabled, AgentHttpIdentityDelegator delegator,
+                                    AgentMcpQuotaGovernor quotaGovernor) {
     }
 
     /**
