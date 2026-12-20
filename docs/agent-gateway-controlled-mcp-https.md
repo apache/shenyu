@@ -7,6 +7,10 @@ connect to.
 
 ## Deployment configuration
 
+Hostname routes require the legacy profile. Native servers retain the fixed IPv4
+transport: a native hostname is rejected before credential lookup, never resolved
+through system DNS or silently downgraded to the legacy protocol.
+
 Set `shenyu.plugins.agent.gateway.aggregation.allowed-routes` to comma-separated
 `endpoint=approvedIPv4` entries, for example:
 

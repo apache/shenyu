@@ -33,12 +33,15 @@ public final class RemoteServerBinding {
 
     private final Config config;
 
-    private ProtocolProfile protocolProfile;
+    private final ProtocolProfile protocolProfile;
+
+    private final RemoteTransportRoute approvedRoute;
 
     private final String authorization;
 
-    private RemoteServerBinding(final Config config, final ProtocolProfile protocolProfile, final Credential credential) {
+    private RemoteServerBinding(final Config config, final ProtocolProfile protocolProfile, final Credential credential, final RemoteTransportRoute route) {
         this.config = config;
+        this.approvedRoute = route;
         this.protocolProfile = protocolProfile;
         authorization = credential.authorization;
     }
@@ -52,11 +55,20 @@ public final class RemoteServerBinding {
      */
     public static RemoteServerBinding resolve(final Config config, final RemoteTransportRouteSet routes,
                                               final Function<Config, Credential> localResolver) {
-        if (Objects.isNull(config) || Objects.isNull(routes) || Objects.isNull(localResolver)) {
+        return resolve(config, ProtocolProfile.LEGACY_2025_06_18, routes, localResolver);
+    }
+
+    static RemoteServerBinding resolve(final Config config, final ProtocolProfile profile, final RemoteTransportRouteSet routes,
+                                       final Function<Config, Credential> localResolver) {
+        if (Objects.isNull(profile) || Objects.isNull(config) || Objects.isNull(routes) || Objects.isNull(localResolver)) {
             throw new IllegalArgumentException("Missing controlled target configuration");
         }
         // Exact configured URI, including path/port, must also have a deployment-approved address.
-        routes.route(config.endpoint());
+        RemoteTransportRoute route = routes.route(config.endpoint());
+        // The native JDK transport cannot pin a hostname to the deployment address.
+        if (profile == ProtocolProfile.NATIVE_2026_07_28 && !route.address().getHostAddress().equals(config.endpoint().getHost())) {
+            throw new IllegalArgumentException("Native MCP requires a fixed IPv4 endpoint");
+        }
         Credential credential;
         try {
             credential = localResolver.apply(config);
@@ -67,7 +79,7 @@ public final class RemoteServerBinding {
         if (Objects.isNull(credential) || !config.equals(credential.target)) {
             throw new SecurityException("Missing or mismatched service credential binding");
         }
-        return new RemoteServerBinding(config, ProtocolProfile.LEGACY_2025_06_18, credential);
+        return new RemoteServerBinding(config, profile, credential, route);
     }
 
     /** Compatibility overload retained for callers using the published protocol contract.
@@ -94,9 +106,7 @@ public final class RemoteServerBinding {
             throw new IllegalArgumentException("Missing controlled target configuration");
         }
         RemoteTransportRouteSet routes = RemoteTransportRouteSet.parse(allowedEndpoints.stream().map(endpoint -> endpoint + "=").toList());
-        RemoteServerBinding binding = resolve(config, routes, localResolver);
-        binding.protocolProfile = profile;
-        return binding;
+        return resolve(config, profile, routes, localResolver);
     }
 
     /**
@@ -116,14 +126,11 @@ public final class RemoteServerBinding {
     }
 
     /**
-     * new Client bound to the historical fixed-IP route.
+     * Create a client using the original approved route and protocol.
      * @return operation result
      */
     public RemoteMcpEndpoint newClient() {
-        if (protocolProfile == ProtocolProfile.NATIVE_2026_07_28) {
-            return new StatelessMcpClient(this, event -> { });
-        }
-        return newClient(RemoteTransportRoute.fixed(config.endpoint()));
+        return newClient(approvedRoute);
     }
 
     /**
@@ -131,7 +138,7 @@ public final class RemoteServerBinding {
      * @param route trusted immutable route
      * @return operation result
      */
-    public RequestScopedMcpClient newClient(final RemoteTransportRoute route) {
+    public RemoteMcpEndpoint newClient(final RemoteTransportRoute route) {
         return newClient(route, null);
     }
 
@@ -141,7 +148,13 @@ public final class RemoteServerBinding {
      * @param testContext fixture TLS context
      * @return operation result
      */
-    RequestScopedMcpClient newClient(final RemoteTransportRoute route, final javax.net.ssl.SSLContext testContext) {
+    RemoteMcpEndpoint newClient(final RemoteTransportRoute route, final javax.net.ssl.SSLContext testContext) {
+        if (!approvedRoute.equals(route)) {
+            throw new SecurityException("MCP route differs from the approved binding");
+        }
+        if (protocolProfile == ProtocolProfile.NATIVE_2026_07_28) {
+            return new StatelessMcpClient(this, event -> { }, RemoteMcpHttpSupport.newHttpClient(testContext));
+        }
         return new RequestScopedMcpClient(this, route, event -> {
             if (LOG.isDebugEnabled()) {
                 LOG.debug("Remote MCP response server={} method={} id={} status={} bytes={}",
@@ -155,7 +168,7 @@ public final class RemoteServerBinding {
      * @return operation result
      */
     public RemoteCatalogLifecycle.Config lifecycleConfig() {
-        return lifecycleConfig(RemoteTransportRoute.fixed(config.endpoint()));
+        return lifecycleConfig(approvedRoute);
     }
 
     /**
@@ -175,7 +188,7 @@ public final class RemoteServerBinding {
      */
     RemoteCatalogLifecycle.Config lifecycleConfig(final RemoteTransportRoute route, final javax.net.ssl.SSLContext verificationTlsContext) {
         return new RemoteCatalogLifecycle.Config(config.name(), config.credentialVersion(), protocolProfile,
-                () -> protocolProfile == ProtocolProfile.NATIVE_2026_07_28 ? newClient() : newClient(route, verificationTlsContext));
+                () -> newClient(route, verificationTlsContext));
     }
 
     @Override

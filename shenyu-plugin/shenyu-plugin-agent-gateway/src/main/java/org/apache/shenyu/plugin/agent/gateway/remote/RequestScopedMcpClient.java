@@ -19,7 +19,6 @@ package org.apache.shenyu.plugin.agent.gateway.remote;
 
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.modelcontextprotocol.common.McpTransportContext;
@@ -36,8 +35,6 @@ import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.SocketTimeoutException;
-import java.nio.ByteBuffer;
-import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -287,7 +284,7 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
     private Mono<Void> ready() {
         return Mono.deferContextual(context -> {
             McpTransportContext transport = context.getOrDefault(McpTransportContext.KEY, McpTransportContext.EMPTY);
-            Instant deadline = transport.get("deadline") instanceof Instant value ? value : Instant.now().plusSeconds(4);
+            Instant deadline = transport.get("deadline") instanceof Instant value ? value : Instant.now().plus(RemoteMcpHttpSupport.DEFAULT_REQUEST_TIMEOUT);
             Duration remaining = Duration.between(Instant.now(), deadline);
             if (remaining.isNegative() || remaining.isZero()) {
                 return Mono.error(new TimeoutException("Deadline expired before session recovery"));
@@ -370,7 +367,7 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
             }
             message.set("params", JSON.valueToTree(params));
             McpTransportContext transportContext = context.getOrDefault(McpTransportContext.KEY, McpTransportContext.EMPTY);
-            Instant deadline = transportContext.get("deadline") instanceof Instant value ? value : Instant.now().plusSeconds(4);
+            Instant deadline = transportContext.get("deadline") instanceof Instant value ? value : Instant.now().plus(RemoteMcpHttpSupport.DEFAULT_REQUEST_TIMEOUT);
             Duration budget = Duration.between(Instant.now(), deadline);
             if (budget.isNegative() || budget.isZero()) {
                 return Mono.error(new TimeoutException("Deadline expired before upstream side effect"));
@@ -446,7 +443,7 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
             return JSON.createObjectNode();
         }
         String contentType = header(response, CONTENT_TYPE_HEADER).split(";")[0].trim();
-        ObjectNode envelope = decode(response.body(), contentType);
+        ObjectNode envelope = RemoteMcpHttpSupport.decodeEnvelope(response.body(), contentType, false);
         validateEnvelope(envelope, id);
         synchronized (sessionLock) {
             if (used.epoch() == sessionEpoch) {
@@ -509,54 +506,6 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
 
     private static String header(final ApacheRemoteHttpResponse response, final String name) {
         return response.headers().getOrDefault(name.toLowerCase(Locale.ROOT), List.of()).stream().findFirst().orElse("");
-    }
-
-    private static ObjectNode decode(final byte[] bytes, final String contentType) {
-        try {
-            String text = StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(bytes))
-                .toString();
-            if ("text/event-stream".equals(contentType)) {
-                String[] blocks = text.replace("\r\n", "\n").split("\n\n");
-                String data = null;
-                for (String block : blocks) {
-                    StringBuilder candidate = new StringBuilder();
-                    for (String line : block.split("\n")) {
-                        if (line.startsWith("data:")) {
-                            String value = line.substring(5);
-                            if (value.startsWith(" ")) {
-                                value = value.substring(1);
-                            }
-                            if (candidate.length() > 0) {
-                                candidate.append('\n');
-                            }
-                            candidate.append(value);
-                        }
-                    }
-                    if (candidate.length() > 0) {
-                        if (Objects.nonNull(data)) {
-                            throw new IllegalArgumentException("Only one final response supported");
-                        }
-                        data = candidate.toString();
-                    }
-                }
-                if (Objects.isNull(data)) {
-                    throw new IllegalArgumentException("Missing final SSE response");
-                }
-                text = data;
-            } else if (!"application/json".equals(contentType)) {
-                throw new IllegalArgumentException("Unsupported upstream content type");
-            }
-            JsonNode result = JSON.readTree(text);
-            if (!result.isObject()) {
-                throw new IllegalArgumentException("Invalid envelope");
-            }
-            return (ObjectNode) result;
-        } catch (Exception e) {
-            throw new IllegalArgumentException("Invalid upstream response");
-        }
     }
 
     private Mono<Void> reclaimAbandonedSession(final String expired) {

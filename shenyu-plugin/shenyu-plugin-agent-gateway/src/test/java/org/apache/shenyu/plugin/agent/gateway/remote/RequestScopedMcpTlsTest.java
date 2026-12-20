@@ -85,7 +85,7 @@ class RequestScopedMcpTlsTest {
             URI endpoint = URI.create("https://mcp.invalid:" + server.server.getAddress().getPort() + "/mcp");
             RemoteServerBinding.Config config = new RemoteServerBinding.Config("orders", endpoint, "service/orders", "v1");
             RemoteTransportRouteSet routes = RemoteTransportRouteSet.parse(Set.of(endpoint + "=127.0.0.1"));
-            RequestScopedMcpClient client = RemoteServerBinding.resolve(config, routes,
+            RemoteMcpEndpoint client = RemoteServerBinding.resolve(config, routes,
                     ignored -> new RemoteServerBinding.Credential(config, "fake-tls-token"))
                     .newClient(routes.route(endpoint), context);
             try {
