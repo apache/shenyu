@@ -97,7 +97,8 @@ public class PathMatchUtils {
     }
 
     /**
-     * Match the effective raw path, reusing its parsed form across conditions.
+     * Match the current effective raw path. Reuse the request path when its value matches.
+     * The exchange keeps only the most recent alternative path, so a different rewrite replaces it.
      *
      * @param pathPattern the path pattern
      * @param realPath the effective raw path
