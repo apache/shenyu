@@ -234,7 +234,7 @@ class RemotePromptNetworkTest {
     @Test
     void cancellingOneActualHttpGetLeavesThePeerAndSessionUsable() throws Exception {
         try (Fixture fixture = new Fixture("first", false)) {
-            RequestScopedMcpClient client = RemoteServerBinding.resolve(
+            RemoteMcpEndpoint client = RemoteServerBinding.resolve(
                     new RemoteServerBinding.Config("first", fixture.endpoint(), "service", "v1"),
                     Set.of(fixture.endpoint()), reference -> new RemoteServerBinding.Credential(reference, "prompts-service")).newClient();
             try {
@@ -525,7 +525,7 @@ class RemotePromptNetworkTest {
                 Mono.usingWhen(Mono.fromSupplier(() -> RemoteServerBinding.resolve(
                                 new RemoteServerBinding.Config(name, endpoint(), "service", "fixture-ready"), Set.of(endpoint()),
                                 reference -> new RemoteServerBinding.Credential(reference, "prompts-service")).newClient()),
-                        probe -> probe.initialize().then(probe.listTools(null)).then(), RequestScopedMcpClient::closeGracefully).block(WAIT);
+                        probe -> probe.initialize().then(probe.listTools(null)).then(), RemoteMcpEndpoint::closeGracefully).block(WAIT);
             } catch (IOException | InterruptedException | RuntimeException error) {
                 server.stop(0);
                 executor.shutdownNow();

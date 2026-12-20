@@ -291,8 +291,12 @@ public final class RemoteCatalogLifecycle {
                 concurrency
             )
             .collectList()
-            .flatMap(targets -> targets.isEmpty() ? Mono.just(RemoteToolDirectory.empty())
-                    : RemoteToolDirectory.discover(targets, MAX_DISCOVERY_PAGES, MAX_DIRECTORY_ENTRIES, concurrency));
+            .flatMap(discovered -> {
+                candidate.capabilities = discovered.stream().map(DiscoveredTarget::capability).toList();
+                List<RemoteToolDirectory.Target> targets = discovered.stream().map(DiscoveredTarget::target).toList();
+                return targets.isEmpty() ? Mono.just(RemoteToolDirectory.empty())
+                        : RemoteToolDirectory.discover(targets, MAX_DISCOVERY_PAGES, MAX_DIRECTORY_ENTRIES, concurrency);
+            });
     }
 
     private RemoteMcpEndpoint allocate(final Generation candidate, final Config config) {
@@ -322,14 +326,17 @@ public final class RemoteCatalogLifecycle {
         }
     }
 
-    private RemoteToolDirectory.Target target(final Config config, final RemoteMcpEndpoint client, final McpSchema.InitializeResult handshake) {
-        RemoteResourceDirectory.Target resources = resourcesEnabled && Objects.nonNull(handshake.capabilities().resources())
+    private DiscoveredTarget target(final Config config, final RemoteMcpEndpoint client, final McpSchema.InitializeResult handshake) {
+        boolean toolsSupported = Objects.nonNull(handshake.capabilities().tools());
+        RemoteProtocolCapability capability = RemoteProtocolCapability.forProfile(config.name(), config.protocolProfile(),
+                toolsSupported, resourcesEnabled && Objects.nonNull(handshake.capabilities().resources()));
+        RemoteResourceDirectory.Target resources = capability.resourcesSupported()
                 ? new RemoteResourceDirectory.Target(config.name(), client::listResources, client::listResourceTemplates, client::readResource) : null;
-        Function<String, Mono<McpSchema.ListToolsResult>> tools = Objects.nonNull(handshake.capabilities().tools())
+        Function<String, Mono<McpSchema.ListToolsResult>> tools = toolsSupported
                 ? client::listTools : ignored -> Mono.just(new McpSchema.ListToolsResult(List.of(), null));
         RemotePromptDirectory.Target prompts = promptsEnabled && Objects.nonNull(handshake.capabilities().prompts())
                 ? new RemotePromptDirectory.Target(config.name(), client::listPrompts, client::getPrompt) : null;
-        return new RemoteToolDirectory.Target(config.name(), tools, client::callTool, client::callRaw, resources, prompts);
+        return new DiscoveredTarget(new RemoteToolDirectory.Target(config.name(), tools, client::callTool, client::callRaw, resources, prompts), capability);
     }
 
     private Mono<Void> finishUpdate(final Generation candidate) {
@@ -521,7 +528,7 @@ public final class RemoteCatalogLifecycle {
                     generations.stream().mapToInt(g -> g.references).sum(),
                     generations.stream().flatMap(g -> g.clients.stream()).mapToInt(RemoteMcpEndpoint::pending).sum()
                             + cleanupQuarantine.stream().mapToInt(RemoteMcpEndpoint::pending).sum(),
-                    Objects.isNull(current) ? 0L : current.version, cleanupFailures);
+                    Objects.isNull(current) ? 0L : current.version, cleanupFailures, Objects.isNull(current) ? List.of() : current.capabilities);
         }
     }
 
@@ -610,9 +617,16 @@ public final class RemoteCatalogLifecycle {
 
     /** Immutable lifecycle diagnostics; map export is retained for existing management consumers. */
     public record Diagnostics(boolean closed, boolean updating, int generations, int clients, int references, int pending,
-                              long currentVersion, List<String> cleanupFailures) {
+                              long currentVersion, List<String> cleanupFailures, List<RemoteProtocolCapability> capabilities) {
+
+        public Diagnostics(final boolean closed, final boolean updating, final int generations, final int clients, final int references,
+                           final int pending, final long currentVersion, final List<String> cleanupFailures) {
+            this(closed, updating, generations, clients, references, pending, currentVersion, cleanupFailures, List.of());
+        }
+
         public Diagnostics {
             cleanupFailures = List.copyOf(cleanupFailures);
+            capabilities = List.copyOf(capabilities);
         }
 
         /**
@@ -621,7 +635,8 @@ public final class RemoteCatalogLifecycle {
          */
         public Map<String, Object> toMap() {
             return Map.of("closed", closed, "updating", updating, "generations", generations, "clients", clients,
-                    "references", references, "pending", pending, "currentVersion", currentVersion, "cleanupFailures", cleanupFailures);
+                    "references", references, "pending", pending, "currentVersion", currentVersion, "cleanupFailures", cleanupFailures,
+                    "capabilities", capabilities.stream().map(RemoteProtocolCapability::toMap).toList());
         }
     }
 
@@ -645,6 +660,9 @@ public final class RemoteCatalogLifecycle {
         }
     }
 
+    private record DiscoveredTarget(RemoteToolDirectory.Target target, RemoteProtocolCapability capability) {
+    }
+
     private static final class Generation {
 
         private final long version;
@@ -652,6 +670,8 @@ public final class RemoteCatalogLifecycle {
         private final List<RemoteMcpEndpoint> clients = new ArrayList<>();
 
         private RemoteToolDirectory directory;
+
+        private List<RemoteProtocolCapability> capabilities = List.of();
 
         private int references;
 

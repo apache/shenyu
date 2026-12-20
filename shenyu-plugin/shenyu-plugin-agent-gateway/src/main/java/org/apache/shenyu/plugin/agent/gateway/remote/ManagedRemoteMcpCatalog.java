@@ -296,7 +296,8 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
                 complete(update, null, null);
                 return Mono.empty();
             }
-            return refreshCatalog(config, () -> isCurrent(update))
+            Mono<Void> retirement = published && !isFresh() ? lifecycle.withdrawAsync() : Mono.empty();
+            return retirement.then(Mono.defer(() -> isCurrent(update) ? refreshCatalog(config, () -> isCurrent(update)) : Mono.empty()))
                     .doOnNext(version -> refreshSucceeded(update, config, version))
                     .onErrorResume(error -> (isCurrent(update) ? lifecycle.withdrawAsync() : Mono.<Void>empty()).then(Mono.defer(() -> {
                         refreshFailed(update, config, error);

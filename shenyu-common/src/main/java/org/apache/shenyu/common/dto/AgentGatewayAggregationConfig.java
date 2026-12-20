@@ -59,6 +59,18 @@ public record AgentGatewayAggregationConfig(String revision,
 
     private static final String SERVER_NAME_PATTERN = "[A-Za-z0-9_-]{1,48}";
 
+    private static final String ADMISSION_FIELD = "admission";
+
+    private static final String PROTOCOL_PROFILE_FIELD = "protocolProfile";
+
+    private static final String NAME_FIELD = "name";
+
+    private static final String ENDPOINT_FIELD = "endpoint";
+
+    private static final String CREDENTIAL_REF_FIELD = "credentialRef";
+
+    private static final String CREDENTIAL_VERSION_FIELD = "credentialVersion";
+
     private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
@@ -131,13 +143,13 @@ public record AgentGatewayAggregationConfig(String revision,
             }
             boolean hasAggregation = root.has(AGGREGATION_FIELD);
             Set<String> pluginFields = new HashSet<>(hasAggregation ? Set.of(AGGREGATION_FIELD) : Set.of());
-            if (root.has("admission")) {
-                pluginFields.add("admission");
+            if (root.has(ADMISSION_FIELD)) {
+                pluginFields.add(ADMISSION_FIELD);
             }
             fields(root, pluginFields);
             if (!hasAggregation) {
                 return new AgentGatewayAggregationConfig("empty", List.of(),
-                        AgentGatewayAdmissionConfig.parse(root.get("admission")));
+                        AgentGatewayAdmissionConfig.parse(root.get(ADMISSION_FIELD)));
             }
             JsonNode aggregation = root.get(AGGREGATION_FIELD);
             fields(aggregation, Set.of(REVISION_FIELD, SERVERS_FIELD), Set.of(REVISION_FIELD, SERVERS_FIELD,
@@ -147,18 +159,18 @@ public record AgentGatewayAggregationConfig(String revision,
             }
             List<Server> servers = new ArrayList<>();
             for (JsonNode server : aggregation.get(SERVERS_FIELD)) {
-                fields(server, Set.of("name", "endpoint", "credentialRef", "credentialVersion"),
-                        Set.of("name", "endpoint", "credentialRef", "credentialVersion", "protocolProfile"));
-                servers.add(new Server(text(server, "name"), URI.create(text(server, "endpoint")),
-                        text(server, "credentialRef"), text(server, "credentialVersion"),
-                        server.has("protocolProfile") ? ProtocolProfile.parse(text(server, "protocolProfile")) : ProtocolProfile.LEGACY_2025_06_18));
+                fields(server, Set.of(NAME_FIELD, ENDPOINT_FIELD, CREDENTIAL_REF_FIELD, CREDENTIAL_VERSION_FIELD),
+                        Set.of(NAME_FIELD, ENDPOINT_FIELD, CREDENTIAL_REF_FIELD, CREDENTIAL_VERSION_FIELD, PROTOCOL_PROFILE_FIELD));
+                servers.add(new Server(text(server, NAME_FIELD), URI.create(text(server, ENDPOINT_FIELD)),
+                        text(server, CREDENTIAL_REF_FIELD), text(server, CREDENTIAL_VERSION_FIELD),
+                        server.has(PROTOCOL_PROFILE_FIELD) ? ProtocolProfile.parse(text(server, PROTOCOL_PROFILE_FIELD)) : ProtocolProfile.LEGACY_2025_06_18));
             }
             int concurrency = DEFAULT_REFRESH_CONCURRENCY;
             if (aggregation.has(REFRESH_CONCURRENCY_FIELD)) {
                 concurrency = integer(aggregation, REFRESH_CONCURRENCY_FIELD);
             }
             return new AgentGatewayAggregationConfig(text(aggregation, REVISION_FIELD), servers, concurrency, parseRefreshPolicy(aggregation),
-                    AgentGatewayAdmissionConfig.parse(root.get("admission")));
+                    AgentGatewayAdmissionConfig.parse(root.get(ADMISSION_FIELD)));
         } catch (Exception error) {
             // Do not include raw config or a parse exception which could contain a supplied secret.
             throw new IllegalArgumentException("Invalid Agent Gateway aggregation configuration");
