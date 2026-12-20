@@ -150,8 +150,10 @@ public class AppAuthServiceImpl implements AppAuthService {
 
         // save authPath
         if (Boolean.TRUE.equals(appAuthDO.getOpen())) {
+            // auth_path has no unique key, so write each requested path once
             List<AuthPathDO> collect = authApplyDTO.getPathList()
                     .stream()
+                    .distinct()
                     .map(path -> AuthPathDO.create(path, appAuthDO.getId(), authApplyDTO.getAppName()))
                     .collect(Collectors.toList());
             authPathMapper.batchSave(collect);

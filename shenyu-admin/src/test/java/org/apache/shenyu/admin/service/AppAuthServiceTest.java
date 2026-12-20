@@ -133,6 +133,16 @@ public final class AppAuthServiceTest {
     }
 
     @Test
+    public void testApplyCreateWritesEachPathOnce() {
+        AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
+        authApplyDTO.setPathList(List.of("/b", "/a", "/b"));
+        given(this.appAuthMapper.insert(any())).willReturn(1);
+        given(this.authParamMapper.save(any())).willReturn(1);
+        assertEquals(ShenyuResultMessage.CREATE_SUCCESS, this.appAuthService.applyCreate(authApplyDTO).getMessage());
+        verify(authPathMapper).batchSave(argThat(paths -> List.of("/b", "/a").equals(paths.stream().map(AuthPathDO::getPath).toList())));
+    }
+
+    @Test
     public void testApplyUpdate() {
         testApplyUpdateParameterError();
         testApplyUpdateAppKeyNotExist();
