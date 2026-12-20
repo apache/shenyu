@@ -188,6 +188,7 @@ public class WebsocketDataChangedListener implements DataChangedListener {
             sendEmptySnapshot(ConfigGroupEnum.META_DATA, eventType, namespaceId);
             return;
         }
+        // Not a namespace snapshot as for plugins, selectors and rules: gateways have no metadata snapshot handler.
         onMetaDataChanged(changed, eventType);
     }
 

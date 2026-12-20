@@ -153,6 +153,8 @@ public class MetaDataServiceImpl implements MetaDataService {
 
     @Override
     public void syncData() {
+        // Publishes only the namespaces that have metadata. A reconnecting gateway is synced through
+        // syncDataByNamespaceId, which also publishes an empty namespace.
         List<MetaDataDO> all = metaDataMapper.findAll();
         if (CollectionUtils.isNotEmpty(all)) {
             Map<String, List<MetaDataDO>> namespaceMetaDataList = all.stream().collect(Collectors.groupingBy(MetaDataDO::getNamespaceId));
