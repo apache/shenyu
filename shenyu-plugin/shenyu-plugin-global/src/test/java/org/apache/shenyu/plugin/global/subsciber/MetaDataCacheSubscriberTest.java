@@ -19,9 +19,11 @@ package org.apache.shenyu.plugin.global.subsciber;
 
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -46,6 +48,12 @@ public final class MetaDataCacheSubscriberTest {
                 .build();
     }
 
+    @AfterEach
+    public void tearDown() {
+        metaDataCache.getMetaDataMap().clear();
+        metaDataCache.getMetaDataCache().clear();
+    }
+
     @Test
     public void testMetaDataAllSubscriber() {
         assertNull(this.metaDataCache.obtain("/home"));
@@ -53,5 +61,28 @@ public final class MetaDataCacheSubscriberTest {
         assertNotNull(this.metaDataCache.obtain("/home"));
         metaDataCacheSubscriber.unSubscribe(this.metaData);
         assertNull(this.metaDataCache.obtain("/home"));
+    }
+
+    @Test
+    public void testRefreshRemovesMetadataMissingFromTheNewSnapshot() {
+        MetaData kept = MetaData.builder().id("kept").path("/kept/findById").enabled(true).build();
+        MetaData deleted = MetaData.builder().id("deleted").path("/deleted/findById").enabled(true).build();
+        MetaData deletedPattern = MetaData.builder().id("deleted-pattern").path("/pattern/**").enabled(true).build();
+        metaDataCacheSubscriber.onSubscribe(kept);
+        metaDataCacheSubscriber.onSubscribe(deleted);
+        metaDataCacheSubscriber.onSubscribe(deletedPattern);
+        assertNotNull(metaDataCache.obtain("/deleted/findById"));
+        assertNotNull(metaDataCache.obtain("/pattern/findById"));
+
+        // the websocket full refresh: refresh() first, then onSubscribe for every metadata of the snapshot
+        metaDataCacheSubscriber.refresh();
+        // a request that arrives before the snapshot is applied again caches a miss, which must not hide the metadata afterwards
+        metaDataCache.obtain("/kept/findById");
+        metaDataCacheSubscriber.onSubscribe(kept);
+
+        assertEquals(kept, metaDataCache.obtain("/kept/findById"));
+        assertNull(metaDataCache.obtain("/deleted/findById"), "metadata deleted while the gateway was disconnected must not match requests");
+        assertNull(metaDataCache.obtain("/pattern/findById"), "a deleted path pattern must not match requests");
+        assertEquals(1, metaDataCache.getMetaDataMap().size());
     }
 }
