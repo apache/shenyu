@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.common.audit;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import org.apache.shenyu.common.dto.AgentRequestContext.ModelRoute;
 import org.apache.shenyu.common.metrics.AiAttemptTiming;
 import org.apache.shenyu.common.metrics.AiBudgetFacts;
 import org.apache.shenyu.common.metrics.AiFallbackFacts;
@@ -66,6 +68,8 @@ public final class AgentInvocationAuditEvent {
     private final Decision decision;
 
     private final String target;
+
+    private final transient ModelRoute modelRoute;
 
     private final String outcome;
 
@@ -131,6 +135,7 @@ public final class AgentInvocationAuditEvent {
         policyVersion = text(builder.policyVersion, "policyVersion");
         decision = Objects.requireNonNull(builder.decision, "decision");
         target = nullableText(builder.target, "target");
+        modelRoute = builder.modelRoute;
         outcome = text(builder.outcome, "outcome");
         reason = text(builder.reason, "reason");
         httpStatus = Objects.isNull(builder.httpStatus) ? null : builder.httpStatus;
@@ -251,6 +256,15 @@ public final class AgentInvocationAuditEvent {
 
     public Optional<String> getTarget() {
         return Optional.ofNullable(target);
+    }
+
+    /**
+     * Optional structured logging attachment, separate from the versioned serialized audit envelope.
+     * @return current virtual model route when supplied by the gateway
+     */
+    @JsonIgnore
+    public Optional<ModelRoute> getModelRoute() {
+        return Optional.ofNullable(modelRoute);
     }
 
     public String getOutcome() {
@@ -405,6 +419,8 @@ public final class AgentInvocationAuditEvent {
 
         private String target;
 
+        private ModelRoute modelRoute;
+
         private String outcome;
 
         private String reason = "UNKNOWN";
@@ -492,6 +508,11 @@ public final class AgentInvocationAuditEvent {
 
         public Builder decision(final Decision value) {
             decision = value;
+            return this;
+        }
+
+        Builder modelRoute(final ModelRoute value) {
+            modelRoute = value;
             return this;
         }
 

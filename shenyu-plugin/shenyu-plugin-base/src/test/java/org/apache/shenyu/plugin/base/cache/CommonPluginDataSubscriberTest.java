@@ -28,6 +28,8 @@ import org.apache.shenyu.common.enums.PluginHandlerEventEnum;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
+import org.apache.shenyu.plugin.base.lifecycle.ResourceIdentity;
+import org.apache.shenyu.plugin.base.lifecycle.SharedResourcePool;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -42,6 +44,9 @@ import org.mockito.quality.Strictness;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.ConfigurableApplicationContext;
 
+import reactor.core.publisher.Mono;
+
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -277,6 +282,44 @@ public final class CommonPluginDataSubscriberTest {
     }
 
     @Test
+    void onlyCompleteNamespaceSnapshotsNotifyAbsentResourceOwners() {
+        PluginData present = PluginData.builder().namespaceId("ns").name("divide").build();
+        commonPluginDataSubscriber.reconcilePluginResources("ns", List.of(present));
+        commonPluginDataSubscriber.reconcilePluginResources("ns", null);
+        commonPluginDataSubscriber.reconcilePluginResources(null, List.of());
+        commonPluginDataSubscriber.reconcilePluginResources("ns", List.of(PluginData.builder().name("other").build()));
+        commonPluginDataSubscriber.reconcilePluginResources("ns", List.of(PluginData.builder().name("other").namespaceId("foreign").build()));
+        commonPluginDataSubscriber.reconcilePluginResources("ns", List.of(PluginData.builder().namespaceId("ns").build()));
+        verify(handler, never()).onPluginSnapshotAbsent(any());
+        commonPluginDataSubscriber.reconcilePluginResources("ns", List.of(PluginData.builder().name("other").namespaceId("ns").build()));
+        commonPluginDataSubscriber.applyPluginDataSnapshot("ns", List.of());
+        verify(handler, times(2)).onPluginSnapshotAbsent("ns");
+        verify(handler, never()).removePlugin(any());
+    }
+
+    @Test
+    void aRejectedResourceKeepsItsUsableRowUntilTheSameCandidateSucceeds() {
+        final PluginData previous = PluginData.builder().name("divide").namespaceId("ns").config("A").build();
+        final PluginData next = PluginData.builder().name("divide").namespaceId("ns").config("B").build();
+        baseDataCache.cachePluginData(previous);
+        when(handler.retainsPluginDuringRefresh(next)).thenReturn(true);
+        SharedResourcePool<Object> pool = new SharedResourcePool<>(1, Duration.ofSeconds(1), resource -> Mono.empty());
+        ResourceIdentity identity = new ResourceIdentity("ns", "builder", "server", new ResourceIdentity.Security("scope", "tls", "version"), "options");
+        doAnswer(invocation -> {
+            pool.replace("owner", identity, Object::new, value -> {
+                throw new IllegalStateException("validation failed");
+            });
+            return null;
+        }).doNothing().when(handler).handlerPlugin(next);
+        commonPluginDataSubscriber.preparePluginRefresh("ns", List.of(next));
+        assertSame(previous, baseDataCache.obtainPluginData("divide"));
+        assertFalse(commonPluginDataSubscriber.trySubscribePlugin(next));
+        assertSame(previous, baseDataCache.obtainPluginData("divide"));
+        assertTrue(commonPluginDataSubscriber.trySubscribePlugin(next));
+        assertSame(next, baseDataCache.obtainPluginData("divide"));
+    }
+
+    @Test
     void testSelectorSnapshotReplacesRowsAndRemovesOnlyStaleNamespaceRows() {
         final SelectorData oldSelector = SelectorData.builder().id("selector-a").pluginName("divide")
                 .namespaceId("namespace-a").sort(1).build();
@@ -333,6 +376,22 @@ public final class CommonPluginDataSubscriberTest {
         assertEquals(List.of(divideRow), baseDataCache.obtainSelectorData("divide"));
         assertNull(baseDataCache.obtainSelectorData("grpc"));
         verify(grpcHandler).removeSelector(grpcRow);
+    }
+
+    @Test
+    public void testRuleDeleteThenUpdateMovesRuleBetweenSelectors() {
+        // Admin publishes a DELETE for the previous selector and then an UPDATE for the new one when a rule is moved
+        final RuleData before = RuleData.builder().id("moved-rule").selectorId("selector-old").pluginName("divide")
+                .namespaceId("ns1").sort(1).build();
+        final RuleData after = RuleData.builder().id("moved-rule").selectorId("selector-new").pluginName("divide")
+                .namespaceId("ns1").sort(1).build();
+        commonPluginDataSubscriber.onRuleSubscribe(before);
+
+        commonPluginDataSubscriber.unRuleSubscribe(before);
+        commonPluginDataSubscriber.onRuleSubscribe(after);
+
+        assertNull(baseDataCache.obtainRuleData("selector-old"));
+        assertEquals(List.of(after), baseDataCache.obtainRuleData("selector-new"));
     }
 
     @Test
