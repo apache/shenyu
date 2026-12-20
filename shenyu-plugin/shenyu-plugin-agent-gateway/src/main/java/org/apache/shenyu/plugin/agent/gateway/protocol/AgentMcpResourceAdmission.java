@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.agent.gateway.protocol;
 
 import org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig;
 import org.apache.shenyu.common.metrics.AgentAdmissionMetrics;
+import org.apache.shenyu.plugin.agent.gateway.resource.AgentResourceAdmission;
 import reactor.core.publisher.Mono;
 
 import java.time.Instant;
