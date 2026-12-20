@@ -264,7 +264,7 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
             List<RemoteCatalogLifecycle.Config> targets = new ArrayList<>();
             for (AgentGatewayAggregationConfig.Server server : config.servers()) {
                 RemoteServerBinding.Config reference = new RemoteServerBinding.Config(server.name(), server.endpoint(), server.credentialRef(), server.credentialVersion());
-                RemoteServerBinding binding = RemoteServerBinding.resolve(reference, routes, credentials::resolve);
+                RemoteServerBinding binding = RemoteServerBinding.resolve(reference, server.protocolProfile(), routes.endpoints(), credentials::resolve);
                 targets.add(binding.lifecycleConfig(routes.route(server.endpoint()), verificationTlsContext));
             }
             return lifecycle.refresh(targets, List.of(), localNames, stillCurrent)

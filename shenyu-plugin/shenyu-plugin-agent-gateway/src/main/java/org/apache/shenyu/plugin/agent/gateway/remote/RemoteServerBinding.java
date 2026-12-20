@@ -119,7 +119,10 @@ public final class RemoteServerBinding {
      * new Client bound to the historical fixed-IP route.
      * @return operation result
      */
-    public RequestScopedMcpClient newClient() {
+    public RemoteMcpEndpoint newClient() {
+        if (protocolProfile == ProtocolProfile.NATIVE_2026_07_28) {
+            return new StatelessMcpClient(this, event -> { });
+        }
         return newClient(RemoteTransportRoute.fixed(config.endpoint()));
     }
 
@@ -171,7 +174,8 @@ public final class RemoteServerBinding {
      * @return lifecycle configuration
      */
     RemoteCatalogLifecycle.Config lifecycleConfig(final RemoteTransportRoute route, final javax.net.ssl.SSLContext verificationTlsContext) {
-        return new RemoteCatalogLifecycle.Config(config.name(), config.credentialVersion(), () -> newClient(route, verificationTlsContext));
+        return new RemoteCatalogLifecycle.Config(config.name(), config.credentialVersion(), protocolProfile,
+                () -> protocolProfile == ProtocolProfile.NATIVE_2026_07_28 ? newClient() : newClient(route, verificationTlsContext));
     }
 
     @Override
