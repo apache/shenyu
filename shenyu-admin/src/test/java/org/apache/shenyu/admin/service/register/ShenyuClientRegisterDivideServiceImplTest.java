@@ -515,4 +515,16 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
         order.verify(service).cancelPendingRegistration("selector", offlineList, "namespace");
         order.verify(service).executeRegistrationTransaction(any());
     }
+
+    @Test
+    public void testFencedOfflineDoesNotWaitForThePendingRetry() {
+        final ShenyuClientRegisterDivideServiceImpl service = spy(shenyuClientRegisterDivideService);
+        final List<URIRegisterDTO> offlineList = List.of(URIRegisterDTO.builder().host("localhost").port(8090).build());
+        doReturn("").when(service).executeRegistrationTransaction(any());
+
+        service.offlineWithoutFallback("selector", offlineList, "namespace");
+
+        verify(service, never()).cancelPendingRegistration(any(), any(), any());
+        verify(service).executeRegistrationTransaction(any());
+    }
 }

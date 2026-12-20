@@ -50,6 +50,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -174,5 +175,17 @@ class ShenyuClientRegisterWebSocketServiceImplTest {
         final InOrder order = inOrder(service);
         order.verify(service).cancelPendingRegistration("selector", offlineList, "namespace");
         order.verify(service).executeRegistrationTransaction(any());
+    }
+
+    @Test
+    public void testFencedOfflineDoesNotWaitForThePendingRetry() {
+        final ShenyuClientRegisterWebSocketServiceImpl service = spy(shenyuClientRegisterWebSocketService);
+        final List<URIRegisterDTO> offlineList = List.of(URIRegisterDTO.builder().host("localhost").port(8090).build());
+        doReturn("").when(service).executeRegistrationTransaction(any());
+
+        service.offlineWithoutFallback("selector", offlineList, "namespace");
+
+        verify(service, never()).cancelPendingRegistration(any(), any(), any());
+        verify(service).executeRegistrationTransaction(any());
     }
 }

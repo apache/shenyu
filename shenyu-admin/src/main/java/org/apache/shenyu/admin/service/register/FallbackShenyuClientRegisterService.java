@@ -176,6 +176,11 @@ public abstract class FallbackShenyuClientRegisterService implements ShenyuClien
         if (Objects.isNull(fallbackHolder)) {
             return;
         }
+        if (CollectionUtils.isEmpty(fallbackHolder.uriList())) {
+            // nothing to register: drop the entry instead of scheduling it again
+            fallsRegisters.remove(key);
+            return;
+        }
         List<URIRegisterDTO> uriList = fallbackHolder.uriList();
         String selectorName = fallbackHolder.selectorName();
         List<URIRegisterDTO> done = uriList;
@@ -191,7 +196,8 @@ public abstract class FallbackShenyuClientRegisterService implements ShenyuClien
                 done = this.recoverOneByOne(fallbackHolder);
             }
         }
-        // What is left (failed again, or merged in while this retry ran) needs another retry.
+        // What is left failed again and needs another retry. A registration of this key waits for the key lock,
+        // so nothing is merged in while this retry runs.
         if (Objects.nonNull(this.removeRegistered(key, done))) {
             timer.add(new FallbackRegisterTask(key, this));
         }

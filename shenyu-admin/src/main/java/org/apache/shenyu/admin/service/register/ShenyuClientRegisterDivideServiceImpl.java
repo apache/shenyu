@@ -112,6 +112,13 @@ public class ShenyuClientRegisterDivideServiceImpl extends AbstractContextPathRe
     public String offline(final String selectorName, final List<URIRegisterDTO> uriList, final String namespaceId) {
         // outside the transaction: it waits for a running retry of the selector, which takes the selector row lock
         cancelPendingRegistration(selectorName, uriList, namespaceId);
+        return offlineWithoutFallback(selectorName, uriList, namespaceId);
+    }
+
+    @Override
+    public String offlineWithoutFallback(final String selectorName, final List<URIRegisterDTO> uriList, final String namespaceId) {
+        // A fenced offline runs in a transaction that already holds the selector row lock, so it must not wait
+        // for the key lock of a running retry; while its fencing target is enabled, the address rejects that retry.
         return executeRegistrationTransaction(() -> offlineInTransaction(selectorName, uriList, namespaceId));
     }
 

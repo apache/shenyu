@@ -126,6 +126,13 @@ public class ShenyuClientRegisterGrpcServiceImpl extends AbstractShenyuClientReg
     public String offline(final String selectorName, final List<URIRegisterDTO> offlineList, final String namespaceId) {
         // outside the transaction: it waits for a running retry of the selector, which takes the selector row lock
         cancelPendingRegistration(selectorName, offlineList, namespaceId);
+        return offlineWithoutFallback(selectorName, offlineList, namespaceId);
+    }
+
+    @Override
+    public String offlineWithoutFallback(final String selectorName, final List<URIRegisterDTO> offlineList, final String namespaceId) {
+        // A fenced offline runs in a transaction that already holds the selector row lock, so it must not wait
+        // for the key lock of a running retry; while its fencing target is enabled, the address rejects that retry.
         return executeRegistrationTransaction(() -> offlineInTransaction(selectorName, offlineList, namespaceId));
     }
 

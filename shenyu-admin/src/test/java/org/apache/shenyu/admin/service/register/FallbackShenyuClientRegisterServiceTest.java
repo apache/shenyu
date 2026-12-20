@@ -272,6 +272,18 @@ class FallbackShenyuClientRegisterServiceTest {
         assertFalse(cancel.isAlive());
     }
 
+    @Test
+    public void emptyPendingRetryIsDroppedInsteadOfRescheduled() {
+        final FlakyRegisterService service = new FlakyRegisterService();
+        service.failing = true;
+        service.registerURI("orders", Collections.emptyList(), SYS_DEFAULT_NAMESPACE_ID);
+        service.failing = false;
+
+        service.runScheduledRetries();
+
+        assertEquals(0, service.timer.size(), "a pending retry without addresses must not be scheduled again");
+    }
+
     private static URIRegisterDTO uri(final String host) {
         return URIRegisterDTO.builder().host(host).port(8080).namespaceId(SYS_DEFAULT_NAMESPACE_ID).build();
     }
