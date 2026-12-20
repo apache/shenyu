@@ -96,7 +96,6 @@ public class AgentGatewayPluginConfiguration {
      * @param admissions optional deployment-owned resource admission controller
      * @param environment deployment-controlled tracing opt-in
      * @param beanFactory application bean factory used to verify the conditional JWT resolver
-     * @param quota optional quota governor supplied by the opt-in configuration below
      * @return the plugin
      */
     @Bean
@@ -151,15 +150,6 @@ public class AgentGatewayPluginConfiguration {
                 effectiveAdmission, components.quotaGovernor());
         return new AgentGatewayPlugin(new AgentMcpHttpHandler(dispatcher, resolver, components.tracer(), components.terminalObserver()),
                 components.llmIdentityEnabled() ? resolver : null, components.aiObserver(), components.delegator());
-    }
-
-    private record PluginComponents(ObjectProvider<AgentToolProvider> providers, List<AgentMcpSecurityResolver> resolvers,
-                                    AgentMcpRemoteCatalog catalog, AgentMcpCallTracer tracer,
-                                    ObjectProvider<AgentResourceProvider> resources,
-                                    AgentMcpResourceAdmission.ResourceAdmissionController admission,
-                                    AgentMcpTerminalObserver terminalObserver, AiCallObserver aiObserver,
-                                    boolean llmIdentityEnabled, AgentHttpIdentityDelegator delegator,
-                                    AgentMcpQuotaGovernor quotaGovernor) {
     }
 
     /**
@@ -423,4 +413,14 @@ public class AgentGatewayPluginConfiguration {
             return new OpenTelemetryAgentMcpCallTracer(shared);
         }
     }
+
+    private record PluginComponents(ObjectProvider<AgentToolProvider> providers, List<AgentMcpSecurityResolver> resolvers,
+                                    AgentMcpRemoteCatalog catalog, AgentMcpCallTracer tracer,
+                                    ObjectProvider<AgentResourceProvider> resources,
+                                    AgentMcpResourceAdmission.ResourceAdmissionController admission,
+                                    AgentMcpTerminalObserver terminalObserver, AiCallObserver aiObserver,
+                                    boolean llmIdentityEnabled, AgentHttpIdentityDelegator delegator,
+                                    AgentMcpQuotaGovernor quotaGovernor) {
+    }
 }
+
