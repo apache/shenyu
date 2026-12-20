@@ -223,12 +223,13 @@ public final class AiAttemptOrchestrator {
     private Mono<AiAttemptOutcome> classifyTransportFailure(final AiTransportException error,
                                                              final AiAttemptPlan plan,
                                                              final int currentAttempt) {
+        Optional<AiAttemptPlan.FallbackPlan> fallback = plan.availableFallback();
         Decision decision = RETRY_POLICY.decideTransport(
                 new AiProxyRetryPolicy.FailureContext(
-                        error.getKind(), null, Map.of(), plan.retryBudget().remaining(),
-                        plan.fallback().isPresent(), plan.prepared().conservativeReplaySafe(),
+                        error.getKind(), null, Map.of(), plan.availableRetries(),
+                        fallback.isPresent(), plan.prepared().conservativeReplaySafe(),
                         plan.prepared().operation(), retrySettings,
-                        plan.prepared().providerDeclaredReplaySafe(), fallbackProviderDeclaredReplaySafe(plan)));
+                        plan.prepared().providerDeclaredReplaySafe(), fallback.map(AiAttemptPlan.FallbackPlan::providerDeclaredReplaySafe).orElse(false)));
         if (decision == Decision.PROPAGATE_ERROR) {
             eventEmitter.emit(plan.execution().lifecycle().invocationId(), currentAttempt, plan.phase(),
                     AiProxyAttemptEvent.Reason.NON_RETRYABLE_TRANSPORT, null);
@@ -294,7 +295,8 @@ public final class AiAttemptOrchestrator {
             }
             eventEmitter.emit(plan.execution().lifecycle().invocationId(), currentAttempt, plan.phase(), fallbackReason(error),
                     AiProxyRetryPolicy.retryAfter(responseHeaders, retrySettings));
-            AiCommonConfig fallbackConfig = plan.fallback().orElseThrow().config();
+            AiCommonConfig fallbackConfig = Objects.isNull(plan.execution().lifecycle().routedCall())
+                    ? plan.fallback().orElseThrow().config() : plan.execution().lifecycle().routedCall().beginFallback(plan.prepared().operation());
             plan.execution().request().activeUpstream().select(fallbackConfig);
             AiPreparedExchange fallbackExchange = exchangePlanner.prepare(
                     plan.execution().request().payload().body(), fallbackConfig);
@@ -350,10 +352,6 @@ public final class AiAttemptOrchestrator {
             default:
                 return AiProxyAttemptEvent.Reason.FALLBACK_STATUS;
         }
-    }
-
-    private static boolean fallbackProviderDeclaredReplaySafe(final AiAttemptPlan plan) {
-        return plan.fallback().map(AiAttemptPlan.FallbackPlan::providerDeclaredReplaySafe).orElse(false);
     }
 
     private record AttemptPosition(int index, AiProxyAttemptEvent.Phase phase) {

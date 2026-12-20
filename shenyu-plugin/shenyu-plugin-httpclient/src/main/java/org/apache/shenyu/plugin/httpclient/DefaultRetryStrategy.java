@@ -179,7 +179,7 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
         final UpstreamRoutingContext routing = exchange.getAttribute(UpstreamRoutingContext.ATTRIBUTE);
         final List<Upstream> availableUpstreamList = Objects.isNull(routing)
                 ? UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(selectorId)
-                : routing.filter(selectorId, UpstreamCacheManager.getInstance().findAllUpstreamListBySelectorId(selectorId));
+                : routing.currentCandidates(selectorId);
         if (Objects.isNull(availableUpstreamList)) {
             return Collections.emptyList();
         }
@@ -250,7 +250,8 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             exclude.add(newUri);
             final String breakerKey = UpstreamCircuitBreaker.buildKey(selectorId, upstream);
             Mono<R> retryResponse = AbstractHttpClientPlugin.withAttemptTimeout(exchange, duration,
-                    () -> httpClientPlugin.doRequest(exchange, exchange.getRequest().getMethod().name(), newUri, httpClientPlugin.getCachedRequestBody(exchange)))
+                    () -> AbstractHttpClientPlugin.checkedAttempt(exchange, newUri,
+                            () -> httpClientPlugin.doRequest(exchange, exchange.getRequest().getMethod().name(), newUri, httpClientPlugin.getCachedRequestBody(exchange))))
                     .doOnError(e -> LocalPoolRejectionReporter.INSTANCE.logAttemptError(LOG, e));
             if (ownerPresent) {
                 retryResponse = retryResponse.doFinally(signal -> {
@@ -275,7 +276,7 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
         }
     }
 
-    private boolean isSameUpstream(final URI first, final URI second) {
+    static boolean isSameUpstream(final URI first, final URI second) {
         final String firstScheme = first.getScheme().toLowerCase(Locale.ROOT);
         final String secondScheme = second.getScheme().toLowerCase(Locale.ROOT);
         return firstScheme.equals(secondScheme)

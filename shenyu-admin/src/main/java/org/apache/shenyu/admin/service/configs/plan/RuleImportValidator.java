@@ -26,6 +26,7 @@ import org.apache.shenyu.admin.model.entity.PluginDO;
 import org.apache.shenyu.admin.model.entity.SelectorDO;
 import org.apache.shenyu.admin.model.entity.ShenyuDictDO;
 import org.apache.shenyu.admin.validation.validator.AgentGatewayRuleHandleValidator;
+import org.apache.shenyu.admin.validation.validator.AiRequestIdRuleHandleValidator;
 import org.apache.shenyu.admin.validation.validator.RewriteRuleHandleValidator;
 import org.apache.shenyu.admin.validation.validator.SentinelRuleHandleValidator;
 import org.apache.shenyu.common.dto.convert.rule.canary.CanaryConfigValidator;
@@ -93,8 +94,21 @@ public final class RuleImportValidator {
     public static void validateCanaryAndStickyConfig(final String pluginName,
                                                      final ShenyuDictMapper dictMapper,
                                                      final String handle) {
-        if (StringUtils.isBlank(handle) || !PluginEnum.DIVIDE.getName().equals(pluginName)) {
-            return;
+        if (PluginEnum.DIVIDE.getName().equals(pluginName)) {
+            validateDivideHandle(dictMapper, handle);
+        }
+    }
+
+    /**
+     * Validate one Divide handle before checking for conflicts with a developer profile.
+     *
+     * @param dictMapper dictionary mapper
+     * @param handle rule handle
+     * @return whether the validated rule enables canary routing
+     */
+    public static boolean validateDivideHandle(final ShenyuDictMapper dictMapper, final String handle) {
+        if (StringUtils.isBlank(handle)) {
+            return false;
         }
         try {
             DivideRuleHandle divide = CanaryConfigValidator.parseHandle(handle);
@@ -104,6 +118,7 @@ public final class RuleImportValidator {
                         name -> validateCanaryDictionary(dictMapper, "operator", name));
             }
             StickySessionConfigValidator.validate(divide.getSticky());
+            return Objects.nonNull(divide.getCanary()) && divide.getCanary().isEnabled();
         } catch (IllegalArgumentException ex) {
             throw new ShenyuAdminException(ex.getMessage(), ex);
         }
@@ -150,6 +165,8 @@ public final class RuleImportValidator {
     public static void validateRuleHandle(final String pluginName, final String handle) {
         if (PluginEnum.AGENT_GATEWAY.getName().equals(pluginName)) {
             AgentGatewayRuleHandleValidator.validate(handle);
+        } else if (PluginEnum.AI_REQUEST_ID.getName().equals(pluginName)) {
+            AiRequestIdRuleHandleValidator.validate(handle);
         } else if (PluginEnum.REWRITE.getName().equals(pluginName)) {
             RewriteRuleHandleValidator.validate(handle);
         } else if (PluginEnum.SENTINEL.getName().equals(pluginName)) {

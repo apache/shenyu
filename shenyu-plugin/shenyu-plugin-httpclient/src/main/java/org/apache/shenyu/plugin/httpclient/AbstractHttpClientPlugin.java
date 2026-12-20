@@ -56,6 +56,7 @@ import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
 import org.apache.shenyu.plugin.base.circuitbreaker.LocalPoolRejectionException;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
+import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.apache.shenyu.spi.ExtensionLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -141,7 +142,8 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         final Flux<DataBuffer> requestBody = cacheRequestBody
                 ? getCachedRequestBody(exchange)
                 : exchange.getRequest().getBody();
-        final Mono<R> response = withAttemptTimeout(exchange, duration, () -> doRequest(exchange, httpMethod, uri, requestBody))
+        final Mono<R> response = withAttemptTimeout(exchange, duration,
+                () -> checkedAttempt(exchange, uri, () -> doRequest(exchange, httpMethod, uri, requestBody)))
                 .doOnError(error -> logRequestFailure(guard, error));
         final Mono<R> retriedResponse = retryTimes <= 0
                 ? response
@@ -202,6 +204,27 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
                     }
                 }) : result;
         return cacheRequestBody ? owned.doFinally(signalType -> disposeCachedRequestBody(exchange)) : owned;
+    }
+
+    static <T> Mono<T> checkedAttempt(final ServerWebExchange exchange, final URI target, final Supplier<Mono<T>> send) {
+        UpstreamRoutingContext routing = exchange.getAttribute(UpstreamRoutingContext.ATTRIBUTE);
+        if (Objects.isNull(routing) || !routing.requiresMembershipCheck()) {
+            return send.get();
+        }
+        // Retry publishers can resubscribe after discovery changed or the same address was relabelled.
+        return Mono.defer(() -> {
+            String selectorId = exchange.getAttribute(Constants.DIVIDE_SELECTOR_ID);
+            boolean probe = Boolean.TRUE.equals(exchange.getAttribute(UpstreamCircuitBreaker.HALF_OPEN_PROBE));
+            if (probe && !DefaultRetryStrategy.isSameUpstream(target, URI.create(exchange.getRequiredAttribute(Constants.HTTP_DOMAIN)))) {
+                return Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Developer profile probe target changed"));
+            }
+            UpstreamCircuitBreaker circuitBreaker = exchange.getAttributeOrDefault(
+                    UpstreamCircuitBreaker.ATTRIBUTE, UpstreamCircuitBreaker.getInstance());
+            boolean eligible = routing.currentCandidates(selectorId).stream()
+                    .filter(node -> DefaultRetryStrategy.isSameUpstream(target, URI.create(node.buildDomain())))
+                    .anyMatch(node -> probe || circuitBreaker.isRequestAllowed(UpstreamCircuitBreaker.buildKey(selectorId, node)));
+            return eligible ? send.get() : Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Developer profile upstream unavailable"));
+        }).contextWrite(context -> context.put(ProfileHttpClientConnector.PROFILE_ATTEMPT, true));
     }
 
     private Mono<Void> writeAcceptedResponse(final ServerWebExchange exchange, final ShenyuPluginChain chain, final R response) {
