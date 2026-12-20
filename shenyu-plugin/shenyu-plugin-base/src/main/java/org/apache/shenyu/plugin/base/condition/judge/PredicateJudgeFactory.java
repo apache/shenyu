@@ -21,6 +21,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.enums.OperatorEnum;
 import org.apache.shenyu.spi.ExtensionLoader;
+import org.springframework.web.server.ServerWebExchange;
 
 import java.util.Objects;
 
@@ -50,6 +51,18 @@ public final class PredicateJudgeFactory {
      * @return is true pass   is false not pass
      */
     public static Boolean judge(final ConditionData conditionData, final String realData) {
+        return judge(conditionData, realData, null);
+    }
+
+    /**
+     * Evaluate a condition with access to the current request's parsed path.
+     *
+     * @param conditionData condition data
+     * @param realData value extracted for this condition
+     * @param exchange current exchange, or null for string-only callers
+     * @return whether the condition matches
+     */
+    public static Boolean judge(final ConditionData conditionData, final String realData, final ServerWebExchange exchange) {
         if (Objects.isNull(conditionData) || StringUtils.isBlank(conditionData.getOperator())) {
             return false;
         }
@@ -57,6 +70,10 @@ public final class PredicateJudgeFactory {
         if (StringUtils.isBlank(realData) && !(predicateJudge instanceof BlankPredicateJudge)
                 && !usesCurrentTime(conditionData, predicateJudge)) {
             return false;
+        }
+        // Subclasses may override the two-argument SPI method.
+        if (predicateJudge.getClass() == PathPatternPredicateJudge.class) {
+            return PathPatternPredicateJudge.judge(conditionData, realData, exchange);
         }
         return predicateJudge.judge(conditionData, realData);
     }
