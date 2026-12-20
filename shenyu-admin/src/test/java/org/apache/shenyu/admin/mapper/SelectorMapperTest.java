@@ -105,7 +105,8 @@ public final class SelectorMapperTest extends AbstractSpringIntegrationTest {
         assertEquals(1, selectorList.size());
         assertEquals(defaultSelector.getId(), selectorList.get(0).getId());
 
-        assertEquals(2, selectorMapper.deleteByIds(Stream.of(defaultSelector.getId(), otherNamespaceSelector.getId()).collect(Collectors.toList())));
+        assertEquals(1, selectorMapper.delete(defaultSelector.getId()));
+        assertEquals(1, selectorMapper.delete(otherNamespaceSelector.getId()));
     }
 
     @Test

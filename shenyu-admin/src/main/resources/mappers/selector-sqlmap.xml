@@ -515,14 +515,6 @@
               WHERE id = #{id, jdbcType=VARCHAR}
     </delete>
 
-    <delete id="deleteByIds" parameterType="java.util.List">
-        DELETE FROM selector
-              WHERE id IN
-                    <foreach item="id" collection="list" open="(" separator="," close=")">
-                        #{id, jdbcType=VARCHAR}
-                    </foreach>
-    </delete>
-
     <delete id="deleteByIdsAndNamespaceId">
         DELETE FROM selector
               WHERE namespace_id = #{namespaceId, jdbcType=VARCHAR}

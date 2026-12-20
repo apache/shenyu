@@ -383,7 +383,7 @@ public class SelectorServiceImpl implements SelectorService {
     @Transactional(rollbackFor = Exception.class)
     public int deleteByNamespaceId(final List<String> ids, final String namespaceId) {
         // an empty batch would render an empty IN clause in the scoped statements, so short-circuit it
-        if (ids.isEmpty()) {
+        if (CollectionUtils.isEmpty(ids)) {
             return 0;
         }
         // authorize every requested id: a batch is refused as a whole when one object is not covered
@@ -394,7 +394,7 @@ public class SelectorServiceImpl implements SelectorService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int deleteForRegistration(final List<String> ids, final String namespaceId) {
-        if (ids.isEmpty()) {
+        if (CollectionUtils.isEmpty(ids)) {
             return 0;
         }
         return deleteSelectors(ids, namespaceId);
@@ -403,6 +403,10 @@ public class SelectorServiceImpl implements SelectorService {
     private int deleteSelectors(final List<String> ids, final String namespaceId) {
         // scope the delete: only the selectors of the namespace named by the request are touched
         final List<SelectorDO> selectors = selectorMapper.selectByIdSetAndNamespaceId(new TreeSet<>(ids), namespaceId);
+        // nothing resolves inside this namespace: skip the batch instead of rendering an empty IN clause downstream
+        if (CollectionUtils.isEmpty(selectors)) {
+            return 0;
+        }
         List<PluginDO> pluginDOS = new ArrayList<>(pluginMapper.selectByIds(ListUtil.map(selectors, SelectorDO::getPluginId)));
         selectors.forEach(selector -> registrationFencingGuard.assertSelectorWriteAllowed(selector.getId()));
         unbindDiscovery(selectors, pluginDOS);

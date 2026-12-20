@@ -220,13 +220,6 @@ public interface SelectorMapper extends ExistProvider {
      */
     int delete(String id);
 
-    /**
-     * delete selector.
-     *
-     * @param ids primary keys.
-     * @return rows int
-     */
-    int deleteByIds(List<String> ids);
 
     /**
      * Delete selectors by ids within a namespace.

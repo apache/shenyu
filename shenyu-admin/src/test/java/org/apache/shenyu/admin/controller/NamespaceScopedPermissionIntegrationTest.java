@@ -320,8 +320,8 @@ public final class NamespaceScopedPermissionIntegrationTest extends AbstractSpri
     }
 
     /**
-     * Namespace-scoped batch semantics: the permission check covers the objects of the namespace named by
-     * the request, and every batch operation skips the objects outside that namespace.
+     * Namespace-scoped batch semantics: the permission check authorizes every object named by the request,
+     * and every batch operation skips the objects outside that namespace.
      */
     private void assertBatchAcrossNamespacesOnlyTouchesTheRequestedNamespace(final String token) throws Exception {
         final String selectorA = createSelector(adminToken, NAMESPACE_A, dividePluginId);

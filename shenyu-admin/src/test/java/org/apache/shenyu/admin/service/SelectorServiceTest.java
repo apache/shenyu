@@ -413,6 +413,16 @@ public final class SelectorServiceTest {
         verify(pluginDataPermissionChecker).checkDeleteSelectors(ids);
         verify(selectorMapper, never()).deleteByIdsAndNamespaceId(any(), any());
         verify(selectorEventPublisher, never()).onDeleted(any(), any());
+        // an empty scoped result must not reach pluginMapper, or the mapper renders an empty IN clause
+        verify(pluginMapper, never()).selectByIds(Collections.emptyList());
+    }
+
+    @Test
+    public void testNullBatchDeletionShortCircuitsWithoutSql() {
+        assertEquals(0, selectorService.deleteByNamespaceId(null, SYS_DEFAULT_NAMESPACE_ID));
+        assertEquals(0, selectorService.deleteForRegistration(null, SYS_DEFAULT_NAMESPACE_ID));
+
+        verifyNoInteractions(pluginDataPermissionChecker, selectorMapper, pluginMapper, selectorEventPublisher);
     }
 
     @Test
