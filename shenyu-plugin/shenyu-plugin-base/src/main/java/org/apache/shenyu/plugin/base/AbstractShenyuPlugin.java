@@ -187,6 +187,50 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         return doExecute(exchange, chain, selector, rule);
     }
 
+    /**
+     * Match one already admitted view without consulting or populating shared live match caches.
+     * @param exchange gateway exchange
+     * @param chain remaining plugins
+     * @param view admitted selector and rule view
+     * @return plugin execution
+     */
+    protected Mono<Void> executeRevision(final ServerWebExchange exchange, final ShenyuPluginChain chain, final PreparedRewriteRevision view) {
+        final String plugin = named();
+        PluginData pluginData = BaseDataCache.getInstance().obtainPluginData(plugin);
+        if (Objects.isNull(pluginData) || !Boolean.TRUE.equals(pluginData.getEnabled())) {
+            reportDecision(Objects.isNull(pluginData) ? Decision.NO_PLUGIN_DATA : Decision.PLUGIN_DISABLED, null, null, false,
+                    CacheResolution.NOT_CONSULTED, CacheResolution.NOT_CONSULTED);
+            return chain.execute(exchange);
+        }
+        SelectorData selector = matchSelector(exchange, view.selectors()).getRight();
+        if (Objects.isNull(selector)) {
+            reportDecision(view.selectors().isEmpty() ? Decision.NO_SELECTOR : Decision.SELECTOR_UNMATCHED, null, null, false,
+                    CacheResolution.NOT_CONSULTED, CacheResolution.NOT_CONSULTED);
+            return handleSelectorIfNull(plugin, exchange, chain);
+        }
+        printLog(selector, plugin);
+        if (!selector.getContinued()) {
+            reportDecision(Decision.SELECTOR_NOT_CONTINUED, selector, null, true, CacheResolution.NOT_CONSULTED, CacheResolution.NOT_CONSULTED);
+            return doExecute(exchange, chain, selector, defaultRuleData(selector));
+        }
+        return executeRevisionRule(exchange, chain, view.rules(selector.getId()), selector);
+    }
+
+    private Mono<Void> executeRevisionRule(final ServerWebExchange exchange, final ShenyuPluginChain chain, final List<RuleData> rules, final SelectorData selector) {
+        String plugin = named();
+        boolean full = selector.getType() == SelectorTypeEnum.FULL_FLOW.getCode();
+        RuleData rule = full ? lastEnabledRule(rules) : matchRule(exchange, rules).getRight();
+        if (Objects.isNull(rule)) {
+            Decision decision = full ? Decision.FULL_FLOW_NO_ENABLED_RULE : Decision.RULE_UNMATCHED;
+            reportDecision(rules.isEmpty() ? Decision.NO_RULE : decision, selector, null, false,
+                    CacheResolution.NOT_CONSULTED, CacheResolution.NOT_CONSULTED);
+            return handleRuleIfNull(plugin, exchange, chain);
+        }
+        printLog(rule, plugin);
+        reportDecision(full ? Decision.FULL_FLOW_RULE : Decision.SELECTED, selector, rule, false, CacheResolution.NOT_CONSULTED, CacheResolution.NOT_CONSULTED);
+        return doExecute(exchange, chain, selector, rule);
+    }
+
     private static RuleData lastEnabledRule(final List<RuleData> rules) {
         for (int i = rules.size() - 1; i >= 0; i--) {
             RuleData rule = rules.get(i);
