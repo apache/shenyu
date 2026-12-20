@@ -74,6 +74,8 @@ final class ApacheRemoteMcpTransport implements AutoCloseable {
 
     private static final int MAX_RESPONSE_BODY_BYTES = 8192;
 
+    private static final String TRANSPORT_THREAD_NAME = "shenyu-agent-mcp-transport";
+
     private final ConnectingIOReactor reactor;
 
     private final PoolingNHttpClientConnectionManager connections;
@@ -104,7 +106,7 @@ final class ApacheRemoteMcpTransport implements AutoCloseable {
                     .setRcvBufSize(SOCKET_BUFFER_BYTES)
                     .build();
             ConnectingIOReactor reactor = new DefaultConnectingIOReactor(reactorConfig, task -> {
-                Thread thread = new Thread(task, "shenyu-agent-mcp-transport");
+                Thread thread = new Thread(task, TRANSPORT_THREAD_NAME);
                 thread.setDaemon(true);
                 return thread;
             });

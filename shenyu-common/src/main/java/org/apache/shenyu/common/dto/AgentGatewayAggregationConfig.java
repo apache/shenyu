@@ -37,6 +37,8 @@ public record AgentGatewayAggregationConfig(String revision, List<Server> server
 
     private static final int MAX_HOST_LENGTH = 253;
 
+    private static final String UNSAFE_PATH_PATTERN = "/(?:[A-Za-z0-9._~-]+/)*[A-Za-z0-9._~-]+";
+
     private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
@@ -177,7 +179,7 @@ public record AgentGatewayAggregationConfig(String revision, List<Server> server
     }
 
     private static void validatePath(final URI endpoint) {
-        if (Objects.isNull(endpoint.getRawPath()) || !endpoint.getRawPath().matches("/(?:[A-Za-z0-9._~-]+/)*[A-Za-z0-9._~-]+")) {
+        if (Objects.isNull(endpoint.getRawPath()) || !endpoint.getRawPath().matches(UNSAFE_PATH_PATTERN)) {
             throw new IllegalArgumentException("Invalid MCP Server endpoint path");
         }
         for (String part : endpoint.getRawPath().split("/")) {
