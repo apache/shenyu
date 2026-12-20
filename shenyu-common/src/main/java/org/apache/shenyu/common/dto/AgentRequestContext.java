@@ -117,7 +117,7 @@ public final class AgentRequestContext {
      */
     public AgentRequestContext withRequestId(final String newRequestId) {
         return new AgentRequestContext(newRequestId, trafficType, selectorId, ruleId, configurationVersion,
-                tenant, subject, target, operation, protocolVersion, sessionId, apiKeyId);
+                tenant, subject, target, operation, protocolVersion, sessionId, attribution);
     }
 
     /**
@@ -129,7 +129,7 @@ public final class AgentRequestContext {
      */
     public AgentRequestContext withSelectorAndRule(final String newSelectorId, final String newRuleId) {
         return new AgentRequestContext(requestId, trafficType, newSelectorId, newRuleId, configurationVersion,
-                tenant, subject, target, operation, protocolVersion, sessionId, apiKeyId);
+                tenant, subject, target, operation, protocolVersion, sessionId, attribution);
     }
 
     public AgentRequestContext withTarget(final String resolvedTarget, final String resolvedOperation, final String resolvedProtocolVersion) {
