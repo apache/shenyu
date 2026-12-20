@@ -29,7 +29,6 @@ import io.kubernetes.client.informer.cache.Lister;
 import io.kubernetes.client.openapi.ApiClient;
 import io.kubernetes.client.util.generic.dynamic.DynamicKubernetesObject;
 import org.apache.commons.collections4.CollectionUtils;
-import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.k8s.cache.GatewayRouteCache;
 import org.apache.shenyu.k8s.common.GatewayApiConstants;
 import org.apache.shenyu.k8s.common.JsonFields;
@@ -221,12 +220,14 @@ public class GatewayReconciler implements Reconciler {
 
     private void deleteRouteConfig(final String routeNamespace, final String routeName,
                                    final GatewayRouteCache cache) {
-        List<String> selectorIds = cache.removeRouteSelectors(routeNamespace, routeName, PluginEnum.DIVIDE.getName());
-        if (CollectionUtils.isEmpty(selectorIds)) {
-            return;
-        }
-        for (String selectorId : selectorIds) {
-            shenyuCacheRepository.deleteSelectorWithRules(PluginEnum.DIVIDE.getName(), selectorId);
+        for (String pluginName : GatewayApiConstants.HTTP_ROUTE_PLUGIN_NAMES) {
+            List<String> selectorIds = cache.removeRouteSelectors(routeNamespace, routeName, pluginName);
+            if (CollectionUtils.isEmpty(selectorIds)) {
+                continue;
+            }
+            for (String selectorId : selectorIds) {
+                shenyuCacheRepository.deleteSelectorWithRules(pluginName, selectorId);
+            }
         }
     }
 
