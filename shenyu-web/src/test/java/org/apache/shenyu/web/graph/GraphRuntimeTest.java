@@ -141,6 +141,31 @@ class GraphRuntimeTest {
     }
 
     @Test
+    void wrapperEnclosesTheSelectedBranchAndCommonSuffix() {
+        final List<String> calls = new ArrayList<>();
+        final ShenyuPlugin wrapper = plugin("wrapper", (exchange, chain) -> {
+            calls.add("enter");
+            return chain.execute(exchange).then(Mono.fromRunnable(() -> calls.add("leave")));
+        });
+        final GraphNodeData route = choice("route", "fallback");
+        route.setConditions(List.of(new GraphBranchData(List.of(condition("yes")), 0, "selected")));
+        final GraphData graph = graph(List.of(node("wrapper", "route"), route, node("selected", "suffix"),
+                node("fallback", "suffix"), node("suffix", "end"), end()));
+        final List<ShenyuPlugin> plugins = new ArrayList<>();
+        plugins.add(wrapper);
+        for (String name : List.of("selected", "fallback", "suffix")) {
+            plugins.add(plugin(name, (exchange, chain) -> Mono.fromRunnable(() -> calls.add(name)).then(chain.execute(exchange))));
+        }
+        final BoundGraphPlan plan = bind(graph, plugins);
+        final ServerWebExchange matched = MockServerWebExchange.from(MockServerHttpRequest.get("/").header("route", "yes"));
+        StepVerifier.create(new GraphExecutor().execute(plan, matched)).verifyComplete();
+        assertEquals(List.of("enter", "selected", "suffix", "leave"), calls);
+        calls.clear();
+        StepVerifier.create(new GraphExecutor().execute(plan, exchange())).verifyComplete();
+        assertEquals(List.of("enter", "fallback", "suffix", "leave"), calls);
+    }
+
+    @Test
     void choiceIsOrderedAndHasDefault() {
         AtomicInteger yes = new AtomicInteger();
         AtomicInteger no = new AtomicInteger();

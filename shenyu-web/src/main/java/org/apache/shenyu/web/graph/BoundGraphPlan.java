@@ -29,6 +29,8 @@ import java.util.function.Predicate;
 /**
  * Runtime snapshot containing copied topology and resolved plugin instances.
  * Plugin caches remain live; this snapshot does not own plugin resources.
+ *
+ * @since 2.7.3
  */
 public final class BoundGraphPlan {
 

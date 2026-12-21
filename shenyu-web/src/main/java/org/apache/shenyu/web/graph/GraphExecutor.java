@@ -27,6 +27,8 @@ import java.util.Objects;
 
 /**
  * Serial graph runtime. Every entry subscription creates independent state.
+ *
+ * @since 2.7.3
  */
 public final class GraphExecutor {
 

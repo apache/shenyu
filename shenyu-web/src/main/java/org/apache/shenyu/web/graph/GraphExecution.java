@@ -25,6 +25,8 @@ import reactor.core.publisher.Mono;
 
 /**
  * State for one root or fork subscription. Never shared across entry subscriptions.
+ *
+ * @since 2.7.3
  */
 final class GraphExecution {
 

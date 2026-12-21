@@ -43,6 +43,8 @@ import java.util.Objects;
  * Prepares a structural graph for execution outside the request path.
  * The caller supplies one snapshot of the authoritative enabled plugin catalog.
  * Full pipeline admission and resource retirement belong to the lifecycle provider.
+ *
+ * @since 2.7.3
  */
 public final class GraphPlanBinder {
 

@@ -28,6 +28,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Successor adapter with a provisional one-shot policy for issue #8015 review.
  * Repeated use fails explicitly; neither results nor side effects are replayed.
  * Transport-internal retry is unaffected. This is not a general retry contract.
+ *
+ * @since 2.7.3
  */
 final class GraphContinuation implements ShenyuPluginChain {
 

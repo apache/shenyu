@@ -34,6 +34,8 @@ import java.util.function.Supplier;
  * Selects a complete plugin execution path before any plugin runs.
  * The mode is fixed at construction; plan publication cannot change it.
  * Graph providers must admit complete pipelines and manage plugin lifetimes.
+ *
+ * @since 2.7.3
  */
 public final class PluginExecutionDispatcher {
 
