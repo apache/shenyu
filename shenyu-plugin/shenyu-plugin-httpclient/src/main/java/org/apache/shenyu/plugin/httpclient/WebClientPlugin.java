@@ -193,21 +193,24 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
         // transport subscription is one observed attempt (#8209)
         return observeAttempt(exchange, uri, httpMethod, responseSpec.toEntityFlux(DataBuffer.class)
                 .map(entity -> Objects.isNull(attempt) ? entity : ownResponse(entity, attempt, Objects.nonNull(operation) && Objects.nonNull(operation.get())))
-                .flatMap(fluxResponseEntity -> {
-                    if (fluxResponseEntity.getStatusCode().is2xxSuccessful()) {
-                        exchange.getAttributes().put(Constants.CLIENT_RESPONSE_RESULT_TYPE, ResultEnum.SUCCESS.getName());
-                    } else {
-                        exchange.getAttributes().put(Constants.CLIENT_RESPONSE_RESULT_TYPE, ResultEnum.ERROR.getName());
-                    }
-                    HttpRouteResponseHeaders.apply(exchange, () -> {
-                        HttpHeaders headers = exchange.getResponse().getHeaders();
-                        headers.putAll(fluxResponseEntity.getHeaders());
-                        this.duplicateHeaders(exchange, headers, UniqueHeaderEnum.RESP_UNIQUE_HEADER);
-                        exchange.getResponse().setStatusCode(fluxResponseEntity.getStatusCode());
-                    });
-                    exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, fluxResponseEntity);
-                    return Mono.just(fluxResponseEntity);
-                }));
+                .flatMap(fluxResponseEntity -> finalizeResponse(exchange, fluxResponseEntity)));
+    }
+
+    private Mono<ResponseEntity<Flux<DataBuffer>>> finalizeResponse(final ServerWebExchange exchange,
+                                                 final ResponseEntity<Flux<DataBuffer>> fluxResponseEntity) {
+        if (fluxResponseEntity.getStatusCode().is2xxSuccessful()) {
+            exchange.getAttributes().put(Constants.CLIENT_RESPONSE_RESULT_TYPE, ResultEnum.SUCCESS.getName());
+        } else {
+            exchange.getAttributes().put(Constants.CLIENT_RESPONSE_RESULT_TYPE, ResultEnum.ERROR.getName());
+        }
+        HttpRouteResponseHeaders.apply(exchange, () -> {
+            HttpHeaders headers = exchange.getResponse().getHeaders();
+            headers.putAll(fluxResponseEntity.getHeaders());
+            this.duplicateHeaders(exchange, headers, UniqueHeaderEnum.RESP_UNIQUE_HEADER);
+            exchange.getResponse().setStatusCode(fluxResponseEntity.getStatusCode());
+        });
+        exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, fluxResponseEntity);
+        return Mono.just(fluxResponseEntity);
     }
 
     private ResponseEntity<Flux<DataBuffer>> ownResponse(final ResponseEntity<Flux<DataBuffer>> entity, final HttpRouteDeadline attempt,

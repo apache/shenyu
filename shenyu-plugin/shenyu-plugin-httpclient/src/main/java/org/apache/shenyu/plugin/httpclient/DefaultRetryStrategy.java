@@ -252,7 +252,7 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             // a succeeded resend is finished by the terminal callback with the body (#8209)
             Mono<R> retryResponse = httpClientPlugin.observeAttempt(exchange, newUri, exchange.getRequest().getMethod().name(),
                     AbstractHttpClientPlugin.withAttemptTimeout(exchange, duration,
-                    () -> AbstractHttpClientPlugin.checkedAttempt(exchange, newUri,
+                        () -> AbstractHttpClientPlugin.checkedAttempt(exchange, newUri,
                             () -> httpClientPlugin.doRequest(exchange, exchange.getRequest().getMethod().name(), newUri, httpClientPlugin.getCachedRequestBody(exchange))))
                     .doOnError(e -> LocalPoolRejectionReporter.INSTANCE.logAttemptError(LOG, e)));
             if (ownerPresent) {
