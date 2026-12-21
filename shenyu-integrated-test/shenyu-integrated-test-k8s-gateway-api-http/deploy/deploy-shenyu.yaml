@@ -84,10 +84,12 @@ spec:
     app: shenyu-gateway-api-controller
   type: NodePort
   ports:
-    - port: 9195
+    - name: http
+      port: 9195
       targetPort: 9195
       nodePort: 30095
-    - port: 80
+    - name: gateway
+      port: 80
       targetPort: 9195
       nodePort: 30080
 ---
