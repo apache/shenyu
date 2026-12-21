@@ -17,31 +17,41 @@
 
 package org.apache.shenyu.plugin.agent.gateway.remote;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.spec.McpSchema;
+import org.apache.http.HttpHost;
+import org.apache.http.HttpRequest;
 import org.apache.shenyu.common.tracing.AgentTraceContext;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpProgress;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpRemoteCatalog;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
+import reactor.core.scheduler.Schedulers;
 
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-
-import static org.apache.shenyu.plugin.agent.gateway.remote.RemoteMcpHttpSupport.JSON;
 
 /**
  * Bounded, fixed 2025-06-18 request/one-final-response adapter.
@@ -54,13 +64,29 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
 
     private static final String SESSION_HEADER = "MCP-Session-Id";
 
+    private static final String DELETE_METHOD = "DELETE";
+
+    private static final String CONTENT_TYPE_HEADER = "Content-Type";
+
+    private static final int HTTP_TOO_EARLY = 425;
+
+    private static final int HTTP_TOO_MANY_REQUESTS = 429;
+
+    private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
+    private static final int MAX_REQUEST_BYTES = 8192;
+
+    private static final int MAX_IN_FLIGHT = 64;
+
     private static final Duration DEFAULT_SESSION_IDLE_TTL = Duration.ofMinutes(5);
 
     private static final int MAX_CLEANUP_ATTEMPTS = 2;
 
     private static final Duration CACHE_FOREVER = Duration.ofMillis(Long.MAX_VALUE);
 
-    private final RemoteMcpHttpSupport http;
+    private final RemoteTransportRoute route;
+
+    private final ApacheRemoteMcpTransport http;
 
     private final URI endpoint;
 
@@ -74,7 +100,13 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
 
     private final AtomicLong sequence = new AtomicLong();
 
+    private final AtomicInteger active = new AtomicInteger();
+
+    private final Set<Future<?>> inFlight = ConcurrentHashMap.newKeySet();
+
     private volatile String session;
+
+    private volatile boolean closed;
 
     private final Object sessionLock = new Object();
 
@@ -123,10 +155,25 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
 
     RequestScopedMcpClient(final RemoteServerBinding binding, final java.util.function.Consumer<Map<String, Object>> observer,
                            final javax.net.ssl.SSLContext testContext, final Duration sessionIdleTtl) {
+        this(binding, RemoteTransportRoute.fixed(binding.config().endpoint()), observer, testContext, sessionIdleTtl);
+    }
+
+    RequestScopedMcpClient(final RemoteServerBinding binding, final RemoteTransportRoute route,
+                           final java.util.function.Consumer<Map<String, Object>> observer, final javax.net.ssl.SSLContext testContext) {
+        this(binding, route, observer, testContext, DEFAULT_SESSION_IDLE_TTL);
+    }
+
+    private RequestScopedMcpClient(final RemoteServerBinding binding, final RemoteTransportRoute route,
+                                    final java.util.function.Consumer<Map<String, Object>> observer,
+                                    final javax.net.ssl.SSLContext testContext, final Duration sessionIdleTtl) {
         if (Objects.isNull(sessionIdleTtl) || sessionIdleTtl.isZero() || sessionIdleTtl.isNegative()) {
             throw new IllegalArgumentException("Session idle TTL");
         }
-        http = new RemoteMcpHttpSupport(RemoteMcpHttpSupport.newHttpClient(testContext));
+        if (!binding.config().endpoint().equals(route.endpoint())) {
+            throw new SecurityException("Route does not match the credential binding");
+        }
+        this.route = Objects.requireNonNull(route, "route");
+        http = ApacheRemoteMcpTransport.create(route, testContext);
         this.endpoint = binding.config().endpoint();
         this.name = binding.config().name();
         this.authorization = binding.authorization();
@@ -171,7 +218,7 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
     public Mono<McpSchema.InitializeResult> initialize() {
         return Mono.defer(() -> {
             synchronized (sessionLock) {
-                if (http.isClosed()) {
+                if (closed) {
                     return Mono.error(new IllegalStateException("Client closed"));
                 }
                 Mono<McpSchema.InitializeResult> current = handshake.get();
@@ -239,7 +286,7 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
     private Mono<Void> ready() {
         return Mono.deferContextual(context -> {
             McpTransportContext transport = context.getOrDefault(McpTransportContext.KEY, McpTransportContext.EMPTY);
-            Instant deadline = transport.get("deadline") instanceof Instant value ? value : Instant.now().plusSeconds(4);
+            Instant deadline = transport.get("deadline") instanceof Instant value ? value : Instant.now().plus(RemoteMcpHttpSupport.DEFAULT_REQUEST_TIMEOUT);
             Duration remaining = Duration.between(Instant.now(), deadline);
             if (remaining.isNegative() || remaining.isZero()) {
                 return Mono.error(new TimeoutException("Deadline expired before session recovery"));
@@ -252,7 +299,7 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
         return Mono.defer(() -> {
             String abandoned;
             synchronized (sessionLock) {
-                if (http.isClosed()) {
+                if (closed) {
                     return Mono.error(new IllegalStateException("Client closed"));
                 }
                 if (Objects.isNull(abandonedSession) && canReclaimSession()) {
@@ -285,12 +332,16 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
 
     private SessionUse acquireSession(final boolean handshaking) {
         synchronized (sessionLock) {
-            if (http.isClosed()) {
+            if (closed) {
                 throw new IllegalStateException("Client closed");
             }
             // A concurrent expiry may have invalidated readiness before this request was admitted.
             if (!handshaking && !handshakeReady) {
                 throw new AgentMcpRemoteCatalog.CatalogUnavailableException();
+            }
+            if (active.incrementAndGet() > MAX_IN_FLIGHT) {
+                active.decrementAndGet();
+                throw new IllegalStateException("Client concurrency limit");
             }
             SessionUse used = new SessionUse(session, sessionEpoch);
             if (Objects.nonNull(used.id())) {
@@ -306,6 +357,7 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
                 sessionUsers--;
             }
         }
+        active.decrementAndGet();
     }
 
     private Mono<ObjectNode> request(final String method, final Object params, final boolean notification) {
@@ -317,63 +369,132 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
             }
             message.set("params", JSON.valueToTree(params));
             McpTransportContext transportContext = context.getOrDefault(McpTransportContext.KEY, McpTransportContext.EMPTY);
-            HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint)
-                .header("Authorization", authorization)
-                .header("MCP-Protocol-Version", VERSION);
-            // A shared handshake, directory refresh or session cleanup never belongs to an Agent call.
-            if ("tools/call".equals(method)) {
-                AgentTraceContext.headers(transportContext.get(AgentTraceContext.HEADERS_KEY)).forEach(builder::setHeader);
+            Instant deadline = transportContext.get("deadline") instanceof Instant value ? value : Instant.now().plus(RemoteMcpHttpSupport.DEFAULT_REQUEST_TIMEOUT);
+            Duration budget = Duration.between(Instant.now(), deadline);
+            if (budget.isNegative() || budget.isZero()) {
+                return Mono.error(new TimeoutException("Deadline expired before upstream side effect"));
             }
+            byte[] requestBytes = message.toString().getBytes(StandardCharsets.UTF_8);
+            if (requestBytes.length > MAX_REQUEST_BYTES) {
+                return Mono.error(new IllegalArgumentException("Request byte limit"));
+            }
+            // A shared handshake, directory refresh or session cleanup never belongs to an Agent call.
+            Map<String, String> traceHeaders = "tools/call".equals(method)
+                    ? AgentTraceContext.headers(transportContext.get(AgentTraceContext.HEADERS_KEY)) : Map.of();
             boolean handshaking = "initialize".equals(method) || "notifications/initialized".equals(method);
             SessionUse used = acquireSession(handshaking);
-            return Mono.defer(() -> {
-                if (handshaking && !recoveryAllowed.getAsBoolean()) {
-                    return Mono.error(new AgentMcpRemoteCatalog.CatalogUnavailableException());
-                }
-                if (Objects.nonNull(used.id()) && !"initialize".equals(method)) {
-                    builder.header(SESSION_HEADER, used.id());
-                }
-                return http.post(builder, message, transportContext, HttpRequest.BodyPublishers::ofByteArray);
-            }).map(response -> decodeResponse(response, method, id, notification, used))
-                .doFinally(ignored -> releaseSession(used));
+            var owned = new AtomicReference<ApacheRemoteMcpTransport.AsyncRequestHandle<ApacheRemoteHttpResponse>>();
+            return Mono.defer(() -> send(outboundRequest(method, requestBytes, used.id(), traceHeaders), budget, handshaking, owned))
+                .timeout(budget)
+                .onErrorMap(SocketTimeoutException.class, error -> new TimeoutException(error.getMessage()))
+                .map(response -> decodeResponse(response, method, id, notification, used))
+                .doFinally(ignored -> {
+                    Future<?> future = owned.get();
+                    if (Objects.nonNull(future)) {
+                        future.cancel(true);
+                        inFlight.remove(future);
+                    }
+                    releaseSession(used);
+                });
         });
     }
 
-    private ObjectNode decodeResponse(final HttpResponse<byte[]> response, final String method, final String id,
+    private Mono<ApacheRemoteHttpResponse> send(final HttpRequest request, final Duration budget, final boolean handshaking,
+                                             final AtomicReference<ApacheRemoteMcpTransport.AsyncRequestHandle<ApacheRemoteHttpResponse>> owned) {
+        if (handshaking && !recoveryAllowed.getAsBoolean()) {
+            return Mono.error(new AgentMcpRemoteCatalog.CatalogUnavailableException());
+        }
+        var future = http.execute(new HttpHost(route.endpoint().getHost(), route.endpoint().getPort(), route.endpoint().getScheme()), request, budget.toMillis());
+        owned.set(future);
+        inFlight.add(future);
+        if (closed) {
+            future.cancel(true);
+        }
+        return requestSignal(future);
+    }
+
+    private HttpRequest outboundRequest(final String method, final byte[] requestBytes, final String usedSession,
+                                        final Map<String, String> traceHeaders) {
+        String httpMethod = DELETE_METHOD.equals(method) ? DELETE_METHOD : "POST";
+        ApacheRemoteMcpTransport.ConfigurableRequest request = new ApacheRemoteMcpTransport.ConfigurableRequest(httpMethod, endpoint.getRawPath());
+        request.setEntity(new org.apache.http.entity.ByteArrayEntity(requestBytes, org.apache.http.entity.ContentType.APPLICATION_JSON));
+        request.setHeader("Host", endpoint.getHost() + ":" + endpoint.getPort());
+        request.setHeader(CONTENT_TYPE_HEADER, "application/json");
+        request.setHeader("Accept", "application/json, text/event-stream");
+        request.setHeader("Authorization", authorization);
+        request.setHeader("MCP-Protocol-Version", VERSION);
+        if (Objects.nonNull(usedSession) && !"initialize".equals(method)) {
+            request.setHeader(SESSION_HEADER, usedSession);
+        }
+        traceHeaders.forEach(request::setHeader);
+        return request;
+    }
+
+    private ObjectNode decodeResponse(final ApacheRemoteHttpResponse response, final String method, final String id,
                                       final boolean notification, final SessionUse used) {
         observer.accept(Map.of("event", "http-response", "server", name, "method", method, "id", id,
-                "status", response.statusCode(), "contentType", response.headers().firstValue("Content-Type").orElse(""), "bytes", response.body().length));
-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            if (response.statusCode() == HttpURLConnection.HTTP_NOT_FOUND && Objects.nonNull(used.id())) {
-                invalidateSession(used.id(), used.epoch());
-                throw new RemoteSessionExpiredException();
-            }
-            if (("initialize".equals(method) || "notifications/initialized".equals(method))
-                    && (response.statusCode() == 408 || response.statusCode() == 425 || response.statusCode() == 429 || response.statusCode() >= 500)) {
-                throw new RetryableHandshakeHttpException(response.statusCode());
-            }
-            throw new IllegalStateException("Upstream HTTP " + response.statusCode());
-        }
+                "status", response.status(), "contentType", header(response, CONTENT_TYPE_HEADER), "bytes", response.body().length));
+        validateResponseStatus(response, method, used);
         if ("initialize".equals(method)) {
-            String initialized = RemoteTransportPolicy.session(response.headers().allValues(SESSION_HEADER));
-            synchronized (sessionLock) {
-                session = initialized;
-                sessionEpoch++;
-                // DELETE only carries the ID, so a retry cannot distinguish a reissued binding.
-                if (Objects.nonNull(initialized) && initialized.equals(abandonedSession)) {
-                    abandonedSession = null;
-                    abandonedCleanup = null;
-                }
-            }
+            acceptInitializedSession(response);
         }
         if (notification) {
-            if (response.statusCode() != 202 || response.body().length != 0) {
+            if (response.status() != HttpURLConnection.HTTP_ACCEPTED || response.body().length != 0) {
                 throw new IllegalArgumentException("Invalid notification acknowledgement");
             }
             return JSON.createObjectNode();
         }
-        String contentType = response.headers().firstValue("Content-Type").orElse("").split(";")[0].trim();
+        String contentType = header(response, CONTENT_TYPE_HEADER).split(";")[0].trim();
         ObjectNode envelope = RemoteMcpHttpSupport.decodeEnvelope(response.body(), contentType, false);
+        validateEnvelope(envelope, id);
+        synchronized (sessionLock) {
+            if (used.epoch() == sessionEpoch) {
+                lastUse = Instant.now();
+            }
+        }
+        return ((ObjectNode) envelope.get("result")).deepCopy();
+    }
+
+    private void validateResponseStatus(final ApacheRemoteHttpResponse response, final String method, final SessionUse used) {
+        if (!successfulStatus(response.status())) {
+            if (response.status() == HttpURLConnection.HTTP_NOT_FOUND && Objects.nonNull(used.id())) {
+                invalidateSession(used.id(), used.epoch());
+                throw new RemoteSessionExpiredException();
+            }
+            if (isHandshakeMethod(method) && retryableHandshakeStatus(response.status())) {
+                throw new RetryableHandshakeHttpException(response.status());
+            }
+            throw new IllegalStateException("Upstream HTTP " + response.status());
+        }
+    }
+
+    private static boolean successfulStatus(final int status) {
+        return status >= HttpURLConnection.HTTP_OK && status < HttpURLConnection.HTTP_MULT_CHOICE;
+    }
+
+    private static boolean isHandshakeMethod(final String method) {
+        return "initialize".equals(method) || "notifications/initialized".equals(method);
+    }
+
+    private static boolean retryableHandshakeStatus(final int status) {
+        return status == HttpURLConnection.HTTP_CLIENT_TIMEOUT || status == HTTP_TOO_EARLY
+                || status == HTTP_TOO_MANY_REQUESTS || status >= HttpURLConnection.HTTP_INTERNAL_ERROR;
+    }
+
+    private void acceptInitializedSession(final ApacheRemoteHttpResponse response) {
+        String initialized = RemoteTransportPolicy.session(response.headers().getOrDefault(SESSION_HEADER.toLowerCase(Locale.ROOT), List.of()));
+        synchronized (sessionLock) {
+            session = initialized;
+            sessionEpoch++;
+            // DELETE only carries the ID, so a retry cannot distinguish a reissued binding.
+            if (Objects.nonNull(initialized) && initialized.equals(abandonedSession)) {
+                abandonedSession = null;
+                abandonedCleanup = null;
+            }
+        }
+    }
+
+    private static void validateEnvelope(final ObjectNode envelope, final String id) {
         if (!"2.0".equals(envelope.path("jsonrpc").asText()) || !id.equals(envelope.path("id").asText())) {
             throw new IllegalArgumentException("Mismatched protocol response id");
         }
@@ -383,12 +504,10 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
         if (!envelope.path("result").isObject()) {
             throw new IllegalArgumentException("Invalid result shape");
         }
-        synchronized (sessionLock) {
-            if (used.epoch() == sessionEpoch) {
-                lastUse = Instant.now();
-            }
-        }
-        return ((ObjectNode) envelope.get("result")).deepCopy();
+    }
+
+    private static String header(final ApacheRemoteHttpResponse response, final String name) {
+        return response.headers().getOrDefault(name.toLowerCase(Locale.ROOT), List.of()).stream().findFirst().orElse("");
     }
 
     private Mono<Void> reclaimAbandonedSession(final String expired) {
@@ -451,22 +570,18 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
     }
 
     private Mono<Void> discardSession(final String expired) {
-        HttpRequest request = HttpRequest.newBuilder(endpoint)
+        return Mono.defer(() -> requestSignal(http.execute(
+                new HttpHost(route.endpoint().getHost(), route.endpoint().getPort(), route.endpoint().getScheme()),
+                outboundRequest(DELETE_METHOD, new byte[0], expired, Map.of()), Duration.ofSeconds(2).toMillis())))
             .timeout(Duration.ofSeconds(2))
-            .header(SESSION_HEADER, expired)
-            .header("Authorization", authorization)
-            .header("MCP-Protocol-Version", VERSION)
-            .DELETE()
-            .build();
-        return http.discard(request)
-            .flatMap(response -> response.statusCode() == 404 || response.statusCode() >= 200 && response.statusCode() < 300
+            .flatMap(response -> response.status() == HttpURLConnection.HTTP_NOT_FOUND || successfulStatus(response.status())
                     ? Mono.<Void>empty()
-                    : Mono.error(new IllegalStateException("Idle session cleanup HTTP " + response.statusCode())));
+                    : Mono.error(new IllegalStateException("Idle session cleanup HTTP " + response.status())));
     }
 
     @Override
     public int pending() {
-        return http.pending();
+        return active.get();
     }
 
     @Override
@@ -519,19 +634,26 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
     }
 
     private Mono<Void> terminate() {
-        http.closeRequests();
+        closed = true;
+        synchronized (sessionLock) {
+            handshake.set(null);
+        }
+        // Whole-client close is shutdown only, never the individual request cancellation path.
+        for (Future<?> future : inFlight) {
+            future.cancel(true);
+        }
         String currentSession;
         String abandoned;
         String exhausted;
         synchronized (sessionLock) {
-            handshake.set(null);
             currentSession = session;
             abandoned = abandonedSession;
             exhausted = exhaustedSession;
         }
         return Mono.whenDelayError(cleanupOnShutdown(currentSession),
                 Objects.equals(abandoned, currentSession) ? Mono.empty() : cleanupOnShutdown(abandoned),
-                Objects.equals(exhausted, currentSession) || Objects.equals(exhausted, abandoned) ? Mono.empty() : cleanupOnShutdown(exhausted));
+                Objects.equals(exhausted, currentSession) || Objects.equals(exhausted, abandoned) ? Mono.empty() : cleanupOnShutdown(exhausted))
+                .then(Mono.fromRunnable(this::closeTransport).subscribeOn(Schedulers.boundedElastic()).then());
     }
 
     private Mono<Void> cleanupOnShutdown(final String binding) {
@@ -554,8 +676,26 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
         });
     }
 
-    static <T> Mono<T> requestSignal(final CompletableFuture<T> request) {
-        return RemoteMcpHttpSupport.requestSignal(request);
+    static <T> Mono<T> requestSignal(final ApacheRemoteMcpTransport.AsyncRequestHandle<T> request) {
+        return request.signal()
+            .onErrorMap(CompletionException.class, RequestScopedMcpClient::unwrapCompletionException)
+            .doFinally(type -> {
+                if (type == SignalType.CANCEL) {
+                    request.cancel(true);
+                }
+            });
+    }
+
+    private static Throwable unwrapCompletionException(final CompletionException error) {
+        return Objects.requireNonNullElseGet(error.getCause(), () -> error);
+    }
+
+    private void closeTransport() {
+        try {
+            http.close();
+        } catch (Exception error) {
+            throw new IllegalStateException("Remote MCP transport cleanup failed", error);
+        }
     }
 
     private record SessionUse(String id, long epoch) { }

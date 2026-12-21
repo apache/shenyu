@@ -57,9 +57,9 @@ final class RemoteMcpHttpSupport {
     static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
-    private static final int BYTE_LIMIT = 8192;
+    static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(4);
 
-    private static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(4);
+    private static final int BYTE_LIMIT = 8192;
 
     private static final int MAX_IN_FLIGHT = 64;
 

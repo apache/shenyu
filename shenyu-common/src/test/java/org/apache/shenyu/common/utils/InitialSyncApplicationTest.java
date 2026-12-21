@@ -62,8 +62,10 @@ class InitialSyncApplicationTest {
         CompletableFuture<Void> deferred = new CompletableFuture<>();
         CompletableFuture<Void> result = InitialSyncApplication.observe(() -> {
             assertFalse(InitialSyncApplication.isActive());
+            assertTrue(InitialSyncApplication.isObserving());
             InitialSyncApplication.register(deferred);
         });
+        assertFalse(InitialSyncApplication.isObserving());
 
         assertFalse(InitialSyncApplication.isActive());
         assertFalse(result.isDone());
@@ -78,6 +80,7 @@ class InitialSyncApplicationTest {
             assertTrue(InitialSyncApplication.isActive());
             InitialSyncApplication.observe(() -> {
                 assertTrue(InitialSyncApplication.isActive());
+                assertFalse(InitialSyncApplication.isObserving());
                 InitialSyncApplication.register(deferred);
             });
             assertTrue(InitialSyncApplication.isActive());
