@@ -21,6 +21,7 @@ import io.netty.channel.ConnectTimeoutException;
 import io.netty.handler.timeout.ReadTimeoutException;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.enums.RetryEnum;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.httpclient.exception.ShenyuUpstreamStatusException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,6 +35,7 @@ import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeoutException;
 
 /**
@@ -47,8 +49,20 @@ public class FixedRetryStrategy<R> implements RetryStrategy<R> {
 
     private final AbstractHttpClientPlugin<R> httpClientPlugin;
 
+    /**
+     * The serving-attempt sink handed to failover attempts, so a failover target's
+     * success is credited at its body phase and its body errors are recorded (#8156).
+     */
+    private final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt;
+
     public FixedRetryStrategy(final AbstractHttpClientPlugin<R> httpClientPlugin) {
+        this(httpClientPlugin, null);
+    }
+
+    public FixedRetryStrategy(final AbstractHttpClientPlugin<R> httpClientPlugin,
+                              final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt) {
         this.httpClientPlugin = httpClientPlugin;
+        this.servingAttempt = servingAttempt;
     }
 
     /**
@@ -63,7 +77,7 @@ public class FixedRetryStrategy<R> implements RetryStrategy<R> {
     public Mono<R> execute(final Mono<R> response, final ServerWebExchange exchange, final Duration duration, final int retryTimes) {
         Mono<R> retriedResponse;
         if (RetryEnum.FAILOVER.getName().equals(exchange.getAttribute(Constants.RETRY_STRATEGY))) {
-            retriedResponse = new DefaultRetryStrategy<>(httpClientPlugin).executeFailover(response, exchange, duration, retryTimes, BACKOFF,
+            retriedResponse = new DefaultRetryStrategy<>(httpClientPlugin, servingAttempt).executeFailover(response, exchange, duration, retryTimes, BACKOFF,
                     throwable -> HttpMethod.GET.equals(exchange.getRequest().getMethod())
                             && (isTransientFailure(throwable) || throwable instanceof ShenyuUpstreamStatusException));
         } else {

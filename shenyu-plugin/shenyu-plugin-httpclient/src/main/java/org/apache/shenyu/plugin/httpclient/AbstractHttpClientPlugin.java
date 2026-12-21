@@ -142,8 +142,13 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         final Flux<DataBuffer> requestBody = cacheRequestBody
                 ? getCachedRequestBody(exchange)
                 : exchange.getRequest().getBody();
+        // map an oversize request body to the local-reject marker BEFORE per-attempt
+        // tracking, so a gateway-side rejection is classified by isLocalReject and never
+        // charged to the initial upstream's breaker (#8156)
         final Mono<R> response = withAttemptTimeout(exchange, duration,
                 () -> checkedAttempt(exchange, uri, () -> doRequest(exchange, httpMethod, uri, requestBody)))
+                .onErrorMap(DataBufferLimitException.class, th -> new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE,
+                        "Request body exceeds the maxInMemorySize limit and cannot be cached for retry", th))
                 .doOnError(error -> logRequestFailure(guard, error));
         // the initial attempt records its own outcome against the initial upstream's breaker:
         // a failure is recorded immediately (even when a failover follows), and a success is
@@ -172,8 +177,6 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
                 .onErrorMap(ShenyuException.class, th -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                         ShenyuResultEnum.CANNOT_FIND_HEALTHY_UPSTREAM_URL_AFTER_FAILOVER.getMsg(), th))
                 .onErrorMap(AbstractHttpClientPlugin::mapUpstreamTimeout)
-                .onErrorMap(DataBufferLimitException.class, th -> new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE,
-                        "Request body exceeds the maxInMemorySize limit and cannot be cached for retry", th))
                 .flatMap(responseValue -> writeAcceptedResponse(exchange, chain, responseValue));
         // the downstream chain spans the body write-back, so its terminal signal is the
         // serving attempt's body phase: completion credits the serving upstream, a body
@@ -344,10 +347,10 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         final HttpRetryBackoffSpecEnum spec = HttpRetryBackoffSpecEnum.acquireByName(retryStrategyType);
         switch (spec) {
             case EXPONENTIAL_BACKOFF:
-                strategy = new ExponentialRetryBackoffStrategy<>(this);
+                strategy = new ExponentialRetryBackoffStrategy<>(this, servingAttempt);
                 break;
             case FIXED_BACKOFF:
-                strategy = new FixedRetryStrategy<>(this);
+                strategy = new FixedRetryStrategy<>(this, servingAttempt);
                 break;
             default:
                 strategy = new DefaultRetryStrategy<>(this, servingAttempt);

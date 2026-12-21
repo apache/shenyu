@@ -507,7 +507,8 @@ public class DividePlugin extends AbstractShenyuPlugin {
             // when no client handles the chain (or it never starts), keep the ordinary
             // whole-chain recording as a fallback so the configured breaker still counts
             return circuitBreaker.trackOutcomeIf(response, breakerKey,
-                    () -> !Boolean.TRUE.equals(exchange.getAttributes().get(UpstreamCircuitBreaker.CLIENT_ACCOUNTING)));
+                    () -> !Boolean.TRUE.equals(exchange.getAttributes().get(UpstreamCircuitBreaker.CLIENT_ACCOUNTING)),
+                    () -> exchange.getAttribute(UpstreamCircuitBreaker.INITIAL_FAILOVER_LOCAL_REJECTION));
         }
         return circuitBreaker.trackOutcome(response, breakerKey,
                 () -> exchange.getAttribute(UpstreamCircuitBreaker.INITIAL_FAILOVER_LOCAL_REJECTION));
