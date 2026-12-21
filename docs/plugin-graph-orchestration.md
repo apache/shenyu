@@ -24,7 +24,7 @@ schema, node and condition semantics, structural restrictions, graph limits, plu
 and wrapper-scope classes, the dual-executor boundary, and explicit decisions for the hard cases.
 The companion compatibility audit lives in [plugin-graph-compatibility-audit.md](./plugin-graph-compatibility-audit.md).
 
-The corrections for #8009, #8010, #8011, #8013, #8014, #8015 and #8018 below are **proposed
+The corrections for #8009, #8010, #8011, #8013, #8014, #8015, #8017 and #8018 below are **proposed
 contract requirements**, not evidence that a GRAPH compiler or executor exists. Their runtime
 acceptance tests remain part of the owning implementation tasks.
 
@@ -431,6 +431,27 @@ or duplicating `PluginDataHandler` ownership:
   `ShenyuPluginClassLoader`. Displaced extension loaders retire via `ShenyuPluginClassLoader#retire()`
   and defer bean/SPI cleanup (`close()`) until the final active lease releases.
 
+### 14.2 Gateway diagnostics for installed plugins and active execution paths (#8017)
+
+Gateway diagnostics reuse the bounded `DiagnosticBundleService` / `SectionCollector` stack rather
+than adding a parallel unbounded collector stack:
+
+- **Installed vs active separation:** `PluginInventoryCollector` reports the installed plugin
+  catalog (`installedPlugins`) separately from the enabled legacy ordering (`plugins` retained for
+  backward compatibility) and indicates whether the legacy path is actively serving traffic
+  (`legacyPathActive`).
+- **Execution path reporting:** An optional `ExecutionPathDiagnosticsProvider` reports
+  `configuredMode`, `activeMode` (`LEGACY`, `GRAPH`, or `NONE` when GRAPH is not ready),
+  `readiness`, `activeGraph` (bounded identity, revision, content hash, and active plugin names),
+  and `rejectedCandidate` (kept strictly separate from `activeGraph` so a rejected candidate is
+  never confused with the active plan serving traffic). Legacy deployments without a graph provider
+  default to `LEGACY` / `READY`.
+- **Redaction, bounds, and consistency:** Identifiers, hashes, active plugin lists, and rejection
+  reasons are bounded and passed through `DiagnosticRedactor` so secrets or arbitrary request
+  conditions cannot leak. No per-request or unbounded revision/node metric labels are introduced.
+  The section explicitly marks `snapshotConsistency: point-in-time-unlocked` to reflect that
+  installed catalog, legacy chain, and execution path state are observed without a global lock.
+
 ## 15. Unsupported-plugin behavior
 
 A plugin that the audit marks as **graph-incompatible** for Phase 1 (e.g. one that mutates the shared
@@ -550,6 +571,7 @@ SPI/factory. The `sign` node's required flag is only an availability dependency 
 | Issue | Contract correction | Implementation evidence still required |
 |-------|---------------------|----------------------------------------|
 | #8009 | §14.1 | Shared `ShenyuPluginCatalog` lifecycle boundary, extension handler reconciliation, in-flight `ShenyuPluginClassLoader` retirement leases, and isolated listener failure tests in `shenyu-web`; full GRAPH plan revalidation tests remain with #7999. |
+| #8017 | §14.2 | Bounded gateway diagnostics for installed plugins and active execution paths; implementation and tests in the diagnostics task. |
 | #8010 | §9 and complete HTTP examples | Test upstream forwarding, cache hit/miss/coalescing, missing URI/result and duplicate call/write rejection. |
 | #8011 | §6 and same-protocol CHOICE | HTTP/RPC skip and metadata cases, real SPI resolution and valid branch selection. |
 | #8013 | §9 and audit §4.2 | Actual protected region, downstream failures, fallback and cleanup/cancellation. |

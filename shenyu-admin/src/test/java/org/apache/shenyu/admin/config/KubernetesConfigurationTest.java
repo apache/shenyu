@@ -17,8 +17,11 @@
 
 package org.apache.shenyu.admin.config;
 
+import io.kubernetes.client.openapi.ApiClient;
 import io.kubernetes.client.openapi.apis.AppsV1Api;
+import io.kubernetes.client.openapi.apis.CoreV1Api;
 import org.apache.shenyu.admin.config.properties.DeploymentProperties;
+import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -32,9 +35,11 @@ import java.nio.file.Path;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Bean-condition tests for the kubernetes scaling configuration (#7912).
@@ -143,6 +148,83 @@ public final class KubernetesConfigurationTest {
     public void shouldNotCreateClientWhenScalingIsDisabled() {
         runner.run(context -> assertTrue(context.getBeansOfType(AppsV1Api.class).isEmpty(),
                 "no api client may be created when scaling is disabled"));
+    }
+
+    @Test
+    public void shouldNotCreateClientWhenControllerIsExternalEvenIfEnabled() {
+        runner.withPropertyValues(enabledProps())
+                .withPropertyValues("shenyu.k8s.scale.controller=EXTERNAL")
+                .run(context -> assertTrue(context.getBeansOfType(AppsV1Api.class).isEmpty(),
+                        "EXTERNAL controller mode must suppress Admin AppsV1Api creation even when enabled=true"));
+    }
+
+    @Test
+    public void shouldCreateClientWhenControllerIsAdminEvenIfLegacyEnabledIsFalse() {
+        runner.withUserConfiguration(ScaleProperties.class)
+                .withPropertyValues(
+                        "shenyu.k8s.scale.enabled=false",
+                        "shenyu.k8s.scale.controller=ADMIN",
+                        "shenyu.k8s.deployment.name=shenyu-bootstrap",
+                        "shenyu.k8s.deployment.namespace=shenyu",
+                        "shenyu.k8s.deployment.api-server=https://127.0.0.1:6443",
+                        "shenyu.k8s.deployment.token=token",
+                        "shenyu.k8s.deployment.ca-cert-path=" + certFile())
+                .run(context -> assertHasSingleClient(context,
+                        "explicit ADMIN controller mode must create AppsV1Api even when enabled=false"));
+    }
+
+    @Test
+    public void shouldNotCreateClientWhenControllerIsDisabledEvenIfEnabled() {
+        runner.withUserConfiguration(ScaleProperties.class)
+                .withPropertyValues(enabledProps())
+                .withPropertyValues("shenyu.k8s.scale.controller=DISABLED")
+                .run(context -> assertTrue(context.getBeansOfType(AppsV1Api.class).isEmpty(),
+                        "DISABLED controller mode must suppress Admin AppsV1Api creation even when enabled=true"));
+    }
+
+    @Test
+    public void shouldNotCreateClientWhenScalePropertiesRegisteredAndBothPropertiesOmitted() {
+        runner.withUserConfiguration(ScaleProperties.class)
+                .withPropertyValues(
+                        "shenyu.k8s.deployment.name=shenyu-bootstrap",
+                        "shenyu.k8s.deployment.namespace=shenyu",
+                        "shenyu.k8s.deployment.api-server=https://127.0.0.1:6443",
+                        "shenyu.k8s.deployment.token=token",
+                        "shenyu.k8s.deployment.ca-cert-path=" + certFile())
+                .run(context -> assertTrue(context.getBeansOfType(AppsV1Api.class).isEmpty(),
+                        "omitting both enabled and controller with ScaleProperties registered must resolve to DISABLED"));
+    }
+
+    @Test
+    public void shouldCreateCoreV1ApiDerivedFromAppsV1ApiClient() {
+        runner.withPropertyValues(enabledProps())
+                .run(context -> {
+                    assertEquals(1, context.getBeansOfType(CoreV1Api.class).size(),
+                            "CoreV1Api must be created alongside AppsV1Api when Admin scaling is enabled");
+                    assertSame(context.getBean(AppsV1Api.class).getApiClient(),
+                            context.getBean(CoreV1Api.class).getApiClient(),
+                            "CoreV1Api must share the configured ApiClient");
+                });
+    }
+
+    @Test
+    public void shouldReturnNullCoreV1ApiWhenAppsV1ApiOrClientIsMissing() {
+        final KubernetesConfiguration configuration = new KubernetesConfiguration();
+        runner.run(context -> assertNull(configuration.coreV1Api(context.getBeanProvider(AppsV1Api.class))));
+
+        final AppsV1Api clientlessAppsApi = mock(AppsV1Api.class);
+        when(clientlessAppsApi.getApiClient()).thenReturn(null);
+        runner.withBean("clientlessAppsApi", AppsV1Api.class, () -> clientlessAppsApi)
+                .run(context -> {
+                    final CoreV1Api core = configuration.coreV1Api(context.getBeanProvider(AppsV1Api.class));
+                    assertNull(core);
+                });
+
+        final AppsV1Api customAppsApi = mock(AppsV1Api.class);
+        final ApiClient apiClient = new ApiClient();
+        when(customAppsApi.getApiClient()).thenReturn(apiClient);
+        runner.withBean("customAppsApi", AppsV1Api.class, () -> customAppsApi)
+                .run(context -> assertSame(apiClient, context.getBean(CoreV1Api.class).getApiClient()));
     }
 
     private void assertHasSingleClient(final AssertableApplicationContext context, final String message) {

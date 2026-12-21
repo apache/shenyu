@@ -56,6 +56,8 @@ public class AiProxyHandle {
      */
     private String apiKey;
 
+    private AiModelRoutingPolicy modelRouting;
+
     private String credentialRef;
 
     private String credentialVersion;
@@ -109,6 +111,12 @@ public class AiProxyHandle {
      * fully disabled and responses pass through byte for byte.
      */
     private AiStructuredOutputConfig structuredOutput;
+
+    /**
+     * Opt-in evaluation sample export for this selector (issue #8256); absent means
+     * the route produces no samples and holds no state.
+     */
+    private AiEvaluationRouteConfig evaluation;
 
     // flat fallback fields (to fit dashboard flat handle capability)
     private String fallbackEnabled;
@@ -170,6 +178,9 @@ public class AiProxyHandle {
         }
         if (!isPassthrough()) {
             throw new IllegalArgumentException("mode.unsupported");
+        }
+        if (Objects.nonNull(modelRouting)) {
+            throw new IllegalArgumentException("mode.passthroughModelRouting");
         }
         if (Objects.nonNull(credentialRef) || Objects.nonNull(credentialVersion)) {
             throw new IllegalArgumentException("mode.passthroughManagedCredential");
@@ -240,6 +251,22 @@ public class AiProxyHandle {
         aiProxyHandle.setStream(false);
         aiProxyHandle.setFallbackConfig(new FallbackConfig());
         return aiProxyHandle;
+    }
+
+    /**
+     * Get the optional selector-scoped model routing policy.
+     * @return validated model routing policy
+     */
+    public AiModelRoutingPolicy getModelRouting() {
+        return modelRouting;
+    }
+
+    /**
+     * Set the selector-scoped model routing policy.
+     * @param modelRouting validated policy
+     */
+    public void setModelRouting(final AiModelRoutingPolicy modelRouting) {
+        this.modelRouting = modelRouting;
     }
 
     /**
@@ -488,6 +515,24 @@ public class AiProxyHandle {
      */
     public void setStructuredOutput(final AiStructuredOutputConfig structuredOutput) {
         this.structuredOutput = structuredOutput;
+    }
+
+    /**
+     * Get the opt-in evaluation sample export policy of this selector.
+     *
+     * @return evaluation route config, or {@code null} when disabled
+     */
+    public AiEvaluationRouteConfig getEvaluation() {
+        return evaluation;
+    }
+
+    /**
+     * Set the opt-in evaluation sample export policy of this selector.
+     *
+     * @param evaluation evaluation route config
+     */
+    public void setEvaluation(final AiEvaluationRouteConfig evaluation) {
+        this.evaluation = evaluation;
     }
 
     /**
