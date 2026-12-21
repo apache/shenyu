@@ -34,6 +34,7 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.k8s.cache.GatewayRouteCache;
 import org.apache.shenyu.k8s.common.GatewayApiConstants;
+import org.apache.shenyu.k8s.common.GatewayApiOptions;
 import org.apache.shenyu.k8s.common.IngressConfiguration;
 import org.apache.shenyu.k8s.common.JsonFields;
 import org.apache.shenyu.k8s.common.ListenerSupport;
@@ -91,8 +92,8 @@ public class HTTPRouteReconciler implements Reconciler {
 
     private final ApiClient apiClient;
 
-    /** The port the embedded ShenYu data plane actually listens on ({@code server.port}); route attachment is allowed only on listeners the gateway really serves. */
-    private final int servedPort;
+    /** Data-plane port and mapped listener ports; route attachment is allowed only on listeners the gateway really serves. */
+    private final GatewayApiOptions options;
 
     public HTTPRouteReconciler(final SharedIndexInformer<DynamicKubernetesObject> httpRouteInformer,
                                final SharedIndexInformer<DynamicKubernetesObject> gatewayInformer,
@@ -103,6 +104,19 @@ public class HTTPRouteReconciler implements Reconciler {
                                final ApiClient apiClient,
                                final int servedPort,
                                final RateLimitingQueue<Request> gatewayWorkQueue) {
+        this(httpRouteInformer, gatewayInformer, gatewayClassInformer, namespaceInformer, httpRouteParser,
+                shenyuCacheRepository, apiClient, GatewayApiOptions.defaults(servedPort), gatewayWorkQueue);
+    }
+
+    public HTTPRouteReconciler(final SharedIndexInformer<DynamicKubernetesObject> httpRouteInformer,
+                               final SharedIndexInformer<DynamicKubernetesObject> gatewayInformer,
+                               final SharedIndexInformer<DynamicKubernetesObject> gatewayClassInformer,
+                               final SharedIndexInformer<V1Namespace> namespaceInformer,
+                               final HttpRouteParser httpRouteParser,
+                               final ShenyuCacheRepository shenyuCacheRepository,
+                               final ApiClient apiClient,
+                               final GatewayApiOptions options,
+                               final RateLimitingQueue<Request> gatewayWorkQueue) {
         this.httpRouteLister = new Lister<>(httpRouteInformer.getIndexer());
         this.gatewayLister = new Lister<>(gatewayInformer.getIndexer());
         this.gatewayClassLister = new Lister<>(gatewayClassInformer.getIndexer());
@@ -111,7 +125,7 @@ public class HTTPRouteReconciler implements Reconciler {
         this.httpRouteParser = httpRouteParser;
         this.shenyuCacheRepository = shenyuCacheRepository;
         this.apiClient = apiClient;
-        this.servedPort = servedPort;
+        this.options = options;
     }
 
     @Override
@@ -305,7 +319,8 @@ public class HTTPRouteReconciler implements Reconciler {
         boolean hostnameMismatch = false;
         for (JsonObject listener : selected) {
             // Must mirror the Gateway reconciler's listener usability or status and data plane diverge.
-            if (!ListenerSupport.isSupportedProtocol(listener) || !ListenerSupport.servesPort(listener, servedPort)) {
+            if (!ListenerSupport.isSupportedProtocol(listener)
+                    || !ListenerSupport.servesPort(listener, options.getServedPort(), options.getMappedListenerPorts())) {
                 continue;
             }
             if (!ListenerSupport.allowsNamespace(listener, routeNamespace, parentNamespace, namespaceLabels(routeNamespace))
@@ -339,7 +354,7 @@ public class HTTPRouteReconciler implements Reconciler {
         }
         return ParentDecision.rejected(parentRef, parentNamespace, parentName,
                 GatewayApiConstants.REASON_UNSUPPORTED_VALUE,
-                "no listener with a supported protocol (HTTP) on a served port (serving " + servedPort + ")");
+                "no listener with a supported protocol (HTTP) on a served port (serving " + options.getServedPort() + ")");
     }
 
     private Map<String, String> namespaceLabels(final String namespace) {

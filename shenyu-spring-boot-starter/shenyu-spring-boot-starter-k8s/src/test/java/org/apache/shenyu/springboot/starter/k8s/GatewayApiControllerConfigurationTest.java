@@ -33,6 +33,7 @@ import io.kubernetes.client.openapi.models.V1Service;
 import io.kubernetes.client.util.generic.GenericKubernetesApi;
 import io.kubernetes.client.util.generic.dynamic.DynamicKubernetesObject;
 import org.apache.shenyu.k8s.cache.K8sCacheReadiness;
+import org.apache.shenyu.k8s.common.GatewayApiOptions;
 import org.apache.shenyu.k8s.parser.HttpRouteParser;
 import org.apache.shenyu.k8s.reconciler.GatewayReconciler;
 import org.apache.shenyu.k8s.reconciler.HTTPRouteReconciler;
@@ -49,6 +50,7 @@ import org.springframework.core.env.Environment;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -157,22 +159,30 @@ public final class GatewayApiControllerConfigurationTest {
     @Test
     @SuppressWarnings("unchecked")
     public void testGatewayQueueSharedWithHttpRouteReconciler() {
-        RateLimitingQueue<Request> gatewayQueue = mock(RateLimitingQueue.class);
         HttpRouteParser parser = mock(HttpRouteParser.class);
         ShenyuCacheRepository repository = mock(ShenyuCacheRepository.class);
         ApiClient apiClient = mock(ApiClient.class);
         Environment environment = mock(Environment.class);
         when(environment.getProperty("server.port", Integer.class, 9195)).thenReturn(9195);
+        ShenyuGatewayApiProperties properties = new ShenyuGatewayApiProperties();
+        properties.setListenerPorts(List.of(80));
+        properties.setAddresses(List.of("localhost", "10.0.0.1"));
+        RateLimitingQueue<Request> gatewayQueue = mock(RateLimitingQueue.class);
         Controller gatewayController = configuration.gatewayController(gatewayFactory, gatewayQueue, mock(GatewayReconciler.class));
 
         Assertions.assertSame(gatewayQueue, ((DefaultController) gatewayController).getWorkQueue());
         try (MockedConstruction<HTTPRouteReconciler> reconcilers = mockConstruction(HTTPRouteReconciler.class, (reconciler, context) -> {
+            Assertions.assertEquals(9, context.arguments().size());
             Assertions.assertEquals(List.of(httpRouteInformer, gatewayInformer, gatewayClassInformer, namespaceInformer,
-                    parser, repository, apiClient, 9195, gatewayQueue), context.arguments());
+                    parser, repository, apiClient), context.arguments().subList(0, 7));
+            GatewayApiOptions options = (GatewayApiOptions) context.arguments().get(7);
+            Assertions.assertEquals(9195, options.getServedPort());
+            Assertions.assertEquals(Set.of(80), options.getMappedListenerPorts());
+            Assertions.assertEquals(List.of("localhost", "10.0.0.1"), options.getPublishedAddresses());
             Assertions.assertSame(((DefaultController) gatewayController).getWorkQueue(), context.arguments().get(8));
         })) {
             HTTPRouteReconciler reconciler = configuration.httpRouteReconciler(httpRouteFactory, gatewayFactory, gatewayClassFactory,
-                    gatewayQueue, parser, repository, apiClient, environment);
+                    gatewayQueue, parser, repository, apiClient, environment, properties);
 
             Assertions.assertSame(reconcilers.constructed().get(0), reconciler);
         }
@@ -195,7 +205,8 @@ public final class GatewayApiControllerConfigurationTest {
                 SharedInformerFactory.class, RateLimitingQueue.class, GatewayReconciler.class);
         Method routeMethod = GatewayApiControllerConfiguration.class.getMethod("httpRouteReconciler",
                 SharedInformerFactory.class, SharedInformerFactory.class, SharedInformerFactory.class, RateLimitingQueue.class,
-                HttpRouteParser.class, ShenyuCacheRepository.class, ApiClient.class, Environment.class);
+                HttpRouteParser.class, ShenyuCacheRepository.class, ApiClient.class, Environment.class,
+                ShenyuGatewayApiProperties.class);
 
         Assertions.assertEquals("gateway-work-queue", controllerMethod.getParameters()[1].getAnnotation(Qualifier.class).value());
         Assertions.assertEquals("gateway-work-queue", routeMethod.getParameters()[3].getAnnotation(Qualifier.class).value());

@@ -87,6 +87,9 @@ spec:
     - port: 9195
       targetPort: 9195
       nodePort: 30095
+    - port: 80
+      targetPort: 9195
+      nodePort: 30080
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
