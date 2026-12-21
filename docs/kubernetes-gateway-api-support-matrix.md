@@ -84,9 +84,9 @@ Consequences that the rest of this document depends on:
   pod. `Gateway.status.addresses` is published from `shenyu.k8s.gateway-api.addresses`; `spec.addresses`
   remains ignored — see [§7.1](#71-listener-ports-require-explicit-configuration) and §7.9.
 - **Only plain HTTP listeners are served.** `HTTPS`, `TLS` and every other protocol are rejected
-  with `UnsupportedProtocol`; TLS termination is an external responsibility. The controller
-  therefore does not claim the core `GATEWAY-HTTP` profile on its own. See
-  [§7.2](#72-https-listeners-are-terminated-externally-decision).
+  with `UnsupportedProtocol`; TLS termination is an external responsibility. Because the
+  controller rejects such listeners, it does not claim the core `GATEWAY-HTTP` profile on its
+  own. See [§7.2](#72-https-listeners-are-terminated-externally-decision).
 - **Routes from all accepted Gateways share one selector space.** Isolation between Gateways is
   therefore only as strong as the hostname/path conditions themselves.
 - **Filter translation uses the existing `request` and `redirect` plugins.** The gateway-api
@@ -280,9 +280,12 @@ discretion. They are listed so that nobody "fixes" them or re-reports them:
 profile and must not be described as such.**
 
 Under the external TLS termination decision in §7.2, the controller alone does not claim the
-`GATEWAY-HTTP` profile either: the core test `HTTPRouteHTTPSListener` needs a TLS-terminating
-front end in addition to this controller. The `supportedFeatures` list in §6.1 names the resource
-kinds the controller implements; it is not a claim that the profile passes unaided.
+`GATEWAY-HTTP` profile either. The core test `HTTPRouteHTTPSListener` declares a Gateway whose
+only listener is HTTPS on 443 and first requires `GatewayAndHTTPRoutesMustBeAccepted`; this
+controller rejects that listener with `UnsupportedProtocol`, so the test remains blocked by the
+controller's HTTPS listener rejection regardless of any external TLS terminator and of any §7.1
+port mapping. The `supportedFeatures` list in §6.1 names the resource kinds the controller
+implements; it is not a claim that the profile passes unaided.
 
 ### 6.1 What is declared
 
@@ -306,7 +309,7 @@ gap in §7:
 | Core test | Blocked by |
 | --- | --- |
 | every test (suite dials the Gateway's declared port) | §7.1 mapped ports must be configured and forwarded by the fronting Service |
-| `HTTPRouteHTTPSListener` | §7.2 HTTPS listener rejected by the controller; not claimed by the controller alone |
+| `HTTPRouteHTTPSListener` | §7.2 HTTPS listener rejected by the controller (the §7.1 port mapping does not accept it); not claimed by the controller alone |
 | `HTTPRouteInvalidParentRefNotMatchingSectionName`, `HTTPRouteInvalidParentRefNotMatchingListenerPort`, `HTTPRouteInvalidParentRefSectionNameNotMatchingPort` | §7.4 wrong `Accepted` reason (`NoMatchingParent` expected) |
 | `HTTPRouteInvalidCrossNamespaceParentRef` | §7.4 wrong `Accepted` reason (`NotAllowedByListeners` expected) |
 | `HTTPRouteServiceTypes` | §7.5 `Endpoints`-only backend resolution |
@@ -345,10 +348,14 @@ published `localhost` address. The conformance suite's base manifests use 80 (HT
 
 **Decision:** keep plain `HTTP` listeners only and treat TLS termination as an external
 responsibility. `HTTPS`/`TLS` listeners are rejected with `UnsupportedProtocol`, and
-`tls.certificateRefs` are not watched or resolved. The core test `HTTPRouteHTTPSListener` can
-pass only when a TLS-terminating front end in front of the Gateway serves the certificate and
-forwards plain HTTP to the served port. Section 6 therefore stops claiming `GATEWAY-HTTP` for the
-controller alone.
+`tls.certificateRefs` are not watched or resolved. Section 6 therefore stops claiming
+`GATEWAY-HTTP` for the controller alone.
+
+The core test `HTTPRouteHTTPSListener` creates a Gateway whose only listener is HTTPS on 443 and
+first requires `GatewayAndHTTPRoutesMustBeAccepted`. Because this controller rejects that
+listener with `UnsupportedProtocol`, the `Accepted` condition is never satisfied, so the test
+remains blocked by the controller's HTTPS listener rejection regardless of any external TLS
+terminator in front of the Gateway and of any §7.1 port mapping.
 
 **Reasoning:** terminating TLS in the data plane is feasible — ShenYu already has per-host SNI
 certificates (`ShenyuSniAsyncMapping`) from the Ingress path — but it depends on unsettled work:
@@ -364,8 +371,8 @@ certificates (`ShenyuSniAsyncMapping`) from the Ingress path — but it depends 
   hostnames treat `*.example.com` as matching multiple labels, so SNI certificate selection
   would need alignment before it could be called conformant.
 
-Native HTTPS listeners remain a possible follow-up once the port model and certificate ownership
-are settled; this decision only records that the profile is not claimed without them.
+Native HTTPS listeners remain a possible follow-up once certificate ownership is settled; this
+decision only records that the profile is not claimed without them.
 
 ### 7.3 HTTPRoute core filters map to request and redirect plugins *(resolved)*
 
