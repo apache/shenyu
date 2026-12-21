@@ -65,6 +65,10 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
 
     private final String name;
 
+    private final int maxRequestBytes;
+
+    private final int maxResponseBytes;
+
     private final String authorization;
 
     private final java.util.function.Consumer<Map<String, Object>> observer;
@@ -128,6 +132,9 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
         http = new RemoteMcpHttpSupport(RemoteMcpHttpSupport.newHttpClient(testContext));
         this.endpoint = binding.config().endpoint();
         this.name = binding.config().name();
+        // Trusted, immutable budget snapshot captured at binding time; request metadata cannot change it.
+        this.maxRequestBytes = binding.config().requestBytes();
+        this.maxResponseBytes = binding.config().responseBytes();
         this.authorization = binding.authorization();
         this.observer = observer;
         this.sessionIdleTtl = sessionIdleTtl;
@@ -331,10 +338,22 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
                 if (Objects.nonNull(used.id()) && !"initialize".equals(method)) {
                     builder.header(SESSION_HEADER, used.id());
                 }
-                return http.post(builder, message, transportContext, HttpRequest.BodyPublishers::ofByteArray);
+                // The configured per-server budgets bound both the serialized request and the response body.
+                return http.post(builder, message, transportContext, HttpRequest.BodyPublishers::ofByteArray,
+                        maxRequestBytes, info -> responseBody(info, maxResponseBytes));
             }).map(response -> decodeResponse(response, method, id, notification, used))
                 .doFinally(ignored -> releaseSession(used));
         });
+    }
+
+    /**
+     * Select the response body subscriber from headers only, so a rejected body is never read.
+     * @param info upstream response metadata available before the body
+     * @param limit configured remote response byte budget
+     * @return bounded body subscriber, or one which cancels the upstream body immediately
+     */
+    static HttpResponse.BodySubscriber<byte[]> responseBody(final HttpResponse.ResponseInfo info, final int limit) {
+        return RemoteMcpHttpSupport.responseBody(info, limit);
     }
 
     private ObjectNode decodeResponse(final HttpResponse<byte[]> response, final String method, final String id,

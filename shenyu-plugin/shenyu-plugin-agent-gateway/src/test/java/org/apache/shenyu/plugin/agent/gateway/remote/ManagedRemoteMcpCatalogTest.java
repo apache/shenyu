@@ -638,7 +638,10 @@ class ManagedRemoteMcpCatalogTest {
                 envelope.set("result", result(wire));
                 bytes = JSON.writeValueAsBytes(envelope);
             }
-            var subscriber = handler.apply(mock());
+            final HttpResponse.ResponseInfo info = mock();
+            // A real HttpClient always supplies headers; the budget-aware subscriber reads them.
+            when(info.headers()).thenReturn(java.net.http.HttpHeaders.of(Map.of(), (key, value) -> true));
+            var subscriber = handler.apply(info);
             Flux.just(List.of(ByteBuffer.wrap(bytes))).as(JdkFlowAdapter::publisherToFlowPublisher).subscribe(subscriber);
             final HttpResponse<T> response = mock();
             when(response.statusCode()).thenReturn(status);

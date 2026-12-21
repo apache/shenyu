@@ -588,6 +588,10 @@ SHENYU_MCP_SDK_INTEROP=true ./mvnw -pl shenyu-plugin/shenyu-plugin-agent-gateway
 The test starts local SDK processes and two independent gateways. The Surefire
 report for `McpSdkInteropTest` should show one executed test and zero skips.
 
+Each Server may also carry the optional trusted payload budgets described in
+[Remote payload budgets](#remote-payload-budgets). Omitting both keeps the legacy
+8 KiB transport limit, so existing configurations are unchanged.
+
 Admin validates unknown/duplicate/missing fields, bounds and endpoint syntax
 before saving or importing; the gateway uses the same parser. Existing data-sync
 channels feed an owned, bounded configuration worker. No custom production HTTP
@@ -618,6 +622,93 @@ the gateway operator/service account and not writable by gateway/API clients:
 ```json
 {"name":"orders","endpoint":"https://192.0.2.10:443/mcp","credentialRef":"service/orders","credentialVersion":"v1","bearerToken":"<service-token>"}
 ```
+
+### Remote payload budgets
+
+Every remote Server accepts two optional integer fields, `remoteRequestBytes` and
+`remoteResponseBytes`. They are trusted **plugin** configuration: they are parsed
+and validated by the same shared parser in Admin and gateway, captured in the
+immutable `RemoteServerBinding.Config` snapshot when a directory generation is
+created, and never read from a rule handle, Agent request, request `_meta` or
+result metadata.
+
+| Field | Default | Minimum | Hard maximum |
+|---|---|---|---|
+| `remoteRequestBytes` | `8192` | `1024` | `65536` |
+| `remoteResponseBytes` | `8192` | `1024` | `1048576` |
+
+```json
+{"aggregation":{"revision":"orders-v2","servers":[{"name":"orders","endpoint":"https://192.0.2.10:443/mcp","credentialRef":"service/orders","credentialVersion":"v1","remoteRequestBytes":16384,"remoteResponseBytes":32768}]}}
+```
+
+Budgets count remote **wire** bytes of one JSON-RPC message, not the inbound
+gateway request and not the rendered MCP response:
+
+- request bytes are the UTF-8 bytes of the serialized JSON-RPC request body;
+- response bytes are the bytes received before any decoding, including JSON
+  envelope and, for SSE, the `event:`/`data:` framing of the single final message;
+- the remote budget covers every message to that Server: `initialize` and
+  `notifications/initialized`, `tools/list` and `resources/list` / templates
+  pagination, `tools/call` and `resources/read`.
+
+Two independent limits apply and both must pass. The per-Server fields above bound
+what the gateway exchanges with the remote Server; the entry budgets on the rule
+handle bound what a rule exchanges with its own HTTP target. The entry budgets keep
+their own defaults and hard maxima (`maxRequestBytes` default `262144`, hard maximum
+`1048576`; `maxResponseBytes` default `1048576`, hard maximum `4194304`) and are
+enforced separately by `AgentHttpToolExecutor` on the request it builds and the
+response body it captures. No `remote*` field raises, lowers or replaces them, and no
+entry budget relaxes the remote transport limit: the effective remote limit is always
+the configured per-Server value.
+
+The two budgets do not count the same bytes. `remoteResponseBytes` counts the
+upstream JSON-RPC wire bytes, envelope included; the entry `maxResponseBytes` counts
+the response body the rule captures after transformation. A result that fits the
+remote budget can therefore still be refused at the entry layer, and the remote
+budget never makes a larger response renderable by itself. The remote ceiling equals
+the default entry response budget, so a configuration at the `1048576` hard maximum is
+only usable when the rule handle's `maxResponseBytes` is raised as well: the rendered
+result is always smaller than the wire bytes the remote budget had to admit.
+
+Rejection happens at the earliest layer that can decide:
+
+- Admin/import rejects out-of-range, non-integer, duplicate or unknown fields
+  before persistence, through the shared configuration contract;
+- the gateway rejects the same configuration while validating a data-sync update
+  and keeps the previous generation;
+- the remote client refuses to serialize a request above `remoteRequestBytes`
+  without any upstream side effect;
+- the response body subscriber is selected from headers only: a declared
+  `Content-Length` above the budget, or a body over budget while being received,
+  cancels the upstream body immediately, so nothing beyond the bound is buffered
+  or decoded. Chunked and SSE bodies stop mid-stream the same way, and the owned
+  request future, active counter and in-flight registration are released.
+
+`Content-Encoding` other than absent or `identity` is refused before reading the
+body; compressed responses are never inflated and never retried with a different
+encoding. Unsupported `Content-Type` handling is unchanged (JSON or a single final
+`text/event-stream`). Cancellation, deadline, credential isolation and the
+no-replay rule are unchanged, and no fallback to a larger budget exists.
+
+#### Memory bound
+
+Budgets are per-message ceilings, not a memory reservation. One accepted response is
+buffered as a single `byte[]` bounded by `remoteResponseBytes`, and one client admits
+at most 64 concurrent requests (`MAX_IN_FLIGHT`). A configuration holds at most 8
+Servers, so the worst case of simultaneously buffered remote response bodies on one
+node is `8 x 64 x remoteResponseBytes`: 4 MiB in total with the 8 KiB defaults and
+about 512 MiB only if every Server were set to the 1 MiB hard maximum. Requests add a
+smaller term of the same shape (`8 x 64 x remoteRequestBytes`, at most 32 MiB at the
+64 KiB maximum), and a retiring generation can briefly add its own in-flight calls
+while old leases drain.
+
+This PR introduces no aggregate, node-wide admission limit - that work belongs to
+#8095 - and no global buffer cap is implied by these numbers: the configured
+per-Server budgets are the only knob. Operators must keep the worst-case product
+inside the gateway heap, which is why the defaults stay at 8 KiB and the hard maxima
+are described as ceilings rather than as recommended values. These figures are the
+worst-case sum of what one node could hold at one instant, not a measured steady
+state, and they exclude the entry layer's own bounded buffers.
 
 The resolver reads a bounded versioned file and verifies its independent name,
 full endpoint, reference and version binding. Paths must remain inside the real
@@ -666,7 +757,8 @@ Both outbound profiles accept JSON or a single final SSE response. They bound to
 pagination and calls and reject delegation of nonempty request `_meta`. Only the
 legacy profile supports opt-in resource pagination and reads.
 The limits are 8 servers, 4 pages per server, 16 remote tools, 8 KiB per request
-or response, 64 in-flight requests per client and a 5-second directory update.
+or response by default (per-server configurable within the documented bounds),
+64 in-flight requests per client and a 5-second directory update.
 Legacy sessions have a 5-minute idle threshold and a 2-second DELETE timeout.
 The trusted request deadline bounds the individual HTTP future; cancellation does not promise
 remote business rollback, termination of arbitrary backend code or stopped billing.

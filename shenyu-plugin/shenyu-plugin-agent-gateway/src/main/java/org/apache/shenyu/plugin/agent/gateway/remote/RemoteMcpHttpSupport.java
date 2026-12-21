@@ -90,13 +90,35 @@ final class RemoteMcpHttpSupport {
 
     Mono<HttpResponse<byte[]>> post(final HttpRequest.Builder builder, final ObjectNode message, final McpTransportContext context,
                                     final Function<byte[], HttpRequest.BodyPublisher> publisher) {
+        // Callers without an explicit transport budget keep the legacy fixed 8 KiB limit.
+        return post(builder, message, context, publisher, BYTE_LIMIT, ignored -> new BoundedBody(BYTE_LIMIT));
+    }
+
+    /**
+     * Send one JSON-RPC message with an explicit request budget and a caller-selected response subscriber.
+     *
+     * <p>The request is counted on its serialized UTF-8 bytes before any HTTP side effect, and the
+     * subscriber is chosen from the response headers only, so an oversized or encoded body is never
+     * read into memory.
+     *
+     * @param builder request builder carrying endpoint-specific headers
+     * @param message JSON-RPC message to serialize
+     * @param context transport context providing the deadline
+     * @param publisher body publisher factory
+     * @param requestBytes maximum serialized request size
+     * @param subscriber response body subscriber factory
+     * @return the upstream response
+     */
+    Mono<HttpResponse<byte[]>> post(final HttpRequest.Builder builder, final ObjectNode message, final McpTransportContext context,
+                                    final Function<byte[], HttpRequest.BodyPublisher> publisher, final int requestBytes,
+                                    final HttpResponse.BodyHandler<byte[]> subscriber) {
         Instant deadline = context.get("deadline") instanceof Instant value ? value : Instant.now().plus(DEFAULT_REQUEST_TIMEOUT);
         Duration budget = Duration.between(Instant.now(), deadline);
         if (budget.isNegative() || budget.isZero()) {
             return Mono.error(new TimeoutException("Deadline expired before upstream side effect"));
         }
         byte[] bytes = message.toString().getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > BYTE_LIMIT) {
+        if (bytes.length > requestBytes) {
             return Mono.error(new IllegalArgumentException("Request byte limit"));
         }
         HttpRequest request = builder.timeout(budget)
@@ -112,7 +134,7 @@ final class RemoteMcpHttpSupport {
                 if (inFlight.size() >= MAX_IN_FLIGHT) {
                     return Mono.error(new IllegalStateException("Client concurrency limit"));
                 }
-                future = http.sendAsync(request, ignored -> new BoundedBody(BYTE_LIMIT));
+                future = http.sendAsync(request, subscriber);
                 inFlight.add(future);
             }
             return requestSignal(future).timeout(budget).doFinally(ignored -> {
@@ -287,9 +309,54 @@ final class RemoteMcpHttpSupport {
         });
     }
 
+    /**
+     * Select the response body subscriber from headers only, so a rejected body is never read.
+     *
+     * <p>{@code HttpClient} does not inflate, so a compressed or unknown transfer encoding is
+     * refused from the headers alone. Every {@code Content-Encoding} header value and every
+     * comma-separated token inside it is inspected, so {@code identity, gzip} - or a second
+     * {@code Content-Encoding} header - is refused as well.
+     *
+     * @param info upstream response metadata available before the body
+     * @param limit configured remote response byte budget
+     * @return bounded body subscriber, or one which cancels the upstream body immediately
+     */
+    static HttpResponse.BodySubscriber<byte[]> responseBody(final HttpResponse.ResponseInfo info, final int limit) {
+        if (hasNonIdentityEncoding(info.headers().allValues("Content-Encoding"))) {
+            // Compressed or unknown transfer encodings are refused instead of inflated or silently retried.
+            return BoundedBody.rejecting("Unsupported upstream content encoding");
+        }
+        long declared = info.headers().firstValueAsLong("Content-Length").orElse(-1L);
+        if (declared > limit) {
+            // Declared length already exceeds the budget: reject before any payload byte is retained.
+            return BoundedBody.rejecting("Response byte limit");
+        }
+        return new BoundedBody(limit);
+    }
+
+    /**
+     * Whether any declared content encoding is something other than absent/{@code identity}.
+     *
+     * @param values every {@code Content-Encoding} header value, in order
+     * @return true when the body must not be read
+     */
+    private static boolean hasNonIdentityEncoding(final List<String> values) {
+        for (String value : values) {
+            for (String token : value.split(",")) {
+                String encoding = token.trim();
+                if (!encoding.isEmpty() && !"identity".equalsIgnoreCase(encoding)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static final class BoundedBody implements HttpResponse.BodySubscriber<byte[]> {
 
         private final int limit;
+
+        private final String rejection;
 
         private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
 
@@ -298,7 +365,16 @@ final class RemoteMcpHttpSupport {
         private Flow.Subscription subscription;
 
         private BoundedBody(final int limit) {
+            this(limit, null);
+        }
+
+        private BoundedBody(final int limit, final String rejection) {
             this.limit = limit;
+            this.rejection = rejection;
+        }
+
+        private static BoundedBody rejecting(final String reason) {
+            return new BoundedBody(0, reason);
         }
 
         @Override
@@ -309,6 +385,12 @@ final class RemoteMcpHttpSupport {
         @Override
         public void onSubscribe(final Flow.Subscription value) {
             subscription = value;
+            if (Objects.nonNull(rejection)) {
+                // Release the upstream body without requesting a single part.
+                value.cancel();
+                result.completeExceptionally(new IllegalArgumentException(rejection));
+                return;
+            }
             value.request(1);
         }
 
