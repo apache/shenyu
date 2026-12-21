@@ -158,6 +158,8 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
                 ? response
                 : executeWithRetry(response, exchange, duration, retryTimes);
         Mono<Void> result = retriedResponse
+                .contextWrite(context -> Objects.isNull(idleTimeout) ? context.delete(ResponseBodyIdleTimeout.class)
+                        : context.put(ResponseBodyIdleTimeout.class, idleTimeout))
                 .onErrorMap(ShenyuException.class, th -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                         ShenyuResultEnum.CANNOT_FIND_HEALTHY_UPSTREAM_URL_AFTER_FAILOVER.getMsg(), th))
                 .onErrorMap(AbstractHttpClientPlugin::mapUpstreamTimeout)
