@@ -129,10 +129,15 @@ public class AgentGatewayPluginConfiguration {
         }
         PluginComponents components = new PluginComponents(providers, authorities, catalogs.getIfAvailable(), tracer, resources,
                 admissions.getIfAvailable(), AgentInvocationAuditBridge.mcp(terminalObservers.getIfAvailable(), auditors.getIfAvailable()),
-                AgentInvocationAuditBridge.ai(aiObservers.getIfAvailable(), auditors.getIfAvailable()),
+                AgentInvocationAuditBridge.ai(selectObserver(aiObservers), auditors.getIfAvailable()),
                 environment.getProperty("shenyu.plugins.agent.gateway.security.llm.enabled", Boolean.class, false),
                 delegators.getIfAvailable(), beanFactory.getBeanProvider(AgentMcpQuotaGovernor.class).getIfAvailable());
         return createPlugin(components);
+    }
+
+    private static AiCallObserver selectObserver(final ObjectProvider<AiCallObserver> observers) {
+        List<AiCallObserver> composites = observers.stream().filter(AiCallObserver.Composite.class::isInstance).toList();
+        return composites.isEmpty() ? observers.getIfAvailable() : AiCallObserver.select(composites);
     }
 
     private ShenyuPlugin createPlugin(final PluginComponents components) {

@@ -147,6 +147,17 @@ class AgentGatewayPluginConfigurationTest {
     }
 
     @Test
+    void preservesPrimaryApplicationObserverWithoutLedger() {
+        contextRunner.withPropertyValues("shenyu.plugins.agent.gateway.enabled=true")
+                .withBean("primarySink", org.apache.shenyu.common.metrics.AiCallObserver.class, () -> event -> { }, bean -> bean.setPrimary(true))
+                .withBean("otherSink", org.apache.shenyu.common.metrics.AiCallObserver.class, () -> event -> { })
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertTrue(context.containsBean("agentGatewayPlugin"));
+                });
+    }
+
+    @Test
     void managedAuditPreservesExistingTerminalObservers() {
         contextRunner.withUserConfiguration(org.apache.shenyu.springboot.starter.agent.audit.AgentInvocationAuditConfiguration.class)
                 .withPropertyValues("shenyu.plugins.agent.gateway.enabled=true", "shenyu.plugins.agent.audit.enabled=true")
