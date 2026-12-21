@@ -369,6 +369,9 @@ public class DividePlugin extends AbstractShenyuPlugin {
         }
         if (SHORTEST_RESPONSE.equals(ruleHandle.getLoadBalance())) {
             upstream.getInflight().incrementAndGet();
+        } else if (ADAPTIVE.equals(ruleHandle.getLoadBalance())) {
+            upstream.getInflight().incrementAndGet();
+            upstream.setLastPicked(System.currentTimeMillis());
         }
         return false;
     }
