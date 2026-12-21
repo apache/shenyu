@@ -34,6 +34,8 @@ import org.apache.shenyu.admin.config.properties.DeploymentProperties;
 import org.apache.shenyu.admin.scale.config.ScaleControllerMode;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
 import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery.LookupStatus;
+import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery.OwnedPod;
+import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery.OwnedPodsSnapshot;
 import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery.PodSnapshot;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -261,6 +263,56 @@ public final class DeploymentPodDiscoveryTest {
                 .thenReturn(new V1PodList().items(List.of(
                         ownedPod("   ", DEPLOY_NAME, "6b9f7b5c8d", "Running", null))));
         assertEquals(LookupStatus.UNAVAILABLE, discovery.listActivePodsForQuery().status());
+    }
+
+    @Test
+    public void testListOwnedPodsFreshBypassesRoundCacheAndPreservesDeletionTimestamps() throws Exception {
+        final V1Deployment deployment = deploymentWithSimpleSelector();
+        final OffsetDateTime deletingAt = OffsetDateTime.ofInstant(now.minusSeconds(30), ZoneOffset.UTC);
+        when(appsV1Api.readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null)).thenReturn(deployment);
+        when(coreV1Api.listNamespacedPod(
+                eq(DEPLOY_NAMESPACE), isNull(), isNull(), isNull(), isNull(),
+                eq("app=gateway"), eq(500), isNull(), isNull(), isNull(), isNull(), isNull()))
+                .thenReturn(new V1PodList().items(List.of(
+                        ownedPod("gateway-6b9f7b5c8d-aaa11", DEPLOY_NAME, "6b9f7b5c8d", "Running", null),
+                        ownedPod("gateway-6b9f7b5c8d-term1", DEPLOY_NAME, "6b9f7b5c8d", "Running", deletingAt))))
+                .thenReturn(new V1PodList().items(List.of(
+                        ownedPod("gateway-6b9f7b5c8d-bbb22", DEPLOY_NAME, "6b9f7b5c8d", "Running", deletingAt),
+                        ownedPod("gateway-6b9f7b5c8d-done1", DEPLOY_NAME, "6b9f7b5c8d", "Succeeded", null),
+                        ownedPod("gateway-6b9f7b5c8d-nonctrl", DEPLOY_NAME, "6b9f7b5c8d", "Running", null, Boolean.FALSE))))
+                .thenReturn(new V1PodList().items(List.of(
+                        ownedPod("gateway-6b9f7b5c8d-ccc33", DEPLOY_NAME, "6b9f7b5c8d", "Running", null))));
+
+        try (DeploymentPodDiscovery.RoundScope ignored = discovery.openRoundScope()) {
+            // Query path retains terminating Pods (superset) and caches inside RoundScope.
+            final PodSnapshot queried = discovery.listActivePodsForQuery();
+            assertEquals(Set.of("gateway-6b9f7b5c8d-aaa11", "gateway-6b9f7b5c8d-term1"), queried.activePodNames());
+            assertEquals(queried, discovery.listActivePodsForQuery());
+
+            // Fresh path bypasses RoundScope cache and exposes raw deletionTimestamp facts.
+            final OwnedPodsSnapshot firstFresh = discovery.listOwnedPodsFresh(deployment);
+            assertEquals(LookupStatus.OK, firstFresh.status());
+            assertEquals(List.of(new OwnedPod("gateway-6b9f7b5c8d-bbb22", deletingAt.toInstant())),
+                    firstFresh.ownedPods());
+
+            final OwnedPodsSnapshot secondFresh = discovery.listOwnedPodsFresh(deployment);
+            assertEquals(LookupStatus.OK, secondFresh.status());
+            assertEquals(List.of(new OwnedPod("gateway-6b9f7b5c8d-ccc33", null)), secondFresh.ownedPods());
+        }
+    }
+
+    @Test
+    public void testListOwnedPodsFreshReturnsUnavailableForNullDeploymentNonAdminOrMissingCoreClient() {
+        final V1Deployment deployment = deploymentWithSimpleSelector();
+        assertEquals(LookupStatus.UNAVAILABLE, discovery.listOwnedPodsFresh(null).status());
+
+        scaleProperties.setController(ScaleControllerMode.EXTERNAL);
+        assertEquals(LookupStatus.UNAVAILABLE, discovery.listOwnedPodsFresh(deployment).status());
+
+        scaleProperties.setController(ScaleControllerMode.ADMIN);
+        final DeploymentPodDiscovery noCore = new DeploymentPodDiscovery(
+                Optional.of(appsV1Api), Optional.empty(), deploymentProperties, scaleProperties);
+        assertEquals(LookupStatus.UNAVAILABLE, noCore.listOwnedPodsFresh(deployment).status());
     }
 
     private V1Deployment deploymentWithSelector() {
