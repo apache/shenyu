@@ -188,7 +188,6 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
                 })
                 // cover DefaultResponseSpec#DEFAULT_STATUS_HANDLER
                 .onRawStatus(httpStatus -> httpStatus >= 400, clientResponse -> Mono.empty());
-        HttpRouteDeadline attempt = exchange.getAttribute(HttpRouteDeadline.ATTEMPT);
         // the client is resolved and a deadline is admitted by now: from this point on every
         // transport subscription is one observed attempt (#8209)
         return observeAttempt(exchange, uri, httpMethod, responseSpec.toEntityFlux(DataBuffer.class)
