@@ -431,6 +431,30 @@ or duplicating `PluginDataHandler` ownership:
   `ShenyuPluginClassLoader`. Displaced extension loaders retire via `ShenyuPluginClassLoader#retire()`
   and defer bean/SPI cleanup (`close()`) until the final active lease releases.
 
+### 14.3 Separating configuration sync completion from graph execution readiness (#8016)
+
+Transport synchronization completion is distinct from per-instance graph activation readiness:
+
+- **Connection-local transport sync vs per-instance readiness:** WebSocket `InitialSyncState`
+  remains strictly connection-local (tracking request IDs, frame sequences, application completion,
+  and its startup latch). Completing that latch—or finishing an initial HTTP long-polling fetch—
+  records `transportSyncCompleted=true` on `GraphExecutionReadinessTracker`, never an implicit
+  acknowledgment that a graph plan is active.
+- **Explicit lifecycle stages:** Each gateway instance tracks `UNINITIALIZED` → `RECEIVED` →
+  `APPLIED` → `PLUGIN_READY` → `COMPILED` → `ACTIVE` (or `FAILED` for a rejected candidate) in
+  `GraphSyncStage` / `GraphActivationStatus`, keeping per-instance activation distinct from Admin
+  publication and transport receipt.
+- **Reordered data, late dependencies, empty snapshots, deletion, and namespace replacement:**
+  Stale revisions lower than the current applied/active revision for the same graph are ignored.
+  When sync finishes before required plugins or valid graph revisions arrive, `GRAPH` stays
+  `isExecutionReady() == false` until activation completes. Authoritative empty snapshots, deletion
+  of the active graph, and namespace replacement clear active graph state and fail closed in
+  `GRAPH` mode with no implicit fallback to `LEGACY`.
+- **Mode isolation and HTTP parity:** Unused or invalid graph candidates never block `LEGACY`
+  readiness (`isExecutionReady()` depends only on `transportSyncCompleted`). HTTP long-polling
+  reports sync completion through the same transport-agnostic tracker without depending on
+  WebSocket frame/latch internals.
+
 ### 14.2 Gateway diagnostics for installed plugins and active execution paths (#8017)
 
 Gateway diagnostics reuse the bounded `DiagnosticBundleService` / `SectionCollector` stack rather
@@ -577,6 +601,8 @@ SPI/factory. The `sign` node's required flag is only an availability dependency 
 | #8013 | §9 and audit §4.2 | Actual protected region, downstream failures, fallback and cleanup/cancellation. |
 | #8014 | §12 | Availability versus typed authentication outcomes, public routes and live authoritative policy changes. |
 | #8015 | §11 | All five execution cases, atomic guards, transport/downstream counts and cancellation. |
+| #8016 | §14.3 | `GraphExecutionReadinessTracker` / `GraphActivationStatus` stage tests and connection-local `InitialSyncState` integration tests in `shenyu-sync-data-api` and `shenyu-sync-data-websocket`; `ConfigGroupEnum.GRAPH` wire transport remains with #7998. |
+| #8017 | §14.2 | Bounded gateway diagnostics for installed plugins and active execution paths; implementation and tests in the diagnostics task. |
 | #8018 | §7.1 and §8 | Layered diamonds within bounds; exclusive duplicate distinction; must-capability intersection and useful limit errors. |
 
 Keep these implementation acceptance items open until the relevant compiler/runtime tests exist.
