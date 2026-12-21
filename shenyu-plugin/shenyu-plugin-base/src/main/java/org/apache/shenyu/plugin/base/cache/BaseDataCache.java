@@ -256,6 +256,18 @@ public final class BaseDataCache {
     }
     
     /**
+     * A deferred removal owns only the original row, even if a replacement has the same id.
+     *
+     * @param removed the row whose cleanup completed
+     */
+    void removeRuleDataIfCurrent(final RuleData removed) {
+        ruleMap.computeIfPresent(removed.getSelectorId(), (key, value) -> {
+            final List<RuleData> remaining = value.stream().filter(row -> row != removed).toList();
+            return remaining.isEmpty() ? null : remaining;
+        });
+    }
+
+    /**
      * Remove rule data by selector id.
      *
      * @param selectorId the selector id
