@@ -497,7 +497,8 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             // The read-only view keys rule entries by (plugin, path), so a negative entry requires the
             // whole selector set to be decided by the path; the legacy cache additionally keys by
             // selector id from master and stays conservative here too.
-            if (matchRulePair.getLeft() && pathOnlySelectorSet(selectors) && pathOnlyRuleSet(rules)) {
+            if (matchRulePair.getLeft() && pathOnlyRuleSet(rules)
+                    && (!useReadOnlyConfiguration() || pathOnlySelectorSet(selectors))) {
                 RuleData emptyRuleData = useReadOnlyConfiguration() ? frozenEmptyRule : RuleData.builder().pluginName(named()).build();
                 cacheRuleData(path, emptyRuleData, selectors, selectorId, rules);
             }
