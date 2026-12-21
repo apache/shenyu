@@ -39,26 +39,44 @@ public final class HttpRouteEndpointSliceHandler extends HttpRouteBackendHandler
 
     @Override
     public void onAdd(final V1EndpointSlice slice) {
-        enqueueForSlice(slice);
+        enqueueForSlice(metadataOf(slice));
     }
 
     @Override
     public void onUpdate(final V1EndpointSlice oldSlice, final V1EndpointSlice newSlice) {
-        enqueueForSlice(newSlice);
+        V1ObjectMeta previous = metadataOf(oldSlice);
+        V1ObjectMeta current = metadataOf(newSlice);
+        enqueueForSlice(previous);
+        // A relabelled slice can drop the old Service (or add a new one): both Services need a requeue.
+        if (!sameService(previous, current)) {
+            enqueueForSlice(current);
+        }
     }
 
     @Override
     public void onDelete(final V1EndpointSlice slice, final boolean unknownState) {
-        enqueueForSlice(slice);
+        enqueueForSlice(metadataOf(slice));
     }
 
-    private void enqueueForSlice(final V1EndpointSlice slice) {
-        V1ObjectMeta metadata = Objects.isNull(slice) ? null : slice.getMetadata();
+    private void enqueueForSlice(final V1ObjectMeta metadata) {
         if (Objects.isNull(metadata)) {
             return;
         }
-        Map<String, String> labels = metadata.getLabels();
-        String serviceName = Objects.isNull(labels) ? null : labels.get(GatewayApiConstants.ENDPOINT_SLICE_SERVICE_LABEL);
-        enqueueAffectedRoutes(namespaceOf(metadata), serviceName);
+        enqueueAffectedRoutes(namespaceOf(metadata), serviceNameOf(metadata));
+    }
+
+    private static V1ObjectMeta metadataOf(final V1EndpointSlice slice) {
+        return Objects.isNull(slice) ? null : slice.getMetadata();
+    }
+
+    private static String serviceNameOf(final V1ObjectMeta metadata) {
+        Map<String, String> labels = Objects.isNull(metadata) ? null : metadata.getLabels();
+        return Objects.isNull(labels) ? null : labels.get(GatewayApiConstants.ENDPOINT_SLICE_SERVICE_LABEL);
+    }
+
+    private static boolean sameService(final V1ObjectMeta left, final V1ObjectMeta right) {
+        String leftService = serviceNameOf(left);
+        return Objects.nonNull(leftService) && leftService.equals(serviceNameOf(right))
+                && Objects.equals(namespaceOf(left), namespaceOf(right));
     }
 }

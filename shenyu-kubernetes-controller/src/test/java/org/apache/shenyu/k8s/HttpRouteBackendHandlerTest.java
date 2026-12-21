@@ -113,6 +113,60 @@ public final class HttpRouteBackendHandlerTest {
         verify(queue).add(new Request("app-ns", "test-route"));
     }
 
+    /** Deleting a labelled EndpointSlice must requeue the routes that reference its Service. */
+    @Test
+    public void testEndpointSliceDeleteEnqueuesReferencingRoutes() {
+        Indexer<DynamicKubernetesObject> indexer = mock(Indexer.class);
+        when(indexer.getIndexers()).thenReturn(new HashMap<>(Map.of()));
+        when(indexer.byIndex("backendService", NAMESPACE + "/" + SERVICE_NAME))
+                .thenReturn(List.of(buildRoute("app-ns", "test-route", NAMESPACE, SERVICE_NAME)));
+        SharedIndexInformer<DynamicKubernetesObject> informer = mockRouteInformer(indexer);
+        RateLimitingQueue<Request> queue = mock(RateLimitingQueue.class);
+
+        new HttpRouteEndpointSliceHandler(informer, queue).onDelete(buildEndpointSlice(), false);
+
+        verify(queue).add(new Request("app-ns", "test-route"));
+    }
+
+    /** Relabelling a slice from Service A to Service B requeues routes for both Services. */
+    @Test
+    public void testEndpointSliceRelabelEnqueuesOldAndNewServiceRoutes() {
+        Indexer<DynamicKubernetesObject> indexer = mock(Indexer.class);
+        when(indexer.getIndexers()).thenReturn(new HashMap<>(Map.of()));
+        when(indexer.byIndex("backendService", NAMESPACE + "/service-a"))
+                .thenReturn(List.of(buildRoute("app-ns", "route-a", NAMESPACE, "service-a")));
+        when(indexer.byIndex("backendService", NAMESPACE + "/service-b"))
+                .thenReturn(List.of(buildRoute("app-ns", "route-b", NAMESPACE, "service-b")));
+        SharedIndexInformer<DynamicKubernetesObject> informer = mockRouteInformer(indexer);
+        RateLimitingQueue<Request> queue = mock(RateLimitingQueue.class);
+        V1EndpointSlice oldSlice = buildEndpointSlice("shared-abc", "service-a");
+        V1EndpointSlice newSlice = buildEndpointSlice("shared-abc", "service-b");
+
+        new HttpRouteEndpointSliceHandler(informer, queue).onUpdate(oldSlice, newSlice);
+
+        verify(queue).add(new Request("app-ns", "route-a"));
+        verify(queue).add(new Request("app-ns", "route-b"));
+    }
+
+    /** Removing the Service label from a slice still requeues the routes of the Service it left. */
+    @Test
+    public void testEndpointSliceLabelRemovalEnqueuesOldServiceRoutes() {
+        Indexer<DynamicKubernetesObject> indexer = mock(Indexer.class);
+        when(indexer.getIndexers()).thenReturn(new HashMap<>(Map.of()));
+        when(indexer.byIndex("backendService", NAMESPACE + "/service-a"))
+                .thenReturn(List.of(buildRoute("app-ns", "route-a", NAMESPACE, "service-a")));
+        SharedIndexInformer<DynamicKubernetesObject> informer = mockRouteInformer(indexer);
+        RateLimitingQueue<Request> queue = mock(RateLimitingQueue.class);
+        V1EndpointSlice oldSlice = buildEndpointSlice("shared-abc", "service-a");
+        V1EndpointSlice newSlice = buildEndpointSlice("shared-abc", "service-a");
+        newSlice.getMetadata().setLabels(Map.of());
+
+        new HttpRouteEndpointSliceHandler(informer, queue).onUpdate(oldSlice, newSlice);
+
+        verify(queue).add(new Request("app-ns", "route-a"));
+        verify(queue, times(1)).add(any(Request.class));
+    }
+
     /** An EndpointSlice without the Service label cannot be mapped to a backend Service. */
     @Test
     public void testEndpointSliceWithoutServiceLabelEnqueuesNothing() {
@@ -193,10 +247,14 @@ public final class HttpRouteBackendHandlerTest {
     }
 
     private V1EndpointSlice buildEndpointSlice() {
+        return buildEndpointSlice(SERVICE_NAME + "-abc", SERVICE_NAME);
+    }
+
+    private V1EndpointSlice buildEndpointSlice(final String name, final String serviceLabel) {
         V1ObjectMeta metadata = new V1ObjectMeta();
         metadata.setNamespace(NAMESPACE);
-        metadata.setName(SERVICE_NAME + "-abc");
-        metadata.setLabels(Map.of("kubernetes.io/service-name", SERVICE_NAME));
+        metadata.setName(name);
+        metadata.setLabels(Map.of("kubernetes.io/service-name", serviceLabel));
         V1EndpointSlice slice = new V1EndpointSlice();
         slice.setMetadata(metadata);
         return slice;

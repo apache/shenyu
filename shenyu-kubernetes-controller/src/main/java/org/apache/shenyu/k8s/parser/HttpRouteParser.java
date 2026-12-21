@@ -162,6 +162,10 @@ public class HttpRouteParser {
 
     private static final Set<Integer> REDIRECT_STATUS_CODES = Set.of(301, 302, 303, 307, 308);
 
+    private static final String ADDRESS_TYPE_IPV4 = "IPv4";
+
+    private static final String ADDRESS_TYPE_IPV6 = "IPv6";
+
     private final Lister<V1Endpoints> endpointsLister;
 
     private final Lister<V1EndpointSlice> endpointSliceLister;
@@ -1021,7 +1025,7 @@ public class HttpRouteParser {
         }
         List<String> urls = new ArrayList<>();
         for (String ip : resolvedEndpoints.readyIps) {
-            urls.add(ip + ":" + targetPort);
+            urls.add(formatUpstreamHost(ip) + ":" + targetPort);
         }
         return BackendRefOutcome.ok(urls, weight);
     }
@@ -1068,6 +1072,12 @@ public class HttpRouteParser {
 
     private void collectEndpointSliceData(final List<V1EndpointSlice> slices, final ResolvedEndpoints result) {
         for (V1EndpointSlice slice : slices) {
+            String addressType = slice.getAddressType();
+            if (Objects.nonNull(addressType) && !ADDRESS_TYPE_IPV4.equals(addressType) && !ADDRESS_TYPE_IPV6.equals(addressType)) {
+                LOG.warn("EndpointSlice {}/{} has unsupported addressType '{}', only IPv4 and IPv6 are resolved",
+                        slice.getMetadata().getNamespace(), slice.getMetadata().getName(), addressType);
+                continue;
+            }
             if (Objects.nonNull(slice.getPorts())) {
                 for (DiscoveryV1EndpointPort port : slice.getPorts()) {
                     recordEndpointPort(result, port.getPort(), port.getName(), port.getProtocol());
@@ -1082,6 +1092,14 @@ public class HttpRouteParser {
                 }
             }
         }
+    }
+
+    /** IPv6 literals must be bracketed in the upstream {@code host:port} authority. */
+    private static String formatUpstreamHost(final String address) {
+        if (address.indexOf(':') >= 0 && !address.startsWith("[")) {
+            return "[" + address + "]";
+        }
+        return address;
     }
 
     private boolean isEndpointReady(final V1Endpoint endpoint) {

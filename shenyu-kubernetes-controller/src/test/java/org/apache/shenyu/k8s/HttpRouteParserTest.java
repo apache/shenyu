@@ -950,6 +950,70 @@ public final class HttpRouteParserTest {
         Assertions.assertTrue(upstreams.stream().anyMatch(upstream -> upstream.getUpstreamUrl().startsWith("10.0.0.1:")));
     }
 
+    /** IPv6 EndpointSlice addresses are bracketed in the upstream host:port authority. */
+    @Test
+    public void testEndpointSliceIPv6AddressesAreBracketed() {
+        V1EndpointSlice slice = buildEndpointSlice("test-service-abc", SERVICE_NAME, "http", 8080,
+                List.of("2001:db8::1", "2001:db8::2"), Boolean.TRUE, "IPv6");
+        HttpRouteParser parser = sliceParser(List.of(slice), NAMESPACE, new Lister<>(mock(Indexer.class)),
+                serviceListerWithTargetPort("http", 80, "http"));
+
+        DynamicKubernetesObject httpRoute = buildHTTPRoute(NAMESPACE, "test-route", NAMESPACE, "shenyu-gateway",
+                SERVICE_NAME, 80, "/api", "PathPrefix", null, null);
+        ShenyuMemoryConfig config = parser.parse(httpRoute, List.of());
+
+        Assertions.assertTrue(config.isAllBackendsResolved());
+        List<DivideUpstream> upstreams = GsonUtils.getInstance()
+                .fromList(extractSelectors(config).get(0).getHandle(), DivideUpstream.class);
+        Assertions.assertEquals(List.of("[2001:db8::1]:8080", "[2001:db8::2]:8080"),
+                upstreams.stream().map(DivideUpstream::getUpstreamUrl).toList());
+    }
+
+    /** Slices with an addressType other than IPv4/IPv6 are skipped and reported as unresolved instead of emitted as raw hosts. */
+    @Test
+    public void testEndpointSliceUnsupportedAddressTypeIsNotResolved() {
+        V1EndpointSlice slice = buildEndpointSlice("test-service-abc", SERVICE_NAME, "http", 8080,
+                List.of("backend.example.com"), Boolean.TRUE, "FQDN");
+        HttpRouteParser parser = sliceParser(List.of(slice), NAMESPACE, mockEndpointsLister(),
+                serviceListerWithTargetPort("http", 80, "http"));
+
+        DynamicKubernetesObject httpRoute = buildHTTPRoute(NAMESPACE, "test-route", NAMESPACE, "shenyu-gateway",
+                SERVICE_NAME, 80, "/api", "PathPrefix", null, null);
+        ShenyuMemoryConfig config = parser.parse(httpRoute, List.of());
+
+        Assertions.assertFalse(config.isAllBackendsResolved());
+        Assertions.assertEquals("BackendNotFound", config.getUnresolvedReason());
+        List<DivideUpstream> upstreams = GsonUtils.getInstance()
+                .fromList(extractSelectors(config).get(0).getHandle(), DivideUpstream.class);
+        Assertions.assertTrue(upstreams.stream().noneMatch(upstream -> upstream.getUpstreamUrl().startsWith("backend.example.com")
+                || upstream.getUpstreamUrl().startsWith("10.0.0.1:")));
+    }
+
+    /** IPv6 addresses from the legacy Endpoints fallback are bracketed too. */
+    @Test
+    public void testLegacyEndpointsIPv6AddressIsBracketed() {
+        Indexer<V1Endpoints> endpointsIndexer = mock(Indexer.class);
+        V1Endpoints endpoints = new V1EndpointsBuilder().withKind("Endpoints")
+                .withNewMetadata().withNamespace(NAMESPACE).withName(SERVICE_NAME).endMetadata()
+                .withSubsets(new V1EndpointSubsetBuilder()
+                        .withAddresses(new V1EndpointAddress().ip("2001:db8::5"))
+                        .build())
+                .build();
+        when(endpointsIndexer.getByKey(NAMESPACE + "/" + SERVICE_NAME)).thenReturn(endpoints);
+        HttpRouteParser parser = new HttpRouteParser(new Lister<>(endpointsIndexer), mockEndpointSliceLister(),
+                mockServiceLister(), mockReferenceGrantLister());
+
+        DynamicKubernetesObject httpRoute = buildHTTPRoute(NAMESPACE, "test-route", NAMESPACE, "shenyu-gateway",
+                SERVICE_NAME, 80, "/api", "PathPrefix", null, null);
+        ShenyuMemoryConfig config = parser.parse(httpRoute, List.of());
+
+        Assertions.assertTrue(config.isAllBackendsResolved());
+        List<DivideUpstream> upstreams = GsonUtils.getInstance()
+                .fromList(extractSelectors(config).get(0).getHandle(), DivideUpstream.class);
+        Assertions.assertEquals(List.of("[2001:db8::5]:80"),
+                upstreams.stream().map(DivideUpstream::getUpstreamUrl).toList());
+    }
+
     private HttpRouteParser sliceParser(final List<V1EndpointSlice> slices, final String namespace,
                                         final Lister<V1Endpoints> endpointsLister, final Lister<V1Service> serviceLister) {
         Indexer<V1EndpointSlice> sliceIndexer = mock(Indexer.class);
@@ -972,6 +1036,12 @@ public final class HttpRouteParserTest {
 
     private V1EndpointSlice buildEndpointSlice(final String name, final String serviceLabel, final String portName,
                                                final int port, final List<String> addresses, final Boolean ready) {
+        return buildEndpointSlice(name, serviceLabel, portName, port, addresses, ready, "IPv4");
+    }
+
+    private V1EndpointSlice buildEndpointSlice(final String name, final String serviceLabel, final String portName,
+                                               final int port, final List<String> addresses, final Boolean ready,
+                                               final String addressType) {
         V1ObjectMeta metadata = new V1ObjectMeta();
         metadata.setNamespace(NAMESPACE);
         metadata.setName(name);
@@ -989,7 +1059,7 @@ public final class HttpRouteParserTest {
         }
         V1EndpointSlice slice = new V1EndpointSlice();
         slice.setMetadata(metadata);
-        slice.setAddressType("IPv4");
+        slice.setAddressType(addressType);
         slice.setPorts(List.of(endpointPort));
         slice.setEndpoints(List.of(endpoint));
         return slice;

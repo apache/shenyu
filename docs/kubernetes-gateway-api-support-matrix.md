@@ -159,7 +159,7 @@ where they exist, because that is what decides whether a gap can block core conf
 | `spec.rules[].backendRefs[].port` | Required when the Service has more than one port; omitted with a single-port Service is resolved from it. |
 | `spec.rules[].backendRefs[].weight` | Honoured, default `1`, `0` removes the backend from rotation. Weights are spread proportionally across endpoints, so replica count does not distort the split. |
 | `spec.rules[].backendRefs[].namespace` | Requires a `ReferenceGrant`, otherwise `ResolvedRefs=False`, `RefNotPermitted` — the correct reason for this condition. |
-| Backend resolution | Ready addresses from `EndpointSlice` objects selected by the `kubernetes.io/service-name` label; a slice endpoint is ready unless its `conditions.ready` is `false`. Numeric and named `targetPort` are resolved via the Service spec and the slice ports. When no slice exists for the Service, the deprecated `Endpoints` object is used as a fallback. No ready address → `ResolvedRefs=False`, `BackendNotFound`. See §7.5. |
+| Backend resolution | Ready addresses from `EndpointSlice` objects selected by the `kubernetes.io/service-name` label; a slice endpoint is ready unless its `conditions.ready` is `false`. `IPv4` and `IPv6` slices are resolved (IPv6 upstream URLs are bracketed); slices with another `addressType` (for example `FQDN`) are skipped. Numeric and named `targetPort` are resolved via the Service spec and the slice ports. When no slice exists for the Service, the deprecated `Endpoints` object is used as a fallback. No ready address → `ResolvedRefs=False`, `BackendNotFound`. See §7.5. |
 | `spec.rules[].filters` | Rule-level `RequestHeaderModifier` (`set`/`add`/`remove` → request plugin, applied by the HTTP client after route selection) and `RequestRedirect` (`scheme`/`hostname`/`port`/`statusCode`/`path` → redirect plugin, static `Location`; see the §7.3 spec deviation for query/suffix loss) are translated; see §7.3 for the mapping and limits. Any other filter type, or a malformed filter, rejects the route with `Accepted=False`, `UnsupportedValue` and no partial application. |
 | `spec.rules[].backendRefs[].filters` | **Rejected** when non-empty: the route's whole config is removed and `Accepted=False`, `UnsupportedValue`. An empty array is accepted. See §5.1 and §7.11. |
 | `spec.rules[].retry` | **Rejected**: the route's whole config is removed and `Accepted=False`, `UnsupportedValue`. The data plane always uses 3 retries. API level: Extended. |
@@ -407,9 +407,12 @@ for denied backend references in `ResolvedRefs`. No official conformance result 
 
 `HttpRouteParser` reads `discovery.k8s.io/v1` `EndpointSlice` objects selected by the
 `kubernetes.io/service-name` label, matching the slice port name or number through the Service
-spec's `targetPort`. This covers Services whose endpoints exist only as manually created
-EndpointSlices (the shape used by `HTTPRouteServiceTypes`) and removes the reliance on the
-deprecated `Endpoints` API for Gateway API routing.
+spec's `targetPort`. `IPv4` and `IPv6` slices are resolved; IPv6 endpoint addresses are bracketed
+in the upstream `host:port` authority, and slices with any other `addressType` (for example
+`FQDN`) are skipped and leave the backend unresolved (`BackendNotFound`). This covers Services
+whose endpoints exist only as manually created EndpointSlices (the shape used by
+`HTTPRouteServiceTypes`) and removes the reliance on the deprecated `Endpoints` API for Gateway
+API routing.
 
 The Endpoints informer stays as a fallback: when no EndpointSlice exists for a Service, the
 controller still resolves the legacy `Endpoints` object, so existing clusters and Ingress
