@@ -81,6 +81,12 @@ public class HttpSyncDataService implements SyncDataService {
 
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
 
+    private static final int UNCHANGED_POLL_DELAY_SECONDS = 5;
+
+    // Older Admin versions already compare digest,timestamp. "0" cannot match an MD5 and
+    // timestamp zero allows redelivery even if Admin rolled back to an older snapshot.
+    private static final String UNAPPLIED_RULE_VERSION = "0,0";
+
     private ExecutorService executor;
 
     private final List<String> serverList;
@@ -218,12 +224,13 @@ public class HttpSyncDataService implements SyncDataService {
         }
         // update local cache
         boolean updated = this.updateCacheWithJson(json);
-        if (updated) {
+        // A successful update to another group must not bypass the retry delay for failed rules.
+        final int retryDelay = Arrays.asList(groups).contains(ConfigGroupEnum.RULE) ? factory.ruleRecoveryDelaySeconds() : 0;
+        if (updated && retryDelay == 0) {
             return;
         }
-        // not updated. it is likely that the current config server has not been updated yet. wait a moment.
-        LOG.info("The config of the server[{}] has not been updated or is out of date. Wait for listening for changes again.", server);
-        ThreadUtils.sleep(TimeUnit.SECONDS, 5);
+        LOG.info("Configuration from [{}] was unchanged or not fully applied, delaying the next poll", server);
+        ThreadUtils.sleep(TimeUnit.SECONDS, retryDelay > 0 ? retryDelay : UNCHANGED_POLL_DELAY_SECONDS);
     }
 
 
@@ -242,6 +249,11 @@ public class HttpSyncDataService implements SyncDataService {
     private void doLongPolling(final String server) {
         MultiValueMap<String, String> params = new LinkedMultiValueMap<>(8);
         for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
+            // The server may already have rolled back to the last good digest.
+            if (group == ConfigGroupEnum.RULE && factory.ruleRecoveryDelaySeconds() > 0) {
+                params.put(group.name(), Lists.newArrayList(UNAPPLIED_RULE_VERSION));
+                continue;
+            }
             ConfigData<?> cacheConfig = factory.cacheConfigData(group);
             if (Objects.nonNull(cacheConfig)) {
                 String value = String.join(",", cacheConfig.getMd5(), String.valueOf(cacheConfig.getLastModifyTime()));

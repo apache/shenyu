@@ -22,8 +22,11 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import org.apache.shenyu.common.constant.Constants;
 import org.springframework.http.server.PathContainer;
 import org.springframework.util.AntPathMatcher;
+import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.util.pattern.PathPattern;
 import org.springframework.web.util.pattern.PathPatternParser;
+
+import java.util.Objects;
 
 /**
  * The type Path match utils.
@@ -31,6 +34,8 @@ import org.springframework.web.util.pattern.PathPatternParser;
 public class PathMatchUtils {
 
     private static final AntPathMatcher COMPARATOR_MATCHER = new AntPathMatcher();
+
+    private static final String PARSED_PATH_ATTRIBUTE = PathMatchUtils.class.getName() + ".parsedPath";
 
     private static final Cache<String, AntPathMatcher> MATCHER_CACHE = Caffeine.newBuilder()
             .maximumSize(Constants.CACHE_MAX_COUNT)
@@ -88,7 +93,38 @@ public class PathMatchUtils {
      * @return the boolean
      */
     public static boolean pathPattern(final String pathPattern, final String realPath) {
+        return pathPattern(pathPattern, realPath, null);
+    }
+
+    /**
+     * Match the current effective raw path. Reuse the request path when its value matches.
+     * The exchange keeps only the most recent alternative path, so a different rewrite replaces it.
+     *
+     * @param pathPattern the path pattern
+     * @param realPath the effective raw path
+     * @param exchange current exchange, or null for string-only callers
+     * @return whether the path matches
+     */
+    public static boolean pathPattern(final String pathPattern, final String realPath, final ServerWebExchange exchange) {
         PathPattern pattern = PATH_PATTERN_CACHE.get(pathPattern, PathPatternParser.defaultInstance::parse);
-        return pattern.matches(PathContainer.parsePath(realPath));
+        return pattern.matches(parsedPath(realPath, exchange));
+    }
+
+    private static PathContainer parsedPath(final String realPath, final ServerWebExchange exchange) {
+        if (Objects.isNull(exchange)) {
+            return PathContainer.parsePath(realPath);
+        }
+        final PathContainer requestPath = exchange.getRequest().getPath();
+        if (Objects.nonNull(requestPath) && realPath.equals(requestPath.value())) {
+            return requestPath;
+        }
+        // A later plugin can rewrite the URI again. Keep just one value and check it on every lookup.
+        final PathContainer cached = exchange.getAttribute(PARSED_PATH_ATTRIBUTE);
+        if (Objects.nonNull(cached) && realPath.equals(cached.value())) {
+            return cached;
+        }
+        final PathContainer parsed = PathContainer.parsePath(realPath);
+        exchange.getAttributes().put(PARSED_PATH_ATTRIBUTE, parsed);
+        return parsed;
     }
 }

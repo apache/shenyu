@@ -1,3 +1,20 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements. See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to You under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License. You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
 # Agent invocation audit
 
 Agent Gateway and AI Proxy can emit metadata-only invocation audit events when `shenyu.plugins.agent.audit.enabled=true`.
@@ -28,11 +45,13 @@ Policy version identifies the admission contract (`tool-grant-intersection-v1`, 
 
 ## Request budget facts
 
-A logical record and an attempt record may carry the effective request budget the execution ran under, as `timeoutBudgetMs`.
+A logical record and an attempt record may carry the request budget the execution ran under: `timeoutBudgetMs` for the effective request budget and `remainingBudgetMs` for what was left of it.
 
 The effective budget belongs to the logical request. It is published once, where the layer that owns the deadline establishes it, and it is never reset when an attempt starts. A later publication cannot narrow a budget that an already running attempt was admitted against.
 
-A budget that was never observed stays absent rather than being reported as zero.
+The remaining budget is observed at the admission decision that admitted the attempt. An attempt record therefore reports the budget it was actually admitted against, and a logical record reports the remaining budget of the most recent decision. The value belongs to the attempt the decision admits: it is consumed by that attempt and is never carried over to a later one, so an attempt that starts without a new decision reports no remaining budget instead of inheriting a consumed one. An attempt that failed or was cancelled after its admission still reports the budget it was admitted against, because the admission already happened.
+
+A budget that was never observed stays absent rather than being reported as zero. A remaining budget of zero is a real fact that means the deadline had passed, and it is reported as such.
 
 ## Fallback transition facts
 

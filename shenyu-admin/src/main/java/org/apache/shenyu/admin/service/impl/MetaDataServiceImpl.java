@@ -153,6 +153,8 @@ public class MetaDataServiceImpl implements MetaDataService {
 
     @Override
     public void syncData() {
+        // Publishes only the namespaces that have metadata. A reconnecting gateway is synced through
+        // syncDataByNamespaceId, which also publishes an empty namespace.
         List<MetaDataDO> all = metaDataMapper.findAll();
         if (CollectionUtils.isNotEmpty(all)) {
             Map<String, List<MetaDataDO>> namespaceMetaDataList = all.stream().collect(Collectors.groupingBy(MetaDataDO::getNamespaceId));
@@ -165,9 +167,9 @@ public class MetaDataServiceImpl implements MetaDataService {
     @Override
     public void syncDataByNamespaceId(final String namespaceId) {
         List<MetaDataDO> all = metaDataMapper.findAllByNamespaceId(namespaceId);
-        if (CollectionUtils.isNotEmpty(all)) {
-            eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.META_DATA, DataEventTypeEnum.REFRESH, MetaDataTransfer.INSTANCE.mapToDataAll(all)));
-        }
+        // An empty namespace is published too, so a gateway that reconnects drops the metadata deleted while it was away.
+        List<MetaData> metaDataList = CollectionUtils.isEmpty(all) ? Collections.emptyList() : MetaDataTransfer.INSTANCE.mapToDataAll(all);
+        eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.META_DATA, DataEventTypeEnum.REFRESH, metaDataList, namespaceId));
     }
 
     @Override

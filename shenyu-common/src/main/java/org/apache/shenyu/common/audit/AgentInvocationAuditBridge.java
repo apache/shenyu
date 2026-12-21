@@ -25,11 +25,32 @@ import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiTerminalEvent;
 
 import java.util.Objects;
+import java.util.concurrent.atomic.LongAdder;
 
 /** Maps existing terminal owners without another request registry or completion state machine. */
 public final class AgentInvocationAuditBridge {
 
+    private static final LongAdder OMITTED_METADATA = new LongAdder();
+
+    private static final LongAdder DELIVERY_FAILURES = new LongAdder();
+
     private AgentInvocationAuditBridge() {
+    }
+
+    /**
+     * Count omitted invalid optional fields without retaining their values.
+     * @return process-wide omitted field count
+     */
+    public static long omittedMetadataCount() {
+        return OMITTED_METADATA.sum();
+    }
+
+    /**
+     * Count failed observer callbacks without retaining exception data.
+     * @return process-wide callback failure count
+     */
+    public static long deliveryFailureCount() {
+        return DELIVERY_FAILURES.sum();
     }
 
     /**
@@ -58,8 +79,9 @@ public final class AgentInvocationAuditBridge {
             public void recordAttempt(final AiAttemptEvent event) {
                 safely(() -> emit(audit, event.context(), event.outcome().name(), event.httpStatus(), AgentInvocationAuditEvent.attempt(event.attemptNumber())
                         .httpStatus(event.httpStatus()).elapsedMillis(event.elapsedMillis())
-                        .provider(event.provider()).clientProtocol(event.clientProtocol()).targetProtocol(event.targetProtocol())
-                        .requestedModel(event.requestedModel()).resolvedModel(event.resolvedModel()).usage(event.usage())
+                        .provider(optionalMetadata(event.provider())).clientProtocol(optionalMetadata(event.clientProtocol()))
+                        .targetProtocol(optionalMetadata(event.targetProtocol())).requestedModel(optionalMetadata(event.requestedModel()))
+                        .resolvedModel(optionalMetadata(event.resolvedModel())).usage(event.usage())
                         .timing(event.timing()).fallbackFacts(event.fallbackFacts())
                         .budgetFacts(event.budgetFacts())));
                 if (Objects.nonNull(existing)) {
@@ -112,9 +134,10 @@ public final class AgentInvocationAuditBridge {
      */
     private static void emit(final AgentInvocationAuditObserver sink, final AgentRequestContext context,
                              final String outcome, final Integer status, final AgentInvocationAuditEvent.Builder builder) {
-        sink.record(builder.requestId(context.getRequestId()).tenant(context.getTenant()).subject(context.getSubject()).apiKeyId(context.getApiKeyId())
-                .promptRevision(context.getPromptId(), context.getPromptVersion())
-                .selectorId(context.getSelectorId()).ruleId(context.getRuleId()).target(auditTarget(context.getTarget()))
+        sink.record(builder.requestId(context.getRequestId()).tenant(optionalMetadata(context.getTenant())).subject(optionalMetadata(context.getSubject()))
+                .apiKeyId(optionalMetadata(context.getApiKeyId())).selectorId(optionalMetadata(context.getSelectorId()))
+                .ruleId(optionalMetadata(context.getRuleId())).target(auditTarget(context.getTarget()))
+                .promptRevision(optionalMetadata(context.getPromptId()), optionalMetadata(context.getPromptVersion()))
                 .modelRoute(auditRoute(context.getModelRoute()))
                 .configurationVersion(configurationVersion(context)).policyVersion(policyVersion(context))
                 .decision(decision(outcome))
@@ -160,8 +183,17 @@ public final class AgentInvocationAuditBridge {
         return Objects.isNull(status) ? "NO_RESPONSE" : "HTTP_" + status;
     }
 
+    private static String optionalMetadata(final String value) {
+        // Omit invalid metadata, never truncate it into a different identity.
+        try {
+            return AgentInvocationAuditEvent.nullableText(value, "optional metadata");
+        } catch (IllegalArgumentException ignored) {
+            OMITTED_METADATA.increment();
+            return null;
+        }
+    }
+
     private static String auditTarget(final String value) {
-        // Caller-supplied optional metadata must not suppress a rejection audit.
         try {
             return AgentInvocationAuditEvent.nullableText(value, "target");
         } catch (IllegalArgumentException ignored) {
@@ -173,6 +205,7 @@ public final class AgentInvocationAuditBridge {
         try {
             action.run();
         } catch (RuntimeException ignored) {
+            DELIVERY_FAILURES.increment();
             // Sink failures must not alter traffic or suppress another observer.
         }
     }

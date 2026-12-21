@@ -44,6 +44,51 @@ public final class AgentInvocationAuditConsumerTest {
     }
 
     @Test
+    void aRecordWithBudgetFactsReportsBothBudgetFields() {
+        final AgentInvocationAuditEvent event = AgentInvocationAuditEvent.logical()
+                .requestId("request")
+                .outcome("SUCCESS")
+                .reason("NONE")
+                .budgetFacts(new AiBudgetFacts(300_000L, 297_500L))
+                .build();
+
+        final String line = AgentInvocationAuditConsumer.render(event);
+
+        assertTrue(line.contains("timeoutBudgetMs=300000"), line);
+        assertTrue(line.contains("remainingBudgetMs=297500"), line);
+    }
+
+    @Test
+    void aZeroRemainingBudgetIsReported() {
+        final AgentInvocationAuditEvent event = AgentInvocationAuditEvent.logical()
+                .requestId("request")
+                .outcome("SUCCESS")
+                .reason("NONE")
+                .budgetFacts(new AiBudgetFacts(300_000L, 0L))
+                .build();
+
+        final String line = AgentInvocationAuditConsumer.render(event);
+
+        assertTrue(line.contains("remainingBudgetMs=0"), line);
+    }
+
+    @Test
+    void aRecordWithoutARemainingBudgetOmitsOnlyThatField() {
+        final AgentInvocationAuditEvent event = AgentInvocationAuditEvent.logical()
+                .requestId("request")
+                .outcome("SUCCESS")
+                .reason("NONE")
+                .budgetFacts(new AiBudgetFacts(300_000L, null))
+                .build();
+
+        final String line = AgentInvocationAuditConsumer.render(event);
+
+        assertTrue(line.contains("timeoutBudgetMs=300000"), line);
+        assertFalse(line.contains("remainingBudgetMs"), line);
+        assertFalse(line.contains("remainingBudgetMs=null"), line);
+    }
+
+    @Test
     void aRecordWithBudgetFactsReportsTheInitialBudget() {
         final AgentInvocationAuditEvent event = AgentInvocationAuditEvent.logical()
                 .requestId("request")
