@@ -95,11 +95,7 @@ public final class GraphPlanBinder {
     }
 
     private BoundGraphPlan.Branch bindBranch(final String id, final GraphBranchData branch) {
-        Integer mode = branch.getMatchMode();
-        if (!Objects.equals(mode, 0) && !Objects.equals(mode, 1)) {
-            throw new IllegalArgumentException("Invalid matchMode at node " + id + ": " + mode);
-        }
-        MatchStrategy strategy = MatchStrategyFactory.newInstance(mode);
+        MatchStrategy strategy = MatchStrategyFactory.newInstance(branch.getMatchMode());
         List<ConditionData> conditions = branch.getConditions();
         for (ConditionData condition : conditions) {
             try {

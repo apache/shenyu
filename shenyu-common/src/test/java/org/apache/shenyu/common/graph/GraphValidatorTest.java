@@ -26,6 +26,7 @@ import org.apache.shenyu.common.enums.GraphNodeTypeEnum;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
@@ -182,6 +183,23 @@ public class GraphValidatorTest {
         final GraphValidationException ex = assertThrows(GraphValidationException.class, () -> new GraphCompiler(validator).compile(graph));
         assertThat(ex.getViolations(), contains("branch to 'and' on CHOICE node 'route' must declare at least one condition",
                 "branch to 'or' on CHOICE node 'route' must declare at least one condition"));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(ints = {-1, 2})
+    public void testInvalidMatchModeRejectedDuringCompilation(final Integer mode) {
+        final GraphBranchData branch = branch("end", condition("req_method", "GET"));
+        branch.setMatchMode(mode);
+        final GraphData graph = graph("route", choice("route", "end", branch), end("end"));
+        final GraphValidationException ex = assertThrows(GraphValidationException.class, () -> new GraphCompiler(validator).compile(graph));
+        assertThat(ex.getViolations(), contains("branch to 'end' on CHOICE node 'route' has invalid matchMode " + mode + " (expected 0 or 1)"));
+    }
+
+    @Test
+    public void testNullConditionRejectedBeforeBinding() {
+        final GraphData graph = graph("route", choice("route", "end", branch("end", (ConditionData) null)), end("end"));
+        assertThat(validator.validate(graph), contains("branch to 'end' on CHOICE node 'route' contains a null condition"));
     }
 
     @Test

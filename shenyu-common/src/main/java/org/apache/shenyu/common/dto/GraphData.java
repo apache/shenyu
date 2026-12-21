@@ -229,11 +229,14 @@ public class GraphData {
         if (Objects.isNull(o) || getClass() != o.getClass()) {
             return false;
         }
-        GraphData that = (GraphData) o;
-        return schemaVersion == that.schemaVersion && revision == that.revision
-                && Objects.equals(namespaceId, that.namespaceId) && Objects.equals(deploymentBinding, that.deploymentBinding)
-                && Objects.equals(graphId, that.graphId) && Objects.equals(contentHash, that.contentHash)
+        final GraphData that = (GraphData) o;
+        return sameRevision(that) && Objects.equals(contentHash, that.contentHash)
                 && Objects.equals(entryNodeId, that.entryNodeId) && Objects.equals(nodes, that.nodes);
+    }
+
+    private boolean sameRevision(final GraphData that) {
+        return schemaVersion == that.schemaVersion && revision == that.revision && Objects.equals(graphId, that.graphId)
+                && Objects.equals(namespaceId, that.namespaceId) && Objects.equals(deploymentBinding, that.deploymentBinding);
     }
 
     @Override

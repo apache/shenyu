@@ -24,6 +24,7 @@ import org.apache.shenyu.common.dto.GraphBranchData;
 import org.apache.shenyu.common.dto.GraphData;
 import org.apache.shenyu.common.dto.GraphNodeData;
 import org.apache.shenyu.common.enums.GraphNodeTypeEnum;
+import org.apache.shenyu.common.enums.MatchModeEnum;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -151,11 +152,11 @@ public final class GraphValidator {
                 continue;
             }
             if (byId.containsKey(node.getNodeId())) {
-                violations.add("duplicate nodeId '" + node.getNodeId() + "'");
+                violations.add("duplicate nodeId '%s'".formatted(node.getNodeId()));
                 continue;
             }
             if (!GraphNodeTypeEnum.isValidName(node.getType())) {
-                violations.add("node '" + node.getNodeId() + "' has unknown type '" + node.getType() + "'");
+                violations.add("node '%s' has unknown type '%s'".formatted(node.getNodeId(), node.getType()));
             }
             byId.put(node.getNodeId(), node);
         }
@@ -224,22 +225,22 @@ public final class GraphValidator {
 
     private void validatePluginNode(final GraphNodeData node, final List<String> violations) {
         if (StringUtils.isBlank(node.getPluginName())) {
-            violations.add("PLUGIN node '" + node.getNodeId() + "' must bind a pluginName");
+            violations.add("PLUGIN node '%s' must bind a pluginName".formatted(node.getNodeId()));
         } else if (!installedPlugins.contains(node.getPluginName())) {
             violations.add((node.isRequired() ? "required " : "") + "PLUGIN node '" + node.getNodeId()
                     + "' binds plugin '" + node.getPluginName() + "' which is not installed (fail closed)");
         }
         if (StringUtils.isBlank(node.getNext())) {
-            violations.add("PLUGIN node '" + node.getNodeId() + "' must have exactly one successor 'next'");
+            violations.add("PLUGIN node '%s' must have exactly one successor 'next'".formatted(node.getNodeId()));
         }
     }
 
     private void validateChoiceNode(final GraphNodeData node, final List<String> violations) {
         if (Objects.isNull(node.getConditions()) || node.getConditions().isEmpty()) {
-            violations.add("CHOICE node '" + node.getNodeId() + "' must declare at least one branch");
+            violations.add("CHOICE node '%s' must declare at least one branch".formatted(node.getNodeId()));
         }
         if (StringUtils.isBlank(node.getDefaultTarget())) {
-            violations.add("CHOICE node '" + node.getNodeId() + "' must declare a defaultTarget (selection must be total)");
+            violations.add("CHOICE node '%s' must declare a defaultTarget (selection must be total)".formatted(node.getNodeId()));
         }
     }
 
@@ -262,14 +263,23 @@ public final class GraphValidator {
                 if (Objects.isNull(branch)) {
                     continue;
                 }
-                if (Objects.isNull(branch.getConditions()) || branch.getConditions().isEmpty()) {
-                    violations.add("branch to '" + branch.getTarget() + "' on CHOICE node '" + node.getNodeId() + "' must declare at least one condition");
-                }
+                validateBranch(node.getNodeId(), branch, violations);
                 if (!seen.add(branch)) {
-                    violations.add("CHOICE node '" + node.getNodeId() + "' declares a duplicate branch to '"
-                            + branch.getTarget() + "' (ambiguous authoring)");
+                    violations.add("CHOICE node '%s' declares a duplicate branch to '%s' (ambiguous authoring)".formatted(node.getNodeId(), branch.getTarget()));
                 }
             }
+        }
+    }
+
+    private void validateBranch(final String nodeId, final GraphBranchData branch, final List<String> violations) {
+        final Integer mode = branch.getMatchMode();
+        if (!MatchModeEnum.match(mode, MatchModeEnum.AND) && !MatchModeEnum.match(mode, MatchModeEnum.OR)) {
+            violations.add("branch to '%s' on CHOICE node '%s' has invalid matchMode %s (expected 0 or 1)".formatted(branch.getTarget(), nodeId, mode));
+        }
+        if (Objects.isNull(branch.getConditions()) || branch.getConditions().isEmpty()) {
+            violations.add("branch to '%s' on CHOICE node '%s' must declare at least one condition".formatted(branch.getTarget(), nodeId));
+        } else if (branch.getConditions().stream().anyMatch(Objects::isNull)) {
+            violations.add("branch to '%s' on CHOICE node '%s' contains a null condition".formatted(branch.getTarget(), nodeId));
         }
     }
 
@@ -280,7 +290,7 @@ public final class GraphValidator {
         }
         for (GraphNodeData node : byId.values()) {
             if (GraphTopology.isPlugin(node) && StringUtils.isNotBlank(node.getNext()) && !byId.containsKey(node.getNext())) {
-                violations.add("PLUGIN node '" + node.getNodeId() + "' successor 'next' -> unknown node '" + node.getNext() + "'");
+                violations.add("PLUGIN node '%s' successor 'next' -> unknown node '%s'".formatted(node.getNodeId(), node.getNext()));
             }
             if (GraphTopology.isChoice(node)) {
                 validateChoiceReferences(node, byId, violations);
@@ -294,12 +304,12 @@ public final class GraphValidator {
             for (GraphBranchData branch : node.getConditions()) {
                 if (Objects.isNull(branch) || StringUtils.isBlank(branch.getTarget()) || !byId.containsKey(branch.getTarget())) {
                     final String target = Objects.isNull(branch) ? null : branch.getTarget();
-                    violations.add("CHOICE node '" + node.getNodeId() + "' branch target '" + target + "' -> unknown node");
+                    violations.add("CHOICE node '%s' branch target '%s' -> unknown node".formatted(node.getNodeId(), target));
                 }
             }
         }
         if (StringUtils.isNotBlank(node.getDefaultTarget()) && !byId.containsKey(node.getDefaultTarget())) {
-            violations.add("CHOICE node '" + node.getNodeId() + "' defaultTarget '" + node.getDefaultTarget() + "' -> unknown node");
+            violations.add("CHOICE node '%s' defaultTarget '%s' -> unknown node".formatted(node.getNodeId(), node.getDefaultTarget()));
         }
     }
 
@@ -309,7 +319,7 @@ public final class GraphValidator {
         validateReachability(graph.getEntryNodeId(), successors, violations);
         final List<String> order = topologicalOrder(successors);
         if (order.size() != byId.size()) {
-            violations.add("graph '" + graph.getGraphId() + "' contains a cycle: " + describeCycle(successors, order));
+            violations.add("graph '%s' contains a cycle: %s".formatted(graph.getGraphId(), describeCycle(successors, order)));
             return;
         }
         validatePaths(graph, byId, successors, order, violations);
@@ -340,7 +350,10 @@ public final class GraphValidator {
 
     private String describeCycle(final Map<String, List<String>> successors, final List<String> order) {
         final Set<String> remaining = new LinkedHashSet<>(successors.keySet());
-        order.forEach(remaining::remove);
+        // Both collections belong to this validation. Leave the caller's topology untouched.
+        for (String id : order) {
+            remaining.remove(id);
+        }
         // Every remaining node has a remaining predecessor, including nodes downstream of the cycle.
         final Map<String, String> predecessor = new HashMap<>();
         for (String id : remaining) {
@@ -412,7 +425,7 @@ public final class GraphValidator {
             }
         }
         if (!reachedEnd) {
-            violations.add("graph '" + graph.getGraphId() + "' has no path terminating at an END node");
+            violations.add("graph '%s' has no path terminating at an END node".formatted(graph.getGraphId()));
         }
     }
 

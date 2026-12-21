@@ -324,7 +324,7 @@ class GraphRuntimeTest {
         GraphBranchData branch = new GraphBranchData(List.of(condition("yes")), 99, "end");
         choice.setConditions(List.of(branch));
         GraphData invalid = graph(List.of(choice, end()));
-        assertThrows(RuntimeException.class, () -> bind(invalid, List.of()));
+        assertThrows(GraphValidationException.class, () -> bind(invalid, List.of()));
         branch.setMatchMode(0);
         branch.getConditions().get(0).setParamType("unknown");
         assertThrows(IllegalArgumentException.class, () -> bind(invalid, List.of()));
