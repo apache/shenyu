@@ -45,6 +45,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.sql.Timestamp;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
@@ -225,7 +226,7 @@ public class DiscoveryDataChangedEventSyncListener implements DataChangedEventLi
     }
 
     private String discoverySupportProtocol(final String pluginName) {
-        String pluginNameLower = pluginName.toLowerCase();
+        String pluginNameLower = pluginName.toLowerCase(Locale.ROOT);
         switch (pluginNameLower) {
             case "divide":
             case "grpc":

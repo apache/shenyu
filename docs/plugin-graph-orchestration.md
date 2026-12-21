@@ -427,6 +427,27 @@ Transport synchronization completion is distinct from per-instance graph activat
   reports sync completion through the same transport-agnostic tracker without depending on
   WebSocket frame/latch internals.
 
+### 14.2 Gateway diagnostics for installed plugins and active execution paths (#8017)
+
+Gateway diagnostics reuse the bounded `DiagnosticBundleService` / `SectionCollector` stack rather
+than adding a parallel unbounded collector stack:
+
+- **Installed vs active separation:** `PluginInventoryCollector` reports the installed plugin
+  catalog (`installedPlugins`) separately from the enabled legacy ordering (`plugins` retained for
+  backward compatibility) and indicates whether the legacy path is actively serving traffic
+  (`legacyPathActive`).
+- **Execution path reporting:** An optional `ExecutionPathDiagnosticsProvider` reports
+  `configuredMode`, `activeMode` (`LEGACY`, `GRAPH`, or `NONE` when GRAPH is not ready),
+  `readiness`, `activeGraph` (bounded identity, revision, content hash, and active plugin names),
+  and `rejectedCandidate` (kept strictly separate from `activeGraph` so a rejected candidate is
+  never confused with the active plan serving traffic). Legacy deployments without a graph provider
+  default to `LEGACY` / `READY`.
+- **Redaction, bounds, and consistency:** Identifiers, hashes, active plugin lists, and rejection
+  reasons are bounded and passed through `DiagnosticRedactor` so secrets or arbitrary request
+  conditions cannot leak. No per-request or unbounded revision/node metric labels are introduced.
+  The section explicitly marks `snapshotConsistency: point-in-time-unlocked` to reflect that
+  installed catalog, legacy chain, and execution path state are observed without a global lock.
+
 ## 15. Unsupported-plugin behavior
 
 A plugin that the audit marks as **graph-incompatible** for Phase 1 (e.g. one that mutates the shared
@@ -551,6 +572,7 @@ SPI/factory. The `sign` node's required flag is only an availability dependency 
 | #8014 | §12 | Availability versus typed authentication outcomes, public routes and live authoritative policy changes. |
 | #8015 | §11 | All five execution cases, atomic guards, transport/downstream counts and cancellation. |
 | #8016 | §14.3 | `GraphExecutionReadinessTracker` / `GraphActivationStatus` stage tests and connection-local `InitialSyncState` integration tests in `shenyu-sync-data-api` and `shenyu-sync-data-websocket`; `ConfigGroupEnum.GRAPH` wire transport remains with #7998. |
+| #8017 | section 14.2 | PluginInventoryCollector installed-vs-active, execution path modes, rejected candidate separation, redaction and budget tests in shenyu-web; end-to-end GRAPH runtime wiring remains with #8000. |
 | #8018 | §7.1 and §8 | Layered diamonds within bounds; exclusive duplicate distinction; must-capability intersection and useful limit errors. |
 
 Keep these implementation acceptance items open until the relevant compiler/runtime tests exist.

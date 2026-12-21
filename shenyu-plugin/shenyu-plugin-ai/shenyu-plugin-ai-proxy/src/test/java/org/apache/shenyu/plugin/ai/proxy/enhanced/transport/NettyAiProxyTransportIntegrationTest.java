@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.transport;
 
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -27,8 +28,6 @@ import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.reactive.ReactorClientHttpConnector;
-import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
@@ -59,7 +58,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class WebClientAiProxyTransportIntegrationTest {
+class NettyAiProxyTransportIntegrationTest {
 
     private DisposableServer server;
 
@@ -73,6 +72,21 @@ class WebClientAiProxyTransportIntegrationTest {
         if (Objects.nonNull(connectionProvider)) {
             connectionProvider.disposeLater().block(Duration.ofSeconds(5));
         }
+    }
+
+    @Test
+    void stripsStaleTraceHeadersOnlyForManagedRequests() {
+        server = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((request, response) -> request.receive().then(response.sendString(Mono.just(
+                        request.requestHeaders().get("traceparent", "none") + "/"
+                                + request.requestHeaders().get("tracestate", "none") + "/"
+                                + request.requestHeaders().get("baggage", "none"))).then()))
+                .bindNow();
+        final NettyAiProxyTransport transport = transport(defaultProperties());
+        final AiUpstreamRequest request = request();
+        request.setHeaders(Map.of("TraceParent", List.of("caller"), "TraceState", List.of("state"), "Baggage", List.of("value")));
+        assertEquals("none/none/none", responseBody(transport.execute(request).block(Duration.ofSeconds(5))));
+        assertEquals("caller/state/value", responseBody(transport.prepareStreaming(request, Flux.empty()).block(Duration.ofSeconds(5))));
     }
 
     @Test
@@ -348,6 +362,57 @@ class WebClientAiProxyTransportIntegrationTest {
     }
 
     @Test
+    void reusesConnectionAfterChatDoneAndHttpEnd() {
+        final AtomicReference<String> firstConnection = new AtomicReference<>();
+        final AtomicReference<String> secondConnection = new AtomicReference<>();
+        final String done = "data: [DONE]\n\n";
+        server = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((request, response) -> {
+                    captureConnection(response, "/first".equals(request.uri()) ? firstConnection : secondConnection);
+                    response.header(HttpHeaders.CONTENT_TYPE, MediaType.TEXT_EVENT_STREAM_VALUE);
+                    return request.receive().then(response.chunkedTransfer(true)
+                            .sendString(Flux.just("data: {}\n\n", done)).then());
+                }).bindNow();
+        final NettyAiProxyTransport transport = transport(defaultProperties());
+        final OpenAiChat chat = new OpenAiChat();
+        for (String path : List.of("/first", "/second")) {
+            StepVerifier.create(transport.execute(request(path))
+                            .flatMapMany(response -> asStrings(chat.encodeResponse(response, true))))
+                    .expectNext("data: {}\n\n", done)
+                    .expectComplete().verify(Duration.ofSeconds(5));
+        }
+        assertSameConnection(firstConnection.get(), secondConnection.get());
+    }
+
+    @Test
+    void cancelsStalledHttpBodyAfterChatDoneAndReleasesPoolSlot() throws InterruptedException {
+        final AtomicReference<String> stalledConnection = new AtomicReference<>();
+        final AtomicReference<String> nextConnection = new AtomicReference<>();
+        final CountDownLatch cancelled = new CountDownLatch(1);
+        final String done = "data: [DONE]\n\n";
+        server = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((request, response) -> {
+                    if ("/stalled".equals(request.uri())) {
+                        captureConnection(response, stalledConnection);
+                        response.header(HttpHeaders.CONTENT_TYPE, MediaType.TEXT_EVENT_STREAM_VALUE);
+                        return response.chunkedTransfer(true)
+                                .sendString(Flux.just(done).concatWith(Flux.never()).doOnCancel(cancelled::countDown));
+                    }
+                    captureConnection(response, nextConnection);
+                    return response.sendString(Mono.just("ok"));
+                }).bindNow();
+        final NettyAiProxyTransport transport = transport(defaultProperties());
+        final OpenAiChat chat = new OpenAiChat();
+        StepVerifier.create(transport.execute(request("/stalled"))
+                        .flatMapMany(response -> asStrings(chat.encodeResponse(response, true))))
+                .expectNext(done)
+                .expectComplete().verify(Duration.ofSeconds(1));
+        assertTrue(cancelled.await(5, TimeUnit.SECONDS));
+        assertEquals("ok", responseBody(transport.execute(request("/complete")).block()));
+        assertDifferentConnections(stalledConnection.get(), nextConnection.get());
+    }
+
+    @Test
     void testReusesConnectionAfterResponseIsFullyConsumed() {
         final AtomicInteger requestCount = new AtomicInteger();
         final AtomicReference<String> firstConnection = new AtomicReference<>();
@@ -361,7 +426,7 @@ class WebClientAiProxyTransportIntegrationTest {
                     return response.sendString(Mono.just("complete"));
                 })
                 .bindNow();
-        final WebClientAiProxyTransport transport = transport(defaultProperties());
+        final NettyAiProxyTransport transport = transport(defaultProperties());
 
         assertEquals("complete", responseBody(transport.execute(request("/first")).block()));
         assertEquals("complete", responseBody(transport.execute(request("/second")).block()));
@@ -389,7 +454,7 @@ class WebClientAiProxyTransportIntegrationTest {
                     return response.sendString(Mono.just("ok"));
                 })
                 .bindNow();
-        final WebClientAiProxyTransport transport = transport(defaultProperties());
+        final NettyAiProxyTransport transport = transport(defaultProperties());
 
         StepVerifier.create(transport.execute(request("/stream"))
                         .flatMapMany(AiUpstreamResponse::getBody))
@@ -425,7 +490,7 @@ class WebClientAiProxyTransportIntegrationTest {
                 .bindNow();
         final AiProxyTransportProperties properties = defaultProperties();
         properties.setStreamingIdleTimeout(Duration.ofMillis(100));
-        final WebClientAiProxyTransport transport = transport(properties);
+        final NettyAiProxyTransport transport = transport(properties);
 
         StepVerifier.create(transport.execute(request("/idle"))
                         .flatMapMany(AiUpstreamResponse::getBody)
@@ -464,7 +529,7 @@ class WebClientAiProxyTransportIntegrationTest {
                 .bindNow();
         final AiProxyTransportProperties properties = defaultProperties();
         properties.setMaxResponseBytes(5);
-        final WebClientAiProxyTransport transport = transport(properties);
+        final NettyAiProxyTransport transport = transport(properties);
 
         StepVerifier.create(transport.execute(request("/oversized"))
                         .flatMapMany(AiUpstreamResponse::getBody)
@@ -479,7 +544,7 @@ class WebClientAiProxyTransportIntegrationTest {
         assertDifferentConnections(overflowConnection.get(), nextConnection.get());
     }
 
-    private WebClientAiProxyTransport transport(final AiProxyTransportProperties properties) {
+    private NettyAiProxyTransport transport(final AiProxyTransportProperties properties) {
         connectionProvider = ConnectionProvider.builder("ai-proxy-transport-integration")
                 .maxConnections(1)
                 .pendingAcquireTimeout(Duration.ofSeconds(1))
@@ -488,12 +553,7 @@ class WebClientAiProxyTransportIntegrationTest {
                 .responseTimeout(properties.getResponseHeaderTimeout())
                 .doOnResponse((response, connection) ->
                         connection.removeHandler(NettyPipeline.ResponseTimeoutHandler));
-        final WebClient webClient = WebClient.builder()
-                .clientConnector(new ReactorClientHttpConnector(httpClient))
-                .build();
-        final WebClient streamingClient = WebClient.builder()
-                .clientConnector(new ReactorClientHttpConnector(httpClient.disableRetry(true).followRedirect(false).compress(false))).build();
-        return new WebClientAiProxyTransport(webClient, properties, streamingClient);
+        return new NettyAiProxyTransport(httpClient, properties);
     }
 
     private AiUpstreamRequest request() {
