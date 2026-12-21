@@ -24,7 +24,7 @@ schema, node and condition semantics, structural restrictions, graph limits, plu
 and wrapper-scope classes, the dual-executor boundary, and explicit decisions for the hard cases.
 The companion compatibility audit lives in [plugin-graph-compatibility-audit.md](./plugin-graph-compatibility-audit.md).
 
-The corrections for #8010, #8011, #8013, #8014, #8015, #8016 and #8018 below are **proposed
+The corrections for #8009, #8010, #8011, #8013, #8014, #8015, #8017 and #8018 below are **proposed
 contract requirements**, not evidence that a GRAPH compiler or executor exists. Their runtime
 acceptance tests remain part of the owning implementation tasks.
 
@@ -572,6 +572,7 @@ SPI/factory. The `sign` node's required flag is only an availability dependency 
 | #8014 | §12 | Availability versus typed authentication outcomes, public routes and live authoritative policy changes. |
 | #8015 | §11 | All five execution cases, atomic guards, transport/downstream counts and cancellation. |
 | #8016 | §14.3 | `GraphExecutionReadinessTracker` / `GraphActivationStatus` stage tests and connection-local `InitialSyncState` integration tests in `shenyu-sync-data-api` and `shenyu-sync-data-websocket`; `ConfigGroupEnum.GRAPH` wire transport remains with #7998. |
+| #8017 | §14.2 | Bounded gateway diagnostics for installed plugins and active execution paths; implementation and tests in the diagnostics task. |
 | #8017 | section 14.2 | PluginInventoryCollector installed-vs-active, execution path modes, rejected candidate separation, redaction and budget tests in shenyu-web; end-to-end GRAPH runtime wiring remains with #8000. |
 | #8018 | §7.1 and §8 | Layered diamonds within bounds; exclusive duplicate distinction; must-capability intersection and useful limit errors. |
 
