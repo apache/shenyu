@@ -29,6 +29,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Replays the published semantic evaluation baseline against the real bounded index.
@@ -40,10 +41,24 @@ class AiSemanticCacheEvaluationTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    private static final String OUTCOME_HIT = "HIT";
+
+    private static final String OUTCOME_MISS = "MISS";
+
+    private static final String DEFAULT_PROVIDER = "OpenAI";
+
+    private static final String DEFAULT_MODEL = "gpt-4o";
+
+    private static final String DEFAULT_DIGEST = "digest-1";
+
     @Test
     void shouldMatchThePublishedEvaluationBaseline() throws IOException {
         JsonNode root = load();
-        for (JsonNode item : root.path("cases")) {
+        int expectedCases = root.path("expectedCases").asInt();
+        JsonNode cases = root.path("cases");
+        assertTrue(cases.isArray() && !cases.isEmpty(), "evaluation fixture must contain cases");
+        assertEquals(expectedCases, cases.size(), "fixture case count must match expectedCases");
+        for (JsonNode item : cases) {
             verify(item, root.path("threshold").asDouble());
         }
     }
@@ -53,18 +68,21 @@ class AiSemanticCacheEvaluationTest {
         properties.setEnabled(true);
         properties.setSimilarityThreshold(threshold);
         AiSemanticIndex index = new AiSemanticIndex(properties);
-        String key = "key-" + item.path("id").asText();
-
-        index.record(scope(item.path("indexedTenant").asText(), item.path("indexedKnowledgeRevision").asText()),
-                vector(item.path("indexedVector")), key);
+        String id = item.path("id").asText();
+        String expected = item.path("expected").asText();
+        if (!OUTCOME_HIT.equals(expected) && !OUTCOME_MISS.equals(expected)) {
+            fail("Unknown expected outcome for case " + id + ": " + expected);
+        }
+        String key = "key-" + id;
+        assertTrue(index.record(scope(item, "indexed", "indexedTenant", "indexedKnowledgeRevision"),
+                vector(item.path("indexedVector")), key), id);
         Optional<String> found = index.lookup(
-                scope(item.path("queryTenant").asText(), item.path("queryKnowledgeRevision").asText()),
+                scope(item, "query", "queryTenant", "queryKnowledgeRevision"),
                 vector(item.path("queryVector")));
-
-        if ("HIT".equals(item.path("expected").asText())) {
-            assertEquals(Optional.of(key), found, item.path("id").asText());
+        if (OUTCOME_HIT.equals(expected)) {
+            assertEquals(Optional.of(key), found, id);
         } else {
-            assertTrue(found.isEmpty(), item.path("id").asText());
+            assertTrue(found.isEmpty(), id);
         }
     }
 
@@ -76,11 +94,17 @@ class AiSemanticCacheEvaluationTest {
         }
     }
 
-    private static AiSemanticScope scope(final String tenant, final String knowledgeRevision) {
+    private static AiSemanticScope scope(final JsonNode item, final String prefix,
+                                         final String tenantField, final String revisionField) {
         return new AiSemanticScope(
-                new AiResponseCacheScope(tenant, "subject", "access", "policy", "prompt", "selector", "rule"),
-                new AiSemanticRoute("selector", "rule", "OpenAI", "gpt-4o"),
-                new AiSemanticVectorSpace("text-embedding-3-small", "2024-01", knowledgeRevision), "digest-1");
+                new AiResponseCacheScope(item.path(tenantField).asText(), "subject", "access", "policy",
+                        "prompt", "selector", "rule"),
+                new AiSemanticRoute("selector", "rule",
+                        item.path(prefix + "Provider").asText(DEFAULT_PROVIDER),
+                        item.path(prefix + "Model").asText(DEFAULT_MODEL)),
+                new AiSemanticVectorSpace("text-embedding-3-small", "2024-01",
+                        item.path(revisionField).asText()),
+                item.path(prefix + "Digest").asText(DEFAULT_DIGEST));
     }
 
     private static float[] vector(final JsonNode node) {

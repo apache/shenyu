@@ -111,7 +111,8 @@ text and nothing else; the provider must not log it.
 5. If no entry matches, the request continues to the upstream and a successful
    response is published to the exact cache and indexed asynchronously.
 
-Semantic lookups add one embedding call per exact miss. Operators should account
+A semantic lookup adds one embedding call per exact miss, and each published fill
+adds another embedding call for asynchronous indexing. Operators should account
 for that cost and latency when sizing `lookup-timeout-millis` and the embedding
 provider.
 
@@ -145,13 +146,16 @@ external model:
 
 `src/test/resources/semantic-evaluation/cases.json` contains cases with
 precomputed vectors for near-neighbor hits, changed facts, below-threshold
-queries, tenant boundaries and knowledge-revision changes.
+queries, threshold-boundary queries, tenant, knowledge-revision, provider,
+effective-model and request-digest boundaries.
 `AiSemanticCacheEvaluationTest` replays them against the real index and asserts
 the expected `HIT`/`MISS` outcome.
 
-This baseline proves isolation, threshold and partition behavior. It does not
-prove semantic answer quality. Before enabling semantic matching in production,
-run the following with the real embedding model and a reviewed QA workload:
+This baseline exercises the inclusive similarity threshold and the partition
+boundaries for tenant, knowledge revision, provider, effective model and request
+digest. It does not prove semantic answer quality. Before enabling semantic
+matching in production, run the following with the real embedding model and a
+reviewed QA workload:
 
 1. Generate vectors for the indexed and query questions with the exact model
    and version configured in production.

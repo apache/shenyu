@@ -1,5 +1,6 @@
 {
   "threshold": 0.95,
+  "expectedCases": 11,
   "cases": [
     {
       "id": "near-neighbor-hit",
@@ -20,6 +21,26 @@
       "indexedVector": [1.0, 0.0],
       "queryVector": [1.0, 0.0],
       "expected": "HIT"
+    },
+    {
+      "id": "near-threshold-hit",
+      "indexedTenant": "tenant-a",
+      "queryTenant": "tenant-a",
+      "indexedKnowledgeRevision": "rev-1",
+      "queryKnowledgeRevision": "rev-1",
+      "indexedVector": [1.0, 0.0],
+      "queryVector": [0.96, 0.28],
+      "expected": "HIT"
+    },
+    {
+      "id": "near-threshold-miss",
+      "indexedTenant": "tenant-a",
+      "queryTenant": "tenant-a",
+      "indexedKnowledgeRevision": "rev-1",
+      "queryKnowledgeRevision": "rev-1",
+      "indexedVector": [1.0, 0.0],
+      "queryVector": [0.94, 0.34],
+      "expected": "MISS"
     },
     {
       "id": "changed-fact-miss",
@@ -57,6 +78,42 @@
       "queryTenant": "tenant-a",
       "indexedKnowledgeRevision": "rev-1",
       "queryKnowledgeRevision": "rev-2",
+      "indexedVector": [1.0, 0.0],
+      "queryVector": [1.0, 0.0],
+      "expected": "MISS"
+    },
+    {
+      "id": "provider-boundary-miss",
+      "indexedTenant": "tenant-a",
+      "queryTenant": "tenant-a",
+      "indexedKnowledgeRevision": "rev-1",
+      "queryKnowledgeRevision": "rev-1",
+      "indexedProvider": "OpenAI",
+      "queryProvider": "Anthropic",
+      "indexedVector": [1.0, 0.0],
+      "queryVector": [1.0, 0.0],
+      "expected": "MISS"
+    },
+    {
+      "id": "model-boundary-miss",
+      "indexedTenant": "tenant-a",
+      "queryTenant": "tenant-a",
+      "indexedKnowledgeRevision": "rev-1",
+      "queryKnowledgeRevision": "rev-1",
+      "indexedModel": "gpt-4o",
+      "queryModel": "gpt-4o-mini",
+      "indexedVector": [1.0, 0.0],
+      "queryVector": [1.0, 0.0],
+      "expected": "MISS"
+    },
+    {
+      "id": "request-digest-boundary-miss",
+      "indexedTenant": "tenant-a",
+      "queryTenant": "tenant-a",
+      "indexedKnowledgeRevision": "rev-1",
+      "queryKnowledgeRevision": "rev-1",
+      "indexedDigest": "digest-1",
+      "queryDigest": "digest-2",
       "indexedVector": [1.0, 0.0],
       "queryVector": [1.0, 0.0],
       "expected": "MISS"
