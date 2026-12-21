@@ -24,6 +24,7 @@ import org.apache.shenyu.common.utils.UpstreamLabelsUtils;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -43,6 +44,8 @@ public final class UpstreamProps {
     private static final String DRAINING = "draining";
 
     private static final String NOT_READY = "notReady";
+
+    private static final String INSTANCE_ID = "instanceId";
 
     private static final String DEFAULT_WARMUP = "10";
 
@@ -132,6 +135,17 @@ public final class UpstreamProps {
      */
     public boolean isReady() {
         return !Boolean.parseBoolean(getProperty(NOT_READY, "false"));
+    }
+
+    /**
+     * Optional backing instance identifier (such as a Kubernetes Pod UID) used to isolate
+     * health, breaker, and load state when an address is reused by a new instance (#8068).
+     *
+     * @return instance identifier, or {@code null} when absent or blank
+     */
+    public String getInstanceId() {
+        String value = props.get(INSTANCE_ID);
+        return Objects.nonNull(value) && !value.isBlank() ? value.trim() : null;
     }
 
     /**

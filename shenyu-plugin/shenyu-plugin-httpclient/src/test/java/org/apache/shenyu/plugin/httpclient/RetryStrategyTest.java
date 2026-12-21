@@ -807,13 +807,18 @@ public class RetryStrategyTest {
     @CsvSource({"fixed, false", "fixed, true", "exponential, false", "exponential, true"})
     void testBackoffFailoverWaitsBeforeSendingToStandby(final String type, final boolean serverError) {
         ServerWebExchange exchange = createBackoffFailoverExchange(type, HttpMethod.GET, 1);
+        exchange.getAttributes().put(Constants.LOAD_BALANCE, "leastActive");
         URI primaryUri = exchange.getAttribute(Constants.HTTP_URI);
-        URI standbyUri = URI.create("http://localhost:8081/test?mode=retry");
         Throwable failure = serverError ? new ShenyuUpstreamStatusException(503) : new ConnectException("connection refused");
         List<URI> attempts = new ArrayList<>();
         AbstractHttpClientPlugin<String> plugin = recordingPlugin(attempts,
                 uri -> primaryUri.equals(uri) ? Mono.error(failure) : Mono.just("success"));
+        Upstream primary = Upstream.builder().url("localhost:8080").build();
         Upstream standby = Upstream.builder().url("localhost:8081").build();
+        final long primaryBaseline = primary.getInflight().getAndIncrement();
+        final long standbyBaseline = standby.getInflight().get();
+        UpstreamAttemptOwner owner = armAttemptOwner(exchange);
+        owner.move(primary);
         UpstreamCacheManager cacheManager = mock(UpstreamCacheManager.class);
         when(cacheManager.findUpstreamListBySelectorId(type + "-failover")).thenReturn(Collections.singletonList(standby));
 
@@ -824,11 +829,20 @@ public class RetryStrategyTest {
                     .then(() -> {
                         assertEquals(Collections.singletonList(primaryUri), attempts);
                         verifyNoInteractions(cacheManager);
+                        assertEquals(primaryBaseline, primary.getInflight().get(), "the primary is idle during backoff");
+                        assertNull(owner.current());
+                        assertEquals(standbyBaseline, standby.getInflight().get());
                     })
                     .thenAwait(Duration.ofMillis("fixed".equals(type) ? 1 : 251))
                     .verifyComplete();
         }
+        URI standbyUri = URI.create("http://localhost:8081/test?mode=retry");
         assertEquals(Arrays.asList(primaryUri, standbyUri), attempts);
+        assertEquals(primaryBaseline, primary.getInflight().get());
+        assertSame(standby, owner.current(), "the standby stays reserved until the response body finishes");
+        assertEquals(standbyBaseline + 1, standby.getInflight().get());
+        terminalRelease(owner);
+        assertEquals(standbyBaseline, standby.getInflight().get());
     }
 
     @ParameterizedTest
@@ -942,6 +956,26 @@ public class RetryStrategyTest {
         }
         assertEquals(Collections.singletonList(exchange.getAttribute(Constants.HTTP_URI)), attempts);
         verify(cacheManager).findUpstreamListBySelectorId("exponential-failover");
+    }
+
+    @Test
+    void testExponentialFailoverKeepsSuccessfulPrimaryUntilBodyCompletion() {
+        ServerWebExchange exchange = createBackoffFailoverExchange("exponential", HttpMethod.GET, 1);
+        exchange.getAttributes().put(Constants.LOAD_BALANCE, "leastActive");
+        Upstream primary = Upstream.builder().url("localhost:8080").build();
+        final long baseline = primary.getInflight().getAndIncrement();
+        UpstreamAttemptOwner owner = armAttemptOwner(exchange);
+        owner.move(primary);
+        List<URI> attempts = new ArrayList<>();
+        AbstractHttpClientPlugin<String> plugin = recordingPlugin(attempts, uri -> Mono.just("success"));
+
+        StepVerifier.create(plugin.execute(exchange, ignored -> Mono.empty())).verifyComplete();
+
+        assertEquals(Collections.singletonList(exchange.getAttribute(Constants.HTTP_URI)), attempts);
+        assertSame(primary, owner.current());
+        assertEquals(baseline + 1, primary.getInflight().get());
+        terminalRelease(owner);
+        assertEquals(baseline, primary.getInflight().get());
     }
 
     @Test

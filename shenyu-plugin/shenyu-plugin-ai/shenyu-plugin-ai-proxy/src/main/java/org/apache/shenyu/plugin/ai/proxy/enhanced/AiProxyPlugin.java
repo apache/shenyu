@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced;
 
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.dto.ProxyApiKeyData;
@@ -36,6 +37,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScopeReso
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiObservationSupport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
@@ -176,6 +178,10 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
                         // the body about to be decoded is authoritative; publishing it keeps the
                         // view generation current and makes stale consumer inspections observable
                         AiRequestViewOperations.ensurePublished(exchange, body, PluginEnum.AI_PROXY.getName());
+                        if (Objects.nonNull(handle) && Objects.nonNull(handle.getModelRouting())) {
+                            return aiProxyEngine.executeRouted(body, config, aiProxyPluginHandler.routing(selector, handle), promptFor(exchange, selector),
+                                    response -> writeResponse(exchange.getResponse(), response, observation));
+                        }
                         Optional<AiCommonConfig> fallback = aiProxyConfigService.resolveDynamicFallbackConfig(config, handle, body)
                                 .or(() -> aiProxyConfigService.resolveAdminFallbackConfig(config, handle));
                         return cacheScope(exchange, selector, rule).flatMap(scope ->
@@ -192,6 +198,17 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
             }
             return forward.get();
         });
+    }
+
+    private AiPromptRequestFacts promptFor(final ServerWebExchange exchange, final SelectorData selector) {
+        Object attribute = exchange.getAttribute(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE);
+        if (Objects.isNull(attribute)) {
+            return null;
+        }
+        if (attribute instanceof AiPromptRequestFacts facts && facts.namespaceId().equals(selector.getNamespaceId())) {
+            return facts;
+        }
+        throw new AiProxyException(AiProxyException.Kind.ACCESS_DENIED, "AI model access denied", null);
     }
 
     private Mono<Void> forwardNative(final ServerWebExchange exchange, final AiProxyHandle handle, final AiRequestObservation observation) {
@@ -220,7 +237,17 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
     private Mono<Void> writeResponse(final ServerHttpResponse response, final AiUpstreamResponse upstream, final AiRequestObservation observation) {
         response.setStatusCode(HttpStatusCode.valueOf(upstream.getStatusCode()));
         AiPassthroughRequest.copyEndToEndHeaders(upstream.getHeaders(), response.getHeaders());
-        Flux<DataBuffer> body = upstream.getBody().map(bytes -> response.bufferFactory().wrap(bytes))
+        // the response bytes cross into the downstream write path here: this is the gateway-side
+        // handover, not the moment the client receives them, which the gateway cannot observe.
+        // It is recorded when the first non-empty chunk actually enters the write path, because a
+        // response that carries no byte was never handed over.
+        Flux<DataBuffer> body = upstream.getBody()
+                .doOnNext(bytes -> {
+                    if (bytes.length > 0) {
+                        observation.downstreamFlushed();
+                    }
+                })
+                .map(bytes -> response.bufferFactory().wrap(bytes))
                 .doOnDiscard(DataBuffer.class, DataBufferUtils::release)
                 .doOnCancel(observation::downstreamDisconnected);
         // the body subscription and the outer writing publisher terminate independently: the first

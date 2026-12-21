@@ -20,8 +20,45 @@ package org.apache.shenyu.admin.scale.monitor.observer;
 import org.apache.shenyu.admin.model.entity.ScaleRuleDO;
 import org.apache.shenyu.admin.scale.collector.provider.MetricData;
 
+import java.util.List;
+import java.util.Objects;
+
 public interface Observer {
 
+    /**
+     * Handle a single rule metric update.
+     *
+     * @param metricData metric sample
+     * @param rule scaling rule
+     */
     void update(MetricData metricData, ScaleRuleDO rule);
 
+    /**
+     * Handle a complete monitoring round of enabled rule observations.
+     *
+     * @param observations all enabled rule observations for the current tick
+     */
+    default void updateRound(final List<RuleObservation> observations) {
+        if (Objects.isNull(observations)) {
+            return;
+        }
+        for (RuleObservation observation : observations) {
+            if (Objects.nonNull(observation) && Objects.nonNull(observation.metricData())) {
+                update(observation.metricData(), observation.rule());
+            }
+        }
+    }
+
+    /**
+     * Notify the observer that scaling lifecycle has started (arms cold-start grace window).
+     */
+    default void onScalingStarted() {
+    }
+
+    /**
+     * Notify the observer that a fixed or time-window policy was applied
+     * (arms the scale-down grace window without blocking urgent scale-up).
+     */
+    default void onExternalScaleApplied() {
+    }
 }

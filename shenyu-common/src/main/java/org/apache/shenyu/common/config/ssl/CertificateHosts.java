@@ -72,8 +72,8 @@ public final class CertificateHosts {
     /**
      * Whether any of the certificate host names covers the requested domain.
      *
-     * <p>Wildcards follow the existing SNI matcher: {@code *.example.com} covers
-     * {@code api.example.com}.</p>
+     * <p>Wildcards follow the SNI matcher: a wildcard covers one DNS label, so {@code *.example.com}
+     * covers {@code api.example.com} but not {@code a.b.example.com}.</p>
      *
      * @param hosts the host names a certificate can serve
      * @param domain the requested domain
@@ -91,7 +91,7 @@ public final class CertificateHosts {
      * @return true when the host name covers the domain
      */
     public static boolean matches(final String host, final String domain) {
-        return Pattern.matches(host.replace(".", "\\.").replace("*", ".*"), domain);
+        return Pattern.matches(host.replace(".", "\\.").replace("*", "[^.]+"), domain);
     }
 
     private static List<String> subjectCommonNames(final X509Certificate certificate) {

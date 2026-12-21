@@ -53,6 +53,7 @@ class CertificateHostsTest {
 
         assertTrue(CertificateHosts.matches(hosts, "api.example.com"));
         assertTrue(CertificateHosts.matches(hosts, "gw.shenyu.apache.org"));
+        assertFalse(CertificateHosts.matches(hosts, "a.b.shenyu.apache.org"));
         assertFalse(CertificateHosts.matches(hosts, "other.example.com"));
     }
 

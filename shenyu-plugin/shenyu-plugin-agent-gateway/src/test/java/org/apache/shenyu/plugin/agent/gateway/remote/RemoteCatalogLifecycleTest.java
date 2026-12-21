@@ -20,6 +20,7 @@ package org.apache.shenyu.plugin.agent.gateway.remote;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.modelcontextprotocol.spec.McpSchema;
+import org.apache.shenyu.common.dto.AgentGatewayAggregationConfig.ProtocolProfile;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpRemoteCatalog.CatalogUnavailableException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -65,11 +66,40 @@ class RemoteCatalogLifecycleTest {
         var after = manager.diagnosticsState();
         assertEquals(0L, before.currentVersion());
         assertEquals(1L, after.currentVersion());
-        assertEquals(Set.of("closed", "updating", "generations", "clients", "references", "pending", "currentVersion", "cleanupFailures"), after.toMap().keySet());
+        assertEquals(Set.of("closed", "updating", "generations", "clients", "references", "pending", "currentVersion", "cleanupFailures", "capabilities"), after.toMap().keySet());
         assertEquals(0, after.pending());
         assertEquals(after.toMap(), manager.diagnostics());
         assertThrows(UnsupportedOperationException.class, () -> after.toMap().clear());
         manager.closeGracefully().block(WAIT);
+    }
+
+    @Test
+    void publishesOnlyDirectionalCapabilitiesForTheActiveGeneration() {
+        RemoteCatalogLifecycle manager = new RemoteCatalogLifecycle(3, true);
+        manager.refresh(List.of(new RemoteCatalogLifecycle.Config("orders", "private-version", ProtocolProfile.NATIVE_2026_07_28,
+                () -> new Fake("private-version", ProtocolProfile.NATIVE_2026_07_28)))).block(WAIT);
+        try {
+            var nativeCapability = manager.diagnosticsState().capabilities().get(0);
+            assertEquals("agentGateway.mcp", nativeCapability.entry());
+            assertEquals("2026-07-28", nativeCapability.ingressVersion());
+            assertEquals("native-2026-07-28", nativeCapability.outboundProfile());
+            assertEquals("2026-07-28", nativeCapability.outboundVersion());
+            assertEquals(List.of("server/discover", "tools/list", "tools/call"), nativeCapability.supportedMethods());
+            assertEquals(List.of("complete"), nativeCapability.supportedResultTypes());
+            assertEquals(List.of("json", "sse"), nativeCapability.responseModes());
+            assertFalse(nativeCapability.resourcesSupported());
+            assertFalse(manager.diagnostics().toString().contains("private-version"));
+            assertEquals(List.of(nativeCapability.toMap()), manager.diagnostics().get("capabilities"));
+            manager.refresh(List.of(config(new Fake("legacy")))).block(WAIT);
+            var legacy = manager.diagnosticsState().capabilities().get(0);
+            assertEquals("legacy-2025-06-18", legacy.outboundProfile());
+            assertEquals(List.of("initialize", "notifications/initialized", "tools/list", "tools/call"), legacy.supportedMethods());
+            assertFalse(legacy.resourcesSupported());
+            manager.withdraw();
+            assertTrue(manager.diagnosticsState().capabilities().isEmpty());
+        } finally {
+            manager.closeGracefully().block(WAIT);
+        }
     }
 
     @Test
@@ -121,11 +151,15 @@ class RemoteCatalogLifecycleTest {
         assertFalse(state.closed());
         assertTrue(state.cleanupFailures().isEmpty());
         assertThrows(UnsupportedOperationException.class, () -> state.cleanupFailures().clear());
-        assertEquals(2L, manager.refresh(List.of(config(new Fake("next")))).block(WAIT));
+        assertEquals(2L, manager.refresh(List.of(new RemoteCatalogLifecycle.Config("orders", "next", ProtocolProfile.NATIVE_2026_07_28,
+                () -> new Fake("next", ProtocolProfile.NATIVE_2026_07_28)))).block(WAIT));
         assertTrue(manager.withSnapshot(directory -> Mono.just(true)).block(WAIT));
         assertEquals(2, client.closes.get());
         assertTrue(!manager.diagnosticsState().cleanupFailures().isEmpty());
-        assertEquals(2, manager.diagnosticsState().clients());
+        var replacement = manager.diagnosticsState();
+        assertEquals(2, replacement.clients());
+        assertEquals(1, replacement.capabilities().size());
+        assertEquals("native-2026-07-28", replacement.capabilities().get(0).outboundProfile());
         assertThrows(RuntimeException.class, () -> manager.closeGracefully().block(WAIT));
     }
 
@@ -195,6 +229,24 @@ class RemoteCatalogLifecycleTest {
     }
 
     @Test
+    void publicationHookObservesCommittedGenerationAndSkipsFencedWork() {
+        RemoteCatalogLifecycle manager = new RemoteCatalogLifecycle(3);
+        AtomicInteger publications = new AtomicInteger();
+        try {
+            manager.refresh(List.of(), List.of(), Set.of(), () -> true, 1, version -> {
+                assertEquals(version, manager.diagnosticsState().currentVersion());
+                publications.incrementAndGet();
+            }).block(WAIT);
+            assertEquals(1, publications.get());
+            assertNull(manager.refresh(List.of(), List.of(), Set.of(), () -> false, 1,
+                    ignored -> publications.incrementAndGet()).block(WAIT));
+            assertEquals(1, publications.get());
+        } finally {
+            manager.closeGracefully().block(WAIT);
+        }
+    }
+
+    @Test
     void supersededControlUpdateCannotPublishAfterHandshakeCompletes() {
         Fake client = new Fake("superseded");
         client.handshake = Sinks.one();
@@ -225,16 +277,21 @@ class RemoteCatalogLifecycleTest {
     }
 
     @Test
-    void keepsOldInflightVersionUntilItsLastLeaseReleases() {
-        Fake old = new Fake("old");
+    void keepsInflightNativeBindingDuringLegacyRefreshAndNativeRollback() {
+        Fake old = new Fake("old", ProtocolProfile.NATIVE_2026_07_28);
         old.result = Sinks.one();
         Fake next = new Fake("next");
         RemoteCatalogLifecycle manager = new RemoteCatalogLifecycle(3);
-        manager.refresh(List.of(config(old))).block(WAIT);
+        manager.refresh(List.of(new RemoteCatalogLifecycle.Config("orders", "v1", ProtocolProfile.NATIVE_2026_07_28, () -> old))).block(WAIT);
         final var inflight = manager.callRaw("orders.lookup", TOOLS, TOOLS, Map.of()).toFuture();
         manager.refresh(List.of(config(next))).block(WAIT);
         assertEquals(0, old.closes.get());
         assertEquals("next", manager.callRaw("orders.lookup", TOOLS, TOOLS, Map.of()).block(WAIT).path("version").textValue());
+        assertEquals("legacy-2025-06-18", manager.diagnosticsState().capabilities().get(0).outboundProfile());
+        manager.refresh(List.of(new RemoteCatalogLifecycle.Config("orders", "v1", ProtocolProfile.NATIVE_2026_07_28, () -> new Fake("rollback", ProtocolProfile.NATIVE_2026_07_28)))).block(WAIT);
+        assertEquals("native-2026-07-28", manager.diagnosticsState().capabilities().get(0).outboundProfile());
+        assertEquals("rollback", manager.callRaw("orders.lookup", TOOLS, TOOLS, Map.of()).block(WAIT).path("version").textValue());
+        assertEquals(0, old.closes.get());
         old.result.tryEmitValue(new ObjectMapper().createObjectNode().put("version", "old"));
         assertEquals("old", Mono.fromFuture(inflight).block(WAIT).path("version").textValue());
         assertEquals(1, old.closes.get());
@@ -342,6 +399,81 @@ class RemoteCatalogLifecycleTest {
         assertThrows(IllegalArgumentException.class, () -> new RemoteCatalogLifecycle(3, 9));
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {0, 9, Integer.MAX_VALUE})
+    void invalidRefreshConcurrencyPreservesPublishedDirectory(final int concurrency) {
+        RemoteCatalogLifecycle manager = new RemoteCatalogLifecycle(3);
+        Fake current = new Fake("current");
+        AtomicInteger allocations = new AtomicInteger();
+        try {
+            manager.refresh(List.of(config(current))).block(WAIT);
+            long version = manager.diagnosticsState().currentVersion();
+            var target = new RemoteCatalogLifecycle.Config("next", "v1", () -> {
+                allocations.incrementAndGet();
+                return new Fake("next");
+            });
+            assertThrows(IllegalArgumentException.class,
+                    () -> manager.refresh(List.of(target), List.of(), Set.of(), () -> true, concurrency).block(WAIT));
+            assertEquals(0, allocations.get());
+            assertEquals(version, manager.diagnosticsState().currentVersion());
+            assertEquals(TOOLS, manager.visible(TOOLS, TOOLS));
+            assertEquals(0, current.closes.get());
+        } finally {
+            manager.closeGracefully().block(WAIT);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 8})
+    void perRefreshConcurrencyBoundsHandshakeSubscriptions(final int concurrency) {
+        RemoteCatalogLifecycle manager = new RemoteCatalogLifecycle(3, concurrency == 1 ? 8 : 1);
+        List<Fake> clients = List.of(new Fake("alpha"), new Fake("beta"), new Fake("gamma"));
+        clients.forEach(client -> client.handshake = Sinks.one());
+        List<RemoteCatalogLifecycle.Config> configs = clients.stream().map(client -> config(client.version, client)).toList();
+        var update = manager.refresh(configs, List.of(), Set.of(), () -> true, concurrency).toFuture();
+        try {
+            assertEquals(Math.min(concurrency, clients.size()),
+                    clients.stream().mapToInt(client -> client.handshake.currentSubscriberCount()).sum());
+            for (Fake client : clients) {
+                assertEquals(1, client.handshake.currentSubscriberCount());
+                client.handshake.tryEmitValue(client.info());
+                assertTrue(clients.stream().mapToInt(target -> target.handshake.currentSubscriberCount()).sum() <= concurrency);
+            }
+            Mono.fromFuture(update).block(WAIT);
+            assertEquals(3, manager.diagnosticsState().clients());
+        } finally {
+            update.cancel(true);
+            manager.closeGracefully().block(WAIT);
+        }
+        clients.forEach(client -> assertEquals(1, client.closes.get()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 8})
+    void perRefreshConcurrencyBoundsDiscoverySubscriptions(final int concurrency) {
+        RemoteCatalogLifecycle manager = new RemoteCatalogLifecycle(3, concurrency == 1 ? 8 : 1);
+        List<Fake> clients = List.of(new Fake("alpha"), new Fake("beta"), new Fake("gamma"));
+        clients.forEach(client -> client.discoveryGate = Sinks.one());
+        List<RemoteCatalogLifecycle.Config> configs = clients.stream().map(client -> config(client.version, client)).toList();
+        var update = manager.refresh(configs, List.of(), Set.of(), () -> true, concurrency).toFuture();
+        try {
+            assertEquals(Math.min(concurrency, clients.size()),
+                    clients.stream().mapToInt(client -> client.discoveryGate.currentSubscriberCount()).sum());
+            for (Fake client : clients) {
+                assertEquals(1, client.discoveryGate.currentSubscriberCount());
+                client.discoveryGate.tryEmitValue(true);
+                assertTrue(clients.stream().mapToInt(target -> target.discoveryGate.currentSubscriberCount()).sum() <= concurrency);
+            }
+            Mono.fromFuture(update).block(WAIT);
+            Set<String> exposed = Set.of("alpha.lookup", "beta.lookup", "gamma.lookup");
+            assertEquals(exposed, manager.visible(exposed, exposed));
+        } finally {
+            update.cancel(true);
+            manager.closeGracefully().block(WAIT);
+        }
+        clients.forEach(client -> assertEquals(1, client.closes.get()));
+    }
+
     @Test
     void boundedParallelRefreshPublishesEveryTargetDeterministically() {
         RemoteCatalogLifecycle manager = new RemoteCatalogLifecycle(3, 4);
@@ -386,11 +518,15 @@ class RemoteCatalogLifecycleTest {
 
         private final String version;
 
+        private final ProtocolProfile profile;
+
         private final AtomicInteger closes = new AtomicInteger();
 
         private Sinks.One<ObjectNode> result;
 
         private Sinks.One<McpSchema.InitializeResult> handshake;
+
+        private Sinks.One<Boolean> discoveryGate;
 
         private boolean failClose;
 
@@ -401,7 +537,12 @@ class RemoteCatalogLifecycleTest {
         private java.util.function.BooleanSupplier recoveryAllowed;
 
         private Fake(final String version) {
+            this(version, ProtocolProfile.LEGACY_2025_06_18);
+        }
+
+        private Fake(final String version, final ProtocolProfile profile) {
             this.version = version;
+            this.profile = profile;
         }
 
         @Override
@@ -410,7 +551,7 @@ class RemoteCatalogLifecycleTest {
         }
 
         private McpSchema.InitializeResult info() {
-            return json.convertValue(Map.of("protocolVersion", "2025-06-18", "capabilities", Map.of("tools", Map.of()),
+            return json.convertValue(Map.of("protocolVersion", profile.version(), "capabilities", Map.of("tools", Map.of()),
                     "serverInfo", Map.of("name", "unit", "version", "1")), McpSchema.InitializeResult.class);
         }
 
@@ -431,7 +572,8 @@ class RemoteCatalogLifecycleTest {
             if (Objects.isNull(cursor) || repeatCursor) {
                 page.put("nextCursor", "page-two");
             }
-            return Mono.just(json.convertValue(page, McpSchema.ListToolsResult.class));
+            McpSchema.ListToolsResult result = json.convertValue(page, McpSchema.ListToolsResult.class);
+            return Objects.isNull(cursor) && Objects.nonNull(discoveryGate) ? discoveryGate.asMono().thenReturn(result) : Mono.just(result);
         }
 
         @Override
