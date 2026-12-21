@@ -443,8 +443,9 @@ class ManagedRemoteMcpCatalogRefreshTest {
                 assertTrue(timer.isDisposed());
             } else {
                 catalog.accept(event(false, "{}"));
-                await(() -> catalog.diagnosticsState().lifecycle().currentVersion() > 1L);
+                assertEquals(0L, catalog.diagnosticsState().lifecycle().currentVersion());
                 timer.advanceTimeBy(Duration.ofHours(1));
+                assertThrows(CatalogUnavailableException.class, () -> definitions(catalog));
             }
             assertEquals(0L, catalog.refreshTiming().nextRefreshAt());
             assertEquals(1, resolutions.get());

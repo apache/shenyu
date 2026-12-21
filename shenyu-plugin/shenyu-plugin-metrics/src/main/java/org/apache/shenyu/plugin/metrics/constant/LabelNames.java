@@ -59,6 +59,7 @@ public final class LabelNames {
 
     /** Largest age since the current configuration last published, or -1 before success. */
     public static final String AGENT_MCP_CATALOG_LAST_SUCCESS_AGE_SECONDS = "shenyu_agent_mcp_catalog_last_success_age_seconds";
+
     /** Bounded shadow/enforce policy decisions for Agent governance. */
     public static final String AGENT_GOVERNANCE_DECISIONS_TOTAL = "shenyu_agent_governance_decisions_total";
 

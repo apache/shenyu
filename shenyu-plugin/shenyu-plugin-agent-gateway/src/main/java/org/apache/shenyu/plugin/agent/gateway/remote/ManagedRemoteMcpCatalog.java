@@ -80,7 +80,9 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     private final RemoteCatalogLifecycle lifecycle;
 
-    private final Set<URI> allowedEndpoints;
+    private final RemoteTransportRouteSet routes;
+
+    private final javax.net.ssl.SSLContext verificationTlsContext;
 
     private final Set<String> localNames;
 
@@ -169,8 +171,7 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
                                    final RemoteServiceCredentialResolver credentials,
                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission,
                                    final boolean resourcesEnabled) {
-        this(allowedEndpoints, localNames, credentials, resourcesEnabled, Schedulers.newBoundedElastic(CONFIG_SCHEDULER_THREAD_CAP, CONFIG_QUEUE_CAPACITY, "agent-mcp-config"),
-                Schedulers.newSingle("agent-mcp-refresh"), System::nanoTime, admission);
+        this(fixedRoutes(allowedEndpoints), localNames, credentials, admission, resourcesEnabled, null);
     }
 
     /**
@@ -182,8 +183,14 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
      */
     public ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
                                    final boolean resourcesEnabled) {
-        this(allowedEndpoints, localNames, credentials, resourcesEnabled, Schedulers.newBoundedElastic(CONFIG_SCHEDULER_THREAD_CAP, CONFIG_QUEUE_CAPACITY, "agent-mcp-config"),
-                Schedulers.newSingle("agent-mcp-refresh"), System::nanoTime);
+        this(fixedRoutes(allowedEndpoints), localNames, credentials, null, resourcesEnabled, null);
+    }
+
+    private ManagedRemoteMcpCatalog(final Set<String> allowedRoutes, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
+                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission,
+                                    final boolean resourcesEnabled, final javax.net.ssl.SSLContext verificationTlsContext) {
+        this(allowedRoutes, localNames, credentials, resourcesEnabled, Schedulers.newBoundedElastic(CONFIG_SCHEDULER_THREAD_CAP, CONFIG_QUEUE_CAPACITY, "agent-mcp-config"),
+                Schedulers.newSingle("agent-mcp-refresh"), System::nanoTime, admission, verificationTlsContext);
     }
 
     ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
@@ -209,6 +216,12 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
     ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
                             final boolean resourcesEnabled, final Scheduler scheduler, final Scheduler timer, final LongSupplier monotonicTime,
                             final AgentMcpResourceAdmission.ResourceAdmissionController admission) {
+        this(fixedRoutes(allowedEndpoints), localNames, credentials, resourcesEnabled, scheduler, timer, monotonicTime, admission, null);
+    }
+
+    private ManagedRemoteMcpCatalog(final Set<String> allowedRoutes, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
+                                    final boolean resourcesEnabled, final Scheduler scheduler, final Scheduler timer, final LongSupplier monotonicTime,
+                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission, final javax.net.ssl.SSLContext verificationTlsContext) {
         ownsAdmission = Objects.isNull(admission);
         this.admission = ownsAdmission ? AgentMcpResourceAdmission.create(AgentGatewayAdmissionConfig.parse(null)) : admission;
         try {
@@ -217,10 +230,10 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
             this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
             this.timer = Objects.requireNonNull(timer, "timer");
             this.monotonicTime = Objects.requireNonNull(monotonicTime, "monotonicTime");
-            this.allowedEndpoints = Set.copyOf(allowedEndpoints);
+            this.routes = RemoteTransportRouteSet.parse(allowedRoutes);
+            this.verificationTlsContext = verificationTlsContext;
             this.localNames = Set.copyOf(localNames);
             this.credentials = Objects.requireNonNull(credentials, "credentials");
-            this.allowedEndpoints.forEach(RemoteTransportPolicy::endpoint);
             // The single owned subscription belongs to the control-plane lifecycle, never a request.
             lifecycle.refresh(List.of()).block(INITIAL_REFRESH_TIMEOUT);
             worker = updates.asFlux().publishOn(scheduler, 1).concatMap(update -> applyUpdate(update).subscribeOn(scheduler), 1).subscribe();
@@ -255,9 +268,59 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
         }
     }
 
+    /**
+     * Create a route-aware managed catalog with default admission.
+     * @param allowedRoutes trusted routes
+     * @param localNames local tool names
+     * @param credentials fixed service credential resolver
+     * @return route-aware catalog
+     */
+    public static ManagedRemoteMcpCatalog forRoutes(final Set<String> allowedRoutes, final Set<String> localNames,
+                                                    final RemoteServiceCredentialResolver credentials) {
+        return forRoutes(allowedRoutes, localNames, credentials, false);
+    }
+
+    /**
+     * Create a route-aware managed catalog with default admission.
+     * @param allowedRoutes trusted routes
+     * @param localNames local tool names
+     * @param credentials fixed service credential resolver
+     * @param resourcesEnabled whether remote resources are enabled
+     * @return route-aware catalog
+     */
+    public static ManagedRemoteMcpCatalog forRoutes(final Set<String> allowedRoutes, final Set<String> localNames,
+                                                    final RemoteServiceCredentialResolver credentials, final boolean resourcesEnabled) {
+        return new ManagedRemoteMcpCatalog(allowedRoutes, localNames, credentials, null, resourcesEnabled, null);
+    }
+
+    /**
+     * Create a route-aware managed catalog sharing the gateway admission controller.
+     * @param allowedRoutes trusted routes
+     * @param localNames local tool names
+     * @param credentials fixed service credential resolver
+     * @param admission shared controller
+     * @param resourcesEnabled whether remote resources are enabled
+     * @return route-aware catalog
+     */
+    public static ManagedRemoteMcpCatalog forRoutes(final Set<String> allowedRoutes, final Set<String> localNames,
+                                                    final RemoteServiceCredentialResolver credentials,
+                                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission, final boolean resourcesEnabled) {
+        return new ManagedRemoteMcpCatalog(allowedRoutes, localNames, credentials, Objects.requireNonNull(admission), resourcesEnabled, null);
+    }
+
+    static ManagedRemoteMcpCatalog forRoutesWithVerificationTlsContext(final Set<String> allowedRoutes, final Set<String> localNames,
+                                                                       final RemoteServiceCredentialResolver credentials,
+                                                                       final javax.net.ssl.SSLContext verificationTlsContext) {
+        return new ManagedRemoteMcpCatalog(allowedRoutes, localNames, credentials, null, false, verificationTlsContext);
+    }
+
+    private static Set<String> fixedRoutes(final Set<URI> allowedEndpoints) {
+        return allowedEndpoints.stream().map(endpoint -> endpoint + "=").collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+
     private Mono<Long> applyUpdate(final ControlUpdate update) {
         return Mono.defer(() -> {
-            if (!isCurrent(update)) {
+            if (!isCurrent(update) || !update.enabled()) {
                 complete(update, null, null);
                 return lifecycle.closeIdle().then(Mono.empty());
             }
@@ -415,7 +478,7 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
             enqueue(new ControlUpdate(sequence, null, null, lastFailure));
             return;
         }
-        enqueue(new ControlUpdate(sequence, source));
+        enqueue(new ControlUpdate(sequence, source, null, "", enabled));
     }
 
     private void withdrawConfiguredCatalog() {
@@ -482,7 +545,8 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
             List<RemoteCatalogLifecycle.Config> targets = new ArrayList<>();
             for (AgentGatewayAggregationConfig.Server server : config.servers()) {
                 RemoteServerBinding.Config reference = new RemoteServerBinding.Config(server.name(), server.endpoint(), server.credentialRef(), server.credentialVersion());
-                targets.add(RemoteServerBinding.resolve(reference, server.protocolProfile(), allowedEndpoints, credentials::resolve).lifecycleConfig());
+                RemoteServerBinding binding = RemoteServerBinding.resolve(reference, server.protocolProfile(), routes, credentials::resolve);
+                targets.add(binding.lifecycleConfig(routes.route(server.endpoint()), verificationTlsContext));
             }
             return lifecycle.refresh(targets,
                     List.of(),
@@ -614,7 +678,11 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
     public record Diagnostics(RemoteCatalogLifecycle.Diagnostics lifecycle, long revision, String lastFailure, AgentMcpCatalogMetrics.Snapshot refresh) {
     }
 
-    private record ControlUpdate(long sequence, String source, Sinks.One<Long> completion, String rejection) {
+    private record ControlUpdate(long sequence, String source, Sinks.One<Long> completion, String rejection, boolean enabled) {
+
+        private ControlUpdate(final long sequence, final String source, final Sinks.One<Long> completion, final String rejection) {
+            this(sequence, source, completion, rejection, true);
+        }
 
         private ControlUpdate(final long sequence, final String source) {
             this(sequence, source, null, "");

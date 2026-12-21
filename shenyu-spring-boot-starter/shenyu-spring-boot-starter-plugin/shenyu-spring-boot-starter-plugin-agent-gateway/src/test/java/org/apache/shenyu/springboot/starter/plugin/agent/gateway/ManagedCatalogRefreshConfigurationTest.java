@@ -91,7 +91,7 @@ class ManagedCatalogRefreshConfigurationTest {
                             release.countDown();
                         }
                         if (removeDuringHandshake) {
-                            await(() -> catalog.diagnosticsState().lifecycle().currentVersion() > 1L
+                            await(() -> catalog.diagnosticsState().lifecycle().currentVersion() == 0L
                                     && catalog.diagnosticsState().lifecycle().clients() == 0);
                             assertTrue(!catalog.diagnosticsState().refresh().available());
                         } else {
