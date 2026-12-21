@@ -280,7 +280,7 @@ class GraphRuntimeTest {
         final GraphPlanBinder binder = new GraphPlanBinder();
         final GraphData graph = linear("leaf");
         final List<ShenyuPlugin> plugins = List.of(counting("leaf", new AtomicInteger()));
-        final GraphLimits strict = new GraphLimits(1, 16, 32, 64, 8, 8, 32);
+        final GraphLimits strict = GraphLimits.builder().maxNodes(1).build();
         final GraphValidationException error = assertThrows(GraphValidationException.class, () -> binder.bind(graph, plugins, strict));
         assertTrue(error.getViolations().contains("graph 'graph' has 2 nodes, exceeding max 1"));
         assertEquals("graph", binder.bind(graph, plugins).getGraphId());

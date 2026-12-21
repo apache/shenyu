@@ -327,19 +327,20 @@ public class GraphValidatorTest {
     public void testLongestIncomingPathAtConvergence() {
         final GraphNodeData route = choice("route", "join", branch("extra", condition("req_method", "GET")));
         final GraphData graph = graph("route", end("end"), plugin("join", "response", "end"), route, plugin("extra", "mock", "join"));
-        assertThat(new GraphValidator(limits(128, 16, 32, 4), PLUGINS).validate(graph), is(empty()));
-        assertThat(new GraphValidator(limits(128, 16, 32, 3), PLUGINS).validate(graph), hasItem(containsString("path of length 4 exceeding max 3")));
+        assertThat(new GraphValidator(GraphLimits.builder().maxPathLength(4).build(), PLUGINS).validate(graph), is(empty()));
+        assertThat(new GraphValidator(GraphLimits.builder().maxPathLength(3).build(), PLUGINS).validate(graph),
+                hasItem(containsString("path of length 4 exceeding max 3")));
     }
 
     @Test
     public void testMaxNodesLimit() {
-        final GraphValidator small = new GraphValidator(limits(2, 16, 32, 64), PLUGINS);
+        final GraphValidator small = new GraphValidator(GraphLimits.builder().maxNodes(2).build(), PLUGINS);
         assertThat(small.validate(linearGraph()), hasItem(containsString("exceeding max 2")));
     }
 
     @Test
     public void testMaxOutDegreeLimit() {
-        final GraphValidator small = new GraphValidator(limits(128, 1, 32, 64), PLUGINS);
+        final GraphValidator small = new GraphValidator(GraphLimits.builder().maxOutDegree(1).build(), PLUGINS);
         final GraphNodeData choice = choice("c", "n3",
                 branch("n1", condition("req_method", "GET")),
                 branch("n2", condition("req_method", "POST")));
@@ -356,7 +357,7 @@ public class GraphValidatorTest {
     @Test
     public void testDefaultTargetConsumesAnOutgoingEdge() {
         final GraphData graph = graph("c", choice("c", "end", branch("end", condition("req_method", "GET"))), end("end"));
-        final GraphValidator small = new GraphValidator(limits(128, 1, 32, 64), PLUGINS);
+        final GraphValidator small = new GraphValidator(GraphLimits.builder().maxOutDegree(1).build(), PLUGINS);
         assertThat(small.validate(graph), hasItem(containsString("2 edges, exceeding max out-degree 1")));
     }
 
@@ -369,6 +370,25 @@ public class GraphValidatorTest {
     }
 
     @Test
+    public void testNamedLimitsCaptureIndependentSnapshots() {
+        final GraphLimits.Builder builder = GraphLimits.builder().maxNodes(11).maxEdges(12).maxConditionsPerGraph(13)
+                .maxOutDegree(14).maxConditionsPerBranch(15).maxPathLength(16).maxForkRecursionDepth(17)
+                .maxRetainedRevisions(18).maxGraphsPerNamespace(19);
+        final GraphLimits limits = builder.build();
+        assertThat(builder.maxNodes(1).build().getMaxNodes(), is(1));
+        assertThat(limits.getMaxNodes(), is(11));
+        assertThat(limits.getMaxEdges(), is(12));
+        assertThat(limits.getMaxConditionsPerGraph(), is(13));
+        assertThat(limits.getMaxOutDegree(), is(14));
+        assertThat(limits.getMaxConditionsPerBranch(), is(15));
+        assertThat(limits.getMaxPathLength(), is(16));
+        assertThat(limits.getMaxForkRecursionDepth(), is(17));
+        assertThat(limits.getMaxRetainedRevisions(), is(18));
+        assertThat(limits.getMaxGraphsPerNamespace(), is(19));
+        assertThat(GraphLimits.builder().maxNodes(1).build().getMaxEdges(), is(GraphLimits.DEFAULT_MAX_EDGES));
+    }
+
+    @Test
     public void testGraphWideBudgetsCountAllDeclaredEdgesAndConditions() {
         final GraphData graph = graph("start", plugin("start", "global", "first"),
                 choice("first", "end", branch("second", condition("req_method", "GET"), condition("uri", "/x"))),
@@ -376,15 +396,15 @@ public class GraphValidatorTest {
         final GraphLimits defaults = GraphLimits.defaults();
         assertThat(defaults.getMaxEdges(), is(512));
         assertThat(defaults.getMaxConditionsPerGraph(), is(1024));
-        assertThat(new GraphValidator(defaults.withGraphTotals(5, 3), PLUGINS).validate(graph), is(empty()));
-        final List<String> violations = new GraphValidator(defaults.withGraphTotals(4, 2), PLUGINS).validate(graph);
+        assertThat(new GraphValidator(GraphLimits.builder().maxEdges(5).maxConditionsPerGraph(3).build(), PLUGINS).validate(graph), is(empty()));
+        final List<String> violations = new GraphValidator(GraphLimits.builder().maxEdges(4).maxConditionsPerGraph(2).build(), PLUGINS).validate(graph);
         assertThat(violations, hasItem("graph 'g-test' has 5 edges, exceeding max 4"));
         assertThat(violations, hasItem("graph 'g-test' has 3 conditions, exceeding max 2"));
     }
 
     @Test
     public void testMaxConditionsPerBranchLimit() {
-        final GraphValidator small = new GraphValidator(limits(128, 16, 1, 64), PLUGINS);
+        final GraphValidator small = new GraphValidator(GraphLimits.builder().maxConditionsPerBranch(1).build(), PLUGINS);
         final GraphNodeData choice = choice("c", "n1",
                 branch("n1", condition("req_method", "GET"), condition("uri", "/x")));
         final GraphData graph = graph("n0",
@@ -397,7 +417,7 @@ public class GraphValidatorTest {
 
     @Test
     public void testMaxPathLengthLimit() {
-        final GraphValidator small = new GraphValidator(limits(128, 16, 32, 2), PLUGINS);
+        final GraphValidator small = new GraphValidator(GraphLimits.builder().maxPathLength(2).build(), PLUGINS);
         assertThat(small.validate(linearGraph()), hasItem(containsString("exceeding max 2")));
     }
 
@@ -493,11 +513,5 @@ public class GraphValidatorTest {
         data.setOperator("match");
         data.setParamValue(paramValue);
         return data;
-    }
-
-    private GraphLimits limits(final int maxNodes, final int maxOutDegree, final int maxConditions, final int maxPathLength) {
-        return new GraphLimits(maxNodes, maxOutDegree, maxConditions, maxPathLength,
-                GraphLimits.DEFAULT_MAX_FORK_RECURSION_DEPTH, GraphLimits.DEFAULT_MAX_RETAINED_REVISIONS,
-                GraphLimits.DEFAULT_MAX_GRAPHS_PER_NAMESPACE);
     }
 }

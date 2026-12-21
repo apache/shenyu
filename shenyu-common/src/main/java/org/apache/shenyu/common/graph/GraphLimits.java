@@ -70,9 +70,7 @@ public final class GraphLimits {
      */
     public static final int DEFAULT_MAX_GRAPHS_PER_NAMESPACE = 32;
 
-    private static final GraphLimits DEFAULT = new GraphLimits(DEFAULT_MAX_NODES, DEFAULT_MAX_OUT_DEGREE,
-            DEFAULT_MAX_CONDITIONS_PER_BRANCH, DEFAULT_MAX_PATH_LENGTH, DEFAULT_MAX_FORK_RECURSION_DEPTH,
-            DEFAULT_MAX_RETAINED_REVISIONS, DEFAULT_MAX_GRAPHS_PER_NAMESPACE);
+    private static final GraphLimits DEFAULT = builder().build();
 
     private final int maxNodes;
 
@@ -92,52 +90,25 @@ public final class GraphLimits {
 
     private final int maxGraphsPerNamespace;
 
-    /**
-     * all args constructor.
-     *
-     * @param maxNodes               maximum number of nodes per graph
-     * @param maxOutDegree           maximum CHOICE branch fan-out
-     * @param maxConditionsPerBranch maximum conditions per branch
-     * @param maxPathLength          maximum root-to-END path length
-     * @param maxForkRecursionDepth  maximum fork / internal-dispatch recursion depth
-     * @param maxRetainedRevisions   maximum retained revisions per graph
-     * @param maxGraphsPerNamespace  maximum graphs per namespace
-     */
-    public GraphLimits(final int maxNodes, final int maxOutDegree, final int maxConditionsPerBranch,
-                       final int maxPathLength, final int maxForkRecursionDepth, final int maxRetainedRevisions,
-                       final int maxGraphsPerNamespace) {
-        this.maxEdges = DEFAULT_MAX_EDGES;
-        this.maxConditionsPerGraph = DEFAULT_MAX_CONDITIONS_PER_GRAPH;
-        this.maxNodes = maxNodes;
-        this.maxOutDegree = maxOutDegree;
-        this.maxConditionsPerBranch = maxConditionsPerBranch;
-        this.maxPathLength = maxPathLength;
-        this.maxForkRecursionDepth = maxForkRecursionDepth;
-        this.maxRetainedRevisions = maxRetainedRevisions;
-        this.maxGraphsPerNamespace = maxGraphsPerNamespace;
-    }
-
-    private GraphLimits(final GraphLimits base, final int maxEdges, final int maxConditionsPerGraph) {
-        this.maxNodes = base.maxNodes;
-        this.maxOutDegree = base.maxOutDegree;
-        this.maxConditionsPerBranch = base.maxConditionsPerBranch;
-        this.maxPathLength = base.maxPathLength;
-        this.maxForkRecursionDepth = base.maxForkRecursionDepth;
-        this.maxRetainedRevisions = base.maxRetainedRevisions;
-        this.maxGraphsPerNamespace = base.maxGraphsPerNamespace;
-        this.maxEdges = maxEdges;
-        this.maxConditionsPerGraph = maxConditionsPerGraph;
+    private GraphLimits(final Builder builder) {
+        this.maxNodes = builder.maxNodes;
+        this.maxEdges = builder.maxEdges;
+        this.maxConditionsPerGraph = builder.maxConditionsPerGraph;
+        this.maxOutDegree = builder.maxOutDegree;
+        this.maxConditionsPerBranch = builder.maxConditionsPerBranch;
+        this.maxPathLength = builder.maxPathLength;
+        this.maxForkRecursionDepth = builder.maxForkRecursionDepth;
+        this.maxRetainedRevisions = builder.maxRetainedRevisions;
+        this.maxGraphsPerNamespace = builder.maxGraphsPerNamespace;
     }
 
     /**
-     * Copy these limits with new graph-wide edge and condition budgets.
+     * Start with the default limits and override individual budgets by name.
      *
-     * @param maxEdges maximum declared edges per graph
-     * @param maxConditionsPerGraph maximum conditions across all branches
-     * @return the updated limits
+     * @return a new builder
      */
-    public GraphLimits withGraphTotals(final int maxEdges, final int maxConditionsPerGraph) {
-        return new GraphLimits(this, maxEdges, maxConditionsPerGraph);
+    public static Builder builder() {
+        return new Builder();
     }
 
     /**
@@ -228,5 +199,140 @@ public final class GraphLimits {
      */
     public int getMaxGraphsPerNamespace() {
         return maxGraphsPerNamespace;
+    }
+
+    /**
+     * Per-deployment limits. Each build captures an independent immutable snapshot.
+     */
+    public static final class Builder {
+
+        private int maxNodes = DEFAULT_MAX_NODES;
+
+        private int maxEdges = DEFAULT_MAX_EDGES;
+
+        private int maxConditionsPerGraph = DEFAULT_MAX_CONDITIONS_PER_GRAPH;
+
+        private int maxOutDegree = DEFAULT_MAX_OUT_DEGREE;
+
+        private int maxConditionsPerBranch = DEFAULT_MAX_CONDITIONS_PER_BRANCH;
+
+        private int maxPathLength = DEFAULT_MAX_PATH_LENGTH;
+
+        private int maxForkRecursionDepth = DEFAULT_MAX_FORK_RECURSION_DEPTH;
+
+        private int maxRetainedRevisions = DEFAULT_MAX_RETAINED_REVISIONS;
+
+        private int maxGraphsPerNamespace = DEFAULT_MAX_GRAPHS_PER_NAMESPACE;
+
+        private Builder() {
+        }
+
+        /**
+         * Limit the number of nodes per graph.
+         *
+         * @param value maximum nodes per graph
+         * @return this builder
+         */
+        public Builder maxNodes(final int value) {
+            this.maxNodes = value;
+            return this;
+        }
+
+        /**
+         * Limit the number of declared edges per graph.
+         *
+         * @param value maximum declared edges per graph
+         * @return this builder
+         */
+        public Builder maxEdges(final int value) {
+            this.maxEdges = value;
+            return this;
+        }
+
+        /**
+         * Limit the number of conditions per graph.
+         *
+         * @param value maximum conditions per graph
+         * @return this builder
+         */
+        public Builder maxConditionsPerGraph(final int value) {
+            this.maxConditionsPerGraph = value;
+            return this;
+        }
+
+        /**
+         * Limit the number of outgoing edges per CHOICE.
+         *
+         * @param value maximum outgoing edges per CHOICE
+         * @return this builder
+         */
+        public Builder maxOutDegree(final int value) {
+            this.maxOutDegree = value;
+            return this;
+        }
+
+        /**
+         * Limit the number of conditions per branch.
+         *
+         * @param value maximum conditions per branch
+         * @return this builder
+         */
+        public Builder maxConditionsPerBranch(final int value) {
+            this.maxConditionsPerBranch = value;
+            return this;
+        }
+
+        /**
+         * Limit the number of nodes on a path.
+         *
+         * @param value maximum nodes on a path
+         * @return this builder
+         */
+        public Builder maxPathLength(final int value) {
+            this.maxPathLength = value;
+            return this;
+        }
+
+        /**
+         * Limit the number of levels of fork recursion.
+         *
+         * @param value maximum levels of fork recursion
+         * @return this builder
+         */
+        public Builder maxForkRecursionDepth(final int value) {
+            this.maxForkRecursionDepth = value;
+            return this;
+        }
+
+        /**
+         * Limit the number of retained revisions per graph.
+         *
+         * @param value maximum retained revisions per graph
+         * @return this builder
+         */
+        public Builder maxRetainedRevisions(final int value) {
+            this.maxRetainedRevisions = value;
+            return this;
+        }
+
+        /**
+         * Limit the number of graphs per namespace.
+         *
+         * @param value maximum graphs per namespace
+         * @return this builder
+         */
+        public Builder maxGraphsPerNamespace(final int value) {
+            this.maxGraphsPerNamespace = value;
+            return this;
+        }
+
+        /**
+         * Build the limits for a validation.
+         *
+         * @return immutable limits
+         */
+        public GraphLimits build() {
+            return new GraphLimits(this);
+        }
     }
 }
