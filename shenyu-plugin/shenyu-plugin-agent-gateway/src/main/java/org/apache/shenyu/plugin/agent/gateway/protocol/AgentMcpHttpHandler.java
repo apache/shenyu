@@ -147,13 +147,13 @@ public final class AgentMcpHttpHandler {
                                                     if (Objects.nonNull(terminal)) {
                                                         terminal.attempted();
                                                     }
-                                                }))
+                                                }).withPromptPermissions(config.getAllowedPrompts(), identity.getPromptGrants()))
                                         .contextWrite(observation::traceContext)
                                         .contextWrite(context -> context.put(AgentRuntimeMetrics.KEY, metrics))
                                         .contextWrite(context -> context.put(AgentRequestContext.REACTOR_KEY,
                                                 traffic.toRequestContext(configurationVersion)
                                                         .withIdentity(identity.getTenant().orElse(null), identity.getSubject())
-                                                        .withTarget("tools/call".equals(request.getMethod())
+                                                        .withTarget(("tools/call".equals(request.getMethod()) || "prompts/get".equals(request.getMethod()))
                                                                 ? request.getParams().path("name").textValue() : null,
                                                                 request.getMethod(), AgentMcpRequestParser.VERSION)));
                                 Mono<ObjectNode> observed = dispatched.doOnNext(response -> {

@@ -27,6 +27,7 @@ import com.google.gson.JsonParser;
 import org.apache.shenyu.common.dto.AgentGatewayHttpToolConfig;
 import org.apache.shenyu.common.governance.AgentGovernanceDecision;
 import org.apache.shenyu.plugin.agent.gateway.delegation.AgentIdentityDelegationException;
+import org.apache.shenyu.plugin.agent.gateway.prompt.AgentPromptRegistry;
 import org.apache.shenyu.plugin.agent.gateway.governance.AgentMcpQuotaException;
 import org.apache.shenyu.plugin.agent.gateway.governance.AgentMcpQuotaGovernor;
 import org.apache.shenyu.plugin.agent.gateway.remote.RemoteSessionExpiredException;
@@ -75,6 +76,10 @@ public final class AgentMcpDispatcher {
     private final AgentMcpResourceDispatcher resources;
 
     private final AgentResourceRegistry resourceRegistry;
+
+    private final AgentPromptRegistry promptRegistry;
+
+    private final AgentMcpPromptDispatcher prompts;
 
     private final String serverName;
 
@@ -128,11 +133,28 @@ public final class AgentMcpDispatcher {
     public AgentMcpDispatcher(final AgentToolRegistry registry, final String serverName, final String serverVersion,
                               final AgentMcpRemoteCatalog remoteCatalog, final AgentResourceRegistry resourceRegistry,
                               final AgentMcpResourceAdmission admission) {
-        this(registry, serverName, serverVersion, remoteCatalog, resourceRegistry, admission, null);
+        this(registry, serverName, serverVersion, remoteCatalog, resourceRegistry, admission,
+                new AgentPromptRegistry(List.of()));
     }
 
     /**
-     * Managed dispatcher with resource admission and distributed MCP business quotas.
+     * Compose independent tool, resource and prompt registries on the shared admission lifecycle.
+     * @param registry explicitly registered tools
+     * @param serverName gateway identity
+     * @param serverVersion gateway version
+     * @param remoteCatalog optional managed directory
+     * @param resourceRegistry explicitly registered resources
+     * @param admission shared bounded admission
+     * @param promptRegistry explicitly registered prompts
+     */
+    public AgentMcpDispatcher(final AgentToolRegistry registry, final String serverName, final String serverVersion,
+                              final AgentMcpRemoteCatalog remoteCatalog, final AgentResourceRegistry resourceRegistry,
+                              final AgentMcpResourceAdmission admission, final AgentPromptRegistry promptRegistry) {
+        this(registry, serverName, serverVersion, remoteCatalog, resourceRegistry, admission, promptRegistry, null);
+    }
+
+    /**
+     * Managed dispatcher with distributed MCP business quotas and no local prompts.
      * @param registry trusted local tool registry
      * @param serverName server name
      * @param serverVersion server version
@@ -144,9 +166,29 @@ public final class AgentMcpDispatcher {
     public AgentMcpDispatcher(final AgentToolRegistry registry, final String serverName, final String serverVersion,
                               final AgentMcpRemoteCatalog remoteCatalog, final AgentResourceRegistry resourceRegistry,
                               final AgentMcpResourceAdmission admission, final AgentMcpQuotaGovernor quotaGovernor) {
+        this(registry, serverName, serverVersion, remoteCatalog, resourceRegistry, admission, new AgentPromptRegistry(List.of()), quotaGovernor);
+    }
+
+    /**
+     * Managed dispatcher with resource admission, prompts and optional quotas.
+     * @param registry trusted local tool registry
+     * @param serverName server name
+     * @param serverVersion server version
+     * @param remoteCatalog optional remote catalog
+     * @param resourceRegistry explicitly registered local resources
+     * @param admission remote admission policy
+     * @param promptRegistry explicitly registered prompts
+     * @param quotaGovernor optional distributed business quota governor
+     */
+    public AgentMcpDispatcher(final AgentToolRegistry registry, final String serverName, final String serverVersion,
+                              final AgentMcpRemoteCatalog remoteCatalog, final AgentResourceRegistry resourceRegistry,
+                              final AgentMcpResourceAdmission admission, final AgentPromptRegistry promptRegistry,
+                              final AgentMcpQuotaGovernor quotaGovernor) {
         this.registry = Objects.requireNonNull(registry, "registry");
         this.remoteCatalog = remoteCatalog;
         this.resourceRegistry = Objects.requireNonNull(resourceRegistry, "resourceRegistry");
+        this.promptRegistry = Objects.requireNonNull(promptRegistry, "promptRegistry");
+        prompts = new AgentMcpPromptDispatcher(promptRegistry);
         this.resources = new AgentMcpResourceDispatcher(resourceRegistry);
         this.admission = Objects.requireNonNull(admission, "admission");
         this.quotaGovernor = quotaGovernor;
@@ -180,9 +222,10 @@ public final class AgentMcpDispatcher {
                 AgentMcpExecutionContext bound = new AgentMcpExecutionContext(context.getRequestId(), context.getSubject(), context.getRuleId(),
                         context.getConfigurationVersion(), context.getRuleTools(), context.getAllowedTools(), context.getDeadline(), context.getResultFilters(),
                         context.getRuleResources(), context.getAllowedResources(), AgentGatewayHttpToolConfig.empty(), null,
-                        context.getTenant().orElse(null), context::notifyAttempt);
+                        context.getTenant().orElse(null), context::notifyAttempt).withPromptPermissions(context.getRulePrompts(), context.getAllowedPrompts());
                 return new AgentMcpDispatcher(captured, serverName, serverVersion, remoteCatalog,
-                        resourceRegistry, Objects.isNull(remoteCatalog) ? admission : remoteCatalog.admission(), quotaGovernor).dispatch(request, () -> bound);
+                        resourceRegistry, Objects.isNull(remoteCatalog) ? admission : remoteCatalog.admission(), promptRegistry, quotaGovernor)
+                        .dispatch(request, () -> bound);
             }
             if (Objects.nonNull(remoteCatalog)) {
                 return remoteCatalog.withSnapshot(snapshot -> routeWithRemote(request, context, snapshot))
@@ -192,6 +235,9 @@ public final class AgentMcpDispatcher {
                 return Mono.error(failure(request, 500, -32603, "Configured tool is not registered"));
             }
             resources.validate(context, null);
+            if (request.getMethod().startsWith("prompts/")) {
+                return prompt(request, context, null).contextWrite(reactorContext -> reactorContext.put(AgentMcpExecutionContext.class, context));
+            }
             if (request.getMethod().startsWith("resources/")) {
                 return resource(request, context, null).contextWrite(reactorContext -> reactorContext.put(AgentMcpExecutionContext.class, context));
             }
@@ -206,20 +252,14 @@ public final class AgentMcpDispatcher {
             if (error instanceof AgentHttpToolProvider.DeadlineExceededException) {
                 return AgentMcpProtocolException.httpToolDeadline(request.getId());
             }
-            if (error instanceof TimeoutException) {
+            if (error instanceof TimeoutException || error instanceof AgentMcpProtocolException) {
                 return error;
             }
             if (error instanceof HttpTimeoutException) {
                 return timeout("Upstream request timed out", error);
             }
-            if (error instanceof AgentMcpProtocolException) {
-                return error;
-            }
             if (hasCause(error, AgentMcpProgress.UpstreamStreamException.class)) {
-                AgentMcpProtocolException failure = failure(request, HttpStatus.BAD_GATEWAY.value(), PROGRESS_STREAM_FAILURE_CODE,
-                        AgentMcpProgress.UpstreamStreamException.MESSAGE);
-                failure.initCause(error);
-                return failure;
+                return progressStreamFailure(request, error);
             }
             if (hasCause(error, RemoteSessionExpiredException.class)) {
                 return remoteSessionFailure(request, error);
@@ -244,6 +284,13 @@ public final class AgentMcpDispatcher {
             failure.initCause(error);
             return failure;
         });
+    }
+
+    private AgentMcpProtocolException progressStreamFailure(final AgentMcpRequest request, final Throwable error) {
+        AgentMcpProtocolException failure = failure(request, HttpStatus.BAD_GATEWAY.value(), PROGRESS_STREAM_FAILURE_CODE,
+                AgentMcpProgress.UpstreamStreamException.MESSAGE);
+        failure.initCause(error);
+        return failure;
     }
 
     private AgentMcpProtocolException remoteSessionFailure(final AgentMcpRequest request, final Throwable error) {
@@ -289,6 +336,9 @@ public final class AgentMcpDispatcher {
                                            final AgentMcpRemoteCatalog.Snapshot snapshot) {
         Map<String, ObjectNode> definitions = snapshot.definitions();
         resources.validate(context, snapshot);
+        if (request.getMethod().startsWith("prompts/")) {
+            return prompt(request, context, snapshot);
+        }
         for (String name : definitions.keySet()) {
             if (registry.isRegistered(name)) {
                 return Mono.error(failure(request, 500, -32603, "Tool namespace collision"));
@@ -354,6 +404,9 @@ public final class AgentMcpDispatcher {
                 discovery.putArray("supportedVersions").add(AgentMcpRequestParser.VERSION);
                 ObjectNode capabilities = discovery.putObject("capabilities");
                 capabilities.putObject("tools");
+                if (!context.getRulePrompts().isEmpty()) {
+                    capabilities.putObject("prompts");
+                }
                 if (!context.getRuleResources().isEmpty()) {
                     capabilities.putObject("resources");
                 }
@@ -391,6 +444,17 @@ public final class AgentMcpDispatcher {
             }
             return response(request, result);
         }).onErrorMap(SecurityException.class, error -> failure(request, 403, -32002, "Resource is not available"));
+    }
+
+    private Mono<ObjectNode> prompt(final AgentMcpRequest request, final AgentMcpExecutionContext context, final AgentMcpRemoteCatalog.Snapshot snapshot) {
+        return prompts.dispatch(request, context, snapshot, Objects.isNull(remoteCatalog) ? admission : remoteCatalog.admission()).map(payload -> {
+            ObjectNode result = payload.deepCopy();
+            result.setAll(complete());
+            if ("prompts/list".equals(request.getMethod())) {
+                cacheMetadata(result);
+            }
+            return response(request, result);
+        });
     }
 
     private Mono<ObjectNode> call(final AgentMcpRequest request, final AgentMcpExecutionContext context) {
