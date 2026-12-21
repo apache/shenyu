@@ -182,12 +182,18 @@ public class ShenyuClientURIExecutorSubscriber implements ExecutorTypeSubscriber
 
     private void addUriIfAbsent(final URIRegisterDTO uriRegisterDTO) {
         boolean alreadyRegistered = uris.stream().anyMatch(registered ->
-                Objects.equals(registered.getNamespaceId(), uriRegisterDTO.getNamespaceId())
-                        && Objects.equals(registered.getContextPath(), uriRegisterDTO.getContextPath())
+                sameService(registered, uriRegisterDTO)
                         && Objects.equals(registered.getHost(), uriRegisterDTO.getHost())
                         && Objects.equals(registered.getPort(), uriRegisterDTO.getPort()));
         if (!alreadyRegistered) {
             uris.add(uriRegisterDTO);
         }
+    }
+
+    private static boolean sameService(final URIRegisterDTO first, final URIRegisterDTO second) {
+        return Objects.equals(first.getNamespaceId(), second.getNamespaceId())
+                && Objects.equals(first.getRpcType(), second.getRpcType())
+                && Objects.equals(first.getAppName(), second.getAppName())
+                && Objects.equals(first.getContextPath(), second.getContextPath());
     }
 }
