@@ -32,6 +32,10 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
 /**
  * Test case for {@link DefaultJwtPayloadParseStrategy}.
  */
@@ -57,6 +61,10 @@ public final class DefaultJwtPayloadParseStrategyTest {
     private static final int USER_ID = 1;
 
     private static final long TOKEN_TTL_MILLIS = 60_000L;
+
+    private static final String SECRET = "shenyu-jwt-test-secret-key-at-least-32-bytes";
+
+    private static final String OTHER_SECRET = "other-jwt-test-secret-key-at-least-32-bytes";
 
     private final DefaultJwtPayloadParseStrategy strategy = new DefaultJwtPayloadParseStrategy();
 
@@ -117,6 +125,71 @@ public final class DefaultJwtPayloadParseStrategyTest {
             logger.detachAppender(events);
             logger.setLevel(previousLevel);
         }
+    }
+
+    @Test
+    public void testParseValidSignedTokenReturnsClaims() {
+        String token = Jwts.builder()
+                .claims(Map.of("sub", "user-42", "role", "admin"))
+                .expiration(new Date(System.currentTimeMillis() + 60_000L))
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)))
+                .compact();
+
+        Map<String, Object> claims = strategy.parse(SECRET, token);
+
+        assertNotNull(claims);
+        assertEquals("user-42", claims.get("sub"));
+        assertEquals("admin", claims.get("role"));
+    }
+
+    @Test
+    public void testParseReturnsNullForUnsignedMismatchedOrMalformedTokens() {
+        final String unsigned = Jwts.builder().claim("sub", "user-1").compact();
+        final String wrongKeySigned = Jwts.builder()
+                .claim("sub", "user-1")
+                .signWith(Keys.hmacShaKeyFor(OTHER_SECRET.getBytes(StandardCharsets.UTF_8)))
+                .compact();
+        final String expired = Jwts.builder()
+                .claim("sub", "user-1")
+                .expiration(new Date(System.currentTimeMillis() - 60_000L))
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)))
+                .compact();
+
+        assertNull(strategy.parse(SECRET, unsigned));
+        assertNull(strategy.parse(SECRET, wrongKeySigned));
+        assertNull(strategy.parse(SECRET, expired));
+        assertNull(strategy.parse(SECRET, "not-a-jwt"));
+    }
+
+    @Test
+    public void testParseReturnsNullForASignedTokenWhichCarriesANestedToken() {
+        // RFC 7519 section 5.2: the payload of a token whose content type is JWT is a nested token
+        final String nestedToken = Jwts.builder()
+                .claim("sub", "user-1")
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)))
+                .compact();
+        final String token = Jwts.builder()
+                .header().contentType("JWT").and()
+                .content(nestedToken)
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)))
+                .compact();
+
+        assertNull(Assertions.assertDoesNotThrow(() -> strategy.parse(SECRET, token)));
+    }
+
+    @Test
+    public void testParseReturnsNullForASignedTokenWhosePayloadIsNotJson() {
+        final String token = Jwts.builder()
+                .content("not a JSON object")
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)))
+                .compact();
+
+        assertNull(Assertions.assertDoesNotThrow(() -> strategy.parse(SECRET, token)));
+    }
+
+    @Test
+    public void testParseReturnsNullWhenSecretKeyIsTooShort() {
+        assertNull(strategy.parse("short-key", "a.b.c"));
     }
 
     private String signToken(final String secretKey) {

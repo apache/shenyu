@@ -36,6 +36,9 @@ public final class LabelNames {
 
     public static final String AUTHENTICATION_REJECTIONS_TOTAL = "shenyu_authentication_rejections_total";
 
+    /** Bounded shadow/enforce policy decisions for Agent governance. */
+    public static final String AGENT_GOVERNANCE_DECISIONS_TOTAL = "shenyu_agent_governance_decisions_total";
+
     /** Records accepted at the logging queue admission boundary, not backend deliveries. */
     public static final String LOGGING_QUEUE_ACCEPTED_TOTAL = "shenyu_logging_queue_accepted_total";
 
@@ -124,4 +127,16 @@ public final class LabelNames {
 
     /** Cumulative rejected executions in the gateway data-plane thread pool. */
     public static final String GATEWAY_THREADPOOL_REJECTED_TOTAL = "shenyu_gateway_threadpool_rejected_total";
+
+    /** Current pending HTTP client connection acquisitions grouped by bounded pool label. */
+    public static final String HTTPCLIENT_POOL_PENDING_ACQUIRES = "shenyu_httpclient_pool_pending_acquires";
+
+    /** Configured maximum connections per HTTP client pool. */
+    public static final String HTTPCLIENT_POOL_MAX_CONNECTIONS = "shenyu_httpclient_pool_max_connections";
+
+    /** Configured maximum pending connection acquisitions per HTTP client pool. */
+    public static final String HTTPCLIENT_POOL_MAX_PENDING_ACQUIRES = "shenyu_httpclient_pool_max_pending_acquires";
+
+    /** Cumulative HTTP client connection acquisitions grouped by pool and outcome labels. */
+    public static final String HTTPCLIENT_POOL_ACQUIRE_TOTAL = "shenyu_httpclient_pool_acquire_total";
 }

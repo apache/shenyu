@@ -34,6 +34,6 @@ public class AndMatchStrategy extends AbstractMatchStrategy implements MatchStra
     public Boolean match(final List<ConditionData> conditionDataList, final ServerWebExchange exchange) {
         return conditionDataList
                 .stream()
-                .allMatch(condition -> PredicateJudgeFactory.judge(condition, buildRealData(condition, exchange)));
+                .allMatch(condition -> PredicateJudgeFactory.judge(condition, buildRealData(condition, exchange), exchange));
     }
 }

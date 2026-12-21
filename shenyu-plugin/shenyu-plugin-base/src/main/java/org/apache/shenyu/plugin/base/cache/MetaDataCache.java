@@ -124,6 +124,16 @@ public final class MetaDataCache {
         }
     }
 
+    /**
+     * Remove all metadata and every cached lookup, so that a full refresh can subscribe the current metadata again.
+     */
+    public synchronized void removeAll() {
+        META_DATA_MAP.clear();
+        CACHE.clear();
+        indexDirty = true;
+        negativeCacheDirty = false;
+    }
+
     private MetaData findByPath(final String path) {
         if (Objects.isNull(path)) {
             return null;

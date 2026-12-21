@@ -83,6 +83,28 @@ public final class AiRequestObservation {
      */
     private Long downstreamFlushMillis;
 
+    /**
+     * The initial effective request budget in milliseconds. Published once by the layer that owns
+     * the deadline and never reset for an attempt, because the budget belongs to the logical
+     * request. Null when no layer published a budget.
+     */
+    private Long timeoutBudgetMillis;
+
+    /**
+     * The remaining budget observed at the admission decision that started the current attempt,
+     * in milliseconds. Published by the layer that owns the deadline right before an attempt is
+     * admitted and consumed by the next attempt, because the decision belongs to that attempt
+     * and not to the one before it.
+     */
+    private Long admissionRemainingMillis;
+
+    /**
+     * The remaining budget observed at the most recent admission decision of this request.
+     * Reported on the logical record so that a consumer reads one remaining budget for the
+     * request instead of having to correlate it across the attempt records.
+     */
+    private Long lastDecisionRemainingMillis;
+
     public AiRequestObservation(final AiCallObserver observer, final AgentRequestContext context) {
         this(observer, context, AgentRuntimeMetrics.NOOP);
     }
@@ -164,6 +186,37 @@ public final class AiRequestObservation {
     }
 
     /**
+     * Publish the initial effective request budget of this logical request.
+     *
+     * <p>The budget belongs to the logical request, so it is published once and never reset when
+     * an attempt starts. The first publication wins, because a later value cannot narrow a budget
+     * that an already running attempt was admitted against.</p>
+     *
+     * @param millis the effective request budget in milliseconds
+     */
+    public synchronized void requestBudget(final long millis) {
+        if (!completed && Objects.isNull(timeoutBudgetMillis) && millis >= 0L) {
+            timeoutBudgetMillis = millis;
+        }
+    }
+
+    /**
+     * Publish the remaining budget observed at an admission decision.
+     *
+     * <p>The value belongs to the attempt that the decision admits, so it is consumed by the next
+     * attempt that starts and never carried over to a later one. The gateway layer that owns the
+     * deadline decides what the remaining budget was at that moment; this observation only
+     * records it.</p>
+     *
+     * @param millis the remaining budget in milliseconds
+     */
+    public synchronized void admissionRemaining(final long millis) {
+        if (!completed && millis >= 0L) {
+            admissionRemainingMillis = millis;
+        }
+    }
+
+    /**
      * Record the moment the response bytes were handed to the downstream write path.
      *
      * <p>The measurement is the gateway-side handover, not the moment the client received the
@@ -219,6 +272,9 @@ public final class AiRequestObservation {
         if (kind == AiAttemptEvent.Kind.RETRY) {
             retryCount++;
         }
+        // The admission decision belongs to this attempt, so its remaining budget is consumed here.
+        active.remainingBudgetMillis = admissionRemainingMillis;
+        admissionRemainingMillis = null;
         usage = AiUsage.UNKNOWN;
         completion = AiStreamCompletion.NOT_INSPECTED;
         return active;
@@ -242,7 +298,7 @@ public final class AiRequestObservation {
             final AiCallOutcome outcome = interrupted(signal, Objects.nonNull(error), httpStatus)
                     ? AiCallOutcome.CANCELLED : terminalOutcome(httpStatus, error);
             terminalEvent = new AiTerminalEvent(context, outcome, httpStatus, elapsed(started), attempts, usage, usageTotals, completion,
-                    retryCount, downstreamFlushMillis);
+                    retryCount, downstreamFlushMillis, budgetFacts(timeoutBudgetMillis, lastDecisionRemainingMillis));
         }
         recordAttempt(attemptEvent);
         AgentRuntimeMetrics.safely(() -> metrics.finished(AgentRuntimeMetrics.Traffic.LLM,
@@ -267,6 +323,26 @@ public final class AiRequestObservation {
                 // Observation must not change retry, cancellation or response delivery.
             }
         }
+    }
+
+    /**
+     * The budget facts of a record, or null when no budget was observed at all.
+     *
+     * <p>An absent budget and a budget whose two components are both absent are different
+     * things: the first says the record carries no budget fact, the second would claim that
+     * the budget was observed to be zero. A record therefore carries no budget facts until
+     * some layer publishes one of them.</p>
+     *
+     * @param timeoutBudgetMillis the initial effective request budget, null when not observed
+     * @param remainingBudgetMillis the remaining budget when the record was produced, null
+     *                               when not observed
+     * @return the budget facts, null when neither component was observed
+     */
+    private static AiBudgetFacts budgetFacts(final Long timeoutBudgetMillis, final Long remainingBudgetMillis) {
+        if (Objects.isNull(timeoutBudgetMillis) && Objects.isNull(remainingBudgetMillis)) {
+            return null;
+        }
+        return new AiBudgetFacts(timeoutBudgetMillis, remainingBudgetMillis);
     }
 
     private static AgentRuntimeMetrics.Reason reason(final Integer status) {
@@ -376,6 +452,14 @@ public final class AiRequestObservation {
         private Long headersMillis;
 
         private Long firstByteMillis;
+
+        private AiFallbackFacts fallbackFacts;
+
+        /**
+         * The remaining budget observed at the admission decision that started this attempt.
+         * Null when the gateway layer that owns the deadline published no remaining budget.
+         */
+        private Long remainingBudgetMillis;
 
         private boolean completed;
 
@@ -487,6 +571,20 @@ public final class AiRequestObservation {
         }
 
         /**
+         * Record the fallback transition this attempt started. Only an attempt that actually
+         * started a fallback carries these facts; a suppressed or prepared-but-not-started
+         * fallback leaves them absent.
+         * @param value facts of the fallback transition, or null when this attempt started none
+         */
+        public void fallbackFacts(final AiFallbackFacts value) {
+            synchronized (owner) {
+                if (!completed) {
+                    fallbackFacts = value;
+                }
+            }
+        }
+
+        /**
          * Record raw upstream evidence separately from any converter or encoder output.
          * @param evidence bounded evidence
          */
@@ -568,6 +666,11 @@ public final class AiRequestObservation {
             if (owner.active == this) {
                 owner.active = null;
             }
+            // The last admission decision of the request is the one a consumer reads on the
+            // logical record, so the attempt keeps it for the request it belongs to.
+            if (Objects.nonNull(remainingBudgetMillis)) {
+                owner.lastDecisionRemainingMillis = remainingBudgetMillis;
+            }
             final AiCallOutcome outcome;
             if (failedStream) {
                 outcome = failed ? error : AiCallOutcome.ERROR;
@@ -578,7 +681,7 @@ public final class AiRequestObservation {
             }
             frozenOutcome = outcome;
             return new AiAttemptEvent(context, number, kind, route, streaming, outcome, status, elapsed(started), usage, completion,
-                    new AiAttemptTiming(headersMillis, firstByteMillis));
+                    new AiAttemptTiming(headersMillis, firstByteMillis), fallbackFacts, budgetFacts(owner.timeoutBudgetMillis, remainingBudgetMillis));
         }
     }
 }

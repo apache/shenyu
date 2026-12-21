@@ -17,13 +17,18 @@
 
 package org.apache.shenyu.common.audit;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiCallOutcome;
+import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.common.metrics.AiAttemptRoute;
 import org.apache.shenyu.common.metrics.AiUsage;
+import org.apache.shenyu.common.metrics.AgentMcpCallObserver;
+import org.apache.shenyu.common.metrics.AgentMcpTerminalEvent;
+import org.apache.shenyu.common.metrics.AgentMcpTerminalObserver;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -57,6 +62,8 @@ class AgentInvocationAuditBridgeTest {
         primary.finish(SignalType.ON_ERROR, AiCallOutcome.ERROR);
         AiRequestObservation.Attempt fallback = observation.startAttempt(observation.getContext().withTarget("fallback", "chat", null),
                 AiAttemptEvent.Kind.FALLBACK, "openai", "chat", false);
+        fallback.fallbackFacts(new AiFallbackFacts("openai", "upstream-model", "anthropic", "claude-model",
+                AiFallbackFacts.Reason.UPSTREAM_STATUS));
         fallback.status(200);
         fallback.finish(SignalType.ON_COMPLETE, null);
         observation.finish(SignalType.ON_COMPLETE, 200);
@@ -65,6 +72,7 @@ class AgentInvocationAuditBridgeTest {
         assertEquals(List.of(1, 2), records.stream().filter(event -> event.getAttempt().isPresent()).map(event -> event.getAttempt().orElseThrow()).toList());
         assertEquals(1, records.stream().filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL).count());
         assertTrue(records.stream().allMatch(event -> event.getApiKeyId().orElseThrow().equals("key-id-one")));
+        assertTrue(records.stream().allMatch(event -> event.getModelRoute().isEmpty()));
         assertNull(initial.getTarget());
         assertEquals("primary", records.get(0).getTarget().orElseThrow());
         assertEquals("fallback", records.get(1).getTarget().orElseThrow());
@@ -78,6 +86,36 @@ class AgentInvocationAuditBridgeTest {
         assertEquals("upstream-model", records.get(0).getResolvedModel().orElseThrow());
         assertEquals(3L, records.get(0).getUsage().orElseThrow().promptTokens());
         assertEquals(1, records.get(2).getUsageTotals().orElseThrow().reportedAttemptCount());
+        // The attempt that failed was published before the fallback decision, so it carries no facts.
+        assertTrue(records.get(0).getFallbackFacts().isEmpty());
+        // The attempt that started the fallback carries the transition facts.
+        final AiFallbackFacts facts = records.get(1).getFallbackFacts().orElseThrow();
+        assertEquals("openai", facts.fromProvider());
+        assertEquals("upstream-model", facts.fromModel());
+        assertEquals("anthropic", facts.toProvider());
+        assertEquals("claude-model", facts.toModel());
+        assertEquals(AiFallbackFacts.Reason.UPSTREAM_STATUS, facts.reason());
+        // The logical record describes the request, not one transition.
+        assertTrue(records.get(2).getFallbackFacts().isEmpty());
+    }
+
+    @Test
+    void routedAttemptsKeepOptionalMetadataOutsideTheSerializedSchema() {
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentRequestContext context = context("routed").withTarget("actual-model", "chat", null).withModelRoute("assistant", "target-b", 3);
+        AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, records::add), context);
+        AiRequestObservation.Attempt attempt = observation.startAttempt(context, AiAttemptEvent.Kind.PRIMARY, "openai", "chat", false);
+        attempt.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(2, records.size());
+        for (AgentInvocationAuditEvent event : records) {
+            assertEquals(context.getModelRoute(), event.getModelRoute().orElseThrow());
+            assertEquals(AgentInvocationAuditEvent.SCHEMA_VERSION, event.getSchemaVersion());
+            assertEquals("actual-model", event.getTarget().orElseThrow());
+        }
+        ObjectMapper mapper = new ObjectMapper();
+        assertTrue(mapper.getSerializationConfig().introspect(mapper.constructType(AgentInvocationAuditEvent.class))
+                .findProperties().stream().noneMatch(property -> "modelRoute".equals(property.getName())));
     }
 
     @Test
@@ -197,6 +235,18 @@ class AgentInvocationAuditBridgeTest {
                 .filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL)
                 .findFirst().orElseThrow();
         assertEquals(Optional.of(0), logical.getRetryCount());
+    }
+
+    @Test
+    void theMcpPathCarriesNoFallbackFacts() {
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentMcpTerminalObserver observer = AgentInvocationAuditBridge.mcp(null, records::add);
+        AgentRequestContext context = new AgentRequestContext("mcp-request", "mcp", "selector", "rule")
+                .withConfigurationVersion(7);
+        observer.record(new AgentMcpTerminalEvent(context, AgentMcpCallObserver.Outcome.SUCCESS, 12L, 200));
+        observer.recordAttempt(new AgentMcpTerminalEvent(context, AgentMcpCallObserver.Outcome.SUCCESS, 12L, 200));
+        assertEquals(2, records.size());
+        assertTrue(records.stream().allMatch(event -> event.getFallbackFacts().isEmpty()));
     }
 
     private AgentRequestContext context(final String id) {

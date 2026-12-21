@@ -22,8 +22,11 @@ import org.apache.shenyu.loadbalancer.entity.Upstream;
 import java.util.Objects;
 
 /**
- * The type Upstream with selector id.
+ * Associates an upstream with its selector.
+ *
+ * @deprecated Health checks no longer use this holder. Retained for existing callers.
  */
+@Deprecated
 public class UpstreamWithSelectorId {
 
     private String selectorId;

@@ -25,7 +25,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -56,6 +55,14 @@ public record AgentGatewayAggregationConfig(String revision, List<Server> server
 
     /** Single rejection message for a remote payload budget, whatever the parsing layer. */
     private static final String INVALID_REMOTE_PAYLOAD_BUDGET = "Remote MCP payload budget outside the supported range";
+
+    private static final String AGGREGATION = "aggregation";
+
+    private static final String ADMISSION = "admission";
+
+    private static final String SERVERS = "servers";
+
+    private static final String PROTOCOL_PROFILE = "protocolProfile";
 
     private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -92,53 +99,44 @@ public record AgentGatewayAggregationConfig(String revision, List<Server> server
             if (root.isEmpty()) {
                 return new AgentGatewayAggregationConfig("empty", List.of(), DEFAULT_ADMISSION);
             }
-            boolean hasAggregation = root.has("aggregation");
-            Set<String> pluginFields = new HashSet<>(hasAggregation ? Set.of("aggregation") : Set.of());
-            if (root.has("admission")) {
-                pluginFields.add("admission");
-            }
-            fields(root, pluginFields);
-            if (!hasAggregation) {
+            allowFields(root, Set.of(AGGREGATION, ADMISSION));
+            if (!root.has(AGGREGATION)) {
                 return new AgentGatewayAggregationConfig("empty", List.of(),
-                        AgentGatewayAdmissionConfig.parse(root.get("admission")));
+                        AgentGatewayAdmissionConfig.parse(root.get(ADMISSION)));
             }
-            JsonNode aggregation = root.get("aggregation");
-            fields(aggregation, Set.of("revision", "servers"));
-            if (!aggregation.path("servers").isArray()) {
+            JsonNode aggregation = root.get(AGGREGATION);
+            allowFields(aggregation, Set.of("revision", SERVERS));
+            if (!aggregation.path(SERVERS).isArray()) {
                 throw new IllegalArgumentException("Expected MCP Server array");
             }
             List<Server> servers = new ArrayList<>();
-            for (JsonNode server : aggregation.get("servers")) {
-                fields(server, Set.of("name", "endpoint", "credentialRef", "credentialVersion"),
-                        Set.of("remoteRequestBytes", "remoteResponseBytes"));
+            for (JsonNode server : aggregation.get(SERVERS)) {
+                allowFields(server, Set.of("name", "endpoint", "credentialRef", "credentialVersion",
+                        PROTOCOL_PROFILE, "remoteRequestBytes", "remoteResponseBytes"));
+                ProtocolProfile profile = server.has(PROTOCOL_PROFILE)
+                        ? ProtocolProfile.parse(text(server, PROTOCOL_PROFILE)) : ProtocolProfile.LEGACY_2025_06_18;
                 servers.add(new Server(text(server, "name"), URI.create(text(server, "endpoint")),
-                        text(server, "credentialRef"), text(server, "credentialVersion"),
+                        text(server, "credentialRef"), text(server, "credentialVersion"), profile,
                         budget(server, "remoteRequestBytes", DEFAULT_REMOTE_REQUEST_BYTES, MAX_REMOTE_REQUEST_BYTES),
                         budget(server, "remoteResponseBytes", DEFAULT_REMOTE_RESPONSE_BYTES, MAX_REMOTE_RESPONSE_BYTES)));
             }
             return new AgentGatewayAggregationConfig(text(aggregation, "revision"), servers,
-                    AgentGatewayAdmissionConfig.parse(root.get("admission")));
+                    AgentGatewayAdmissionConfig.parse(root.get(ADMISSION)));
         } catch (Exception error) {
             // Do not include raw config or a parse exception which could contain a supplied secret.
             throw new IllegalArgumentException("Invalid Agent Gateway aggregation configuration");
         }
     }
 
-    private static void fields(final JsonNode node, final Set<String> expected) {
-        fields(node, expected, Set.of());
-    }
-
-    private static void fields(final JsonNode node, final Set<String> required, final Set<String> optional) {
+    private static void allowFields(final JsonNode node, final Set<String> allowed) {
         if (Objects.isNull(node) || !node.isObject()) {
             throw new IllegalArgumentException("Expected configuration object");
         }
-        Set<String> fields = new HashSet<>();
-        node.fieldNames().forEachRemaining(fields::add);
-        Set<String> allowed = new HashSet<>(required);
-        allowed.addAll(optional);
-        if (!allowed.containsAll(fields) || !fields.containsAll(required)) {
-            throw new IllegalArgumentException("Unknown or missing configuration field");
-        }
+        node.fieldNames().forEachRemaining(field -> {
+            if (!allowed.contains(field)) {
+                throw new IllegalArgumentException("Unknown configuration field");
+            }
+        });
     }
 
     private static int budget(final JsonNode server, final String field, final int fallback, final int maximum) {
@@ -210,12 +208,86 @@ public record AgentGatewayAggregationConfig(String revision, List<Server> server
         return node.get(field).textValue();
     }
 
-    /** A remote target reference with immutable payload budgets, containing no bearer token. */
+    /** Outbound wire contract selected by the operator for one MCP server. */
+    public enum ProtocolProfile {
+        LEGACY_2025_06_18("legacy-2025-06-18", "2025-06-18"),
+        NATIVE_2026_07_28("native-2026-07-28", "2026-07-28");
+
+        private final String id;
+
+        private final String version;
+
+        ProtocolProfile(final String id, final String version) {
+            this.id = id;
+            this.version = version;
+        }
+
+        /**
+         * Get the plugin configuration identifier.
+         * @return exact profile identifier
+         */
+        public String id() {
+            return id;
+        }
+
+        /**
+         * Get the upstream wire protocol version.
+         * @return MCP protocol version
+         */
+        public String version() {
+            return version;
+        }
+
+        /**
+         * Parse an explicitly configured profile.
+         * @param value exact configuration identifier
+         * @return selected profile
+         */
+        public static ProtocolProfile parse(final String value) {
+            for (ProtocolProfile profile : values()) {
+                if (profile.id.equals(value)) {
+                    return profile;
+                }
+            }
+            throw new IllegalArgumentException("Unknown MCP protocol profile");
+        }
+    }
+
+    /** A remote target reference with immutable payload budgets and wire profile, containing no bearer token. */
     public record Server(String name, URI endpoint, String credentialRef, String credentialVersion,
-                         int remoteRequestBytes, int remoteResponseBytes) {
+                         ProtocolProfile protocolProfile, int remoteRequestBytes, int remoteResponseBytes) {
+
+        /**
+         * Target with an explicit wire profile and the legacy 8 KiB payload budgets.
+         * @param name stable server name
+         * @param endpoint exact configured endpoint
+         * @param credentialRef service credential reference
+         * @param credentialVersion service credential version
+         * @param protocolProfile outbound wire contract
+         */
+        public Server(final String name, final URI endpoint, final String credentialRef, final String credentialVersion,
+                      final ProtocolProfile protocolProfile) {
+            this(name, endpoint, credentialRef, credentialVersion, protocolProfile,
+                    DEFAULT_REMOTE_REQUEST_BYTES, DEFAULT_REMOTE_RESPONSE_BYTES);
+        }
+
+        /**
+         * Target with explicit payload budgets on the legacy wire profile.
+         * @param name stable server name
+         * @param endpoint exact configured endpoint
+         * @param credentialRef service credential reference
+         * @param credentialVersion service credential version
+         * @param remoteRequestBytes outbound request budget
+         * @param remoteResponseBytes inbound response budget
+         */
+        public Server(final String name, final URI endpoint, final String credentialRef, final String credentialVersion,
+                      final int remoteRequestBytes, final int remoteResponseBytes) {
+            this(name, endpoint, credentialRef, credentialVersion, ProtocolProfile.LEGACY_2025_06_18,
+                    remoteRequestBytes, remoteResponseBytes);
+        }
 
         public Server {
-            if (Objects.isNull(name) || !name.matches("[A-Za-z0-9_-]{1,48}")) {
+            if (Objects.isNull(protocolProfile) || Objects.isNull(name) || !name.matches("[A-Za-z0-9_-]{1,48}")) {
                 throw new IllegalArgumentException("Invalid MCP Server target");
             }
             validateEndpoint(endpoint);
