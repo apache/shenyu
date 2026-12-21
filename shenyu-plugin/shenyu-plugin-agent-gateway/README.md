@@ -760,8 +760,10 @@ These fixed series have no target, tool, revision, endpoint, principal or creden
 labels. Sources can register before or after the metrics service starts and are
 removed on catalog close; at most 16 active sources are retained. Normally the
 starter creates one source per gateway context. Multiple active sources are summed
-for counters/state counts and use the maximum for age/streak gauges. Counters cover
-active instance lifetimes and can reset when those instances are replaced.
+for state counts and use the maximum for age/streak gauges. Discovery counters
+are process-wide: closing a catalog removes its live state but retains its
+counts. A failed snapshot supplier reports unavailable with an active failure
+without interrupting other sources or resetting the counters.
 
 For alerts, distinguish `failure_active > 0` from the expected temporary
 `configured > available` state during discovery. Treat age -1 as unknown, not fresh.

@@ -52,6 +52,48 @@ class AgentMcpCatalogMetricsTest {
     }
 
     @Test
+    void brokenSourcesDoNotInterruptHealthySnapshots() {
+        AgentMcpCatalogMetrics healthy = new AgentMcpCatalogMetrics(() -> snapshot(42));
+        AgentMcpCatalogMetrics missing = new AgentMcpCatalogMetrics(() -> null);
+        AgentMcpCatalogMetrics broken = new AgentMcpCatalogMetrics(() -> {
+            throw new IllegalStateException("fixture");
+        });
+        try {
+            healthy.register();
+            missing.register();
+            broken.register();
+            var states = AgentMcpCatalogMetrics.snapshots();
+            assertTrue(states.contains(snapshot(42)));
+            assertEquals(2, states.stream().filter(state -> !state.available() && state.failureActive()).count());
+        } finally {
+            healthy.unregister();
+            missing.unregister();
+            broken.unregister();
+        }
+    }
+
+    @Test
+    void retirementCountsUnscrapedIncrementsOnlyOnce() {
+        AtomicLong attempts = new AtomicLong(2);
+        var before = AgentMcpCatalogMetrics.totals();
+        AgentMcpCatalogMetrics source = new AgentMcpCatalogMetrics(() ->
+                new AgentMcpCatalogMetrics.Snapshot(attempts.get(), 1, 1, 0, 0, true, true, false));
+        try {
+            assertTrue(source.register());
+            AgentMcpCatalogMetrics.snapshots();
+            attempts.incrementAndGet();
+            source.unregister();
+            source.unregister();
+            assertTrue(source.register());
+            AgentMcpCatalogMetrics.snapshots();
+            assertEquals(new AgentMcpCatalogMetrics.Totals(before.attempts() + 3, before.failures() + 1, before.recoveries() + 1),
+                    AgentMcpCatalogMetrics.totals());
+        } finally {
+            source.unregister();
+        }
+    }
+
+    @Test
     void sourceBudgetIsBoundedAndReleasedOnClose() {
         List<AgentMcpCatalogMetrics> sources = new ArrayList<>();
         int registered = 0;

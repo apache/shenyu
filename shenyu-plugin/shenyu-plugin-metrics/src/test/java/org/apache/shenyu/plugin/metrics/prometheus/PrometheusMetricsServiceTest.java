@@ -56,6 +56,7 @@ public final class PrometheusMetricsServiceTest {
     
     @Test
     public void testRegistersOwnedCollectorsAcrossExporterRestarts() {
+        long previousRecoveries = AgentMcpCatalogMetrics.totals().recoveries();
         LoggingQueueMetrics metrics = new LoggingQueueMetrics(getClass(), Mode.SINGLE, () -> 2, () -> 10);
         AgentMcpCatalogMetrics catalog = new AgentMcpCatalogMetrics(() -> new AgentMcpCatalogMetrics.Snapshot(2, 1, 1, 0, 5000, true, true, false));
         PrometheusMetricsService service = new PrometheusMetricsService();
@@ -74,7 +75,7 @@ public final class PrometheusMetricsServiceTest {
             assertEquals(2.0, CollectorRegistry.defaultRegistry.getSampleValue(LabelNames.LOGGING_QUEUE_SIZE,
                     new String[]{"collector", "mode"}, new String[]{getClass().getName(), "single"}));
             assertEquals(5.0, CollectorRegistry.defaultRegistry.getSampleValue(LabelNames.AGENT_MCP_CATALOG_LAST_SUCCESS_AGE_SECONDS));
-            assertEquals(1.0, CollectorRegistry.defaultRegistry.getSampleValue(LabelNames.AGENT_MCP_CATALOG_RECOVERIES_TOTAL));
+            assertEquals(previousRecoveries + 1.0, CollectorRegistry.defaultRegistry.getSampleValue(LabelNames.AGENT_MCP_CATALOG_RECOVERIES_TOTAL));
             service.stop();
             assertNull(CollectorRegistry.defaultRegistry.getSampleValue(LabelNames.AGENT_MCP_CATALOG_LAST_SUCCESS_AGE_SECONDS));
             assertEquals(7.0, CollectorRegistry.defaultRegistry.getSampleValue("test_shared_exporter_gauge"));

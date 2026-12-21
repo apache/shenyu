@@ -46,19 +46,20 @@ class AgentMcpCatalogMetricsCollectorTest {
 
     @Test
     void exportsLiveAgeFailureAndRecoveryWithoutAnAdditionalRefresh() {
+        final var before = AgentMcpCatalogMetrics.totals();
         metrics.register();
         new AgentMcpCatalogMetricsCollector().register(registry);
         assertEquals(-1.0, sample(LabelNames.AGENT_MCP_CATALOG_LAST_SUCCESS_AGE_SECONDS));
         state.set(new Snapshot(4, 4, 0, 4, -1, true, false, true));
-        assertEquals(4.0, sample(LabelNames.AGENT_MCP_CATALOG_REFRESH_TOTAL));
-        assertEquals(4.0, sample(LabelNames.AGENT_MCP_CATALOG_FAILURES_TOTAL));
-        assertEquals(0.0, sample(LabelNames.AGENT_MCP_CATALOG_RECOVERIES_TOTAL));
+        assertEquals(before.attempts() + 4.0, sample(LabelNames.AGENT_MCP_CATALOG_REFRESH_TOTAL));
+        assertEquals(before.failures() + 4.0, sample(LabelNames.AGENT_MCP_CATALOG_FAILURES_TOTAL));
+        assertEquals((double) before.recoveries(), sample(LabelNames.AGENT_MCP_CATALOG_RECOVERIES_TOTAL));
         assertEquals(1.0, sample(LabelNames.AGENT_MCP_CATALOG_CONFIGURED));
         assertEquals(0.0, sample(LabelNames.AGENT_MCP_CATALOG_AVAILABLE));
         assertEquals(1.0, sample(LabelNames.AGENT_MCP_CATALOG_FAILURE_ACTIVE));
         assertEquals(4.0, sample(LabelNames.AGENT_MCP_CATALOG_CONSECUTIVE_FAILURES));
         state.set(new Snapshot(5, 4, 1, 0, 12500, true, true, false));
-        assertEquals(1.0, sample(LabelNames.AGENT_MCP_CATALOG_RECOVERIES_TOTAL));
+        assertEquals(before.recoveries() + 1.0, sample(LabelNames.AGENT_MCP_CATALOG_RECOVERIES_TOTAL));
         assertEquals(1.0, sample(LabelNames.AGENT_MCP_CATALOG_AVAILABLE));
         assertEquals(0.0, sample(LabelNames.AGENT_MCP_CATALOG_FAILURE_ACTIVE));
         assertEquals(0.0, sample(LabelNames.AGENT_MCP_CATALOG_CONSECUTIVE_FAILURES));
@@ -77,17 +78,23 @@ class AgentMcpCatalogMetricsCollectorTest {
 
     @Test
     void aggregatesSourcesIntoFixedSeriesWithoutLabels() {
+        final var before = AgentMcpCatalogMetrics.totals();
         AgentMcpCatalogMetrics second = new AgentMcpCatalogMetrics(() -> new Snapshot(2, 1, 1, 0, 30000, true, true, false));
         try {
             metrics.register();
             second.register();
             state.set(new Snapshot(4, 4, 0, 4, -1, true, false, true));
             new AgentMcpCatalogMetricsCollector().register(registry);
-            assertEquals(6.0, sample(LabelNames.AGENT_MCP_CATALOG_REFRESH_TOTAL));
-            assertEquals(5.0, sample(LabelNames.AGENT_MCP_CATALOG_FAILURES_TOTAL));
+            assertEquals(before.attempts() + 6.0, sample(LabelNames.AGENT_MCP_CATALOG_REFRESH_TOTAL));
+            assertEquals(before.failures() + 5.0, sample(LabelNames.AGENT_MCP_CATALOG_FAILURES_TOTAL));
             assertEquals(2.0, sample(LabelNames.AGENT_MCP_CATALOG_CONFIGURED));
             assertEquals(1.0, sample(LabelNames.AGENT_MCP_CATALOG_AVAILABLE));
             assertEquals(30.0, sample(LabelNames.AGENT_MCP_CATALOG_LAST_SUCCESS_AGE_SECONDS));
+            second.unregister();
+            assertEquals(before.attempts() + 6.0, sample(LabelNames.AGENT_MCP_CATALOG_REFRESH_TOTAL));
+            assertEquals(before.failures() + 5.0, sample(LabelNames.AGENT_MCP_CATALOG_FAILURES_TOTAL));
+            assertEquals(before.recoveries() + 1.0, sample(LabelNames.AGENT_MCP_CATALOG_RECOVERIES_TOTAL));
+            assertEquals(1.0, sample(LabelNames.AGENT_MCP_CATALOG_CONFIGURED));
             registry.metricFamilySamples().asIterator().forEachRemaining(family ->
                     family.samples.forEach(sample -> assertTrue(sample.labelNames.isEmpty())));
         } finally {

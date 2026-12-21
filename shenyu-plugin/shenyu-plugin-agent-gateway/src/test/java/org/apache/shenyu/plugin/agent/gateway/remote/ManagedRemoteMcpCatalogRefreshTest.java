@@ -22,6 +22,7 @@ import com.sun.net.httpserver.HttpServer;
 import io.modelcontextprotocol.common.McpTransportContext;
 import org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig;
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.metrics.AgentCatalogMetrics;
 import org.apache.shenyu.common.metrics.AgentMcpCatalogMetrics;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpRemoteCatalog.CatalogUnavailableException;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpResourceAdmission;
@@ -160,7 +161,9 @@ class ManagedRemoteMcpCatalogRefreshTest {
         try (Fixture fixture = new Fixture()) {
             VirtualTimeScheduler timer = VirtualTimeScheduler.create();
             AtomicInteger resolutions = new AtomicInteger();
+            List<String> workers = new CopyOnWriteArrayList<>();
             try (ManagedRemoteMcpCatalog catalog = catalog(fixture.endpoint, timer, target -> {
+                workers.add(Thread.currentThread().getName());
                 resolutions.incrementAndGet();
                 return new RemoteServerBinding.Credential(target, "fixed-test-token");
             })) {
@@ -187,6 +190,7 @@ class ManagedRemoteMcpCatalogRefreshTest {
                 await(() -> catalog.refreshTiming().nextRefreshAt() == 180000L);
                 assertEquals(Set.of(), definitions(catalog));
                 assertEquals(3, resolutions.get());
+                assertTrue(workers.stream().allMatch(name -> name.startsWith("agent-mcp-config-test")), workers::toString);
                 assertEquals(revision, catalog.diagnosticsState().revision());
             }
             assertTrue(timer.isDisposed());
@@ -207,7 +211,10 @@ class ManagedRemoteMcpCatalogRefreshTest {
                 assertEquals(1, catalog.diagnosticsState().lifecycle().references());
                 now.set(TimeUnit.MILLISECONDS.toNanos(59999));
                 assertEquals(Set.of("orders.lookup"), definitions(catalog));
+                assertTrue(AgentCatalogMetrics.snapshots().get(0).available());
                 now.set(TimeUnit.SECONDS.toNanos(60));
+                assertFalse(AgentCatalogMetrics.snapshots().get(0).available());
+                assertFalse(catalog.diagnosticsState().refresh().available());
                 assertThrows(CatalogUnavailableException.class, () -> definitions(catalog));
                 assertTrue(!catalog.diagnosticsState().refresh().available());
                 assertEquals(60000L, catalog.diagnosticsState().refresh().lastSuccessAgeMillis());

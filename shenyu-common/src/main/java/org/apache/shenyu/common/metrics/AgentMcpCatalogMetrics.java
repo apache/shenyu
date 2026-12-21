@@ -31,6 +31,12 @@ public final class AgentMcpCatalogMetrics {
 
     private static final Set<AgentMcpCatalogMetrics> REGISTERED = new HashSet<>();
 
+    private static final Snapshot UNAVAILABLE = new Snapshot(0, 0, 0, 0, -1, false, false, true);
+
+    private static Totals processTotals = new Totals(0, 0, 0);
+
+    private Totals accounted = new Totals(0, 0, 0);
+
     private final Supplier<Snapshot> source;
 
     /**
@@ -57,7 +63,44 @@ public final class AgentMcpCatalogMetrics {
     /** Remove this source when the catalog closes. */
     public void unregister() {
         synchronized (REGISTERED) {
-            REGISTERED.remove(this);
+            if (!REGISTERED.contains(this)) {
+                return;
+            }
+        }
+        // Capture increments since the last scrape without holding the registry lock across the supplier.
+        Snapshot last = read();
+        synchronized (REGISTERED) {
+            if (REGISTERED.remove(this)) {
+                account(last);
+            }
+        }
+    }
+
+    private Snapshot read() {
+        try {
+            return Objects.requireNonNullElse(source.get(), UNAVAILABLE);
+        } catch (RuntimeException ignored) {
+            return UNAVAILABLE;
+        }
+    }
+
+    // Under REGISTERED: concurrent scrapes can finish out of order. Only count unseen increments.
+    private void account(final Snapshot state) {
+        Totals next = new Totals(Math.max(accounted.attempts(), state.attempts()),
+                Math.max(accounted.failures(), state.failures()), Math.max(accounted.recoveries(), state.recoveries()));
+        processTotals = new Totals(processTotals.attempts() + (next.attempts() - accounted.attempts()),
+                processTotals.failures() + (next.failures() - accounted.failures()),
+                processTotals.recoveries() + (next.recoveries() - accounted.recoveries()));
+        accounted = next;
+    }
+
+    /**
+     * Process counters updated by snapshot collection and source removal.
+     * @return cumulative values including retired catalogs
+     */
+    public static Totals totals() {
+        synchronized (REGISTERED) {
+            return processTotals;
         }
     }
 
@@ -72,9 +115,23 @@ public final class AgentMcpCatalogMetrics {
         }
         List<Snapshot> result = new ArrayList<>();
         for (AgentMcpCatalogMetrics metrics : sources) {
-            result.add(metrics.source.get());
+            Snapshot state = metrics.read();
+            synchronized (REGISTERED) {
+                if (REGISTERED.contains(metrics)) {
+                    metrics.account(state);
+                    result.add(state);
+                }
+            }
         }
         return List.copyOf(result);
+    }
+
+    /** Process-wide remote discovery counters.
+     * @param attempts started attempts
+     * @param failures failed attempts
+     * @param recoveries successful recoveries
+     */
+    public record Totals(long attempts, long failures, long recoveries) {
     }
 
     /**

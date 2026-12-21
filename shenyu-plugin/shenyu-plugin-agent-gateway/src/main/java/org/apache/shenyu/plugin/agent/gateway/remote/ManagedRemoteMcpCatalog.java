@@ -245,7 +245,8 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
                 Diagnostics state = diagnosticsState();
                 RemoteCatalogLifecycle.Diagnostics lifecycleState = state.lifecycle();
                 return new AgentCatalogMetrics.Snapshot(
-                        !closed && !lifecycleState.closed() && lifecycleState.currentVersion() > 0,
+                        !lifecycleState.closed() && lifecycleState.currentVersion() > 0
+                                && (!state.refresh().configured() || state.refresh().available()),
                         lifecycleState.updating(),
                         lifecycleState.generations(),
                         lifecycleState.clients(),
@@ -348,7 +349,8 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
                 complete(update, null, null);
                 return Mono.empty();
             }
-            return lifecycle.withdrawAsync().then(refreshCatalog(config, () -> isCurrent(update)))
+            // Async client cleanup can complete on a transport thread. Resolve credentials on our own worker.
+            return lifecycle.withdrawAsync().then(refreshCatalog(config, () -> isCurrent(update)).subscribeOn(scheduler))
                     .doOnNext(version -> refreshSucceeded(update, config, version))
                     .onErrorResume(error -> lifecycle.withdrawAsync().then(Mono.defer(() -> {
                         refreshFailed(update, config, error);
@@ -542,6 +544,9 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     private Mono<Long> refreshCatalog(final AgentGatewayAggregationConfig config, final BooleanSupplier stillCurrent) {
         return Mono.defer(() -> {
+            if (!stillCurrent.getAsBoolean()) {
+                return Mono.empty();
+            }
             List<RemoteCatalogLifecycle.Config> targets = new ArrayList<>();
             for (AgentGatewayAggregationConfig.Server server : config.servers()) {
                 RemoteServerBinding.Config reference = new RemoteServerBinding.Config(server.name(), server.endpoint(), server.credentialRef(), server.credentialVersion());
