@@ -957,6 +957,119 @@ public final class CommonPluginDataSubscriberTest {
     }
 
     @Test
+    public void testObservedRuleSnapshotReportsRejectedRowAndContinues() {
+        final RuleData first = RuleData.builder().id("r1").selectorId("s").pluginName("divide").namespaceId("ns").sort(1).build();
+        final RuleData second = RuleData.builder().id("r2").selectorId("s").pluginName("divide").namespaceId("ns").sort(2).build();
+        doThrow(new IllegalStateException("rule failed")).when(handler).handlerRule(first);
+
+        final CompletableFuture<Void> result = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applyRuleDataSnapshot("ns", List.of(first, second)));
+
+        assertTrue(result.isCompletedExceptionally());
+        verify(handler).handlerRule(second);
+        assertEquals(List.of(first, second), baseDataCache.obtainRuleData("s"));
+    }
+
+    @Test
+    public void testObservedRuleRemovalRetainsRowUntilDeferredCleanupSucceeds() {
+        final RuleData stale = RuleData.builder().id("old").selectorId("s").pluginName("divide").namespaceId("ns").sort(1).build();
+        baseDataCache.cacheRuleData(stale);
+        final CompletableFuture<Void> first = new CompletableFuture<>();
+        final CompletableFuture<Void> second = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            InitialSyncApplication.register(first);
+            return null;
+        }).doAnswer(invocation -> {
+            InitialSyncApplication.register(second);
+            return null;
+        }).when(handler).removeRule(stale);
+
+        final CompletableFuture<Void> rejected = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applyRuleDataSnapshot("ns", List.of()));
+        assertFalse(rejected.isDone());
+        first.completeExceptionally(new IllegalStateException("deferred removal rejected"));
+        assertTrue(rejected.isCompletedExceptionally());
+        assertEquals(List.of(stale), baseDataCache.obtainRuleData("s"));
+
+        final CompletableFuture<Void> retry = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applyRuleDataSnapshot("ns", List.of()));
+        assertFalse(retry.isDone());
+        second.complete(null);
+        assertTrue(retry.isDone());
+        assertFalse(retry.isCompletedExceptionally());
+        assertNull(baseDataCache.obtainRuleData("s"));
+        verify(handler, times(2)).removeRule(stale);
+    }
+
+    @Test
+    public void testDeferredRemovalSweepsMatchCacheWhenRuleLosesPluginName() {
+        final RuleMatchCache ruleConfig = new RuleMatchCache();
+        ruleConfig.getCache().setEnabled(true);
+        commonPluginDataSubscriber = new CommonPluginDataSubscriber(List.of(handler), eventPublisher, new SelectorMatchCache(), ruleConfig);
+        final RuleData stale = RuleData.builder().id("old").selectorId("s").pluginName("divide").namespaceId("ns").sort(1).build();
+        baseDataCache.cacheRuleData(stale);
+        final CompletableFuture<Void> removal = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            InitialSyncApplication.register(removal);
+            return null;
+        }).when(handler).removeRule(stale);
+
+        final CompletableFuture<Void> result = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applyRuleDataSnapshot("ns", List.of()));
+        assertFalse(result.isDone());
+        // A match can be cached again while the stale row is still visible.
+        final MatchDataCache matches = MatchDataCache.getInstance();
+        matches.cacheRuleData("/old", RuleData.builder().id("old").selectorId("s").pluginName("divide").build(), 100, 100);
+        assertNotNull(matches.obtainRuleData("divide", "/old"));
+        stale.setPluginName(null);
+        removal.complete(null);
+
+        assertTrue(result.isDone());
+        assertFalse(result.isCompletedExceptionally());
+        assertNull(baseDataCache.obtainRuleData("s"));
+        assertNull(matches.obtainRuleData("divide", "/old"));
+    }
+
+    @Test
+    public void testLateRemovalCannotEvictReplacementWithSameId() {
+        final RuleData old = RuleData.builder().id("r").selectorId("s").pluginName("divide").namespaceId("ns").sort(1).build();
+        final RuleData replacement = RuleData.builder().id("r").selectorId("s").pluginName("divide").namespaceId("ns").sort(2).build();
+        baseDataCache.cacheRuleData(old);
+        final CompletableFuture<Void> removal = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            InitialSyncApplication.register(removal);
+            return null;
+        }).when(handler).removeRule(old);
+
+        final CompletableFuture<Void> result = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applyRuleDataSnapshot("ns", List.of()));
+        baseDataCache.cacheRuleData(replacement);
+        removal.complete(null);
+        assertTrue(result.isDone());
+        assertFalse(result.isCompletedExceptionally());
+        assertEquals(List.of(replacement), baseDataCache.obtainRuleData("s"));
+    }
+
+    @Test
+    public void testObservedSnapshotRetriesOnlyFailedRuleRemovals() {
+        final RuleData failed = RuleData.builder().id("failed").selectorId("s").pluginName("divide").namespaceId("ns").sort(1).build();
+        final RuleData removed = RuleData.builder().id("removed").selectorId("s").pluginName("divide").namespaceId("ns").sort(2).build();
+        baseDataCache.cacheRuleData(failed);
+        baseDataCache.cacheRuleData(removed);
+        doThrow(new IllegalStateException("retry")).doNothing().when(handler).removeRule(failed);
+
+        final Runnable apply = () -> commonPluginDataSubscriber.applyRuleDataSnapshot("ns", List.of());
+        assertTrue(InitialSyncApplication.observe(apply).isCompletedExceptionally());
+        assertEquals(List.of(failed), baseDataCache.obtainRuleData("s"));
+        final CompletableFuture<Void> retry = InitialSyncApplication.observe(apply);
+        assertTrue(retry.isDone());
+        assertFalse(retry.isCompletedExceptionally());
+        assertNull(baseDataCache.obtainRuleData("s"));
+        verify(handler, times(2)).removeRule(failed);
+        verify(handler).removeRule(removed);
+    }
+
+    @Test
     public void testSnapshotKeepsFailedRuleRemovalRetryable() {
         final RuleData staleRow = RuleData.builder().id("r-old").selectorId("selector-1").pluginName("divide")
                 .namespaceId("ns1").sort(1).build();
@@ -1322,6 +1435,19 @@ public final class CommonPluginDataSubscriberTest {
         commonPluginDataSubscriber.applyRuleDataSnapshot("namespace-a", List.of());
 
         assertNull(matches.obtainRuleData("divide", "/dangle"));
+    }
+
+    @Test
+    public void testObservedRemovalAcceptsRuleWithoutPluginName() {
+        final RuleData stale = RuleData.builder().id("old").selectorId("s").namespaceId("ns").sort(1).build();
+        baseDataCache.cacheRuleData(stale);
+
+        final CompletableFuture<Void> result = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applyRuleDataSnapshot("ns", List.of()));
+
+        assertTrue(result.isDone());
+        assertFalse(result.isCompletedExceptionally());
+        assertNull(baseDataCache.obtainRuleData("s"));
     }
 
     @Test
