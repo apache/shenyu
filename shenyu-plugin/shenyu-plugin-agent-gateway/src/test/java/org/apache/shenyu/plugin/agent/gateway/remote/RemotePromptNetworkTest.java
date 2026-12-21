@@ -369,11 +369,11 @@ class RemotePromptNetworkTest {
             disabled.setConfig("{}");
             catalog.accept(disabled);
             first.release.countDown();
-            await().atMost(WAIT).untilAsserted(() -> assertTrue(promptNames(catalog).isEmpty()));
+            assertThrows(CatalogUnavailableException.class, () -> promptNames(catalog));
             assertEquals(0L, catalog.refreshTiming().nextRefreshAt());
             final long discoveries = first.wires.stream().filter(wire -> "prompts/list".equals(wire.method())).count();
             timer.advanceTimeBy(Duration.ofHours(1));
-            assertTrue(promptNames(catalog).isEmpty());
+            assertThrows(CatalogUnavailableException.class, () -> promptNames(catalog));
             assertEquals(discoveries, first.wires.stream().filter(wire -> "prompts/list".equals(wire.method())).count());
             await().atMost(WAIT).until(() -> catalog.diagnosticsState().lifecycle().clients() == 0);
         }
@@ -393,8 +393,9 @@ class RemotePromptNetworkTest {
 
     private ManagedRemoteMcpCatalog catalog(final Fixture first, final Fixture second, final boolean prompts) {
         return new ManagedRemoteMcpCatalog(Set.of(first.endpoint(), second.endpoint()), Set.of(),
-                reference -> new RemoteServerBinding.Credential(reference, "prompts-service"),
-                admission(), false, prompts);
+                reference -> new RemoteServerBinding.Credential(reference, "prompts-service"), false, prompts,
+                Schedulers.newBoundedElastic(1, 16, "agent-mcp-prompt-test"), Schedulers.newSingle("agent-mcp-prompt-timer"),
+                System::nanoTime, admission());
     }
 
     private String config(final Fixture first, final Fixture second) {

@@ -20,23 +20,22 @@ package org.apache.shenyu.plugin.agent.gateway.remote;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.modelcontextprotocol.common.McpTransportContext;
+import org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig;
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.metrics.AgentCatalogMetrics;
 import org.apache.shenyu.common.metrics.AgentMcpCatalogMetrics;
-import org.apache.shenyu.common.metrics.AgentAdmissionMetrics;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpRemoteCatalog.CatalogUnavailableException;
+import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpResourceAdmission;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Mono;
-import reactor.core.scheduler.Schedulers;
 import reactor.core.publisher.Sinks;
+import reactor.core.scheduler.Schedulers;
 import reactor.test.scheduler.VirtualTimeScheduler;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -53,6 +52,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -61,43 +61,6 @@ class ManagedRemoteMcpCatalogRefreshTest {
     private static final Duration WAIT = Duration.ofSeconds(5);
 
     private static final URI UNREACHABLE = URI.create("https://192.0.2.10:443/mcp");
-
-    private static final HttpClient CLIENT = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(30)).build();
-
-    @Test
-    void identicalServerUpdateKeepsPublishedToolsAvailableWhilePreparingReplacement() throws Exception {
-        try (Fixture fixture = new Fixture()) {
-            final CountDownLatch resolving = new CountDownLatch(1);
-            final CountDownLatch release = new CountDownLatch(1);
-            AtomicInteger resolutions = new AtomicInteger();
-            try (ManagedRemoteMcpCatalog catalog = catalog(fixture.endpoint, VirtualTimeScheduler.create(), target -> {
-                if (resolutions.incrementAndGet() == 2) {
-                    resolving.countDown();
-                    assertTrue(Mono.fromCallable(() -> release.await(5, TimeUnit.SECONDS)).block());
-                }
-                return new RemoteServerBinding.Credential(target, "fixed-test-token");
-            })) {
-                String source = config(fixture.endpoint, "v1");
-                catalog.reload(source).block(WAIT);
-                fixture.tool.set("replacement");
-                catalog.accept(event(true, source));
-                assertAvailableDuringResolution(catalog, resolving, release);
-                await(() -> definitions(catalog).equals(Set.of("orders.replacement")));
-            } finally {
-                release.countDown();
-            }
-        }
-    }
-
-    private static void assertAvailableDuringResolution(final ManagedRemoteMcpCatalog catalog, final CountDownLatch resolving,
-                                                        final CountDownLatch release) throws InterruptedException {
-        try {
-            assertTrue(resolving.await(5, TimeUnit.SECONDS));
-            assertEquals(Set.of("orders.lookup"), definitions(catalog));
-        } finally {
-            release.countDown();
-        }
-    }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -139,11 +102,68 @@ class ManagedRemoteMcpCatalogRefreshTest {
     }
 
     @Test
+    void pollingAndCatalogClosePreserveApplicationAdmissionController() throws Exception {
+        AgentGatewayAdmissionConfig limits = new AgentGatewayAdmissionConfig(8, 4, 1, 1, 2, 1);
+        try (Fixture fixture = new Fixture();
+                var admission = AgentMcpResourceAdmission.create(limits)) {
+            VirtualTimeScheduler timer = VirtualTimeScheduler.create();
+            Sinks.One<String> release = Sinks.one();
+            try (ManagedRemoteMcpCatalog catalog = new ManagedRemoteMcpCatalog(Set.of(fixture.endpoint), Set.of(),
+                    target -> new RemoteServerBinding.Credential(target, "fixed-test-token"), false,
+                    Schedulers.newBoundedElastic(1, 16, "agent-mcp-admission-refresh-test"), timer,
+                    () -> timer.now(TimeUnit.NANOSECONDS), admission)) {
+                catalog.reload(config(fixture.endpoint, "v1")).block(WAIT);
+                assertEquals(limits, catalog.admissionConfig());
+                Instant deadline = Instant.now().plusSeconds(30);
+                final var active = admission.withLocal(deadline, release.asMono()).toFuture();
+                final var queued = admission.withLocal(deadline, Mono.just("queued")).toFuture();
+                assertFalse(queued.isDone());
+                timer.advanceTimeBy(Duration.ofSeconds(60));
+                await(() -> catalog.refreshTiming().nextRefreshAt() == 120000L);
+                assertEquals(limits, admission.config());
+                assertFalse(queued.isDone());
+                release.tryEmitValue("active");
+                assertEquals("active", active.get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+                assertEquals("queued", queued.get(WAIT.toMillis(), TimeUnit.MILLISECONDS));
+            } finally {
+                release.tryEmitValue("active");
+            }
+            assertEquals("active", admission.withLocal(Instant.now().plus(WAIT), Mono.just("active")).block(WAIT));
+        }
+    }
+
+    @Test
+    void pollingPublishesReplacementAfterEndpointCleanupFails() throws Exception {
+        VirtualTimeScheduler timer = VirtualTimeScheduler.create();
+        try (Fixture fixture = new Fixture();
+                ManagedRemoteMcpCatalog catalog = catalog(fixture.endpoint, timer,
+                        target -> new RemoteServerBinding.Credential(target, "fixed-test-token"))) {
+            fixture.sessionId.set("test-session");
+            catalog.reload(config(fixture.endpoint, "v1")).block(WAIT);
+            fixture.deleteStatus.set(500);
+            fixture.tool.set("replacement");
+            try {
+                timer.advanceTimeBy(Duration.ofSeconds(60));
+                await(() -> catalog.refreshTiming().nextRefreshAt() == 120000L);
+                assertFalse(catalog.diagnosticsState().lifecycle().cleanupFailures().isEmpty());
+                catalog.withSnapshot(snapshot -> {
+                    assertEquals(Set.of("orders.replacement"), snapshot.definitions().keySet());
+                    return Mono.just(new ObjectMapper().createObjectNode());
+                }).block(WAIT);
+            } finally {
+                fixture.deleteStatus.set(204);
+            }
+        }
+    }
+
+    @Test
     void pollingDiscoversChangedAndRemovedToolsWithoutChangingConfigRevision() throws Exception {
         try (Fixture fixture = new Fixture()) {
             VirtualTimeScheduler timer = VirtualTimeScheduler.create();
             AtomicInteger resolutions = new AtomicInteger();
+            List<String> workers = new CopyOnWriteArrayList<>();
             try (ManagedRemoteMcpCatalog catalog = catalog(fixture.endpoint, timer, target -> {
+                workers.add(Thread.currentThread().getName());
                 resolutions.incrementAndGet();
                 return new RemoteServerBinding.Credential(target, "fixed-test-token");
             })) {
@@ -170,6 +190,7 @@ class ManagedRemoteMcpCatalogRefreshTest {
                 await(() -> catalog.refreshTiming().nextRefreshAt() == 180000L);
                 assertEquals(Set.of(), definitions(catalog));
                 assertEquals(3, resolutions.get());
+                assertTrue(workers.stream().allMatch(name -> name.startsWith("agent-mcp-config-test")), workers::toString);
                 assertEquals(revision, catalog.diagnosticsState().revision());
             }
             assertTrue(timer.isDisposed());
@@ -190,7 +211,10 @@ class ManagedRemoteMcpCatalogRefreshTest {
                 assertEquals(1, catalog.diagnosticsState().lifecycle().references());
                 now.set(TimeUnit.MILLISECONDS.toNanos(59999));
                 assertEquals(Set.of("orders.lookup"), definitions(catalog));
+                assertTrue(AgentCatalogMetrics.snapshots().get(0).available());
                 now.set(TimeUnit.SECONDS.toNanos(60));
+                assertFalse(AgentCatalogMetrics.snapshots().get(0).available());
+                assertFalse(catalog.diagnosticsState().refresh().available());
                 assertThrows(CatalogUnavailableException.class, () -> definitions(catalog));
                 assertTrue(!catalog.diagnosticsState().refresh().available());
                 assertEquals(60000L, catalog.diagnosticsState().refresh().lastSuccessAgeMillis());
@@ -211,13 +235,11 @@ class ManagedRemoteMcpCatalogRefreshTest {
         var worker = Schedulers.newBoundedElastic(1, 16, "agent-mcp-construction-test");
         VirtualTimeScheduler timer = VirtualTimeScheduler.create();
         final int sources = AgentMcpCatalogMetrics.snapshots().size();
-        final int admissionSources = AgentAdmissionMetrics.snapshots().size();
         assertThrows(IllegalArgumentException.class, () -> new ManagedRemoteMcpCatalog(Set.of(URI.create("https://example.com:443/mcp")),
                 Set.of(), target -> new RemoteServerBinding.Credential(target, "unused"), worker, timer));
         assertTrue(worker.isDisposed());
         assertTrue(timer.isDisposed());
         assertEquals(sources, AgentMcpCatalogMetrics.snapshots().size());
-        assertEquals(admissionSources, AgentAdmissionMetrics.snapshots().size());
     }
 
     @Test
@@ -316,27 +338,6 @@ class ManagedRemoteMcpCatalogRefreshTest {
     }
 
     @Test
-    void quarantinedEndpointDoesNotStopFutureDirectoryRefreshes() throws Exception {
-        try (Fixture fixture = new Fixture()) {
-            VirtualTimeScheduler timer = VirtualTimeScheduler.create();
-            fixture.sessionCounter.set(0);
-            try (ManagedRemoteMcpCatalog catalog = catalog(fixture.endpoint, timer,
-                    target -> new RemoteServerBinding.Credential(target, "fixed-test-token"))) {
-                catalog.reload(config(fixture.endpoint, "v1")).block(WAIT);
-                fixture.failedDeletes.set(2);
-                timer.advanceTimeBy(Duration.ofSeconds(60));
-                await(() -> !catalog.diagnosticsState().lifecycle().cleanupFailures().isEmpty());
-                await(() -> catalog.refreshTiming().nextRefreshAt() == 120000L);
-                fixture.tool.set("replacement");
-                timer.advanceTimeBy(Duration.ofSeconds(60));
-                await(() -> catalog.refreshTiming().nextRefreshAt() == 180000L);
-                assertEquals(Set.of("orders.replacement"), definitions(catalog));
-                assertEquals(3, fixture.sessionCounter.get());
-            }
-        }
-    }
-
-    @Test
     void credentialRecoveryResolvesRotatedCredentialAfterCooldown() throws Exception {
         try (Fixture fixture = new Fixture()) {
             VirtualTimeScheduler timer = VirtualTimeScheduler.create();
@@ -390,7 +391,6 @@ class ManagedRemoteMcpCatalogRefreshTest {
                 waiting.set(true);
                 timer.advanceTimeBy(Duration.ofSeconds(60));
                 assertTrue(entered.await(5, TimeUnit.SECONDS));
-                assertEquals(0, catalog.diagnosticsState().lifecycle().clients());
                 assertThrows(CatalogUnavailableException.class, () -> definitions(catalog));
                 assertTrue(!catalog.diagnosticsState().refresh().available());
                 assertEquals(0, catalog.diagnosticsState().lifecycle().clients());
@@ -450,8 +450,9 @@ class ManagedRemoteMcpCatalogRefreshTest {
                 assertTrue(timer.isDisposed());
             } else {
                 catalog.accept(event(false, "{}"));
-                await(() -> catalog.diagnosticsState().lifecycle().currentVersion() > 1L);
+                assertEquals(0L, catalog.diagnosticsState().lifecycle().currentVersion());
                 timer.advanceTimeBy(Duration.ofHours(1));
+                assertThrows(CatalogUnavailableException.class, () -> definitions(catalog));
             }
             assertEquals(0L, catalog.refreshTiming().nextRefreshAt());
             assertEquals(1, resolutions.get());
@@ -461,7 +462,7 @@ class ManagedRemoteMcpCatalogRefreshTest {
     }
 
     @Test
-    void replacementCancelsOldTimerAndMalformedConfigPreservesRecovery() throws Exception {
+    void replacementCancelsOldTimerAndMalformedConfigStopsRecovery() throws Exception {
         VirtualTimeScheduler timer = VirtualTimeScheduler.create();
         List<String> versions = new CopyOnWriteArrayList<>();
         try (ManagedRemoteMcpCatalog catalog = catalog(UNREACHABLE, timer, target -> {
@@ -477,10 +478,9 @@ class ManagedRemoteMcpCatalogRefreshTest {
             assertEquals(List.of("v1", "v2", "v2"), versions);
             catalog.accept(event(true, "[]"));
             await(() -> "IllegalArgumentException".equals(catalog.diagnosticsState().lastFailure()));
-            assertEquals(120000L, catalog.refreshTiming().nextRefreshAt());
-            timer.advanceTimeBy(Duration.ofSeconds(60));
-            await(() -> versions.size() == 4 && catalog.refreshTiming().nextRefreshAt() == 180000L);
-            assertEquals(List.of("v1", "v2", "v2", "v2"), versions);
+            timer.advanceTimeBy(Duration.ofHours(1));
+            assertEquals(3, versions.size());
+            assertEquals(0L, catalog.refreshTiming().nextRefreshAt());
         }
     }
 
@@ -516,6 +516,22 @@ class ManagedRemoteMcpCatalogRefreshTest {
     }
 
     @Test
+    void invalidReplacementPreservesOnlyTheUnexpiredSnapshot() throws Exception {
+        VirtualTimeScheduler timer = VirtualTimeScheduler.create();
+        try (Fixture fixture = new Fixture();
+                ManagedRemoteMcpCatalog catalog = catalog(fixture.endpoint, timer,
+                        target -> new RemoteServerBinding.Credential(target, "fixed-test-token"))) {
+            catalog.reload(config(fixture.endpoint, "v1")).block(WAIT);
+            timer.advanceTimeBy(Duration.ofSeconds(30));
+            assertThrows(IllegalArgumentException.class, () -> catalog.reload("[]").block(WAIT));
+            assertEquals(Set.of("orders.lookup"), definitions(catalog));
+            assertEquals(0L, catalog.refreshTiming().nextRefreshAt());
+            timer.advanceTimeBy(Duration.ofSeconds(30));
+            assertThrows(CatalogUnavailableException.class, () -> definitions(catalog));
+        }
+    }
+
+    @Test
     void manualReloadReportsInvalidConfigAndRejectsWorkAfterClose() {
         VirtualTimeScheduler timer = VirtualTimeScheduler.create();
         ManagedRemoteMcpCatalog catalog = catalog(UNREACHABLE, timer, target -> {
@@ -528,36 +544,6 @@ class ManagedRemoteMcpCatalogRefreshTest {
             catalog.closeAsync().block(WAIT);
         }
         assertThrows(CatalogUnavailableException.class, () -> catalog.reload("{}").block(WAIT));
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void invalidReplacementRetainsPublishedCatalogAndPolling(final boolean manual) throws Exception {
-        try (Fixture fixture = new Fixture()) {
-            VirtualTimeScheduler timer = VirtualTimeScheduler.create();
-            AtomicInteger resolutions = new AtomicInteger();
-            try (ManagedRemoteMcpCatalog catalog = catalog(fixture.endpoint, timer, target -> {
-                resolutions.incrementAndGet();
-                return new RemoteServerBinding.Credential(target, "fixed-test-token");
-            })) {
-                catalog.reload(config(fixture.endpoint, "v1")).block(WAIT);
-                final long version = catalog.diagnosticsState().lifecycle().currentVersion();
-                final long nextRefresh = catalog.refreshTiming().nextRefreshAt();
-                final Set<String> tools = definitions(catalog);
-                if (manual) {
-                    assertThrows(IllegalArgumentException.class, () -> catalog.reload("[]").block(WAIT));
-                } else {
-                    catalog.accept(event(true, "[]"));
-                }
-                assertEquals(version, catalog.diagnosticsState().lifecycle().currentVersion());
-                assertEquals(nextRefresh, catalog.refreshTiming().nextRefreshAt());
-                assertEquals(tools, definitions(catalog));
-                assertEquals(1, resolutions.get());
-                assertTrue(nextRefresh > 0L);
-                timer.advanceTimeBy(Duration.ofMillis(nextRefresh));
-                await(() -> resolutions.get() == 2);
-            }
-        }
     }
 
     @ParameterizedTest
@@ -611,7 +597,11 @@ class ManagedRemoteMcpCatalogRefreshTest {
     }
 
     private static void await(final BooleanSupplier condition) throws InterruptedException {
-        org.awaitility.Awaitility.await().atMost(WAIT).until(condition::getAsBoolean);
+        long deadline = System.nanoTime() + WAIT.toNanos();
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertTrue(condition.getAsBoolean());
     }
 
     private static final class Fixture implements AutoCloseable {
@@ -624,9 +614,9 @@ class ManagedRemoteMcpCatalogRefreshTest {
 
         private final AtomicInteger status = new AtomicInteger(200);
 
-        private final AtomicInteger sessionCounter = new AtomicInteger(-1);
+        private final AtomicInteger deleteStatus = new AtomicInteger(204);
 
-        private final AtomicInteger failedDeletes = new AtomicInteger();
+        private final AtomicReference<String> sessionId = new AtomicReference<>();
 
         private final AtomicReference<String> tool = new AtomicReference<>("lookup");
 
@@ -640,15 +630,10 @@ class ManagedRemoteMcpCatalogRefreshTest {
 
         private Fixture() throws Exception {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            server.createContext("/ready", exchange -> {
-                try (exchange) {
-                    exchange.sendResponseHeaders(204, -1);
-                }
-            });
             server.createContext("/mcp", exchange -> {
                 try {
                     if ("DELETE".equals(exchange.getRequestMethod())) {
-                        exchange.sendResponseHeaders(failedDeletes.getAndUpdate(count -> Math.max(0, count - 1)) > 0 ? 503 : 204, -1);
+                        exchange.sendResponseHeaders(deleteStatus.get(), -1);
                         return;
                     }
                     if (status.get() != 200 || !authorization.get().equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
@@ -662,8 +647,9 @@ class ManagedRemoteMcpCatalogRefreshTest {
                     }
                     var result = json.createObjectNode();
                     if ("initialize".equals(request.path("method").asText())) {
-                        if (sessionCounter.get() >= 0) {
-                            exchange.getResponseHeaders().set("MCP-Session-Id", "refresh-" + sessionCounter.incrementAndGet());
+                        String session = sessionId.get();
+                        if (Objects.nonNull(session)) {
+                            exchange.getResponseHeaders().set("MCP-Session-Id", session);
                         }
                         result.put("protocolVersion", "2025-06-18");
                         var capabilities = result.putObject("capabilities");
@@ -704,22 +690,13 @@ class ManagedRemoteMcpCatalogRefreshTest {
             });
             server.start();
             endpoint = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/mcp");
+            var reference = new RemoteServerBinding.Config("orders", endpoint, "service/orders", "v1");
+            var warmup = RemoteServerBinding.resolve(reference, Set.of(endpoint), target -> new RemoteServerBinding.Credential(target, "fixed-test-token")).newClient();
             try {
-                // Prepare HTTP before the existing MCP bootstrap starts its fixed production budget.
-                HttpRequest ready = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/ready"))
-                        .timeout(Duration.ofSeconds(30)).GET().build();
-                assertEquals(204, CLIENT.send(ready, HttpResponse.BodyHandlers.discarding()).statusCode());
-                var reference = new RemoteServerBinding.Config("orders", endpoint, "service/orders", "v1");
-                var warmup = RemoteServerBinding.resolve(reference, Set.of(endpoint), target -> new RemoteServerBinding.Credential(target, "fixed-test-token")).newClient();
-                try {
-                    warmup.initialize().then(warmup.listTools(null)).contextWrite(context -> context.put(McpTransportContext.KEY,
-                            McpTransportContext.create(Map.of("deadline", Instant.now().plusSeconds(30))))).block(Duration.ofSeconds(30));
-                } finally {
-                    warmup.closeGracefully().block(WAIT);
-                }
-            } catch (Exception | AssertionError error) {
-                server.stop(0);
-                throw error;
+                warmup.initialize().then(warmup.listTools(null)).contextWrite(context -> context.put(McpTransportContext.KEY,
+                        McpTransportContext.create(Map.of("deadline", Instant.now().plusSeconds(30))))).block(Duration.ofSeconds(30));
+            } finally {
+                warmup.closeGracefully().block(WAIT);
             }
         }
 

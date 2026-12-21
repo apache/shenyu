@@ -64,10 +64,9 @@ denied access without invoking the provider.
 The gateway advertises `prompts` only when the matched rule configures prompts. It does not advertise `listChanged` or implement a GET notification stream. `prompts/list` returns one complete authorized list; an incoming cursor is rejected explicitly. Upstream paging completes before publication. Polling, outage recovery, hard snapshot expiry and configuration removal use #7952/#8143's shared complete-generation lifecycle. Failed refresh withdraws remote access; recovery never retries `prompts/get` or restores revoked identity grants.
 
 An invalid original prompt identifier is omitted without withdrawing valid tools.
-For unchanged server/credential bindings, a still-fresh published generation keeps
-serving while its replacement is prepared. Removal, disablement, changed
-credentials and invalid configuration still withdraw access immediately; stale
-snapshots remain unavailable under the shared freshness policy.
+A validated replacement withdraws the previous generation before resolving
+credentials. Removal and disablement withdraw access immediately. A rejected
+configuration cannot extend the original freshness deadline.
 
 Missing authentication is 401, an ungranted get is 403 / JSON-RPC `-32002`, invalid arguments/mirrored headers/cursors are 400, rejected capacity is 429, and an elapsed deadline is 504. Invalid prompt results fail with 502; empty/provider failures or namespace/configuration inconsistencies fail closed with a sanitized 5xx JSON-RPC error. Private provider messages, credentials and argument values are not included in errors.
 
@@ -87,8 +86,7 @@ They cover local and paged remote list/get, all four gateway/upstream JSON/SSE
 combinations, authentication, missing arguments and permission revocation.
 See the module README's official-client reproduction instructions, including
 the external test-only installation and `shenyu.test.mcp.client.root` property.
-These cases do not replace reconciliation with the accepted #8095/#8143
-prerequisite interfaces; that remains a condition for stabilizing this draft.
+The tests use the shared admission and catalog lifecycle from #8095 and #8143.
 
 ```shell
 ./mvnw -B -ntp -pl shenyu-spring-boot-starter/shenyu-spring-boot-starter-plugin/shenyu-spring-boot-starter-plugin-agent-gateway -am test -Dtest=AgentPromptRegistryTest,RemotePromptDirectoryTest,AgentMcpPromptIntegrationTest,RemotePromptNetworkTest,KeyAuthMcpPromptHttpTest -Dsurefire.failIfNoSpecifiedTests=false -DskipRemoteResources=true

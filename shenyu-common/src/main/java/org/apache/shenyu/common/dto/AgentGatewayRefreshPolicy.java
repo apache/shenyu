@@ -44,31 +44,20 @@ public record AgentGatewayRefreshPolicy(
     private static final int DEFAULT_MAX_RETRIES = 3;
 
     public AgentGatewayRefreshPolicy {
-        validateRequiredTimings(refreshInterval, initialBackoff, maxBackoff);
-        validateRefreshInterval(refreshInterval);
-        validateBackoff(refreshInterval, initialBackoff, maxBackoff);
-        validateRetryBudget(maxRetries);
-    }
-
-    private static void validateRequiredTimings(final Duration refreshInterval, final Duration initialBackoff, final Duration maxBackoff) {
-        if (Objects.isNull(refreshInterval) || Objects.isNull(initialBackoff) || Objects.isNull(maxBackoff)) {
+        if (Objects.isNull(refreshInterval)
+                || Objects.isNull(initialBackoff)
+                || Objects.isNull(maxBackoff)) {
             throw new IllegalArgumentException("Missing refresh timing policy");
         }
-    }
-
-    private static void validateRefreshInterval(final Duration refreshInterval) {
-        if (refreshInterval.compareTo(MIN_REFRESH_INTERVAL) < 0 || refreshInterval.compareTo(MAX_REFRESH_INTERVAL) > 0) {
+        if (refreshInterval.compareTo(MIN_REFRESH_INTERVAL) < 0
+                || refreshInterval.compareTo(MAX_REFRESH_INTERVAL) > 0) {
             throw new IllegalArgumentException("Invalid refresh interval");
         }
-    }
-
-    private static void validateBackoff(final Duration refreshInterval, final Duration initialBackoff, final Duration maxBackoff) {
-        if (initialBackoff.compareTo(MIN_BACKOFF) < 0 || maxBackoff.compareTo(initialBackoff) < 0 || maxBackoff.compareTo(refreshInterval) > 0) {
+        if (initialBackoff.compareTo(MIN_BACKOFF) < 0
+                || maxBackoff.compareTo(initialBackoff) < 0
+                || maxBackoff.compareTo(refreshInterval) > 0) {
             throw new IllegalArgumentException("Invalid refresh backoff");
         }
-    }
-
-    private static void validateRetryBudget(final int maxRetries) {
         if (maxRetries < 0 || maxRetries > MAX_RETRIES) {
             throw new IllegalArgumentException("Invalid refresh retry budget");
         }
@@ -98,10 +87,7 @@ public record AgentGatewayRefreshPolicy(
         if (consecutiveFailures == 0 || consecutiveFailures > maxRetries) {
             return refreshInterval;
         }
-        return exponentialBackoff(consecutiveFailures);
-    }
 
-    private Duration exponentialBackoff(final int consecutiveFailures) {
         Duration delay = initialBackoff;
         for (int failure = 1; failure < consecutiveFailures; failure++) {
             delay = delay.multipliedBy(2);

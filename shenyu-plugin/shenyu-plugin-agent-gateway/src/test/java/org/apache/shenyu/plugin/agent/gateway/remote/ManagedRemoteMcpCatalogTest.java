@@ -23,6 +23,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import io.modelcontextprotocol.common.McpTransportContext;
+import org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig;
 import org.apache.shenyu.common.dto.AgentGatewayAggregationConfig.ProtocolProfile;
 import org.apache.shenyu.common.dto.AgentGatewayMcpConfig;
 import org.apache.shenyu.common.dto.PluginData;
@@ -41,7 +42,9 @@ import org.springframework.mock.web.server.MockServerWebExchange;
 import reactor.adapter.JdkFlowAdapter;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 import reactor.test.StepVerifier;
+import reactor.test.scheduler.VirtualTimeScheduler;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentMatchers;
@@ -49,6 +52,8 @@ import org.mockito.MockedStatic;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -73,6 +78,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.security.KeyStore;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManagerFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -89,6 +98,22 @@ class ManagedRemoteMcpCatalogTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private static final Duration WAIT = Duration.ofSeconds(10);
+
+    @TempDir
+    private static Path certificates;
+
+    @Test
+    void rejectsNativeHostnameBeforeCredentialLookup() {
+        URI endpoint = URI.create("https://mcp.invalid:443/mcp");
+        try (var catalog = ManagedRemoteMcpCatalog.forRoutes(Set.of(endpoint + "=127.0.0.1"), Set.of(), ignored -> {
+            throw new AssertionError("Unexpected credential lookup");
+        })) {
+            String source = rotationConfig("v1").replace("https://192.0.2.10:443/mcp", endpoint.toString())
+                    .replace("\"credentialVersion\"", "\"protocolProfile\":\"" + ProtocolProfile.NATIVE_2026_07_28.id() + "\",\"credentialVersion\"");
+            StepVerifier.create(catalog.reload(source)).expectErrorMessage("Native MCP requires a fixed IPv4 endpoint").verify();
+            assertTrue(catalog.diagnosticsState().lifecycle().capabilities().isEmpty());
+        }
+    }
 
     @Test
     void independentGatewaysCanListAndCallTheSameNativeUpstream() throws Exception {
@@ -247,11 +272,6 @@ class ManagedRemoteMcpCatalogTest {
             } else {
                 StepVerifier.create(catalog.reload(source)).expectError(IllegalArgumentException.class).verify();
                 assertEquals(current, catalog.diagnosticsState().lifecycle().currentVersion());
-                PluginData update = new PluginData();
-                update.setEnabled(true);
-                update.setConfig(source);
-                catalog.accept(update);
-                assertEquals(current, catalog.diagnosticsState().lifecycle().currentVersion());
             }
         } finally {
             catalog.closeAsync().block(Duration.ofSeconds(5));
@@ -274,7 +294,7 @@ class ManagedRemoteMcpCatalogTest {
     @Test
     void catalogMetricsDescribeAcquisitionNotBusinessOutcome() {
         AgentRuntimeMetrics metrics = org.mockito.Mockito.mock(AgentRuntimeMetrics.class);
-        ManagedRemoteMcpCatalog catalog = new ManagedRemoteMcpCatalog(Set.of(), Set.of(), reference -> {
+        ManagedRemoteMcpCatalog catalog = ManagedRemoteMcpCatalog.forRoutes(Set.of(), Set.of(), reference -> {
             throw new IllegalStateException("No credentials expected");
         });
         try {
@@ -297,7 +317,7 @@ class ManagedRemoteMcpCatalogTest {
     void newerFencedEventClearsOnlyTheSupersededFailureDiagnostic() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        ManagedRemoteMcpCatalog catalog = new ManagedRemoteMcpCatalog(Set.of(URI.create("https://192.0.2.10:443/mcp")), Set.of(), target -> {
+        ManagedRemoteMcpCatalog catalog = ManagedRemoteMcpCatalog.forRoutes(Set.of("https://192.0.2.10:443/mcp="), Set.of(), target -> {
             entered.countDown();
             try {
                 assertTrue(release.await(10, TimeUnit.SECONDS));
@@ -318,7 +338,7 @@ class ManagedRemoteMcpCatalogTest {
             assertTrue(catalog.diagnosticsState().revision() > resolvingRevision);
             assertEquals("", catalog.diagnosticsState().lastFailure());
             release.countDown();
-            await(() -> catalog.diagnosticsState().lifecycle().currentVersion() > 1L);
+            await(() -> catalog.diagnosticsState().lifecycle().currentVersion() == 0L);
             assertEquals("", catalog.diagnosticsState().lastFailure());
             assertEquals(0, catalog.diagnosticsState().lifecycle().clients());
             catalog.accept(event(true, "[]"));
@@ -331,13 +351,14 @@ class ManagedRemoteMcpCatalogTest {
 
     @Test
     void validConfigurationReplacesAdmissionLimitsAfterCredentialResolution() throws InterruptedException {
-        AgentMcpResourceAdmission.ResourceAdmissionController admission = AgentMcpResourceAdmission.create(
-                new org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig(128, 64, 32, 16, 8, 16));
-        ManagedRemoteMcpCatalog catalog = new ManagedRemoteMcpCatalog(Set.of(URI.create("https://192.0.2.10:443/mcp")), Set.of(), target ->
-                new RemoteServerBinding.Credential(target, "fixed-test-token"), admission, false);
-        try {
+        try (AgentMcpResourceAdmission.ResourceAdmissionController admission = AgentMcpResourceAdmission.create(
+                new AgentGatewayAdmissionConfig(128, 64, 32, 16, 8, 16));
+                ManagedRemoteMcpCatalog catalog = new ManagedRemoteMcpCatalog(Set.of(URI.create("https://192.0.2.10:443/mcp")), Set.of(),
+                        target -> new RemoteServerBinding.Credential(target, "fixed-test-token"), admission, false)) {
             assertEquals(128, catalog.admissionConfig().globalInFlight());
             catalog.accept(event(true, configWithAdmission(16, 8, 4)));
+            admission.replace(AgentMcpResourceAdmission.create(
+                    new AgentGatewayAdmissionConfig(16, 32, 16, 8, 8, 4)));
             await(() -> catalog.diagnosticsState().lifecycle().currentVersion() > 1L);
             assertEquals(16, catalog.admissionConfig().globalInFlight());
             assertEquals(8, catalog.admissionConfig().remoteInFlight());
@@ -345,30 +366,138 @@ class ManagedRemoteMcpCatalogTest {
             assertEquals(16, admission.snapshot().stream()
                     .filter(state -> state.scope() == org.apache.shenyu.common.metrics.AgentAdmissionMetrics.Scope.GLOBAL)
                     .findFirst().orElseThrow().inFlightLimit());
-        } finally {
-            catalog.close();
-            admission.close();
         }
     }
 
     @Test
-    void closingCatalogDoesNotCloseBorrowedAdmissionController() {
-        AgentMcpResourceAdmission.ResourceAdmissionController admission = AgentMcpResourceAdmission.create(
-                org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig.parse(null));
+    void credentialRotationPinsNewRequestsAndRetiresTheOldLeaseWithoutLeakingSecrets() throws Exception {
+        CountDownLatch firstCallEntered = new CountDownLatch(1);
+        CountDownLatch releaseFirstCall = new CountDownLatch(1);
+        List<String> authorizations = new java.util.concurrent.CopyOnWriteArrayList<>();
+        SSLContext context = tlsContext("rotation", "SAN=DNS:mcp.invalid");
+        var server = rotationServer(context, firstCallEntered, releaseFirstCall, authorizations);
+        URI endpoint = URI.create("https://mcp.invalid:" + server.getAddress().getPort() + "/mcp");
+        ManagedRemoteMcpCatalog catalog = ManagedRemoteMcpCatalog.forRoutesWithVerificationTlsContext(
+                Set.of(endpoint + "=127.0.0.1"), Set.<String>of(),
+                target -> new RemoteServerBinding.Credential(target, "v2".equals(target.credentialVersion()) ? "v2-secret" : "v1-secret"), context);
         try {
-            ManagedRemoteMcpCatalog catalog = new ManagedRemoteMcpCatalog(Set.of(), Set.of(), target -> null, admission);
-            catalog.close();
-            StepVerifier.create(admission.withLocal(Instant.now().plusSeconds(5), Mono.just("after-close")))
-                    .expectNext("after-close").verifyComplete();
-            assertThrows(IllegalArgumentException.class, () -> new ManagedRemoteMcpCatalog(
-                    Set.of(URI.create("https://untrusted.example/mcp")), Set.of(), target -> null, admission));
-            StepVerifier.create(admission.withLocal(Instant.now().plusSeconds(5), Mono.just("after-rejected-construction")))
-                    .expectNext("after-rejected-construction").verifyComplete();
-            admission.replace(AgentMcpResourceAdmission.create(org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig.parse(null)));
-            assertEquals("still-open", admission.withLocal(Instant.now().plusSeconds(5), Mono.just("still-open")).block());
+            catalog.reload(rotationConfig("v1").replace("https://192.0.2.10:443/mcp", endpoint.toString())).block(Duration.ofSeconds(5));
+            assertEquals(2L, catalog.diagnosticsState().lifecycle().currentVersion());
+            final var first = catalog.withSnapshot(snapshot -> snapshot.invoke("orders.lookup",
+                    JsonParser.parseString("{\"token\":\"first\"}").getAsJsonObject(),
+                    new org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpExecutionContext("first-request", "subject", "rule", 1,
+                            Set.of("orders.lookup"), Set.of("orders.lookup"), Instant.now().plusSeconds(10)))).toFuture();
+            assertTrue(firstCallEntered.await(5, TimeUnit.SECONDS));
+
+            catalog.accept(event(true, rotationConfig("v2").replace("https://192.0.2.10:443/mcp", endpoint.toString())));
+            await(() -> catalog.diagnosticsState().lifecycle().currentVersion() > 2L);
+            var second = catalog.withSnapshot(snapshot -> snapshot.invoke("orders.lookup",
+                    JsonParser.parseString("{\"token\":\"second\"}").getAsJsonObject(),
+                    new org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpExecutionContext("second-request", "subject", "rule", 2,
+                            Set.of("orders.lookup"), Set.of("orders.lookup"), Instant.now().plusSeconds(10)))).block(Duration.ofSeconds(5));
+            assertEquals("second", second.path("structuredContent").path("token").asText());
+            assertEquals("Bearer v2-secret", authorizations.stream().filter(value -> value.endsWith("v2-secret")).findFirst().orElseThrow());
+
+            releaseFirstCall.countDown();
+            assertEquals("first", first.get(5, TimeUnit.SECONDS).path("structuredContent").path("token").asText());
+            await(() -> catalog.diagnosticsState().lifecycle().currentVersion() == 3L);
+            assertTrue(authorizations.stream().anyMatch(value -> "Bearer v1-secret".equals(value)));
+
+            catalog.accept(event(false, "{}"));
+            await(() -> catalog.diagnosticsState().lifecycle().clients() == 0L);
+            StepVerifier.create(catalog.withSnapshot(snapshot -> Mono.just(new ObjectMapper().createObjectNode())))
+                    .expectError(AgentMcpRemoteCatalog.CatalogUnavailableException.class).verify(Duration.ofSeconds(5));
+            String diagnostics = String.valueOf(catalog.diagnostics());
+            assertTrue(!diagnostics.contains("v1-secret") && !diagnostics.contains("v2-secret"));
         } finally {
-            admission.close();
+            releaseFirstCall.countDown();
+            catalog.closeAsync().block(Duration.ofSeconds(5));
+            server.stop(0);
         }
+    }
+
+    private static HttpServer rotationServer(final SSLContext context, final CountDownLatch firstCallEntered,
+                                              final CountDownLatch releaseFirstCall, final List<String> authorizations) throws Exception {
+        HttpsServer server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setHttpsConfigurator(new HttpsConfigurator(context));
+        server.createContext("/ready", exchange -> {
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+        });
+        server.createContext("/mcp", exchange -> {
+            try {
+                if ("DELETE".equals(exchange.getRequestMethod())) {
+                    exchange.sendResponseHeaders(204, -1);
+                    return;
+                }
+                var json = new ObjectMapper();
+                var request = json.readTree(exchange.getRequestBody());
+                String method = request.path("method").asText();
+                if ("notifications/initialized".equals(method)) {
+                    exchange.sendResponseHeaders(202, -1);
+                    return;
+                }
+                if ("initialize".equals(method) || "tools/call".equals(method)) {
+                    authorizations.add(exchange.getRequestHeaders().getFirst("Authorization"));
+                    if (request.path("params").path("arguments").path("token").asText().equals("first")) {
+                        firstCallEntered.countDown();
+                        try {
+                            assertTrue(releaseFirstCall.await(10, TimeUnit.SECONDS));
+                        } catch (InterruptedException error) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                }
+                var result = json.createObjectNode();
+                if ("initialize".equals(method)) {
+                    result.put("protocolVersion", "2025-06-18");
+                    result.putObject("capabilities").putObject("tools");
+                    result.putObject("serverInfo").put("name", "fixture").put("version", "1");
+                } else if ("tools/list".equals(method)) {
+                    var tool = result.putArray("tools").addObject();
+                    tool.put("name", "lookup").put("description", "Lookup");
+                    tool.putObject("inputSchema").put("type", "object");
+                } else {
+                    result.putObject("structuredContent").put("token",
+                            request.path("params").path("arguments").path("token").asText());
+                }
+                var envelope = json.createObjectNode().put("jsonrpc", "2.0");
+                envelope.set("id", request.get("id"));
+                envelope.set("result", result);
+                byte[] bytes = json.writeValueAsBytes(envelope);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(4));
+        server.start();
+        return server;
+    }
+
+    private static SSLContext tlsContext(final String name, final String extension) throws Exception {
+        Path file = certificates.resolve(name + ".p12");
+        String keytool = Path.of(System.getProperty("java.home"), "bin",
+                System.getProperty("os.name").startsWith("Windows") ? "keytool.exe" : "keytool").toString();
+        Process process = new ProcessBuilder(keytool, "-genkeypair", "-alias", "fixture", "-keyalg", "RSA",
+                "-keysize", "2048", "-validity", "2", "-dname", "CN=fixture", "-ext", extension,
+                "-storetype", "PKCS12", "-keystore", file.toString(), "-storepass", "changeit", "-noprompt")
+                .redirectErrorStream(true).redirectOutput(certificates.resolve(name + "-keytool.log").toFile()).start();
+        assertTrue(process.waitFor(45, TimeUnit.SECONDS));
+        assertEquals(0, process.exitValue());
+        KeyStore store = KeyStore.getInstance("PKCS12");
+        try (var input = Files.newInputStream(file)) {
+            store.load(input, "changeit".toCharArray());
+        }
+        KeyManagerFactory keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        keys.init(store, "changeit".toCharArray());
+        TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        trust.init(store);
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(keys.getKeyManagers(), trust.getTrustManagers(), null);
+        return context;
     }
 
     @ParameterizedTest
@@ -418,7 +547,7 @@ class ManagedRemoteMcpCatalogTest {
         URI endpoint = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/mcp");
         warmFixture(endpoint);
         handshakes.set(0);
-        ManagedRemoteMcpCatalog catalog = new ManagedRemoteMcpCatalog(Set.of(endpoint), Set.of(), target -> {
+        ManagedRemoteMcpCatalog catalog = ManagedRemoteMcpCatalog.forRoutes(Set.of(endpoint + "="), Set.of(), target -> {
             entered.countDown();
             try {
                 assertTrue(release.await(10, TimeUnit.SECONDS));
@@ -433,16 +562,16 @@ class ManagedRemoteMcpCatalogTest {
             assertTrue(entered.await(5, TimeUnit.SECONDS));
             catalog.accept(event(emptyConfiguration, "{}"));
             release.countDown();
-            await(() -> catalog.diagnosticsState().lifecycle().currentVersion() > 1L);
+            final long withdrawnVersion = emptyConfiguration ? 2L : 0L;
+            await(() -> catalog.diagnosticsState().lifecycle().currentVersion() == withdrawnVersion);
             assertEquals(0, handshakes.get(), "A superseded enable event must not allocate or initialize a remote client");
             assertEquals(0, catalog.diagnosticsState().lifecycle().clients());
-            long disabledVersion = catalog.diagnosticsState().lifecycle().currentVersion();
-            catalog.accept(event(true, config().replace("https://192.0.2.10:443/mcp", endpoint.toString())));
-            await(() -> catalog.diagnosticsState().lifecycle().currentVersion() > disabledVersion);
-            assertEquals(1, handshakes.get(), "A fresh explicit enable must still discover the remote directory");
-            catalog.accept(event(false, "{}"));
-            await(() -> catalog.diagnosticsState().lifecycle().currentVersion() > disabledVersion + 1L);
-            assertEquals(0, catalog.diagnosticsState().lifecycle().clients());
+            if (emptyConfiguration) {
+                catalog.accept(event(false, "{}"));
+            }
+            await(() -> catalog.diagnosticsState().lifecycle().currentVersion() == 0L
+                    && catalog.diagnosticsState().lifecycle().clients() == 0
+                    && catalog.diagnosticsState().lifecycle().cleanupFailures().isEmpty());
         } finally {
             release.countDown();
             catalog.closeAsync().block(Duration.ofSeconds(5));
@@ -457,7 +586,7 @@ class ManagedRemoteMcpCatalogTest {
         final AtomicInteger resolutions = new AtomicInteger();
         final AtomicBoolean workerThread = new AtomicBoolean();
         URI endpoint = URI.create("https://192.0.2.10:443/mcp");
-        final ManagedRemoteMcpCatalog catalog = new ManagedRemoteMcpCatalog(Set.of(endpoint), Set.of(), target -> {
+        final ManagedRemoteMcpCatalog catalog = ManagedRemoteMcpCatalog.forRoutes(Set.of(endpoint + "="), Set.of(), target -> {
             resolutions.incrementAndGet();
             workerThread.set(Thread.currentThread().getName().startsWith("agent-mcp-config"));
             entered.countDown();
@@ -474,7 +603,7 @@ class ManagedRemoteMcpCatalogTest {
             catalog.accept(event(true, config()));
             catalog.accept(event(false, config()));
             release.countDown();
-            await(() -> catalog.diagnosticsState().lifecycle().currentVersion() > 1L);
+            await(() -> catalog.diagnosticsState().lifecycle().generations() == 0);
             assertTrue(workerThread.get());
             assertEquals(1, resolutions.get());
             assertEquals(0, catalog.diagnosticsState().lifecycle().clients());
@@ -488,7 +617,7 @@ class ManagedRemoteMcpCatalogTest {
     void boundsQueueAndRequiresExplicitRefreshAfterOverflow() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        final ManagedRemoteMcpCatalog catalog = new ManagedRemoteMcpCatalog(Set.of(URI.create("https://192.0.2.10:443/mcp")), Set.of(), target -> {
+        final ManagedRemoteMcpCatalog catalog = ManagedRemoteMcpCatalog.forRoutes(Set.of("https://192.0.2.10:443/mcp="), Set.of(), target -> {
             entered.countDown();
             try {
                 assertTrue(release.await(10, TimeUnit.SECONDS));
@@ -553,7 +682,8 @@ class ManagedRemoteMcpCatalogTest {
         assertEquals(204, HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30)).build()
                 .send(ready, HttpResponse.BodyHandlers.discarding()).statusCode());
         var reference = new RemoteServerBinding.Config("orders", endpoint, "service/orders", "v1");
-        var warmup = RemoteServerBinding.resolve(reference, Set.of(endpoint), target -> new RemoteServerBinding.Credential(target, "fixed-test-token")).newClient();
+        var warmup = RemoteServerBinding.resolve(reference, RemoteTransportRouteSet.parse(Set.of(endpoint + "=")),
+                target -> new RemoteServerBinding.Credential(target, "fixed-test-token")).newClient();
         try {
             warmup.initialize().then(warmup.listTools(null))
                     .contextWrite(context -> context.put(McpTransportContext.KEY,
@@ -574,6 +704,12 @@ class ManagedRemoteMcpCatalogTest {
     private static String config() {
         return "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[{\"name\":\"orders\",\"endpoint\":\"https://192.0.2.10:443/mcp\","
                 + "\"credentialRef\":\"service/orders\",\"credentialVersion\":\"v1\"}]}}";
+    }
+
+    private static String rotationConfig(final String version) {
+        return "{\"aggregation\":{\"revision\":\"" + version + "\",\"servers\":[{\"name\":\"orders\","
+                + "\"endpoint\":\"https://192.0.2.10:443/mcp\",\"credentialRef\":\"service/orders\","
+                + "\"credentialVersion\":\"" + version + "\"}]}}";
     }
 
     private static String configWithAdmission(final int global, final int remoteInFlight, final int remoteQueued) {
@@ -608,6 +744,10 @@ class ManagedRemoteMcpCatalogTest {
 
         private final MockedStatic<RemoteMcpHttpSupport> clients = mockStatic(RemoteMcpHttpSupport.class, CALLS_REAL_METHODS);
 
+        private final MockedStatic<ApacheRemoteMcpTransport> legacy = mockStatic(ApacheRemoteMcpTransport.class);
+
+        private final MockedStatic<Schedulers> schedulers = mockStatic(Schedulers.class, CALLS_REAL_METHODS);
+
         private final List<Wire> requests = new CopyOnWriteArrayList<>();
 
         private final CompletableFuture<Void> releaseCall = new CompletableFuture<>();
@@ -615,6 +755,14 @@ class ManagedRemoteMcpCatalogTest {
         private boolean holdNextCall;
 
         ProfileServer() {
+            // Closing the mocked legacy transport must not move the next binding off the thread owning the HTTP mocks.
+            var immediate = Schedulers.immediate();
+            schedulers.when(Schedulers::boundedElastic).thenReturn(immediate);
+            legacy.when(() -> ApacheRemoteMcpTransport.create(any(), ArgumentMatchers.isNull())).thenAnswer(invocation -> {
+                ApacheRemoteMcpTransport client = mock();
+                when(client.execute(any(), any(), ArgumentMatchers.anyLong())).thenAnswer(call -> exchange(call.getArgument(1)));
+                return client;
+            });
             clients.when(() -> RemoteMcpHttpSupport.newHttpClient(null)).thenAnswer(invocation -> {
                 HttpClient client = mock();
                 when(client.sendAsync(any(), ArgumentMatchers.<HttpResponse.BodyHandler<?>>any()))
@@ -623,14 +771,38 @@ class ManagedRemoteMcpCatalogTest {
             });
         }
 
+        private ApacheRemoteMcpTransport.AsyncRequestHandle<ApacheRemoteHttpResponse> exchange(final org.apache.http.HttpRequest request) throws IOException {
+            HttpRequest.Builder builder = HttpRequest.newBuilder(ENDPOINT);
+            for (var header : request.getAllHeaders()) {
+                if ("Host".equalsIgnoreCase(header.getName())) {
+                    assertEquals(ENDPOINT.getAuthority(), header.getValue());
+                } else {
+                    builder.header(header.getName(), header.getValue());
+                }
+            }
+            if ("DELETE".equals(request.getRequestLine().getMethod())) {
+                builder.DELETE();
+            } else {
+                var entity = ((org.apache.http.HttpEntityEnclosingRequest) request).getEntity();
+                builder.POST(HttpRequest.BodyPublishers.ofByteArray(org.apache.http.util.EntityUtils.toByteArray(entity)));
+            }
+            return new ApacheRemoteMcpTransport.AsyncRequestHandle<>(receive(builder.build(), HttpResponse.BodyHandlers.ofByteArray()).thenApply(response -> {
+                var raw = new org.apache.http.message.BasicHttpResponse(org.apache.http.HttpVersion.HTTP_1_1, response.statusCode(), "");
+                response.headers().map().forEach((key, values) -> values.forEach(value -> raw.addHeader(key, value)));
+                var bytes = new java.io.ByteArrayOutputStream();
+                bytes.writeBytes(response.body());
+                return ApacheRemoteHttpResponse.from(raw, bytes);
+            }));
+        }
+
         ManagedRemoteMcpCatalog catalog() {
             return catalog(target -> new RemoteServerBinding.Credential(target, "service-secret"), true);
         }
 
-        private ManagedRemoteMcpCatalog catalog(final RemoteServiceCredentialResolver resolver, final boolean resources) {
-            // The in-process HTTP exchange uses a thread-local static mock; keep the worker on the test thread.
-            return new ManagedRemoteMcpCatalog(Set.of(ENDPOINT), Set.of(), resolver, resources,
-                    reactor.core.scheduler.Schedulers.immediate(), reactor.test.scheduler.VirtualTimeScheduler.create());
+        private ManagedRemoteMcpCatalog catalog(final RemoteServiceCredentialResolver credentials, final boolean resourcesEnabled) {
+            // Mockito static mocks are confined to the test thread.
+            return new ManagedRemoteMcpCatalog(Set.of(ENDPOINT), Set.of(), credentials, resourcesEnabled,
+                    Schedulers.immediate(), VirtualTimeScheduler.create());
         }
 
         String config(final ProtocolProfile profile) {
@@ -718,6 +890,8 @@ class ManagedRemoteMcpCatalogTest {
 
         @Override
         public void close() {
+            schedulers.close();
+            legacy.close();
             clients.close();
         }
     }

@@ -22,20 +22,20 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.gson.JsonObject;
 import io.modelcontextprotocol.common.McpTransportContext;
-import org.apache.shenyu.common.dto.AgentGatewayAggregationConfig;
-import org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig;
 import org.apache.shenyu.common.config.contract.ConfigurationContractRegistry;
 import org.apache.shenyu.common.config.contract.ConfigurationScope;
 import org.apache.shenyu.common.config.contract.ConfigurationValidation;
+import org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig;
+import org.apache.shenyu.common.dto.AgentGatewayAggregationConfig;
 import org.apache.shenyu.common.dto.PluginData;
-import org.apache.shenyu.common.metrics.AgentRuntimeMetrics;
 import org.apache.shenyu.common.metrics.AgentCatalogMetrics;
+import org.apache.shenyu.common.metrics.AgentMcpCatalogMetrics;
+import org.apache.shenyu.common.metrics.AgentRuntimeMetrics;
 import org.apache.shenyu.common.tracing.AgentTraceContext;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpExecutionContext;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpRemoteCatalog;
-import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpResourceAdmission;
-import org.apache.shenyu.common.metrics.AgentMcpCatalogMetrics;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpRemoteCatalog.CatalogUnavailableException;
+import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpResourceAdmission;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.Disposable;
@@ -68,23 +68,23 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    private static final int CONFIG_SCHEDULER_THREAD_CAP = 1;
+
     private static final int CONFIG_QUEUE_CAPACITY = 16;
 
-    private static final int MAX_GENERATIONS = 3;
+    private static final int MAX_CATALOG_GENERATIONS = 3;
 
-    private static final int MAX_CONFIG_BYTES = 16 * 1024;
+    private static final Duration INITIAL_REFRESH_TIMEOUT = Duration.ofSeconds(6);
 
-    private static final Duration INITIAL_CATALOG_TIMEOUT = Duration.ofSeconds(6);
-
-    private static final String CONFIG_SCHEDULER_NAME = "agent-mcp-config";
-
-    private static final String REFRESH_SCHEDULER_NAME = "agent-mcp-refresh";
+    private static final int MAX_CONFIGURATION_BYTES = 16384;
 
     private static final String DEADLINE_CONTEXT_KEY = "deadline";
 
     private final RemoteCatalogLifecycle lifecycle;
 
-    private final Set<URI> allowedEndpoints;
+    private final RemoteTransportRouteSet routes;
+
+    private final javax.net.ssl.SSLContext verificationTlsContext;
 
     private final Set<String> localNames;
 
@@ -94,15 +94,13 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     private final boolean ownsAdmission;
 
-    private List<AgentGatewayAggregationConfig.Server> publishedServers = List.of();
+    private final Scheduler scheduler;
 
     private final Scheduler timer;
 
     private final LongSupplier monotonicTime;
 
     private final AgentMcpCatalogMetrics metrics;
-
-    private final Scheduler scheduler;
 
     private final Sinks.Many<ControlUpdate> updates = Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(CONFIG_QUEUE_CAPACITY));
 
@@ -134,6 +132,8 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     private boolean published;
 
+    private long publishedRevision;
+
     private long lastSuccessNanos;
 
     private long freshnessNanos;
@@ -153,7 +153,7 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
      * @param allowedEndpoints trusted allowedEndpoints value
      * @param localNames trusted localNames value
      * @param credentials trusted credentials value
-     * @param admission shared application admission controller
+     * @param admission shared trusted admission controller
      */
     public ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames,
                                    final RemoteServiceCredentialResolver credentials,
@@ -162,18 +162,18 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
     }
 
     /**
-     * Create a managed catalog sharing the application admission controller.
-     * @param allowedEndpoints trusted endpoints
-     * @param localNames local tool names
-     * @param credentials fixed service credentials
-     * @param admission shared resource controller
-     * @param resourcesEnabled resource discovery opt-in
+     * Managed remote catalog with a shared resource admission controller.
+     * @param allowedEndpoints trusted allowedEndpoints value
+     * @param localNames trusted localNames value
+     * @param credentials trusted credentials value
+     * @param admission shared trusted admission controller
+     * @param resourcesEnabled whether remote resources are enabled
      */
     public ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames,
                                    final RemoteServiceCredentialResolver credentials,
-                                   final AgentMcpResourceAdmission.ResourceAdmissionController admission, final boolean resourcesEnabled) {
-        this(allowedEndpoints, localNames, credentials, resourcesEnabled, false, Schedulers.newBoundedElastic(1, CONFIG_QUEUE_CAPACITY, CONFIG_SCHEDULER_NAME),
-                Schedulers.newSingle(REFRESH_SCHEDULER_NAME), System::nanoTime, admission);
+                                   final AgentMcpResourceAdmission.ResourceAdmissionController admission,
+                                   final boolean resourcesEnabled) {
+        this(fixedRoutes(allowedEndpoints), localNames, credentials, admission, resourcesEnabled, null);
     }
 
     /**
@@ -185,9 +185,20 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
      */
     public ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
                                    final boolean resourcesEnabled) {
-        this(allowedEndpoints, localNames, credentials, resourcesEnabled, Schedulers.newBoundedElastic(1, CONFIG_QUEUE_CAPACITY, CONFIG_SCHEDULER_NAME),
-                Schedulers.newSingle(REFRESH_SCHEDULER_NAME), System::nanoTime,
-                AgentMcpResourceAdmission.create(AgentGatewayAdmissionConfig.parse(null)));
+        this(fixedRoutes(allowedEndpoints), localNames, credentials, null, resourcesEnabled, null);
+    }
+
+    private ManagedRemoteMcpCatalog(final Set<String> allowedRoutes, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
+                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission,
+                                    final boolean resourcesEnabled, final javax.net.ssl.SSLContext verificationTlsContext) {
+        this(allowedRoutes, localNames, credentials, admission, resourcesEnabled, false, verificationTlsContext);
+    }
+
+    private ManagedRemoteMcpCatalog(final Set<String> allowedRoutes, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
+                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission, final boolean resourcesEnabled,
+                                    final boolean promptsEnabled, final javax.net.ssl.SSLContext verificationTlsContext) {
+        this(allowedRoutes, localNames, credentials, resourcesEnabled, Schedulers.newBoundedElastic(CONFIG_SCHEDULER_THREAD_CAP, CONFIG_QUEUE_CAPACITY, "agent-mcp-config"),
+                Schedulers.newSingle("agent-mcp-refresh"), System::nanoTime, admission, promptsEnabled, verificationTlsContext);
     }
 
     ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
@@ -197,65 +208,68 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
                            final Scheduler scheduler, final Scheduler timer, final LongSupplier monotonicTime) {
-        this(allowedEndpoints, localNames, credentials, false, scheduler, timer, monotonicTime, AgentMcpResourceAdmission.create(AgentGatewayAdmissionConfig.parse(null)));
+        this(allowedEndpoints, localNames, credentials, false, scheduler, timer, monotonicTime);
     }
 
     ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
                            final boolean resourcesEnabled, final Scheduler scheduler, final Scheduler timer) {
-        this(allowedEndpoints, localNames, credentials, resourcesEnabled, scheduler, timer, () -> timer.now(TimeUnit.NANOSECONDS),
-                AgentMcpResourceAdmission.create(AgentGatewayAdmissionConfig.parse(null)));
-    }
-
-    public ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames,
-                                   final RemoteServiceCredentialResolver credentials,
-                                   final AgentMcpResourceAdmission.ResourceAdmissionController admission,
-                                   final boolean resourcesEnabled, final boolean promptsEnabled) {
-        this(allowedEndpoints, localNames, credentials, resourcesEnabled, promptsEnabled,
-                Schedulers.newBoundedElastic(1, CONFIG_QUEUE_CAPACITY, CONFIG_SCHEDULER_NAME), Schedulers.newSingle(REFRESH_SCHEDULER_NAME), System::nanoTime, admission);
+        this(allowedEndpoints, localNames, credentials, resourcesEnabled, scheduler, timer, () -> timer.now(TimeUnit.NANOSECONDS));
     }
 
     private ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
-                                    final boolean resourcesEnabled, final Scheduler scheduler, final Scheduler timer, final LongSupplier monotonicTime,
-                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission) {
-        this(allowedEndpoints, localNames, credentials, resourcesEnabled, false, scheduler, timer, monotonicTime, admission, true);
+                                    final boolean resourcesEnabled, final Scheduler scheduler, final Scheduler timer, final LongSupplier monotonicTime) {
+        this(allowedEndpoints, localNames, credentials, resourcesEnabled, scheduler, timer, monotonicTime, null);
     }
 
     ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
-                            final boolean resourcesEnabled, final boolean promptsEnabled, final Scheduler scheduler, final Scheduler timer, final LongSupplier monotonicTime,
-                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission) {
-        this(allowedEndpoints, localNames, credentials, resourcesEnabled, promptsEnabled, scheduler, timer, monotonicTime, admission, false);
+                            final boolean resourcesEnabled, final Scheduler scheduler, final Scheduler timer, final LongSupplier monotonicTime,
+                            final AgentMcpResourceAdmission.ResourceAdmissionController admission) {
+        this(fixedRoutes(allowedEndpoints), localNames, credentials, resourcesEnabled, scheduler, timer, monotonicTime, admission, false, null);
     }
 
-    private ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
-                                    final boolean resourcesEnabled, final boolean promptsEnabled, final Scheduler scheduler, final Scheduler timer, final LongSupplier monotonicTime,
-                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission, final boolean ownsAdmission) {
-        this.admission = Objects.requireNonNull(admission, "admission");
-        this.ownsAdmission = ownsAdmission;
+    ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
+                            final boolean resourcesEnabled, final boolean promptsEnabled, final Scheduler scheduler, final Scheduler timer,
+                            final LongSupplier monotonicTime, final AgentMcpResourceAdmission.ResourceAdmissionController admission) {
+        this(fixedRoutes(allowedEndpoints), localNames, credentials, resourcesEnabled, scheduler, timer, monotonicTime, admission, promptsEnabled, null);
+    }
+
+    private ManagedRemoteMcpCatalog(final Set<String> allowedRoutes, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
+                                    final boolean resourcesEnabled, final Scheduler scheduler, final Scheduler timer, final LongSupplier monotonicTime,
+                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission, final boolean promptsEnabled,
+                                    final javax.net.ssl.SSLContext verificationTlsContext) {
+        ownsAdmission = Objects.isNull(admission);
+        this.admission = ownsAdmission ? AgentMcpResourceAdmission.create(AgentGatewayAdmissionConfig.parse(null)) : admission;
         try {
             // Revision changes, withdrawal and final publication share the same monitor.
-            lifecycle = new RemoteCatalogLifecycle(MAX_GENERATIONS, AgentGatewayAggregationConfig.DEFAULT_REFRESH_CONCURRENCY, resourcesEnabled, promptsEnabled, this);
+            lifecycle = new RemoteCatalogLifecycle(MAX_CATALOG_GENERATIONS, AgentGatewayAggregationConfig.DEFAULT_REFRESH_CONCURRENCY, resourcesEnabled, promptsEnabled, this);
             this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
             this.timer = Objects.requireNonNull(timer, "timer");
             this.monotonicTime = Objects.requireNonNull(monotonicTime, "monotonicTime");
-            this.allowedEndpoints = Set.copyOf(allowedEndpoints);
+            this.routes = RemoteTransportRouteSet.parse(allowedRoutes);
+            this.verificationTlsContext = verificationTlsContext;
             this.localNames = Set.copyOf(localNames);
             this.credentials = Objects.requireNonNull(credentials, "credentials");
-            this.allowedEndpoints.forEach(RemoteTransportPolicy::endpoint);
             // The single owned subscription belongs to the control-plane lifecycle, never a request.
-            lifecycle.refresh(List.of()).block(INITIAL_CATALOG_TIMEOUT);
+            lifecycle.refresh(List.of()).block(INITIAL_REFRESH_TIMEOUT);
             worker = updates.asFlux().publishOn(scheduler, 1).concatMap(update -> applyUpdate(update).subscribeOn(scheduler), 1).subscribe();
-            catalogMetrics = AgentCatalogMetrics.register(() -> {
-                Diagnostics state = diagnosticsState();
-                RemoteCatalogLifecycle.Diagnostics lifecycleState = state.lifecycle();
-                return new AgentCatalogMetrics.Snapshot(!closed && !lifecycleState.closed() && lifecycleState.currentVersion() > 0,
-                        lifecycleState.updating(), lifecycleState.generations(), lifecycleState.clients(), lifecycleState.references(),
-                        lifecycleState.pending(),
-                        !state.lastFailure().isEmpty() || !lifecycleState.cleanupFailures().isEmpty());
-            });
             metrics = new AgentMcpCatalogMetrics(this::metricsSnapshot);
             if (!metrics.register()) {
                 LOG.warn("Agent MCP catalog metrics source budget exhausted");
             }
+            catalogMetrics = AgentCatalogMetrics.register(() -> {
+                Diagnostics state = diagnosticsState();
+                RemoteCatalogLifecycle.Diagnostics lifecycleState = state.lifecycle();
+                return new AgentCatalogMetrics.Snapshot(
+                        !lifecycleState.closed() && lifecycleState.currentVersion() > 0
+                                && (!state.refresh().configured() || state.refresh().available()),
+                        lifecycleState.updating(),
+                        lifecycleState.generations(),
+                        lifecycleState.clients(),
+                        lifecycleState.references(),
+                        lifecycleState.pending(),
+                        !state.lastFailure().isEmpty()
+                                || !lifecycleState.cleanupFailures().isEmpty());
+            });
         } catch (RuntimeException error) {
             if (ownsAdmission) {
                 this.admission.close();
@@ -270,11 +284,78 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
         }
     }
 
+    /**
+     * Create a route-aware managed catalog with default admission.
+     * @param allowedRoutes trusted routes
+     * @param localNames local tool names
+     * @param credentials fixed service credential resolver
+     * @return route-aware catalog
+     */
+    public static ManagedRemoteMcpCatalog forRoutes(final Set<String> allowedRoutes, final Set<String> localNames,
+                                                    final RemoteServiceCredentialResolver credentials) {
+        return forRoutes(allowedRoutes, localNames, credentials, false);
+    }
+
+    /**
+     * Create a route-aware managed catalog with default admission.
+     * @param allowedRoutes trusted routes
+     * @param localNames local tool names
+     * @param credentials fixed service credential resolver
+     * @param resourcesEnabled whether remote resources are enabled
+     * @return route-aware catalog
+     */
+    public static ManagedRemoteMcpCatalog forRoutes(final Set<String> allowedRoutes, final Set<String> localNames,
+                                                    final RemoteServiceCredentialResolver credentials, final boolean resourcesEnabled) {
+        return new ManagedRemoteMcpCatalog(allowedRoutes, localNames, credentials, null, resourcesEnabled, null);
+    }
+
+    /**
+     * Create a route-aware managed catalog sharing the gateway admission controller.
+     * @param allowedRoutes trusted routes
+     * @param localNames local tool names
+     * @param credentials fixed service credential resolver
+     * @param admission shared controller
+     * @param resourcesEnabled whether remote resources are enabled
+     * @return route-aware catalog
+     */
+    public static ManagedRemoteMcpCatalog forRoutes(final Set<String> allowedRoutes, final Set<String> localNames,
+                                                    final RemoteServiceCredentialResolver credentials,
+                                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission, final boolean resourcesEnabled) {
+        return new ManagedRemoteMcpCatalog(allowedRoutes, localNames, credentials, Objects.requireNonNull(admission), resourcesEnabled, null);
+    }
+
+    /**
+     * Create a route-aware catalog with independent resource and prompt discovery.
+     * @param allowedRoutes trusted routes
+     * @param localNames reserved tool names
+     * @param credentials service credential resolver
+     * @param admission shared admission controller
+     * @param resourcesEnabled enable resource discovery
+     * @param promptsEnabled enable prompt discovery
+     * @return managed catalog
+     */
+    public static ManagedRemoteMcpCatalog forRoutes(final Set<String> allowedRoutes, final Set<String> localNames,
+                                                    final RemoteServiceCredentialResolver credentials,
+                                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission,
+                                                    final boolean resourcesEnabled, final boolean promptsEnabled) {
+        return new ManagedRemoteMcpCatalog(allowedRoutes, localNames, credentials, Objects.requireNonNull(admission), resourcesEnabled, promptsEnabled, null);
+    }
+
+    static ManagedRemoteMcpCatalog forRoutesWithVerificationTlsContext(final Set<String> allowedRoutes, final Set<String> localNames,
+                                                                       final RemoteServiceCredentialResolver credentials,
+                                                                       final javax.net.ssl.SSLContext verificationTlsContext) {
+        return new ManagedRemoteMcpCatalog(allowedRoutes, localNames, credentials, null, false, verificationTlsContext);
+    }
+
+    private static Set<String> fixedRoutes(final Set<URI> allowedEndpoints) {
+        return allowedEndpoints.stream().map(endpoint -> endpoint + "=").collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+
     private Mono<Long> applyUpdate(final ControlUpdate update) {
         return Mono.defer(() -> {
-            if (!isCurrent(update)) {
+            if (!isCurrent(update) || !update.enabled()) {
                 complete(update, null, null);
-                return Mono.empty();
+                return lifecycle.closeIdle().then(Mono.empty());
             }
             if (!update.rejection().isEmpty()) {
                 recordFailure(update.sequence(), update.rejection());
@@ -285,21 +366,25 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
             }
             AgentGatewayAggregationConfig config;
             try {
-                validateConfiguration(update.source());
+                ConfigurationValidation validation = ConfigurationContractRegistry.shared()
+                        .validate("agentGateway", ConfigurationScope.PLUGIN, "1", update.source());
+                if (validation.status() == ConfigurationValidation.Status.INVALID) {
+                    throw new IllegalArgumentException("Invalid Agent Gateway aggregation configuration");
+                }
                 config = AgentGatewayAggregationConfig.parsePluginConfig(update.source());
             } catch (IllegalArgumentException error) {
                 recordFailure(update.sequence(), error.getClass().getSimpleName());
                 complete(update, null, error);
-                return lifecycle.withdrawAsync().then(Mono.empty());
+                return lifecycle.closeIdle().then(Mono.empty());
             }
             if (!beginRefresh(update, config)) {
                 complete(update, null, null);
                 return Mono.empty();
             }
-            Mono<Void> retirement = published && !isFresh() ? lifecycle.withdrawAsync() : Mono.empty();
-            return retirement.then(Mono.defer(() -> isCurrent(update) ? refreshCatalog(config, () -> isCurrent(update)) : Mono.empty()))
+            // Async client cleanup can complete on a transport thread. Resolve credentials on our own worker.
+            return lifecycle.withdrawAsync().then(refreshCatalog(config, () -> isCurrent(update)).subscribeOn(scheduler))
                     .doOnNext(version -> refreshSucceeded(update, config, version))
-                    .onErrorResume(error -> (isCurrent(update) ? lifecycle.withdrawAsync() : Mono.<Void>empty()).then(Mono.defer(() -> {
+                    .onErrorResume(error -> lifecycle.withdrawAsync().then(Mono.defer(() -> {
                         refreshFailed(update, config, error);
                         return Mono.empty();
                     })))
@@ -318,6 +403,11 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
         if (!isCurrent(update)) {
             return false;
         }
+        // Only a validated replacement withdraws the published generation before resolving credentials.
+        lifecycle.withdraw();
+        if (publishedRevision != update.sequence()) {
+            published = false;
+        }
         remoteConfigured = !config.servers().isEmpty();
         if (remoteConfigured) {
             refreshAttempts++;
@@ -333,6 +423,10 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
                     LOG.info("Agent MCP remote catalog recovered");
                 }
             }
+            // Spring applies shared admission limits through its data-sync service.
+            if (ownsAdmission && !admission.config().equals(config.admission())) {
+                admission.replace(AgentMcpResourceAdmission.create(config.admission()));
+            }
             consecutiveFailures = 0;
             lastFailure = "";
             scheduleNext(update, config, config.refreshPolicy().nextDelay(0));
@@ -343,8 +437,8 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
     }
 
     private synchronized void recordPublication(final AgentGatewayAggregationConfig config) {
-        publishedServers = config.servers();
         published = !config.servers().isEmpty();
+        publishedRevision = revision.get();
         lastSuccessNanos = monotonicTime.getAsLong();
         freshnessNanos = config.refreshPolicy().refreshInterval().toNanos();
     }
@@ -371,7 +465,6 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     private void scheduleNext(final ControlUpdate update, final AgentGatewayAggregationConfig config, final Duration delay) {
         cancelNextRefresh();
-        // Cleanup diagnostics include historical failures. The lifecycle enforces the live quarantine limit.
         if (!config.servers().isEmpty()) {
             nextRefreshAt = timer.now(TimeUnit.MILLISECONDS) + delay.toMillis();
             ControlUpdate scheduled = new ControlUpdate(update.sequence(), update.source());
@@ -403,40 +496,35 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
         if (closed) {
             return;
         }
-        boolean enabled = Boolean.TRUE.equals(plugin.getEnabled());
-        String source = enabled && Objects.nonNull(plugin.getConfig()) ? plugin.getConfig() : "{}";
-        if (source.getBytes(StandardCharsets.UTF_8).length <= MAX_CONFIG_BYTES) {
-            try {
-                validateConfiguration(source);
-            } catch (IllegalArgumentException error) {
-                lastFailure = error.getClass().getSimpleName();
-                LOG.warn("Agent MCP invalid configuration rejected before catalog preparation");
-                return;
-            }
-        }
         final long sequence = revision.incrementAndGet();
         cancelNextRefresh();
         consecutiveFailures = 0;
         // Diagnostics belong to the newest event, even if an older update is fenced before reserve().
         lastFailure = "";
-        if (!enabled || !canRetain(source)) {
-            remoteConfigured = false;
-            published = false;
-            lifecycle.withdraw();
+        boolean enabled = Boolean.TRUE.equals(plugin.getEnabled());
+        if (!enabled) {
+            withdrawConfiguredCatalog();
         }
-        if (source.getBytes(StandardCharsets.UTF_8).length > MAX_CONFIG_BYTES) {
-            lifecycle.withdraw();
+        String source = enabled && Objects.nonNull(plugin.getConfig()) ? plugin.getConfig() : "{}";
+        if (source.getBytes(StandardCharsets.UTF_8).length > MAX_CONFIGURATION_BYTES) {
+            withdrawConfiguredCatalog();
             lastFailure = "ConfigurationByteLimit";
             enqueue(new ControlUpdate(sequence, null, null, lastFailure));
             return;
         }
-        enqueue(new ControlUpdate(sequence, source));
+        enqueue(new ControlUpdate(sequence, source, null, "", enabled));
+    }
+
+    private void withdrawConfiguredCatalog() {
+        remoteConfigured = false;
+        published = false;
+        lifecycle.withdraw();
     }
 
     private void enqueue(final ControlUpdate update) {
         Sinks.EmitResult result = updates.tryEmitNext(update);
         if (result.isFailure() && !closed) {
-            lifecycle.withdraw();
+            withdrawConfiguredCatalog();
             lastFailure = "ConfigurationQueueRejected";
             LOG.warn("Agent MCP configuration queue rejected an update; remote access withdrawn");
             complete(update, null, new CatalogUnavailableException());
@@ -456,20 +544,13 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
                 if (closed) {
                     return Mono.error(new CatalogUnavailableException());
                 }
-                if (Objects.isNull(source) || source.getBytes(StandardCharsets.UTF_8).length <= MAX_CONFIG_BYTES) {
-                    validateConfiguration(source);
-                }
                 final long sequence = revision.incrementAndGet();
                 cancelNextRefresh();
                 consecutiveFailures = 0;
                 lastFailure = "";
-                if (!canRetain(source)) {
-                    remoteConfigured = false;
-                    published = false;
-                    lifecycle.withdraw();
-                }
                 completions.add(completion);
-                if (Objects.nonNull(source) && source.getBytes(StandardCharsets.UTF_8).length > MAX_CONFIG_BYTES) {
+                if (Objects.nonNull(source) && source.getBytes(StandardCharsets.UTF_8).length > MAX_CONFIGURATION_BYTES) {
+                    withdrawConfiguredCatalog();
                     lastFailure = "ConfigurationByteLimit";
                     enqueue(new ControlUpdate(sequence, null, completion, lastFailure));
                 } else {
@@ -478,21 +559,6 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
             }
             return completion.asMono();
         });
-    }
-
-    private boolean canRetain(final String source) {
-        try {
-            return published && publishedServers.equals(AgentGatewayAggregationConfig.parsePluginConfig(source).servers());
-        } catch (IllegalArgumentException error) {
-            return false;
-        }
-    }
-
-    private static void validateConfiguration(final String source) {
-        ConfigurationValidation validation = ConfigurationContractRegistry.shared().validate("agentGateway", ConfigurationScope.PLUGIN, "1", source);
-        if (validation.status() == ConfigurationValidation.Status.INVALID) {
-            throw new IllegalArgumentException("Invalid Agent Gateway aggregation configuration");
-        }
     }
 
     private synchronized void complete(final ControlUpdate update, final Long version, final Throwable error) {
@@ -510,33 +576,39 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     private Mono<Long> refreshCatalog(final AgentGatewayAggregationConfig config, final BooleanSupplier stillCurrent) {
         return Mono.defer(() -> {
+            if (!stillCurrent.getAsBoolean()) {
+                return Mono.empty();
+            }
             List<RemoteCatalogLifecycle.Config> targets = new ArrayList<>();
             for (AgentGatewayAggregationConfig.Server server : config.servers()) {
                 RemoteServerBinding.Config reference = new RemoteServerBinding.Config(server.name(), server.endpoint(), server.credentialRef(), server.credentialVersion());
-                targets.add(RemoteServerBinding.resolve(reference, server.protocolProfile(), allowedEndpoints, credentials::resolve).lifecycleConfig());
+                RemoteServerBinding binding = RemoteServerBinding.resolve(reference, server.protocolProfile(), routes, credentials::resolve);
+                targets.add(binding.lifecycleConfig(routes.route(server.endpoint()), verificationTlsContext));
             }
             return lifecycle.refresh(targets,
                     List.of(),
                     localNames,
-                    new RemoteCatalogLifecycle.RefreshPolicy(stillCurrent, config.refreshConcurrency(), ignored -> {
-                        admission.replace(AgentMcpResourceAdmission.create(config.admission()));
-                        recordPublication(config);
-                    }, published && publishedServers.equals(config.servers())));
+                    stillCurrent,
+                    config.refreshConcurrency(),
+                    ignored -> recordPublication(config));
         });
     }
 
     @Override
     public Mono<ObjectNode> withSnapshot(final Function<Snapshot, Mono<ObjectNode>> operation) {
         return Mono.deferContextual(context -> {
-            AgentRuntimeMetrics metrics = context.getOrDefault(AgentRuntimeMetrics.KEY, AgentRuntimeMetrics.NOOP);
-            java.util.concurrent.atomic.AtomicBoolean acquired = new java.util.concurrent.atomic.AtomicBoolean();
+            AgentRuntimeMetrics requestMetrics =
+                    context.getOrDefault(AgentRuntimeMetrics.KEY, AgentRuntimeMetrics.NOOP);
+            java.util.concurrent.atomic.AtomicBoolean acquired =
+                    new java.util.concurrent.atomic.AtomicBoolean();
+
             return lifecycle.withSnapshot(directory -> {
                 acquired.set(true);
-                AgentRuntimeMetrics.safely(() -> metrics.catalog(true));
+                AgentRuntimeMetrics.safely(() -> requestMetrics.catalog(true));
                 return operation.apply(new CatalogSnapshot(directory));
             }, this::isFresh).doOnError(CatalogUnavailableException.class, error -> {
                 if (!acquired.get()) {
-                    AgentRuntimeMetrics.safely(() -> metrics.catalog(false));
+                    AgentRuntimeMetrics.safely(() -> requestMetrics.catalog(false));
                 }
             });
         });
@@ -563,10 +635,6 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
         Diagnostics state = diagnosticsState();
         Map<String, Object> result = new LinkedHashMap<>(state.lifecycle().toMap());
         result.put("lastFailure", state.lastFailure());
-        AgentGatewayAdmissionConfig config = admission.config();
-        result.put("admission", Map.of("globalInFlight", config.globalInFlight(), "globalQueued", config.globalQueued(),
-                "localInFlight", config.localInFlight(), "localQueued", config.localQueued(),
-                "remoteInFlight", config.remoteInFlight(), "remoteQueued", config.remoteQueued()));
         result.put("refreshAttempts", state.refresh().attempts());
         result.put("refreshFailures", state.refresh().failures());
         result.put("recoveries", state.refresh().recoveries());
@@ -575,6 +643,10 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
         result.put("remoteConfigured", state.refresh().configured());
         result.put("available", state.refresh().available());
         result.put("failureActive", state.refresh().failureActive());
+        AgentGatewayAdmissionConfig config = admission.config();
+        result.put("admission", Map.of("globalInFlight", config.globalInFlight(), "globalQueued", config.globalQueued(),
+                "localInFlight", config.localInFlight(), "localQueued", config.localQueued(),
+                "remoteInFlight", config.remoteInFlight(), "remoteQueued", config.remoteQueued()));
         return Map.copyOf(result);
     }
 
@@ -617,11 +689,13 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
                 remoteConfigured = false;
                 published = false;
                 metrics.unregister();
+                catalogMetrics.close();
+
                 List<Sinks.One<Long>> waiting = List.copyOf(completions);
                 completions.clear();
-                waiting.forEach(completion -> completion.tryEmitError(new CatalogUnavailableException()));
+                waiting.forEach(completion ->
+                        completion.tryEmitError(new CatalogUnavailableException()));
             }
-            catalogMetrics.close();
             if (ownsAdmission) {
                 admission.close();
             }
@@ -641,7 +715,11 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
     public record Diagnostics(RemoteCatalogLifecycle.Diagnostics lifecycle, long revision, String lastFailure, AgentMcpCatalogMetrics.Snapshot refresh) {
     }
 
-    private record ControlUpdate(long sequence, String source, Sinks.One<Long> completion, String rejection) {
+    private record ControlUpdate(long sequence, String source, Sinks.One<Long> completion, String rejection, boolean enabled) {
+
+        private ControlUpdate(final long sequence, final String source, final Sinks.One<Long> completion, final String rejection) {
+            this(sequence, source, completion, rejection, true);
+        }
 
         private ControlUpdate(final long sequence, final String source) {
             this(sequence, source, null, "");

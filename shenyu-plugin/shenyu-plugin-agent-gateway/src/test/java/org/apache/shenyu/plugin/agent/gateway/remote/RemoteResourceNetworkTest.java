@@ -25,8 +25,6 @@ import org.apache.shenyu.common.dto.AgentGatewayResultFilterConfig;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpDispatcher;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpExecutionContext;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpRequestParser;
-import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpResourceAdmission;
-import org.junit.jupiter.api.AfterEach;
 import org.apache.shenyu.plugin.agent.gateway.resource.AgentResourceNamespace;
 import org.apache.shenyu.plugin.agent.gateway.tool.AgentToolRegistry;
 import org.junit.jupiter.api.Test;
@@ -62,15 +60,6 @@ class RemoteResourceNetworkTest {
     private static final Duration WAIT = Duration.ofSeconds(5);
 
     private final ObjectMapper mapper = new ObjectMapper();
-
-    private AgentMcpResourceAdmission.ResourceAdmissionController admission;
-
-    @AfterEach
-    void closeAdmission() {
-        if (Objects.nonNull(admission)) {
-            admission.close();
-        }
-    }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -118,7 +107,7 @@ class RemoteResourceNetworkTest {
     void cancellingAnActualHttpReadDoesNotCancelItsPeer() throws Exception {
         try (Fixture fixture = new Fixture("orders", false)) {
             RemoteServerBinding.Config target = new RemoteServerBinding.Config("orders", fixture.endpoint(), "service", "v1");
-            RemoteMcpEndpoint client = RemoteServerBinding.resolve(target, Set.of(fixture.endpoint()),
+            RemoteMcpEndpoint client = RemoteServerBinding.resolve(target, RemoteTransportRouteSet.parse(Set.of(fixture.endpoint() + "=")),
                     reference -> new RemoteServerBinding.Credential(reference, "resources-test-service")).newClient();
             try {
                 client.initialize().block(WAIT);
@@ -139,10 +128,8 @@ class RemoteResourceNetworkTest {
     }
 
     private ManagedRemoteMcpCatalog catalog(final Fixture first, final Fixture second, final boolean resources) {
-        admission = AgentMcpResourceAdmission.create(new org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig(128, 64, 32, 16, 8, 16));
         return new ManagedRemoteMcpCatalog(Set.of(first.endpoint(), second.endpoint()), Set.of(),
-                target -> new RemoteServerBinding.Credential(target, "resources-test-service"),
-                admission, resources);
+                target -> new RemoteServerBinding.Credential(target, "resources-test-service"), resources);
     }
 
     private String config(final Fixture first, final Fixture second) {

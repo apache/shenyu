@@ -29,7 +29,7 @@ import java.util.List;
 /** Scrape bounded numeric catalog state without target, tool, revision or credential labels. */
 public final class AgentMcpCatalogMetricsCollector extends Collector implements Collector.Describable {
 
-    private static final double MILLISECONDS_PER_SECOND = 1000.0;
+    private static final double MILLIS_PER_SECOND = 1000.0;
 
     @Override
     public List<MetricFamilySamples> collect() {
@@ -43,14 +43,15 @@ public final class AgentMcpCatalogMetricsCollector extends Collector implements 
 
     private List<MetricFamilySamples> samples(final List<Snapshot> sources) {
         boolean present = !sources.isEmpty();
+        AgentMcpCatalogMetrics.Totals totals = AgentMcpCatalogMetrics.totals();
         long ageMillis = sources.stream().mapToLong(Snapshot::lastSuccessAgeMillis).max().orElse(-1L);
         return List.of(
-                counter(LabelNames.AGENT_MCP_CATALOG_REFRESH_TOTAL, "Remote discovery attempts over active catalog instance lifetimes",
-                        sources.stream().mapToLong(Snapshot::attempts).sum(), present),
+                counter(LabelNames.AGENT_MCP_CATALOG_REFRESH_TOTAL, "Remote discovery attempts over the process lifetime",
+                        totals.attempts(), present),
                 counter(LabelNames.AGENT_MCP_CATALOG_FAILURES_TOTAL, "Failed current remote discovery attempts; excludes invalid and superseded configuration",
-                        sources.stream().mapToLong(Snapshot::failures).sum(), present),
+                        totals.failures(), present),
                 counter(LabelNames.AGENT_MCP_CATALOG_RECOVERIES_TOTAL, "Successful discovery after failures in the same configuration",
-                        sources.stream().mapToLong(Snapshot::recoveries).sum(), present),
+                        totals.recoveries(), present),
                 gauge(LabelNames.AGENT_MCP_CATALOG_CONFIGURED, "Active catalogs configured with remote targets",
                         sources.stream().filter(Snapshot::configured).count(), present),
                 gauge(LabelNames.AGENT_MCP_CATALOG_AVAILABLE, "Active catalogs currently publishing remote directories",
@@ -60,7 +61,7 @@ public final class AgentMcpCatalogMetricsCollector extends Collector implements 
                 gauge(LabelNames.AGENT_MCP_CATALOG_CONSECUTIVE_FAILURES, "Largest bounded failure streak among active catalogs",
                         sources.stream().mapToInt(Snapshot::consecutiveFailures).max().orElse(0), present),
                 gauge(LabelNames.AGENT_MCP_CATALOG_LAST_SUCCESS_AGE_SECONDS, "Largest live age of last successful publication for current configuration; -1 before success",
-                        ageMillis < 0 ? -1.0 : ageMillis / MILLISECONDS_PER_SECOND, present));
+                        ageMillis < 0 ? -1.0 : ageMillis / MILLIS_PER_SECOND, present));
     }
 
     private CounterMetricFamily counter(final String name, final String help, final long value, final boolean present) {

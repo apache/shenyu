@@ -91,7 +91,7 @@ class ManagedCatalogRefreshConfigurationTest {
                             release.countDown();
                         }
                         if (removeDuringHandshake) {
-                            await(() -> catalog.diagnosticsState().lifecycle().currentVersion() > 1L
+                            await(() -> catalog.diagnosticsState().lifecycle().currentVersion() == 0L
                                     && catalog.diagnosticsState().lifecycle().clients() == 0);
                             assertTrue(!catalog.diagnosticsState().refresh().available());
                         } else {
@@ -124,7 +124,8 @@ class ManagedCatalogRefreshConfigurationTest {
                 }).run(context -> {
                     ManagedRemoteMcpCatalog catalog = context.getBean(ManagedRemoteMcpCatalog.class);
                     String source = "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[" + server("orders", TRUSTED_ENDPOINT) + "]," + field + "}}";
-                    assertThrows(IllegalArgumentException.class, () -> context.getBean(PluginDataHandler.class).handlerPlugin(event(source)));
+                    PluginDataHandler handler = context.getBean(PluginDataHandler.class);
+                    assertThrows(IllegalArgumentException.class, () -> handler.handlerPlugin(event(source)));
                     await(() -> "IllegalArgumentException".equals(catalog.diagnosticsState().lastFailure()));
                     assertEquals(0, resolutions.get());
                     assertEquals(0L, catalog.diagnosticsState().refresh().attempts());
@@ -165,7 +166,11 @@ class ManagedCatalogRefreshConfigurationTest {
     }
 
     private static void await(final BooleanSupplier condition) throws InterruptedException {
-        org.awaitility.Awaitility.await().atMost(WAIT).until(condition::getAsBoolean);
+        long deadline = System.nanoTime() + WAIT.toNanos();
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertTrue(condition.getAsBoolean());
     }
 
     private static final class Fixture implements AutoCloseable {

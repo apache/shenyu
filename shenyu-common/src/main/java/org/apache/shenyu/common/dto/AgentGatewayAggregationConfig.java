@@ -47,17 +47,11 @@ public record AgentGatewayAggregationConfig(String revision,
     /** Hard upper bound on concurrent refresh targets. */
     public static final int MAX_REFRESH_CONCURRENCY = 8;
 
-    private static final String AGGREGATION_FIELD = "aggregation";
+    private static final int MAX_PORT = 65535;
 
-    private static final String REVISION_FIELD = "revision";
+    private static final int MAX_HOST_LENGTH = 253;
 
-    private static final String SERVERS_FIELD = "servers";
-
-    private static final String REFRESH_CONCURRENCY_FIELD = "refreshConcurrency";
-
-    private static final String REFRESH_POLICY_FIELD = "refreshPolicy";
-
-    private static final String SERVER_NAME_PATTERN = "[A-Za-z0-9_-]{1,48}";
+    private static final String UNSAFE_PATH_PATTERN = "/(?:[A-Za-z0-9._~-]+/)*[A-Za-z0-9._~-]+";
 
     private static final String ADMISSION_FIELD = "admission";
 
@@ -70,6 +64,10 @@ public record AgentGatewayAggregationConfig(String revision,
     private static final String CREDENTIAL_REF_FIELD = "credentialRef";
 
     private static final String CREDENTIAL_VERSION_FIELD = "credentialVersion";
+
+    private static final String AGGREGATION_FIELD = "aggregation";
+
+    private static final String SERVERS_FIELD = "servers";
 
     private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -96,17 +94,31 @@ public record AgentGatewayAggregationConfig(String revision,
         this(revision, servers, refreshConcurrency, AgentGatewayRefreshPolicy.defaults());
     }
 
-    public AgentGatewayAggregationConfig(final String revision, final List<Server> servers,
-                                         final int refreshConcurrency, final AgentGatewayRefreshPolicy refreshPolicy) {
+    /**
+     * Use default admission limits with a configured refresh policy.
+     * @param revision trusted configuration revision
+     * @param servers remote server references
+     * @param refreshConcurrency bounded concurrent discovery targets
+     * @param refreshPolicy catalog refresh timing
+     */
+    public AgentGatewayAggregationConfig(final String revision, final List<Server> servers, final int refreshConcurrency,
+                                         final AgentGatewayRefreshPolicy refreshPolicy) {
         this(revision, servers, refreshConcurrency, refreshPolicy, DEFAULT_ADMISSION);
     }
 
+    /**
+     * Use default refresh settings with configured admission limits.
+     * @param revision trusted configuration revision
+     * @param servers remote server references
+     * @param admission configured admission limits
+     */
     public AgentGatewayAggregationConfig(final String revision, final List<Server> servers, final AgentGatewayAdmissionConfig admission) {
         this(revision, servers, DEFAULT_REFRESH_CONCURRENCY, AgentGatewayRefreshPolicy.defaults(), admission);
     }
 
     public AgentGatewayAggregationConfig {
-        if (Objects.isNull(revision) || !revision.matches(SERVER_NAME_PATTERN)) {
+        Objects.requireNonNull(admission, "admission");
+        if (Objects.isNull(revision) || !revision.matches("[A-Za-z0-9_-]{1,48}")) {
             throw new IllegalArgumentException("Invalid aggregation revision");
         }
         servers = List.copyOf(servers);
@@ -152,24 +164,25 @@ public record AgentGatewayAggregationConfig(String revision,
                         AgentGatewayAdmissionConfig.parse(root.get(ADMISSION_FIELD)));
             }
             JsonNode aggregation = root.get(AGGREGATION_FIELD);
-            fields(aggregation, Set.of(REVISION_FIELD, SERVERS_FIELD), Set.of(REVISION_FIELD, SERVERS_FIELD,
-                    REFRESH_CONCURRENCY_FIELD, REFRESH_POLICY_FIELD));
+            fields(aggregation, Set.of("revision", SERVERS_FIELD), Set.of("revision", SERVERS_FIELD, "refreshConcurrency", "refreshPolicy"));
             if (!aggregation.path(SERVERS_FIELD).isArray()) {
                 throw new IllegalArgumentException("Expected MCP Server array");
             }
             List<Server> servers = new ArrayList<>();
             for (JsonNode server : aggregation.get(SERVERS_FIELD)) {
-                fields(server, Set.of(NAME_FIELD, ENDPOINT_FIELD, CREDENTIAL_REF_FIELD, CREDENTIAL_VERSION_FIELD),
-                        Set.of(NAME_FIELD, ENDPOINT_FIELD, CREDENTIAL_REF_FIELD, CREDENTIAL_VERSION_FIELD, PROTOCOL_PROFILE_FIELD));
+                fields(server, server.has(PROTOCOL_PROFILE_FIELD)
+                        ? Set.of(NAME_FIELD, ENDPOINT_FIELD, CREDENTIAL_REF_FIELD, CREDENTIAL_VERSION_FIELD, PROTOCOL_PROFILE_FIELD)
+                        : Set.of(NAME_FIELD, ENDPOINT_FIELD, CREDENTIAL_REF_FIELD, CREDENTIAL_VERSION_FIELD));
+                ProtocolProfile profile = server.has(PROTOCOL_PROFILE_FIELD)
+                        ? ProtocolProfile.parse(text(server, PROTOCOL_PROFILE_FIELD)) : ProtocolProfile.LEGACY_2025_06_18;
                 servers.add(new Server(text(server, NAME_FIELD), URI.create(text(server, ENDPOINT_FIELD)),
-                        text(server, CREDENTIAL_REF_FIELD), text(server, CREDENTIAL_VERSION_FIELD),
-                        server.has(PROTOCOL_PROFILE_FIELD) ? ProtocolProfile.parse(text(server, PROTOCOL_PROFILE_FIELD)) : ProtocolProfile.LEGACY_2025_06_18));
+                        text(server, CREDENTIAL_REF_FIELD), text(server, CREDENTIAL_VERSION_FIELD), profile));
             }
             int concurrency = DEFAULT_REFRESH_CONCURRENCY;
-            if (aggregation.has(REFRESH_CONCURRENCY_FIELD)) {
-                concurrency = integer(aggregation, REFRESH_CONCURRENCY_FIELD);
+            if (aggregation.has("refreshConcurrency")) {
+                concurrency = integer(aggregation, "refreshConcurrency");
             }
-            return new AgentGatewayAggregationConfig(text(aggregation, REVISION_FIELD), servers, concurrency, parseRefreshPolicy(aggregation),
+            return new AgentGatewayAggregationConfig(text(aggregation, "revision"), servers, concurrency, parseRefreshPolicy(aggregation),
                     AgentGatewayAdmissionConfig.parse(root.get(ADMISSION_FIELD)));
         } catch (Exception error) {
             // Do not include raw config or a parse exception which could contain a supplied secret.
@@ -178,10 +191,10 @@ public record AgentGatewayAggregationConfig(String revision,
     }
 
     private static AgentGatewayRefreshPolicy parseRefreshPolicy(final JsonNode aggregation) {
-        if (!aggregation.has(REFRESH_POLICY_FIELD)) {
+        if (!aggregation.has("refreshPolicy")) {
             return AgentGatewayRefreshPolicy.defaults();
         }
-        JsonNode policy = aggregation.get(REFRESH_POLICY_FIELD);
+        JsonNode policy = aggregation.get("refreshPolicy");
         fields(policy, Set.of("refreshIntervalMs", "initialBackoffMs", "maxBackoffMs", "maxRetries"));
         return new AgentGatewayRefreshPolicy(
                 Duration.ofMillis(integer(policy, "refreshIntervalMs")),
@@ -214,16 +227,72 @@ public record AgentGatewayAggregationConfig(String revision,
     }
 
     /**
-     * Validate the agreed fixed-IP transport boundary at both Admin and gateway.
+     * Validate a fixed IP or an explicitly controlled HTTPS hostname at Admin and gateway.
      * @param endpoint exact configured endpoint, never an Agent-supplied URL
      */
     public static void validateEndpoint(final URI endpoint) {
-        if (Objects.isNull(endpoint) || Objects.isNull(endpoint.getHost()) || !literalIpv4(endpoint.getHost())
-                || !("https".equals(endpoint.getScheme()) || "http".equals(endpoint.getScheme()) && "127.0.0.1".equals(endpoint.getHost()))
-                || endpoint.getPort() < 1 || endpoint.getPort() > 65535 || Objects.nonNull(endpoint.getRawUserInfo())
-                || Objects.nonNull(endpoint.getRawQuery()) || Objects.nonNull(endpoint.getRawFragment())
-                || !endpoint.normalize().equals(endpoint) || !endpoint.getRawPath().matches("/(?:[A-Za-z0-9._~-]+/)*[A-Za-z0-9._~-]+")) {
+        if (Objects.isNull(endpoint) || Objects.isNull(endpoint.getHost())) {
+            throw new IllegalArgumentException("Invalid MCP Server endpoint");
+        }
+        if (endpoint.getHost().matches("(?:0|[1-9][0-9]{0,2})(?:\\.(?:0|[1-9][0-9]{0,2})){3}")) {
+            validateFixedEndpoint(endpoint);
+            return;
+        }
+        validateHttpsHostnameEndpoint(endpoint);
+    }
+
+    /**
+     * Validate the historical fixed-IP transport boundary.
+     * @param endpoint exact configured endpoint, never an Agent-supplied URL
+     */
+    public static void validateFixedEndpoint(final URI endpoint) {
+        if (missingHost(endpoint)) {
             throw new IllegalArgumentException("Invalid fixed-IP MCP Server endpoint");
+        }
+        if (!literalIpv4(endpoint.getHost()) || !fixedSchemeAllowed(endpoint) || invalidEndpointShape(endpoint)) {
+            throw new IllegalArgumentException("Invalid fixed-IP MCP Server endpoint");
+        }
+        validatePath(endpoint);
+    }
+
+    /**
+     * Validate an HTTPS hostname target without resolving or approving its address.
+     * @param endpoint exact configured endpoint, never an Agent-supplied URL
+     */
+    public static void validateHttpsHostnameEndpoint(final URI endpoint) {
+        validateHttpsHostnameShape(endpoint);
+    }
+
+    private static void validateHttpsHostnameShape(final URI endpoint) {
+        if (missingHost(endpoint)) {
+            throw new IllegalArgumentException("Invalid controlled HTTPS hostname endpoint");
+        }
+        if (!endpoint.getHost().matches("(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.){0,5}[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+                || endpoint.getHost().length() > MAX_HOST_LENGTH || !"https".equals(endpoint.getScheme()) || invalidEndpointShape(endpoint)) {
+            throw new IllegalArgumentException("Invalid controlled HTTPS hostname endpoint");
+        }
+        validatePath(endpoint);
+    }
+
+    private static boolean missingHost(final URI endpoint) {
+        return Objects.isNull(endpoint) || Objects.isNull(endpoint.getHost());
+    }
+
+    private static boolean fixedSchemeAllowed(final URI endpoint) {
+        return "https".equals(endpoint.getScheme()) || "http".equals(endpoint.getScheme()) && "127.0.0.1".equals(endpoint.getHost());
+    }
+
+    private static boolean invalidEndpointShape(final URI endpoint) {
+        return endpoint.getPort() < 1 || endpoint.getPort() > MAX_PORT || hasUriDecorations(endpoint) || !endpoint.normalize().equals(endpoint);
+    }
+
+    private static boolean hasUriDecorations(final URI endpoint) {
+        return Objects.nonNull(endpoint.getRawUserInfo()) || Objects.nonNull(endpoint.getRawQuery()) || Objects.nonNull(endpoint.getRawFragment());
+    }
+
+    private static void validatePath(final URI endpoint) {
+        if (Objects.isNull(endpoint.getRawPath()) || !endpoint.getRawPath().matches(UNSAFE_PATH_PATTERN)) {
+            throw new IllegalArgumentException("Invalid MCP Server endpoint path");
         }
         for (String part : endpoint.getRawPath().split("/")) {
             if (Set.of(".", "..").contains(part)) {
@@ -287,17 +356,18 @@ public record AgentGatewayAggregationConfig(String revision,
 
     /** A remote target reference, containing no bearer token. */
     public record Server(String name, URI endpoint, String credentialRef, String credentialVersion, ProtocolProfile protocolProfile) {
+
         public Server(final String name, final URI endpoint, final String credentialRef, final String credentialVersion) {
             this(name, endpoint, credentialRef, credentialVersion, ProtocolProfile.LEGACY_2025_06_18);
         }
 
         public Server {
-            if (Objects.isNull(protocolProfile) || Objects.isNull(name) || !name.matches(SERVER_NAME_PATTERN)) {
+            if (Objects.isNull(protocolProfile) || Objects.isNull(name) || !name.matches("[A-Za-z0-9_-]{1,48}")) {
                 throw new IllegalArgumentException("Invalid MCP Server target");
             }
             validateEndpoint(endpoint);
             if (Objects.isNull(credentialRef) || !credentialRef.matches("[A-Za-z0-9_./-]{1,96}") || credentialRef.contains("..")
-                    || Objects.isNull(credentialVersion) || !credentialVersion.matches(SERVER_NAME_PATTERN)) {
+                    || Objects.isNull(credentialVersion) || !credentialVersion.matches("[A-Za-z0-9_-]{1,48}")) {
                 throw new IllegalArgumentException("Invalid service credential reference");
             }
         }

@@ -198,6 +198,17 @@ class AgentGatewayPluginConfigurationTest {
     }
 
     @Test
+    void preservesPrimaryApplicationObserverWithoutLedger() {
+        contextRunner.withPropertyValues("shenyu.plugins.agent.gateway.enabled=true")
+                .withBean("primarySink", org.apache.shenyu.common.metrics.AiCallObserver.class, () -> event -> { }, bean -> bean.setPrimary(true))
+                .withBean("otherSink", org.apache.shenyu.common.metrics.AiCallObserver.class, () -> event -> { })
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertTrue(context.containsBean("agentGatewayPlugin"));
+                });
+    }
+
+    @Test
     void managedAuditPreservesExistingTerminalObservers() {
         contextRunner.withUserConfiguration(org.apache.shenyu.springboot.starter.agent.audit.AgentInvocationAuditConfiguration.class)
                 .withPropertyValues("shenyu.plugins.agent.gateway.enabled=true", "shenyu.plugins.agent.audit.enabled=true")
@@ -519,7 +530,7 @@ class AgentGatewayPluginConfigurationTest {
     }
 
     @Test
-    void catalogOwnsAdmissionUpdatesWhileHandlerStillValidatesEvents() {
+    void pluginRemovalAndBlankConfigStillReachCatalogAndAdmission() {
         ManagedRemoteMcpCatalog catalog = mock(ManagedRemoteMcpCatalog.class);
         List<PluginData> events = new ArrayList<>();
         doAnswer(invocation -> events.add(invocation.getArgument(0, PluginData.class)))
@@ -537,8 +548,8 @@ class AgentGatewayPluginConfigurationTest {
             assertEquals(2, events.size());
             assertEquals(Boolean.FALSE, events.get(0).getEnabled());
             assertNull(events.get(0).getConfig());
-            assertEquals(8, controller.config().globalInFlight());
-            assertEquals(4, controller.config().localInFlight());
+            assertEquals(128, controller.config().globalInFlight());
+            assertEquals(32, controller.config().localInFlight());
 
             PluginData invalid = pluginData("{\"admission\":{\"globalInFlight\":999,\"globalQueued\":4,"
                     + "\"localInFlight\":4,\"localQueued\":2,\"remoteInFlight\":2,\"remoteQueued\":2}}");
@@ -580,7 +591,7 @@ class AgentGatewayPluginConfigurationTest {
     @Test
     void shouldAssembleOptInCatalogAndWireTrustedPluginSync() {
         contextRunner.withPropertyValues("shenyu.plugins.agent.gateway.enabled=true", "shenyu.plugins.agent.gateway.aggregation.enabled=true",
-                        "shenyu.plugins.agent.gateway.aggregation.allowed-endpoints=https://192.0.2.10:443/mcp")
+                        "shenyu.plugins.agent.gateway.aggregation.allowed-routes=https://192.0.2.10:443/mcp=")
                 .withBean(org.apache.shenyu.plugin.agent.gateway.remote.RemoteServiceCredentialResolver.class, () -> reference -> {
                     throw new SecurityException("Missing fixture credentials");
                 }).run(context -> {
@@ -595,9 +606,21 @@ class AgentGatewayPluginConfigurationTest {
     }
 
     @Test
+    void fixedEndpointPropertyRemainsCompatible() {
+        contextRunner.withPropertyValues("shenyu.plugins.agent.gateway.enabled=true", "shenyu.plugins.agent.gateway.aggregation.enabled=true",
+                        "shenyu.plugins.agent.gateway.aggregation.allowed-endpoints=https://192.0.2.10:443/mcp")
+                .withBean(org.apache.shenyu.plugin.agent.gateway.remote.RemoteServiceCredentialResolver.class, () -> reference -> {
+                    throw new SecurityException("Missing fixture credentials");
+                }).run(context -> {
+                    assertTrue(context.containsBean("agentGatewayRemoteCatalog"));
+                    context.getBean(org.apache.shenyu.plugin.agent.gateway.remote.ManagedRemoteMcpCatalog.class).close();
+                });
+    }
+
+    @Test
     void shouldRejectDomainAllowlistWithoutRelaxingTlsPolicy() {
         contextRunner.withPropertyValues("shenyu.plugins.agent.gateway.enabled=true", "shenyu.plugins.agent.gateway.aggregation.enabled=true",
-                        "shenyu.plugins.agent.gateway.aggregation.allowed-endpoints=https://example.com:443/mcp")
+                        "shenyu.plugins.agent.gateway.aggregation.allowed-routes=https://example.com:443/mcp")
                 .withBean(org.apache.shenyu.plugin.agent.gateway.remote.RemoteServiceCredentialResolver.class, () -> reference -> {
                     throw new SecurityException("unused");
                 }).run(context -> assertNotNull(context.getStartupFailure()));

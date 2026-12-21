@@ -46,6 +46,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -72,6 +73,14 @@ public final class ShenyuPluginClassLoader extends ClassLoader implements Closea
     private final long generation = GENERATION.incrementAndGet();
 
     private final Set<String> loadedPluginNames = ConcurrentHashMap.newKeySet();
+
+    private final Object leaseMonitor = new Object();
+
+    private int activeLeases;
+
+    private boolean retired;
+
+    private final AtomicBoolean closed = new AtomicBoolean();
 
     private final PluginJarParser.PluginJar pluginJar;
 
@@ -192,8 +201,90 @@ public final class ShenyuPluginClassLoader extends ClassLoader implements Closea
         throw new ClassNotFoundException(String.format("Class name is %s not found.", name));
     }
 
+    /**
+     * Acquire an execution lease preventing {@link #retire()} from closing this loader while
+     * in-flight requests still reference its plugin instances.
+     *
+     * @return idempotent closeable handle releasing this lease
+     */
+    public AutoCloseable acquireLease() {
+        synchronized (leaseMonitor) {
+            activeLeases++;
+        }
+        AtomicBoolean released = new AtomicBoolean();
+        return () -> {
+            if (!released.compareAndSet(false, true)) {
+                return;
+            }
+            boolean shouldClose = false;
+            synchronized (leaseMonitor) {
+                activeLeases--;
+                if (activeLeases == 0 && retired) {
+                    shouldClose = true;
+                }
+            }
+            if (shouldClose) {
+                close();
+            }
+        };
+    }
+
+    /**
+     * Mark this class loader as retired and close it immediately when no active execution
+     * leases remain; otherwise close it automatically when the final lease releases.
+     */
+    public void retire() {
+        boolean shouldClose = false;
+        synchronized (leaseMonitor) {
+            retired = true;
+            if (activeLeases == 0) {
+                shouldClose = true;
+            }
+        }
+        if (shouldClose) {
+            close();
+        }
+    }
+
+    /**
+     * Whether this class loader has been marked retired.
+     *
+     * @return true when retired
+     */
+    public boolean isRetired() {
+        synchronized (leaseMonitor) {
+            return retired;
+        }
+    }
+
+    /**
+     * Whether this class loader has completed closing and released its beans and SPI loaders.
+     *
+     * @return true when closed
+     */
+    public boolean isClosed() {
+        return closed.get();
+    }
+
+    /**
+     * Gets the number of active execution leases pinning this loader.
+     *
+     * @return active lease count
+     */
+    public int getActiveLeaseCount() {
+        synchronized (leaseMonitor) {
+            return activeLeases;
+        }
+    }
+
     @Override
     public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        synchronized (leaseMonitor) {
+            retired = true;
+        }
         ExtensionLoader.removeExtensionLoaders(this);
         for (String beanName : registeredBeanNames) {
             SpringBeanUtils.getInstance().destroyBeanByName(beanName);
