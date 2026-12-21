@@ -19,6 +19,7 @@ package org.apache.shenyu.common.dto;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import org.apache.shenyu.common.utils.AgentPromptNames;
 
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -31,12 +32,16 @@ import java.util.Set;
  */
 public final class AgentGatewayMcpConfig {
 
+    private static final String ALLOWED_PROMPTS_FIELD = "allowedPrompts";
+
     private static final Set<String> FIELDS = Set.of("allowedTools", "allowedOrigins", "responseMode", "timeoutMs", "maxRequestBytes", "maxResponseBytes",
-            "structuredContentRemovals", "allowedResources", "httpTools");
+            "structuredContentRemovals", "allowedResources", ALLOWED_PROMPTS_FIELD, "httpTools");
 
     private final Set<String> allowedTools;
 
     private final Set<String> allowedResources;
+
+    private final Set<String> allowedPrompts;
 
     private final Set<String> allowedOrigins;
 
@@ -55,6 +60,10 @@ public final class AgentGatewayMcpConfig {
     private AgentGatewayMcpConfig(final JsonObject object) {
         allowedTools = strings(object, "allowedTools", false);
         allowedResources = strings(object, "allowedResources", false);
+        allowedPrompts = strings(object, ALLOWED_PROMPTS_FIELD, false);
+        if (allowedPrompts.size() > AgentPromptNames.MAX_PERMITTED_NAMES || allowedPrompts.stream().anyMatch(value -> !AgentPromptNames.exposed(value))) {
+            throw invalid(ALLOWED_PROMPTS_FIELD, "must contain at most " + AgentPromptNames.MAX_PERMITTED_NAMES + " exact prompt names");
+        }
         allowedOrigins = strings(object, "allowedOrigins", true);
         responseMode = text(object, "responseMode", "json");
         if (!Set.of("json", "sse").contains(responseMode)) {
@@ -95,6 +104,10 @@ public final class AgentGatewayMcpConfig {
 
     public Set<String> getAllowedResources() {
         return allowedResources;
+    }
+
+    public Set<String> getAllowedPrompts() {
+        return allowedPrompts;
     }
 
     public Set<String> getAllowedOrigins() {
@@ -172,7 +185,7 @@ public final class AgentGatewayMcpConfig {
         return value.getAsString();
     }
 
-    private int integer(final JsonObject object, final String field, final int defaultValue, final int minimum, final int maximum) {
+    static int integer(final JsonObject object, final String field, final int defaultValue, final int minimum, final int maximum) {
         if (!object.has(field)) {
             return defaultValue;
         }
@@ -191,7 +204,7 @@ public final class AgentGatewayMcpConfig {
         }
     }
 
-    private IllegalArgumentException invalid(final String field, final String message) {
+    private static IllegalArgumentException invalid(final String field, final String message) {
         return new IllegalArgumentException("mcp." + field + " " + message);
     }
 }

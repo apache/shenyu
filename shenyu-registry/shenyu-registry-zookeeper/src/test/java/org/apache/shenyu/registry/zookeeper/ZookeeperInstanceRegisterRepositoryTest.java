@@ -28,6 +28,7 @@ import org.apache.curator.framework.state.ConnectionStateListener;
 import org.apache.curator.retry.ExponentialBackoffRetry;
 import org.apache.curator.test.TestingServer;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
+import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.registry.api.event.ChangedEventListener;
 import org.apache.shenyu.infra.zookeeper.client.ZookeeperClient;
@@ -35,12 +36,14 @@ import org.apache.shenyu.registry.api.config.RegisterConfig;
 import org.apache.shenyu.registry.api.entity.InstanceEntity;
 import org.apache.shenyu.registry.api.path.InstancePathConstants;
 import org.apache.zookeeper.CreateMode;
+import org.apache.zookeeper.KeeperException;
 import org.apache.zookeeper.WatchedEvent;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedConstruction;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +60,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public final class ZookeeperInstanceRegisterRepositoryTest {
@@ -199,6 +204,187 @@ public final class ZookeeperInstanceRegisterRepositoryTest {
             assertEquals("host:9195", upstream.getUrl());
             assertEquals(50, upstream.getWeight());
             assertEquals(0, upstream.getStatus());
+        }
+    }
+
+    @Test
+    public void testSelectInstancesSkipsNullBlankAndMissingChildren() {
+        InstanceEntity healthyOne = InstanceEntity.builder()
+                .appName("app")
+                .host("10.0.0.1")
+                .port(8080)
+                .build();
+        InstanceEntity healthyTwo = InstanceEntity.builder()
+                .appName("app")
+                .host("10.0.0.2")
+                .port(8081)
+                .build();
+        final Listenable listenable = mock(Listenable.class);
+        try (MockedConstruction<ZookeeperClient> construction = mockConstruction(ZookeeperClient.class, (mock, context) -> {
+            final CuratorFramework curatorFramework = mock(CuratorFramework.class);
+            when(mock.getClient()).thenReturn(curatorFramework);
+            when(curatorFramework.getConnectionStateListenable()).thenReturn(listenable);
+            when(mock.subscribeChildrenChanges(anyString(), any(CuratorWatcher.class)))
+                    .thenReturn(Arrays.asList("healthy-1", "null-node", "blank-node", "json-null-node", "malformed-node", "vanished-node", "healthy-2"));
+            String parent = InstancePathConstants.buildInstanceParentPath("app");
+            when(mock.get(parent + "/healthy-1")).thenReturn(GsonUtils.getInstance().toJson(healthyOne));
+            when(mock.get(parent + "/null-node")).thenReturn(null);
+            when(mock.get(parent + "/blank-node")).thenReturn("   ");
+            when(mock.get(parent + "/json-null-node")).thenReturn("null");
+            when(mock.get(parent + "/malformed-node")).thenReturn("{bad");
+            when(mock.get(parent + "/vanished-node")).thenThrow(new ShenyuException(new KeeperException.NoNodeException()));
+            when(mock.get(parent + "/healthy-2")).thenReturn(GsonUtils.getInstance().toJson(healthyTwo));
+        })) {
+            final ZookeeperInstanceRegisterRepository repository = new ZookeeperInstanceRegisterRepository();
+            repository.init(new RegisterConfig());
+            List<InstanceEntity> instances = repository.selectInstances("app");
+            assertEquals(2, instances.size());
+            assertEquals("http://10.0.0.1:8080", instances.get(0).getUri().toString());
+            assertEquals("http://10.0.0.2:8081", instances.get(1).getUri().toString());
+            List<InstanceEntity> cachedInstances = repository.selectInstances("app");
+            assertEquals(2, cachedInstances.size());
+            verify(construction.constructed().get(0), times(1)).subscribeChildrenChanges(anyString(), any(CuratorWatcher.class));
+            repository.close();
+        }
+    }
+
+    @Test
+    public void testSelectInstancesSkipsIncompleteJsonAndPreservesLegacyAddressFallback() {
+        InstanceEntity healthy = InstanceEntity.builder()
+                .appName("app")
+                .host("10.0.0.1")
+                .port(8080)
+                .build();
+        final Listenable listenable = mock(Listenable.class);
+        try (MockedConstruction<ZookeeperClient> construction = mockConstruction(ZookeeperClient.class, (mock, context) -> {
+            final CuratorFramework curatorFramework = mock(CuratorFramework.class);
+            when(mock.getClient()).thenReturn(curatorFramework);
+            when(curatorFramework.getConnectionStateListenable()).thenReturn(listenable);
+            when(mock.subscribeChildrenChanges(anyString(), any(CuratorWatcher.class)))
+                    .thenReturn(Arrays.asList("incomplete", "legacy", "healthy"));
+            String parent = InstancePathConstants.buildInstanceParentPath("app");
+            when(mock.get(parent + "/incomplete")).thenReturn("{}");
+            when(mock.get(parent + "/legacy")).thenReturn("{\"address\":\"10.0.0.3\",\"port\":9090}");
+            when(mock.get(parent + "/healthy")).thenReturn(GsonUtils.getInstance().toJson(healthy));
+        })) {
+            final ZookeeperInstanceRegisterRepository repository = new ZookeeperInstanceRegisterRepository();
+            repository.init(new RegisterConfig());
+            List<InstanceEntity> instances = repository.selectInstances("app");
+            assertEquals(2, instances.size());
+            assertEquals("http://10.0.0.3:9090", instances.get(0).getUri().toString());
+            assertEquals("http://10.0.0.1:8080", instances.get(1).getUri().toString());
+            repository.close();
+        }
+    }
+
+    @Test
+    public void testSelectInstancesSkipsInvalidHostAndLegacyAddress() {
+        InstanceEntity healthy = InstanceEntity.builder()
+                .appName("app")
+                .host("10.0.0.1")
+                .port(8080)
+                .build();
+        final Listenable listenable = mock(Listenable.class);
+        try (MockedConstruction<ZookeeperClient> construction = mockConstruction(ZookeeperClient.class, (mock, context) -> {
+            final CuratorFramework curatorFramework = mock(CuratorFramework.class);
+            when(mock.getClient()).thenReturn(curatorFramework);
+            when(curatorFramework.getConnectionStateListenable()).thenReturn(listenable);
+            when(mock.subscribeChildrenChanges(anyString(), any(CuratorWatcher.class)))
+                    .thenReturn(Arrays.asList("bad-host", "bad-legacy", "healthy", "healthy-legacy"));
+            String parent = InstancePathConstants.buildInstanceParentPath("app");
+            when(mock.get(parent + "/bad-host")).thenReturn("{\"appName\":\"app\",\"host\":\"bad host\",\"port\":8080}");
+            when(mock.get(parent + "/bad-legacy")).thenReturn("{\"address\":\"bad host\",\"port\":9090}");
+            when(mock.get(parent + "/healthy")).thenReturn(GsonUtils.getInstance().toJson(healthy));
+            when(mock.get(parent + "/healthy-legacy")).thenReturn("{\"address\":\"10.0.0.2\",\"port\":9091}");
+        })) {
+            final ZookeeperInstanceRegisterRepository repository = new ZookeeperInstanceRegisterRepository();
+            repository.init(new RegisterConfig());
+            List<InstanceEntity> instances = repository.selectInstances("app");
+            assertEquals(2, instances.size());
+            assertEquals("http://10.0.0.1:8080", instances.get(0).getUri().toString());
+            assertEquals("http://10.0.0.2:9091", instances.get(1).getUri().toString());
+            repository.close();
+        }
+    }
+
+    @Test
+    public void testSelectInstancesRetriesIncompleteSnapshotAfterTransientFailure() {
+        InstanceEntity healthy = InstanceEntity.builder()
+                .appName("app")
+                .host("10.0.0.1")
+                .port(8080)
+                .build();
+        InstanceEntity recovered = InstanceEntity.builder()
+                .appName("app")
+                .host("10.0.0.2")
+                .port(8081)
+                .build();
+        final Listenable listenable = mock(Listenable.class);
+        try (MockedConstruction<ZookeeperClient> construction = mockConstruction(ZookeeperClient.class, (mock, context) -> {
+            final CuratorFramework curatorFramework = mock(CuratorFramework.class);
+            when(mock.getClient()).thenReturn(curatorFramework);
+            when(curatorFramework.getConnectionStateListenable()).thenReturn(listenable);
+            when(mock.subscribeChildrenChanges(anyString(), any(CuratorWatcher.class)))
+                    .thenReturn(Arrays.asList("healthy", "transient"));
+            String parent = InstancePathConstants.buildInstanceParentPath("app");
+            when(mock.get(parent + "/healthy")).thenReturn(GsonUtils.getInstance().toJson(healthy));
+            when(mock.get(parent + "/transient"))
+                    .thenThrow(new ShenyuException(new KeeperException.OperationTimeoutException()))
+                    .thenReturn(GsonUtils.getInstance().toJson(recovered));
+        })) {
+            final ZookeeperInstanceRegisterRepository repository = new ZookeeperInstanceRegisterRepository();
+            repository.init(new RegisterConfig());
+            List<InstanceEntity> firstLookup = repository.selectInstances("app");
+            assertEquals(1, firstLookup.size());
+            assertEquals("http://10.0.0.1:8080", firstLookup.get(0).getUri().toString());
+            List<InstanceEntity> secondLookup = repository.selectInstances("app");
+            assertEquals(2, secondLookup.size());
+            assertEquals("http://10.0.0.1:8080", secondLookup.get(0).getUri().toString());
+            assertEquals("http://10.0.0.2:8081", secondLookup.get(1).getUri().toString());
+            List<InstanceEntity> thirdLookup = repository.selectInstances("app");
+            assertEquals(2, thirdLookup.size());
+            verify(construction.constructed().get(0), times(2)).subscribeChildrenChanges(anyString(), any(CuratorWatcher.class));
+            repository.close();
+        }
+    }
+
+    @Test
+    public void testWatcherRefreshTransientFailureClearsCacheForRetry() throws Exception {
+        InstanceEntity healthy = InstanceEntity.builder()
+                .appName("app")
+                .host("10.0.0.1")
+                .port(8080)
+                .build();
+        InstanceEntity joined = InstanceEntity.builder()
+                .appName("app")
+                .host("10.0.0.2")
+                .port(8081)
+                .build();
+        final Listenable listenable = mock(Listenable.class);
+        try (MockedConstruction<ZookeeperClient> construction = mockConstruction(ZookeeperClient.class, (mock, context) -> {
+            final CuratorFramework curatorFramework = mock(CuratorFramework.class);
+            when(mock.getClient()).thenReturn(curatorFramework);
+            when(curatorFramework.getConnectionStateListenable()).thenReturn(listenable);
+            when(mock.subscribeChildrenChanges(anyString(), any(CuratorWatcher.class)))
+                    .thenReturn(Collections.singletonList("healthy"))
+                    .thenReturn(Arrays.asList("healthy", "joined"));
+            String parent = InstancePathConstants.buildInstanceParentPath("app");
+            when(mock.get(parent + "/healthy")).thenReturn(GsonUtils.getInstance().toJson(healthy));
+            when(mock.get(parent + "/joined"))
+                    .thenThrow(new ShenyuException(new KeeperException.OperationTimeoutException()))
+                    .thenReturn(GsonUtils.getInstance().toJson(joined));
+        })) {
+            final ZookeeperInstanceRegisterRepository repository = new ZookeeperInstanceRegisterRepository();
+            repository.init(new RegisterConfig());
+            assertEquals(1, repository.selectInstances("app").size());
+            org.mockito.ArgumentCaptor<CuratorWatcher> watcherCaptor = org.mockito.ArgumentCaptor.forClass(CuratorWatcher.class);
+            verify(construction.constructed().get(0)).subscribeChildrenChanges(anyString(), watcherCaptor.capture());
+            watcherCaptor.getValue().process(mock(WatchedEvent.class));
+            List<InstanceEntity> retried = repository.selectInstances("app");
+            assertEquals(2, retried.size());
+            assertEquals("http://10.0.0.1:8080", retried.get(0).getUri().toString());
+            assertEquals("http://10.0.0.2:8081", retried.get(1).getUri().toString());
+            repository.close();
         }
     }
 

@@ -30,6 +30,11 @@ public interface Constants {
     String X_SHENYU_DISCOVERY_PAYLOAD = "X-Shenyu-Discovery-Payload";
 
     /**
+     * Canonical response header carrying the gateway AI request correlation id.
+     */
+    String X_SHENYU_AI_REQUEST_ID = "X-Shenyu-Ai-Request-Id";
+
+    /**
      * Version one of the compact Discovery projection.
      */
     String COMPACT_DISCOVERY_PAYLOAD_V1 = "compact-v1";
@@ -133,6 +138,9 @@ public interface Constants {
      * The constant HTTP_TIME_OUT.
      */
     String HTTP_TIME_OUT = "httpTimeOut";
+
+    /** Divide rule response-body idle timeout snapshot, in milliseconds. */
+    String STREAM_IDLE_TIMEOUT = "streamIdleTimeout";
 
     /**
      * The constant HTTP_POOL_GROUP: optional named upstream connection-pool group

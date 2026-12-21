@@ -65,7 +65,7 @@ public final class RegisterUtils {
             return;
         }
         Headers headers = registrationHeaders(accessToken);
-        String result = OkHttpTools.getInstance().post(url, json, headers);
+        String result = OkHttpTools.getInstance().postWithStatusCheck(url, json, headers);
         if (Objects.equals(SUCCESS, result)) {
             LOGGER.info("{} client register success: {} ", type, json);
         } else {
@@ -130,7 +130,7 @@ public final class RegisterUtils {
             return;
         }
         Headers headers = registrationHeaders(accessToken);
-        String result = OkHttpTools.getInstance().post(url, json, headers);
+        String result = OkHttpTools.getInstance().postWithStatusCheck(url, json, headers);
         if (Objects.equals(SUCCESS, result)) {
             LOGGER.info("{} client unregister success: {} ", Constants.URI, json);
         } else {

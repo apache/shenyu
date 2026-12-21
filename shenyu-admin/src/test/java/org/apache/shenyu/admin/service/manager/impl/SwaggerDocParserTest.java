@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InjectMocks;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -36,6 +37,7 @@ import org.mockito.quality.Strictness;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -229,6 +231,25 @@ public class SwaggerDocParserTest {
         assertEquals(expectedPath, result.getDocModuleList().get(0).getDocItems().get(0).getName());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"put", "post"})
+    void testSwagger2UploadPreservesDeclaredMethod(final String method) {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "swagger": "2.0",
+                  "info": {"title": "Uploads", "version": "1"},
+                  "paths": {"/files": {"%s": {
+                    "consumes": ["multipart/form-data"],
+                    "parameters": [{"name": "file", "in": "formData", "type": "file", "required": true}],
+                    "responses": {"200": {"description": "OK"}}
+                  }}}
+                }
+                """.formatted(method), JsonObject.class);
+        DocItem item = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems().get(0);
+        assertTrue(item.isUploadRequest());
+        assertEquals(List.of(method), List.copyOf(item.getHttpMethodList()));
+    }
+
     @Test
     void testOpenApiInlineOperationParameters() {
         JsonObject root = GsonUtils.getInstance().fromJson("""
@@ -260,6 +281,32 @@ public class SwaggerDocParserTest {
         assertEquals("8", header.getMaxLength());
         assertEquals("Region code", header.getDescription());
         assertTrue(header.isRequired());
+    }
+
+    @Test
+    void resolvesSwagger2OperationParameters() {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "swagger": "2.0",
+                  "info": {"title": "Orders", "version": "1"},
+                  "paths": {"/orders": {"get": {
+                    "parameters": [
+                      {"$ref": "#/parameters/PageSize"},
+                      {"$ref": "#/parameters/Region"}
+                    ],
+                    "responses": {"200": {"description": "OK"}}
+                  }}},
+                  "parameters": {
+                    "PageSize": {"name": "limit", "in": "query", "type": "integer"},
+                    "Region": {"name": "X-Region", "in": "header", "required": true, "type": "string"}
+                  }
+                }
+                """, JsonObject.class);
+        DocItem item = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems().get(0);
+        assertEquals(List.of("limit"), item.getRequestParameters().stream().map(DocParameter::getName).toList());
+        assertEquals("integer", item.getRequestParameters().get(0).getType());
+        assertEquals("X-Region", item.getRequestHeaders().get(0).getName());
+        assertTrue(item.getRequestHeaders().get(0).isRequired());
     }
 
     @Test
@@ -306,6 +353,97 @@ public class SwaggerDocParserTest {
         DocParameter header = item.getRequestHeaders().get(0);
         assertEquals("X-Region", header.getName());
         assertEquals("8", header.getMaxLength());
+    }
+
+    @Test
+    void testMutuallyRecursiveOpenApiRefsTerminate() {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "openapi": "3.0.3",
+                  "info": {"title": "Orders", "version": "1"},
+                  "paths": {"/orders": {"get": {
+                    "responses": {"200": {"description": "OK",
+                      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Order"}}}}}
+                  }}},
+                  "components": {"schemas": {
+                    "Order": {"type": "object", "properties": {
+                      "customer": {"$ref": "#/components/schemas/Customer"}}},
+                    "Customer": {"type": "object", "properties": {
+                      "lastOrder": {"$ref": "#/components/schemas/Order"},
+                      "name": {"type": "string"}}}
+                  }}
+                }
+                """, JsonObject.class);
+
+        DocItem item = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems().get(0);
+
+        List<DocParameter> response = item.getResponseParameters();
+        assertEquals(List.of("customer"), names(response));
+        List<DocParameter> customer = response.get(0).getRefs();
+        assertEquals(List.of("lastOrder", "name"), names(customer));
+        // The repeated Order is listed once more, but its references are not expanded again.
+        assertEquals(List.of("customer"), names(customer.get(0).getRefs()));
+        assertNull(customer.get(0).getRefs().get(0).getRefs());
+    }
+
+    @Test
+    void testMutuallyRecursiveSwagger2RefsTerminate() {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "swagger": "2.0",
+                  "info": {"title": "Nodes", "version": "1"},
+                  "paths": {"/nodes": {"get": {
+                    "parameters": [{"name": "node", "in": "body", "schema": {"$ref": "#/definitions/Node"}}],
+                    "responses": {"200": {"description": "OK", "schema": {"$ref": "#/definitions/Node"}}}
+                  }}},
+                  "definitions": {
+                    "Node": {"type": "object", "properties": {"edge": {"$ref": "#/definitions/Edge"}}},
+                    "Edge": {"type": "object", "properties": {"node": {"$ref": "#/definitions/Node"}}}
+                  }
+                }
+                """, JsonObject.class);
+
+        DocItem item = swaggerDocParser.parseJson(root).getDocModuleList().get(0).getDocItems().get(0);
+
+        assertEquals(List.of("edge"), names(item.getRequestParameters()));
+        assertEquals(List.of("node"), names(item.getRequestParameters().get(0).getRefs()));
+        assertEquals(List.of("edge"), names(item.getResponseParameters()));
+        assertEquals(List.of("node"), names(item.getResponseParameters().get(0).getRefs()));
+    }
+
+    @Test
+    void testSchemaSharedByTwoBranchesIsExpandedInBoth() {
+        JsonObject root = GsonUtils.getInstance().fromJson("""
+                {
+                  "openapi": "3.0.3",
+                  "info": {"title": "Shared", "version": "1"},
+                  "paths": {"/shared": {"get": {
+                    "responses": {"200": {"description": "OK",
+                      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Root"}}}}}
+                  }}},
+                  "components": {"schemas": {
+                    "Root": {"type": "object", "properties": {
+                      "left": {"$ref": "#/components/schemas/Left"},
+                      "right": {"$ref": "#/components/schemas/Right"}}},
+                    "Left": {"type": "object", "properties": {"shared": {"$ref": "#/components/schemas/Shared"}}},
+                    "Right": {"type": "object", "properties": {"shared": {"$ref": "#/components/schemas/Shared"}}},
+                    "Shared": {"type": "object", "properties": {"value": {"type": "integer"}}}
+                  }}
+                }
+                """, JsonObject.class);
+
+        List<DocParameter> response = swaggerDocParser.parseJson(root).getDocModuleList().get(0)
+                .getDocItems().get(0).getResponseParameters();
+
+        assertEquals(List.of("left", "right"), names(response));
+        for (DocParameter branch : response) {
+            List<DocParameter> shared = branch.getRefs().get(0).getRefs();
+            assertEquals(List.of("value"), names(shared));
+        }
+    }
+
+    private static List<String> names(final List<DocParameter> parameters) {
+        return parameters.stream().map(DocParameter::getName).toList();
     }
 
     @Test

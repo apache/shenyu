@@ -116,8 +116,8 @@ public class SwaggerUpstreamProtocolTest {
         upstream.setProtocol(protocol);
         upstream.setUrl(address);
         when(upstreams.findBySelectorId(selector.getId())).thenReturn(Collections.singletonList(upstream));
-        HttpUtils transport = (HttpUtils) ReflectionTestUtils.getField(PullSwaggerDocServiceImpl.class, "HTTP_UTILS");
-        OkHttpClient previous = (OkHttpClient) ReflectionTestUtils.getField(transport, "httpClient");
+        HttpUtils transport = new HttpUtils();
+        ReflectionTestUtils.setField(pull, "httpUtils", transport);
         List<String> requests = new ArrayList<>();
         OkHttpClient recordingClient = new OkHttpClient.Builder().addInterceptor(chain -> {
             requests.add(chain.request().url().toString());
@@ -137,7 +137,6 @@ public class SwaggerUpstreamProtocolTest {
             assertEquals(Collections.singletonList(expectedUrl), requests);
             verify(docs).addDocInfo(any(), eq(DOCUMENT), any(), any());
         } finally {
-            transport.setHttpClient(previous);
             recordingClient.connectionPool().evictAll();
             recordingClient.dispatcher().executorService().shutdown();
         }

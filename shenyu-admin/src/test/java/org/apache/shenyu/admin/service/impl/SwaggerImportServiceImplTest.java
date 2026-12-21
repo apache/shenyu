@@ -40,6 +40,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -54,6 +56,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -135,6 +138,30 @@ public class SwaggerImportServiceImplTest {
         assertEquals(SWAGGER_JSON, docManager.getDocJson());
         assertEquals("https", docManager.instance.getScheme());
         assertEquals(443, docManager.instance.getPort());
+    }
+
+    @Test
+    public void importSwaggerShouldPrefixProjectNameWithSlash() throws IOException {
+        httpUtils.setResponse(response(responseBody(
+                SWAGGER_JSON, SWAGGER_JSON.getBytes(StandardCharsets.UTF_8).length, JSON_UTF_8)));
+        SwaggerImportRequest request = request();
+        request.setProjectName("inventory");
+
+        service.importSwagger(request);
+
+        assertEquals("/inventory", docManager.instance.getContextPath());
+    }
+
+    @Test
+    public void importSwaggerShouldKeepTheLeadingSlashOfProjectName() throws IOException {
+        httpUtils.setResponse(response(responseBody(
+                SWAGGER_JSON, SWAGGER_JSON.getBytes(StandardCharsets.UTF_8).length, JSON_UTF_8)));
+        SwaggerImportRequest request = request();
+        request.setProjectName("/inventory");
+
+        service.importSwagger(request);
+
+        assertEquals("/inventory", docManager.instance.getContextPath());
     }
 
     @Test
@@ -305,6 +332,32 @@ public class SwaggerImportServiceImplTest {
                 .map(ShenyuMcpTool::getMethod)
                 .collect(java.util.stream.Collectors.toSet());
         assertEquals(new java.util.HashSet<>(Arrays.asList("get", "post")), httpMethods);
+    }
+
+    @Test
+    @ResourceLock(Resources.LOCALE)
+    public void buildShenyuMcpToolKeepsTheHttpMethodUnderTurkishLocale() {
+        OpenAPI openapi = new OpenAPI();
+        openapi.setPaths(new Paths());
+        PathItem pathItem = new PathItem();
+        pathItem.setOptions(new Operation().operationId("preflight"));
+        openapi.getPaths().addPathItem("/users", pathItem);
+        Locale original = Locale.getDefault();
+        Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale format = Locale.getDefault(Locale.Category.FORMAT);
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            Map<String, java.util.List<Map<String, ShenyuMcpTool>>> result =
+                    ReflectionTestUtils.invokeMethod(service, "buildShenyuMcpTool", openapi);
+            ShenyuMcpTool tool = result.get("users").get(0).get("/users");
+
+            assertEquals("options", tool.getMethod(),
+                    "the proxy client rejects a method name that is not ASCII; OPTIONS is the one with an I");
+        } finally {
+            Locale.setDefault(original);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
+        }
     }
 
 

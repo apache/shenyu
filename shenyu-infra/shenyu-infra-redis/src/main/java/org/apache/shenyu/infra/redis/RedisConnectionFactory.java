@@ -51,7 +51,15 @@ public class RedisConnectionFactory implements DisposableBean {
 
     public RedisConnectionFactory(final RedisConfigProperties redisConfigProperties) {
         lettuceConnectionFactory = createLettuceConnectionFactory(redisConfigProperties);
-        lettuceConnectionFactory.afterPropertiesSet();
+        boolean initialized = false;
+        try {
+            lettuceConnectionFactory.afterPropertiesSet();
+            initialized = true;
+        } finally {
+            if (!initialized) {
+                destroyQuietly(lettuceConnectionFactory);
+            }
+        }
     }
 
     /**

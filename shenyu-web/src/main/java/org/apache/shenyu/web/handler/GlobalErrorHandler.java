@@ -17,10 +17,13 @@
 
 package org.apache.shenyu.web.handler;
 
+import org.apache.shenyu.common.exception.StreamIdleTimeoutException;
 import org.apache.shenyu.plugin.api.result.ShenyuResultWrap;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
 import org.apache.shenyu.plugin.base.alert.AlarmSender;
+import org.apache.shenyu.plugin.base.circuitbreaker.LocalPoolRejectionException;
+import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.web.reactive.error.ErrorWebExceptionHandler;
@@ -55,8 +58,15 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
     @Override
     @NonNull
     public Mono<Void> handle(@NonNull final ServerWebExchange exchange, @NonNull final Throwable throwable) {
-        LOG.error("handle error: {} formatError:{} throwable:", exchange.getLogPrefix(), formatError(throwable, exchange.getRequest()), throwable);
-        if (Objects.nonNull(exchange.getAttribute(HttpRouteDeadline.REQUEST)) && throwable instanceof ResponseStatusException status
+        if (throwable instanceof StreamIdleTimeoutException && exchange.getResponse().isCommitted()) {
+            return Mono.error(throwable);
+        }
+        if (!LocalPoolRejectionException.isLocalRejection(throwable)) {
+            LOG.error("handle error: {} formatError:{} throwable:", exchange.getLogPrefix(), formatError(throwable, exchange.getRequest()), throwable);
+        }
+        boolean deadlineError = Objects.nonNull(exchange.getAttribute(HttpRouteDeadline.REQUEST))
+                || throwable instanceof SharedHttpRequestDeadline.Expired || throwable.getCause() instanceof StreamIdleTimeoutException;
+        if (deadlineError && throwable instanceof ResponseStatusException status
                 && HttpStatus.GATEWAY_TIMEOUT.equals(status.getStatusCode())) {
             if (exchange.getResponse().isCommitted()) {
                 return Mono.error(throwable);

@@ -45,6 +45,14 @@ public final class AiRequestObservation {
 
     private int attempts;
 
+    /**
+     * Retries that actually started. Counted when an attempt is accepted, so a
+     * suppressed, blocked or cancelled decision never contributes. It stays null
+     * until the first attempt starts, so a request that never reached an
+     * observable execution path reports no count rather than a count of zero.
+     */
+    private Integer retryCount;
+
     private AiUsage usage = AiUsage.UNKNOWN;
 
     private AiUsageSummary usageTotals = AiUsageSummary.EMPTY;
@@ -68,6 +76,34 @@ public final class AiRequestObservation {
      * The response write path itself terminated with an error. Guarded by the observation monitor.
      */
     private boolean downstreamWriteFailed;
+
+    /**
+     * Elapsed milliseconds from the start of the logical request until the response bytes were
+     * handed to the downstream write path. Null when the response was never handed over.
+     */
+    private Long downstreamFlushMillis;
+
+    /**
+     * The initial effective request budget in milliseconds. Published once by the layer that owns
+     * the deadline and never reset for an attempt, because the budget belongs to the logical
+     * request. Null when no layer published a budget.
+     */
+    private Long timeoutBudgetMillis;
+
+    /**
+     * The remaining budget observed at the admission decision that started the current attempt,
+     * in milliseconds. Published by the layer that owns the deadline right before an attempt is
+     * admitted and consumed by the next attempt, because the decision belongs to that attempt
+     * and not to the one before it.
+     */
+    private Long admissionRemainingMillis;
+
+    /**
+     * The remaining budget observed at the most recent admission decision of this request.
+     * Reported on the logical record so that a consumer reads one remaining budget for the
+     * request instead of having to correlate it across the attempt records.
+     */
+    private Long lastDecisionRemainingMillis;
 
     public AiRequestObservation(final AiCallObserver observer, final AgentRequestContext context) {
         this(observer, context, AgentRuntimeMetrics.NOOP);
@@ -150,6 +186,50 @@ public final class AiRequestObservation {
     }
 
     /**
+     * Publish the initial effective request budget of this logical request.
+     *
+     * <p>The budget belongs to the logical request, so it is published once and never reset when
+     * an attempt starts. The first publication wins, because a later value cannot narrow a budget
+     * that an already running attempt was admitted against.</p>
+     *
+     * @param millis the effective request budget in milliseconds
+     */
+    public synchronized void requestBudget(final long millis) {
+        if (!completed && Objects.isNull(timeoutBudgetMillis) && millis >= 0L) {
+            timeoutBudgetMillis = millis;
+        }
+    }
+
+    /**
+     * Publish the remaining budget observed at an admission decision.
+     *
+     * <p>The value belongs to the attempt that the decision admits, so it is consumed by the next
+     * attempt that starts and never carried over to a later one. The gateway layer that owns the
+     * deadline decides what the remaining budget was at that moment; this observation only
+     * records it.</p>
+     *
+     * @param millis the remaining budget in milliseconds
+     */
+    public synchronized void admissionRemaining(final long millis) {
+        if (!completed && millis >= 0L) {
+            admissionRemainingMillis = millis;
+        }
+    }
+
+    /**
+     * Record the moment the response bytes were handed to the downstream write path.
+     *
+     * <p>The measurement is the gateway-side handover, not the moment the client received the
+     * bytes, which the gateway cannot observe. The first handover wins, because a later write
+     * into the same response path is not the handover of the response.</p>
+     */
+    public synchronized void downstreamFlushed() {
+        if (!completed && Objects.isNull(downstreamFlushMillis)) {
+            downstreamFlushMillis = elapsed(started);
+        }
+    }
+
+    /**
      * Allocate state exactly when an upstream attempt starts, not when preparing it.
      * @param target trusted context updated with the actual selected target
      * @param kind reason for the attempt
@@ -184,6 +264,17 @@ public final class AiRequestObservation {
         downstreamDisconnected = false;
         downstreamWriteFailed = false;
         active = new Attempt(this, context, ++attempts, kind, route, streaming);
+        // The first attempt marks the request as observably executed: from here on a
+        // zero retry count is a real fact rather than an absence.
+        if (Objects.isNull(retryCount)) {
+            retryCount = 0;
+        }
+        if (kind == AiAttemptEvent.Kind.RETRY) {
+            retryCount++;
+        }
+        // The admission decision belongs to this attempt, so its remaining budget is consumed here.
+        active.remainingBudgetMillis = admissionRemainingMillis;
+        admissionRemainingMillis = null;
         usage = AiUsage.UNKNOWN;
         completion = AiStreamCompletion.NOT_INSPECTED;
         return active;
@@ -206,7 +297,8 @@ public final class AiRequestObservation {
             attemptEvent = Objects.isNull(active) ? null : active.freeze(signal, terminalOutcome(active.status, error));
             final AiCallOutcome outcome = interrupted(signal, Objects.nonNull(error), httpStatus)
                     ? AiCallOutcome.CANCELLED : terminalOutcome(httpStatus, error);
-            terminalEvent = new AiTerminalEvent(context, outcome, httpStatus, elapsed(started), attempts, usage, usageTotals, completion);
+            terminalEvent = new AiTerminalEvent(context, outcome, httpStatus, elapsed(started), attempts, usage, usageTotals, completion,
+                    retryCount, downstreamFlushMillis, budgetFacts(timeoutBudgetMillis, lastDecisionRemainingMillis));
         }
         recordAttempt(attemptEvent);
         AgentRuntimeMetrics.safely(() -> metrics.finished(AgentRuntimeMetrics.Traffic.LLM,
@@ -231,6 +323,26 @@ public final class AiRequestObservation {
                 // Observation must not change retry, cancellation or response delivery.
             }
         }
+    }
+
+    /**
+     * The budget facts of a record, or null when no budget was observed at all.
+     *
+     * <p>An absent budget and a budget whose two components are both absent are different
+     * things: the first says the record carries no budget fact, the second would claim that
+     * the budget was observed to be zero. A record therefore carries no budget facts until
+     * some layer publishes one of them.</p>
+     *
+     * @param timeoutBudgetMillis the initial effective request budget, null when not observed
+     * @param remainingBudgetMillis the remaining budget when the record was produced, null
+     *                               when not observed
+     * @return the budget facts, null when neither component was observed
+     */
+    private static AiBudgetFacts budgetFacts(final Long timeoutBudgetMillis, final Long remainingBudgetMillis) {
+        if (Objects.isNull(timeoutBudgetMillis) && Objects.isNull(remainingBudgetMillis)) {
+            return null;
+        }
+        return new AiBudgetFacts(timeoutBudgetMillis, remainingBudgetMillis);
     }
 
     private static AgentRuntimeMetrics.Reason reason(final Integer status) {
@@ -327,7 +439,7 @@ public final class AiRequestObservation {
 
         private final AiAttemptRoute route;
 
-        private final boolean streaming;
+        private boolean streaming;
 
         private final long started = System.nanoTime();
 
@@ -337,7 +449,21 @@ public final class AiRequestObservation {
 
         private AiStreamCompletion completion = AiStreamCompletion.NOT_INSPECTED;
 
+        private Long headersMillis;
+
+        private Long firstByteMillis;
+
+        private AiFallbackFacts fallbackFacts;
+
+        /**
+         * The remaining budget observed at the admission decision that started this attempt.
+         * Null when the gateway layer that owns the deadline published no remaining budget.
+         */
+        private Long remainingBudgetMillis;
+
         private boolean completed;
+
+        private AiCallOutcome frozenOutcome;
 
         private Attempt(final AiRequestObservation owner, final AgentRequestContext context, final int number,
                         final AiAttemptEvent.Kind kind, final AiAttemptRoute route, final boolean streaming) {
@@ -353,10 +479,85 @@ public final class AiRequestObservation {
             return route;
         }
 
+        /**
+         * The one-based sequence of this attempt within its logical request.
+         *
+         * @return the attempt sequence
+         */
+        public int number() {
+            return number;
+        }
+
+        /**
+         * The selection phase that produced this attempt.
+         *
+         * @return the attempt kind
+         */
+        public AiAttemptEvent.Kind kind() {
+            return kind;
+        }
+
+        /**
+         * The upstream status of this attempt, or null when no response was received.
+         *
+         * <p>A caller that reports the attempt outcome needs the status that was actually
+         * received, so the value is readable without waiting for the attempt to freeze.</p>
+         *
+         * @return the upstream status, or null
+         */
+        public Integer httpStatus() {
+            synchronized (owner) {
+                return status;
+            }
+        }
+
         public void status(final int value) {
             synchronized (owner) {
                 if (!completed) {
                     status = value;
+                    recordHeadersBoundary();
+                }
+            }
+        }
+
+        /**
+         * Record the actual response mode when it was not determined from the request body.
+         * @param value upstream status
+         * @param eventStream whether the response is an SSE stream
+         */
+        public void response(final int value, final boolean eventStream) {
+            synchronized (owner) {
+                if (!completed) {
+                    status = value;
+                    streaming = eventStream;
+                    recordHeadersBoundary();
+                }
+            }
+        }
+
+        /**
+         * Record the moment the upstream response headers arrived.
+         *
+         * <p>The headers arrive once, so the first observation wins: a later status change is a
+         * different fact and must not push the boundary forward.</p>
+         */
+        private void recordHeadersBoundary() {
+            if (Objects.isNull(headersMillis)) {
+                headersMillis = elapsed(started);
+            }
+        }
+
+        /**
+         * Record the moment the first upstream body byte arrived.
+         *
+         * <p>The boundary is measured on the raw upstream bytes, before any conversion or
+         * encoding, because protocol conversion happens between the upstream response and the
+         * downstream write. The first byte wins: a later byte is not the first one.</p>
+         */
+        public void firstUpstreamByte() {
+            synchronized (owner) {
+                if (!completed && Objects.isNull(firstByteMillis)) {
+                    firstByteMillis = elapsed(started);
                 }
             }
         }
@@ -365,6 +566,20 @@ public final class AiRequestObservation {
             synchronized (owner) {
                 if (!completed) {
                     usage = Objects.requireNonNull(value);
+                }
+            }
+        }
+
+        /**
+         * Record the fallback transition this attempt started. Only an attempt that actually
+         * started a fallback carries these facts; a suppressed or prepared-but-not-started
+         * fallback leaves them absent.
+         * @param value facts of the fallback transition, or null when this attempt started none
+         */
+        public void fallbackFacts(final AiFallbackFacts value) {
+            synchronized (owner) {
+                if (!completed) {
+                    fallbackFacts = value;
                 }
             }
         }
@@ -412,6 +627,23 @@ public final class AiRequestObservation {
             owner.recordAttempt(event);
         }
 
+        /**
+         * The outcome this attempt was frozen with, or null while it is still running.
+         *
+         * <p>A caller that reports the attempt elsewhere, such as a tracer, reads this
+         * outcome rather than deriving one from the terminal signal alone, because the
+         * attempt outcome also depends on the upstream status: a rate limited or server
+         * error response is not a successful attempt even though the upstream exchange
+         * itself completed.</p>
+         *
+         * @return the outcome of the attempt, or null while the attempt is still running
+         */
+        public AiCallOutcome outcome() {
+            synchronized (owner) {
+                return frozenOutcome;
+            }
+        }
+
         private AiAttemptEvent freeze(final SignalType signal, final AiCallOutcome error) {
             if (completed) {
                 return null;
@@ -434,6 +666,11 @@ public final class AiRequestObservation {
             if (owner.active == this) {
                 owner.active = null;
             }
+            // The last admission decision of the request is the one a consumer reads on the
+            // logical record, so the attempt keeps it for the request it belongs to.
+            if (Objects.nonNull(remainingBudgetMillis)) {
+                owner.lastDecisionRemainingMillis = remainingBudgetMillis;
+            }
             final AiCallOutcome outcome;
             if (failedStream) {
                 outcome = failed ? error : AiCallOutcome.ERROR;
@@ -442,7 +679,9 @@ public final class AiRequestObservation {
             } else {
                 outcome = terminalOutcome(status, error);
             }
-            return new AiAttemptEvent(context, number, kind, route, streaming, outcome, status, elapsed(started), usage, completion);
+            frozenOutcome = outcome;
+            return new AiAttemptEvent(context, number, kind, route, streaming, outcome, status, elapsed(started), usage, completion,
+                    new AiAttemptTiming(headersMillis, firstByteMillis), fallbackFacts, budgetFacts(owner.timeoutBudgetMillis, remainingBudgetMillis));
         }
     }
 }
