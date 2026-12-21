@@ -167,7 +167,7 @@ class McpTasksOwnerProofTest {
                 }
                 return client.post().uri("/mcp").headers(out -> {
                     for (String name : List.of(HttpHeaders.ACCEPT, HttpHeaders.CONTENT_TYPE, "MCP-Protocol-Version", "Mcp-Method", "Mcp-Name")) {
-                        if (headers.containsKey(name)) {
+                        if (headers.containsHeader(name)) {
                             out.addAll(name, headers.get(name));
                         }
                     }

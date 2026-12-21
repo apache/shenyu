@@ -274,7 +274,7 @@ public final class ModifyResponsePluginTest {
 
         StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(body)))).verifyComplete();
 
-        assertFalse(response.getHeaders().containsKey(HttpHeaders.CONTENT_TYPE));
+        assertFalse(response.getHeaders().containsHeader(HttpHeaders.CONTENT_TYPE));
         assertEquals(body.length, response.getHeaders().getContentLength());
         StepVerifier.create(response.getBodyAsString()).expectNext("not-a-json-body").verifyComplete();
     }
@@ -431,7 +431,7 @@ public final class ModifyResponsePluginTest {
         final byte[] expected = "{\"value\":\"café\"}".getBytes(outputCharset);
         final MediaType type = response.getHeaders().getContentType();
         if (Objects.nonNull(handle.getRemoveHeaderKeys()) && !handle.getRemoveHeaderKeys().isEmpty()) {
-            assertFalse(response.getHeaders().containsKey(HttpHeaders.CONTENT_TYPE));
+            assertFalse(response.getHeaders().containsHeader(HttpHeaders.CONTENT_TYPE));
         } else {
             assertEquals(outputCharset, Objects.requireNonNullElse(type.getCharset(), StandardCharsets.UTF_8));
         }

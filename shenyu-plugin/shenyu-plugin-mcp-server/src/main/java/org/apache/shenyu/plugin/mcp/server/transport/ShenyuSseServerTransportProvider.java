@@ -59,6 +59,8 @@ public class ShenyuSseServerTransportProvider implements McpServerTransportProvi
     /**
      * Event type for JSON-RPC messages sent through the SSE connection.
      */
+    private static final String MISSING_SESSION_ID = "Session ID missing in message endpoint";
+
     private static final String MESSAGE_EVENT_TYPE = "message";
 
     /**
@@ -331,7 +333,7 @@ public class ShenyuSseServerTransportProvider implements McpServerTransportProvi
         }
 
         if (request.queryParam("sessionId").isEmpty()) {
-            return ServerResponse.badRequest().bodyValue(McpError.builder(McpSchema.ErrorCodes.INVALID_REQUEST).message("Session ID missing in message endpoint").build());
+            return ServerResponse.badRequest().bodyValue(McpError.builder(McpSchema.ErrorCodes.INVALID_REQUEST).message(MISSING_SESSION_ID).build());
         }
 
         McpServerSession session = sessions.get(request.queryParam("sessionId").get());
@@ -394,8 +396,8 @@ public class ShenyuSseServerTransportProvider implements McpServerTransportProvi
         }
 
         if (request.queryParam("sessionId").isEmpty()) {
-            LOGGER.warn("Session ID missing in message endpoint");
-            return Mono.just(new MessageHandlingResult(400, "Session ID missing in message endpoint"));
+            LOGGER.warn(MISSING_SESSION_ID);
+            return Mono.just(new MessageHandlingResult(HttpStatus.BAD_REQUEST.value(), MISSING_SESSION_ID));
         }
 
         String sessionId = request.queryParam("sessionId").get();

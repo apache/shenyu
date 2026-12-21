@@ -258,9 +258,9 @@ class AiRequestTransformerPluginTest {
             HttpHeaders headers = current.getRequest().getHeaders();
             assertEquals("after", headers.getFirst("X-Display-Mode"));
             assertEquals(List.of("one", "two"), headers.get("X-Tag"));
-            assertFalse(headers.containsKey("X-Obsolete"));
+            assertFalse(headers.containsHeader("X-Obsolete"));
             assertEquals(MediaType.parseMediaType(expectedType), headers.getContentType());
-            assertFalse(headers.containsKey(HttpHeaders.CONTENT_LENGTH));
+            assertFalse(headers.containsHeader(HttpHeaders.CONTENT_LENGTH));
             assertEquals("chunked", headers.getFirst(HttpHeaders.TRANSFER_ENCODING));
             return ServerRequest.create(current, HandlerStrategies.withDefaults().messageReaders()).bodyToMono(String.class)
                     .doOnSuccess(body -> assertEquals("{\"city\":\"東京\"}", body)).then();
@@ -305,7 +305,7 @@ class AiRequestTransformerPluginTest {
             assertEquals("new", headers.getFirst("X-Tag"));
             assertEquals(expectedType, headers.getFirst(HttpHeaders.CONTENT_TYPE));
             assertEquals(5, headers.getContentLength());
-            assertFalse(headers.containsKey(HttpHeaders.TRANSFER_ENCODING));
+            assertFalse(headers.containsHeader(HttpHeaders.TRANSFER_ENCODING));
             return ServerRequest.create(current, HandlerStrategies.withDefaults().messageReaders()).bodyToMono(String.class)
                     .doOnSuccess(body -> assertEquals("hello", body)).then();
         };

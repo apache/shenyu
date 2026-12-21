@@ -111,19 +111,7 @@ public final class OpenAiProtocolAdapter {
         }
         final ObjectNode mutableRoot = (ObjectNode) root;
 
-        if (Objects.nonNull(fallbackConfig)) {
-            if (Objects.nonNull(fallbackConfig.getModel()) && !fallbackConfig.getModel().isEmpty()) {
-                mutableRoot.put(FIELD_MODEL, fallbackConfig.getModel());
-            }
-            if (Objects.nonNull(fallbackConfig.getTemperature())) {
-                mutableRoot.put(FIELD_TEMPERATURE, fallbackConfig.getTemperature());
-            }
-            if (Objects.nonNull(fallbackConfig.getMaxTokens())) {
-                mutableRoot.put(FIELD_MAX_TOKENS, fallbackConfig.getMaxTokens());
-                mutableRoot.put(FIELD_MAX_COMPLETION_TOKENS, fallbackConfig.getMaxTokens());
-            }
-        }
-
+        applyOverrides(mutableRoot, fallbackConfig);
         mutableRoot.put(FIELD_STREAM, stream);
 
         try {
@@ -136,6 +124,21 @@ public final class OpenAiProtocolAdapter {
         } catch (Exception e) {
             LOG.error("[AiProxy] Failed to parse request body into an OpenAI request", e);
             throw new ShenyuException("Failed to parse request body into an OpenAI request", e);
+        }
+    }
+
+    private static void applyOverrides(final ObjectNode mutableRoot, final AiCommonConfig fallbackConfig) {
+        if (Objects.nonNull(fallbackConfig)) {
+            if (Objects.nonNull(fallbackConfig.getModel()) && !fallbackConfig.getModel().isEmpty()) {
+                mutableRoot.put(FIELD_MODEL, fallbackConfig.getModel());
+            }
+            if (Objects.nonNull(fallbackConfig.getTemperature())) {
+                mutableRoot.put(FIELD_TEMPERATURE, fallbackConfig.getTemperature());
+            }
+            if (Objects.nonNull(fallbackConfig.getMaxTokens())) {
+                mutableRoot.put(FIELD_MAX_TOKENS, fallbackConfig.getMaxTokens());
+                mutableRoot.put(FIELD_MAX_COMPLETION_TOKENS, fallbackConfig.getMaxTokens());
+            }
         }
     }
 

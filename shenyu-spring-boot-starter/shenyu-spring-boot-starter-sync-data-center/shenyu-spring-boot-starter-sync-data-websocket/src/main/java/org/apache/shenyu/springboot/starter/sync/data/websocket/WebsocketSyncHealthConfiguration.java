@@ -44,6 +44,8 @@ import java.util.Set;
 @ConditionalOnProperty(prefix = "shenyu.sync.websocket", name = "initial-sync-readiness", havingValue = "true")
 public class WebsocketSyncHealthConfiguration {
 
+    private static final String READINESS_GROUP = "readiness";
+
     /**
      * Boot resets readiness to readinessState unless membership is explicit.
      * Supply the default before Boot builds its groups, leaving configured membership intact.
@@ -57,7 +59,7 @@ public class WebsocketSyncHealthConfiguration {
             public Object postProcessAfterInitialization(final Object bean, final String beanName) {
                 if (bean instanceof HealthEndpointProperties properties) {
                     HealthEndpointProperties.Group readiness = properties.getGroup()
-                            .computeIfAbsent("readiness", key -> new HealthEndpointProperties.Group());
+                            .computeIfAbsent(READINESS_GROUP, key -> new HealthEndpointProperties.Group());
                     if (Objects.isNull(readiness.getInclude()) && Objects.isNull(readiness.getExclude())) {
                         readiness.setInclude(Set.of("readinessState", "websocketSync"));
                     }
@@ -77,8 +79,8 @@ public class WebsocketSyncHealthConfiguration {
         return groups -> {
             Map<String, HealthEndpointGroup> customized = new HashMap<>();
             groups.getNames().forEach(name -> customized.put(name,
-                    new WebsocketSyncHealthGroup(groups.get(name), "readiness".equals(name))));
-            customized.putIfAbsent("readiness", new WebsocketSyncHealthGroup(groups.getPrimary(), true));
+                    new WebsocketSyncHealthGroup(groups.get(name), READINESS_GROUP.equals(name))));
+            customized.putIfAbsent(READINESS_GROUP, new WebsocketSyncHealthGroup(groups.getPrimary(), true));
             return HealthEndpointGroups.of(new WebsocketSyncHealthGroup(groups.getPrimary(), false), customized);
         };
     }
