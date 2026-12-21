@@ -326,6 +326,38 @@ class RemotePayloadBudgetTest {
                 ignored -> new RemoteServerBinding.Credential(target, "fixed-test-token")), ignored -> { });
     }
 
+    @Test
+    void commaSeparatedContentEncodingIsRejected() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.encodings = new String[] {"identity, gzip"};
+            RequestScopedMcpClient client = client(fixture, 8192, 32768);
+            try {
+                client.initialize().block(WAIT);
+                IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                        () -> client.callRaw(call(1024)).block(WAIT));
+                assertEquals("Unsupported upstream content encoding", message(error));
+            } finally {
+                client.closeGracefully().block(WAIT);
+            }
+        }
+    }
+
+    @Test
+    void duplicateContentEncodingHeadersAreRejected() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.encodings = new String[] {"identity", "gzip"};
+            RequestScopedMcpClient client = client(fixture, 8192, 32768);
+            try {
+                client.initialize().block(WAIT);
+                IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                        () -> client.callRaw(call(1024)).block(WAIT));
+                assertEquals("Unsupported upstream content encoding", message(error));
+            } finally {
+                client.closeGracefully().block(WAIT);
+            }
+        }
+    }
+
     private static McpSchema.CallToolRequest call(final int bytes) {
         return call(bytes, 0);
     }
@@ -364,6 +396,8 @@ class RemotePayloadBudgetTest {
         private volatile boolean gzip;
 
         private volatile boolean stateless;
+
+        private volatile String[] encodings;
 
         private volatile int declaredLength = -1;
 
@@ -469,6 +503,18 @@ class RemotePayloadBudgetTest {
 
         private void write(final HttpExchange exchange, final byte[] bytes, final boolean applyFault) throws Exception {
             lastResponseBytes = bytes.length;
+            if (Objects.nonNull(encodings) && applyFault) {
+                // Emit the configured encoding header values verbatim, including duplicates.
+                for (String encoding : encodings) {
+                    exchange.getResponseHeaders().add("Content-Encoding", encoding);
+                }
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                try (OutputStream output = exchange.getResponseBody()) {
+                    output.write(bytes);
+                }
+                return;
+            }
             if (gzip && applyFault) {
                 ByteArrayOutputStream buffer = new ByteArrayOutputStream();
                 try (GZIPOutputStream stream = new GZIPOutputStream(buffer)) {
