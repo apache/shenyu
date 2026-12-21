@@ -10,7 +10,7 @@
 |------|------|
 | MCP SDK (io.modelcontextprotocol.sdk:mcp-bom) | 1.1.5 |
 | Spring AI (org.springframework.ai:spring-ai-bom) | 1.1.8 |
-| Spring Boot | 4.2.0 |
+| Spring Boot | 4.2.1 |
 
 浏览器客户端须在 `shenyu.cross.allowedOrigin.origins` 中配置完整来源，包含协议、主机和可选端口。
 通配符不授予 MCP 访问权。未授权来源返回 HTTP 403。无 Origin 的客户端仍须满足已配置的认证要求。

@@ -42,9 +42,9 @@ fails if no consumer tests run. Its result is required by the stable `build` gat
 
 For another repository, pin the same core version on both dependencies and provide the test
 libraries explicitly: Maven does not propagate a producer's test dependencies from a test-jar.
-The example inherits the ShenYu parent to match the producer's Spring Boot 4.2.0,
+The example inherits the ShenYu parent to match the producer's Spring Boot 4.2.1,
 Spring Framework 7 and JUnit 6 dependencies. If your project does not already manage
-compatible versions, import `org.springframework.boot:spring-boot-dependencies:4.2.0`
+compatible versions, import `org.springframework.boot:spring-boot-dependencies:4.2.1`
 as a BOM. Run the tests with a JUnit Platform capable version of Maven Surefire. Set `shenyu.version` to the producer artifact version
 (`2.7.3-SNAPSHOT` for this development checkout).
 

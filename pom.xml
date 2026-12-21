@@ -169,7 +169,7 @@
         <zkclient.version>0.10</zkclient.version>
         <shiro.version>3.0.2</shiro.version>
         <jwt.version>3.12.0</jwt.version>
-        <spring-boot.version>4.2.0</spring-boot.version>
+        <spring-boot.version>4.2.1</spring-boot.version>
         <netty.version>4.2.20.Final</netty.version>
         <aspectjweaver.version>1.9.25.1</aspectjweaver.version>
         <h2.version>2.3.232</h2.version>

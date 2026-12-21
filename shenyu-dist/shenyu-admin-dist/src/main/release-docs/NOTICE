@@ -466,7 +466,7 @@ from the source code management (SCM) system project uses.
 
 ========================================================================
 Bundled resources:
-  jackson-databind-3.1.8.jar / META-INF/NOTICE
+  jackson-databind-3.1.9.jar / META-INF/NOTICE
 ========================================================================
 
 # Jackson JSON processor
@@ -541,7 +541,7 @@ See Schubfach-LICENSE.
 
 ========================================================================
 Bundled resources:
-  jackson-core-3.1.8.jar / META-INF/NOTICE
+  jackson-core-3.1.9.jar / META-INF/NOTICE
 ========================================================================
 
 # Jackson JSON processor
@@ -1286,11 +1286,11 @@ The Apache Software Foundation (http://www.apache.org/).
 
 ========================================================================
 Bundled resources:
-  micrometer-commons-1.18.0.jar / META-INF/NOTICE
-  micrometer-core-1.18.0.jar / META-INF/NOTICE
-  micrometer-jakarta9-1.18.0.jar / META-INF/NOTICE
-  micrometer-observation-1.18.0.jar / META-INF/NOTICE
-  micrometer-registry-prometheus-1.18.0.jar / META-INF/NOTICE
+  micrometer-commons-1.18.1.jar / META-INF/NOTICE
+  micrometer-core-1.18.1.jar / META-INF/NOTICE
+  micrometer-jakarta9-1.18.1.jar / META-INF/NOTICE
+  micrometer-observation-1.18.1.jar / META-INF/NOTICE
+  micrometer-registry-prometheus-1.18.1.jar / META-INF/NOTICE
 ========================================================================
 
 Micrometer
@@ -1722,87 +1722,278 @@ The Apache Software Foundation (http://www.apache.org/).
 
 ========================================================================
 Bundled resources:
-  spring-aop-7.1.0.jar / META-INF/notice.txt
-  spring-beans-7.1.0.jar / META-INF/notice.txt
-  spring-context-7.1.0.jar / META-INF/notice.txt
-  spring-context-support-7.1.0.jar / META-INF/notice.txt
-  spring-core-7.1.0.jar / META-INF/notice.txt
-  spring-expression-7.1.0.jar / META-INF/notice.txt
-  spring-jdbc-7.1.0.jar / META-INF/notice.txt
-  spring-messaging-7.1.0.jar / META-INF/notice.txt
-  spring-tx-7.1.0.jar / META-INF/notice.txt
-  spring-web-7.1.0.jar / META-INF/notice.txt
-  spring-webmvc-7.1.0.jar / META-INF/notice.txt
-  spring-websocket-7.1.0.jar / META-INF/notice.txt
+  spring-aop-7.1.1.jar / META-INF/NOTICE
+  spring-beans-7.1.1.jar / META-INF/NOTICE
+  spring-context-7.1.1.jar / META-INF/NOTICE
+  spring-context-support-7.1.1.jar / META-INF/NOTICE
+  spring-core-7.1.1.jar / META-INF/NOTICE
+  spring-expression-7.1.1.jar / META-INF/NOTICE
+  spring-jdbc-7.1.1.jar / META-INF/NOTICE
+  spring-messaging-7.1.1.jar / META-INF/NOTICE
+  spring-tx-7.1.1.jar / META-INF/NOTICE
+  spring-web-7.1.1.jar / META-INF/NOTICE
+  spring-webmvc-7.1.1.jar / META-INF/NOTICE
+  spring-websocket-7.1.1.jar / META-INF/NOTICE
 ========================================================================
 
-Spring Framework 7.1.0
-Copyright (c) 2002-2026 Broadcom Inc.
+Spring Framework
+Copyright 2002-present the original author or authors.
 
-This product is licensed to you under the Apache License, Version 2.0
-(the "License"). You may not use this product except in compliance with
-the License.
+This product includes software developed by the Spring project
+(https://spring.io/).
 
-This product may include a number of subcomponents with separate
-copyright notices and license terms. Your use of the source code for
-these subcomponents is subject to the terms and conditions of the
-subcomponent's license, as noted in the license.txt file.
+This product is licensed to you under the Apache License, Version 2.0,
+the text of which is available in the LICENSE file.
 
-========================================================================
-Bundled resources:
-  spring-boot-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-actuator-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-actuator-autoconfigure-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-autoconfigure-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-health-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-http-converter-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-integration-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-jackson-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-jackson2-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-jdbc-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-mail-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-micrometer-metrics-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-micrometer-observation-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-persistence-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-servlet-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-sql-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-starter-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-starter-actuator-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-starter-integration-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-starter-jackson-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-starter-jdbc-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-starter-logging-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-starter-mail-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-starter-micrometer-metrics-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-starter-thymeleaf-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-starter-tomcat-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-starter-tomcat-runtime-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-starter-validation-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-starter-web-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-starter-webmvc-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-starter-websocket-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-thymeleaf-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-tomcat-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-transaction-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-validation-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-web-server-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-webmvc-4.2.0.jar / META-INF/NOTICE.txt
-  spring-boot-websocket-4.2.0.jar / META-INF/NOTICE.txt
-========================================================================
+This product includes the following third-party components, which are
+repackaged under the "org.springframework" namespace and remain subject
+to their own copyright notices and license terms:
 
-Spring Boot 4.2.0
-Copyright (c) 2012-2026 VMware, Inc.
+ASM (https://asm.ow2.io/)
+  Copyright (c) 2000-2011 INRIA, France Telecom
+  Copyright (c) 1999-2009, OW2 Consortium (https://www.ow2.org/)
+  Licensed under the BSD 3-Clause License:
+  https://asm.ow2.io/license.html
+  Repackaged as org.springframework.asm
 
-This product is licensed to you under the Apache License, Version 2.0
-(the "License"). You may not use this product except in compliance with
-the License.
+CGLIB (https://github.com/cglib/cglib)
+  Copyright 2003-2004 The Apache Software Foundation and the CGLIB
+  contributors
+  Licensed under the Apache License, Version 2.0:
+  https://www.apache.org/licenses/LICENSE-2.0
+  Repackaged, with Spring-specific patches, as org.springframework.cglib
+
+JavaPoet (https://github.com/palantir/javapoet)
+  Copyright (C) 2015 Square, Inc. and the JavaPoet contributors
+  Licensed under the Apache License, Version 2.0:
+  https://www.apache.org/licenses/LICENSE-2.0
+  Repackaged as org.springframework.javapoet
+
+Objenesis (https://objenesis.org/)
+  Copyright 2006-present Joe Walnes, Henri Tremblay, Leonardo Mesquita
+  Licensed under the Apache License, Version 2.0:
+  https://www.apache.org/licenses/LICENSE-2.0
+  Repackaged as org.springframework.objenesis
 
 ========================================================================
 Bundled resources:
-  spring-data-commons-4.2.0.jar / META-INF/notice.txt
+  spring-boot-4.2.1.jar / META-INF/NOTICE
+  spring-boot-actuator-4.2.1.jar / META-INF/NOTICE
+  spring-boot-actuator-autoconfigure-4.2.1.jar / META-INF/NOTICE
+  spring-boot-autoconfigure-4.2.1.jar / META-INF/NOTICE
+  spring-boot-health-4.2.1.jar / META-INF/NOTICE
+  spring-boot-http-converter-4.2.1.jar / META-INF/NOTICE
+  spring-boot-integration-4.2.1.jar / META-INF/NOTICE
+  spring-boot-jackson-4.2.1.jar / META-INF/NOTICE
+  spring-boot-jackson2-4.2.1.jar / META-INF/NOTICE
+  spring-boot-jdbc-4.2.1.jar / META-INF/NOTICE
+  spring-boot-mail-4.2.1.jar / META-INF/NOTICE
+  spring-boot-micrometer-metrics-4.2.1.jar / META-INF/NOTICE
+  spring-boot-micrometer-observation-4.2.1.jar / META-INF/NOTICE
+  spring-boot-persistence-4.2.1.jar / META-INF/NOTICE
+  spring-boot-servlet-4.2.1.jar / META-INF/NOTICE
+  spring-boot-sql-4.2.1.jar / META-INF/NOTICE
+  spring-boot-starter-4.2.1.jar / META-INF/NOTICE
+  spring-boot-starter-actuator-4.2.1.jar / META-INF/NOTICE
+  spring-boot-starter-integration-4.2.1.jar / META-INF/NOTICE
+  spring-boot-starter-jackson-4.2.1.jar / META-INF/NOTICE
+  spring-boot-starter-jdbc-4.2.1.jar / META-INF/NOTICE
+  spring-boot-starter-logging-4.2.1.jar / META-INF/NOTICE
+  spring-boot-starter-mail-4.2.1.jar / META-INF/NOTICE
+  spring-boot-starter-micrometer-metrics-4.2.1.jar / META-INF/NOTICE
+  spring-boot-starter-thymeleaf-4.2.1.jar / META-INF/NOTICE
+  spring-boot-starter-tomcat-4.2.1.jar / META-INF/NOTICE
+  spring-boot-starter-tomcat-runtime-4.2.1.jar / META-INF/NOTICE
+  spring-boot-starter-validation-4.2.1.jar / META-INF/NOTICE
+  spring-boot-starter-web-4.2.1.jar / META-INF/NOTICE
+  spring-boot-starter-webmvc-4.2.1.jar / META-INF/NOTICE
+  spring-boot-starter-websocket-4.2.1.jar / META-INF/NOTICE
+  spring-boot-thymeleaf-4.2.1.jar / META-INF/NOTICE
+  spring-boot-tomcat-4.2.1.jar / META-INF/NOTICE
+  spring-boot-transaction-4.2.1.jar / META-INF/NOTICE
+  spring-boot-validation-4.2.1.jar / META-INF/NOTICE
+  spring-boot-web-server-4.2.1.jar / META-INF/NOTICE
+  spring-boot-webmvc-4.2.1.jar / META-INF/NOTICE
+  spring-boot-websocket-4.2.1.jar / META-INF/NOTICE
 ========================================================================
 
-Spring Data Commons 4.2.0 (2026.1.0)
+Copyright 2012-present the original author or authors.
+
+This product includes software developed by the Spring project
+(https://spring.io/).
+
+This product includes the following third-party components, which are
+repackaged under the "org.springframework.boot" namespace and remain
+subject to their own copyright notices and license terms:
+
+Android JSON (Apache v2.0):
+    - com.vaadin.external.google:android-json
+
+        Copyright (C) 2010 The Android Open Source Project
+        Licensed under the Apache License, Version 2.0 (the "License");
+        you may not use this file except in compliance with the License.
+        You may obtain a copy of the License at
+
+        https://www.apache.org/licenses/LICENSE-2.0
+
+        Unless required by applicable law or agreed to in writing, software
+        distributed under the License is distributed on an "AS IS" BASIS,
+        WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+        See the License for the specific language governing permissions and
+        limitations under the License
+
+The following copyright statements and licenses apply to various open
+source software packages (or portions thereof) that are distributed with
+the Spring Boot CLI:
+
+Apache Commons (Apache v2.0):
+    - org.apache.httpcomponents:httpclient
+    - org.apache.httpcomponents:httpcore
+    - commons-logging:commons-logging
+
+        Licensed under the Apache License, Version 2.0 (the "License");
+        you may not use this file except in compliance with the License.
+        You may obtain a copy of the License at
+
+        https://www.apache.org/licenses/LICENSE-2.0
+
+        Unless required by applicable law or agreed to in writing, software
+        distributed under the License is distributed on an "AS IS" BASIS,
+        WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+        See the License for the specific language governing permissions and
+        limitations under the License
+
+CGLIB (Apache v2.0):
+    - cglib:cglib
+
+        Per the LICENSE file in the CGLIB JAR distribution downloaded from
+        https://sourceforge.net/projects/cglib/files/cglib3/3.0/cglib-3.0.jar/download,
+        CGLIB 3.0 is licensed under the Apache License, version 2.0, the text of which
+        is included above.
+
+JLine (BSD 3):
+    - jline:jline
+
+        Copyright (c) 2002-2006, Marc Prud'hommeaux <mwp1@cornell.edu>
+        All rights reserved.
+
+        https://opensource.org/licenses/BSD-3-Clause
+
+        Redistribution and use in source and binary forms, with or
+        without modification, are permitted provided that the following
+        conditions are met:
+
+        Redistributions of source code must retain the above copyright
+        notice, this list of conditions and the following disclaimer.
+
+        Redistributions in binary form must reproduce the above copyright
+        notice, this list of conditions and the following disclaimer
+        in the documentation and/or other materials provided with
+        the distribution.
+
+        Neither the name of JLine nor the names of its contributors
+        may be used to endorse or promote products derived from this
+        software without specific prior written permission.
+
+        THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+        "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING,
+        BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY
+        AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO
+        EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE
+        FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY,
+        OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+        PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+        DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+        AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+        LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING
+        IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
+        OF THE POSSIBILITY OF SUCH DAMAGE.
+
+JOpt Simple (MIT):
+    - net.sf.jopt-simple:jopt-simple
+
+        The MIT License (MIT)
+
+        Copyright (c) <year> <copyright holders>
+
+        Permission is hereby granted, free of charge, to any person obtaining a copy
+        of this software and associated documentation files (the "Software"), to deal
+        in the Software without restriction, including without limitation the rights
+        to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+        copies of the Software, and to permit persons to whom the Software is
+        furnished to do so, subject to the following conditions:
+
+        The above copyright notice and this permission notice shall be included in
+        all copies or substantial portions of the Software.
+
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+        IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+        FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+        AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+        LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+        OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+        THE SOFTWARE.
+
+ASM (BSD 3):
+    - org.ow2.asm:asm
+
+        Copyright (c) 2000-2011 INRIA, France Telecom
+        All rights reserved.
+
+        Redistribution and use in source and binary forms, with or without
+        modification, are permitted provided that the following conditions
+        are met:
+
+        1. Redistributions of source code must retain the above copyright
+        notice, this list of conditions and the following disclaimer.
+
+        2. Redistributions in binary form must reproduce the above copyright
+        notice, this list of conditions and the following disclaimer in the
+        documentation and/or other materials provided with the distribution.
+
+        3. Neither the name of the copyright holders nor the names of its
+        contributors may be used to endorse or promote products derived from
+        this software without specific prior written permission.
+
+        THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+        AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+        IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+        ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+        LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+        CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+        SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+        INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+        CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+        ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+        THE POSSIBILITY OF SUCH DAMAGE.
+
+SOURCE CODE AVAILABILITY
+
+To the extent any open source sub-components are licensed under the EPL and/or
+other similar licenses that require the source code and/or modifications to
+source code to be made available (as would be noted above), you may obtain a
+copy of the source code corresponding to the binaries for such open source
+components and modifications thereto, if any, (the "Source Files"), by
+downloading the Source Files from https://github.com/spring-projects/spring-boot,
+or by sending a request, with your name and address to:
+
+    Broadcom
+    3421 Hillview Ave
+    Palo Alto
+    CA 94304
+    United States of America
+
+or email ask@spring.io. All such requests should clearly specify:
+
+    OPEN SOURCE FILES REQUEST
+    Attention General Counsel
+
+========================================================================
+Bundled resources:
+  spring-data-commons-4.2.1.jar / META-INF/notice.txt
+========================================================================
+
+Spring Data Commons 4.2.1 (2026.1.1)
 Copyright (c) [2010-2026] Pivotal Software, Inc.
 
 This product is licensed to you under the Apache License, Version 2.0 (the "License").
@@ -1815,10 +2006,10 @@ conditions of the subcomponent's license, as noted in the LICENSE file.
 
 ========================================================================
 Bundled resources:
-  spring-data-ldap-4.2.0.jar / META-INF/notice.txt
+  spring-data-ldap-4.2.1.jar / META-INF/notice.txt
 ========================================================================
 
-Spring Data LDAP 4.2.0 (2026.1.0)
+Spring Data LDAP 4.2.1 (2026.1.1)
 Copyright (c) [2010-2026] Pivotal Software, Inc.
 
 This product is licensed to you under the Apache License, Version 2.0 (the "License").
@@ -1831,33 +2022,19 @@ conditions of the subcomponent's license, as noted in the LICENSE file.
 
 ========================================================================
 Bundled resources:
-  spring-integration-core-7.2.0.jar / META-INF/notice.txt
-  spring-integration-jdbc-7.2.0.jar / META-INF/notice.txt
-  spring-integration-zookeeper-7.2.0.jar / META-INF/notice.txt
+  spring-integration-core-7.2.1.jar / META-INF/NOTICE
+  spring-integration-jdbc-7.2.1.jar / META-INF/NOTICE
+  spring-integration-zookeeper-7.2.1.jar / META-INF/NOTICE
 ========================================================================
 
-Spring Integration Framework 7.2.0
-Copyright (c) 2009-2026 Broadcom, Inc.
+Spring Integration Framework
+Copyright 2009-present the original author or authors.
 
-This product is licensed to you under the Apache License, Version 2.0
-(the "License"). You may not use this product except in compliance with
-the License.
+This product includes software developed by the Spring project
+(https://spring.io/).
 
-This product may include a number of subcomponents with separate
-copyright notices and license terms. Your use of the source code for
-these subcomponents is subject to the terms and conditions of the
-subcomponent's license, as noted in the license.txt file.
-
-========================================================================
-Bundled resources:
-  spring-retry-2.0.13.jar / META-INF/NOTICE.txt
-========================================================================
-
-Copyright (c) 2006-2023 the original author or authors.
-
-This product is licensed to you under the Apache License, Version 2.0
-(the "License"). You may not use this product except in compliance with
-the License.
+This product is licensed to you under the Apache License, Version 2.0,
+the text of which is available in the LICENSE file.
 
 ========================================================================
 Bundled resources:

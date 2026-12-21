@@ -10,7 +10,7 @@ This plugin is developed and tested with the following SDK versions:
 |------------|---------|
 | MCP SDK (io.modelcontextprotocol.sdk:mcp-bom) | 1.1.5 |
 | Spring AI (org.springframework.ai:spring-ai-bom) | 1.1.8 |
-| Spring Boot | 4.2.0 |
+| Spring Boot | 4.2.1 |
 
 Browser clients must list their exact origin (scheme, host and optional port)
 in `shenyu.cross.allowedOrigin.origins`. A wildcard does not grant MCP access.

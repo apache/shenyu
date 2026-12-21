@@ -295,10 +295,10 @@ The text of each license is the standard Apache 2.0 license.
     listenablefuture 9999.0-empty-to-avoid-conflict-with-guava: https://github.com/google/guava, Apache 2.0
     log4j-api 2.25.5: https://logging.apache.org/log4j/2.x/log4j-api, Apache 2.0
     lz4-java 1.11.4: https://github.com/jpountz/lz4-java, Apache 2.0
-    micrometer-core 1.18.0: https://github.com/micrometer-metrics/micrometer, Apache 2.0
-    micrometer-observation 1.18.0: https://mvnrepository.com/artifact/io.micrometer/micrometer-observation, Apache 2.0
-    micrometer-jakarta9 1.18.0: https://mvnrepository.com/artifact/io.micrometer/micrometer-jakarta9, Apache 2.0
-    micrometer-commons 1.18.0: https://mvnrepository.com/artifact/io.micrometer/micrometer-commons, Apache 2.0
+    micrometer-core 1.18.1: https://github.com/micrometer-metrics/micrometer, Apache 2.0
+    micrometer-observation 1.18.1: https://mvnrepository.com/artifact/io.micrometer/micrometer-observation, Apache 2.0
+    micrometer-jakarta9 1.18.1: https://mvnrepository.com/artifact/io.micrometer/micrometer-jakarta9, Apache 2.0
+    micrometer-commons 1.18.1: https://mvnrepository.com/artifact/io.micrometer/micrometer-commons, Apache 2.0
     netty-all 4.2.20.Final: https://github.com/netty, Apache 2.0
     netty-buffer 4.2.20.Final: https://github.com/netty, Apache 2.0
     netty-codec 4.2.20.Final: https://github.com/netty, Apache 2.0
@@ -345,11 +345,11 @@ The text of each license is the standard Apache 2.0 license.
     opentelemetry-sdk-metrics 1.67.0: https://mvnrepository.com/artifact/io.opentelemetry/opentelemetry-sdk-metrics, Apache 2.0
     opentelemetry-sdk-trace 1.67.0: https://mvnrepository.com/artifact/io.opentelemetry/opentelemetry-sdk-trace, Apache 2.0
     proto-google-common-protos 2.64.1: https://github.com/googleapis/common-protos-java, Apache 2.0
-    reactor-core 3.9.0: https://github.com/reactor/reactor-core, Apache 2.0
+    reactor-core 3.9.1: https://github.com/reactor/reactor-core, Apache 2.0
     reactor-extra 3.7.0: https://github.com/reactor/reactor-addons, Apache 2.0
-    reactor-netty 1.4.0: https://github.com/reactor/reactor-netty, Apache 2.0
-    reactor-netty-core 1.4.0: https://github.com/reactor/reactor-netty, Apache 2.0
-    reactor-netty-http 1.4.0: https://github.com/reactor/reactor-netty, Apache 2.0
+    reactor-netty 1.4.1: https://github.com/reactor/reactor-netty, Apache 2.0
+    reactor-netty-core 1.4.1: https://github.com/reactor/reactor-netty, Apache 2.0
+    reactor-netty-http 1.4.1: https://github.com/reactor/reactor-netty, Apache 2.0
     resilience4j-circuitbreaker 1.7.1: https://resilience4j.readme.io, Apache 2.0
     resilience4j-core 1.7.1: https://resilience4j.readme.io, Apache 2.0
     resilience4j-ratelimiter 1.7.1: https://resilience4j.readme.io, Apache 2.0
@@ -368,35 +368,35 @@ The text of each license is the standard Apache 2.0 license.
     simpleclient 0.15.0: https://github.com/prometheus/client_java, Apache 2.0
     snakeyaml 2.0: http://www.snakeyaml.org, Apache 2.0
     snappy-java 1.1.10.9: https://github.com/xerial/snappy-java, Apache 2.0
-    spring-aop 7.1.0: https://mvnrepository.com/artifact/org.springframework/spring-aop, Apache 2.0
-    spring-beans 7.1.0: https://mvnrepository.com/artifact/org.springframework/spring-beans, Apache 2.0
-    spring-messaging 7.1.0: https://mvnrepository.com/artifact/org.springframework/spring-messaging, Apache 2.0
-    spring-boot 4.2.0: https://spring.io, Apache 2.0
-    spring-boot-actuator 4.2.0: https://mvnrepository.com/artifact/org.springframework.boot/spring-boot-actuator, Apache 2.0
-    spring-boot-actuator-autoconfigure 4.2.0: https://mvnrepository.com/artifact/org.springframework.boot/spring-boot-actuator-autoconfigure, Apache 2.0
-    spring-boot-autoconfigure 4.2.0: https://mvnrepository.com/artifact/org.springframework.boot/, Apache 2.0
-	spring-boot-starter 4.2.0: https://mvnrepository.com/artifact/org.springframework.boot/spring-boot-starter, Apache 2.0
-    spring-boot-starter-actuator 4.2.0: https://mvnrepository.com/artifact/org.springframework.boot/spring-boot-starter-actuator, Apache 2.0
-    spring-boot-starter-logging 4.2.0: https://mvnrepository.com/artifact/org.springframework.boot/spring-boot-starter-logging, Apache 2.0
-    spring-boot-starter-reactor-netty 4.2.0: https://mvnrepository.com/artifact/org.springframework.boot/spring-boot-starter-reactor-netty, Apache 2.0
-    spring-boot-starter-webflux 4.2.0: https://mvnrepository.com/artifact/org.springframework.boot/spring-boot-starter-webflux, Apache 2.0
+    spring-aop 7.1.1: https://mvnrepository.com/artifact/org.springframework/spring-aop, Apache 2.0
+    spring-beans 7.1.1: https://mvnrepository.com/artifact/org.springframework/spring-beans, Apache 2.0
+    spring-messaging 7.1.1: https://mvnrepository.com/artifact/org.springframework/spring-messaging, Apache 2.0
+    spring-boot 4.2.1: https://spring.io, Apache 2.0
+    spring-boot-actuator 4.2.1: https://mvnrepository.com/artifact/org.springframework.boot/spring-boot-actuator, Apache 2.0
+    spring-boot-actuator-autoconfigure 4.2.1: https://mvnrepository.com/artifact/org.springframework.boot/spring-boot-actuator-autoconfigure, Apache 2.0
+    spring-boot-autoconfigure 4.2.1: https://mvnrepository.com/artifact/org.springframework.boot/, Apache 2.0
+	spring-boot-starter 4.2.1: https://mvnrepository.com/artifact/org.springframework.boot/spring-boot-starter, Apache 2.0
+    spring-boot-starter-actuator 4.2.1: https://mvnrepository.com/artifact/org.springframework.boot/spring-boot-starter-actuator, Apache 2.0
+    spring-boot-starter-logging 4.2.1: https://mvnrepository.com/artifact/org.springframework.boot/spring-boot-starter-logging, Apache 2.0
+    spring-boot-starter-reactor-netty 4.2.1: https://mvnrepository.com/artifact/org.springframework.boot/spring-boot-starter-reactor-netty, Apache 2.0
+    spring-boot-starter-webflux 4.2.1: https://mvnrepository.com/artifact/org.springframework.boot/spring-boot-starter-webflux, Apache 2.0
     spring-cloud-alibaba-commons 2021.0.1.0: https://mvnrepository.com/artifact/com.alibaba.cloud/spring-cloud-alibaba-commons, Apache 2.0
 	spring-cloud-commons 5.1.0: https://mvnrepository.com/artifact/org.springframework.cloud/spring-cloud-commons, Apache 2.0
     spring-cloud-context 5.1.0 2021.0.1.0: https://mvnrepository.com/artifact/org.springframework.cloud/spring-cloud-context, Apache 2.0
     spring-cloud-starter-alibaba-nacos-discovery 2021.0.1.0: https://mvnrepository.com/artifact/com.alibaba.cloud/spring-cloud-starter-alibaba-nacos-discovery, Apache 2.0
-	spring-context 7.1.0: https://mvnrepository.com/artifact/org.springframework/spring-context, Apache 2.0
+	spring-context 7.1.1: https://mvnrepository.com/artifact/org.springframework/spring-context, Apache 2.0
     spring-context-support 1.0.11: https://spring.io, Apache 2.0
-    spring-context-support 7.1.0: https://spring.io, Apache 2.0
-    spring-core 7.1.0: https://mvnrepository.com/artifact/org.springframework/spring-context-support, Apache 2.0
-    spring-data-commons 4.2.0: https://mvnrepository.com/artifact/org.springframework.data/spring-data-commons, Apache 2.0
-    spring-data-keyvalue 4.2.0: https://mvnrepository.com/artifact/org.springframework.data/spring-data-keyvalue, Apache 2.0
-    spring-data-redis 4.2.0: https://mvnrepository.com/artifact/org.springframework.data/spring-data-redis, Apache 2.0
-    spring-expression 7.1.0: https://mvnrepository.com/artifact/org.springframework/spring-expression, Apache 2.0
-    spring-oxm 7.1.0: https://mvnrepository.com/artifact/org.springframework/spring-oxm, Apache 2.0
-    spring-security-crypto 7.2.0: https://mvnrepository.com/artifact/org.springframework.security/spring-security-crypto, Apache 2.0
-    spring-tx 7.1.0: https://mvnrepository.com/artifact/org.springframework/spring-tx, Apache 2.0
-    spring-web 7.1.0: https://mvnrepository.com/artifact/org.springframework/spring-web, Apache 2.0
-    spring-webflux 7.1.0: https://mvnrepository.com/artifact/org.springframework/spring-webflux, Apache 2.0
+    spring-context-support 7.1.1: https://spring.io, Apache 2.0
+    spring-core 7.1.1: https://mvnrepository.com/artifact/org.springframework/spring-context-support, Apache 2.0
+    spring-data-commons 4.2.1: https://mvnrepository.com/artifact/org.springframework.data/spring-data-commons, Apache 2.0
+    spring-data-keyvalue 4.2.1: https://mvnrepository.com/artifact/org.springframework.data/spring-data-keyvalue, Apache 2.0
+    spring-data-redis 4.2.1: https://mvnrepository.com/artifact/org.springframework.data/spring-data-redis, Apache 2.0
+    spring-expression 7.1.1: https://mvnrepository.com/artifact/org.springframework/spring-expression, Apache 2.0
+    spring-oxm 7.1.1: https://mvnrepository.com/artifact/org.springframework/spring-oxm, Apache 2.0
+    spring-security-crypto 7.2.1: https://mvnrepository.com/artifact/org.springframework.security/spring-security-crypto, Apache 2.0
+    spring-tx 7.1.1: https://mvnrepository.com/artifact/org.springframework/spring-tx, Apache 2.0
+    spring-web 7.1.1: https://mvnrepository.com/artifact/org.springframework/spring-web, Apache 2.0
+    spring-webflux 7.1.1: https://mvnrepository.com/artifact/org.springframework/spring-webflux, Apache 2.0
     vavr 0.10.2: http://vavr.io, Apache 2.0
     vavr-match 0.10.2: http://vavr.io, Apache 2.0
     vertx-core 4.5.27: https://vertx.io, Apache 2.0
@@ -435,8 +435,8 @@ The text of each license is the standard Apache 2.0 license.
     spring-ai-template-st 2.1.0: https://github.com/spring-projects/spring-ai, Apache 2.0
     fastjson 1.2.84: https://github.com/alibaba/fastjson, Apache 2.0
     grpc-netty-shaded 1.84.1: https://github.com/grpc/grpc-java, Apache 2.0
-    jackson-core 3.1.8: https://github.com/FasterXML/jackson, Apache 2.0
-    jackson-databind 3.1.8: https://github.com/FasterXML/jackson, Apache 2.0
+    jackson-core 3.1.9: https://github.com/FasterXML/jackson, Apache 2.0
+    jackson-databind 3.1.9: https://github.com/FasterXML/jackson, Apache 2.0
     jackson-module-kotlin 2.21.7: https://github.com/FasterXML/jackson, Apache 2.0
     kotlin-reflect 2.4.21: https://kotlinlang.org, Apache 2.0
     nacos-api 2.2.4: https://github.com/alibaba/nacos, Apache 2.0
@@ -451,18 +451,18 @@ The text of each license is the standard Apache 2.0 license.
     netty-transport-classes-io_uring 4.2.20.Final: https://github.com/netty/netty, Apache 2.0
     netty-transport-native-io_uring 4.2.20.Final: https://github.com/netty/netty, Apache 2.0
     openai-java-core 4.101.0: https://github.com/openai/openai-java, Apache 2.0
-    spring-boot-health 4.2.0: https://spring.io/projects/spring-boot, Apache 2.0
-    spring-boot-http-codec 4.2.0: https://spring.io/projects/spring-boot, Apache 2.0
-    spring-boot-jackson 4.2.0: https://spring.io/projects/spring-boot, Apache 2.0
-    spring-boot-micrometer-metrics 4.2.0: https://spring.io/projects/spring-boot, Apache 2.0
-    spring-boot-micrometer-observation 4.2.0: https://spring.io/projects/spring-boot, Apache 2.0
-    spring-boot-netty 4.2.0: https://spring.io/projects/spring-boot, Apache 2.0
-    spring-boot-reactor 4.2.0: https://spring.io/projects/spring-boot, Apache 2.0
-    spring-boot-reactor-netty 4.2.0: https://spring.io/projects/spring-boot, Apache 2.0
-    spring-boot-starter-jackson 4.2.0: https://spring.io/projects/spring-boot, Apache 2.0
-    spring-boot-starter-micrometer-metrics 4.2.0: https://spring.io/projects/spring-boot, Apache 2.0
-    spring-boot-web-server 4.2.0: https://spring.io/projects/spring-boot, Apache 2.0
-    spring-boot-webflux 4.2.0: https://spring.io/projects/spring-boot, Apache 2.0
+    spring-boot-health 4.2.1: https://spring.io/projects/spring-boot, Apache 2.0
+    spring-boot-http-codec 4.2.1: https://spring.io/projects/spring-boot, Apache 2.0
+    spring-boot-jackson 4.2.1: https://spring.io/projects/spring-boot, Apache 2.0
+    spring-boot-micrometer-metrics 4.2.1: https://spring.io/projects/spring-boot, Apache 2.0
+    spring-boot-micrometer-observation 4.2.1: https://spring.io/projects/spring-boot, Apache 2.0
+    spring-boot-netty 4.2.1: https://spring.io/projects/spring-boot, Apache 2.0
+    spring-boot-reactor 4.2.1: https://spring.io/projects/spring-boot, Apache 2.0
+    spring-boot-reactor-netty 4.2.1: https://spring.io/projects/spring-boot, Apache 2.0
+    spring-boot-starter-jackson 4.2.1: https://spring.io/projects/spring-boot, Apache 2.0
+    spring-boot-starter-micrometer-metrics 4.2.1: https://spring.io/projects/spring-boot, Apache 2.0
+    spring-boot-web-server 4.2.1: https://spring.io/projects/spring-boot, Apache 2.0
+    spring-boot-webflux 4.2.1: https://spring.io/projects/spring-boot, Apache 2.0
     swagger-annotations 2.2.31: https://github.com/swagger-api/swagger-core, Apache 2.0
 
 
@@ -508,8 +508,8 @@ The following components are provided under the EPL License. See project link fo
 The text of each license is also included at licenses/LICENSE-[project].txt.
 
     jakarta.annotation-api 3.0.0: https://mvnrepository.com/artifact/jakarta.annotation/jakarta.annotation-api, EPL 2.0 OR GPL 2.0 with Classpath Exception (EPL 2.0 selected)
-    logback-classic 1.6.6: https://github.com/qos-ch/logback, EPL 1.0
-    logback-core 1.6.6: https://github.com/qos-ch/logback, EPL 1.0
+    logback-classic 1.6.8: https://github.com/qos-ch/logback, EPL 1.0
+    logback-core 1.6.8: https://github.com/qos-ch/logback, EPL 1.0
     jakarta.json-api 2.0.1: https://projects.eclipse.org/projects/ee4j.jsonp, EPL 2.0
     parsson 1.0.5: https://mvnrepository.com/artifact/org.eclipse.parsson/parsson, EPL 2.0
 
