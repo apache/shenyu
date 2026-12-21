@@ -35,6 +35,8 @@ import org.apache.shenyu.plugin.api.utils.RequestUrlUtils;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.plugin.base.cache.MatchDataCache;
+import org.apache.shenyu.plugin.base.cache.SelectorIndex;
+import org.apache.shenyu.plugin.base.cache.SelectorSnapshot;
 import org.apache.shenyu.plugin.base.condition.strategy.MatchStrategyFactory;
 import org.apache.shenyu.plugin.base.match.SelectorRuleMatchObservation;
 import org.apache.shenyu.plugin.base.match.SelectorRuleMatchObservation.CacheResolution;
@@ -70,6 +72,8 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
 
     private volatile Boolean matchSortFirst;
 
+    private volatile Boolean selectorIndexEnabled;
+
     /**
      * this is Template Method child has implements your own logic.
      *
@@ -101,7 +105,11 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             return chain.execute(exchange);
         }
         final String path = getRawPath(exchange);
-        List<SelectorData> selectors = BaseDataCache.getInstance().obtainSelectorData(pluginName);
+        // The snapshot carries the selector list and the index built from it. Taking it
+        // once means the list and the index always come from the same configuration
+        // state, so a concurrent reload cannot pair a new index with an old list.
+        final SelectorSnapshot snapshot = BaseDataCache.getInstance().obtainSelectorSnapshot(pluginName);
+        final List<SelectorData> selectors = Objects.isNull(snapshot) ? null : snapshot.getSelectors();
         if (CollectionUtils.isEmpty(selectors)) {
             reportDecision(Decision.NO_SELECTOR, null, null, false,
                     CacheResolution.NOT_CONSULTED, CacheResolution.NOT_CONSULTED);
@@ -117,7 +125,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             return handleSelectorIfNull(pluginName, exchange, chain);
         }
         if (Objects.isNull(selectorData)) {
-            selectorData = defaultMatchSelector(exchange, selectors, path);
+            selectorData = defaultMatchSelector(exchange, candidates(snapshot, exchange), selectors, path);
             if (Objects.isNull(selectorData)) {
                 reportDecision(Decision.SELECTOR_UNMATCHED, null, null, false,
                         selectorCache, CacheResolution.NOT_CONSULTED);
@@ -243,6 +251,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             ruleMatchConfig = shenyuConfig.getRuleMatchCache();
             // Publish the cache settings before other requests read the matching mode.
             matchSortFirst = shenyuConfig.isMatchSortFirst();
+            selectorIndexEnabled = shenyuConfig.isSelectorIndexEnabled();
         }
     }
     
@@ -399,15 +408,62 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         return ruleData.getEnabled() && MatchStrategyFactory.match(ruleData.getMatchMode(), ruleData.getConditionDataList(), exchange);
     }
     
+    /**
+     * The candidates the selector winner is chosen from.
+     *
+     * <p>With the selector index enabled, the tenant-scoped selectors are narrowed to
+     * the bucket that matches the request's keying value, so the matcher does not
+     * evaluate every selector of the plugin. The remaining conditions of a candidate
+     * are evaluated by the matcher as usual, so narrowing the set does not change
+     * which selector wins.
+     *
+     * <p>With the index disabled, or when the plugin's selectors cannot be bucketed,
+     * every selector is a candidate and the behaviour is exactly the unindexed one.
+     *
+     * @param snapshot the plugin's selector snapshot
+     * @param exchange the exchange
+     * @return the candidates
+     */
+    private List<SelectorData> candidates(final SelectorSnapshot snapshot, final ServerWebExchange exchange) {
+        if (!Boolean.TRUE.equals(selectorIndexEnabled)) {
+            return snapshot.getSelectors();
+        }
+        final SelectorIndex index = snapshot.getIndex();
+        if (!index.isPartitionable()) {
+            return snapshot.getSelectors();
+        }
+        return index.candidates(index.keyingValue(exchange));
+    }
+
     private SelectorData defaultMatchSelector(final ServerWebExchange exchange, final List<SelectorData> selectors, final String path) {
-        Pair<Boolean, SelectorData> matchSelectorPair = matchSelector(exchange, selectors);
+        return defaultMatchSelector(exchange, selectors, selectors, path);
+    }
+
+    /**
+     * Match a selector over the given candidates.
+     *
+     * <p>{@code candidates} is the set the winner is chosen from, and
+     * {@code allSelectors} is the plugin's complete selector list. The two differ when
+     * the selector index narrows the candidates: the cache eligibility checks below
+     * must consider every selector, because they decide whether the match is decided by
+     * the path alone.
+     *
+     * @param exchange the exchange
+     * @param candidates the candidates the winner is chosen from
+     * @param allSelectors the plugin's complete selector list
+     * @param path the request path
+     * @return the matching selector, or {@code null}
+     */
+    private SelectorData defaultMatchSelector(final ServerWebExchange exchange, final List<SelectorData> candidates,
+                                              final List<SelectorData> allSelectors, final String path) {
+        Pair<Boolean, SelectorData> matchSelectorPair = matchSelector(exchange, candidates);
         SelectorData selectorData = matchSelectorPair.getRight();
         if (Boolean.FALSE.equals(selectorMatchConfig.getCache().getEnabled())) {
             return selectorData;
         }
         if (Objects.nonNull(selectorData)) {
             // cache selector data
-            if (matchSelectorPair.getLeft() && selectors.stream().filter(SelectorData::getEnabled)
+            if (matchSelectorPair.getLeft() && allSelectors.stream().filter(SelectorData::getEnabled)
                     .allMatch(selector -> !Boolean.TRUE.equals(selector.getMatchRestful()) && pathOnlyConditions(selector.getConditionList()))) {
                 cacheSelectorData(path, selectorData);
             }
@@ -415,7 +471,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         } else {
             // A negative entry is keyed by (plugin, path), so it is only sound when every
             // enabled candidate is decided by the path.
-            if (matchSelectorPair.getLeft() && pathOnlySelectorSet(selectors)) {
+            if (matchSelectorPair.getLeft() && pathOnlySelectorSet(allSelectors)) {
                 SelectorData emptySelectorData = SelectorData.builder().pluginName(named()).build();
                 cacheSelectorData(path, emptySelectorData);
             }
