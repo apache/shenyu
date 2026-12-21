@@ -146,6 +146,7 @@ public class ShenyuClientRegisterDivideServiceImpl extends AbstractContextPathRe
         if (CollectionUtils.isEmpty(existList)) {
             // The handle stays empty when Admin could not probe the instance at registration,
             // but its discovery upstream was written all the same, so remove that one.
+            // The delete is idempotent, and the event carries the rows that remain for the selector.
             if (CollectionUtils.isNotEmpty(needToRemove)) {
                 doRemoveAndSendEvent(needToRemove, selectorDO, pluginName);
             }

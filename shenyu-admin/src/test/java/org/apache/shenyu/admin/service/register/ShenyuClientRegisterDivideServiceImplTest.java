@@ -356,6 +356,24 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
         verify(selectorService, never()).updateSelectiveForRegistration(any());
     }
 
+    @Test
+    public void testRegisterUnprobedInstanceThenOfflineRemovesDiscoveryUpstream() {
+        SelectorDO selectorDO = SelectorDO.builder().id("s1").selectorName("selector-register").pluginId("p1")
+                .namespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID).handle("").build();
+        stubDoRegisterURIPath(selectorDO);
+        when(upstreamCheckService.checkAndSubmit(any(), any())).thenReturn(true);
+        when(discoveryUpstreamService.findBySelectorId("s1")).thenReturn(new ArrayList<>());
+
+        assertEquals(ShenyuResultMessage.SUCCESS,
+                shenyuClientRegisterDivideService.doRegisterURI("selector-register", buildRegisterUriList(), Constants.SYS_DEFAULT_NAMESPACE_ID));
+        verify(selectorService, never()).updateSelectiveForRegistration(any());
+        verify(discoveryUpstreamService).nativeCreateOrUpdate(any());
+
+        when(selectorService.findByNameAndPluginNameAndNamespaceIdForUpdate(anyString(), anyString(), anyString())).thenReturn(selectorDO);
+        shenyuClientRegisterDivideService.offline("selector-register", buildRegisterUriList(), Constants.SYS_DEFAULT_NAMESPACE_ID);
+        verify(discoveryUpstreamService).deleteBySelectorIdAndUrl("s1", LOCALHOST + ":8080");
+    }
+
     /**
      * Central probe mode (the default): a heartbeat keeps the legacy behavior and writes
      * the alive status back, see <a href="https://github.com/apache/shenyu/issues/8056">issue #8056</a>.
