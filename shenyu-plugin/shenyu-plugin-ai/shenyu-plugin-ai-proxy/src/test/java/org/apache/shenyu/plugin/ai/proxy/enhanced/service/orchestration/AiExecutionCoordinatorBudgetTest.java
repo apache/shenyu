@@ -52,6 +52,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * Test cases for the request budget the execution coordinator publishes.
@@ -79,6 +80,22 @@ class AiExecutionCoordinatorBudgetTest {
     }
 
     @Test
+    void theAttemptReportsTheBudgetItWasAdmittedAgainst() {
+        final Sink sink = new Sink();
+        final AiRequestObservation observation = observation(sink);
+
+        StepVerifier.create(coordinator().execute(request(), response -> Mono.empty())
+                        .contextWrite(context -> context.put(AiRequestObservation.REACTOR_KEY, observation)))
+                .verifyComplete();
+
+        assertEquals(1, sink.attempts.size());
+        final AiBudgetFacts facts = sink.attempts.get(0).budgetFacts();
+        assertNotNull(facts, "the attempt must report the budget it was admitted against");
+        assertEquals(Long.valueOf(BUDGET.toMillis()), facts.timeoutBudgetMillis());
+        assertNotNull(facts.remainingBudgetMillis());
+    }
+
+    @Test
     void theInitialBudgetIsPublishedOnlyOnce() {
         final Sink sink = new Sink();
         final AiRequestObservation observation = observation(sink);
@@ -102,16 +119,75 @@ class AiExecutionCoordinatorBudgetTest {
                 "a later publication must not narrow the budget of the logical request");
     }
 
+    @Test
+    void aLaterAttemptPreventedByTheDeadlineKeepsTheEarlierDecisionsRemainingBudget() {
+        final Sink sink = new Sink();
+        final AiRequestObservation observation = observation(sink);
+
+        // The first attempt is admitted and reports a remaining budget, but the
+        // upstream never answers, so the attempt runs into the request deadline. The
+        // transition that would follow the failed attempt is prevented by that same
+        // deadline, so it starts no attempt and publishes no admission decision.
+        StepVerifier.create(coordinator(Duration.ofMillis(200), request -> Mono.never())
+                        .execute(request(), response -> Mono.empty())
+                        .contextWrite(context -> context.put(AiRequestObservation.REACTOR_KEY, observation)))
+                .expectError()
+                .verify();
+
+        assertEquals(1, sink.attempts.size(),
+                "the prevented transition starts no attempt, so only the first attempt is recorded");
+        final AiBudgetFacts attemptFacts = sink.attempts.get(0).budgetFacts();
+        assertNotNull(attemptFacts, "the admitted attempt reports the budget it was admitted against");
+        assertNotNull(attemptFacts.remainingBudgetMillis(),
+                "the admitted attempt reports what was left when it was admitted");
+
+        // The logical record is produced where the gateway observes the request settled.
+        observation.finish(SignalType.ON_ERROR, null);
+
+        assertEquals(1, sink.terminals.size());
+        final AiBudgetFacts logicalFacts = sink.terminals.get(0).budgetFacts();
+        assertNotNull(logicalFacts, "the logical request reports the budget it ran under");
+        assertNotNull(logicalFacts.remainingBudgetMillis(),
+                "the prevented transition published no decision, so the logical record keeps the earlier decision's value");
+        assertEquals(attemptFacts.remainingBudgetMillis(), logicalFacts.remainingBudgetMillis(),
+                "the logical record keeps the remaining budget of the most recent decision that was made");
+    }
+
+    @Test
+    void aRequestPreventedBeforeItsFirstAttemptReportsNoRemainingBudget() {
+        final Sink sink = new Sink();
+        final AiRequestObservation observation = observation(sink);
+
+        // The deadline is already gone when the first attempt would be admitted, so
+        // no attempt is admitted and no decision is made at all.
+        StepVerifier.create(coordinator(Duration.ofNanos(1L), request -> Mono.never())
+                        .execute(request(), response -> Mono.empty())
+                        .contextWrite(context -> context.put(AiRequestObservation.REACTOR_KEY, observation)))
+                .expectError()
+                .verify();
+
+        assertEquals(0, sink.attempts.size(), "no attempt was admitted, so no attempt is recorded");
+        observation.finish(SignalType.ON_ERROR, null);
+        assertEquals(1, sink.terminals.size());
+        final AiBudgetFacts logicalFacts = sink.terminals.get(0).budgetFacts();
+        assertNotNull(logicalFacts, "the logical request still reports the effective budget it ran under");
+        assertNull(logicalFacts.remainingBudgetMillis(),
+                "no admission decision was made, so no remaining budget was observed");
+    }
+
     private AiExecutionCoordinator coordinator() {
+        return coordinator(BUDGET, request -> Mono.just(new AiUpstreamResponse(200, Map.of(),
+                Flux.just("{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}"
+                        .getBytes(StandardCharsets.UTF_8)))));
+    }
+
+    private AiExecutionCoordinator coordinator(final Duration budget, final AiProxyTransport transport) {
         final AiExchangePlanner planner = new AiExchangePlanner(
                 new AiProxyProtocolFactory(List.of(new OpenAiChat())),
                 new AiProxyProviderFactory(List.of(new OpenAi())),
                 AiProxyTestUtils.protocolRouteResolver());
-        final AiProxyTransport transport = request -> Mono.just(new AiUpstreamResponse(200, Map.of(),
-                Flux.just("{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}"
-                        .getBytes(StandardCharsets.UTF_8))));
         final AiProxyRetryProperties retryProperties = new AiProxyRetryProperties(
-                0, 0, Duration.ZERO, Duration.ofMillis(5), 0d, Duration.ofSeconds(5), BUDGET);
+                0, 0, Duration.ZERO, Duration.ofMillis(5), 0d, Duration.ofSeconds(5), budget);
         final AiRetrySettings retrySettings = new AiRetrySettings(retryProperties);
         final AiAttemptEventEmitter emitter = new AiAttemptEventEmitter(event -> {
         });

@@ -39,6 +39,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -80,6 +82,8 @@ public class DeploymentPodDiscovery {
     private static final String OP_DOES_NOT_EXIST = "DoesNotExist";
 
     private static final String WARN_KEY_MISSING_CLIENT = "missing-client";
+
+    private static final String WARN_KEY_MISSING_SCALE_DOWN_CLIENT = "missing-scale-down-client";
 
     private static final String WARN_KEY_READ_DEPLOYMENT = "read-deployment";
 
@@ -151,6 +155,28 @@ public class DeploymentPodDiscovery {
         return fetchPodsForQuery();
     }
 
+    /**
+     * Freshly enumerate all non-terminal Kubernetes Pods owned by the given Deployment without
+     * reusing or updating any {@link RoundScope} cache. Carries raw {@code deletionTimestamp}
+     * facts so callers own termination-grace and replica-completeness policy.
+     *
+     * @param deployment freshly read target Deployment
+     * @return owned Pods snapshot with {@link LookupStatus#OK} or {@link LookupStatus#UNAVAILABLE}
+     */
+    public OwnedPodsSnapshot listOwnedPodsFresh(final V1Deployment deployment) {
+        if (Objects.isNull(deployment)) {
+            return OwnedPodsSnapshot.unavailable();
+        }
+        if (!scaleProperties.isAdminManaged() || Objects.isNull(coreV1Api)) {
+            warnLogger.warn(WARN_KEY_MISSING_SCALE_DOWN_CLIENT,
+                    "Cannot list Pods for scale-down check on {}/{}: Admin scaling ownership or CoreV1Api (requires pods/list RBAC) is unavailable",
+                    deploymentProperties.getNamespace(), deploymentProperties.getName());
+            return OwnedPodsSnapshot.unavailable();
+        }
+        warnLogger.clear(WARN_KEY_MISSING_SCALE_DOWN_CLIENT);
+        return enumerateOwnedPodFacts(deployment);
+    }
+
     private PodSnapshot fetchPodsForQuery() {
         if (!scaleProperties.isAdminManaged() || Objects.isNull(appsV1Api) || Objects.isNull(coreV1Api)) {
             warnLogger.warn(WARN_KEY_MISSING_CLIENT,
@@ -194,6 +220,18 @@ public class DeploymentPodDiscovery {
     }
 
     private PodSnapshot enumerateOwnedPods(final V1Deployment deployment) {
+        OwnedPodsSnapshot facts = enumerateOwnedPodFacts(deployment);
+        if (facts.status() != LookupStatus.OK) {
+            return PodSnapshot.unavailable();
+        }
+        Set<String> activePodNames = new TreeSet<>();
+        for (OwnedPod pod : facts.ownedPods()) {
+            activePodNames.add(pod.name());
+        }
+        return new PodSnapshot(LookupStatus.OK, Collections.unmodifiableSet(activePodNames));
+    }
+
+    private OwnedPodsSnapshot enumerateOwnedPodFacts(final V1Deployment deployment) {
         String labelSelector = Objects.nonNull(deployment.getSpec())
                 ? formatLabelSelector(deployment.getSpec().getSelector())
                 : null;
@@ -201,36 +239,36 @@ public class DeploymentPodDiscovery {
             warnLogger.warn(WARN_KEY_LIST_FAILED,
                     "Deployment {}/{} has empty or unsupported spec.selector; cannot enumerate owned Pods",
                     deploymentProperties.getNamespace(), deploymentProperties.getName());
-            return PodSnapshot.unavailable();
+            return OwnedPodsSnapshot.unavailable();
         }
         return collectOwnedPodSnapshot(labelSelector);
     }
 
-    private PodSnapshot collectOwnedPodSnapshot(final String labelSelector) {
-        Set<String> activePodNames = new TreeSet<>();
+    private OwnedPodsSnapshot collectOwnedPodSnapshot(final String labelSelector) {
+        List<OwnedPod> ownedPods = new ArrayList<>();
         String continueToken = null;
         for (int page = 0; page < MAX_POD_LIST_PAGES; page++) {
             V1PodList podList = listPodsPage(labelSelector, continueToken);
-            if (Objects.isNull(podList) || !appendOwnedPods(podList.getItems(), activePodNames)) {
-                return PodSnapshot.unavailable();
+            if (Objects.isNull(podList) || !appendOwnedPods(podList.getItems(), ownedPods)) {
+                return OwnedPodsSnapshot.unavailable();
             }
             String nextToken = nextContinueToken(podList.getMetadata());
             if (StringUtils.isBlank(nextToken)) {
                 warnLogger.clear(WARN_KEY_LIST_FAILED);
-                return new PodSnapshot(LookupStatus.OK, Collections.unmodifiableSet(activePodNames));
+                return new OwnedPodsSnapshot(LookupStatus.OK, Collections.unmodifiableList(ownedPods));
             }
             if (Objects.equals(continueToken, nextToken)) {
                 warnLogger.warn(WARN_KEY_LIST_FAILED,
                         "Kubernetes listNamespacedPod returned duplicate continue token for {}/{}; aborting",
                         deploymentProperties.getNamespace(), deploymentProperties.getName());
-                return PodSnapshot.unavailable();
+                return OwnedPodsSnapshot.unavailable();
             }
             continueToken = nextToken;
         }
         warnLogger.warn(WARN_KEY_LIST_FAILED,
                 "Exceeded {} Pod list pages for {}/{}; aborting incomplete Pod enumeration",
                 MAX_POD_LIST_PAGES, deploymentProperties.getNamespace(), deploymentProperties.getName());
-        return PodSnapshot.unavailable();
+        return OwnedPodsSnapshot.unavailable();
     }
 
     private static String nextContinueToken(final V1ListMeta listMeta) {
@@ -262,7 +300,7 @@ public class DeploymentPodDiscovery {
         }
     }
 
-    private boolean appendOwnedPods(final List<V1Pod> pods, final Set<String> activePodNames) {
+    private boolean appendOwnedPods(final List<V1Pod> pods, final List<OwnedPod> ownedPods) {
         if (Objects.isNull(pods)) {
             warnLogger.warn(WARN_KEY_LIST_FAILED,
                     "Kubernetes listNamespacedPod returned null items list for {}/{}; aborting",
@@ -281,7 +319,8 @@ public class DeploymentPodDiscovery {
                         deploymentProperties.getNamespace());
                 return false;
             }
-            activePodNames.add(podName);
+            OffsetDateTime deletionTimestamp = pod.getMetadata().getDeletionTimestamp();
+            ownedPods.add(new OwnedPod(podName, Objects.nonNull(deletionTimestamp) ? deletionTimestamp.toInstant() : null));
         }
         return true;
     }
@@ -417,6 +456,28 @@ public class DeploymentPodDiscovery {
 
         private static PodSnapshot unavailable() {
             return new PodSnapshot(LookupStatus.UNAVAILABLE, Set.of());
+        }
+    }
+
+    /**
+     * Factual record for a non-terminal Deployment-owned Pod.
+     *
+     * @param name Kubernetes Pod name
+     * @param deletionTimestamp raw {@code metadata.deletionTimestamp} as an {@link Instant}, or {@code null} when not terminating
+     */
+    public record OwnedPod(String name, Instant deletionTimestamp) {
+    }
+
+    /**
+     * Result of freshly enumerating Deployment-owned non-terminal Pods with raw deletion metadata.
+     *
+     * @param status lookup status
+     * @param ownedPods unmodifiable list of non-terminal owned Pods
+     */
+    public record OwnedPodsSnapshot(LookupStatus status, List<OwnedPod> ownedPods) {
+
+        private static OwnedPodsSnapshot unavailable() {
+            return new OwnedPodsSnapshot(LookupStatus.UNAVAILABLE, List.of());
         }
     }
 

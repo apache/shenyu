@@ -503,6 +503,8 @@ The entry supports local/remote tools and explicitly configured resources.
 Prompts, callback bridging and usage/cost accounting are not included.
 Tool result filtering is described separately below. Legacy MCP sessions and AI Proxy stay separate.
 
+For the remote-owned long-running task experiment and its measured limits, see the [MCP Tasks lifecycle proposal](src/test/interop/tasks-lifecycle.md).
+
 ## Remote tools aggregation
 
 All remote tools use `server.tool` names; lookup preserves original tool names

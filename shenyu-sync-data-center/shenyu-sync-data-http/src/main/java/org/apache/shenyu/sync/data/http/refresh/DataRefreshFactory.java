@@ -110,6 +110,15 @@ public final class DataRefreshFactory {
     }
 
     /**
+     * Delay polling while a rule snapshot is pending or needs to be retried.
+     *
+     * @return the delay in seconds, or zero when no rule recovery is needed
+     */
+    public int ruleRecoveryDelaySeconds() {
+        return ((RuleDataRefresh) ENUM_MAP.get(ConfigGroupEnum.RULE)).recoveryDelaySeconds();
+    }
+
+    /**
      * Cache config data.
      *
      * @param group the group
