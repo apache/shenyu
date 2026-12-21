@@ -337,7 +337,8 @@ uses per-request version metadata rather than an initialization handshake.
 | `resources/read` | One authorized registered resource; its URI is an identifier, never a caller-selected destination |
 | Successful response | JSON object, or one final `event: message` SSE frame; no progress stream |
 | Inbound lifecycle | No `initialize`, protocol session, GET listener or session DELETE endpoint; outbound sessions are managed separately |
-| Other methods | Rejected; no prompts, MRTR, Tasks or subscriptions |
+| `prompts/list`, `prompts/get` | See [authorized prompts](../../docs/agent-gateway-prompts.md) |
+| Other methods | Rejected; no MRTR, Tasks or subscriptions |
 
 These behaviors apply only after an enabled, continued MCP rule matches. The
 plugin does not expose a universal `/mcp` path. Unmatched or disabled traffic,
@@ -519,7 +520,7 @@ in-flight gauges and persistent reporting remain outside this first version.
 ## Scope
 
 The entry supports local/remote tools and explicitly configured resources.
-Prompts, callback bridging and usage/cost accounting are not included.
+Callback bridging and usage/cost accounting are not included.
 Tool result filtering is described separately below. Legacy MCP sessions and AI Proxy stay separate.
 
 For the remote-owned long-running task experiment and its measured limits, see the [MCP Tasks lifecycle proposal](src/test/interop/tasks-lifecycle.md).
@@ -666,7 +667,7 @@ An explicit empty remote configuration can restore a complete local-only view.
 
 Both outbound profiles accept JSON or a single final SSE response. They bound tool
 pagination and calls and reject delegation of nonempty request `_meta`. Only the
-legacy profile supports opt-in resource pagination and reads.
+legacy profile supports opt-in resource pagination and reads, and prompt pagination and retrieval.
 The limits are 8 servers, 4 pages per server, 16 remote tools, 8 KiB per request
 or response, 64 in-flight requests per client and a 5-second directory update.
 Legacy sessions have a 5-minute idle threshold and a 2-second DELETE timeout.
@@ -772,6 +773,35 @@ from the hard snapshot admission age above. Metric age does not authorize stale
 access. A custom credential resolver must itself bound blocking work: polling
 does not forcibly terminate arbitrary resolver code. Failure/recovery logs contain
 only categories and fixed messages, with no exception messages or credentials.
+
+### Official TypeScript client acceptance
+
+The opt-in `RemotePromptNetworkTest#officialSdkListsAndGetsLocalAndRemotePrompts`
+runs the unmodified `@modelcontextprotocol/client` **2.4.0** against real gateway
+and upstream HTTP sockets. It pins the inbound `2026-07-28` protocol through the
+SDK's public `versionNegotiation` option; it does not replace initialization with
+a handwritten request transport. Both gateway response modes and upstream
+JSON/SSE results are exercised. The client verifies local and namespaced remote
+list/get, pagination, required arguments, denied authentication and permission
+revocation. The fixture also checks fixed outbound credentials, no forwarded
+client cookie/identity and no remote get after revocation.
+
+Install this test-only client in a directory **outside the repository**, using
+Node.js 20 or newer:
+
+```shell
+npm install --prefix /absolute/path/mcp-client --save-exact --ignore-scripts @modelcontextprotocol/client@2.4.0
+./mvnw -pl shenyu-plugin/shenyu-plugin-agent-gateway -am test \
+  -Dtest=RemotePromptNetworkTest \
+  -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dshenyu.test.mcp.client.root=/absolute/path/mcp-client
+```
+
+Set `shenyu.test.node` when the Node executable is not on PATH. The SDK cases
+are opt-in when `shenyu.test.mcp.client.root` is absent; Java HTTP regressions
+continue to run normally. Per-client method/status summaries are written under
+the module's `target/official-prompts-*.json`; they contain fixture data only.
+This demonstrates the pinned SDK client path, not arbitrary-client compatibility.
 
 ### Legacy outbound session recovery
 
