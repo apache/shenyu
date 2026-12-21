@@ -35,6 +35,7 @@ import org.apache.shenyu.web.contract.SelectorRuleFixture;
 import org.apache.shenyu.web.handler.ShenyuWebHandler;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ResponseStatusException;
@@ -266,7 +267,7 @@ class GraphRuntimeTest {
         StepVerifier.create(handler(List.of(legacy), new PluginExecutionDispatcher()).handle(exchange())).verifyComplete();
         assertEquals(1, legacyCalls.get());
         ShenyuWebHandler missing = handler(List.of(legacy), graphDispatcher(() -> null));
-        StepVerifier.create(missing.handle(exchange())).expectError(ResponseStatusException.class).verify();
+        assertUnavailable(missing);
         ShenyuPlugin fail = plugin("fail", (exchange, chain) -> Mono.error(new IllegalStateException("failure")));
         BoundGraphPlan broken = bind(linear("fail"), List.of(fail));
         StepVerifier.create(handler(List.of(legacy), graphDispatcher(() -> broken)).handle(exchange()))
@@ -286,15 +287,39 @@ class GraphRuntimeTest {
     }
 
     @Test
-    void rejectsMismatchedDeploymentAndInvalidConditionConfiguration() {
-        GraphData graph = linear("leaf");
+    void admissionRequiresMatchingIdentityAndHonorsOptionalDeploymentBinding() {
+        final AtomicInteger calls = new AtomicInteger();
+        final List<ShenyuPlugin> plugins = List.of(counting("leaf", calls));
+        final GraphData graph = linear("leaf");
         graph.setDeploymentBinding("other");
-        BoundGraphPlan plan = bind(graph, List.of(counting("leaf", new AtomicInteger())));
-        StepVerifier.create(handler(List.of(), graphDispatcher(() -> plan)).handle(exchange())).expectError(ResponseStatusException.class).verify();
+        assertUnavailable(handler(plugins, graphDispatcher(() -> bind(graph, plugins))));
         graph.setDeploymentBinding(null);
         graph.setNamespaceId("another-namespace");
-        BoundGraphPlan wrongNamespace = bind(graph, List.of(counting("leaf", new AtomicInteger())));
-        StepVerifier.create(handler(List.of(), graphDispatcher(() -> wrongNamespace)).handle(exchange())).expectError(ResponseStatusException.class).verify();
+        assertUnavailable(handler(plugins, graphDispatcher(() -> bind(graph, plugins))));
+        graph.setNamespaceId("ns");
+        graph.setGraphId("another-graph");
+        assertUnavailable(handler(plugins, graphDispatcher(() -> bind(graph, plugins))));
+        assertEquals(0, calls.get());
+
+        graph.setGraphId("graph");
+        for (String binding : List.of("  ", "deployment")) {
+            graph.setDeploymentBinding(binding);
+            StepVerifier.create(handler(plugins, graphDispatcher(() -> bind(graph, plugins))).handle(exchange())).verifyComplete();
+        }
+        assertEquals(2, calls.get());
+    }
+
+    private void assertUnavailable(final ShenyuWebHandler handler) {
+        StepVerifier.create(handler.handle(exchange())).expectErrorSatisfies(error -> {
+            assertTrue(error instanceof ResponseStatusException);
+            final ResponseStatusException rejection = (ResponseStatusException) error;
+            assertEquals(HttpStatus.SERVICE_UNAVAILABLE, rejection.getStatusCode());
+            assertEquals("Graph plan is not ready for this deployment", rejection.getReason());
+        }).verify();
+    }
+
+    @Test
+    void rejectsInvalidConditionConfiguration() {
         GraphNodeData choice = choice("choice", "end");
         GraphBranchData branch = new GraphBranchData(List.of(condition("yes")), 99, "end");
         choice.setConditions(List.of(branch));

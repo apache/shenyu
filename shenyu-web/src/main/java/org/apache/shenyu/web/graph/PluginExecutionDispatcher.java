@@ -18,7 +18,10 @@
 
 package org.apache.shenyu.web.graph;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
@@ -33,6 +36,8 @@ import java.util.function.Supplier;
  * Graph providers must admit complete pipelines and manage plugin lifetimes.
  */
 public final class PluginExecutionDispatcher {
+
+    private static final Logger LOG = LoggerFactory.getLogger(PluginExecutionDispatcher.class);
 
     private final Supplier<BoundGraphPlan> plans;
 
@@ -87,14 +92,33 @@ public final class PluginExecutionDispatcher {
                 return legacy.get().execute(exchange);
             }
             BoundGraphPlan plan = plans.get();
-            if (Objects.isNull(plan) || !namespaceId.equals(plan.getNamespaceId()) || !graphId.equals(plan.getGraphId())
-                    || (Objects.nonNull(plan.getDeploymentBinding()) && !plan.getDeploymentBinding().isBlank()
-                    && !plan.getDeploymentBinding().equals(deploymentBinding))) {
+            if (!isAdmissible(plan)) {
                 return Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Graph plan is not ready for this deployment"));
             }
             return executor.execute(plan, exchange);
         } catch (RuntimeException ex) {
             return Mono.error(ex);
         }
+    }
+
+    private boolean isAdmissible(final BoundGraphPlan plan) {
+        if (Objects.isNull(plan)) {
+            LOG.debug("Graph admission rejected: no active plan");
+            return false;
+        }
+        if (!namespaceId.equals(plan.getNamespaceId())) {
+            LOG.debug("Graph admission rejected: namespace mismatch");
+            return false;
+        }
+        if (!graphId.equals(plan.getGraphId())) {
+            LOG.debug("Graph admission rejected: graph ID mismatch");
+            return false;
+        }
+        final String binding = plan.getDeploymentBinding();
+        if (StringUtils.isNotBlank(binding) && !binding.equals(deploymentBinding)) {
+            LOG.debug("Graph admission rejected: deployment binding mismatch");
+            return false;
+        }
+        return true;
     }
 }
