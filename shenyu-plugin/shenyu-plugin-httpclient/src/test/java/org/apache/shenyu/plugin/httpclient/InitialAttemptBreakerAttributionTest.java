@@ -22,6 +22,8 @@ import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.httpclient.exception.ShenyuUpstreamStatusException;
+import org.apache.shenyu.plugin.base.circuitbreaker.ShenyuLocalRejectException;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -259,6 +261,68 @@ class InitialAttemptBreakerAttributionTest {
                 "the initial upstream fails on every request and must open its own breaker");
         assertFalse(breaker.isBlocking(secondStandbyKey),
                 "the healthy upstream that finally served the request is credited and must stay closed");
+    }
+
+    @Test
+    void oversizeBodyLocalRejectIsNotChargedToTheInitialUpstream() {
+        // an oversize request body is a gateway-side rejection, not an upstream failure:
+        // the DataBufferLimitException must be mapped to the local-reject marker before
+        // per-attempt tracking, so the initial upstream's breaker stays untouched
+        stubsByHost.put("a", Mono.error(new org.springframework.core.io.buffer.DataBufferLimitException("exceeds the limit")));
+        whenChainCompletes();
+
+        final UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        // a local reject does not trigger failover: the request ends with the mapped 413,
+        // and the rejection must not appear in any upstream's breaker accounting
+        for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD; i++) {
+            StepVerifier.create(plugin.execute(exchange, chain))
+                    .verifyErrorSatisfies(e -> assertTrue(e instanceof ShenyuLocalRejectException,
+                            "unexpected terminal error " + e));
+        }
+        assertFalse(breaker.isBlocking(initialKey),
+                "a gateway-side oversize rejection must never be charged to the initial upstream's breaker");
+    }
+
+    @Test
+    void fixedBackoffFailoverBodyDisconnectChargesTheServingUpstream() {
+        // failover under the fixed backoff spec must keep the serving-attempt sink: the
+        // failover target's success is credited only when its body drains, so a body-phase
+        // disconnect counts as its failure
+        exchange.getAttributes().put(Constants.HTTP_RETRY_BACK_OFF_SPEC, "fixed");
+        stubsByHost.put("a", Mono.error(new ShenyuUpstreamStatusException(503)));
+        stubsByHost.put("b", Mono.just("served-by-b"));
+        whenChainErrors();
+
+        final UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD - 1; i++) {
+            breaker.recordFailure(standbyKey);
+        }
+        StepVerifier.create(plugin.execute(exchange, chain))
+                .verifyError();
+        assertTrue(breaker.isBlocking(standbyKey),
+                "a failover target's body-phase disconnect must charge its own breaker even under the fixed backoff spec");
+        assertFalse(breaker.isBlocking(initialKey),
+                "the initial 503 was recorded as its own attempt failure, one failure is not enough to open");
+    }
+
+    @Test
+    void exponentialBackoffFailoverBodyDisconnectChargesTheServingUpstream() {
+        // same serving-attempt contract under the exponential backoff spec
+        exchange.getAttributes().put(Constants.HTTP_RETRY_BACK_OFF_SPEC, "exponential");
+        stubsByHost.put("a", Mono.error(new ShenyuUpstreamStatusException(503)));
+        stubsByHost.put("b", Mono.just("served-by-b"));
+        whenChainErrors();
+
+        final UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD - 1; i++) {
+            breaker.recordFailure(standbyKey);
+        }
+        StepVerifier.create(plugin.execute(exchange, chain))
+                .verifyError();
+        assertTrue(breaker.isBlocking(standbyKey),
+                "a failover target's body-phase disconnect must charge its own breaker even under the exponential backoff spec");
+        assertFalse(breaker.isBlocking(initialKey),
+                "the initial 503 was recorded as its own attempt failure, one failure is not enough to open");
     }
 
     @Test

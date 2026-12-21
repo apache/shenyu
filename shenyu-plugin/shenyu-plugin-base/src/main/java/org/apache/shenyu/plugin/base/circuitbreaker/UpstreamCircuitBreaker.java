@@ -372,7 +372,15 @@ public final class UpstreamCircuitBreaker {
                         // error and the attempt's failure would never reach the breaker
                         // (#8156). The error is delivered before the cancellation, so
                         // charging it here keeps every attempt accounted for.
-                        if (!condition.getAsBoolean() || localReject.get()) {
+                        final Boolean primaryRejected = Objects.isNull(initialLocalRejection)
+                                ? null : initialLocalRejection.get();
+                        // once the primary has failed over, the standby's terminal signal is
+                        // classified by the primary's local-rejection status: a primary local
+                        // reject charges nothing (the gateway caused it), and a non-local
+                        // primary failure keeps counting even when the standby rejects locally
+                        final boolean suppressed = !condition.getAsBoolean()
+                                || (Objects.nonNull(primaryRejected) ? primaryRejected : localReject.get());
+                        if (suppressed) {
                             return;
                         }
                         recordAttemptOutcome(key, initial, generation, SignalType.ON_ERROR);
@@ -383,10 +391,8 @@ public final class UpstreamCircuitBreaker {
                         }
                         final Boolean primaryRejected = Objects.isNull(initialLocalRejection) ? null : initialLocalRejection.get();
                         // The standby may end differently from the primary attempt.
-                        if (Objects.isNull(primaryRejected) ? localReject.get() : primaryRejected) {
-                            return;
-                        }
-                        if (!condition.getAsBoolean()) {
+                        if (!condition.getAsBoolean()
+                                || (Objects.nonNull(primaryRejected) ? primaryRejected : localReject.get())) {
                             return;
                         }
                         if (Objects.nonNull(servingAttemptSink)) {
@@ -412,7 +418,25 @@ public final class UpstreamCircuitBreaker {
      * @return the wrapped call
      */
     public <T> Mono<T> trackOutcomeIf(final Mono<T> source, final String key, final BooleanSupplier condition) {
-        return trackOutcome(source, key, null, condition);
+        return trackOutcome(source, key, null, null, condition);
+    }
+
+    /**
+     * Conditional tracking that also classifies the outcome by the primary attempt's
+     * local-rejection status: once the primary has failed over, the terminal signal of
+     * the chain is charged to the primary only when the primary itself did not fail
+     * through a gateway-local rejection (#8156, #8616).
+     *
+     * @param <T> source element type
+     * @param source the upstream call
+     * @param key the breaker key
+     * @param condition evaluated on terminal completion or error to decide whether to record
+     * @param initialLocalRejection whether the primary was rejected locally, or null when it did not fail over
+     * @return the wrapped call
+     */
+    public <T> Mono<T> trackOutcomeIf(final Mono<T> source, final String key, final BooleanSupplier condition,
+                                      final Supplier<Boolean> initialLocalRejection) {
+        return trackOutcome(source, key, null, initialLocalRejection, condition);
     }
 
     private void recordAttemptOutcome(final String key, final CircuitBreakerState initial,
