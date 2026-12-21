@@ -71,6 +71,12 @@ Example rule handle:
   operator names them. Every shadow request carries `X-Shenyu-Shadow: true`.
 - A slow, failing or unavailable shadow target cannot delay, replace or alter
   the primary response.
+- The shadow client advertises gzip and decodes compressed shadow responses
+  before comparison. The decoded copy is bounded by `maxResponseBodyBytes`; once
+  the copy is truncated the remaining response is cancelled instead of being
+  drained. Do not forward `Accept-Encoding` through `forwardHeaders`: the
+  forwarded value overrides the client's advertisement, and a response in an
+  encoding the client does not decode falls back to the compressed bytes.
 - The primary response body is observed while it is written, without buffering,
   delaying or releasing primary buffers.
 - A full queue drops the sample; a shadow attempt honours `timeoutMillis`;
@@ -85,6 +91,8 @@ exchange terminated:
 - Every header in `compareHeaders` must have the same values on both sides.
 - JSON bodies are compared structurally, ignoring `ignoreJsonPaths`; other
   bodies are compared byte for byte.
+- Compressed shadow responses are decoded before these rules apply. The bound
+  applies to the decoded bytes, and reading stops once it is crossed.
 - Latency is measured separately for both sides and never used as a match
   criterion.
 
@@ -131,3 +139,31 @@ Admin API until then.
 - Mirroring streaming responses, WebSocket sessions or non-HTTP protocols.
 - Replacing the primary response with the shadow response.
 - Promising identical responses from inherently nondeterministic services.
+
+## Verification
+
+The module tests cover:
+
+- configuration validation: target form, bounds and header injection;
+- sampling determinism and the rate boundaries;
+- eligibility: non-HTTP requests, the method allowlist, WebSocket upgrades and SSE;
+- bounded request capture without moving the primary read position, and truncation;
+- bounded response capture without replacing the primary body;
+- comparison outcomes: match, status mismatch, header mismatch, JSON path and array
+  length mismatches, normalization, truncation, non-JSON bytes, invalid JSON, and a
+  detail that never carries response values;
+- a real shadow target (WireMock): mirroring with the shadow marker header,
+  `MATCH`/`MISMATCH` reporting, a timeout reported as `SHADOW_FAILED`, non-blocking
+  dispatch and queue overflow;
+- compressed shadow responses: gzip is advertised and decoded before comparison,
+  and a decoded body past `maxResponseBodyBytes` is reported as `TRUNCATED` with
+  the copy stopped at the bound and the remaining response cancelled;
+- rejection after close, and isolation of a malformed task that cannot be turned
+  into a request.
+
+Not covered here: live-cluster measurement of the primary path (#7650) and an
+official integration/e2e suite run. Those remain follow-ups.
+
+## Reproduce the HTTP workload
+
+Use the [Docker shadow comparison](performance/http-gateway.md#shadow-traffic-7933) to measure primary latency and verify delivery under healthy, slow and failing targets.

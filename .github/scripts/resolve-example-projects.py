@@ -46,6 +46,16 @@ def resolve(case, root=ROOT):
             if all(path.parent == fixtures.resolve() and (path / "Dockerfile").is_file() for path in paths):
                 return ""
             raise ValueError(f"Missing Compose fixture build context for {case}")
+    if not images and case == "shenyu-integrated-test-k8s-ingress-grpc":
+        paths = (
+            directory / "deploy/grpc-fixture.yaml",
+            directory / "deploy/grpc-ingress.yaml",
+            root / "shenyu-e2e/shenyu-e2e-case/compose/fixtures/grpc/Dockerfile",
+        )
+        missing = [str(path.relative_to(root)) for path in paths if not path.is_file()]
+        if missing:
+            raise ValueError(f"Missing fixture input for {case}: {missing}")
+        return ""
     if not images:
         raise ValueError(f"No example images found for {case}; inspect its deployment before enabling CI")
     artifacts = {

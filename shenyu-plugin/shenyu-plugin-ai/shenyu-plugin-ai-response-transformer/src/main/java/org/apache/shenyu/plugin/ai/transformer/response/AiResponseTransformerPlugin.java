@@ -34,6 +34,7 @@ import org.apache.shenyu.plugin.ai.transformer.response.template.AiResponseTrans
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
+import org.apache.shenyu.plugin.base.utils.AiPassthroughPolicy;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -133,6 +134,7 @@ public class AiResponseTransformerPlugin extends AbstractShenyuPlugin {
         String clientKey = Objects.isNull(aiResponseTransformerHandle) ? "default" : rule.getId();
         ChatClient finalClient = ChatClientCache.getInstance().getOrCreate(clientKey, effectiveConfig,
                 () -> aiModelFactoryRegistry.getFactory(AiModelProviderEnum.getByName(provider)).createAiModel(effectiveConfig));
+        AiPassthroughPolicy.markIncompatible(exchange);
         CachedRequestBodyDecorator requestBodySnapshot = new CachedRequestBodyDecorator(exchange.getRequest());
         AiResponseTransformerTemplate aiResponseTransformerTemplate =
                 new AiResponseTransformerTemplate(aiResponseTransformerConfig.getContent(), exchange.getRequest(), requestBodySnapshot);
@@ -190,6 +192,8 @@ public class AiResponseTransformerPlugin extends AbstractShenyuPlugin {
      */
     private static class AiResponseParser {
 
+        private static final String CODE_FENCE = "```";
+
         /**
          * Remove the surrounding markdown code block markers, if any.
          *
@@ -197,17 +201,66 @@ public class AiResponseTransformerPlugin extends AbstractShenyuPlugin {
          * @return the response without code block markers
          */
         static String stripCodeBlockMarkers(final String aiResponse) {
-            String cleanedResponse = aiResponse;
-            if (cleanedResponse.contains("```")) {
-                int startIndex = cleanedResponse.indexOf("```");
-                int endIndex = cleanedResponse.lastIndexOf("```");
-
-                if (startIndex != -1 && endIndex != -1 && endIndex > startIndex) {
-                    cleanedResponse = cleanedResponse.substring(startIndex + 3, endIndex).trim();
-                    LOG.debug("Removed code block markers, cleaned response: {}", cleanedResponse);
-                }
+            final int openingFence = aiResponse.indexOf(CODE_FENCE);
+            final int contentStart = openingFence + CODE_FENCE.length();
+            final int closingFence = aiResponse.lastIndexOf(CODE_FENCE);
+            if (closingFence < contentStart) {
+                return aiResponse;
             }
+            final int bodyStart = skipOpeningFenceInfoLine(aiResponse, contentStart, closingFence);
+            final String cleanedResponse = aiResponse.substring(bodyStart, closingFence).trim();
+            LOG.debug("Removed code block markers, cleaned response: {}", cleanedResponse);
             return cleanedResponse;
+        }
+
+        /**
+         * Skip the opening fence info line, such as a language tag, when it is present.
+         *
+         * @param aiResponse the AI response
+         * @param contentStart index immediately after the opening fence
+         * @param closingFence index of the closing fence
+         * @return index where the fenced body starts
+         */
+        private static int skipOpeningFenceInfoLine(final String aiResponse, final int contentStart, final int closingFence) {
+            final int lineEnd = findLineEnd(aiResponse, contentStart, closingFence);
+            if (lineEnd >= closingFence) {
+                return contentStart;
+            }
+            final String infoLine = aiResponse.substring(contentStart, lineEnd).trim();
+            if (!infoLine.isEmpty() && isResponseContentLine(infoLine)) {
+                return contentStart;
+            }
+            return skipLineTerminator(aiResponse, lineEnd, closingFence);
+        }
+
+        private static int findLineEnd(final String aiResponse, final int start, final int limit) {
+            int index = start;
+            while (index < limit) {
+                final char current = aiResponse.charAt(index);
+                if (current == '\n' || current == '\r') {
+                    return index;
+                }
+                index++;
+            }
+            return limit;
+        }
+
+        private static boolean isResponseContentLine(final String line) {
+            if (line.isEmpty()) {
+                return false;
+            }
+            final char first = line.charAt(0);
+            return first == '{' || first == '['
+                    || STATUS_LINE_PATTERN.matcher(line).matches()
+                    || REQUEST_LINE_PATTERN.matcher(line).matches();
+        }
+
+        private static int skipLineTerminator(final String aiResponse, final int lineEnd, final int limit) {
+            int next = lineEnd + 1;
+            if (aiResponse.charAt(lineEnd) == '\r' && next < limit && aiResponse.charAt(next) == '\n') {
+                next++;
+            }
+            return next;
         }
 
         /**

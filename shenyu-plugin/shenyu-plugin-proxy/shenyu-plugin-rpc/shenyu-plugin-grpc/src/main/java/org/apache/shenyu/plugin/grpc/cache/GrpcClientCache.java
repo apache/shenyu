@@ -17,28 +17,44 @@
 
 package org.apache.shenyu.plugin.grpc.cache;
 
-import com.google.common.collect.Maps;
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
+import org.apache.shenyu.common.dto.convert.plugin.GrpcRegisterConfig;
 import org.apache.shenyu.plugin.grpc.client.GrpcClientBuilder;
 import org.apache.shenyu.plugin.grpc.client.ShenyuGrpcClient;
 
-import java.util.Map;
+import java.time.Duration;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The Grpc client cache.
  */
 public final class GrpcClientCache {
     
-    private static final Map<String, ShenyuGrpcClient> CLIENT_CACHE = Maps.newConcurrentMap();
+    private static final Duration RETIREMENT_GRACE = Duration.ofSeconds(30);
+
+    private static final int MAX_RETIRED_PER_SELECTOR = 2;
+
+    private static final long REAPER_INTERVAL_SECONDS = 1;
+
+    private static final ConcurrentMap<String, ShenyuGrpcClient> CLIENT_CACHE = new ConcurrentHashMap<>();
+
+    private static final GrpcClientRegistry REGISTRY = new GrpcClientRegistry(
+            CLIENT_CACHE, GrpcClientBuilder::buildClient, System::nanoTime, RETIREMENT_GRACE, MAX_RETIRED_PER_SELECTOR);
+
+    private static final ScheduledExecutorService REAPER = Executors.newSingleThreadScheduledExecutor(
+            new ThreadFactoryBuilder().setDaemon(true).setNameFormat("shenyu-grpc-retirement").build());
     
     static {
+        REAPER.scheduleWithFixedDelay(REGISTRY::reap, REAPER_INTERVAL_SECONDS, REAPER_INTERVAL_SECONDS, TimeUnit.SECONDS);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            for (Map.Entry<String, ShenyuGrpcClient> entry : CLIENT_CACHE.entrySet()) {
-                ShenyuGrpcClient grpcClient = entry.getValue();
-                grpcClient.close();
-            }
-            CLIENT_CACHE.clear();
-        }));
+            REAPER.shutdownNow();
+            REGISTRY.setEnabled(false);
+        }, "shenyu-grpc-retirement-shutdown"));
     }
     
     private GrpcClientCache() {
@@ -50,7 +66,7 @@ public final class GrpcClientCache {
      * @param selectorId selectorId
      */
     public static void initGrpcClient(final String selectorId) {
-        CLIENT_CACHE.putIfAbsent(selectorId, GrpcClientBuilder.buildClient(selectorId));
+        REGISTRY.init(selectorId);
     }
     
     /**
@@ -60,7 +76,7 @@ public final class GrpcClientCache {
      * @return ShenyuGrpcClient shenyuGrpcClient
      */
     public static ShenyuGrpcClient getGrpcClient(final String selectorId) {
-        return CLIENT_CACHE.get(selectorId);
+        return REGISTRY.get(selectorId);
     }
     
     /**
@@ -69,9 +85,34 @@ public final class GrpcClientCache {
      * @param selectorId selectorId
      */
     public static void removeClient(final String selectorId) {
-        ShenyuGrpcClient grpcClient = CLIENT_CACHE.remove(selectorId);
-        if (Objects.nonNull(grpcClient)) {
-            grpcClient.close();
-        }
+        REGISTRY.remove(selectorId);
+    }
+
+    /**
+     * Update whether the gRPC plugin can own active clients.
+     *
+     * @param enabled plugin enablement
+     */
+    public static void setEnabled(final boolean enabled) {
+        REGISTRY.setEnabled(enabled);
+    }
+
+    /**
+     * Apply configured limits to new admission decisions and retirements.
+     *
+     * @param config plugin configuration
+     */
+    public static void configureRetirement(final GrpcRegisterConfig config) {
+        Long grace = config.getRetirementGraceMillis();
+        Integer limit = config.getMaxRetiredClientsPerSelector();
+        REGISTRY.configure(Objects.nonNull(grace) && grace > 0 ? TimeUnit.MILLISECONDS.toNanos(grace) : RETIREMENT_GRACE.toNanos(),
+                Objects.nonNull(limit) && limit > 0 ? limit : MAX_RETIRED_PER_SELECTOR);
+    }
+
+    /**
+     * Retire all active clients and forget pending selectors when the plugin is removed.
+     */
+    public static void removePlugin() {
+        REGISTRY.removePlugin();
     }
 }

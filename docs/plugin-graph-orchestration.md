@@ -24,7 +24,7 @@ schema, node and condition semantics, structural restrictions, graph limits, plu
 and wrapper-scope classes, the dual-executor boundary, and explicit decisions for the hard cases.
 The companion compatibility audit lives in [plugin-graph-compatibility-audit.md](./plugin-graph-compatibility-audit.md).
 
-The corrections for #8010, #8011, #8013, #8014, #8015 and #8018 below are **proposed
+The corrections for #8009, #8010, #8011, #8013, #8014, #8015, #8017 and #8018 below are **proposed
 contract requirements**, not evidence that a GRAPH compiler or executor exists. Their runtime
 acceptance tests remain part of the owning implementation tasks.
 
@@ -408,6 +408,79 @@ graph publication/validation state.
 - Publication alone never changes executor mode; receiving/publishing a graph never switches a LEGACY
   deployment to GRAPH.
 
+### 14.1 Shared plugin catalog and lifecycle boundary (#8009)
+
+Separate LEGACY and GRAPH executors must share one authoritative installed-plugin catalog
+(`org.apache.shenyu.web.handler.ShenyuPluginCatalog`) rather than maintaining divergent plugin lists
+or duplicating `PluginDataHandler` ownership:
+
+- **Compatibility facade:** `ShenyuWebHandler` remains the Spring `WebHandler` / `PluginHandlerEvent`
+  facade for LEGACY execution and keeps `DefaultShenyuPluginChain` cursor semantics untouched, while
+  delegating installed/enabled state and lifecycle notifications (`PluginLifecycleEvent`) to
+  `ShenyuPluginCatalog`.
+- **Replacement, handler and revalidation ordering:** extension updates apply in a fixed order:
+  1. Validate and install/replace plugin instances in `ShenyuPluginCatalog` (if sorting or activation
+     fails, catalog state is untouched and previous handlers remain active).
+  2. Reconcile extension `PluginDataHandler` registrations in `CommonPluginDataSubscriber` (removing
+     stale handlers for plugins without replacement handlers, then installing new handlers).
+  3. Emit `HANDLERS_RECONCILED` through `ShenyuPluginCatalog` so secondary executors revalidate
+     against both the updated plugin instances and reconciled handlers.
+  4. Secondary listener/revalidation failures are isolated so a GRAPH compile failure never breaks
+     LEGACY catalog mutations or unrelated LEGACY traffic.
+- **Immutable topology vs live business caches:** pinning a plugin snapshot or compiled graph plan
+  pins plugin references and topology only; selector, rule, and plugin business data in
+  `BaseDataCache` and `PluginDataHandler` remain live and are never advertised as frozen snapshots.
+- **Mandatory dependency invalidation and in-flight retirement:** disabling or removing a required
+  plugin immediately fails closed for new GRAPH requests (`areRequiredPluginsAvailable`), while
+  in-flight requests hold `PluginExecutionLease` references on any participating
+  `ShenyuPluginClassLoader`. Displaced extension loaders retire via `ShenyuPluginClassLoader#retire()`
+  and defer bean/SPI cleanup (`close()`) until the final active lease releases.
+
+### 14.3 Separating configuration sync completion from graph execution readiness (#8016)
+
+Transport synchronization completion is distinct from per-instance graph activation readiness:
+
+- **Connection-local transport sync vs per-instance readiness:** WebSocket `InitialSyncState`
+  remains strictly connection-local (tracking request IDs, frame sequences, application completion,
+  and its startup latch). Completing that latch—or finishing an initial HTTP long-polling fetch—
+  records `transportSyncCompleted=true` on `GraphExecutionReadinessTracker`, never an implicit
+  acknowledgment that a graph plan is active.
+- **Explicit lifecycle stages:** Each gateway instance tracks `UNINITIALIZED` → `RECEIVED` →
+  `APPLIED` → `PLUGIN_READY` → `COMPILED` → `ACTIVE` (or `FAILED` for a rejected candidate) in
+  `GraphSyncStage` / `GraphActivationStatus`, keeping per-instance activation distinct from Admin
+  publication and transport receipt.
+- **Reordered data, late dependencies, empty snapshots, deletion, and namespace replacement:**
+  Stale revisions lower than the current applied/active revision for the same graph are ignored.
+  When sync finishes before required plugins or valid graph revisions arrive, `GRAPH` stays
+  `isExecutionReady() == false` until activation completes. Authoritative empty snapshots, deletion
+  of the active graph, and namespace replacement clear active graph state and fail closed in
+  `GRAPH` mode with no implicit fallback to `LEGACY`.
+- **Mode isolation and HTTP parity:** Unused or invalid graph candidates never block `LEGACY`
+  readiness (`isExecutionReady()` depends only on `transportSyncCompleted`). HTTP long-polling
+  reports sync completion through the same transport-agnostic tracker without depending on
+  WebSocket frame/latch internals.
+
+### 14.2 Gateway diagnostics for installed plugins and active execution paths (#8017)
+
+Gateway diagnostics reuse the bounded `DiagnosticBundleService` / `SectionCollector` stack rather
+than adding a parallel unbounded collector stack:
+
+- **Installed vs active separation:** `PluginInventoryCollector` reports the installed plugin
+  catalog (`installedPlugins`) separately from the enabled legacy ordering (`plugins` retained for
+  backward compatibility) and indicates whether the legacy path is actively serving traffic
+  (`legacyPathActive`).
+- **Execution path reporting:** An optional `ExecutionPathDiagnosticsProvider` reports
+  `configuredMode`, `activeMode` (`LEGACY`, `GRAPH`, or `NONE` when GRAPH is not ready),
+  `readiness`, `activeGraph` (bounded identity, revision, content hash, and active plugin names),
+  and `rejectedCandidate` (kept strictly separate from `activeGraph` so a rejected candidate is
+  never confused with the active plan serving traffic). Legacy deployments without a graph provider
+  default to `LEGACY` / `READY`.
+- **Redaction, bounds, and consistency:** Identifiers, hashes, active plugin lists, and rejection
+  reasons are bounded and passed through `DiagnosticRedactor` so secrets or arbitrary request
+  conditions cannot leak. No per-request or unbounded revision/node metric labels are introduced.
+  The section explicitly marks `snapshotConsistency: point-in-time-unlocked` to reflect that
+  installed catalog, legacy chain, and execution path state are observed without a global lock.
+
 ## 15. Unsupported-plugin behavior
 
 A plugin that the audit marks as **graph-incompatible** for Phase 1 (e.g. one that mutates the shared
@@ -526,11 +599,15 @@ SPI/factory. The `sign` node's required flag is only an availability dependency 
 
 | Issue | Contract correction | Implementation evidence still required |
 |-------|---------------------|----------------------------------------|
+| #8009 | §14.1 | Shared `ShenyuPluginCatalog` lifecycle boundary, extension handler reconciliation, in-flight `ShenyuPluginClassLoader` retirement leases, and isolated listener failure tests in `shenyu-web`; full GRAPH plan revalidation tests remain with #7999. |
+| #8017 | §14.2 | Bounded gateway diagnostics for installed plugins and active execution paths; implementation and tests in the diagnostics task. |
 | #8010 | §9 and complete HTTP examples | Test upstream forwarding, cache hit/miss/coalescing, missing URI/result and duplicate call/write rejection. |
 | #8011 | §6 and same-protocol CHOICE | HTTP/RPC skip and metadata cases, real SPI resolution and valid branch selection. |
 | #8013 | §9 and audit §4.2 | Actual protected region, downstream failures, fallback and cleanup/cancellation. |
 | #8014 | §12 | Availability versus typed authentication outcomes, public routes and live authoritative policy changes. |
 | #8015 | §11 | All five execution cases, atomic guards, transport/downstream counts and cancellation. |
+| #8016 | §14.3 | `GraphExecutionReadinessTracker` / `GraphActivationStatus` stage tests and connection-local `InitialSyncState` integration tests in `shenyu-sync-data-api` and `shenyu-sync-data-websocket`; `ConfigGroupEnum.GRAPH` wire transport remains with #7998. |
+| #8017 | §14.2 | Bounded gateway diagnostics for installed plugins and active execution paths; implementation and tests in the diagnostics task. |
 | #8018 | §7.1 and §8 | Layered diamonds within bounds; exclusive duplicate distinction; must-capability intersection and useful limit errors. |
 
 Keep these implementation acceptance items open until the relevant compiler/runtime tests exist.

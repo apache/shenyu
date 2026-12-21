@@ -17,8 +17,8 @@
 
 package org.apache.shenyu.sdk.core.util;
 
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
@@ -37,25 +37,25 @@ public class TypesTest {
         Class<?> baseType = Number.class;
         Class<?> overridingType = Integer.class;
         Type result = Types.resolveReturnType(baseType, overridingType);
-        Assert.assertEquals(result, overridingType);
+        Assertions.assertEquals(result, overridingType);
 
         //case2: baseType is Class instance, overridingType is ParameterizedType instance
         baseType = Comparable.class;
         ParameterizedType parameterizedType = mock(ParameterizedType.class);
         result = Types.resolveReturnType(baseType, parameterizedType);
-        Assert.assertEquals(result, parameterizedType);
+        Assertions.assertEquals(result, parameterizedType);
 
         //case3: baseType is Class instance, overridingType is TypeVariable instance
         baseType = Comparable.class;
         TypeVariable typeVariable = mock(TypeVariable.class);
         result = Types.resolveReturnType(baseType, typeVariable);
-        Assert.assertEquals(result, typeVariable);
+        Assertions.assertEquals(result, typeVariable);
 
         //case4 :vaseType and overridingType are not matching any conditions
         baseType = String.class;
         overridingType = Integer.class;
         result = Types.resolveReturnType(baseType, overridingType);
-        Assert.assertEquals(result, baseType);
+        Assertions.assertEquals(result, baseType);
     }
 
 }

@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation;
 
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -44,6 +45,8 @@ public final class AiUpstreamUsageTap {
 
     public static final int MAX_BYTES = 64 * 1024;
 
+    private static final String EVENT_FIELD = "event:";
+
     private static final ObjectMapper MAPPER = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
@@ -60,6 +63,8 @@ public final class AiUpstreamUsageTap {
     private final ByteArrayOutputStream line = new ByteArrayOutputStream();
 
     private final StringBuilder event = new StringBuilder();
+
+    private String eventType = "";
 
     private boolean carriageReturn;
 
@@ -154,7 +159,11 @@ public final class AiUpstreamUsageTap {
         line.reset();
         if (text.isEmpty()) {
             dispatch();
+            eventType = "";
             eventBytes = 0;
+        } else if (text.startsWith(EVENT_FIELD) || "event".equals(text)) {
+            String value = text.startsWith(EVENT_FIELD) ? text.substring(EVENT_FIELD.length()) : "";
+            eventType = value.startsWith(" ") ? value.substring(1) : value;
         } else if ("data".equals(text) || text.startsWith("data:")) {
             String value = "data".equals(text) ? "" : text.substring(5);
             event.append(value.startsWith(" ") ? value.substring(1) : value).append('\n');
@@ -170,9 +179,33 @@ public final class AiUpstreamUsageTap {
         if ("[DONE]".equals(payload)) {
             evidence(AiStreamCompletion.Evidence.UPSTREAM_MARKER);
             stopped = true;
-        } else {
+        } else if (!"openai-chat".equals(protocol) || needsChatCapture(payload)) {
             capture(MAPPER.readTree(payload));
         }
+    }
+
+    // Most Chat deltas have no usage or finish reason. Validate those without allocating a tree.
+    // A possible match still goes through capture so nested fields cannot be mistaken for provider metadata.
+    private boolean needsChatCapture(final String payload) throws java.io.IOException {
+        try (JsonParser parser = MAPPER.createParser(payload)) {
+            if (parser.nextToken() != JsonToken.START_OBJECT) {
+                return true;
+            }
+            while (Objects.nonNull(parser.nextToken())) {
+                if (parser.getParsingContext().inRoot()) {
+                    return Objects.nonNull(parser.nextToken());
+                }
+                if (parser.currentToken() == JsonToken.FIELD_NAME && isChatMetadata(parser.currentName())
+                        && parser.nextToken() != JsonToken.VALUE_NULL) {
+                    return true;
+                }
+            }
+            return true;
+        }
+    }
+
+    private boolean isChatMetadata(final String name) {
+        return "usage".equals(name) || inspectCompletion && "finish_reason".equals(name);
     }
 
     synchronized void complete() {
@@ -205,7 +238,7 @@ public final class AiUpstreamUsageTap {
         JsonNode envelope = root;
         boolean patch = false;
         if ("openai-responses".equals(protocol) && streaming) {
-            if (!List.of("response.completed", "response.incomplete", "response.failed").contains(root.path("type").asText())) {
+            if (!List.of("response.completed", "response.incomplete", "response.failed").contains(root.path("type").asText(eventType))) {
                 return;
             }
             envelope = root.path("response");
@@ -385,6 +418,7 @@ public final class AiUpstreamUsageTap {
 
     private synchronized void clear() {
         stopped = true;
+        eventType = "";
         line.reset();
         event.setLength(0);
     }

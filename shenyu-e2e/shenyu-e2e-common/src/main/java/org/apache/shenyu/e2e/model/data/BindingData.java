@@ -33,11 +33,31 @@ public class BindingData implements ResourceData {
 
     private String handler;
 
+    private String listenerNode;
+
     private Discovery discovery;
 
     private List<DiscoveryUpstream> discoveryUpstreams;
 
     private String namespaceId;
+
+    /**
+     * Gets the service watched by the discovery repository.
+     *
+     * @return service name
+     */
+    public String getListenerNode() {
+        return listenerNode;
+    }
+
+    /**
+     * Sets the service watched by the discovery repository.
+     *
+     * @param listenerNode service name
+     */
+    public void setListenerNode(final String listenerNode) {
+        this.listenerNode = listenerNode;
+    }
 
     @Override
     public String getId() {

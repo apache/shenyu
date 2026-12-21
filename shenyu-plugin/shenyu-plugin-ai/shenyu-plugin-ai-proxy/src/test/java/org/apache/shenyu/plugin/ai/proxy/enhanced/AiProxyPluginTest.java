@@ -135,6 +135,20 @@ class AiProxyPluginTest {
         assertEquals("Hello", forwarded.get("messages").get(0).get("content").asText());
     }
 
+    @Test
+    void nativeClientCredentialsDoNotEnablePassthroughOnAnExistingSelector() {
+        exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/vendor/v1/messages?key=client-query-key")
+                .header("Authorization", "Bearer client-key").header("x-api-key", "client-header-key").body(REQUEST_BODY));
+        StepVerifier.create(execute(plugin(request -> Mono.just(response(200, "{}"))))).verifyComplete();
+
+        assertEquals(HttpStatus.OK, exchange.getResponse().getStatusCode());
+        assertEquals(1, requests.size());
+        AiUpstreamRequest upstream = requests.get(0);
+        assertEquals("https://main.example/v1/chat/completions", upstream.getUri().toString());
+        assertEquals(List.of("Bearer primary-key"), upstream.getHeaders().get("Authorization"));
+        assertFalse(upstream.getHeaders().keySet().stream().anyMatch(Constants.X_API_KEY::equalsIgnoreCase));
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {400, 401, 429, 500, 503})
     void forwardsUpstreamErrorsAndHeaders(final int status) {
@@ -395,6 +409,45 @@ class AiProxyPluginTest {
         assertNull(events.get(1).context().getSubject());
         assertNotEquals("forged", events.get(0).context().getRequestId());
         assertNotEquals(events.get(0).context().getRequestId(), events.get(1).context().getRequestId());
+    }
+
+    @Test
+    void standaloneProxyKeepsLogicalRequestIdAndRefreshesRouteIdentity() {
+        final List<AiTerminalEvent> events = new ArrayList<>();
+        final AiProxyPlugin plugin = plugin(request -> Mono.just(response(200, "{}")), events::add);
+        final MockServerWebExchange current = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/test").body(REQUEST_BODY));
+        final AgentRequestContext correlation = new AgentRequestContext(
+                "correlation-id", "llm", "aiRequestId-selector", "aiRequestId-rule");
+        rule.setId("proxy-rule");
+
+        StepVerifier.create(plugin.doExecute(current, ignored -> Mono.empty(), selector, rule)
+                        .contextWrite(context -> context.put(AgentRequestContext.REACTOR_KEY, correlation)))
+                .verifyComplete();
+
+        assertEquals(1, events.size());
+        assertEquals("correlation-id", events.get(0).context().getRequestId());
+        assertEquals(SELECTOR_ID, events.get(0).context().getSelectorId());
+        assertEquals("proxy-rule", events.get(0).context().getRuleId());
+    }
+
+    @Test
+    void standaloneProxyReplacesUnsafeExistingRequestId() {
+        final List<AiTerminalEvent> events = new ArrayList<>();
+        final AiProxyPlugin plugin = plugin(request -> Mono.just(response(200, "{}")), events::add);
+        final MockServerWebExchange current = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/test").body(REQUEST_BODY));
+        final AgentRequestContext unsafe = new AgentRequestContext(
+                "bad id", "llm", "aiRequestId-selector", "aiRequestId-rule");
+        rule.setId("proxy-rule");
+
+        StepVerifier.create(plugin.doExecute(current, ignored -> Mono.empty(), selector, rule)
+                        .contextWrite(context -> context.put(AgentRequestContext.REACTOR_KEY, unsafe)))
+                .verifyComplete();
+
+        assertEquals(1, events.size());
+        assertNotEquals("bad id", events.get(0).context().getRequestId());
+        assertTrue(AgentRequestContext.isReusableRequestId(events.get(0).context().getRequestId()));
     }
 
     @Test

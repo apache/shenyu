@@ -26,7 +26,7 @@ docker build -t "$FIXTURE_IMAGE" "${SHENYU_TESTCASE_DIR}/compose/fixtures/websoc
 docker save "$FIXTURE_IMAGE" | sudo k3s ctr images import -
 
 # init kubernetes for mysql
-bash "${SHENYU_TESTCASE_DIR}"/k8s/script/storage/storage_init_mysql.sh
+bash "${SHENYU_TESTCASE_DIR}"/k8s/script/storage/storage_init_mysql.sh || exit $?
 
 # init register center
 kubectl apply -f "${SHENYU_TESTCASE_DIR}"/k8s/sync/shenyu-cm.yml

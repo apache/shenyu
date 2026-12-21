@@ -122,22 +122,26 @@ def verify_index_rows(rows, postgres=False):
 
 
 class Engine:
-    def __init__(self, dialect, flow, output):
+    def __init__(self, dialect, flow, output, password=PASSWORD):
         self.dialect = dialect
         self.name = f"shenyu-sql-{dialect}-{flow}-{uuid.uuid4().hex[:8]}"
         self.output = output
+        self.password = password
 
-    def start(self):
+    def start(self, *, jdbc_port=None, platform=None):
         image, _ = DIALECTS[self.dialect]
-        run(["docker", "pull", image], timeout=900)
+        platform_args = ["--platform", platform] if platform else []
+        run(["docker", "pull", *platform_args, image], timeout=900)
         environment = {
-            "mysql": ["MYSQL_ROOT_PASSWORD=" + PASSWORD],
+            "mysql": ["MYSQL_ROOT_PASSWORD=" + self.password],
             "ob": ["MODE=mini", "OB_TENANT_NAME=test"],
-            "pg": ["POSTGRES_PASSWORD=" + PASSWORD, "POSTGRES_DB=shenyu"],
-            "og": ["GS_PASSWORD=" + PASSWORD, "GS_DB=shenyu"],
-            "oracle": ["ORACLE_PASSWORD=" + PASSWORD, "APP_USER=sqlmatrix", "APP_USER_PASSWORD=" + PASSWORD],
+            "pg": ["POSTGRES_PASSWORD=" + self.password, "POSTGRES_DB=shenyu"],
+            "og": ["GS_PASSWORD=" + self.password, "GS_DB=shenyu"],
+            "oracle": ["ORACLE_PASSWORD=" + self.password, "APP_USER=sqlmatrix", "APP_USER_PASSWORD=" + self.password],
         }[self.dialect]
-        command = ["docker", "run", "-d", "--name", self.name, "--shm-size=1g"]
+        command = ["docker", "run", "-d", *platform_args, "--name", self.name, "--shm-size=1g"]
+        if jdbc_port is not None:
+            command += ["--publish", f"127.0.0.1::{jdbc_port}"]
         if self.dialect == "ob":
             # OceanBase requires at least 20000 file descriptors. Docker daemon
             # defaults vary, so set the limit for this disposable container only.
@@ -173,17 +177,17 @@ class Engine:
             user = "root" if self.dialect == "mysql" else "root@test"
             command += [client, "-h127.0.0.1", "-P3306" if self.dialect == "mysql" else "-P2881", "-u" + user, "-N", "-B"]
             if self.dialect == "mysql":
-                command += ["-p" + PASSWORD]
+                command += ["-p" + self.password]
             if database:
                 command += ["shenyu"]
         elif self.dialect in ("pg", "og"):
             if self.dialect == "pg":
                 command += ["psql", "-U", "postgres"]
             else:
-                command += ["/usr/local/opengauss/bin/gsql", "-U", "gaussdb", "--password", PASSWORD, "-h", "127.0.0.1"]
+                command += ["/usr/local/opengauss/bin/gsql", "-U", "gaussdb", "--password", self.password, "-h", "127.0.0.1"]
             command += ["-X", "-d", "shenyu", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A"]
         else:
-            command += ["sqlplus", "-s", "-L", f'sqlmatrix/"{PASSWORD}"@//localhost:1521/FREEPDB1']
+            command += ["sqlplus", "-s", "-L", f'sqlmatrix/"{self.password}"@//localhost:1521/FREEPDB1']
             sql = ("whenever sqlerror exit failure rollback\nwhenever oserror exit failure\n"
                    "set define off feedback off heading off pagesize 0 linesize 32767 trimspool on sqlblanklines on\n"
                    + sql + "\ncommit;\nexit;\n")
@@ -194,11 +198,12 @@ class Engine:
             raise RuntimeError("Oracle client/SQL error:\n" + output)
         return output
 
-    def cleanup(self):
+    def cleanup(self, *, remove_volumes=False):
         logs = subprocess.run(["docker", "logs", self.name], capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=30)
-        (self.output / (self.name + ".log")).write_text(logs.stdout + logs.stderr, encoding="utf-8")
-        subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, timeout=30, check=False)
+        (self.output / (self.name + ".log")).write_text((logs.stdout + logs.stderr).replace(self.password, "[redacted]"), encoding="utf-8")
+        volume_args = ["-v"] if remove_volumes else []
+        subprocess.run(["docker", "rm", "-f", *volume_args, self.name], capture_output=True, timeout=30, check=False)
 
     def table(self, name):
         return '"resource"' if self.dialect == "oracle" and name == "resource" else name
@@ -403,6 +408,22 @@ class Engine:
         else:
             raise AssertionError("Duplicate discovery upstream was accepted")
 
+    def insert_legacy_model_selector(self, upgrade):
+        logged = "loged" if upgrade else "logged"
+        self.sql("INSERT INTO selector (id,plugin_id,selector_name,match_mode,selector_type,sort_code,handle,"
+                 f"enabled,{logged},continued,match_restful,namespace_id) VALUES ('sql-model-policy','50','sql-model-policy',"
+                 "0,0,0,'{}',1,0,1,0,'649330b6-c2d7-4edc-be8e-8a54df9eb385');")
+
+    def check_model_selector_capacity(self):
+        if scalar(self.sql("SELECT handle FROM selector WHERE id='sql-model-policy';")) != "{}":
+            raise AssertionError("Existing selector handle changed when widening the column")
+        prefix = '{"modelRouting":{"revision":1,"targets":{},"tenants":{}},"note":"'
+        handle = prefix + ("x" * (4000 - len(prefix) - 2)) + '"}'
+        self.sql(f"UPDATE selector SET handle='{handle}' WHERE id='sql-model-policy';")
+        if scalar(self.sql("SELECT LENGTH(handle) FROM selector WHERE id='sql-model-policy';")) != str(len(handle)):
+            raise AssertionError("Versioned selector handle was truncated")
+        self.sql("DELETE FROM selector WHERE id='sql-model-policy';")
+
     def insert_legacy_mock_header(self):
         self.sql("INSERT INTO mock_request_record (id,api_id,host,port,url,path_variable,query,header,body) "
                  "VALUES ('sql-header-legacy','sql-header-api','localhost',9195,'http://localhost/test','path','query',"
@@ -552,6 +573,7 @@ def execute_matrix(dialect, root, output):
             engine.insert_sentinel()
             original_listing = engine.sql("SELECT " + ",".join(listing) + f" FROM plugin WHERE id='{SENTINEL}';")
             before = {table: set(engine.sql("SELECT id FROM " + engine.table(table) + ";").split()) for table in TABLES}
+            engine.insert_legacy_model_selector(upgrade=flow == "upgrade")
             if flow == "upgrade":
                 engine.insert_data_permissions(duplicates=True)
                 engine.insert_legacy_mock_header()
@@ -564,6 +586,7 @@ def execute_matrix(dialect, root, output):
                 engine.insert_data_permissions()
                 engine.insert_instance_observations()
             engine.check_data(listing, detail)
+            engine.check_model_selector_capacity()
             current_listing = engine.sql("SELECT " + ",".join(listing) + f" FROM plugin WHERE id='{SENTINEL}';")
             if current_listing != original_listing:
                 raise AssertionError("Plugin list metadata changed during migration")
