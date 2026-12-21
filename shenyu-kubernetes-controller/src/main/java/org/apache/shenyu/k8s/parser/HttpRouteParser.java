@@ -72,10 +72,12 @@ import java.util.regex.Pattern;
  * count, query count, first rule) and is encoded in the selector sort; because the data
  * plane prefers the matching selector with the most conditions before comparing sort
  * ({@code AbstractShenyuPlugin#matchSelector}), every selector's condition list is
- * padded to a fixed length with always-true duplicates so the sort alone decides. The
- * traffic share of invalid weighted backendRefs goes to a loopback fail-target upstream:
- * the connection is refused instantly, so the request fails with a 500 instead of
- * re-flowing onto healthy backends.
+ * padded to a fixed length above the CRD maximum with always-true duplicates so the sort
+ * alone decides. {@code HTTPRouteReconciler} replaces this per-route precedence sort with
+ * a dense cluster-wide rank that applies the cross-Route tie-break (oldest creation
+ * timestamp, then namespace/name). The traffic share of invalid weighted backendRefs goes
+ * to a loopback fail-target upstream: the connection is refused instantly, so the request
+ * fails with a 500 instead of re-flowing onto healthy backends.
  */
 public class HttpRouteParser {
 
@@ -117,15 +119,49 @@ public class HttpRouteParser {
 
     private static final String SLASH = "/";
 
-    /** Base of the packed precedence sort (hostname 3b, path 11b, method 1b, headers 4b, query 4b, rule index 4b); lower sort wins. */
-    private static final int SORT_PRECEDENCE_BASE = 1 << 28;
+    /**
+     * Packed precedence rank (hostname 8b, path 11b, method 1b, headers 4b, query 4b,
+     * rule 4b); toggled sign bit so signed int order equals unsigned rank order, lower wins.
+     */
+    private static final int SORT_SIGN_BIT = Integer.MIN_VALUE;
 
-    /** Condition-list length selectors are padded to, defeating the data plane's count-first tie-breaking. */
-    private static final int CONDITION_COUNT_FLOOR = 16;
+    /** Condition-list length selectors are padded to, above the CRD maximum of 35 (hostname + 34 match conditions). */
+    private static final int CONDITION_COUNT_FLOOR = 36;
 
-    private static final int HEADER_COUNT_SHIFT = 8;
+    private static final int HOSTNAME_RANK_SHIFT = 24;
 
-    private static final int QUERY_COUNT_SHIFT = 4;
+    private static final int PATH_RANK_SHIFT = 13;
+
+    private static final int METHOD_RANK_SHIFT = 12;
+
+    private static final int HEADER_RANK_SHIFT = 8;
+
+    private static final int QUERY_RANK_SHIFT = 4;
+
+    private static final int HOSTNAME_NONE_RANK = 255;
+
+    private static final int HOSTNAME_EXACT_RANK = 0;
+
+    /** Wildcard rank: 253 - suffix length, so longer suffixes outrank shorter ones. */
+    private static final int HOSTNAME_WILDCARD_BASE = 253;
+
+    private static final int PATH_EXACT_RANK = 0;
+
+    private static final int PATH_PREFIX_BASE = 1026;
+
+    private static final int PATH_REGEX_RANK = 1026;
+
+    private static final int PATH_NONE_RANK = 1027;
+
+    private static final int PATH_MAX_LENGTH = 1024;
+
+    private static final int METHOD_PRESENT_RANK = 0;
+
+    private static final int METHOD_ABSENT_RANK = 1;
+
+    private static final int MATCH_COUNT_RANK_BASE = 15;
+
+    private static final int RULE_RANK_MAX = 15;
 
     /** Loopback port 1 has no listener in the pod: connections are refused instantly, failing the invalid share with a 500. */
     private static final String FAIL_TARGET_URL = "127.0.0.1:1";
@@ -1172,47 +1208,50 @@ public class HttpRouteParser {
 
     /** Full spec precedence packed into the sort, rule index as the final tie-break; lower sort wins. */
     private int selectorSort(final String hostname, final JsonObject match, final int ruleIndex) {
-        int score = hostnameScore(hostname) << 24
-                | pathScore(match) << 13
-                | (Objects.isNull(JsonFields.getString(match, "method")) ? 0 : 1) << 12
-                | matchCount(match, FIELD_HEADERS) << HEADER_COUNT_SHIFT
-                | matchCount(match, FIELD_QUERY_PARAMS) << QUERY_COUNT_SHIFT
-                | 15 - Math.min(ruleIndex, 15);
-        return SORT_PRECEDENCE_BASE - score;
+        int hostAndPath = hostnameRank(hostname) << HOSTNAME_RANK_SHIFT | pathRank(match) << PATH_RANK_SHIFT;
+        int matchRank = methodRank(match) << METHOD_RANK_SHIFT | countRank(match, FIELD_HEADERS) << HEADER_RANK_SHIFT;
+        int tailRank = countRank(match, FIELD_QUERY_PARAMS) << QUERY_RANK_SHIFT | Math.min(ruleIndex, RULE_RANK_MAX);
+        return (hostAndPath | matchRank | tailRank) ^ SORT_SIGN_BIT;
     }
 
-    /** Exact beats wildcard, more wildcard suffix labels beat fewer; no hostname sorts below both. */
-    private int hostnameScore(final String hostname) {
+    /** Exact beats wildcard, longer wildcard suffixes beat shorter ones; no hostname sorts below both. */
+    private int hostnameRank(final String hostname) {
         if (Objects.isNull(hostname)) {
-            return 0;
+            return HOSTNAME_NONE_RANK;
         }
         if (hostname.startsWith("*.")) {
-            return Math.min(hostname.substring(2).split("\\.").length, 6);
+            return HOSTNAME_WILDCARD_BASE - hostname.substring(2).length();
         }
-        return 7;
+        return HOSTNAME_EXACT_RANK;
     }
 
-    /** Exact beats prefix, longer prefix beats shorter; the 11-bit field covers the CRD's 1024-char path maximum. */
-    private int pathScore(final JsonObject match) {
+    /** Exact beats prefix, longer prefix beats shorter, both beat regex; the 11-bit field covers the 1024-char path maximum. */
+    private int pathRank(final JsonObject match) {
         JsonObject path = JsonFields.getJsonObject(match, FIELD_PATH);
         String pathValue = JsonFields.getString(path, FIELD_VALUE);
         if (Objects.isNull(pathValue)) {
-            return 0;
+            return PATH_NONE_RANK;
         }
         String pathType = JsonFields.getString(path, FIELD_TYPE);
         if (PATH_TYPE_EXACT.equals(pathType)) {
-            return 2047;
+            return PATH_EXACT_RANK;
         }
         if (REGULAR_EXPRESSION.equals(pathType)) {
-            return 1;
+            return PATH_REGEX_RANK;
         }
-        return 2 + Math.min(pathValue.length() - 1, 2044);
+        int length = Math.max(1, Math.min(pathValue.length(), PATH_MAX_LENGTH));
+        return PATH_PREFIX_BASE - length;
     }
 
-    /** Number of header/query matches (4 bits each, capped), higher is more specific. */
-    private int matchCount(final JsonObject match, final String field) {
+    private int methodRank(final JsonObject match) {
+        return Objects.isNull(JsonFields.getString(match, "method")) ? METHOD_ABSENT_RANK : METHOD_PRESENT_RANK;
+    }
+
+    /** Header/query match count rank (4 bits each, capped at 15), lower means more conditions. */
+    private int countRank(final JsonObject match, final String field) {
         JsonArray array = JsonFields.getJsonArray(match, field);
-        return Objects.isNull(array) ? 0 : Math.min(array.size(), 15);
+        int count = Objects.isNull(array) ? 0 : Math.min(array.size(), MATCH_COUNT_RANK_BASE);
+        return MATCH_COUNT_RANK_BASE - count;
     }
 
     private String mapPathType(final String pathType) {

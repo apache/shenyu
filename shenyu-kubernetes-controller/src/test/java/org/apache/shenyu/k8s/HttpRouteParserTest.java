@@ -194,8 +194,9 @@ public final class HttpRouteParserTest {
         Assertions.assertEquals(ParamTypeEnum.URI.getName(), pathCondition.getParamType());
         Assertions.assertEquals(OperatorEnum.REGEX.getAlias(), pathCondition.getOperator());
         Assertions.assertEquals("^\\Q/api\\E(/.*)?$", pathCondition.getParamValue());
-        // precedence score = pathScore("/api" prefix) = 2 + 3 = 5; lower sort wins
-        Assertions.assertEquals((1 << 28) - (5 << 13) - 15, selector.getSort());
+        // packed rank: no hostname (255), prefix 1026 - length ("/api" = 4), no method (1), 0 headers/queries (15), rule 0
+        int expected = ((255 << 24) | ((1026 - "/api".length()) << 13) | (1 << 12) | (15 << 8) | (15 << 4)) ^ Integer.MIN_VALUE;
+        Assertions.assertEquals(expected, selector.getSort());
     }
 
     /** Test parse with exact path match: EQ operator and the highest path precedence, outranking any prefix/regex/no-path match per the spec precedence rules. */
@@ -212,7 +213,8 @@ public final class HttpRouteParserTest {
         SelectorData selector = config.getRouteConfigList().get(0).getSelectorData();
         ConditionData pathCondition = firstRealCondition(selector.getConditionList());
         Assertions.assertEquals(OperatorEnum.EQ.getAlias(), pathCondition.getOperator());
-        Assertions.assertEquals((1 << 28) - (2047 << 13) - 15, selector.getSort());
+        int expected = ((255 << 24) | (1 << 12) | (15 << 8) | (15 << 4)) ^ Integer.MIN_VALUE;
+        Assertions.assertEquals(expected, selector.getSort());
     }
 
     /** A rule without matches is the catch-all of the spec (equivalent to PathPrefix /). */
@@ -253,9 +255,86 @@ public final class HttpRouteParserTest {
         ShenyuMemoryConfig config = parser.parse(httpRoute, List.of("example.com", "api.example.com"));
 
         for (IngressConfiguration routeConfig : config.getRouteConfigList()) {
-            Assertions.assertEquals(16, routeConfig.getSelectorData().getConditionList().size(),
+            Assertions.assertEquals(36, routeConfig.getSelectorData().getConditionList().size(),
                     "selector condition lists must all be padded to the fixed floor");
         }
+    }
+
+    /** Wildcard hostnames are ranked by characters in the matching suffix, not by wildcard label count. */
+    @Test
+    public void testWildcardHostnamesRankByCharactersBeyondLabelClamp() {
+        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockServiceLister(), mockReferenceGrantLister());
+        DynamicKubernetesObject httpRoute = buildHTTPRouteWithHostnames(NAMESPACE, "test-route",
+                NAMESPACE, "shenyu-gateway", SERVICE_NAME, SERVICE_PORT,
+                "/**", "PathPrefix", new String[]{"*.a.b.c.d.e.com", "*.x.a.b.c.d.e.com"});
+        ShenyuMemoryConfig config = parser.parse(httpRoute, List.of("*.a.b.c.d.e.com", "*.x.a.b.c.d.e.com"));
+
+        List<SelectorData> selectors = extractSelectors(config);
+        Assertions.assertEquals(2, selectors.size());
+        SelectorData shorter = selectors.stream().filter(s -> hasHostname(s, "^([^.]+\\.)+a\\.b\\.c\\.d\\.e\\.com$")).findFirst().orElseThrow();
+        SelectorData longer = selectors.stream().filter(s -> hasHostname(s, "^([^.]+\\.)+x\\.a\\.b\\.c\\.d\\.e\\.com$")).findFirst().orElseThrow();
+        Assertions.assertTrue(longer.getSort() < shorter.getSort(),
+                "the longer wildcard suffix must outrank the shorter one even when both have at least six labels");
+    }
+
+    /** The padding floor is above the CRD maximum (hostname + path + method + 16 headers + 16 query params), so a large match cannot escape sort precedence. */
+    @Test
+    public void testSelectorConditionFloorCoversCrdMaximum() {
+        DynamicKubernetesObject httpRoute = buildHTTPRouteWithHostnames(NAMESPACE, "test-route",
+                NAMESPACE, "shenyu-gateway", SERVICE_NAME, SERVICE_PORT,
+                "/api", "PathPrefix", new String[]{"example.com"});
+        JsonArray matches = httpRoute.getRaw().getAsJsonObject("spec").getAsJsonArray("rules")
+                .get(0).getAsJsonObject().getAsJsonArray("matches");
+        JsonObject largeMatch = matches.get(0).getAsJsonObject();
+        largeMatch.addProperty("method", "GET");
+        JsonArray headers = new JsonArray();
+        for (int i = 0; i < 16; i++) {
+            JsonObject header = new JsonObject();
+            header.addProperty("name", "X-H" + i);
+            header.addProperty("value", "v" + i);
+            header.addProperty("type", "Exact");
+            headers.add(header);
+        }
+        largeMatch.add("headers", headers);
+        JsonArray queryParams = new JsonArray();
+        for (int i = 0; i < 16; i++) {
+            JsonObject query = new JsonObject();
+            query.addProperty("name", "q" + i);
+            query.addProperty("value", "v" + i);
+            query.addProperty("type", "Exact");
+            queryParams.add(query);
+        }
+        largeMatch.add("queryParams", queryParams);
+        JsonObject simpleMatch = new JsonObject();
+        JsonObject simplePath = new JsonObject();
+        simplePath.addProperty("type", "PathPrefix");
+        simplePath.addProperty("value", "/api");
+        simpleMatch.add("path", simplePath);
+        matches.add(simpleMatch);
+        JsonObject secondRule = httpRoute.getRaw().getAsJsonObject("spec").getAsJsonArray("rules")
+                .get(0).getAsJsonObject().deepCopy();
+        secondRule.getAsJsonArray("matches").remove(0);
+        httpRoute.getRaw().getAsJsonObject("spec").getAsJsonArray("rules").add(secondRule);
+
+        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockServiceLister(), mockReferenceGrantLister());
+        ShenyuMemoryConfig config = parser.parse(httpRoute, List.of("example.com"));
+        List<SelectorData> selectors = extractSelectors(config);
+        Assertions.assertEquals(3, selectors.size());
+        for (SelectorData selector : selectors) {
+            Assertions.assertEquals(36, selector.getConditionList().size(),
+                    "every selector, including the 35-condition match, must be padded to the floor above the CRD maximum");
+        }
+        SelectorData large = selectors.stream().filter(s -> s.getConditionList().stream()
+                .filter(c -> ParamTypeEnum.HEADER.getName().equals(c.getParamType())).count() == 16).findFirst().orElseThrow();
+        SelectorData simple = selectors.stream().filter(s -> s.getConditionList().stream()
+                .noneMatch(c -> ParamTypeEnum.HEADER.getName().equals(c.getParamType()))).findFirst().orElseThrow();
+        Assertions.assertTrue(large.getSort() < simple.getSort(),
+                "sort precedence must still decide when the condition counts are equal");
+    }
+
+    private boolean hasHostname(final SelectorData selector, final String regex) {
+        return selector.getConditionList().stream().anyMatch(c -> ParamTypeEnum.DOMAIN.getName().equals(c.getParamType())
+                && regex.equals(c.getParamValue()));
     }
 
     /**

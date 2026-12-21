@@ -31,6 +31,7 @@ import io.kubernetes.client.openapi.ApiException;
 import io.kubernetes.client.openapi.models.V1Namespace;
 import io.kubernetes.client.util.generic.dynamic.DynamicKubernetesObject;
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.k8s.cache.GatewayRouteCache;
 import org.apache.shenyu.k8s.common.GatewayApiConstants;
 import org.apache.shenyu.k8s.common.GatewayApiOptions;
@@ -45,6 +46,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -73,6 +76,11 @@ public class HTTPRouteReconciler implements Reconciler {
     private static final String PATH_SEPARATOR = "/";
 
     private static final String GATEWAY_PREFIX = "Gateway ";
+
+    private static final String FIELD_METADATA = "metadata";
+
+    /** Serializes config apply/delete with the cluster-wide ranking; two HTTPRoute workers must not interleave a stale route snapshot with a deletion. */
+    private final Object routeOrderLock = new Object();
 
     private final Map<String, Integer> statusPatchFailures = new ConcurrentHashMap<>();
 
@@ -136,7 +144,9 @@ public class HTTPRouteReconciler implements Reconciler {
 
         DynamicKubernetesObject httpRoute = httpRouteLister.namespace(namespace).get(routeName);
         if (Objects.isNull(httpRoute)) {
-            deleteConfig(namespace, routeName);
+            synchronized (routeOrderLock) {
+                deleteConfig(namespace, routeName);
+            }
             statusPatchFailures.remove(routeKey(namespace, routeName));
             return new Result(false);
         }
@@ -144,7 +154,9 @@ public class HTTPRouteReconciler implements Reconciler {
         List<ParentDecision> decisions = evaluateParents(httpRoute);
         if (decisions.isEmpty()) {
             // Not attached to any ShenYu Gateway: drop config and our status entries.
-            deleteConfig(namespace, routeName);
+            synchronized (routeOrderLock) {
+                deleteConfig(namespace, routeName);
+            }
             boolean patched = removeShenyuParentStatus(httpRoute, namespace, routeName);
             return statusPatchResult(namespace, routeName, patched);
         }
@@ -157,24 +169,27 @@ public class HTTPRouteReconciler implements Reconciler {
         }
 
         ShenyuMemoryConfig config = null;
-        if (accepted.isEmpty()) {
-            // All ShenYu parents rejected the attachment: clean up but still report status.
-            deleteConfig(namespace, routeName);
-        } else {
-            config = httpRouteParser.parse(httpRoute, effectiveHostnames(accepted));
-            if (Objects.nonNull(config.getRuleRejectionMessage())) {
+        synchronized (routeOrderLock) {
+            if (accepted.isEmpty()) {
+                // All ShenYu parents rejected the attachment: clean up but still report status.
                 deleteConfig(namespace, routeName);
             } else {
-                GatewayRouteCache cache = GatewayRouteCache.getInstance();
-                Map<String, List<String>> newSelectorIds = selectorIdsByPlugin(config);
-                // read the previous snapshot before putRouteSelectors overwrites it
-                Map<String, List<String>> oldSelectorIds = routeSelectorIds(cache, namespace, routeName);
-                applyConfig(config, namespace, routeName);
-                deleteStaleSelectors(namespace, routeName, oldSelectorIds, newSelectorIds);
-                for (String pluginName : GatewayApiConstants.HTTP_ROUTE_PLUGIN_NAMES) {
-                    cache.putRouteSelectors(namespace, routeName, pluginName, newSelectorIds.getOrDefault(pluginName, List.of()));
+                config = httpRouteParser.parse(httpRoute, effectiveHostnames(accepted));
+                if (Objects.nonNull(config.getRuleRejectionMessage())) {
+                    deleteConfig(namespace, routeName);
+                } else {
+                    GatewayRouteCache cache = GatewayRouteCache.getInstance();
+                    Map<String, List<String>> newSelectorIds = selectorIdsByPlugin(config);
+                    // read the previous snapshot before putRouteSelectors overwrites it
+                    Map<String, List<String>> oldSelectorIds = routeSelectorIds(cache, namespace, routeName);
+                    rankSelectorsAcrossRoutes(httpRoute, namespace, routeName, config);
+                    applyConfig(config, namespace, routeName);
+                    deleteStaleSelectors(namespace, routeName, oldSelectorIds, newSelectorIds);
+                    for (String pluginName : GatewayApiConstants.HTTP_ROUTE_PLUGIN_NAMES) {
+                        cache.putRouteSelectors(namespace, routeName, pluginName, newSelectorIds.getOrDefault(pluginName, List.of()));
+                    }
+                    rebindGateways(cache, namespace, routeName, accepted);
                 }
-                rebindGateways(cache, namespace, routeName, accepted);
             }
         }
 
@@ -216,6 +231,98 @@ public class HTTPRouteReconciler implements Reconciler {
                     cache.getRouteSelectors(namespace, routeName, pluginName), List.of()));
         }
         return oldIds;
+    }
+
+    /**
+     * Re-rank selectors of every accepted HTTPRoute so cross-Route precedence follows the
+     * spec (oldest creation timestamp, then namespace/name) before rule order. Other routes'
+     * selectors are re-saved only when their dense sort changes (the repository skips equal data).
+     */
+    private void rankSelectorsAcrossRoutes(final DynamicKubernetesObject currentRoute, final String currentNamespace,
+                                           final String currentName, final ShenyuMemoryConfig currentConfig) {
+        List<GatewayApiRouteOrder.RouteSelectors> routes = collectRouteSelectors(
+                currentRoute, currentNamespace, currentName, currentConfig);
+        GatewayApiRouteOrder.assignDenseSorts(routes);
+        saveRerankedSelectors(routes, currentNamespace, currentName);
+    }
+
+    private List<GatewayApiRouteOrder.RouteSelectors> collectRouteSelectors(final DynamicKubernetesObject currentRoute,
+                                                                            final String currentNamespace,
+                                                                            final String currentName,
+                                                                            final ShenyuMemoryConfig currentConfig) {
+        List<GatewayApiRouteOrder.RouteSelectors> routes = new ArrayList<>();
+        boolean currentIncluded = false;
+        List<DynamicKubernetesObject> cachedRoutes = Objects.requireNonNullElse(httpRouteLister.list(), List.of());
+        for (DynamicKubernetesObject route : cachedRoutes) {
+            if (Objects.isNull(route) || Objects.isNull(route.getMetadata())) {
+                continue;
+            }
+            String routeNamespace = route.getMetadata().getNamespace();
+            String routeName = route.getMetadata().getName();
+            boolean current = currentNamespace.equals(routeNamespace) && currentName.equals(routeName);
+            ShenyuMemoryConfig config = current ? currentConfig : parseAcceptedConfig(route);
+            if (Objects.isNull(config)) {
+                continue;
+            }
+            routes.add(new GatewayApiRouteOrder.RouteSelectors(routeNamespace, routeName,
+                    creationTimestamp(route), selectorsOf(config)));
+            currentIncluded |= current;
+        }
+        if (!currentIncluded) {
+            routes.add(new GatewayApiRouteOrder.RouteSelectors(currentNamespace, currentName,
+                    creationTimestamp(currentRoute), selectorsOf(currentConfig)));
+        }
+        return routes;
+    }
+
+    private void saveRerankedSelectors(final List<GatewayApiRouteOrder.RouteSelectors> routes,
+                                       final String currentNamespace, final String currentName) {
+        for (GatewayApiRouteOrder.RouteSelectors route : routes) {
+            boolean current = currentNamespace.equals(route.getNamespace()) && currentName.equals(route.getName());
+            if (current) {
+                continue;
+            }
+            for (SelectorData selector : route.getSelectors()) {
+                shenyuCacheRepository.saveOrUpdateSelectorData(selector);
+            }
+        }
+    }
+
+    private ShenyuMemoryConfig parseAcceptedConfig(final DynamicKubernetesObject route) {
+        List<ParentDecision> accepted = new ArrayList<>();
+        for (ParentDecision decision : evaluateParents(route)) {
+            if (decision.accepted) {
+                accepted.add(decision);
+            }
+        }
+        if (accepted.isEmpty()) {
+            return null;
+        }
+        ShenyuMemoryConfig config = httpRouteParser.parse(route, effectiveHostnames(accepted));
+        return Objects.isNull(config.getRuleRejectionMessage()) ? config : null;
+    }
+
+    private List<SelectorData> selectorsOf(final ShenyuMemoryConfig config) {
+        List<SelectorData> selectors = new ArrayList<>();
+        for (IngressConfiguration rc : config.getRouteConfigList()) {
+            selectors.add(rc.getSelectorData());
+        }
+        return selectors;
+    }
+
+    private Instant creationTimestamp(final DynamicKubernetesObject route) {
+        JsonObject metadata = JsonFields.getJsonObject(route.getRaw(), FIELD_METADATA);
+        String timestamp = JsonFields.getString(metadata, "creationTimestamp");
+        if (Objects.isNull(timestamp)) {
+            return Instant.EPOCH;
+        }
+        try {
+            return Instant.parse(timestamp);
+        } catch (DateTimeParseException ex) {
+            LOG.warn("HTTPRoute {}/{} has an invalid creationTimestamp '{}'",
+                    route.getMetadata().getNamespace(), route.getMetadata().getName(), timestamp, ex);
+            return Instant.EPOCH;
+        }
     }
 
     /** Union of per-parent hostname intersections; one accepting parent with no hostnames makes the route host-agnostic overall. */
@@ -436,7 +543,7 @@ public class HTTPRouteReconciler implements Reconciler {
 
     private boolean updateHTTPRouteStatus(final DynamicKubernetesObject httpRoute, final List<ParentDecision> decisions,
                                           final ShenyuMemoryConfig config, final String namespace, final String routeName) {
-        Long generation = JsonFields.getLong(JsonFields.getJsonObject(httpRoute.getRaw(), "metadata"), "generation");
+        Long generation = JsonFields.getLong(JsonFields.getJsonObject(httpRoute.getRaw(), FIELD_METADATA), "generation");
         JsonArray desiredParents = new JsonArray();
         for (ParentDecision decision : decisions) {
             desiredParents.add(buildParentStatus(decision, config, generation));
@@ -684,7 +791,7 @@ public class HTTPRouteReconciler implements Reconciler {
         JsonObject metadata = new JsonObject();
         metadata.addProperty("namespace", namespace);
         metadata.addProperty("name", routeName);
-        patch.add("metadata", metadata);
+        patch.add(FIELD_METADATA, metadata);
         patch.add("status", status);
 
         String path = "/apis/" + GatewayApiConstants.GATEWAY_API_GROUP + PATH_SEPARATOR + GatewayApiConstants.GATEWAY_API_VERSION

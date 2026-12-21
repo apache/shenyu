@@ -58,6 +58,7 @@ import java.util.Set;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -160,6 +161,53 @@ public final class HTTPRouteReconcilerTest {
         verify(shenyuCacheRepository).deleteSelectorWithRules("request", requestSelectors.get(0));
         Assertions.assertTrue(cache.getRouteSelectors("mockedNamespace", "test-route", "request").isEmpty());
         Assertions.assertFalse(cache.getRouteSelectors("mockedNamespace", "test-route", "divide").isEmpty());
+    }
+
+    /** When match precedence ties across Routes, the oldest Route wins (cross-Route tie-break from the spec). */
+    @Test
+    public void testCrossRouteTieBreakPrefersOldestRoute() throws Exception {
+        Indexer<V1Endpoints> endpointsIndexer = mock(Indexer.class);
+        V1Endpoints mockedEndpoints = new V1EndpointsBuilder().withKind("Endpoints")
+                .withNewMetadata().withNamespace("mockedNamespace").withName("testService").endMetadata()
+                .withSubsets(new V1EndpointSubsetBuilder().withAddresses(new V1EndpointAddress().ip("127.0.0.1")).build())
+                .build();
+        when(endpointsIndexer.getByKey("mockedNamespace/testService")).thenReturn(mockedEndpoints);
+        final HttpRouteParser httpRouteParser = new HttpRouteParser(new Lister<>(endpointsIndexer),
+                new Lister<>(mock(Indexer.class)), new Lister<>(mock(Indexer.class)));
+
+        SharedIndexInformer<DynamicKubernetesObject> gatewayInformer = mock(SharedIndexInformer.class);
+        Indexer<DynamicKubernetesObject> gatewayIndexer = mock(Indexer.class);
+        when(gatewayIndexer.getByKey("mockedNamespace/shenyu-gateway"))
+                .thenReturn(buildGateway("mockedNamespace", "shenyu-gateway", "shenyu"));
+        when(gatewayInformer.getIndexer()).thenReturn(gatewayIndexer);
+
+        DynamicKubernetesObject olderRoute = buildHTTPRoute("mockedNamespace", "old-route",
+                "mockedNamespace", "shenyu-gateway", "testService", 8189, "/api");
+        olderRoute.getRaw().getAsJsonObject("metadata").addProperty("creationTimestamp", "2026-01-01T00:00:00Z");
+        DynamicKubernetesObject newerRoute = buildHTTPRoute("mockedNamespace", "new-route",
+                "mockedNamespace", "shenyu-gateway", "testService", 8189, "/api");
+        newerRoute.getRaw().getAsJsonObject("metadata").addProperty("creationTimestamp", "2026-01-02T00:00:00Z");
+        SharedIndexInformer<DynamicKubernetesObject> httpRouteInformer = mock(SharedIndexInformer.class);
+        Indexer<DynamicKubernetesObject> httpRouteIndexer = mock(Indexer.class);
+        when(httpRouteIndexer.getByKey("mockedNamespace/new-route")).thenReturn(newerRoute);
+        when(httpRouteIndexer.list()).thenReturn(List.of(newerRoute, olderRoute));
+        when(httpRouteInformer.getIndexer()).thenReturn(httpRouteIndexer);
+
+        ShenyuCacheRepository shenyuCacheRepository = mock(ShenyuCacheRepository.class);
+        HTTPRouteReconciler httpRouteReconciler = new HTTPRouteReconciler(httpRouteInformer, gatewayInformer,
+                mockGatewayClassInformer(), mockNamespaceInformer(), httpRouteParser, shenyuCacheRepository,
+                mockApiClientWithStatusPatch(), 9195, mock(RateLimitingQueue.class));
+        Result result = httpRouteReconciler.reconcile(new Request("mockedNamespace", "new-route"));
+        Assertions.assertEquals(new Result(false), result);
+
+        ArgumentCaptor<SelectorData> selectorCaptor = ArgumentCaptor.forClass(SelectorData.class);
+        verify(shenyuCacheRepository, atLeast(2)).saveOrUpdateSelectorData(selectorCaptor.capture());
+        SelectorData oldSelector = selectorCaptor.getAllValues().stream()
+                .filter(selector -> selector.getName().startsWith("old-route-")).findFirst().orElseThrow();
+        SelectorData newSelector = selectorCaptor.getAllValues().stream()
+                .filter(selector -> selector.getName().startsWith("new-route-")).findFirst().orElseThrow();
+        Assertions.assertTrue(oldSelector.getSort() < newSelector.getSort(),
+                "the selector of the older Route must win a full precedence tie across Routes");
     }
 
     /** Regression: when the route status already carries Accepted=True and ResolvedRefs=True (capitalized, per K8s condition convention), the reconciler must skip the status patch. */
