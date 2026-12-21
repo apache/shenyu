@@ -17,6 +17,10 @@
 
 package org.apache.shenyu.admin.service.register;
 
+import com.google.common.collect.Interner;
+import com.google.common.collect.Interners;
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.collections4.ListUtils;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingException;
 import org.apache.shenyu.common.timer.AbstractRetryTask;
 import org.apache.shenyu.common.timer.Timer;
@@ -27,11 +31,15 @@ import org.apache.shenyu.register.common.dto.URIRegisterDTO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * FallbackShenyuClientRegisterService .
@@ -42,13 +50,24 @@ public abstract class FallbackShenyuClientRegisterService implements ShenyuClien
 
     private final Map<String, FallbackHolder> fallsRegisters = new ConcurrentHashMap<>();
 
+    private final Interner<String> keyLocks = Interners.newWeakInterner();
+
     private final Timer timer;
 
     /**
      * Instantiates a new Fallback shenyu client register service.
      */
     protected FallbackShenyuClientRegisterService() {
-        timer = WheelTimerFactory.getSharedTimer();
+        this(WheelTimerFactory.getSharedTimer());
+    }
+
+    /**
+     * Instantiates a new Fallback shenyu client register service that schedules its retries on the given timer.
+     *
+     * @param timer the timer of the retries
+     */
+    protected FallbackShenyuClientRegisterService(final Timer timer) {
+        this.timer = timer;
     }
 
     /**
@@ -62,19 +81,38 @@ public abstract class FallbackShenyuClientRegisterService implements ShenyuClien
     public String registerURI(final String selectorName, final List<URIRegisterDTO> uriList, final String namespaceId) {
         String result;
         String key = key(selectorName, namespaceId);
-        try {
-            this.removeFallBack(key);
-            result = this.doRegisterURI(selectorName, uriList, namespaceId);
-            LOG.info("Register success: {},{},{}", namespaceId, selectorName, uriList);
-        } catch (Exception ex) {
-            if (ex instanceof RegistrationFencingException) {
-                throw (RegistrationFencingException) ex;
+        // Registrations and retries of a key run one at a time, so a retry never writes over a newer registration.
+        synchronized (keyLocks.intern(key)) {
+            try {
+                result = this.doRegisterURI(selectorName, uriList, namespaceId);
+                // Only these addresses are done; a pending retry of another instance of the selector stays queued.
+                this.removeRegistered(key, uriList);
+                LOG.info("Register success: {},{},{}", namespaceId, selectorName, uriList);
+            } catch (Exception ex) {
+                if (ex instanceof RegistrationFencingException) {
+                    throw (RegistrationFencingException) ex;
+                }
+                LOG.error("Register exception: cause: {}", ex.getMessage());
+                result = "";
+                this.addFallback(key, new FallbackHolder(selectorName, uriList, namespaceId));
             }
-            LOG.error("Register exception: cause: {}", ex.getMessage());
-            result = "";
-            this.addFallback(key, new FallbackHolder(selectorName, uriList, namespaceId));
         }
         return result;
+    }
+
+    /**
+     * Cancels the pending retry of the given addresses, so that a retry does not register an instance again after it went offline.
+     * It waits for a retry of the selector that is running, so call it before the offline transaction starts.
+     *
+     * @param selectorName the selector name
+     * @param uriList      the addresses that go offline
+     * @param namespaceId  the namespace id
+     */
+    protected final void cancelPendingRegistration(final String selectorName, final List<URIRegisterDTO> uriList, final String namespaceId) {
+        String key = key(selectorName, namespaceId);
+        synchronized (keyLocks.intern(key)) {
+            this.removeRegistered(key, uriList);
+        }
     }
     
     @Override
@@ -98,34 +136,89 @@ public abstract class FallbackShenyuClientRegisterService implements ShenyuClien
     }
     
     private void addFallback(final String key, final FallbackHolder holder) {
-        FallbackHolder oldObj = fallsRegisters.get(key);
-        if (Objects.nonNull(oldObj)) {
-            return;
+        final AtomicBoolean created = new AtomicBoolean();
+        final FallbackHolder pending = fallsRegisters.compute(key, (k, old) -> {
+            if (Objects.isNull(old)) {
+                created.set(true);
+                return holder;
+            }
+            // The scheduled retry of this key registers the merged list.
+            return old.merge(holder.uriList());
+        });
+        if (created.get()) {
+            timer.add(new FallbackRegisterTask(key, this));
         }
-        FallbackRegisterTask registryTask = new FallbackRegisterTask(key, this);
-        fallsRegisters.put(key, holder);
-        timer.add(registryTask);
-        LOG.info("Add to Fallback and wait for execution, {}:{}:{}", holder.namespaceId(), holder.selectorName(), holder.uriList());
+        LOG.info("Add to Fallback and wait for execution, {}:{}:{}", pending.namespaceId(), pending.selectorName(), pending.uriList());
     }
 
-    private void removeFallBack(final String key) {
-        fallsRegisters.remove(key);
+    /**
+     * Removes registered addresses from the pending retry of the key.
+     *
+     * @param key        the fallback key
+     * @param registered the registrations that are done
+     * @return the retry still pending, or null when nothing is left
+     */
+    private FallbackHolder removeRegistered(final String key, final List<URIRegisterDTO> registered) {
+        if (CollectionUtils.isEmpty(registered)) {
+            return fallsRegisters.get(key);
+        }
+        return fallsRegisters.computeIfPresent(key, (k, pending) -> pending.without(registered));
     }
 
     private void recover(final String key) {
+        synchronized (keyLocks.intern(key)) {
+            recoverPending(key);
+        }
+    }
+
+    private void recoverPending(final String key) {
         FallbackHolder fallbackHolder = fallsRegisters.get(key);
-        if (Objects.nonNull(fallbackHolder)) {
-            List<URIRegisterDTO> uriList = fallbackHolder.uriList();
-            String selectorName = fallbackHolder.selectorName();
-            try {
-                this.doRegisterURI(selectorName, uriList, fallbackHolder.namespaceId());
-                LOG.info("Register success: {},{}", selectorName, uriList);
-            } catch (RegistrationFencingException ex) {
-                // A protected target never accepts a queued legacy registration; drop it instead of retrying.
-                LOG.warn("Discard fenced fallback registration {}:{}: {}", fallbackHolder.namespaceId(),
-                        selectorName, ex.getMessage());
+        if (Objects.isNull(fallbackHolder)) {
+            return;
+        }
+        if (CollectionUtils.isEmpty(fallbackHolder.uriList())) {
+            // nothing to register: drop the entry instead of scheduling it again
+            fallsRegisters.remove(key);
+            return;
+        }
+        List<URIRegisterDTO> uriList = fallbackHolder.uriList();
+        String selectorName = fallbackHolder.selectorName();
+        List<URIRegisterDTO> done = uriList;
+        try {
+            this.doRegisterURI(selectorName, uriList, fallbackHolder.namespaceId());
+            LOG.info("Register success: {},{}", selectorName, uriList);
+        } catch (RegistrationFencingException ex) {
+            // A protected target never accepts a queued legacy registration; drop it instead of retrying.
+            LOG.warn("Discard fenced fallback registration {}:{}: {}", fallbackHolder.namespaceId(),
+                    selectorName, ex.getMessage());
+            if (uriList.size() > 1) {
+                // One fenced address rejects the whole list, which may hold other instances.
+                done = this.recoverOneByOne(fallbackHolder);
             }
         }
+        // What is left failed again and needs another retry. A registration of this key waits for the key lock,
+        // so nothing is merged in while this retry runs.
+        if (Objects.nonNull(this.removeRegistered(key, done))) {
+            timer.add(new FallbackRegisterTask(key, this));
+        }
+    }
+
+    private List<URIRegisterDTO> recoverOneByOne(final FallbackHolder fallbackHolder) {
+        List<URIRegisterDTO> done = new ArrayList<>();
+        for (URIRegisterDTO uri : fallbackHolder.uriList()) {
+            try {
+                this.doRegisterURI(fallbackHolder.selectorName(), Collections.singletonList(uri), fallbackHolder.namespaceId());
+                done.add(uri);
+            } catch (RegistrationFencingException ex) {
+                LOG.warn("Discard fenced fallback registration {}:{}:{}: {}", fallbackHolder.namespaceId(),
+                        fallbackHolder.selectorName(), uri.getHost(), ex.getMessage());
+                done.add(uri);
+            } catch (RuntimeException ex) {
+                LOG.warn("Fallback registration {}:{}:{} failed again: {}", fallbackHolder.namespaceId(),
+                        fallbackHolder.selectorName(), uri.getHost(), ex.getMessage());
+            }
+        }
+        return done;
     }
 
     private String key(final String selectorName, final String namespaceId) {
@@ -194,6 +287,8 @@ public abstract class FallbackShenyuClientRegisterService implements ShenyuClien
          * @param uriList      the uri list
          */
         private FallbackHolder {
+            // the holder owns its list, whatever the caller does with its own
+            uriList = Collections.unmodifiableList(new ArrayList<>(ListUtils.emptyIfNull(uriList)));
         }
 
         /**
@@ -225,6 +320,43 @@ public abstract class FallbackShenyuClientRegisterService implements ShenyuClien
         public String namespaceId() {
             return namespaceId;
         }
+
+        /**
+         * Adds newer registrations; one of an address already pending replaces it.
+         *
+         * @param newer the newer registrations
+         * @return the merged holder
+         */
+        private FallbackHolder merge(final List<URIRegisterDTO> newer) {
+            Map<String, URIRegisterDTO> byAddress = byAddress(uriList);
+            byAddress.putAll(byAddress(newer));
+            return new FallbackHolder(selectorName, new ArrayList<>(byAddress.values()), namespaceId);
+        }
+
+        /**
+         * Removes the registrations of the given addresses.
+         *
+         * @param registered the registrations that are done
+         * @return the holder of what is left, or null when nothing is left
+         */
+        private FallbackHolder without(final List<URIRegisterDTO> registered) {
+            Map<String, URIRegisterDTO> byAddress = byAddress(uriList);
+            registered.forEach(uri -> byAddress.remove(address(uri)));
+            if (byAddress.isEmpty()) {
+                return null;
+            }
+            return new FallbackHolder(selectorName, new ArrayList<>(byAddress.values()), namespaceId);
+        }
+
+        private static Map<String, URIRegisterDTO> byAddress(final List<URIRegisterDTO> uris) {
+            Map<String, URIRegisterDTO> byAddress = new LinkedHashMap<>();
+            uris.forEach(uri -> byAddress.put(address(uri), uri));
+            return byAddress;
+        }
+
+        private static String address(final URIRegisterDTO uri) {
+            return String.join(":", uri.getHost(), String.valueOf(uri.getPort()));
+        }
     }
 
     /**
@@ -254,7 +386,6 @@ public abstract class FallbackShenyuClientRegisterService implements ShenyuClien
         @Override
         protected void doRetry(final String key, final TimerTask timerTask) {
             registerService.recover(key);
-            registerService.removeFallBack(key);
         }
     }
 }
