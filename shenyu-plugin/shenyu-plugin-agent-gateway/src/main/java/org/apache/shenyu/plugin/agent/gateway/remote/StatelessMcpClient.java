@@ -188,7 +188,9 @@ final class StatelessMcpClient implements RemoteMcpEndpoint {
                 builder.header("Mcp-Name", RemoteMcpHttpSupport.encodeMirroredName(arguments.path("name").textValue()));
                 AgentTraceContext.headers(transport.get(AgentTraceContext.HEADERS_KEY)).forEach(builder::setHeader);
             }
-            return http.post(builder, message, transport, StatelessMcpClient::singleUseBody)
+            return http.post(builder, message, transport, StatelessMcpClient::singleUseBody,
+                            binding.config().requestBytes(),
+                            info -> RemoteMcpHttpSupport.responseBody(info, binding.config().responseBytes()))
                     .map(response -> result(response, method, id));
         });
     }

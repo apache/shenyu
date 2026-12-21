@@ -22,6 +22,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.modelcontextprotocol.spec.McpSchema;
+import org.apache.shenyu.common.dto.AgentGatewayAggregationConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -283,6 +284,48 @@ class RemotePayloadBudgetTest {
         assertThrows(SecurityException.class, () -> RemoteServerBinding.resolve(trusted, Set.of(uri), target -> null));
     }
 
+    @Test
+    void statelessProfileAppliesTheConfiguredBudgets() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.stateless = true;
+            RemoteServerBinding.Config target = new RemoteServerBinding.Config("orders", fixture.endpoint(), "service/orders", "v1",
+                    16384, 65536);
+            StatelessMcpClient client = statelessClient(target, fixture.endpoint());
+            try {
+                client.initialize().block(WAIT);
+                ObjectNode result = client.callRaw(call(20480)).block(WAIT);
+                // 20 KiB exceeds the legacy 8 KiB transport limit, so the configured budget must apply.
+                assertEquals(20480, fixture.lastResponseBytes);
+                assertTrue(result.path("content").get(0).path("text").asText().length() > 8192);
+            } finally {
+                client.closeGracefully().block(WAIT);
+            }
+        }
+    }
+
+    @Test
+    void statelessProfileWithLegacyBudgetsStillRejectsA20KiBResult() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.stateless = true;
+            RemoteServerBinding.Config target = new RemoteServerBinding.Config("orders", fixture.endpoint(), "service/orders", "v1");
+            StatelessMcpClient client = statelessClient(target, fixture.endpoint());
+            try {
+                client.initialize().block(WAIT);
+                IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                        () -> client.callRaw(call(20480)).block(WAIT));
+                assertEquals("Response byte limit", message(error));
+            } finally {
+                client.closeGracefully().block(WAIT);
+            }
+        }
+    }
+
+    private static StatelessMcpClient statelessClient(final RemoteServerBinding.Config target, final URI uri) {
+        return new StatelessMcpClient(RemoteServerBinding.resolve(target,
+                AgentGatewayAggregationConfig.ProtocolProfile.NATIVE_2026_07_28, Set.of(uri),
+                ignored -> new RemoteServerBinding.Credential(target, "fixed-test-token")), ignored -> { });
+    }
+
     private static McpSchema.CallToolRequest call(final int bytes) {
         return call(bytes, 0);
     }
@@ -320,6 +363,8 @@ class RemotePayloadBudgetTest {
 
         private volatile boolean gzip;
 
+        private volatile boolean stateless;
+
         private volatile int declaredLength = -1;
 
         private volatile int lastRequestBytes;
@@ -350,6 +395,16 @@ class RemotePayloadBudgetTest {
                 String method = request.path("method").textValue();
                 if ("notifications/initialized".equals(method)) {
                     exchange.sendResponseHeaders(202, -1);
+                    return;
+                }
+                if ("server/discover".equals(method)) {
+                    // The stateless profile discovers capabilities without an initialize handshake.
+                    ObjectNode result = JSON.createObjectNode();
+                    result.putArray("supportedVersions").add("2026-07-28");
+                    result.putObject("capabilities").putObject("tools");
+                    result.putObject("serverInfo").put("name", "budget").put("version", "1");
+                    result.put("resultType", "complete");
+                    write(exchange, envelopeOf(request, result), false);
                     return;
                 }
                 if ("initialize".equals(method)) {
@@ -401,6 +456,10 @@ class RemotePayloadBudgetTest {
                 result.putArray("contents").addObject().put("uri", "file:///report").put("mimeType", "text/plain").put("text", text);
             } else {
                 result.putArray("content").addObject().put("type", "text").put("text", text);
+                if (stateless) {
+                    // The native profile only accepts an explicitly complete result.
+                    result.put("resultType", "complete");
+                }
             }
             ObjectNode envelope = JSON.createObjectNode().put("jsonrpc", "2.0");
             envelope.set("id", request.get("id"));

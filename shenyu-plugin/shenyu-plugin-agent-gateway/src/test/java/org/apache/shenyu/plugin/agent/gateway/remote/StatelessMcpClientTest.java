@@ -515,7 +515,10 @@ class StatelessMcpClientTest {
             envelope.set("result", result);
             String message = mutate.apply(envelope).toString();
             byte[] bytes = (sse ? event.apply(message) : message).getBytes(StandardCharsets.UTF_8);
-            HttpResponse.BodySubscriber<byte[]> subscriber = handler.apply(mock());
+            final HttpResponse.ResponseInfo info = mock();
+            // A real HttpClient always supplies headers; the budget-aware subscriber reads them.
+            when(info.headers()).thenReturn(java.net.http.HttpHeaders.of(java.util.Map.of(), (key, value) -> true));
+            HttpResponse.BodySubscriber<byte[]> subscriber = handler.apply(info);
             Flux.just(List.of(ByteBuffer.wrap(bytes))).as(JdkFlowAdapter::publisherToFlowPublisher).subscribe(subscriber);
             return subscriber.getBody().thenApply(payload -> {
                 HttpResponse<byte[]> response = mock();
