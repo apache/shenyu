@@ -17,14 +17,18 @@
 
 package org.apache.shenyu.common.graph;
 
+import com.google.gson.JsonArray;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.GraphBranchData;
 import org.apache.shenyu.common.dto.GraphData;
 import org.apache.shenyu.common.dto.GraphNodeData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.enums.GraphNodeTypeEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
+import org.apache.shenyu.common.utils.GsonUtils;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -116,39 +120,60 @@ public final class LegacyChainImporter {
     }
 
     /**
-     * Compute a deterministic content fingerprint of a graph's normalized node/edge content.
-     *
-     * <p>Phase 1 uses a stable hash of the canonicalized node sequence for change detection and
-     * idempotent sync; a stronger digest may replace it without a schema change.</p>
+     * Fingerprint the execution definition independently of its publication revision.
+     * Fixed-position JSON arrays distinguish nulls and embedded delimiters. Node IDs define
+     * topology, while branch and condition encounter order controls evaluation.
      *
      * @param graph the graph whose content to fingerprint
-     * @return the hex content hash
+     * @return lowercase SHA-256 of the UTF-8 JSON representation
      */
     public static String contentHash(final GraphData graph) {
-        final StringBuilder canonical = new StringBuilder();
-        if (Objects.isNull(graph) || Objects.isNull(graph.getNodes())) {
-            return Integer.toHexString(canonical.toString().hashCode());
+        final JsonArray content = new JsonArray();
+        if (Objects.nonNull(graph)) {
+            content.add(graph.getSchemaVersion());
+            content.add(graph.getNamespaceId());
+            content.add(graph.getGraphId());
+            content.add(StringUtils.defaultIfBlank(graph.getDeploymentBinding(), null));
+            content.add(graph.getEntryNodeId());
+            if (Objects.nonNull(graph.getNodes())) {
+                graph.getNodes().stream().sorted(Comparator.comparing(GraphNodeData::getNodeId))
+                        .map(LegacyChainImporter::nodeContent).forEachOrdered(content::add);
+            }
         }
-        for (GraphNodeData node : graph.getNodes()) {
-            appendNode(canonical, node);
-        }
-        return Integer.toHexString(canonical.toString().hashCode());
+        return DigestUtils.sha256Hex(GsonUtils.getInstance().toJson(content));
     }
 
-    private static void appendNode(final StringBuilder canonical, final GraphNodeData node) {
-        canonical.append(node.getNodeId()).append('|')
-                .append(node.getType()).append('|')
-                .append(node.getPluginName()).append('|')
-                .append(node.getNext()).append('|')
-                .append(node.getDefaultTarget()).append('|')
-                .append(node.isRequired()).append(';');
-        if (Objects.isNull(node.getConditions())) {
-            return;
+    private static JsonArray nodeContent(final GraphNodeData node) {
+        final JsonArray content = new JsonArray();
+        content.add(node.getNodeId());
+        content.add(node.getType());
+        content.add(node.getPluginName());
+        content.add(node.getNext());
+        content.add(node.getDefaultTarget());
+        content.add(node.isRequired());
+        if (Objects.nonNull(node.getConditions())) {
+            for (GraphBranchData branch : node.getConditions()) {
+                content.add(branchContent(branch));
+            }
         }
-        for (GraphBranchData branch : node.getConditions()) {
-            canonical.append(branch.getTarget()).append('=').append(branch.getMatchMode())
-                    .append('=').append(branch.getConditions()).append(',');
+        return content;
+    }
+
+    private static JsonArray branchContent(final GraphBranchData branch) {
+        final JsonArray content = new JsonArray();
+        content.add(branch.getTarget());
+        content.add(branch.getMatchMode());
+        if (Objects.nonNull(branch.getConditions())) {
+            for (ConditionData condition : branch.getConditions()) {
+                final JsonArray fields = new JsonArray();
+                fields.add(condition.getParamType());
+                fields.add(condition.getOperator());
+                fields.add(condition.getParamName());
+                fields.add(condition.getParamValue());
+                content.add(fields);
+            }
         }
+        return content;
     }
 
     private static List<PluginData> orderEnabled(final List<PluginData> plugins, final Map<String, Integer> runtimeOrders) {

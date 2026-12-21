@@ -18,6 +18,8 @@
 package org.apache.shenyu.common.graph;
 
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.ConditionData;
+import org.apache.shenyu.common.dto.GraphBranchData;
 import org.apache.shenyu.common.dto.GraphData;
 import org.apache.shenyu.common.dto.GraphNodeData;
 import org.apache.shenyu.common.dto.PluginData;
@@ -129,6 +131,55 @@ public class LegacyChainImporterTest {
         final GraphData changed = LegacyChainImporter.importLinearChain(
                 Arrays.asList(plugin("global", -1, true), plugin("response", 420, true)), "ns-test", "g-import", 1L);
         assertThat(changed.getContentHash(), is(not(first.getContentHash())));
+    }
+
+    @Test
+    public void testHashPinsCanonicalFormatAndIgnoresRevisionAndNodeOrder() {
+        final GraphData graph = LegacyChainImporter.importLinearChain(List.of(plugin("global", 1, true)), "ns", "g", 1L);
+        final String hash = graph.getContentHash();
+        assertThat(hash, is("0bf1c07dc221373e5d34a729ae4e690c998a3df065f4f37bf24334a8bdbad37e"));
+        Collections.reverse(graph.getNodes());
+        graph.setRevision(2L);
+        graph.setContentHash("ignored");
+        graph.setDeploymentBinding(" ");
+        assertThat(LegacyChainImporter.contentHash(graph), is(hash));
+        graph.setDeploymentBinding("blue");
+        assertThat(LegacyChainImporter.contentHash(graph), is(not(hash)));
+        graph.setDeploymentBinding(null);
+        graph.setEntryNodeId("end");
+        assertThat(LegacyChainImporter.contentHash(graph), is(not(hash)));
+    }
+
+    @Test
+    public void testHashPreservesBranchOrderMatchModeAndConditionFields() {
+        final GraphData graph = LegacyChainImporter.importLinearChain(List.of(), "ns", "g", 1L);
+        final ConditionData condition = new ConditionData();
+        condition.setParamType("header");
+        condition.setOperator("match");
+        condition.setParamName("x-tenant");
+        condition.setParamValue("a|b");
+        final GraphBranchData first = new GraphBranchData(List.of(condition), 0, "end");
+        final GraphBranchData second = new GraphBranchData(List.of(condition), 1, "end");
+        final GraphNodeData route = new GraphNodeData();
+        route.setNodeId("choice");
+        route.setType(GraphNodeTypeEnum.CHOICE.getName());
+        route.setDefaultTarget("end");
+        route.setConditions(List.of(first, second));
+        graph.getNodes().add(route);
+        graph.setEntryNodeId("choice");
+        final String hash = LegacyChainImporter.contentHash(graph);
+        route.setConditions(List.of(second, first));
+        assertThat(LegacyChainImporter.contentHash(graph), is(not(hash)));
+        route.setConditions(List.of(first, second));
+        first.setMatchMode(1);
+        assertThat(LegacyChainImporter.contentHash(graph), is(not(hash)));
+        first.setMatchMode(0);
+        condition.setParamName("x-tenant|a");
+        condition.setParamValue("b");
+        assertThat(LegacyChainImporter.contentHash(graph), is(not(hash)));
+        condition.setParamName("x-tenant");
+        condition.setParamValue("a|b");
+        assertThat(LegacyChainImporter.contentHash(graph), is(hash));
     }
 
     private PluginData plugin(final String name, final int sort, final boolean enabled) {
