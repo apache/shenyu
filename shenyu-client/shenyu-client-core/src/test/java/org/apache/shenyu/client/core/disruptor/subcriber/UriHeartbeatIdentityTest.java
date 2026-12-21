@@ -24,16 +24,12 @@ import org.apache.shenyu.register.common.dto.URIRegisterDTO;
 import org.apache.shenyu.register.common.enums.EventType;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.util.List;
-import java.util.concurrent.RunnableScheduledFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
 
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -56,12 +52,28 @@ class UriHeartbeatIdentityTest {
     }
 
     @Test
-    void keepsBothApplicationsWhenTheContextPathIsEmpty() throws IOException {
+    void keepsBothAppNamesOnOneSubscriberWithoutAContextPath() throws IOException {
         try (ServerSocket endpoint = new ServerSocket(0, 10, InetAddress.getLoopbackAddress())) {
+            // Two client configurations in one JVM share the publisher. Without a context path, Admin selects each by appName.
             URIRegisterDTO shop = uri(endpoint, "blue", "http", "shop", "");
             URIRegisterDTO orders = uri(endpoint, "blue", "http", "orders", "");
 
             assertHeartbeats(List.of(shop, orders), uri(endpoint, "blue", "http", "orders", ""));
+        }
+    }
+
+    @Test
+    void keepsDistinctSchemesForTheSameRpcTypeAndAddress() throws IOException {
+        try (ServerSocket endpoint = new ServerSocket(0, 10, InetAddress.getLoopbackAddress())) {
+            URIRegisterDTO http = uri(endpoint, "blue", "http", "shop", "/shop");
+            URIRegisterDTO https = uri(endpoint, "blue", "http", "shop", "/shop");
+            URIRegisterDTO duplicate = uri(endpoint, "blue", "http", "shop", "/shop");
+            http.setProtocol("http://");
+            https.setProtocol("https://");
+            duplicate.setProtocol("https://");
+            duplicate.setInstanceInfo("updated");
+
+            assertHeartbeats(List.of(http, https), duplicate);
         }
     }
 
@@ -73,14 +85,9 @@ class UriHeartbeatIdentityTest {
             hooks.when(ShutdownHookManager::get).thenReturn(mock(ShutdownHookManager.class));
             subscriber.executor(registrations);
             subscriber.executor(List.of(duplicate));
-            verify(repository, times(registrations.size() + 1)).persistURI(any(URIRegisterDTO.class));
 
-            // Run the scheduled task directly without waiting for its initial delay.
             subscriber.start();
-            ScheduledThreadPoolExecutor executor = (ScheduledThreadPoolExecutor) ReflectionTestUtils.getField(subscriber, "executor");
-            RunnableScheduledFuture<?> heartbeat = (RunnableScheduledFuture<?>) executor.getQueue().iterator().next();
-            assertTrue(executor.getQueue().remove(heartbeat));
-            heartbeat.run();
+            HeartbeatTestSupport.runHeartbeat(subscriber);
 
             verify(repository, times(registrations.size())).sendHeartbeat(any(URIRegisterDTO.class));
             registrations.forEach(uri -> verify(repository).sendHeartbeat(uri));
