@@ -21,10 +21,22 @@ const {promisify} = require('node:util');
 
 const TOOL_REVISION = 'ab3e3944b052cc353ab4983c4a8a09e5e09fc2dc';
 const POLICY_MODE = 'enforce';
+const TRIAGE_MODE = 'apply';
 const CHECK_NAME = 'issue-spec-policy';
 const BASE_BRANCH = 'master';
 const PHASES = ['proposal', 'design', 'implement'];
 const FIELDS = ['mode', 'reason', ...PHASES, 'specs', 'tasks', 'validation'];
+const ACCEPTED_LABEL = 'status: accepted';
+const NEEDS_ISSUE_LABEL = 'status: needs-issue';
+const AWAITING_CONFIRMATION_LABEL = 'status: awaiting-issue-confirmation';
+const REQUIRED_LABEL = 'issuespec:required';
+const LIGHTWEIGHT_LABEL = 'issuespec:lightweight';
+const EXEMPT_LABEL = 'issuespec:exempt';
+const REJECTION_LABELS = ['status: invalid', 'status: wontfix', 'type: duplicate'];
+const ISSUE_TRIGGER_LABELS = [ACCEPTED_LABEL, ...REJECTION_LABELS];
+const EXEMPT_BOT_LOGINS = ['dependabot[bot]', 'renovate[bot]'];
+const REMINDER_MARKER = '<!-- issue-spec-policy-reminder -->';
+const MAX_LINKED_ISSUES = 20;
 const exec = promisify(execFile);
 
 function visibleLines(body, keepComments = false) {
@@ -46,11 +58,43 @@ function meaningful(value) {
     return Boolean(value && !/^(?:n\/a|none|todo|tbd|\.{3}|describe\b.*|list the actual\b.*)$/i.test(value.trim()));
 }
 
+function hasLabel(item, labelName) {
+    const target = labelName.toLowerCase();
+    return (item?.labels ?? []).some(label => String(label?.name ?? '').toLowerCase() === target);
+}
+
 function issueNumber(value, repo) {
     const escaped = (repo.owner + '/' + repo.repo).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const match = String(value ?? '').match(new RegExp('^(?:#|https://github\\.com/' + escaped + '/issues/)([1-9][0-9]*)$', 'i'));
     if (!match || !Number.isSafeInteger(Number(match[1]))) return null;
     return Number(match[1]);
+}
+
+function extractLinkedIssues(pr, repo) {
+    const escaped = (repo.owner + '/' + repo.repo).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const refToken = '(?<![A-Za-z0-9_./-])(?:'
+        + '(?:#|' + escaped + '#)([1-9][0-9]*)(?![0-9/#])'
+        + '|https://github\\.com/' + escaped + '/issues/([1-9][0-9]*)(?:#issuecomment-[1-9][0-9]*)?(?![0-9/#])'
+        + ')';
+    const clausePattern = new RegExp(
+        '\\b(?:fixes|fixed|fix|closes|closed|close|resolves|resolved|resolve|related(?:\\s+to)?|refs?)\\b[: \\t]*'
+        + '(' + refToken + '(?:(?:[ \\t]*,[ \\t]*|[ \\t]+and[ \\t]+|[ \\t]+)' + refToken + ')*)',
+        'gi',
+    );
+    const tokenPattern = new RegExp(refToken, 'gi');
+    const found = [];
+    const add = value => {
+        const num = Number(value);
+        if (Number.isSafeInteger(num) && num > 0 && !found.includes(num)) found.push(num);
+    };
+    const title = String(pr?.title ?? '');
+    for (const match of title.matchAll(/\[ISSUE\s+#([1-9][0-9]*)\]/gi)) add(match[1]);
+    for (const line of visibleLines(pr?.body)) {
+        for (const match of line.matchAll(clausePattern)) {
+            for (const token of match[1].matchAll(tokenPattern)) add(token[1] ?? token[2]);
+        }
+    }
+    return found;
 }
 
 function parseMetadata(body, repo) {
@@ -100,13 +144,32 @@ function lightweightDiff(files) {
         && (!file.previous_filename || lightweightPath(file.previous_filename)));
 }
 
+function isHighRiskPath(path) {
+    return /^(?:\.github|actions|\.agents|\.claude|issue-spec|db|shenyu-spi)\//.test(path)
+        || /^(?:\.asf\.yaml|pom\.xml)$/.test(path)
+        || /(?:^|\/)(?:AGENTS|CLAUDE)\.md$/i.test(path)
+        || /^shenyu-common\/src\/main\/java\/org\/apache\/shenyu\/common\/dto\//.test(path);
+}
+
+function touchesHighRiskPaths(files) {
+    return files.some(file => isHighRiskPath(file.filename)
+        || Boolean(file.previous_filename && isHighRiskPath(file.previous_filename)));
+}
+
+function isExemptFromIssueGate(pr, metadata) {
+    if (EXEMPT_BOT_LOGINS.includes(String(pr?.user?.login ?? '').toLowerCase())) return true;
+    if (hasLabel(pr, EXEMPT_LABEL)) return true;
+    if (metadata?.fields?.mode === 'full') return true;
+    return false;
+}
+
 function digest(value) {
     return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
 function prIdentity(pr) {
     return {head: pr.head.sha, base: pr.base.sha, branch: pr.base.ref, state: pr.state,
-        body: pr.body ?? '', labels: pr.labels.map(label => label.name).sort()};
+        title: pr.title ?? '', body: pr.body ?? '', labels: pr.labels.map(label => label.name).sort()};
 }
 
 async function listAll(method, args, maxPages = 10) {
@@ -151,7 +214,91 @@ async function readPhases(github, repo, phases) {
     return digest(inputs);
 }
 
-async function hasMaintainerClassification(github, repo, pr) {
+async function evaluateLinkedIssues(github, repo, pr, metadata) {
+    const linkedIssues = extractLinkedIssues(pr, repo);
+    if (isExemptFromIssueGate(pr, metadata)) {
+        return {status: 'exempt', linkedIssues, findings: [], notes: []};
+    }
+    if (linkedIssues.length === 0) {
+        return {
+            status: 'needs-issue',
+            linkedIssues: [],
+            findings: ['Link a maintainer-accepted issue in the PR description (for example `Fixes #123` or `Related to #123`).'],
+            notes: [],
+        };
+    }
+    const awaitingIssues = [];
+    const rejectedIssues = [];
+    const closedIssues = [];
+    const pullRequestRefs = [];
+    const missingIssues = [];
+    for (const num of linkedIssues.slice(0, MAX_LINKED_ISSUES)) {
+        let issue;
+        try {
+            const response = await github.rest.issues.get({...repo, issue_number: num});
+            issue = response.data;
+        } catch (error) {
+            if (error?.status === 404) {
+                missingIssues.push(num);
+                continue;
+            }
+            throw error;
+        }
+        if (!issue) {
+            missingIssues.push(num);
+            continue;
+        }
+        if (issue.pull_request) {
+            pullRequestRefs.push(num);
+            continue;
+        }
+        if (REJECTION_LABELS.some(label => hasLabel(issue, label))) {
+            rejectedIssues.push(num);
+            continue;
+        }
+        if (issue.state !== 'open') {
+            closedIssues.push(num);
+            continue;
+        }
+        if (hasLabel(issue, ACCEPTED_LABEL)) {
+            const notes = [];
+            const issueAuthor = String(issue.user?.login ?? '').toLowerCase();
+            const prAuthor = String(pr.user?.login ?? '').toLowerCase();
+            if (issueAuthor && prAuthor && issueAuthor === prAuthor) {
+                notes.push('Linked issue #' + num + ' carries `' + ACCEPTED_LABEL + '` (note: opened by the PR author; ensure independent PR review).');
+            }
+            return {status: 'accepted', acceptedIssue: num, linkedIssues, findings: [], notes};
+        }
+        awaitingIssues.push(num);
+    }
+    if (awaitingIssues.length > 0) {
+        return {
+            status: 'awaiting-confirmation',
+            awaitingIssues,
+            linkedIssues,
+            findings: ['Linked open issue ' + awaitingIssues.map(num => '#' + num).join(', ')
+                + ' does not yet carry `' + ACCEPTED_LABEL + '`. Ask a maintainer (`triage+`) to confirm it with `/accept` or apply `' + ACCEPTED_LABEL + '`.'],
+            notes: [],
+        };
+    }
+    const reasons = [];
+    if (rejectedIssues.length) reasons.push('rejected issue ' + rejectedIssues.map(num => '#' + num).join(', '));
+    if (closedIssues.length) reasons.push('closed issue ' + closedIssues.map(num => '#' + num).join(', '));
+    if (pullRequestRefs.length) reasons.push('pull request reference ' + pullRequestRefs.map(num => '#' + num).join(', '));
+    if (missingIssues.length) reasons.push('not-found issue ' + missingIssues.map(num => '#' + num).join(', '));
+    return {
+        status: 'needs-issue',
+        linkedIssues,
+        rejectedIssues,
+        closedIssues,
+        pullRequestRefs,
+        missingIssues,
+        findings: ['No valid open `' + ACCEPTED_LABEL + '` issue is linked (' + reasons.join('; ') + '). Link an open maintainer-accepted issue.'],
+        notes: [],
+    };
+}
+
+async function getMaintainerClassification(github, repo, pr) {
     const comments = await listAll(github.rest.issues.listComments, {...repo, issue_number: pr.number});
     const candidates = comments.map(comment => ({comment, decisions: visibleLines(comment.body)
         .map(line => line.match(/^IssueSpec-Classification: (lightweight|full) ([a-f0-9]{40})$/)).filter(Boolean)}))
@@ -166,9 +313,13 @@ async function hasMaintainerClassification(github, repo, pr) {
             const {data} = await github.rest.repos.getCollaboratorPermissionLevel({...repo, username: actor});
             permissions.set(actor, ['write', 'maintain', 'admin'].includes(data.permission));
         }
-        if (permissions.get(actor)) return decisions[0][1] === 'lightweight';
+        if (permissions.get(actor)) return decisions[0][1];
     }
-    return false;
+    return null;
+}
+
+async function hasMaintainerClassification(github, repo, pr) {
+    return await getMaintainerClassification(github, repo, pr) === 'lightweight';
 }
 
 async function discover({github, context, core}) {
@@ -196,11 +347,26 @@ async function discover({github, context, core}) {
         if (/IssueSpec-Classification:/i.test(body)) numbers = [context.payload.issue.number];
     } else if (context.payload.issue) {
         // Ordinary repository conversations do not cause a scan of every PR.
-        const body = (context.payload.issue.body ?? '') + '\n' + (context.payload.changes?.body?.from ?? '');
-        if (/<!--\s*issue-spec:issue=/.test(body)) {
+        const issue = context.payload.issue;
+        const body = (issue.body ?? '') + '\n' + (context.payload.changes?.body?.from ?? '');
+        const isPhaseIssue = /<!--\s*issue-spec:issue=/.test(body);
+        const labelName = String(context.payload.label?.name ?? '').toLowerCase();
+        const isIssueGateEvent = context.eventName === 'issues' && (
+            ['closed', 'reopened'].includes(context.payload.action)
+            || (['labeled', 'unlabeled'].includes(context.payload.action) && ISSUE_TRIGGER_LABELS.includes(labelName))
+        );
+        if (isPhaseIssue || isIssueGateEvent) {
             const pulls = await listAll(github.rest.pulls.list, {...context.repo, state: 'open', base: BASE_BRANCH}, 20);
-            numbers = pulls.filter(pr => Object.values(parseMetadata(pr.body, context.repo).phases).includes(context.payload.issue.number))
-                .map(pr => pr.number);
+            const matched = new Set();
+            for (const pr of pulls) {
+                if (isPhaseIssue && Object.values(parseMetadata(pr.body, context.repo).phases).includes(issue.number)) {
+                    matched.add(pr.number);
+                }
+                if (isIssueGateEvent && extractLinkedIssues(pr, context.repo).includes(issue.number)) {
+                    matched.add(pr.number);
+                }
+            }
+            numbers = [...matched];
         }
     }
     if (numbers.length > 200) throw new Error('More than 200 affected PRs; use manual dispatch for bounded review.');
@@ -223,7 +389,7 @@ async function prepare({github, context, core, directory, number, mode = POLICY_
         return;
     }
     const metadata = parseMetadata(pr.body, context.repo);
-    const state = {number, mode, pr: prIdentity(pr), metadata, findings: [...metadata.findings], incomplete: false};
+    const state = {number, mode, pr: prIdentity(pr), metadata, findings: [...metadata.findings], notes: [], incomplete: false};
     const {data: check} = await github.rest.checks.create({...context.repo, name: CHECK_NAME, head_sha: pr.head.sha,
         status: 'in_progress', external_id: 'issue-spec-pr-' + number,
         output: {title: 'Reading IssueSpec policy inputs', summary: 'Mode: ' + mode + '. This check does not approve or merge a PR.'}});
@@ -232,11 +398,31 @@ async function prepare({github, context, core, directory, number, mode = POLICY_
         if (pr.changed_files >= 3000) throw new Error('The PR reaches GitHub file-list bounds; classify it manually after splitting the change.');
         const files = await listAll(github.rest.pulls.listFiles, {...context.repo, pull_number: number}, 30);
         if (files.length !== pr.changed_files) throw new Error('The changed-file listing is incomplete.');
-        const required = pr.labels.some(label => label.name === 'issuespec:required');
-        state.needsClassification = metadata.fields.mode === 'lightweight' && !lightweightDiff(files) && !required;
-        if (metadata.fields.mode === 'lightweight' && (required
-                || (state.needsClassification && !await hasMaintainerClassification(github, context.repo, pr)))) {
-            state.findings.push('Use full planning, or obtain maintainer classification for a behavior-preserving fix; issuespec:required always wins.');
+        const required = hasLabel(pr, REQUIRED_LABEL);
+        const exempt = !required && (EXEMPT_BOT_LOGINS.includes(String(pr.user?.login ?? '').toLowerCase()) || hasLabel(pr, EXEMPT_LABEL));
+        const issueGate = await evaluateLinkedIssues(github, context.repo, pr, metadata);
+        state.issueGate = issueGate;
+        state.notes.push(...(issueGate.notes ?? []));
+        state.findings.push(...(issueGate.findings ?? []));
+
+        const highRisk = touchesHighRiskPaths(files);
+        const hasLightweightLabel = hasLabel(pr, LIGHTWEIGHT_LABEL);
+        state.needsClassification = metadata.fields.mode === 'lightweight' && !lightweightDiff(files) && !required && !exempt;
+        if (metadata.fields.mode === 'lightweight') {
+            if (required) {
+                state.findings.push('Use full planning, or obtain maintainer classification for a behavior-preserving fix; issuespec:required always wins.');
+            } else if (state.needsClassification) {
+                const classification = await getMaintainerClassification(github, context.repo, pr);
+                const labelAllowed = hasLightweightLabel && !highRisk && classification !== 'full';
+                state.usedLightweightLabel = labelAllowed && classification !== 'lightweight';
+                if (classification !== 'lightweight' && !labelAllowed) {
+                    if (hasLightweightLabel && highRisk) {
+                        state.findings.push('PR carries `' + LIGHTWEIGHT_LABEL + '` but touches high-risk paths; use full planning or exact-head `IssueSpec-Classification: lightweight <SHA>`.');
+                    } else {
+                        state.findings.push('Use full planning, or obtain maintainer classification (`/classify lightweight` or `IssueSpec-Classification: lightweight <SHA>`) for a behavior-preserving fix; issuespec:required always wins.');
+                    }
+                }
+            }
         }
         if (metadata.fields.mode === 'full' && metadata.findings.length === 0) {
             state.specDigest = await readPhases(github, context.repo, metadata.phases);
@@ -316,8 +502,18 @@ async function finish({github, context, core, directory, number, binary, tool = 
         }
         const {data: current} = await github.rest.pulls.get({...context.repo, pull_number: number});
         if (digest(prIdentity(current)) !== digest(state.pr)) throw new Error('PR head, body, labels or base changed during validation; rerun.');
-        if (state.needsClassification && !await hasMaintainerClassification(github, context.repo, current)) {
-            throw new Error('Current-head maintainer classification is absent or revoked; use full planning or request classification.');
+        if (state.needsClassification) {
+            const classification = await getMaintainerClassification(github, context.repo, current);
+            const labelStillValid = Boolean(state.usedLightweightLabel && hasLabel(current, LIGHTWEIGHT_LABEL) && classification !== 'full');
+            if (classification !== 'lightweight' && !labelStillValid) {
+                throw new Error('Current-head maintainer classification is absent or revoked; use full planning or request classification.');
+            }
+        }
+        if (state.issueGate?.status === 'accepted') {
+            const currentIssueGate = await evaluateLinkedIssues(github, context.repo, current, metadata);
+            if (currentIssueGate.status !== 'accepted') {
+                throw new Error('Linked issue acceptance changed during validation; rerun.');
+            }
         }
         if (state.specDigest && await readPhases(github, context.repo, metadata.phases) !== state.specDigest) {
             throw new Error('IssueSpec inputs changed during validation; rerun.');
@@ -333,6 +529,7 @@ async function finish({github, context, core, directory, number, binary, tool = 
         'Mode: ' + state.mode + '. Candidate: `' + state.pr.head + '`.',
         'IssueSpec revision: `' + TOOL_REVISION + '`.',
         state.specDigest ? 'Observed specification digest: `' + state.specDigest + '`.' : 'No full specification snapshot was validated.',
+        ...(state.notes?.length ? ['', ...state.notes.map(note => '- Note: ' + note)] : []),
         '',
         ...(state.findings.length ? state.findings.map(finding => '- ' + finding) : ['Selected planning metadata passed.']),
         '',
@@ -345,5 +542,197 @@ async function finish({github, context, core, directory, number, binary, tool = 
     return {conclusion, findings: state.findings, incomplete: state.incomplete};
 }
 
-module.exports = {TOOL_REVISION, POLICY_MODE, parseMetadata, issueNumber, lightweightDiff, phaseIdentity,
-    validateArtifacts, discover, prepare, finish, runTool};
+function parseTriageDryRun(value) {
+    if (typeof value === 'boolean') return value;
+    const normalized = String(value ?? '').trim().toLowerCase();
+    if (normalized === 'true' || normalized === 'dry-run') return true;
+    if (normalized === 'false' || normalized === 'apply') return false;
+    return TRIAGE_MODE === 'dry-run';
+}
+
+async function ensureLabelState(github, repo, issueNumberValue, labelName, shouldHave, currentHas, dryRun = false) {
+    if (shouldHave && !currentHas) {
+        if (dryRun) return 'would-add';
+        await github.rest.issues.addLabels({...repo, issue_number: issueNumberValue, labels: [labelName]});
+        return 'added';
+    }
+    if (!shouldHave && currentHas) {
+        if (dryRun) return 'would-remove';
+        try {
+            await github.rest.issues.removeLabel({...repo, issue_number: issueNumberValue, name: labelName});
+            return 'removed';
+        } catch (error) {
+            if (error?.status === 404) return 'unchanged';
+            throw error;
+        }
+    }
+    return 'unchanged';
+}
+
+function buildReminderBody({pr, issueGate, metadataFindings, needsClassification, highRiskLightweight, requiredLightweight, removedLightweight}) {
+    const items = [...(issueGate.findings ?? []), ...metadataFindings];
+    if (requiredLightweight) {
+        items.push('PR carries `' + REQUIRED_LABEL + '`, which always takes precedence over `IssueSpec-Mode: lightweight`.'
+            + (removedLightweight ? ' Removed `' + LIGHTWEIGHT_LABEL + '`.' : ''));
+    } else if (highRiskLightweight) {
+        items.push('Removed `' + LIGHTWEIGHT_LABEL + '` because this PR modifies high-risk paths. Use full planning or request exact-head `IssueSpec-Classification: lightweight ' + pr.head.sha + '`.');
+    } else if (needsClassification) {
+        items.push('This PR modifies code outside docs/tests without maintainer lightweight classification. A maintainer (`write+`) can comment `/classify lightweight` (or `IssueSpec-Classification: lightweight ' + pr.head.sha + '`), or switch to `IssueSpec-Mode: full`.');
+    }
+    if (items.length === 0) return null;
+    const steps = [];
+    if (issueGate.status === 'needs-issue') {
+        steps.push('- **Contributor**: Link an open maintainer-accepted issue in the PR description (e.g. `Fixes #123` or `Related to #123`). PRs carrying `' + NEEDS_ISSUE_LABEL + '` without updates are subject to stale cleanup.');
+    } else if (issueGate.status === 'awaiting-confirmation') {
+        steps.push('- **Maintainer (`triage+`)**: Comment `/accept` on ' + issueGate.awaitingIssues.map(num => '#' + num).join(', ') + ' (or apply `' + ACCEPTED_LABEL + '`) once the issue is confirmed.');
+    }
+    if (metadataFindings.length) {
+        steps.push('- **Contributor**: Complete the `IssueSpec-*` fields in the PR description (see `issue-spec/project/workflow.md`).');
+    }
+    if (requiredLightweight) {
+        steps.push('- **Contributor**: Switch to `IssueSpec-Mode: full` with linked Proposal, Design, Implement, SPEC, and TASK references (or ask a maintainer to remove `' + REQUIRED_LABEL + '` if full planning is not needed).');
+    } else if (highRiskLightweight) {
+        steps.push('- **Maintainer (`write+`)**: Comment `IssueSpec-Classification: lightweight ' + pr.head.sha + '` for this exact head, or switch to `IssueSpec-Mode: full`.');
+    } else if (needsClassification) {
+        steps.push('- **Maintainer (`write+`)**: Comment `/classify lightweight` on this PR if this is a behavior-preserving fix, or apply `' + REQUIRED_LABEL + '` to require full planning.');
+    }
+    return [
+        REMINDER_MARKER,
+        '### IssueSpec & Linked-Issue Policy Check',
+        '',
+        'Action needed for commit `' + pr.head.sha.slice(0, 7) + '`:',
+        ...items.map(item => '- ' + item),
+        '',
+        '#### How to resolve',
+        ...steps,
+        '',
+        '_This comment is updated automatically when the PR, linked issue labels, or maintainer classifications change._',
+    ].join('\n');
+}
+
+async function syncTriage({github, context, core, number, dryRun = undefined}) {
+    const isDryRun = parseTriageDryRun(dryRun);
+    const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number: number});
+    if (pr.state !== 'open' || pr.base.ref !== BASE_BRANCH) {
+        core.info('Skipping triage sync for a closed PR or another target branch.');
+        return {skipped: true, dryRun: isDryRun};
+    }
+    const files = await listAll(github.rest.pulls.listFiles, {...context.repo, pull_number: number}, 30);
+    const metadata = parseMetadata(pr.body, context.repo);
+    const issueGate = await evaluateLinkedIssues(github, context.repo, pr, metadata);
+    const required = hasLabel(pr, REQUIRED_LABEL);
+    const exempt = !required && (EXEMPT_BOT_LOGINS.includes(String(pr.user?.login ?? '').toLowerCase()) || hasLabel(pr, EXEMPT_LABEL));
+    const highRisk = touchesHighRiskPaths(files);
+    const hasLightweightLabel = hasLabel(pr, LIGHTWEIGHT_LABEL);
+
+    const removeStaleLightweight = hasLightweightLabel && (required || highRisk);
+    const labelActions = {
+        needsIssue: await ensureLabelState(github, context.repo, number, NEEDS_ISSUE_LABEL,
+            issueGate.status === 'needs-issue', hasLabel(pr, NEEDS_ISSUE_LABEL), isDryRun),
+        awaitingConfirmation: await ensureLabelState(github, context.repo, number, AWAITING_CONFIRMATION_LABEL,
+            issueGate.status === 'awaiting-confirmation', hasLabel(pr, AWAITING_CONFIRMATION_LABEL), isDryRun),
+        lightweight: removeStaleLightweight
+            ? await ensureLabelState(github, context.repo, number, LIGHTWEIGHT_LABEL, false, true, isDryRun)
+            : 'unchanged',
+    };
+
+    let needsClassification = false;
+    if (metadata.fields.mode === 'lightweight' && !lightweightDiff(files) && !required && !exempt) {
+        const classification = await getMaintainerClassification(github, context.repo, pr);
+        const labelAllowed = hasLightweightLabel && !highRisk && classification !== 'full';
+        needsClassification = classification !== 'lightweight' && !labelAllowed;
+    }
+
+    const requiredLightweight = metadata.fields.mode === 'lightweight' && required;
+    const reminderBody = buildReminderBody({
+        pr,
+        issueGate,
+        metadataFindings: metadata.findings,
+        needsClassification,
+        highRiskLightweight: hasLightweightLabel && highRisk && !required,
+        requiredLightweight,
+        removedLightweight: removeStaleLightweight,
+    });
+    const comments = await listAll(github.rest.issues.listComments, {...context.repo, issue_number: number});
+    const existing = comments.find(comment => String(comment.body ?? '').includes(REMINDER_MARKER));
+    let commentAction = 'none';
+    if (reminderBody) {
+        if (!existing) {
+            if (isDryRun) commentAction = 'would-create';
+            else {
+                await github.rest.issues.createComment({...context.repo, issue_number: number, body: reminderBody});
+                commentAction = 'created';
+            }
+        } else if (existing.body !== reminderBody) {
+            if (isDryRun) commentAction = 'would-update';
+            else {
+                await github.rest.issues.updateComment({...context.repo, comment_id: existing.id, body: reminderBody});
+                commentAction = 'updated';
+            }
+        }
+    } else if (existing) {
+        const resolvedBody = [
+            REMINDER_MARKER,
+            '### IssueSpec & Linked-Issue Policy Check',
+            '',
+            'All linked-issue and lightweight classification prerequisites are now satisfied for commit `' + pr.head.sha.slice(0, 7) + '`.',
+        ].join('\n');
+        if (existing.body !== resolvedBody) {
+            if (isDryRun) commentAction = 'would-resolve';
+            else {
+                await github.rest.issues.updateComment({...context.repo, comment_id: existing.id, body: resolvedBody});
+                commentAction = 'resolved';
+            }
+        }
+    }
+    if (isDryRun && core.summary) {
+        const summary = [
+            'Mode: `dry-run` (no PR labels or comments were modified).',
+            '- Issue gate status: `' + issueGate.status + '`',
+            '- Label actions: `needs-issue=' + labelActions.needsIssue + '`, `awaiting-confirmation=' + labelActions.awaitingConfirmation + '`, `lightweight=' + labelActions.lightweight + '`',
+            '- Comment action: `' + commentAction + '`',
+        ].join('\n');
+        await core.summary.addHeading('IssueSpec triage dry-run #' + number).addRaw(summary).write();
+    }
+    return {
+        skipped: false,
+        dryRun: isDryRun,
+        issueStatus: issueGate.status,
+        needsClassification,
+        requiredLightweight,
+        removedStaleLightweight: removeStaleLightweight,
+        labelActions,
+        commentAction,
+    };
+}
+
+module.exports = {
+    TOOL_REVISION,
+    POLICY_MODE,
+    TRIAGE_MODE,
+    ACCEPTED_LABEL,
+    NEEDS_ISSUE_LABEL,
+    AWAITING_CONFIRMATION_LABEL,
+    REQUIRED_LABEL,
+    LIGHTWEIGHT_LABEL,
+    EXEMPT_LABEL,
+    REJECTION_LABELS,
+    REMINDER_MARKER,
+    parseTriageDryRun,
+    parseMetadata,
+    issueNumber,
+    extractLinkedIssues,
+    lightweightDiff,
+    isHighRiskPath,
+    touchesHighRiskPaths,
+    phaseIdentity,
+    validateArtifacts,
+    evaluateLinkedIssues,
+    getMaintainerClassification,
+    hasMaintainerClassification,
+    discover,
+    prepare,
+    finish,
+    syncTriage,
+    runTool,
+};

@@ -49,12 +49,26 @@ test('IssueSpec PR events use read-only steps and leave Check Runs writes to tru
   assert.deepEqual(Array.from(on.workflow_run.types), ['completed']);
   assert.equal(jobs.policy.needs, 'discover');
   assert.equal(jobs.policy.permissions.checks, 'write');
+  assert.equal(jobs.policy.permissions.issues, 'read');
   assert.equal(jobs.discover.permissions.checks, undefined);
-  for (const job of [jobs.discover, jobs.policy]) {
+  assert.deepEqual(Array.from(jobs.triage.needs), ['discover', 'policy']);
+  assert.equal(jobs.triage.permissions.issues, 'write');
+  assert.equal(jobs.triage.permissions.checks, undefined);
+  for (const job of [jobs.discover, jobs.policy, jobs.triage]) {
     const checkout = job.steps.find(step => step.uses?.startsWith('actions/checkout@'));
     assert.equal(checkout.with.ref, '${{ github.event.repository.default_branch }}');
     assert.equal(checkout.with['persist-credentials'], false);
     assert.ok(job.steps.every(step => !step.uses?.startsWith('actions/download-artifact@')));
+  }
+  for (const workflowName of ['issue-confirm-commands.yml', 'close-needs-issue.yml']) {
+    const wf = workflows.get(workflowName);
+    assert.ok(wf, workflowName);
+    assert.deepEqual(Object.keys(wf.permissions), []);
+    for (const job of Object.values(wf.jobs)) {
+      const checkout = job.steps.find(step => step.uses?.startsWith('actions/checkout@'));
+      assert.equal(checkout.with.ref, '${{ github.event.repository.default_branch }}');
+      assert.equal(checkout.with['persist-credentials'], false);
+    }
   }
 });
 
