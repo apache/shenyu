@@ -109,6 +109,16 @@ public final class InitialSyncApplication {
         return Objects.nonNull(application) && application.failFast;
     }
 
+    /**
+     * Whether a best-effort caller is tracking completion of the current batch.
+     *
+     * @return true inside a non-fail-fast observation
+     */
+    public static boolean isObserving() {
+        Application application = ACTIVE.get();
+        return Objects.nonNull(application) && !application.failFast;
+    }
+
     private static final class Application {
 
         private final boolean failFast;
