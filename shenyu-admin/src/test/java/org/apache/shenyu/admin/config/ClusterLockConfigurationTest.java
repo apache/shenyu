@@ -31,16 +31,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
-import org.springframework.integration.jdbc.lock.DefaultLockRepository;
 import org.springframework.integration.jdbc.lock.JdbcLockRegistry;
 import org.springframework.integration.zookeeper.lock.ZookeeperLockRegistry;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import javax.sql.DataSource;
-import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -63,20 +60,20 @@ class ClusterLockConfigurationTest {
             ip.when(IpUtils::getHost).thenReturn("127.0.0.1");
             JdbcTemplate jdbc = new JdbcTemplate(source);
             jdbc.execute("CREATE TABLE SHENYU_LOCK (LOCK_KEY CHAR(36), REGION VARCHAR(100), CLIENT_ID VARCHAR(36), "
-                    + "CREATED_DATE TIMESTAMP NOT NULL, PRIMARY KEY (LOCK_KEY, REGION))");
+                    + "CREATED_DATE TIMESTAMP NOT NULL, EXPIRED_AFTER TIMESTAMP NOT NULL, PRIMARY KEY (LOCK_KEY, REGION))");
             runner.withBean(DataSource.class, () -> source)
                     .withBean(DataSourceTransactionManager.class, () -> new DataSourceTransactionManager(source))
                     .withBean(ClusterMasterMapper.class, () -> mock(ClusterMasterMapper.class))
                     .withPropertyValues("server.port=9095", "server.servlet.context-path=" + contextPath, "shenyu.cluster.lock-ttl=17")
                     .run(context -> {
                         assertThat(context).hasSingleBean(JdbcLockRegistry.class).doesNotHaveBean(ZookeeperLockRegistry.class);
-                        DefaultLockRepository repository = context.getBean(DefaultLockRepository.class);
-                        assertThat(ReflectionTestUtils.getField(repository, "ttl")).isEqualTo(Duration.ofSeconds(17));
                         ClusterSelectMasterService election = context.getBean(ClusterSelectMasterService.class);
                         assertThat(election).isInstanceOf(ClusterSelectMasterServiceJdbcImpl.class);
                         assertThat(election.selectMaster()).isTrue();
                         try {
                             assertThat(jdbc.queryForObject("SELECT CLIENT_ID FROM SHENYU_LOCK", String.class)).isEqualTo("127.0.0.1:9095" + contextPath);
+                            String lifetime = "SELECT DATEDIFF('SECOND', CREATED_DATE, EXPIRED_AFTER) FROM SHENYU_LOCK";
+                            assertThat(jdbc.queryForObject(lifetime, Long.class)).isEqualTo(17L);
                         } finally {
                             election.releaseMaster();
                         }
