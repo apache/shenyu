@@ -118,7 +118,6 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
     }
 
     @Override
-
     protected Integer extractStatusCode(final ResponseEntity<Flux<DataBuffer>> response) {
         return response.getStatusCode().value();
     }
