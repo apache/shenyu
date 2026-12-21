@@ -33,7 +33,7 @@ import java.util.Objects;
  * fallback). On success every node's successors are pre-resolved once, so the GRAPH executor
  * (issue #7996) traverses the plan without re-deriving topology per request.</p>
  *
- * @since 2.7.2
+ * @since 2.7.3
  */
 public final class GraphCompiler {
 

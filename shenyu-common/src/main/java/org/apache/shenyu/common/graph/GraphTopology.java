@@ -22,10 +22,11 @@ import org.apache.shenyu.common.dto.GraphBranchData;
 import org.apache.shenyu.common.dto.GraphNodeData;
 import org.apache.shenyu.common.enums.GraphNodeTypeEnum;
 
-import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Static helpers describing the topology of a plugin orchestration graph node.
@@ -34,23 +35,11 @@ import java.util.Objects;
  * exactly once. Successor resolution is structural only: it never evaluates branch conditions (that is
  * a request-time concern of the GRAPH executor, issue #7996).</p>
  *
- * @since 2.7.2
+ * @since 2.7.3
  */
 public final class GraphTopology {
 
     private GraphTopology() {
-    }
-
-    /**
-     * Whether the value is null or blank.
-     *
-     * @param value the string to test
-     * @return true when null or blank
-     * @deprecated use {@link StringUtils#isBlank(CharSequence)}
-     */
-    @Deprecated
-    public static boolean isBlank(final String value) {
-        return StringUtils.isBlank(value);
     }
 
     /**
@@ -104,17 +93,17 @@ public final class GraphTopology {
     }
 
     private static List<String> choiceSuccessors(final GraphNodeData node) {
-        final List<String> targets = new ArrayList<>();
+        final Set<String> targets = new LinkedHashSet<>();
         if (Objects.nonNull(node.getConditions())) {
             for (GraphBranchData branch : node.getConditions()) {
-                if (Objects.nonNull(branch) && StringUtils.isNotBlank(branch.getTarget()) && !targets.contains(branch.getTarget())) {
+                if (Objects.nonNull(branch) && StringUtils.isNotBlank(branch.getTarget())) {
                     targets.add(branch.getTarget());
                 }
             }
         }
-        if (StringUtils.isNotBlank(node.getDefaultTarget()) && !targets.contains(node.getDefaultTarget())) {
+        if (StringUtils.isNotBlank(node.getDefaultTarget())) {
             targets.add(node.getDefaultTarget());
         }
-        return targets;
+        return List.copyOf(targets);
     }
 }

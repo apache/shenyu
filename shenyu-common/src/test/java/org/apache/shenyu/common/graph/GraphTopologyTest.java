@@ -36,10 +36,11 @@ import static org.hamcrest.Matchers.is;
 public class GraphTopologyTest {
 
     @Test
-    public void testIsBlank() {
-        assertThat(GraphTopology.isBlank(null), is(true));
-        assertThat(GraphTopology.isBlank("  "), is(true));
-        assertThat(GraphTopology.isBlank("x"), is(false));
+    public void testChoiceIgnoresBlankTargetsAndPreservesFirstOccurrence() {
+        final GraphNodeData choice = node(GraphNodeTypeEnum.CHOICE);
+        choice.setConditions(Arrays.asList(null, branch(null), branch("  "), branch("b"), branch("a"), branch("b")));
+        choice.setDefaultTarget(" ");
+        assertThat(GraphTopology.successorsOf(choice), contains("b", "a"));
     }
 
     @Test

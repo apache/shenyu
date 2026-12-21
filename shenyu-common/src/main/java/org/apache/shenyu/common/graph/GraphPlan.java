@@ -39,7 +39,7 @@ import java.util.Set;
  * plan owns its nodes and returns detached node copies. Its index and successor views are unmodifiable.
  * See {@code docs/plugin-graph-orchestration.md} (issue #7994) sections 3 and 10.</p>
  *
- * @since 2.7.2
+ * @since 2.7.3
  */
 public final class GraphPlan {
 

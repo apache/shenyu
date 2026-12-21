@@ -49,17 +49,9 @@ import java.util.stream.Collectors;
  * reachability, and path-wise checks (bounded length, no plugin executed twice on a path, termination
  * at an {@code END} node).</p>
  *
- * @since 2.7.2
+ * @since 2.7.3
  */
 public final class GraphValidator {
-
-    /**
-     * The schema major version accepted in Phase 1.
-     *
-     * @deprecated use {@link Constants#PLUGIN_GRAPH_SCHEMA_VERSION}
-     */
-    @Deprecated
-    public static final int SUPPORTED_SCHEMA_VERSION = Constants.PLUGIN_GRAPH_SCHEMA_VERSION;
 
     private final GraphLimits limits;
 

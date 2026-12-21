@@ -27,7 +27,7 @@ import java.util.Optional;
  * <p>See {@code docs/plugin-graph-orchestration.md} (issue #7994) for the node semantics and
  * {@code docs/plugin-graph-compatibility-audit.md} for the placement rules derived per plugin.</p>
  *
- * @since 2.7.2
+ * @since 2.7.3
  */
 public enum GraphNodeTypeEnum {
 

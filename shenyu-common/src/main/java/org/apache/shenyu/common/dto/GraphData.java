@@ -27,7 +27,7 @@ import java.util.Objects;
  * immutable and is compiled into a request-path-free plan by the graph compiler (issue #7995). The
  * field semantics are fixed by {@code docs/plugin-graph-orchestration.md} (issue #7994) section 4.</p>
  *
- * @since 2.7.2
+ * @since 2.7.3
  */
 public class GraphData {
 

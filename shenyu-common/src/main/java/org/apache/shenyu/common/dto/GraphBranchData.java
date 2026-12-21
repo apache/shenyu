@@ -29,7 +29,7 @@ import java.util.Objects;
  * matches the owning node's {@code defaultTarget} is used. See {@code docs/plugin-graph-orchestration.md}
  * (issue #7994) sections 4 and 6.</p>
  *
- * @since 2.7.2
+ * @since 2.7.3
  */
 public class GraphBranchData {
 

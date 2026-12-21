@@ -25,7 +25,7 @@ package org.apache.shenyu.common.graph;
  * retained-revision memory and internal-dispatch recursion. The values mirror the limit table in
  * {@code docs/plugin-graph-orchestration.md} (issue #7994) section 8.</p>
  *
- * @since 2.7.2
+ * @since 2.7.3
  */
 public final class GraphLimits {
 

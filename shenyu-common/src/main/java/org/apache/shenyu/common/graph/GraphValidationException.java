@@ -31,7 +31,7 @@ import java.util.Objects;
  * once (naming the offending node id / plugin name) rather than only the first. Validation is
  * fail-closed: a graph that cannot be validated is never compiled or activated.</p>
  *
- * @since 2.7.2
+ * @since 2.7.3
  */
 public class GraphValidationException extends ShenyuException {
 

@@ -35,7 +35,7 @@ import java.util.Objects;
  *     <li>{@code END}: terminal; no successor.</li>
  * </ul>
  *
- * @since 2.7.2
+ * @since 2.7.3
  */
 public class GraphNodeData {
 

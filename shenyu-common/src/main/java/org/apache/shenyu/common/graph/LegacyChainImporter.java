@@ -44,7 +44,7 @@ import java.util.stream.Collectors;
  * mandatory global/auth class (see {@code docs/plugin-graph-compatibility-audit.md}, issue #7994) are
  * marked {@code required} so the fail-closed semantics of the legacy chain are preserved.</p>
  *
- * @since 2.7.2
+ * @since 2.7.3
  */
 public final class LegacyChainImporter {
 
