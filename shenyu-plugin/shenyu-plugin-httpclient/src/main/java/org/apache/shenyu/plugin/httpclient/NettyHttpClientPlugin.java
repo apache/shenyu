@@ -200,8 +200,7 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
                     });
                     return Mono.just(res);
                 }));
-        // the client is resolved and a deadline is admitted by now: every transport
-        // subscription from this point on is one observed attempt (#8209)
+        // the client is resolved and a deadline is admitted: every transport subscription past this point is one observed attempt (#8209)
         return observeAttempt(exchange, uri, httpMethod, Mono.deferContextual(context ->
                 send.apply(context.hasKey(HttpToolDispatchGuard.class) ? client.disableRetry(true).followRedirect(false) : client)));
     }
