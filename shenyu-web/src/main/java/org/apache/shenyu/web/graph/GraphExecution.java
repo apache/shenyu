@@ -18,8 +18,8 @@
 
 package org.apache.shenyu.web.graph;
 
-import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.web.handler.PluginInvocation;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
@@ -50,18 +50,7 @@ final class GraphExecution {
                 case CHOICE:
                     return run(node.next(exchange), exchange);
                 case PLUGIN:
-                    ShenyuPlugin plugin = node.plugin();
-                    String next = node.next(exchange);
-                    if (plugin.skip(exchange)) {
-                        return run(next, exchange);
-                    }
-                    try {
-                        plugin.before(exchange);
-                        return plugin.execute(exchange, new GraphContinuation(this, next));
-                    } finally {
-                        // Match the legacy construction-time hook, not asynchronous completion.
-                        plugin.after(exchange);
-                    }
+                    return PluginInvocation.invoke(node.plugin(), exchange, new GraphContinuation(this, node.next(exchange)));
                 default:
                     return Mono.error(new IllegalStateException("Unsupported graph node " + id));
             }

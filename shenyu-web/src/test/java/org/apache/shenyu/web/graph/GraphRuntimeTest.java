@@ -92,6 +92,28 @@ class GraphRuntimeTest {
     }
 
     @Test
+    void skippedHooksAndSynchronousFailureMatchInBothExecutionPaths() {
+        final List<String> calls = new ArrayList<>();
+        final ShenyuPlugin skipped = plugin("skipped", (exchange, chain) -> Mono.error(new AssertionError("must skip")));
+        when(skipped.skip(any())).thenReturn(true);
+        doAnswer(invocation -> calls.add("skipped.before")).when(skipped).before(any());
+        doAnswer(invocation -> calls.add("skipped.after")).when(skipped).after(any());
+        final ShenyuPlugin failing = plugin("failing", (exchange, chain) -> {
+            calls.add("execute");
+            throw new IllegalStateException("synchronous failure");
+        });
+        doAnswer(invocation -> calls.add("before")).when(failing).before(any());
+        doAnswer(invocation -> calls.add("after")).when(failing).after(any());
+        final List<ShenyuPlugin> plugins = List.of(skipped, failing);
+        final BoundGraphPlan plan = bind(linear("skipped", "failing"), plugins);
+        for (PluginExecutionDispatcher dispatcher : List.of(new PluginExecutionDispatcher(), graphDispatcher(() -> plan))) {
+            calls.clear();
+            StepVerifier.create(handler(plugins, dispatcher).handle(exchange())).expectErrorMessage("synchronous failure").verify();
+            assertEquals(List.of("before", "execute", "after"), calls);
+        }
+    }
+
+    @Test
     void choiceUsesDecoratedExchangeAndCopiedConditionsAndConvergesOnce() {
         AtomicInteger yes = new AtomicInteger();
         AtomicInteger no = new AtomicInteger();

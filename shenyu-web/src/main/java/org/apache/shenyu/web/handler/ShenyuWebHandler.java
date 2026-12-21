@@ -438,36 +438,30 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
                 }
                 if (this.index < plugins.size()) {
                     ShenyuPlugin plugin = plugins.get(this.index++);
-                    boolean skip = plugin.skip(exchange);
-                    if (skip) {
-                        return this.execute(exchange);
-                    }
-                    if (ResponseCachePolicy.isAuthenticationPlugin(plugin.named())
-                            && (!(plugin instanceof AbstractShenyuPlugin) || ResponseCachePolicy.isCustomAuthenticationPlugin(plugin.named()))) {
-                        exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
-                    }
-                    if (PluginEnum.CACHE.getName().equals(plugin.named())) {
-                        String lateSecurity = plugins.subList(index, plugins.size()).stream()
-                                .map(ShenyuPlugin::named)
-                                .filter(ResponseCachePolicy::isSecurityPlugin)
-                                .findFirst()
-                                .orElse(null);
-                        if (Objects.nonNull(lateSecurity)) {
-                            // Metadata may change after this request captured its plugin order.
-                            bypassWarning.accept("late:" + lateSecurity, "security plugin " + lateSecurity + " runs after cache");
-                            exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
-                        }
-                    }
-                    try {
-                        plugin.before(exchange);
-                        return plugin.execute(exchange, this);
-                    } finally {
-                        plugin.after(exchange);
-                    }
+                    return PluginInvocation.invoke(plugin, exchange, this, this::applyCachePolicy);
                 }
                 return Mono.empty();
             });
             return Objects.isNull(guard) ? next : next.contextWrite(context -> context.put(HttpToolDispatchGuard.class, guard));
+        }
+
+        private void applyCachePolicy(final ShenyuPlugin plugin, final ServerWebExchange exchange) {
+            if (ResponseCachePolicy.isAuthenticationPlugin(plugin.named())
+                    && (!(plugin instanceof AbstractShenyuPlugin) || ResponseCachePolicy.isCustomAuthenticationPlugin(plugin.named()))) {
+                exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
+            }
+            if (PluginEnum.CACHE.getName().equals(plugin.named())) {
+                String lateSecurity = plugins.subList(index, plugins.size()).stream()
+                        .map(ShenyuPlugin::named)
+                        .filter(ResponseCachePolicy::isSecurityPlugin)
+                        .findFirst()
+                        .orElse(null);
+                if (Objects.nonNull(lateSecurity)) {
+                    // Metadata may change after this request captured its plugin order.
+                    bypassWarning.accept("late:" + lateSecurity, "security plugin " + lateSecurity + " runs after cache");
+                    exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
+                }
+            }
         }
     }
 
