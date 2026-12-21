@@ -175,12 +175,12 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
     public void testSpringInjectionProvidesDefaultRuleHandler() {
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         context.registerBean("mockSelectorService", SelectorService.class, () -> selectorService);
+        context.registerBean("mockSelectorMapper", SelectorMapper.class, () -> selectorMapper);
         context.registerBean("mockMetaDataService", MetaDataService.class, () -> metaDataService);
         context.registerBean("mockUpstreamCheckService", UpstreamCheckService.class, () -> upstreamCheckService);
         context.registerBean("mockDiscoveryService", DiscoveryService.class, () -> discoveryService);
         context.registerBean("mockDiscoveryUpstreamService", DiscoveryUpstreamService.class, () -> discoveryUpstreamService);
         context.registerBean("mockPluginMapper", PluginMapper.class, () -> pluginMapper);
-        context.registerBean("mockSelectorMapper", SelectorMapper.class, () -> selectorMapper);
         context.registerBean("mockNamespacePluginRelMapper", NamespacePluginRelMapper.class, () -> namespacePluginRelMapper);
         context.registerBean("mockInstanceInfoReportEventPublisher", InstanceInfoReportEventPublisher.class, () -> publisher);
         context.registerBean("mockRegistrationFencingGuard", RegistrationFencingGuard.class, () -> registrationFencingGuard);

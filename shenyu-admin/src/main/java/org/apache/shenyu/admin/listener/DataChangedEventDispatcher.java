@@ -130,7 +130,7 @@ public class DataChangedEventDispatcher implements ApplicationListener<DataChang
                                 event.getEventType(), event.getNamespaceId());
                         break;
                     case META_DATA:
-                        listener.onMetaDataChanged((List<MetaData>) event.getSource(), event.getEventType());
+                        listener.onMetaDataChanged((List<MetaData>) event.getSource(), event.getEventType(), event.getNamespaceId());
                         break;
                     case PROXY_SELECTOR:
                         listener.onProxySelectorChanged((List<ProxySelectorData>) event.getSource(), event.getEventType());

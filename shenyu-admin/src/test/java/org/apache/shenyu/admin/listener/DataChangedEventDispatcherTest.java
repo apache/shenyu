@@ -25,6 +25,7 @@ import org.apache.shenyu.admin.listener.zookeeper.ZookeeperDataChangedListener;
 import org.apache.shenyu.admin.mode.cluster.service.ClusterSelectMasterService;
 import org.apache.shenyu.admin.service.manager.LoadServiceDocEntry;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
+import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -58,6 +59,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -228,10 +230,23 @@ public final class DataChangedEventDispatcherTest {
         ConfigGroupEnum configGroupEnum = ConfigGroupEnum.META_DATA;
         DataChangedEvent dataChangedEvent = new DataChangedEvent(configGroupEnum, null, new ArrayList<>());
         dataChangedEventDispatcher.onApplicationEvent(dataChangedEvent);
-        verify(httpLongPollingDataChangedListener, times(1)).onMetaDataChanged(anyList(), any());
-        verify(nacosDataChangedListener, times(1)).onMetaDataChanged(anyList(), any());
-        verify(websocketDataChangedListener, times(1)).onMetaDataChanged(anyList(), any());
-        verify(zookeeperDataChangedListener, times(1)).onMetaDataChanged(anyList(), any());
+        verify(httpLongPollingDataChangedListener, times(1)).onMetaDataChanged(anyList(), any(), any());
+        verify(nacosDataChangedListener, times(1)).onMetaDataChanged(anyList(), any(), any());
+        verify(websocketDataChangedListener, times(1)).onMetaDataChanged(anyList(), any(), any());
+        verify(zookeeperDataChangedListener, times(1)).onMetaDataChanged(anyList(), any(), any());
+    }
+
+    /**
+     * onApplicationEvent passes the namespace of a META_DATA event to the listeners.
+     */
+    @Test
+    public void onApplicationEventPassesTheNamespaceOfMetaData() {
+        when(clusterProperties.isEnabled()).thenReturn(true);
+        when(shenyuClusterSelectMasterService.isMaster()).thenReturn(true);
+        DataChangedEvent dataChangedEvent = new DataChangedEvent(ConfigGroupEnum.META_DATA, DataEventTypeEnum.REFRESH,
+                new ArrayList<>(), "namespace-id");
+        dataChangedEventDispatcher.onApplicationEvent(dataChangedEvent);
+        verify(websocketDataChangedListener, times(1)).onMetaDataChanged(anyList(), eq(DataEventTypeEnum.REFRESH), eq("namespace-id"));
     }
 
     /**
