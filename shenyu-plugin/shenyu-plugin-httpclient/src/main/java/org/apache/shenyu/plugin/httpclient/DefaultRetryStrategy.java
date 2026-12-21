@@ -250,7 +250,8 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             // a resend is its own observed transport attempt: the observation is created at
             // subscription time with a fresh identity and finishes on error/cancel here, while
             // a succeeded resend is finished by the terminal callback with the body (#8209)
-            Mono<R> retryResponse = httpClientPlugin.observeAttempt(exchange, newUri, exchange.getRequest().getMethod().name(),
+            // the client creates the observation when the transport is subscribed (#8209)
+            Mono<R> retryResponse =
                     AbstractHttpClientPlugin.withAttemptTimeout(exchange, duration,
                         () -> AbstractHttpClientPlugin.checkedAttempt(exchange, newUri,
                             () -> httpClientPlugin.doRequest(exchange, exchange.getRequest().getMethod().name(), newUri, httpClientPlugin.getCachedRequestBody(exchange))))

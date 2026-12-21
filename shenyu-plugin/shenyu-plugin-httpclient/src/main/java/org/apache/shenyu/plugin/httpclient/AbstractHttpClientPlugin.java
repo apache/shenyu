@@ -291,7 +291,7 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
             ResponseBodyIdleTimeout idle = context.getOrDefault(ResponseBodyIdleTimeout.class, null);
             Mono<T> timedAttempt = markLocalPoolRejection(send.get());
             Mono<T> sendAttempt = Objects.isNull(idle) ? timedAttempt : idle.bindAttempt(timedAttempt);
-            Mono<T> response = attempt.limit(sendAttempt);
+            Mono<T> response = Objects.isNull(request) ? limitHeaders(sendAttempt, duration) : attempt.limit(sendAttempt);
             // the timeout and deadline operators sit outside the transport attempt, so a
             // gateway deadline cancels the attempt subscription and only this boundary sees
             // the TimeoutException: record the attempt as ERROR here instead of letting the
