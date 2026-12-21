@@ -33,6 +33,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.netty.Connection;
 import reactor.netty.DisposableServer;
+import reactor.netty.resources.LoopResources;
 import reactor.netty.http.client.HttpClient;
 import reactor.netty.http.server.HttpServer;
 import reactor.netty.internal.shaded.reactor.pool.PoolAcquirePendingLimitException;
@@ -146,6 +147,8 @@ class HttpPoolCircuitBreakerTest {
 
         private final UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
 
+        private final LoopResources loopResources = LoopResources.create("http-pool-test", 1, 1, true);
+
         private final ConnectionProvider pool = ConnectionProvider.builder("small-http-pool")
                 .maxConnections(1).pendingAcquireMaxCount(1).pendingAcquireTimeout(TEST_TIMEOUT)
                 .metrics(true, () -> (name, id, address, measured) -> metrics.set(measured)).build();
@@ -153,6 +156,8 @@ class HttpPoolCircuitBreakerTest {
         private final NettyHttpClientPlugin plugin = new NettyHttpClientPlugin(HttpClient.create(pool).disableRetry(true), 1024);
 
         private final DisposableServer server = HttpServer.create().host("127.0.0.1").port(0)
+                // On Linux the native test server can stall reading the next keep-alive request until the client times out.
+                .runOn(loopResources, false)
                 .handle((request, response) -> {
                     if ("/disconnect".equals(request.uri())) {
                         response.withConnection(Connection::dispose);
@@ -206,6 +211,7 @@ class HttpPoolCircuitBreakerTest {
                 pool.disposeLater().block(TEST_TIMEOUT);
             } finally {
                 server.disposeNow(TEST_TIMEOUT);
+                loopResources.disposeLater().block(TEST_TIMEOUT);
                 breaker.reset(key);
             }
         }
