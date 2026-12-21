@@ -260,6 +260,7 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
             // update db
             selectorService.updateSelectiveForRegistration(selectorDO);
             // publish change event.
+            eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.SELECTOR, DataEventTypeEnum.UPDATE, Collections.singletonList(selectorData)));
         }
         // A new fenced session must re-claim an existing address and clear a prior drain,
         // even when the selector handle is otherwise unchanged.
@@ -327,7 +328,7 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
             }
 
             // Local probe mode: bootstrap-local health checking is the authority, so a plain heartbeat
-            // only reports instance info and triggers the snapshot refresh below; it must not write back
+            // only reports instance info and republishes the discovery snapshot below; it must not write back
             // upstream status on the admin's behalf, in particular it must not revive an upstream that
             // the operator explicitly disabled.
             if (!upstreamCheckService.isLocalMode()) {
@@ -337,7 +338,9 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
         });
 
         DiscoverySyncData discoverySyncData = fetch(selectorId, selectorDO.getSelectorName(), pluginName, namespaceId);
-        eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.DISCOVER_UPSTREAM, DataEventTypeEnum.REFRESH, Collections.singletonList(discoverySyncData)));
+        // UPDATE, not REFRESH: the payload holds this selector only, and the node-based sync (Nacos, Apollo)
+        // applies a REFRESH as the complete selector list of the plugin, deleting the other selectors.
+        eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.DISCOVER_UPSTREAM, DataEventTypeEnum.UPDATE, Collections.singletonList(discoverySyncData)));
         
         return ShenyuResultMessage.SUCCESS;
     }

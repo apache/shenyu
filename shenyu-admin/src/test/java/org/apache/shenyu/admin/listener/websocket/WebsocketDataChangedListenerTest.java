@@ -207,6 +207,21 @@ public final class WebsocketDataChangedListenerTest {
     }
 
     /**
+     * test an empty metadata list of a namespace is sent as a plain empty frame, not as a namespace snapshot.
+     */
+    @Test
+    public void testOnMetaDataChangedSendsAnEmptyNamespaceFrame() {
+        String namespaceId = "namespace-id";
+        try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
+            websocketDataChangedListener.onMetaDataChanged(Collections.emptyList(), DataEventTypeEnum.REFRESH, namespaceId);
+            websocketDataChangedListener.onMetaDataChanged(Collections.emptyList(), DataEventTypeEnum.MYSELF, namespaceId);
+            verifyEmptySnapshot(mockedStatic, namespaceId, "META_DATA", DataEventTypeEnum.REFRESH);
+            verifyEmptySnapshot(mockedStatic, namespaceId, "META_DATA", DataEventTypeEnum.MYSELF);
+            mockedStatic.verify(() -> WebsocketCollector.send(anyString(), anyString(), any()), never());
+        }
+    }
+
+    /**
      * test empty namespace snapshots.
      */
     @Test
@@ -281,6 +296,25 @@ public final class WebsocketDataChangedListenerTest {
                 argThat(actualData -> dataEquals(message, actualData)),
                 eq(DataEventTypeEnum.CREATE)
             ));
+        }
+    }
+
+    /**
+     * test a non-empty metadata list of a namespace keeps the legacy frame, since gateways have no metadata snapshot handler.
+     */
+    @Test
+    public void testOnMetaDataChangedSendsANonEmptyNamespaceListAsALegacyFrame() {
+        String message = "{\"groupType\":\"META_DATA\",\"eventType\":\"REFRESH\",\"data\":[{\"appName\":\"axiba\","
+                + "\"path\":\"/test/execute\",\"rpcType\":\"http\",\"serviceName\":\"execute\",\"methodName\":"
+                + "\"execute\",\"parameterTypes\":\"int\",\"rpcExt\":\"{}\",\"enabled\":true,\"namespaceId\":\"649330b6-c2d7-4edc-be8e-8a54df9eb385\"}],\"fullSnapshot\":false}";
+        try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
+            websocketDataChangedListener.onMetaDataChanged(metaDataList, DataEventTypeEnum.REFRESH, Constants.SYS_DEFAULT_NAMESPACE_ID);
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(
+                eq(Constants.SYS_DEFAULT_NAMESPACE_ID),
+                argThat(actualData -> dataEquals(message, actualData)),
+                eq(DataEventTypeEnum.REFRESH)
+            ));
+            mockedStatic.verify(() -> WebsocketCollector.send(anyString(), anyString(), any()), never());
         }
     }
 

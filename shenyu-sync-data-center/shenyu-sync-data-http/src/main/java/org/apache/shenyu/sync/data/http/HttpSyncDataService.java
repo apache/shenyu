@@ -81,6 +81,12 @@ public class HttpSyncDataService implements SyncDataService {
 
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
 
+    private static final int UNCHANGED_POLL_DELAY_SECONDS = 5;
+
+    // Older Admin versions already compare digest,timestamp. "0" cannot match an MD5 and
+    // timestamp zero allows redelivery even if Admin rolled back to an older snapshot.
+    private static final String UNAPPLIED_RULE_VERSION = "0,0";
+
     private ExecutorService executor;
 
     private final List<String> serverList;
@@ -154,6 +160,10 @@ public class HttpSyncDataService implements SyncDataService {
     private void start() {
         // It could be initialized multiple times, so you need to control that.
         if (RUNNING.compareAndSet(false, true)) {
+            // The admin checks the access token, so the token has to be there before the first
+            // fetch. The login is bounded by its own budget and does not block the construction
+            // of the token manager.
+            this.accessTokenManager.login();
             // fetch all group configs.
             this.fetchGroupConfig(ConfigGroupEnum.values());
             int threadSize = serverList.size();
@@ -214,13 +224,13 @@ public class HttpSyncDataService implements SyncDataService {
         }
         // update local cache
         boolean updated = this.updateCacheWithJson(json);
-        if (updated) {
-            LOG.debug("get latest configs: [{}]", json);
+        // A successful update to another group must not bypass the retry delay for failed rules.
+        final int retryDelay = Arrays.asList(groups).contains(ConfigGroupEnum.RULE) ? factory.ruleRecoveryDelaySeconds() : 0;
+        if (updated && retryDelay == 0) {
             return;
         }
-        // not updated. it is likely that the current config server has not been updated yet. wait a moment.
-        LOG.info("The config of the server[{}] has not been updated or is out of date. Wait for listening for changes again.", server);
-        ThreadUtils.sleep(TimeUnit.SECONDS, 5);
+        LOG.info("Configuration from [{}] was unchanged or not fully applied, delaying the next poll", server);
+        ThreadUtils.sleep(TimeUnit.SECONDS, retryDelay > 0 ? retryDelay : UNCHANGED_POLL_DELAY_SECONDS);
     }
 
 
@@ -233,12 +243,17 @@ public class HttpSyncDataService implements SyncDataService {
     private boolean updateCacheWithJson(final String json) {
         JsonObject jsonObject = GsonUtils.getGson().fromJson(json, JsonObject.class);
         // if the config cache will be updated?
-        return factory.executor(jsonObject.getAsJsonObject("data"));
+        return factory.executor(jsonObject.getAsJsonObject("data"), shenyuConfig.getNamespace());
     }
 
     private void doLongPolling(final String server) {
         MultiValueMap<String, String> params = new LinkedMultiValueMap<>(8);
         for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
+            // The server may already have rolled back to the last good digest.
+            if (group == ConfigGroupEnum.RULE && factory.ruleRecoveryDelaySeconds() > 0) {
+                params.put(group.name(), Lists.newArrayList(UNAPPLIED_RULE_VERSION));
+                continue;
+            }
             ConfigData<?> cacheConfig = factory.cacheConfigData(group);
             if (Objects.nonNull(cacheConfig)) {
                 String value = String.join(",", cacheConfig.getMd5(), String.valueOf(cacheConfig.getLastModifyTime()));

@@ -404,6 +404,43 @@ public final class DividePluginCircuitBreakerTest {
     }
 
     @Test
+    public void testProbeCancellationBalancesAdaptiveInflightAccounting() throws Exception {
+        openBreaker();
+        expireBreaker();
+        DividePluginDataHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(ruleData)).setLoadBalance("adaptive");
+        upstream.setLastPicked(0L);
+        long initial = upstream.getInflight().get();
+        when(chain.execute(exchange)).thenReturn(Mono.never());
+        Disposable subscription = dividePlugin.doExecute(exchange, chain, selectorData, ruleData).subscribe();
+        assertEquals(initial + 1, upstream.getInflight().get());
+        assertTrue(upstream.getLastPicked() > 0L);
+        subscription.dispose();
+        assertEquals(initial, upstream.getInflight().get());
+        assertTrue(UpstreamCircuitBreaker.getInstance().isBlocking(breakerKey));
+    }
+
+    @Test
+    public void testProbeCompletionBalancesAdaptiveInflightAccounting() throws Exception {
+        openBreaker();
+        expireBreaker();
+        DividePluginDataHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(ruleData)).setLoadBalance("adaptive");
+        upstream.setLastPicked(0L);
+        long initial = upstream.getInflight().get();
+        Sinks.One<Void> probe = Sinks.one();
+        when(chain.execute(exchange)).thenReturn(probe.asMono());
+        Disposable subscription = dividePlugin.doExecute(exchange, chain, selectorData, ruleData).subscribe();
+        try {
+            assertEquals(initial + 1, upstream.getInflight().get());
+            assertTrue(upstream.getLastPicked() > 0L);
+            probe.tryEmitEmpty();
+            assertEquals(initial, upstream.getInflight().get());
+            assertFalse(UpstreamCircuitBreaker.getInstance().isBlocking(breakerKey));
+        } finally {
+            subscription.dispose();
+        }
+    }
+
+    @Test
     public void testSynchronousForwardingErrorReleasesProbe() throws Exception {
         openBreaker();
         expireBreaker();

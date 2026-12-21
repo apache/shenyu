@@ -127,6 +127,14 @@ public class ShenyuLoaderService {
         webHandler.putExtPlugins(shenyuExtendPlugins);
         subscriber.removeExtendPluginDataHandlers(pluginsWithoutHandlers);
         subscriber.putExtendPluginDataHandler(handlers);
+        Set<String> reconciledNames = shenyuExtendPlugins.stream()
+                .map(ShenyuPlugin::named)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        reconciledNames.addAll(handlerNames);
+        if (Objects.nonNull(webHandler.getPluginCatalog())) {
+            webHandler.getPluginCatalog().notifyHandlersReconciled(reconciledNames);
+        }
     }
 
 }

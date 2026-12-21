@@ -25,7 +25,9 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.shenyu.common.utils.AgentPromptNames;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -44,13 +46,34 @@ public final class AgentMcpRequestParser {
 
     public static final String VERSION = "2026-07-28";
 
+    private static final String TOOLS_CALL_METHOD = "tools/call";
+
+    private static final String RESOURCES_READ_METHOD = "resources/read";
+
+    private static final String PROMPTS_GET_METHOD = "prompts/get";
+
+    private static final String NAME_FIELD = "name";
+
+    private static final String ARGUMENTS_FIELD = "arguments";
+
+    private static final int MAX_PROMPT_ARGUMENTS = 32;
+
+    private static final int MAX_PROMPT_ARGUMENT_LENGTH = 16 * 1024;
+
+    private static final int MAX_RESOURCE_URI_LENGTH = 4096;
+
+    private static final int INVALID_PARAMETERS_CODE = -32602;
+
     private static final String META_PREFIX = "io.modelcontextprotocol/";
 
     private static final String ENCODED_PREFIX = "=?base64?";
 
     private static final String ENCODED_SUFFIX = "?=";
 
-    private static final Set<String> METHODS = Set.of("server/discover", "tools/list", "tools/call", "resources/list", "resources/templates/list", "resources/read");
+    private static final Set<String> METHODS = Set.of("server/discover", "tools/list", TOOLS_CALL_METHOD, "resources/list", "resources/templates/list",
+            RESOURCES_READ_METHOD, "prompts/list", PROMPTS_GET_METHOD);
+
+    private static final Set<String> CURSOR_METHODS = Set.of("tools/list", "resources/list", "resources/templates/list", "prompts/list");
 
     private final ObjectMapper mapper = new ObjectMapper(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
@@ -110,32 +133,73 @@ public final class AgentMcpRequestParser {
             throw failure(404, -32601, "Method not found", id);
         }
         validateParams(method, params, id);
-        if ("tools/call".equals(method)) {
-            validateHeader(headers, "Mcp-Name", params.get("name").textValue(), true, id);
+        if (TOOLS_CALL_METHOD.equals(method) || PROMPTS_GET_METHOD.equals(method)) {
+            validateHeader(headers, "Mcp-Name", params.get(NAME_FIELD).textValue(), true, id);
         }
-        if ("resources/read".equals(method)) {
+        if (RESOURCES_READ_METHOD.equals(method)) {
             validateHeader(headers, "Mcp-Name", params.get("uri").textValue(), true, id);
         }
         return new AgentMcpRequest(id, method, (ObjectNode) params);
     }
 
     private void validateParams(final String method, final JsonNode params, final JsonNode id) {
-        if ("tools/call".equals(method) && (!params.path("name").isTextual() || params.path("name").textValue().isEmpty()
-                || params.has("arguments") && !params.get("arguments").isObject())) {
-            throw failure(400, -32602, "Invalid tool call parameters", id);
+        if (PROMPTS_GET_METHOD.equals(method)) {
+            validatePromptParams(params, id);
+            validatePromptArgumentValues(params, id);
         }
-        if (Set.of("tools/list", "resources/list", "resources/templates/list").contains(method) && params.has("cursor") && !params.get("cursor").isTextual()) {
-            throw failure(400, -32602, "Invalid tools cursor", id);
+        if (TOOLS_CALL_METHOD.equals(method)) {
+            validateToolCallParams(params, id);
         }
-        if ("resources/read".equals(method)) {
-            if (!params.path("uri").isTextual() || params.get("uri").textValue().length() > 4096) {
-                throw failure(400, -32602, "Invalid resource URI", id);
+        if (CURSOR_METHODS.contains(method) && params.has("cursor") && !params.get("cursor").isTextual()) {
+            throw failure(HttpStatus.BAD_REQUEST.value(), INVALID_PARAMETERS_CODE, "Invalid tools cursor", id);
+        }
+        if (RESOURCES_READ_METHOD.equals(method)) {
+            validateResourceReadParams(params, id);
+        }
+    }
+
+    private void validatePromptParams(final JsonNode params, final JsonNode id) {
+        if (!params.path(NAME_FIELD).isTextual() || !AgentPromptNames.exposed(params.get(NAME_FIELD).textValue())
+                || hasInvalidPromptArgumentStructure(params)) {
+            throw failure(HttpStatus.BAD_REQUEST.value(), INVALID_PARAMETERS_CODE, "Invalid prompt parameters", id);
+        }
+    }
+
+    private boolean hasInvalidPromptArgumentStructure(final JsonNode params) {
+        if (!params.has(ARGUMENTS_FIELD)) {
+            return false;
+        }
+        JsonNode arguments = params.get(ARGUMENTS_FIELD);
+        return !arguments.isObject() || arguments.size() > MAX_PROMPT_ARGUMENTS;
+    }
+
+    private void validatePromptArgumentValues(final JsonNode params, final JsonNode id) {
+        if (!params.has(ARGUMENTS_FIELD)) {
+            return;
+        }
+        JsonNode arguments = params.get(ARGUMENTS_FIELD);
+        for (JsonNode argument : arguments) {
+            if (!argument.isTextual() || argument.textValue().length() > MAX_PROMPT_ARGUMENT_LENGTH) {
+                throw failure(HttpStatus.BAD_REQUEST.value(), INVALID_PARAMETERS_CODE, "Invalid prompt arguments", id);
             }
-            try {
-                org.apache.shenyu.plugin.agent.gateway.resource.AgentResourceContent.text(params.get("uri").textValue(), null, "");
-            } catch (IllegalArgumentException error) {
-                throw failure(400, -32602, "Invalid resource URI", id);
-            }
+        }
+    }
+
+    private void validateToolCallParams(final JsonNode params, final JsonNode id) {
+        if (!params.path(NAME_FIELD).isTextual() || params.path(NAME_FIELD).textValue().isEmpty()
+                || params.has(ARGUMENTS_FIELD) && !params.get(ARGUMENTS_FIELD).isObject()) {
+            throw failure(HttpStatus.BAD_REQUEST.value(), INVALID_PARAMETERS_CODE, "Invalid tool call parameters", id);
+        }
+    }
+
+    private void validateResourceReadParams(final JsonNode params, final JsonNode id) {
+        if (!params.path("uri").isTextual() || params.get("uri").textValue().length() > MAX_RESOURCE_URI_LENGTH) {
+            throw failure(HttpStatus.BAD_REQUEST.value(), INVALID_PARAMETERS_CODE, "Invalid resource URI", id);
+        }
+        try {
+            org.apache.shenyu.plugin.agent.gateway.resource.AgentResourceContent.text(params.get("uri").textValue(), null, "");
+        } catch (IllegalArgumentException error) {
+            throw failure(HttpStatus.BAD_REQUEST.value(), INVALID_PARAMETERS_CODE, "Invalid resource URI", id);
         }
     }
 

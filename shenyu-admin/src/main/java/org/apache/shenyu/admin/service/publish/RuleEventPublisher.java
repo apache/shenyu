@@ -34,6 +34,7 @@ import org.apache.shenyu.admin.model.event.rule.RuleUpdatedEvent;
 import org.apache.shenyu.admin.model.event.selector.BatchSelectorDeletedEvent;
 import org.apache.shenyu.admin.transfer.ConditionTransfer;
 import org.apache.shenyu.admin.utils.SessionUtil;
+import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
@@ -43,6 +44,7 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 import java.util.Collection;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Collections;
 import java.util.stream.Collectors;
@@ -101,6 +103,7 @@ public class RuleEventPublisher implements AdminDataModelChangedEventPublisher<R
      */
     public void onUpdated(final RuleDO rule, final RuleDO before, final List<RuleConditionDTO> condition, final List<RuleConditionDO> beforeCondition) {
         publish(new RuleUpdatedEvent(rule, before, SessionUtil.visitorName()));
+        publishRemovalFromPreviousSelector(rule, before, condition, beforeCondition);
         publishEvent(rule, condition, beforeCondition);
     }
 
@@ -185,6 +188,23 @@ public class RuleEventPublisher implements AdminDataModelChangedEventPublisher<R
     @Override
     public void publish(final AdminDataModelChangedEvent event) {
         publisher.publishEvent(event);
+    }
+
+    /**
+     * Gateways and config centers key a rule by its selector, so the update event of a moved rule
+     * does not replace the copy stored under the previous selector. Remove that copy first.
+     */
+    private void publishRemovalFromPreviousSelector(final RuleDO rule, final RuleDO before,
+                                                    final List<RuleConditionDTO> condition, final List<RuleConditionDO> beforeCondition) {
+        if (Objects.isNull(before) || Objects.equals(before.getSelectorId(), rule.getSelectorId())) {
+            return;
+        }
+        // an empty beforeCondition means the conditions did not change
+        final List<ConditionData> previousCondition = Objects.isNull(beforeCondition) || beforeCondition.isEmpty()
+                ? map(condition, ConditionTransfer.INSTANCE::mapToRuleDTO)
+                : map(beforeCondition, ConditionTransfer.INSTANCE::mapToRuleDO);
+        final RuleData previous = RuleDO.transFrom(before, ruleMapper.getPluginNameBySelectorId(before.getSelectorId()), previousCondition);
+        publisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.RULE, DataEventTypeEnum.DELETE, Collections.singletonList(previous)));
     }
 
     private void publishEvent(final RuleDO ruleDO, final List<RuleConditionDTO> condition, final List<RuleConditionDO> beforeCondition) {

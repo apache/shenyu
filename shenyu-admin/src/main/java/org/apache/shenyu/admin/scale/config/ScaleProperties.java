@@ -38,6 +38,14 @@ public class ScaleProperties {
 
     public static final int DEFAULT_MAX_REPLICAS = 20;
 
+    public static final long DEFAULT_SCALE_UP_STABILIZATION_MS = 60_000L;
+
+    public static final long DEFAULT_SCALE_DOWN_STABILIZATION_MS = 300_000L;
+
+    public static final long DEFAULT_STARTUP_GRACE_MS = 120_000L;
+
+    public static final long DEFAULT_MAX_METRIC_STALENESS_MS = 60_000L;
+
     private static final Logger LOG = LoggerFactory.getLogger(ScaleProperties.class);
 
     private static final String CONTROLLER_PROPERTY = "shenyu.k8s.scale.controller";
@@ -55,6 +63,18 @@ public class ScaleProperties {
     private int minReplicas = DEFAULT_MIN_REPLICAS;
 
     private int maxReplicas;
+
+    private long scaleUpStabilizationMs = DEFAULT_SCALE_UP_STABILIZATION_MS;
+
+    private long scaleDownStabilizationMs = DEFAULT_SCALE_DOWN_STABILIZATION_MS;
+
+    private long startupGraceMs = DEFAULT_STARTUP_GRACE_MS;
+
+    private long maxMetricStalenessMs = DEFAULT_MAX_METRIC_STALENESS_MS;
+
+    private boolean blockScaleDownWithActiveStreams;
+
+    private long maxActiveStreamsForScaleDown;
 
     /**
      * Resolve effective controller ownership mode using bound properties when present, or the
@@ -158,6 +178,15 @@ public class ScaleProperties {
      */
     public int clampDynamicReplicas(final int replicaCount) {
         return Math.min(effectiveMaxReplicas(), Math.max(effectiveMinReplicas(), replicaCount));
+    }
+
+    /**
+     * Get the effective non-negative active-stream threshold for scale-down.
+     *
+     * @return non-negative active-stream ceiling
+     */
+    public long effectiveMaxActiveStreamsForScaleDown() {
+        return Math.max(0L, maxActiveStreamsForScaleDown);
     }
 
     /**
@@ -266,5 +295,113 @@ public class ScaleProperties {
      */
     public void setMaxReplicas(final int maxReplicas) {
         this.maxReplicas = maxReplicas;
+    }
+
+    /**
+     * getScaleUpStabilizationMs.
+     *
+     * @return scale-up stabilization cooldown in milliseconds
+     */
+    public long getScaleUpStabilizationMs() {
+        return scaleUpStabilizationMs;
+    }
+
+    /**
+     * setScaleUpStabilizationMs.
+     *
+     * @param scaleUpStabilizationMs scale-up stabilization cooldown in milliseconds
+     */
+    public void setScaleUpStabilizationMs(final long scaleUpStabilizationMs) {
+        this.scaleUpStabilizationMs = scaleUpStabilizationMs;
+    }
+
+    /**
+     * getScaleDownStabilizationMs.
+     *
+     * @return scale-down stabilization cooldown in milliseconds
+     */
+    public long getScaleDownStabilizationMs() {
+        return scaleDownStabilizationMs;
+    }
+
+    /**
+     * setScaleDownStabilizationMs.
+     *
+     * @param scaleDownStabilizationMs scale-down stabilization cooldown in milliseconds
+     */
+    public void setScaleDownStabilizationMs(final long scaleDownStabilizationMs) {
+        this.scaleDownStabilizationMs = scaleDownStabilizationMs;
+    }
+
+    /**
+     * getStartupGraceMs.
+     *
+     * @return cold-start and post-scale-up grace window in milliseconds
+     */
+    public long getStartupGraceMs() {
+        return startupGraceMs;
+    }
+
+    /**
+     * setStartupGraceMs.
+     *
+     * @param startupGraceMs cold-start and post-scale-up grace window in milliseconds
+     */
+    public void setStartupGraceMs(final long startupGraceMs) {
+        this.startupGraceMs = startupGraceMs;
+    }
+
+    /**
+     * getMaxMetricStalenessMs.
+     *
+     * @return maximum tolerated Prometheus response staleness in milliseconds
+     */
+    public long getMaxMetricStalenessMs() {
+        return maxMetricStalenessMs;
+    }
+
+    /**
+     * setMaxMetricStalenessMs.
+     *
+     * @param maxMetricStalenessMs maximum tolerated Prometheus response staleness in milliseconds
+     */
+    public void setMaxMetricStalenessMs(final long maxMetricStalenessMs) {
+        this.maxMetricStalenessMs = maxMetricStalenessMs;
+    }
+
+    /**
+     * isBlockScaleDownWithActiveStreams.
+     *
+     * @return whether active streams veto dynamic scale-down
+     */
+    public boolean isBlockScaleDownWithActiveStreams() {
+        return blockScaleDownWithActiveStreams;
+    }
+
+    /**
+     * setBlockScaleDownWithActiveStreams.
+     *
+     * @param blockScaleDownWithActiveStreams whether active streams veto dynamic scale-down
+     */
+    public void setBlockScaleDownWithActiveStreams(final boolean blockScaleDownWithActiveStreams) {
+        this.blockScaleDownWithActiveStreams = blockScaleDownWithActiveStreams;
+    }
+
+    /**
+     * getMaxActiveStreamsForScaleDown.
+     *
+     * @return configured active-stream ceiling for dynamic scale-down
+     */
+    public long getMaxActiveStreamsForScaleDown() {
+        return maxActiveStreamsForScaleDown;
+    }
+
+    /**
+     * setMaxActiveStreamsForScaleDown.
+     *
+     * @param maxActiveStreamsForScaleDown configured active-stream ceiling for dynamic scale-down
+     */
+    public void setMaxActiveStreamsForScaleDown(final long maxActiveStreamsForScaleDown) {
+        this.maxActiveStreamsForScaleDown = maxActiveStreamsForScaleDown;
     }
 }
