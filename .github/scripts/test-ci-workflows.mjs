@@ -484,7 +484,7 @@ test('pull requests restore the Maven cache without saving pull-request scoped c
   assert.equal(restore.with.path, '${{ steps.pr-maven-cache.outputs.path }}');
   const keyStep = steps.find(step => step.id === 'pr-maven-cache');
   assert.ok(keyStep.run.includes('echo "path=${HOME}/.m2/repository"'), 'The cache path must match setup-java\'s absolute repository path');
-  assert.ok(restore.with.key.includes("hashFiles('**/pom.xml')"), 'The restored key must match the key setup-java saves');
+  assert.ok(restore.with.key.includes("hashFiles(inputs.cache-dependency-path || '**/pom.xml')"), 'The restored key must match the key setup-java saves');
   assert.ok(restore.with['restore-keys'].includes('setup-java-${{ runner.os }}-'), 'Restore from the base branch cache prefix');
   const setupSteps = steps.filter(step => step.uses?.startsWith('actions/setup-java@'));
   assert.ok(setupSteps.length > 0);

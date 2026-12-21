@@ -70,7 +70,7 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     private static final int CONFIG_SCHEDULER_THREAD_CAP = 1;
 
-    private static final int CONFIG_SCHEDULER_QUEUE_CAP = 16;
+    private static final int CONFIG_QUEUE_CAPACITY = 16;
 
     private static final int MAX_CATALOG_GENERATIONS = 3;
 
@@ -98,7 +98,7 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     private final AgentMcpCatalogMetrics metrics;
 
-    private final Sinks.Many<ControlUpdate> updates = Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(16));
+    private final Sinks.Many<ControlUpdate> updates = Sinks.many().unicast().onBackpressureBuffer(new ArrayBlockingQueue<>(CONFIG_QUEUE_CAPACITY));
 
     private final AtomicLong revision = new AtomicLong();
 
@@ -169,7 +169,7 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
                                    final RemoteServiceCredentialResolver credentials,
                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission,
                                    final boolean resourcesEnabled) {
-        this(allowedEndpoints, localNames, credentials, resourcesEnabled, Schedulers.newBoundedElastic(CONFIG_SCHEDULER_THREAD_CAP, CONFIG_SCHEDULER_QUEUE_CAP, "agent-mcp-config"),
+        this(allowedEndpoints, localNames, credentials, resourcesEnabled, Schedulers.newBoundedElastic(CONFIG_SCHEDULER_THREAD_CAP, CONFIG_QUEUE_CAPACITY, "agent-mcp-config"),
                 Schedulers.newSingle("agent-mcp-refresh"), System::nanoTime, admission);
     }
 
@@ -182,7 +182,7 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
      */
     public ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
                                    final boolean resourcesEnabled) {
-        this(allowedEndpoints, localNames, credentials, resourcesEnabled, Schedulers.newBoundedElastic(CONFIG_SCHEDULER_THREAD_CAP, CONFIG_SCHEDULER_QUEUE_CAP, "agent-mcp-config"),
+        this(allowedEndpoints, localNames, credentials, resourcesEnabled, Schedulers.newBoundedElastic(CONFIG_SCHEDULER_THREAD_CAP, CONFIG_QUEUE_CAPACITY, "agent-mcp-config"),
                 Schedulers.newSingle("agent-mcp-refresh"), System::nanoTime);
     }
 
