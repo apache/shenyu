@@ -20,6 +20,7 @@ package org.apache.shenyu.plugin.httpclient;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.convert.rule.RequestHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.HeaderUniqueStrategyEnum;
 import org.apache.shenyu.common.enums.UniqueHeaderEnum;
@@ -32,6 +33,7 @@ import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
+import org.apache.shenyu.plugin.base.utils.DeferredRequestHeader;
 import org.apache.shenyu.plugin.httpclient.exception.ShenyuUpstreamStatusException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -63,7 +65,9 @@ import reactor.test.StepVerifier;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Stream;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -157,6 +161,44 @@ public final class NettyHttpClientPluginTest {
             StepVerifier.create(nettyHttpClientPlugin.doRequest(exchange, "GET", uri, Flux.empty()))
                     .expectError(ShenyuUpstreamStatusException.class)
                     .verify();
+        } finally {
+            server.disposeNow();
+        }
+    }
+
+    @Test
+    public void testDeferredRequestHeaderModificationAppliedToUpstream() {
+        AtomicReference<String> receivedMode = new AtomicReference<>();
+        AtomicReference<String> receivedAdded = new AtomicReference<>();
+        AtomicReference<String> receivedRemoved = new AtomicReference<>();
+        final DisposableServer server = HttpServer.create()
+                .host("127.0.0.1")
+                .port(0)
+                .handle((request, response) -> {
+                    receivedMode.set(request.requestHeaders().get("X-Mode"));
+                    receivedAdded.set(request.requestHeaders().get("X-Added"));
+                    receivedRemoved.set(request.requestHeaders().get("X-Remove"));
+                    return response.sendString(Mono.just("ok"));
+                })
+                .bindNow();
+        try {
+            final ServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/test")
+                    .header("X-Mode", "original").header("X-Remove", "value").build());
+            RequestHandle.ShenyuRequestHeader header = new RequestHandle().new ShenyuRequestHeader();
+            header.setSetHeaders(Map.of("X-Mode", "rewritten"));
+            header.setAddHeaders(Map.of("X-Added", "added"));
+            header.setRemoveHeaderKeys(Set.of("X-Remove"));
+            DeferredRequestHeader.defer(exchange, header);
+            final URI uri = URI.create("http://127.0.0.1:" + server.port() + "/test");
+
+            StepVerifier.create(nettyHttpClientPlugin.doRequest(exchange, "GET", uri, Flux.empty()))
+                    .expectNextCount(1)
+                    .verifyComplete();
+
+            assertEquals("rewritten", receivedMode.get());
+            assertEquals("added", receivedAdded.get());
+            assertNull(receivedRemoved.get());
+            assertEquals("original", exchange.getRequest().getHeaders().getFirst("X-Mode"));
         } finally {
             server.disposeNow();
         }

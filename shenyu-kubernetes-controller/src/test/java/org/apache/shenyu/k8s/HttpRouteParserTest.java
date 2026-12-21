@@ -688,6 +688,7 @@ public final class HttpRouteParserTest {
         RuleData requestRule = requestConfig.getRuleDataList().get(0);
         Assertions.assertEquals("request", requestRule.getPluginName());
         RequestHandle handle = GsonUtils.getInstance().fromJson(requestRule.getHandle(), RequestHandle.class);
+        Assertions.assertEquals(Boolean.TRUE, handle.getDeferHeaderModification());
         Assertions.assertEquals("set-overwrites-values", handle.getHeader().getSetHeaders().get("X-Header-Set"));
         Assertions.assertEquals("add-appends-values", handle.getHeader().getAddHeaders().get("X-Header-Add"));
         Assertions.assertEquals(Set.of("X-Header-Remove"), handle.getHeader().getRemoveHeaderKeys());

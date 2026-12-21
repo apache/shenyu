@@ -90,7 +90,8 @@ Consequences that the rest of this document depends on:
   controller enables both plugins in the data-plane cache; deployments must put
   `shenyu-spring-boot-starter-plugin-request` and `shenyu-spring-boot-starter-plugin-redirect`
   on the classpath (the integrated-test app does). Their plugin order (`redirect` 110, `request`
-  120) places both before `divide` (200).
+  120) places both before `divide` (200); the `request` handle sets `deferHeaderModification` so
+  header changes are applied by the upstream HTTP client after route selection.
 - **Multiple replicas need no leader election**, but readiness must be gated on the
   `k8sCacheReadiness` health indicator, otherwise a cold pod serves traffic with empty config.
 - Informers resync every 60s; ReferenceGrant changes and Namespace create, label update or delete
@@ -156,7 +157,7 @@ where they exist, because that is what decides whether a gap can block core conf
 | `spec.rules[].backendRefs[].weight` | Honoured, default `1`, `0` removes the backend from rotation. Weights are spread proportionally across endpoints, so replica count does not distort the split. |
 | `spec.rules[].backendRefs[].namespace` | Requires a `ReferenceGrant`, otherwise `ResolvedRefs=False`, `RefNotPermitted` — the correct reason for this condition. |
 | Backend resolution | Ready addresses from the Service's `Endpoints`; numeric and named `targetPort` are resolved via the Service spec. No ready address → `ResolvedRefs=False`, `BackendNotFound`. Services whose endpoints exist only as manually created `EndpointSlice` objects are not resolved (§7.5). |
-| `spec.rules[].filters` | Rule-level `RequestHeaderModifier` (`set`/`add`/`remove` → request plugin) and `RequestRedirect` (`scheme`/`hostname`/`port`/`statusCode`/`path` → redirect plugin) are translated; see §7.3 for the mapping and limits. Any other filter type, or a malformed filter, rejects the route with `Accepted=False`, `UnsupportedValue` and no partial application. |
+| `spec.rules[].filters` | Rule-level `RequestHeaderModifier` (`set`/`add`/`remove` → request plugin, applied by the HTTP client after route selection) and `RequestRedirect` (`scheme`/`hostname`/`port`/`statusCode`/`path` → redirect plugin, static `Location`; see the §7.3 spec deviation for query/suffix loss) are translated; see §7.3 for the mapping and limits. Any other filter type, or a malformed filter, rejects the route with `Accepted=False`, `UnsupportedValue` and no partial application. |
 | `spec.rules[].backendRefs[].filters` | **Rejected** when non-empty: the route's whole config is removed and `Accepted=False`, `UnsupportedValue`. An empty array is accepted. See §5.1 and §7.11. |
 | `spec.rules[].retry` | **Rejected**: the route's whole config is removed and `Accepted=False`, `UnsupportedValue`. The data plane always uses 3 retries. API level: Extended. |
 | `spec.rules[].timeouts` | Extended. `request` bounds proxy execution through downstream completion, including retries and backoff. `backendRequest` bounds each backend call through the full response body. See §7.10. |
@@ -343,9 +344,13 @@ and redirect plugins. Every other filter type (`ResponseHeaderModifier`, `URLRew
 `Accepted=False` / `UnsupportedValue`, so a route is never partially applied.
 
 - **`RequestHeaderModifier`** — `set`, `add` and `remove` map to `RequestHandle.header`
-  (`setHeaders`, `addHeaders`, `removeHeaderKeys`) and are emitted as a `request` plugin
-  selector/rule with the same hostname and match conditions and the same precedence sort as the
-  divide selector. Request plugin order 120 runs before divide 200. Header names are matched
+  (`setHeaders`, `addHeaders`, `removeHeaderKeys`) with `deferHeaderModification: true` and are
+  emitted as a `request` plugin selector/rule with the same hostname and match conditions and
+  the same precedence sort as the divide selector. Request plugin order 120 runs before divide
+  200, but the header change is deferred: the exchange headers stay unmodified so the divide
+  selector/rule conditions (including a header match on the same header the filter modifies)
+  still match the original request, and `WebClientPlugin`/`NettyHttpClientPlugin` apply the
+  modification to the outgoing upstream request headers. Header names are matched
   case-insensitively by the plugin; the handle stores one value per header name, and duplicate
   `RequestHeaderModifier` filters are rejected.
 - **`RequestRedirect`** — `scheme` (default `http`), `hostname`, `port`, `statusCode` (301, 302,
@@ -354,6 +359,15 @@ and redirect plugins. Every other filter type (`ResponseHeaderModifier`, `URLRew
   the same conditions and sort. Redirect plugin order 110 short-circuits the request chain. A
   rule carrying `RequestRedirect` must not declare `backendRefs`.
 
+**Spec deviation (static `Location`).** `RedirectPlugin` only serves a static
+`RedirectHandle.redirectURI`, so `RequestRedirect` is accepted as a static translation and its
+`Location` differs from Gateway API semantics whenever the request has a query string or a
+`PathPrefix` suffix deeper than the matched prefix: the query string is not preserved, and
+neither an unmodified `PathPrefix` match nor `ReplacePrefixMatch` appends the remaining request
+path suffix. The core `HTTPRouteRedirectHostAndStatus` test requests the exact prefix paths
+without a query string, so it is unaffected; routes that rely on suffix or query preservation
+remain a known deviation until `RedirectPlugin` supports request-derived templates.
+
 Limits of the static translation, all visible in the code and tests:
 
 - `hostname` is required: `RedirectPlugin` has no request-host template, so a redirect without
@@ -361,7 +375,7 @@ Limits of the static translation, all visible in the code and tests:
 - Without a path modifier the Location path is the matched static `Exact`/`PathPrefix` value;
   a `RegularExpression` path match without a path modifier is rejected. `ReplacePrefixMatch`
   requires exactly one explicit `PathPrefix` match and uses the replacement value as the static
-  path. A deeper request path suffix is not appended, and the query string is not preserved.
+  path (see the spec deviation above for the dropped suffix and query string).
 - An omitted `port` is not derived from the listener port (http:80 and https:443 are omitted when
   the port is explicit); the default scheme when omitted is `http`.
 - `RequestHeaderModifier` combined with `RequestRedirect` is accepted, but the redirect

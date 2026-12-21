@@ -562,6 +562,8 @@ public class HttpRouteParser {
 
     private RequestHandle buildRequestHandle(final HeaderModifier modifier) {
         RequestHandle requestHandle = new RequestHandle();
+        // Keep exchange headers untouched for divide selector/rule matching; the upstream HTTP client applies the change.
+        requestHandle.setDeferHeaderModification(Boolean.TRUE);
         RequestHandle.ShenyuRequestHeader header = requestHandle.new ShenyuRequestHeader();
         header.setSetHeaders(new LinkedHashMap<>(modifier.setHeaders));
         header.setAddHeaders(new LinkedHashMap<>(modifier.addHeaders));
