@@ -67,6 +67,14 @@
         </dependency>
         <!-- shenyu rewrite plugin end-->
 
+        <!-- shenyu waf plugin start-->
+        <dependency>
+            <groupId>org.apache.shenyu</groupId>
+            <artifactId>shenyu-spring-boot-starter-plugin-waf</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <!-- shenyu waf plugin end-->
+
     </dependencies>
 
     <profiles>

@@ -17,7 +17,6 @@
 
 package org.apache.shenyu.springboot.starter.plugin.waf;
 
-import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.waf.WafPlugin;
 import org.apache.shenyu.plugin.waf.handler.WafPluginDataHandler;
@@ -34,11 +33,16 @@ public class WafPluginConfiguration {
     
     /**
      * Waf plugin.
+     * The concrete {@link WafPlugin} return type is required: rewrite and redirect plugins
+     * inject {@code ObjectProvider<PathSecurityChecker>}, and Spring predicts a not-yet-created
+     * bean's type from this method's declared return type. Declaring {@code ShenyuPlugin} here
+     * would hide the {@code PathSecurityChecker} contract and leave the provider empty whenever
+     * those beans are created before this one.
      *
      * @return the shenyu plugin
      */
     @Bean
-    public ShenyuPlugin wafPlugin() {
+    public WafPlugin wafPlugin() {
         return new WafPlugin();
     }
     

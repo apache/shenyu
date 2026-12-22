@@ -95,11 +95,11 @@ public class WafPlugin extends AbstractShenyuPlugin implements PathSecurityCheck
     @Override
     public Mono<Boolean> check(final ServerWebExchange exchange, final String path) {
         final ServerWebExchange probeExchange = pathProbeExchange(exchange, path);
-        final ShenyuPluginChain FakeChain = ignored -> {
+        final ShenyuPluginChain fakeChain = ignored -> {
             probeExchange.getAttributes().put(WAF_CHECK_PASSED, Boolean.TRUE);
             return Mono.empty();
         };
-        return execute(probeExchange, FakeChain)
+        return execute(probeExchange, fakeChain)
                 .then(Mono.fromSupplier(() -> Boolean.TRUE.equals(probeExchange.getAttributes().remove(WAF_CHECK_PASSED))));
     }
 
