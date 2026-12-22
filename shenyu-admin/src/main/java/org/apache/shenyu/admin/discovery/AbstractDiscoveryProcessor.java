@@ -43,6 +43,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.ApplicationEventPublisherAware;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Timestamp;
 import java.util.ArrayList;
@@ -76,13 +81,15 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
 
     private final RegistrationFencingGuard registrationFencingGuard;
 
+    private final PlatformTransactionManager transactionManager;
+
     /**
      * DefaultDiscoveryProcessor.
      *
      * @param discoveryUpstreamMapper discoveryUpstreamMapper
      */
     public AbstractDiscoveryProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper) {
-        this(discoveryUpstreamMapper, null);
+        this(discoveryUpstreamMapper, null, null);
     }
 
     /**
@@ -90,13 +97,16 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
      *
      * @param discoveryUpstreamMapper discovery upstream mapper
      * @param registrationFencingGuard selector write guard
+     * @param transactionManager transaction manager
      */
     public AbstractDiscoveryProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper,
-                                      final RegistrationFencingGuard registrationFencingGuard) {
+                                      final RegistrationFencingGuard registrationFencingGuard,
+                                      final PlatformTransactionManager transactionManager) {
         this.discoveryUpstreamMapper = discoveryUpstreamMapper;
         this.registrationFencingGuard = registrationFencingGuard;
         this.discoveryServiceCache = new ConcurrentHashMap<>();
         this.dataChangedEventListenerCache = new ConcurrentHashMap<>();
+        this.transactionManager = transactionManager;
     }
 
     @Override
@@ -148,7 +158,7 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
         Optional.ofNullable(dataChangedEventListenerCache.get(discoveryHandlerDTO.getDiscoveryId())).ifPresent(cacheKey -> {
             DataChangedEventListener listener = getChangedEventListener(discoveryHandlerDTO.getDiscoveryId(), key);
             // selectors with the same listener node share one watch, which ends with the last of them
-            if (Objects.isNull(listener) || !listener.removeListener(proxySelectorDTO.getId())) {
+            if (Objects.isNull(listener) || !listener.removeListener(proxySelectorDTO.getId(), discoveryHandlerDTO.getId())) {
                 cacheKey.remove(key);
                 if (cacheKey.isEmpty()) {
                     // converge the map instead of leaving an empty tombstone set behind forever
@@ -298,9 +308,31 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
             if (changedEventListener.addListener(discoverySyncData)) {
                 // the watch announced its instances before this selector joined it
                 publishProxySelectorCreated(proxySelectorDTO);
-                changedEventListener.syncJoinedSelector(discoverySyncData);
+                final Map<String, String> replayed = changedEventListener.syncJoinedSelector(discoverySyncData);
+                afterCommit(() -> changedEventListener.reconcileJoinedSelector(discoverySyncData, replayed));
             }
         }
+    }
+
+    private void afterCommit(final Runnable action) {
+        if (Objects.isNull(transactionManager) || !TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.run();
+            return;
+        }
+        final TransactionTemplate withoutTransaction = new TransactionTemplate(transactionManager);
+        withoutTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_NOT_SUPPORTED);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    // the resources of the committed transaction are still bound to this thread
+                    withoutTransaction.executeWithoutResult(status -> action.run());
+                } catch (RuntimeException ex) {
+                    // the transaction is committed, a failure must not stop the events that are published after it
+                    LOG.error("Failed to reconcile the upstreams of a selector that joined a shared watch", ex);
+                }
+            }
+        });
     }
 
     /**

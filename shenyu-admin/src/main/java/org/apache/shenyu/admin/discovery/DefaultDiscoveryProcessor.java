@@ -26,6 +26,7 @@ import org.apache.shenyu.admin.model.dto.ProxySelectorDTO;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
 import org.apache.shenyu.registry.api.event.ChangedEventListener;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.util.Objects;
 import java.util.Set;
@@ -49,10 +50,12 @@ public class DefaultDiscoveryProcessor extends AbstractDiscoveryProcessor {
      *
      * @param discoveryUpstreamMapper discoveryUpstreamMapper
      * @param registrationFencingGuard selector write guard
+     * @param transactionManager transaction manager
      */
     public DefaultDiscoveryProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper,
-                                     final RegistrationFencingGuard registrationFencingGuard) {
-        super(discoveryUpstreamMapper, registrationFencingGuard);
+                                     final RegistrationFencingGuard registrationFencingGuard,
+                                     final PlatformTransactionManager transactionManager) {
+        super(discoveryUpstreamMapper, registrationFencingGuard, transactionManager);
     }
 
     @Override
