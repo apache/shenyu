@@ -6,6 +6,10 @@
   version containing [apollo-java#152](https://github.com/apolloconfig/apollo-java/pull/152)
   before releasing ShenYu. Until then, run `bash .github/scripts/install-apollo.sh`
   from the repository root before building modules that depend on Apollo.
+- The Elasticsearch logging plugin now uses Elasticsearch Java API Client
+  9.5.7 with the REST 5 transport. If you use this plugin, upgrade your
+  Elasticsearch server to a compatible 9.x version before upgrading ShenYu.
+  Elasticsearch 8.2.3 rejects the client's version 9 media type with HTTP 400.
 - Admin uses Spring Integration 7.2 for JDBC leader election. Stop all Admin
   instances before applying the 2.7.2 to 2.7.3 upgrade script for your database.
   The script adds `EXPIRED_AFTER` to `SHENYU_LOCK` and expires existing leases.

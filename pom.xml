@@ -182,7 +182,6 @@
         <grpc.version>1.84.1</grpc.version>
         <rocketmq-client.version>4.9.3</rocketmq-client.version>
         <lz4-java.version>1.11.4</lz4-java.version>
-        <elasticsearch-java.version>8.2.3</elasticsearch-java.version>
         <jackson-databind.version>2.21.9</jackson-databind.version>
         <jackson-bom.version>2.21.9</jackson-bom.version>
         <tomcat.version>11.0.30</tomcat.version>
@@ -199,9 +198,6 @@
         <fastjson.version>2.0.66</fastjson.version>
         <snappy.version>1.1.10.9</snappy.version>
         <opentelemetry.version>1.67.0</opentelemetry.version>
-        <jakarta.json-api.version>2.0.1</jakarta.json-api.version>
-        <parsson.version>1.0.5</parsson.version>
-        <elasticsearch-rest-client.version>8.2.3</elasticsearch-rest-client.version>
         <kafka-clients.version>3.9.2</kafka-clients.version>
         <eureka.version>2.0.2</eureka.version>
         <javatuples.version>1.2</javatuples.version>
@@ -727,28 +723,6 @@
                 <groupId>org.springframework.cloud</groupId>
                 <artifactId>spring-cloud-starter</artifactId>
                 <version>${spring-cloud.version}</version>
-            </dependency>
-
-            <dependency>
-                <groupId>co.elastic.clients</groupId>
-                <artifactId>elasticsearch-java</artifactId>
-                <version>${elasticsearch-java.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>org.elasticsearch.client</groupId>
-                <artifactId>elasticsearch-rest-client</artifactId>
-                <version>${elasticsearch-rest-client.version}</version>
-            </dependency>
-
-            <dependency>
-                <groupId>org.eclipse.parsson</groupId>
-                <artifactId>parsson</artifactId>
-                <version>${parsson.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>jakarta.json</groupId>
-                <artifactId>jakarta.json-api</artifactId>
-                <version>${jakarta.json-api.version}</version>
             </dependency>
 
             <dependency>
