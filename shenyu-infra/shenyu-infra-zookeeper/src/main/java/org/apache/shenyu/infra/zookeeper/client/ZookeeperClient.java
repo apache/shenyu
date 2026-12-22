@@ -37,6 +37,8 @@ import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.infra.zookeeper.config.ZookeeperConfig;
 import org.apache.zookeeper.CreateMode;
 import org.apache.zookeeper.KeeperException;
+import org.apache.zookeeper.data.ACL;
+import org.apache.zookeeper.data.Id;
 import org.apache.zookeeper.data.Stat;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -56,6 +58,12 @@ import java.util.concurrent.ConcurrentHashMap;
 public class ZookeeperClient implements AutoCloseable {
 
     private static final Logger LOG = LoggerFactory.getLogger(ZookeeperClient.class);
+
+    private static final int MAX_DELETE_ATTEMPTS = 5;
+
+    private static final String DIGEST_SCHEME = "digest";
+
+    private static final String MASKED_DIGEST_SUFFIX = ":x";
 
     private final ZookeeperConfig config;
 
@@ -268,26 +276,22 @@ public class ZookeeperClient implements AutoCloseable {
      *
      * <p>ZooKeeper only deletes nodes without children. A node that has some is deleted together with them in one
      * transaction that writes them back, under an empty node in place of the deleted one. Watchers see the deletion of
-     * the node, and the nodes below it deleted and created again.
+     * the node, and the nodes below it deleted and created again. The empty node stays, also when the last node below it
+     * is deleted later, so the presence of a node does not mean that it holds a record.
      *
-     * <p>The nodes below are written back as persistent nodes, so this method must not be used above ephemeral ones.
-     * It reads them recursively, as deep as the paths go.
+     * <p>The nodes keep their data and ACL. They are read recursively, as deep as the paths go, and read again when
+     * another process changed them before the transaction. The deletion fails, and changes nothing, when that happens
+     * {@value #MAX_DELETE_ATTEMPTS} times, when the transaction is larger than ZooKeeper accepts, when a node below is
+     * not persistent, or when this client is not allowed to read a complete ACL.
      *
      * @param key zookeeper path key.
      */
     public void deleteKeepingChildren(final String key) {
         try {
             synchronized (ZookeeperClient.class) {
-                try {
-                    client.delete().guaranteed().forPath(key);
-                } catch (KeeperException.NotEmptyException e) {
-                    List<CuratorOp> operations = new ArrayList<>();
-                    List<CuratorOp> creates = new ArrayList<>();
-                    creates.add(client.transactionOp().create().withMode(CreateMode.PERSISTENT).forPath(key, new byte[0]));
-                    collectRewriteOfChildren(key, operations, creates);
-                    operations.add(client.transactionOp().delete().forPath(key));
-                    operations.addAll(creates);
-                    client.transaction().forOperations(operations);
+                int attempt = 1;
+                while (!tryDeleteKeepingChildren(key, attempt == MAX_DELETE_ATTEMPTS)) {
+                    attempt++;
                 }
             }
         } catch (Exception e) {
@@ -296,12 +300,53 @@ public class ZookeeperClient implements AutoCloseable {
         }
     }
 
+    private boolean tryDeleteKeepingChildren(final String key, final boolean lastAttempt) throws Exception {
+        try {
+            client.delete().guaranteed().forPath(key);
+            return true;
+        } catch (KeeperException.NotEmptyException e) {
+            LOG.debug("rewrite the nodes below zookeeper key={}", key);
+        }
+        try {
+            List<CuratorOp> operations = new ArrayList<>();
+            List<CuratorOp> creates = new ArrayList<>();
+            creates.add(recreate(key, new byte[0]));
+            collectRewriteOfChildren(key, operations, creates);
+            operations.add(client.transactionOp().delete().forPath(key));
+            operations.addAll(creates);
+            client.transaction().forOperations(operations);
+            return true;
+        } catch (KeeperException.BadVersionException | KeeperException.NoNodeException | KeeperException.NotEmptyException e) {
+            // a node below was changed, removed or added after it was read
+            if (lastAttempt) {
+                throw e;
+            }
+            return false;
+        }
+    }
+
+    private CuratorOp recreate(final String path, final byte[] data) throws Exception {
+        List<ACL> acl = client.getACL().forPath(path);
+        // ZooKeeper hides the digests from a client without the ADMIN permission, writing that back would lock everyone out
+        if (acl.stream().map(ACL::getId).anyMatch(ZookeeperClient::isMaskedDigest)) {
+            throw new IllegalStateException("no permission to read the complete ACL of " + path);
+        }
+        return client.transactionOp().create().withMode(CreateMode.PERSISTENT).withACL(acl).forPath(path, data);
+    }
+
+    private static boolean isMaskedDigest(final Id id) {
+        return DIGEST_SCHEME.equals(id.getScheme()) && id.getId().endsWith(MASKED_DIGEST_SUFFIX);
+    }
+
     private void collectRewriteOfChildren(final String parent, final List<CuratorOp> deletes, final List<CuratorOp> creates) throws Exception {
         for (String child : client.getChildren().forPath(parent)) {
             String path = parent + "/" + child;
             Stat stat = new Stat();
             byte[] data = client.getData().storingStatIn(stat).forPath(path);
-            creates.add(client.transactionOp().create().withMode(CreateMode.PERSISTENT).forPath(path, data));
+            if (stat.getEphemeralOwner() != 0) {
+                throw new IllegalStateException("not a persistent node: " + path);
+            }
+            creates.add(recreate(path, data));
             collectRewriteOfChildren(path, deletes, creates);
             // children go first, and a data change since the read fails the transaction instead of being overwritten
             deletes.add(client.transactionOp().delete().withVersion(stat.getVersion()).forPath(path));
