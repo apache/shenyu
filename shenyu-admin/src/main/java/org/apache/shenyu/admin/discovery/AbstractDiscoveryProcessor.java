@@ -33,6 +33,7 @@ import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
+import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.UUIDUtils;
 import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
@@ -192,10 +193,12 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
         String discoveryId = discoveryHandlerDTO.getDiscoveryId();
         if (discoveryServiceCache.containsKey(discoveryId)) {
             ShenyuInstanceRegisterRepository shenyuDiscoveryService = discoveryServiceCache.get(discoveryId);
+            final String key = buildProxySelectorKey(discoveryHandlerDTO.getListenerNode());
             final List<InstanceEntity> instanceEntities;
             try {
-                instanceEntities = shenyuDiscoveryService.selectInstances(buildProxySelectorKey(discoveryHandlerDTO.getListenerNode()));
-            } catch (Exception e) {
+                // the upstreams that are not returned here are deleted below
+                instanceEntities = shenyuDiscoveryService.selectCompleteInstances(key);
+            } catch (ShenyuException e) {
                 LOG.error("shenyu discovery {} failed to read the instances of selector {}, keep the persisted upstreams",
                         discoveryId, proxySelectorDTO.getId(), e);
                 publishPersistedUpstreams(discoveryHandlerDTO, proxySelectorDTO);

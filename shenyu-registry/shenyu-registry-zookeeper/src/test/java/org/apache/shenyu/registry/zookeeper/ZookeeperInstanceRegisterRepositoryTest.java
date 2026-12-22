@@ -334,6 +334,33 @@ public final class ZookeeperInstanceRegisterRepositoryTest {
     }
 
     @Test
+    public void testSelectCompleteInstancesRejectsPartialSnapshot() {
+        final String healthy = GsonUtils.getInstance().toJson(InstanceEntity.builder().appName("app").host("10.0.0.1").port(8080).build());
+        final String recovered = GsonUtils.getInstance().toJson(InstanceEntity.builder().appName("app").host("10.0.0.2").port(8081).build());
+        final Listenable listenable = mock(Listenable.class);
+        try (MockedConstruction<ZookeeperClient> construction = mockConstruction(ZookeeperClient.class, (mock, context) -> {
+            final CuratorFramework curatorFramework = mock(CuratorFramework.class);
+            when(mock.getClient()).thenReturn(curatorFramework);
+            when(curatorFramework.getConnectionStateListenable()).thenReturn(listenable);
+            when(mock.subscribeChildrenChanges(anyString(), any(CuratorWatcher.class))).thenReturn(Arrays.asList("healthy", "transient"));
+            final String parent = InstancePathConstants.buildInstanceParentPath("app");
+            when(mock.get(parent + "/healthy")).thenReturn(healthy);
+            when(mock.get(parent + "/transient"))
+                    .thenThrow(new ShenyuException(new KeeperException.OperationTimeoutException()))
+                    .thenThrow(new ShenyuException(new KeeperException.OperationTimeoutException()))
+                    .thenReturn(recovered);
+        })) {
+            final ZookeeperInstanceRegisterRepository repository = new ZookeeperInstanceRegisterRepository();
+            repository.init(new RegisterConfig());
+            assertEquals(1, construction.constructed().size());
+
+            assertEquals(1, repository.selectInstances("app").size());
+            assertThrows(ShenyuException.class, () -> repository.selectCompleteInstances("app"));
+            assertEquals(2, repository.selectCompleteInstances("app").size());
+        }
+    }
+
+    @Test
     public void testSelectInstancesRetriesIncompleteSnapshotAfterTransientFailure() {
         InstanceEntity healthy = InstanceEntity.builder()
                 .appName("app")

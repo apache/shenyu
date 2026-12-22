@@ -125,11 +125,25 @@ public class ZookeeperInstanceRegisterRepository implements ShenyuInstanceRegist
 
     @Override
     public List<InstanceEntity> selectInstances(final String selectKey) {
+        return selectSnapshot(selectKey).instances;
+    }
+
+    @Override
+    public List<InstanceEntity> selectCompleteInstances(final String selectKey) {
+        final SnapshotResult snapshot = selectSnapshot(selectKey);
+        if (!snapshot.complete) {
+            throw new ShenyuException("zookeeper registry could not read every instance of " + selectKey);
+        }
+        return snapshot.instances;
+    }
+
+    private SnapshotResult selectSnapshot(final String selectKey) {
         try {
             final String watchKey = buildInstancePath(selectKey);
             final List<InstanceEntity> cachedInstances = watcherInstanceRegisterMap.get(selectKey);
             if (Objects.nonNull(cachedInstances)) {
-                return cachedInstances;
+                // only complete snapshots are cached
+                return new SnapshotResult(cachedInstances, true);
             }
 
             List<String> childrenPathList = client.subscribeChildrenChanges(watchKey, new CuratorWatcher() {
@@ -157,11 +171,11 @@ public class ZookeeperInstanceRegisterRepository implements ShenyuInstanceRegist
             if (snapshot.complete) {
                 watcherInstanceRegisterMap.put(selectKey, snapshot.instances);
             }
-            return snapshot.instances;
+            return snapshot;
         } catch (Exception e) {
             if (isNoNodeException(e)) {
                 LOGGER.warn("zookeeper registry has no instance path for {}", selectKey);
-                return Collections.emptyList();
+                return new SnapshotResult(Collections.emptyList(), true);
             }
             // An empty list tells the caller that no instance is registered, which a failed read does not know.
             throw new ShenyuException("zookeeper registry failed to select instances of " + selectKey, e);
