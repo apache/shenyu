@@ -270,6 +270,9 @@ public class ZookeeperClient implements AutoCloseable {
      * transaction that writes them back, under an empty node in place of the deleted one. Watchers see the deletion of
      * the node, and the nodes below it deleted and created again.
      *
+     * <p>The nodes below are written back as persistent nodes, so this method must not be used above ephemeral ones.
+     * It reads them recursively, as deep as the paths go.
+     *
      * @param key zookeeper path key.
      */
     public void deleteKeepingChildren(final String key) {
@@ -278,16 +281,17 @@ public class ZookeeperClient implements AutoCloseable {
                 try {
                     client.delete().guaranteed().forPath(key);
                 } catch (KeeperException.NotEmptyException e) {
-                    List<CuratorOp> deletes = new ArrayList<>();
+                    List<CuratorOp> operations = new ArrayList<>();
                     List<CuratorOp> creates = new ArrayList<>();
                     creates.add(client.transactionOp().create().withMode(CreateMode.PERSISTENT).forPath(key, new byte[0]));
-                    collectRewriteOfChildren(key, deletes, creates);
-                    deletes.add(client.transactionOp().delete().forPath(key));
-                    deletes.addAll(creates);
-                    client.transaction().forOperations(deletes);
+                    collectRewriteOfChildren(key, operations, creates);
+                    operations.add(client.transactionOp().delete().forPath(key));
+                    operations.addAll(creates);
+                    client.transaction().forOperations(operations);
                 }
             }
         } catch (Exception e) {
+            LOG.error("delete key and keep its children error, key:{}", key, e);
             throw new ShenyuException(e);
         }
     }
@@ -299,7 +303,7 @@ public class ZookeeperClient implements AutoCloseable {
             byte[] data = client.getData().storingStatIn(stat).forPath(path);
             creates.add(client.transactionOp().create().withMode(CreateMode.PERSISTENT).forPath(path, data));
             collectRewriteOfChildren(path, deletes, creates);
-            // children go first, and a node written in the meantime fails the transaction instead of losing that write
+            // children go first, and a data change since the read fails the transaction instead of being overwritten
             deletes.add(client.transactionOp().delete().withVersion(stat.getVersion()).forPath(path));
         }
     }
