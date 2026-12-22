@@ -217,12 +217,20 @@ public class DiscoveryDataChangedEventSyncListener implements DataChangedEventLi
     }
 
     @Override
-    public void addListener(final DiscoverySyncData discoverySyncData) {
+    public boolean addListener(final DiscoverySyncData discoverySyncData) {
         if (discoverySyncDataList.stream().noneMatch(data -> data.getSelectorId().equals(discoverySyncData.getSelectorId())
                 && data.getDiscoveryHandlerId().equals(discoverySyncData.getDiscoveryHandlerId()))) {
             discoverySyncDataList.add(discoverySyncData);
             LOG.info("[DiscoveryDataChangedEventSyncListener] add discoverySyncData {}", discoverySyncData);
+            return true;
         }
+        return false;
+    }
+
+    @Override
+    public boolean removeListener(final String selectorId) {
+        discoverySyncDataList.removeIf(data -> Objects.equals(data.getSelectorId(), selectorId));
+        return !discoverySyncDataList.isEmpty();
     }
 
     private String discoverySupportProtocol(final String pluginName) {

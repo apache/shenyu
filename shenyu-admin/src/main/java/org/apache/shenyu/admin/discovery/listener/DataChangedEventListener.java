@@ -35,6 +35,15 @@ public interface DataChangedEventListener {
      * addListener.
      *
      * @param discoverySyncData discoverySyncData
+     * @return whether the selector is new to this listener
      */
-    void addListener(DiscoverySyncData discoverySyncData);
+    boolean addListener(DiscoverySyncData discoverySyncData);
+
+    /**
+     * Stop serving a selector.
+     *
+     * @param selectorId the selector id
+     * @return whether other selectors are still served
+     */
+    boolean removeListener(String selectorId);
 }

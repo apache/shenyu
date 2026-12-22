@@ -20,18 +20,13 @@ package org.apache.shenyu.admin.discovery;
 import org.apache.shenyu.admin.discovery.listener.DataChangedEventListener;
 import org.apache.shenyu.admin.discovery.listener.DiscoveryDataChangedEvent;
 import org.apache.shenyu.admin.exception.ShenyuAdminException;
-import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.DiscoveryUpstreamMapper;
 import org.apache.shenyu.admin.model.dto.DiscoveryHandlerDTO;
 import org.apache.shenyu.admin.model.dto.ProxySelectorDTO;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
-import org.apache.shenyu.admin.transfer.DiscoveryTransfer;
-import org.apache.shenyu.common.enums.ConfigGroupEnum;
-import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
 import org.apache.shenyu.registry.api.event.ChangedEventListener;
 
-import java.util.Collections;
 import java.util.Objects;
 import java.util.Set;
 
@@ -89,9 +84,7 @@ public class DefaultDiscoveryProcessor extends AbstractDiscoveryProcessor {
         });
         cacheKey.add(key);
         super.addChangedEventListener(discoveryHandlerDTO.getDiscoveryId(), key, discoveryDataChangedEventListener);
-        DataChangedEvent dataChangedEvent = new DataChangedEvent(ConfigGroupEnum.PROXY_SELECTOR, DataEventTypeEnum.CREATE,
-                Collections.singletonList(DiscoveryTransfer.INSTANCE.mapToData(proxySelectorDTO)));
-        publishEvent(dataChangedEvent);
+        publishProxySelectorCreated(proxySelectorDTO);
     }
 
 }

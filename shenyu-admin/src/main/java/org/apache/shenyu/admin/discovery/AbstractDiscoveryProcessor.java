@@ -146,14 +146,18 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
         ShenyuInstanceRegisterRepository shenyuDiscoveryService = discoveryServiceCache.get(discoveryHandlerDTO.getDiscoveryId());
         String key = buildProxySelectorKey(discoveryHandlerDTO.getListenerNode());
         Optional.ofNullable(dataChangedEventListenerCache.get(discoveryHandlerDTO.getDiscoveryId())).ifPresent(cacheKey -> {
-            cacheKey.remove(key);
-            if (cacheKey.isEmpty()) {
-                // converge the map instead of leaving an empty tombstone set behind forever
-                dataChangedEventListenerCache.remove(discoveryHandlerDTO.getDiscoveryId());
+            DataChangedEventListener listener = getChangedEventListener(discoveryHandlerDTO.getDiscoveryId(), key);
+            // selectors with the same listener node share one watch, which ends with the last of them
+            if (Objects.isNull(listener) || !listener.removeListener(proxySelectorDTO.getId())) {
+                cacheKey.remove(key);
+                if (cacheKey.isEmpty()) {
+                    // converge the map instead of leaving an empty tombstone set behind forever
+                    dataChangedEventListenerCache.remove(discoveryHandlerDTO.getDiscoveryId());
+                }
+                // removeDiscovery drops the service entry but leaves the listener-cache key behind;
+                // with the service already closed there is nothing to unwatch, but the delete event must still fire
+                Optional.ofNullable(shenyuDiscoveryService).ifPresent(service -> service.unWatchInstances(key));
             }
-            // removeDiscovery drops the service entry but leaves the listener-cache key behind;
-            // with the service already closed there is nothing to unwatch, but the delete event must still fire
-            Optional.ofNullable(shenyuDiscoveryService).ifPresent(service -> service.unWatchInstances(key));
             DataChangedEvent dataChangedEvent = new DataChangedEvent(ConfigGroupEnum.PROXY_SELECTOR, DataEventTypeEnum.DELETE,
                     Collections.singletonList(DiscoveryTransfer.INSTANCE.mapToData(proxySelectorDTO)));
             eventPublisher.publishEvent(dataChangedEvent);
@@ -291,8 +295,22 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
             discoverySyncData.setSelectorId(proxySelectorDTO.getId());
             discoverySyncData.setNamespaceId(proxySelectorDTO.getNamespaceId());
             discoverySyncData.setDiscoveryHandlerId(discoveryHandlerDTO.getId());
-            changedEventListener.addListener(discoverySyncData);
+            if (changedEventListener.addListener(discoverySyncData)) {
+                // the watch announced its instances before this selector joined it
+                publishProxySelectorCreated(proxySelectorDTO);
+                fetchAll(discoveryHandlerDTO, proxySelectorDTO);
+            }
         }
+    }
+
+    /**
+     * Tell the gateways about a new proxy selector.
+     *
+     * @param proxySelectorDTO proxySelectorDTO
+     */
+    protected void publishProxySelectorCreated(final ProxySelectorDTO proxySelectorDTO) {
+        publishEvent(new DataChangedEvent(ConfigGroupEnum.PROXY_SELECTOR, DataEventTypeEnum.CREATE,
+                Collections.singletonList(DiscoveryTransfer.INSTANCE.mapToData(proxySelectorDTO))));
     }
 
     @Override

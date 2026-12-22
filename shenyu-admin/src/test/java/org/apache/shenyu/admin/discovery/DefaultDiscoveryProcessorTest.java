@@ -26,6 +26,8 @@ import org.apache.shenyu.admin.model.entity.DiscoveryDO;
 import org.apache.shenyu.admin.model.entity.DiscoveryUpstreamDO;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
+import org.apache.shenyu.common.dto.ProxySelectorData;
+import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
 import org.apache.shenyu.registry.api.config.RegisterConfig;
 import org.apache.shenyu.registry.api.entity.InstanceEntity;
@@ -63,6 +65,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -284,6 +287,74 @@ public class DefaultDiscoveryProcessorTest {
         doNothing().when(eventPublisher).publishEvent(any(Object.class));
         defaultDiscoveryProcessor.removeProxySelector(discoveryHandlerDTO, proxySelectorDTO);
         verify(eventPublisher).publishEvent(any(DataChangedEvent.class));
+    }
+
+    @Test
+    public void testSelectorJoiningSharedListenerNodeIsPublishedWithItsUpstreams() {
+        when(shenyuDiscoveryService.selectInstances("order-service"))
+                .thenReturn(Collections.singletonList(InstanceEntity.builder().host("10.0.0.1").port(8080).build()));
+        final DiscoveryHandlerDTO firstHandler = sharedHandler("handler-1");
+        final DiscoveryHandlerDTO secondHandler = sharedHandler("handler-2");
+        final ProxySelectorDTO second = proxySelector("selector-2");
+
+        defaultDiscoveryProcessor.createProxySelector(firstHandler, proxySelector("selector-1"));
+        defaultDiscoveryProcessor.createProxySelector(secondHandler, second);
+        // a data synchronization binds every selector again
+        defaultDiscoveryProcessor.createProxySelector(secondHandler, second);
+
+        verify(shenyuDiscoveryService).watchInstances(anyString(), any(ChangedEventListener.class));
+        final ArgumentCaptor<DataChangedEvent> events = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher, atLeastOnce()).publishEvent(events.capture());
+        assertEquals(List.of("selector-1", "selector-2"), events.getAllValues().stream()
+                .filter(event -> ConfigGroupEnum.PROXY_SELECTOR == event.getGroupKey())
+                .map(event -> ((ProxySelectorData) ((List<?>) event.getSource()).get(0)).getId())
+                .collect(Collectors.toList()));
+        final ArgumentCaptor<DiscoveryUpstreamDO> inserted = ArgumentCaptor.forClass(DiscoveryUpstreamDO.class);
+        verify(discoveryUpstreamMapper).insert(inserted.capture());
+        assertEquals("handler-2", inserted.getValue().getDiscoveryHandlerId());
+        assertEquals("10.0.0.1:8080", inserted.getValue().getUpstreamUrl());
+    }
+
+    @Test
+    public void testRemovingOneSelectorKeepsTheSharedWatchForTheOther() {
+        final DiscoveryHandlerDTO firstHandler = sharedHandler("handler-1");
+        final DiscoveryHandlerDTO secondHandler = sharedHandler("handler-2");
+        final ProxySelectorDTO first = proxySelector("selector-1");
+        final ProxySelectorDTO second = proxySelector("selector-2");
+        defaultDiscoveryProcessor.createProxySelector(firstHandler, first);
+        defaultDiscoveryProcessor.createProxySelector(secondHandler, second);
+        final ArgumentCaptor<ChangedEventListener> watch = ArgumentCaptor.forClass(ChangedEventListener.class);
+        verify(shenyuDiscoveryService).watchInstances(anyString(), watch.capture());
+
+        defaultDiscoveryProcessor.removeProxySelector(firstHandler, first);
+
+        verify(shenyuDiscoveryService, never()).unWatchInstances(anyString());
+        watch.getValue().onEvent("order-service", "{\"url\":\"10.0.0.1:8080\",\"status\":0,\"weight\":1}", ChangedEventListener.Event.ADDED);
+        final ArgumentCaptor<DiscoveryUpstreamDO> inserted = ArgumentCaptor.forClass(DiscoveryUpstreamDO.class);
+        verify(discoveryUpstreamMapper).insert(inserted.capture());
+        assertEquals("handler-2", inserted.getValue().getDiscoveryHandlerId());
+
+        defaultDiscoveryProcessor.removeProxySelector(secondHandler, second);
+
+        verify(shenyuDiscoveryService).unWatchInstances("order-service");
+    }
+
+    private static DiscoveryHandlerDTO sharedHandler(final String id) {
+        final DiscoveryHandlerDTO handler = new DiscoveryHandlerDTO();
+        handler.setId(id);
+        handler.setDiscoveryId("id");
+        handler.setListenerNode("order-service");
+        handler.setHandler("{}");
+        return handler;
+    }
+
+    private static ProxySelectorDTO proxySelector(final String id) {
+        final ProxySelectorDTO selector = new ProxySelectorDTO();
+        selector.setId(id);
+        selector.setName(id);
+        selector.setPluginName("tcp");
+        selector.setNamespaceId("namespace-id");
+        return selector;
     }
 
     @Test
