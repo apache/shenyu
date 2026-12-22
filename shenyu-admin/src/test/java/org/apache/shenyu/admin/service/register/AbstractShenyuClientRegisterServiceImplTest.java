@@ -74,6 +74,7 @@ import org.springframework.web.util.UriComponentsBuilder;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -183,6 +184,27 @@ public final class AbstractShenyuClientRegisterServiceImplTest {
         "/http/order/findById, /http/order/findById, ="
     })
     public void testRegisterTurnsPathVariablesIntoWildcards(final String mapping, final String conditionPath, final String operator) {
+        // the HTTP clients send the encoded form
+        List<String> paths = List.of(mapping, UriComponentsBuilder.fromUriString(mapping).build().encode().toUriString());
+
+        List<RuleConditionDTO> conditions = registerAndCaptureRuleConditions(paths);
+
+        for (int i = 0; i < paths.size(); i++) {
+            assertEquals(conditionPath, conditions.get(i).getParamValue(), "rule path for " + paths.get(i));
+            assertEquals(operator, conditions.get(i).getOperator(), "operator for " + paths.get(i));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/http/order/%7bid%7d", "/http/order/%7Bid%7d"})
+    public void testRegisterTurnsLowercaseEncodedPathVariablesIntoWildcards(final String path) {
+        RuleConditionDTO condition = registerAndCaptureRuleConditions(List.of(path)).get(0);
+
+        assertEquals("/http/order/**", condition.getParamValue());
+        assertEquals("pathPattern", condition.getOperator());
+    }
+
+    private List<RuleConditionDTO> registerAndCaptureRuleConditions(final List<String> paths) {
         PluginDO pluginDO = new PluginDO();
         pluginDO.setId("1");
         pluginDO.setName(PluginEnum.GRPC.getName());
@@ -195,20 +217,13 @@ public final class AbstractShenyuClientRegisterServiceImplTest {
         MetaDataRegisterDTO dto = MetaDataRegisterDTO.builder().build();
         dto.setContextPath("/http");
         dto.setNamespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID);
-        // the HTTP clients send the encoded form
-        String encoded = UriComponentsBuilder.fromUriString(mapping).build().encode().toUriString();
-        for (String path : List.of(mapping, encoded)) {
+        for (String path : paths) {
             dto.setPath(path);
             assertEquals(ShenyuResultMessage.SUCCESS, abstractShenyuClientRegisterService.register(dto));
         }
-
         ArgumentCaptor<RuleDTO> rules = ArgumentCaptor.forClass(RuleDTO.class);
-        verify(ruleService, times(2)).registerDefault(rules.capture());
-        for (RuleDTO rule : rules.getAllValues()) {
-            RuleConditionDTO condition = rule.getRuleConditions().get(0);
-            assertEquals(conditionPath, condition.getParamValue());
-            assertEquals(operator, condition.getOperator());
-        }
+        verify(ruleService, times(paths.size())).registerDefault(rules.capture());
+        return rules.getAllValues().stream().map(rule -> rule.getRuleConditions().get(0)).collect(Collectors.toList());
     }
 
     @Test

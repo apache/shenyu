@@ -88,7 +88,7 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
     
     private static final Logger LOG = LoggerFactory.getLogger(AbstractShenyuClientRegisterServiceImpl.class);
 
-    private static final Pattern PATH_VARIABLES = Pattern.compile("(/(\\{|%7B).*?(}|%7D))+");
+    private static final Pattern PATH_VARIABLES = Pattern.compile("(/(\\{|%7B).*?(}|%7D))+", Pattern.CASE_INSENSITIVE);
     
     /**
      * The Event publisher.
