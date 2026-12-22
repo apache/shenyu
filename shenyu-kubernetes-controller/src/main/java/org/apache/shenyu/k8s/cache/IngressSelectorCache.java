@@ -72,9 +72,12 @@ public final class IngressSelectorCache implements SelectorCache {
                             final List<String> selectorIdList) {
         String key = getKey(namespace, name, pluginName);
         synchronized (LOCK) {
-            List<String> previous = SELECTOR_MAP.put(key, selectorIdList);
-            removeStaleBackends(key, previous, selectorIdList);
-            return previous;
+            List<String> stored = Objects.isNull(selectorIdList) ? null : new ArrayList<>(selectorIdList);
+            List<String> previous = Objects.isNull(stored)
+                    ? SELECTOR_MAP.remove(key)
+                    : SELECTOR_MAP.put(key, stored);
+            removeStaleBackends(key, previous, stored);
+            return Objects.isNull(previous) ? null : new ArrayList<>(previous);
         }
     }
 
@@ -85,7 +88,7 @@ public final class IngressSelectorCache implements SelectorCache {
      * @param name name
      * @param pluginName plugin name
      * @param selectorId selector id
-     * @return the previous selector id list
+     * @return a copy of the selector id list after insertion
      */
     public List<String> put(final String namespace,
                             final String name,
@@ -95,7 +98,7 @@ public final class IngressSelectorCache implements SelectorCache {
         synchronized (LOCK) {
             List<String> selectorIdList = SELECTOR_MAP.computeIfAbsent(key, k -> new ArrayList<>());
             selectorIdList.add(selectorId);
-            return SELECTOR_MAP.put(key, selectorIdList);
+            return new ArrayList<>(selectorIdList);
         }
     }
 
@@ -109,7 +112,7 @@ public final class IngressSelectorCache implements SelectorCache {
      * @param pluginName plugin name
      * @param selectorId selector id
      * @param backend owning service backend binding, may be null
-     * @return the previous selector id list
+     * @return a copy of the selector id list after insertion
      */
     public List<String> put(final String namespace,
                             final String name,
@@ -123,7 +126,7 @@ public final class IngressSelectorCache implements SelectorCache {
             }
             List<String> selectorIdList = SELECTOR_MAP.computeIfAbsent(key, k -> new ArrayList<>());
             selectorIdList.add(selectorId);
-            return SELECTOR_MAP.put(key, selectorIdList);
+            return new ArrayList<>(selectorIdList);
         }
     }
 
@@ -151,23 +154,26 @@ public final class IngressSelectorCache implements SelectorCache {
     }
 
     /**
-     * Get Selector id list by ingress.
+     * Get a copy of the Selector id list by ingress.
      *
      * @param namespace ingress namespace
      * @param name ingress name
      * @param pluginName plugin name
-     * @return selector id list
+     * @return a defensive copy of the selector id list, or null when absent
      */
     @Override
     public List<String> get(final String namespace, final String name, final String pluginName) {
         synchronized (LOCK) {
-            return SELECTOR_MAP.get(getKey(namespace, name, pluginName));
+            List<String> selectorIds = SELECTOR_MAP.get(getKey(namespace, name, pluginName));
+            return Objects.isNull(selectorIds) ? null : new ArrayList<>(selectorIds);
         }
     }
 
     /**
-     * Get selector ids for an ingress that are bound to the given Service name.
-     * Selectors registered without backend metadata remain included for backward compatibility.
+     * Get selector ids for an ingress whose backend binding matches the given Service name
+     * (either as the primary path Service or as the {@code defaultBackend} fallback Service).
+     * Selectors without a recorded backend binding are ignored so unrelated Service updates
+     * cannot overwrite them.
      *
      * @param namespace ingress namespace
      * @param name ingress name
@@ -179,6 +185,9 @@ public final class IngressSelectorCache implements SelectorCache {
                                      final String name,
                                      final String pluginName,
                                      final String serviceName) {
+        if (Objects.isNull(serviceName)) {
+            return Collections.emptyList();
+        }
         String key = getKey(namespace, name, pluginName);
         synchronized (LOCK) {
             List<String> selectorIds = SELECTOR_MAP.get(key);
@@ -186,10 +195,13 @@ public final class IngressSelectorCache implements SelectorCache {
                 return Collections.emptyList();
             }
             Map<String, SelectorBackend> bindings = SELECTOR_BACKEND_MAP.get(key);
+            if (Objects.isNull(bindings) || bindings.isEmpty()) {
+                return Collections.emptyList();
+            }
             List<String> matched = new ArrayList<>(selectorIds.size());
             for (String selectorId : selectorIds) {
-                SelectorBackend backend = Objects.isNull(bindings) ? null : bindings.get(selectorId);
-                if (Objects.isNull(backend) || Objects.equals(serviceName, backend.serviceName())) {
+                SelectorBackend backend = bindings.get(selectorId);
+                if (Objects.nonNull(backend) && backend.matchesService(serviceName)) {
                     matched.add(selectorId);
                 }
             }
@@ -280,11 +292,49 @@ public final class IngressSelectorCache implements SelectorCache {
     }
 
     /**
-     * Owning Kubernetes Service backend binding for an Ingress selector.
+     * Owning Kubernetes Service backend binding for an Ingress selector, optionally retaining
+     * a {@code defaultBackend} fallback Service so empty primary endpoints can fall back and
+     * later self-heal once the primary Service gains endpoints.
      *
-     * @param serviceName Kubernetes Service name
-     * @param port selected backend Service port, may be null
+     * @param serviceName primary Kubernetes Service name
+     * @param port primary backend Service port, may be null
+     * @param fallbackServiceName optional fallback Kubernetes Service name, may be null
+     * @param fallbackPort optional fallback backend Service port, may be null
      */
-    public record SelectorBackend(String serviceName, IngressBackendPort port) {
+    public record SelectorBackend(String serviceName,
+                                  IngressBackendPort port,
+                                  String fallbackServiceName,
+                                  IngressBackendPort fallbackPort) {
+
+        /**
+         * Create a binding with no fallback Service.
+         *
+         * @param serviceName primary Kubernetes Service name
+         * @param port primary backend Service port, may be null
+         */
+        public SelectorBackend(final String serviceName, final IngressBackendPort port) {
+            this(serviceName, port, null, null);
+        }
+
+        /**
+         * Check whether the given Service name is this selector's primary Service.
+         *
+         * @param candidateServiceName Kubernetes Service name
+         * @return true when it matches {@link #serviceName()}
+         */
+        public boolean isPrimaryService(final String candidateServiceName) {
+            return Objects.nonNull(candidateServiceName) && candidateServiceName.equals(serviceName);
+        }
+
+        /**
+         * Check whether the given Service name matches either the primary or fallback Service.
+         *
+         * @param candidateServiceName Kubernetes Service name
+         * @return true when it matches {@link #serviceName()} or {@link #fallbackServiceName()}
+         */
+        public boolean matchesService(final String candidateServiceName) {
+            return Objects.nonNull(candidateServiceName)
+                    && (candidateServiceName.equals(serviceName) || candidateServiceName.equals(fallbackServiceName));
+        }
     }
 }

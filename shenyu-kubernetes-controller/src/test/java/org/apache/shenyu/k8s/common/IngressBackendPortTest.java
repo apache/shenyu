@@ -17,8 +17,12 @@
 
 package org.apache.shenyu.k8s.common;
 
+import io.kubernetes.client.custom.IntOrString;
 import io.kubernetes.client.openapi.models.CoreV1EndpointPort;
+import io.kubernetes.client.openapi.models.V1Service;
 import io.kubernetes.client.openapi.models.V1ServiceBackendPort;
+import io.kubernetes.client.openapi.models.V1ServiceBuilder;
+import io.kubernetes.client.openapi.models.V1ServicePortBuilder;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -92,5 +96,46 @@ public final class IngressBackendPortTest {
         assertNotEquals(numberPort, "8080");
         assertEquals("IngressBackendPort{name='null', number=8080}", numberPort.toString());
         assertEquals("IngressBackendPort{name='http', number=null}", namePort.toString());
+    }
+
+    @Test
+    public void testResolveMapsServicePortToIntegerAndNamedTargetPortsWithoutAliasCollisionOrUdpShadowing() {
+        V1Service service = new V1ServiceBuilder()
+                .withNewSpec()
+                .withPorts(
+                        new V1ServicePortBuilder().withPort(53).withName("dns-udp").withProtocol("UDP").withTargetPort(new IntOrString(5353)).build(),
+                        new V1ServicePortBuilder().withPort(53).withName("dns-tcp").withProtocol("TCP").withTargetPort(new IntOrString(8053)).build(),
+                        new V1ServicePortBuilder().withPort(80).withName("api").withProtocol("TCP").withTargetPort(new IntOrString("http")).build(),
+                        new V1ServicePortBuilder().withPort(81).withName("http").withProtocol("TCP").withTargetPort(new IntOrString("metrics")).build(),
+                        new V1ServicePortBuilder().withPort(9090).withProtocol("TCP").withTargetPort(new IntOrString("grpc")).build(),
+                        new V1ServicePortBuilder().withPort(7070).withName("admin").withProtocol("TCP").withTargetPort(new IntOrString(17070)).build())
+                .endSpec()
+                .build();
+
+        CoreV1EndpointPort epHttpPort = new CoreV1EndpointPort().protocol("TCP").port(19090).name("http");
+        CoreV1EndpointPort epApi = new CoreV1EndpointPort().protocol("TCP").port(18080).name("api");
+        CoreV1EndpointPort epGrpc = new CoreV1EndpointPort().protocol("TCP").port(19091).name("grpc");
+        CoreV1EndpointPort epAdmin = new CoreV1EndpointPort().protocol("TCP").port(17070).name("mgmt");
+        CoreV1EndpointPort epDnsTcp = new CoreV1EndpointPort().protocol("TCP").port(8053).name("dns-tcp");
+        List<CoreV1EndpointPort> endpointPorts = List.of(epHttpPort, epApi, epGrpc, epAdmin, epDnsTcp);
+
+        // Named ServicePort api:80 -> targetPort: http must match EndpointPort name "api", not "http".
+        IngressBackendPort apiResolved = IngressBackendPort.resolve(new V1ServiceBackendPort().number(80), service);
+        assertSame(epApi, IngressBackendPort.selectEndpointPort(endpointPorts, apiResolved));
+
+        // Numeric ServicePort 53 must ignore UDP and match TCP dns-tcp:8053.
+        IngressBackendPort dnsResolved = IngressBackendPort.resolve(new V1ServiceBackendPort().number(53), service);
+        assertSame(epDnsTcp, IngressBackendPort.selectEndpointPort(endpointPorts, dnsResolved));
+
+        IngressBackendPort grpcResolved = IngressBackendPort.resolve(new V1ServiceBackendPort().number(9090), service);
+        IngressBackendPort adminResolved = IngressBackendPort.resolve(new V1ServiceBackendPort().number(7070), service);
+        assertSame(epGrpc, IngressBackendPort.selectEndpointPort(endpointPorts, grpcResolved));
+        assertSame(epAdmin, IngressBackendPort.selectEndpointPort(endpointPorts, adminResolved));
+
+        // Missing Service or unmatched port falls back to raw IngressBackendPort.from(...)
+        IngressBackendPort rawFallback = IngressBackendPort.resolve(new V1ServiceBackendPort().number(80), null);
+        assertEquals(IngressBackendPort.from(new V1ServiceBackendPort().number(80)), rawFallback);
+        IngressBackendPort unmatchedFallback = IngressBackendPort.resolve(new V1ServiceBackendPort().number(6060), service);
+        assertEquals(IngressBackendPort.from(new V1ServiceBackendPort().number(6060)), unmatchedFallback);
     }
 }

@@ -181,6 +181,7 @@ public class IngressControllerConfiguration {
      *
      * @param ingressInformer ingressInformer
      * @param endpointsInformer endpointsInformer
+     * @param serviceInformer serviceInformer
      * @param shenyuCacheRepository shenyuCacheRepository
      * @param apiClient apiClient
      * @return EndpointsReconciler
@@ -188,9 +189,10 @@ public class IngressControllerConfiguration {
     @Bean
     public EndpointsReconciler endpointsReconciler(final SharedIndexInformer<V1Ingress> ingressInformer,
                                                    final SharedIndexInformer<V1Endpoints> endpointsInformer,
+                                                   final SharedIndexInformer<V1Service> serviceInformer,
                                                    final ShenyuCacheRepository shenyuCacheRepository,
                                                    final ApiClient apiClient) {
-        return new EndpointsReconciler(ingressInformer, endpointsInformer, shenyuCacheRepository, apiClient);
+        return new EndpointsReconciler(ingressInformer, endpointsInformer, serviceInformer, shenyuCacheRepository, apiClient);
     }
 
     /**

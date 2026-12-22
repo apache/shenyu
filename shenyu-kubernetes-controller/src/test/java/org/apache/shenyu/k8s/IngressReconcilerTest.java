@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.k8s;
 
+import io.kubernetes.client.custom.IntOrString;
 import io.kubernetes.client.extended.controller.reconciler.Request;
 import io.kubernetes.client.extended.controller.reconciler.Result;
 import io.kubernetes.client.informer.SharedIndexInformer;
@@ -39,6 +40,8 @@ import io.kubernetes.client.openapi.models.V1IngressRuleBuilder;
 import io.kubernetes.client.openapi.models.V1Secret;
 import io.kubernetes.client.openapi.models.V1Service;
 import io.kubernetes.client.openapi.models.V1ServiceBackendPort;
+import io.kubernetes.client.openapi.models.V1ServiceBuilder;
+import io.kubernetes.client.openapi.models.V1ServicePortBuilder;
 import org.apache.shenyu.common.config.ssl.ShenyuSniAsyncMapping;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
@@ -112,6 +115,8 @@ public final class IngressReconcilerTest {
 
     private Indexer<V1Ingress> ingressIndexer;
 
+    private Indexer<V1Service> serviceIndexer;
+
     private Indexer<V1Endpoints> endpointsIndexer;
 
     private ShenyuCacheRepository shenyuCacheRepository;
@@ -128,7 +133,8 @@ public final class IngressReconcilerTest {
         when(ingressInformer.getIndexer()).thenReturn(ingressIndexer);
 
         SharedIndexInformer<V1Service> serviceInformer = mock(SharedIndexInformer.class);
-        when(serviceInformer.getIndexer()).thenReturn(mock(Indexer.class));
+        serviceIndexer = mock(Indexer.class);
+        when(serviceInformer.getIndexer()).thenReturn(serviceIndexer);
 
         SharedIndexInformer<V1Endpoints> endpointsInformer = mock(SharedIndexInformer.class);
         endpointsIndexer = mock(Indexer.class);
@@ -434,7 +440,7 @@ public final class IngressReconcilerTest {
     }
 
     @Test
-    public void testNamedServiceWithEmptyEndpointsFallingBackToDefaultBackendSharesDefaultOwnership() {
+    public void testNamedServiceWithEmptyEndpointsFallsBackThenSelfHealsOnPrimaryEndpoints() {
         mockEndpoints(SERVICE_A, "10.0.0.31", BACKEND_PORT);
         V1IngressRule rule = new V1IngressRuleBuilder().withNewHttp().withPaths(
                         pathToService("/missing-ep", SERVICE_B, ENDPOINT_PORT))
@@ -458,12 +464,104 @@ public final class IngressReconcilerTest {
                 .filter(selector -> "/missing-ep".equals(selector.getName()))
                 .map(SelectorData::getId)
                 .findFirst().orElseThrow();
-        IngressBackendPort expectedPort = IngressBackendPort.from(new V1ServiceBackendPort().number(BACKEND_PORT));
-        assertEquals(new IngressSelectorCache.SelectorBackend(SERVICE_A, expectedPort),
+        IngressBackendPort primaryPort = IngressBackendPort.from(new V1ServiceBackendPort().number(ENDPOINT_PORT));
+        IngressBackendPort defaultPort = IngressBackendPort.from(new V1ServiceBackendPort().number(BACKEND_PORT));
+        assertEquals(new IngressSelectorCache.SelectorBackend(SERVICE_B, primaryPort, SERVICE_A, defaultPort),
                 IngressSelectorCache.getInstance().getBackend(NAMESPACE, INGRESS_NAME, PluginEnum.DIVIDE.getName(), selectorId));
         assertThat(latestSelectorHandlesByName().get("/missing-ep"), containsString("10.0.0.31:" + BACKEND_PORT));
         assertTrue(ServiceIngressCache.getInstance().getIngressName(NAMESPACE, SERVICE_A).stream()
                 .anyMatch(relation -> relation.isSameIngress(NAMESPACE, INGRESS_NAME)));
+        assertTrue(ServiceIngressCache.getInstance().getIngressName(NAMESPACE, SERVICE_B).stream()
+                .anyMatch(relation -> relation.isSameIngress(NAMESPACE, INGRESS_NAME)));
+
+        // Once SERVICE_B gains endpoints, EndpointsReconciler self-heals the selector back to SERVICE_B.
+        mockEndpoints(SERVICE_B, "10.0.0.32", ENDPOINT_PORT);
+        SharedIndexInformer<V1Ingress> epIngressInformer = mock(SharedIndexInformer.class);
+        when(epIngressInformer.getIndexer()).thenReturn(ingressIndexer);
+        SharedIndexInformer<V1Endpoints> epEndpointsInformer = mock(SharedIndexInformer.class);
+        when(epEndpointsInformer.getIndexer()).thenReturn(endpointsIndexer);
+        new org.apache.shenyu.k8s.reconciler.EndpointsReconciler(
+                epIngressInformer, epEndpointsInformer, shenyuCacheRepository, mock(ApiClient.class))
+                .reconcile(new Request(NAMESPACE, SERVICE_B));
+        assertThat(latestSelectorHandlesByName().get("/missing-ep"), containsString("10.0.0.32:" + ENDPOINT_PORT));
+        assertThat(latestSelectorHandlesByName().get("/missing-ep"), not(containsString("10.0.0.31")));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testReconcileSameServiceMultiPortResolvesNamedTargetPortsAndTracksServiceChanges() {
+        V1Service service = new V1ServiceBuilder()
+                .withNewMetadata().withNamespace(NAMESPACE).withName(SERVICE_NAME).endMetadata()
+                .withNewSpec()
+                .withPorts(
+                        new V1ServicePortBuilder().withPort(BACKEND_PORT).withName("api").withProtocol("TCP").withTargetPort(new IntOrString(18080)).build(),
+                        new V1ServicePortBuilder().withPort(ENDPOINT_PORT).withName("grpc").withProtocol("TCP").withTargetPort(new IntOrString(19090)).build())
+                .endSpec()
+                .build();
+        when(serviceIndexer.getByKey(NAMESPACE + "/" + SERVICE_NAME)).thenReturn(service);
+        V1Endpoints endpoints = new V1EndpointsBuilder()
+                .withKind("Endpoints")
+                .withNewMetadata().withNamespace(NAMESPACE).withName(SERVICE_NAME).endMetadata()
+                .withSubsets(new V1EndpointSubsetBuilder()
+                        .withAddresses(new V1EndpointAddress().ip("10.0.0.50"))
+                        .withPorts(
+                                new CoreV1EndpointPort().port(18080).name("api").protocol("TCP"),
+                                new CoreV1EndpointPort().port(19090).name("grpc").protocol("TCP"))
+                        .build())
+                .build();
+        when(endpointsIndexer.getByKey(NAMESPACE + "/" + SERVICE_NAME)).thenReturn(endpoints);
+
+        V1IngressRule rule = new V1IngressRuleBuilder().withNewHttp().withPaths(
+                        pathToService("/api", SERVICE_NAME, BACKEND_PORT),
+                        pathToService("/grpc", SERVICE_NAME, ENDPOINT_PORT))
+                .endHttp().build();
+        mockIngressWithRule(shenyuAnnotations(new HashMap<>()), rule, null);
+
+        ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+        Map<String, String> latestHandleByPath = latestSelectorHandlesByName();
+        assertThat(latestHandleByPath.get("/api"), containsString("10.0.0.50:18080"));
+        assertThat(latestHandleByPath.get("/api"), not(containsString(":19090")));
+        assertThat(latestHandleByPath.get("/grpc"), containsString("10.0.0.50:19090"));
+        assertThat(latestHandleByPath.get("/grpc"), not(containsString(":18080")));
+
+        // Updating Service targetPorts without modifying Ingress must resolve the new targetPorts dynamically.
+        V1Service updatedService = new V1ServiceBuilder()
+                .withNewMetadata().withNamespace(NAMESPACE).withName(SERVICE_NAME).endMetadata()
+                .withNewSpec()
+                .withPorts(
+                        new V1ServicePortBuilder().withPort(BACKEND_PORT).withName("api").withProtocol("TCP").withTargetPort(new IntOrString(28080)).build(),
+                        new V1ServicePortBuilder().withPort(ENDPOINT_PORT).withName("grpc").withProtocol("TCP").withTargetPort(new IntOrString(18080)).build())
+                .endSpec()
+                .build();
+        when(serviceIndexer.getByKey(NAMESPACE + "/" + SERVICE_NAME)).thenReturn(updatedService);
+        V1Endpoints updatedEndpoints = new V1EndpointsBuilder()
+                .withKind("Endpoints")
+                .withNewMetadata().withNamespace(NAMESPACE).withName(SERVICE_NAME).endMetadata()
+                .withSubsets(new V1EndpointSubsetBuilder()
+                        .withAddresses(new V1EndpointAddress().ip("10.0.0.50"))
+                        .withPorts(
+                                new CoreV1EndpointPort().port(18080).name("grpc").protocol("TCP"),
+                                new CoreV1EndpointPort().port(28080).name("api").protocol("TCP"))
+                        .build())
+                .build();
+        when(endpointsIndexer.getByKey(NAMESPACE + "/" + SERVICE_NAME)).thenReturn(updatedEndpoints);
+
+        SharedIndexInformer<V1Ingress> epIngressInformer = mock(SharedIndexInformer.class);
+        when(epIngressInformer.getIndexer()).thenReturn(ingressIndexer);
+        SharedIndexInformer<V1Endpoints> epEndpointsInformer = mock(SharedIndexInformer.class);
+        when(epEndpointsInformer.getIndexer()).thenReturn(endpointsIndexer);
+        SharedIndexInformer<V1Service> epServiceInformer = mock(SharedIndexInformer.class);
+        when(epServiceInformer.getIndexer()).thenReturn(serviceIndexer);
+        new org.apache.shenyu.k8s.reconciler.EndpointsReconciler(
+                epIngressInformer, epEndpointsInformer, epServiceInformer, shenyuCacheRepository, mock(ApiClient.class))
+                .reconcile(new Request(NAMESPACE, SERVICE_NAME));
+
+        Map<String, String> afterServiceUpdate = latestSelectorHandlesByName();
+        assertThat(afterServiceUpdate.get("/api"), containsString("10.0.0.50:28080"));
+        assertThat(afterServiceUpdate.get("/api"), not(containsString(":18080")));
+        assertThat(afterServiceUpdate.get("/grpc"), containsString("10.0.0.50:18080"));
+        assertThat(afterServiceUpdate.get("/grpc"), not(containsString(":28080")));
     }
 
     @Test

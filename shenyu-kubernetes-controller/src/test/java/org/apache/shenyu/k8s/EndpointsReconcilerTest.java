@@ -106,7 +106,8 @@ public final class EndpointsReconcilerTest {
         mockEndpoints(namespace, serviceName, endpointPort(8001, null));
         ServiceIngressCache.getInstance().putIngressName(namespace, serviceName,
                 new ServiceIngressRelation(namespace, ingressName, backendPort(8001)));
-        IngressSelectorCache.getInstance().put(namespace, ingressName, PluginEnum.WEB_SOCKET.getName(), selectorId);
+        IngressSelectorCache.getInstance().put(namespace, ingressName, PluginEnum.WEB_SOCKET.getName(), selectorId,
+                new IngressSelectorCache.SelectorBackend(serviceName, backendPort(8001)));
         mockWebSocketSelectors(selectorId);
 
         Result result = newReconciler().reconcile(new Request(namespace, serviceName));
@@ -135,9 +136,11 @@ public final class EndpointsReconcilerTest {
         ServiceIngressCache.getInstance().putIngressName(namespace, serviceName,
                 new ServiceIngressRelation(namespace, secondIngress, backendPort(8002)));
         String firstSelectorId = "endpoint-multi-port-selector-1";
-        IngressSelectorCache.getInstance().put(namespace, firstIngress, PluginEnum.WEB_SOCKET.getName(), firstSelectorId);
+        IngressSelectorCache.getInstance().put(namespace, firstIngress, PluginEnum.WEB_SOCKET.getName(), firstSelectorId,
+                new IngressSelectorCache.SelectorBackend(serviceName, backendPort(8001)));
         String secondSelectorId = "endpoint-multi-port-selector-2";
-        IngressSelectorCache.getInstance().put(namespace, secondIngress, PluginEnum.WEB_SOCKET.getName(), secondSelectorId);
+        IngressSelectorCache.getInstance().put(namespace, secondIngress, PluginEnum.WEB_SOCKET.getName(), secondSelectorId,
+                new IngressSelectorCache.SelectorBackend(serviceName, backendPort(8002)));
         mockWebSocketSelectors(firstSelectorId, secondSelectorId);
 
         Result result = newReconciler().reconcile(new Request(namespace, serviceName));
@@ -162,7 +165,8 @@ public final class EndpointsReconcilerTest {
         mockEndpoints(namespace, serviceName, endpointPort(8001, null), endpointPort(8003, "ws"));
         ServiceIngressCache.getInstance().putIngressName(namespace, serviceName,
                 new ServiceIngressRelation(namespace, ingressName, namedBackendPort("ws")));
-        IngressSelectorCache.getInstance().put(namespace, ingressName, PluginEnum.WEB_SOCKET.getName(), selectorId);
+        IngressSelectorCache.getInstance().put(namespace, ingressName, PluginEnum.WEB_SOCKET.getName(), selectorId,
+                new IngressSelectorCache.SelectorBackend(serviceName, namedBackendPort("ws")));
         mockWebSocketSelectors(selectorId);
 
         Result result = newReconciler().reconcile(new Request(namespace, serviceName));
@@ -185,7 +189,8 @@ public final class EndpointsReconcilerTest {
         mockEndpoints(namespace, serviceName, endpointPort(8001, null), endpointPort(8002, null));
         ServiceIngressCache.getInstance().putIngressName(namespace, serviceName,
                 new ServiceIngressRelation(namespace, ingressName, backendPort(9000)));
-        IngressSelectorCache.getInstance().put(namespace, ingressName, PluginEnum.WEB_SOCKET.getName(), selectorId);
+        IngressSelectorCache.getInstance().put(namespace, ingressName, PluginEnum.WEB_SOCKET.getName(), selectorId,
+                new IngressSelectorCache.SelectorBackend(serviceName, backendPort(9000)));
         mockWebSocketSelectors(selectorId);
 
         Result result = newReconciler().reconcile(new Request(namespace, serviceName));
@@ -230,7 +235,8 @@ public final class EndpointsReconcilerTest {
 
         ServiceIngressCache.getInstance().putIngressName(namespace, serviceName,
                 new ServiceIngressRelation(namespace, ingressName, backendPort(8443)));
-        IngressSelectorCache.getInstance().put(namespace, ingressName, PluginEnum.DIVIDE.getName(), selectorId);
+        IngressSelectorCache.getInstance().put(namespace, ingressName, PluginEnum.DIVIDE.getName(), selectorId,
+                new IngressSelectorCache.SelectorBackend(serviceName, backendPort(8443)));
 
         ShenyuCacheRepository shenyuCacheRepository = mock(ShenyuCacheRepository.class);
         SelectorData selectorData = SelectorData.builder()
@@ -344,6 +350,74 @@ public final class EndpointsReconcilerTest {
         Assertions.assertTrue(updated.containsKey(selectorA));
         Assertions.assertFalse(updated.containsKey(selectorB));
         assertThat(updated.get(selectorA), containsString("\"upstreamUrl\":\"127.0.0.1:8001\""));
+    }
+
+    @Test
+    public void testFallbackSelfHealsWhenPrimaryEndpointsArriveAndIgnoresDefaultUpdatesWhenHealthy() {
+        final String namespace = "endpoint-fallback-heal-ns";
+        final String ingressName = "endpoint-fallback-heal-ingress";
+        final String primaryService = "svc-primary";
+        final String defaultService = "svc-default";
+        final String selectorId = "sel-heal";
+        registerCleanup(namespace, ingressName, PluginEnum.DIVIDE.getName(), primaryService, defaultService);
+
+        ServiceIngressCache.getInstance().putIngressName(namespace, primaryService,
+                new ServiceIngressRelation(namespace, ingressName, backendPort(8080)));
+        ServiceIngressCache.getInstance().putIngressName(namespace, defaultService,
+                new ServiceIngressRelation(namespace, ingressName, backendPort(9090)));
+        IngressSelectorCache.getInstance().put(namespace, ingressName, PluginEnum.DIVIDE.getName(), selectorId,
+                new IngressSelectorCache.SelectorBackend(primaryService, backendPort(8080), defaultService, backendPort(9090)));
+        when(shenyuCacheRepository.findSelectorDataList(PluginEnum.DIVIDE.getName()))
+                .thenReturn(List.of(selector(selectorId, PluginEnum.DIVIDE)));
+        when(shenyuCacheRepository.findSelectorDataList(PluginEnum.WEB_SOCKET.getName()))
+                .thenReturn(Collections.emptyList());
+
+        // 1. Primary has no endpoints yet; defaultBackend event refreshes selector with fallback endpoints.
+        mockEndpoints(namespace, defaultService, endpointPort(9090, null));
+        newReconciler().reconcile(new Request(namespace, defaultService));
+        assertThat(captureUpdatedHandles(1).get(selectorId), containsString("127.0.0.1:9090"));
+
+        // 2. Primary gains endpoints; primary event self-heals selector back to primary Service.
+        mockEndpoints(namespace, primaryService, endpointPort(8080, null));
+        newReconciler().reconcile(new Request(namespace, primaryService));
+        ArgumentCaptor<SelectorData> captor = ArgumentCaptor.forClass(SelectorData.class);
+        verify(shenyuCacheRepository, times(2)).saveOrUpdateSelectorData(captor.capture());
+        assertThat(captor.getAllValues().get(1).getHandle(), containsString("127.0.0.1:8080"));
+
+        // 3. Subsequent defaultBackend update must not overwrite healthy primary upstreams.
+        newReconciler().reconcile(new Request(namespace, defaultService));
+        verify(shenyuCacheRepository, times(2)).saveOrUpdateSelectorData(captor.capture());
+    }
+
+    @Test
+    public void testPrimaryLosingEndpointsFallsBackToDefaultBackend() {
+        final String namespace = "endpoint-fallback-drop-ns";
+        final String ingressName = "endpoint-fallback-drop-ingress";
+        final String primaryService = "svc-primary";
+        final String defaultService = "svc-default";
+        final String selectorId = "sel-drop";
+        registerCleanup(namespace, ingressName, PluginEnum.DIVIDE.getName(), primaryService, defaultService);
+
+        ServiceIngressCache.getInstance().putIngressName(namespace, primaryService,
+                new ServiceIngressRelation(namespace, ingressName, backendPort(8080)));
+        ServiceIngressCache.getInstance().putIngressName(namespace, defaultService,
+                new ServiceIngressRelation(namespace, ingressName, backendPort(9090)));
+        IngressSelectorCache.getInstance().put(namespace, ingressName, PluginEnum.DIVIDE.getName(), selectorId,
+                new IngressSelectorCache.SelectorBackend(primaryService, backendPort(8080), defaultService, backendPort(9090)));
+        when(shenyuCacheRepository.findSelectorDataList(PluginEnum.DIVIDE.getName()))
+                .thenReturn(List.of(selector(selectorId, PluginEnum.DIVIDE)));
+        when(shenyuCacheRepository.findSelectorDataList(PluginEnum.WEB_SOCKET.getName()))
+                .thenReturn(Collections.emptyList());
+
+        V1Endpoints emptyPrimary = new V1EndpointsBuilder().withKind("Endpoints")
+                .withNewMetadata().withNamespace(namespace).withName(primaryService).endMetadata()
+                .build();
+        when(endpointsIndexer.getByKey(namespace + "/" + primaryService)).thenReturn(emptyPrimary);
+        mockEndpoints(namespace, defaultService, endpointPort(9090, null));
+
+        newReconciler().reconcile(new Request(namespace, primaryService));
+
+        assertThat(captureUpdatedHandles(1).get(selectorId), containsString("127.0.0.1:9090"));
     }
 
     private void registerCleanup(final String namespace,

@@ -81,21 +81,42 @@ public final class IngressSelectorCacheTest {
     }
 
     @Test
-    public void testGetByServiceFiltersOwnedSelectorsAndRetainsLegacyEntries() {
+    public void testGetByServiceFiltersOwnedSelectorsAndExcludesUnboundEntries() {
         IngressBackendPort httpPort = IngressBackendPort.from(new V1ServiceBackendPort().number(PORT_HTTP));
         IngressBackendPort adminPort = IngressBackendPort.from(new V1ServiceBackendPort().number(PORT_ADMIN));
 
         cache.put(TEST_NS, TEST_INGRESS, "divide", "sel-a", new IngressSelectorCache.SelectorBackend("svc-a", httpPort));
         cache.put(TEST_NS, TEST_INGRESS, "divide", "sel-b", new IngressSelectorCache.SelectorBackend("svc-b", adminPort));
-        cache.put(TEST_NS, TEST_INGRESS, "divide", "sel-legacy");
+        cache.put(TEST_NS, TEST_INGRESS, "divide", "sel-unbound");
 
-        assertEquals(List.of("sel-a", "sel-legacy"), cache.getByService(TEST_NS, TEST_INGRESS, "divide", "svc-a"));
-        assertEquals(List.of("sel-b", "sel-legacy"), cache.getByService(TEST_NS, TEST_INGRESS, "divide", "svc-b"));
-        assertEquals(List.of("sel-legacy"), cache.getByService(TEST_NS, TEST_INGRESS, "divide", "svc-missing"));
+        assertEquals(List.of("sel-a"), cache.getByService(TEST_NS, TEST_INGRESS, "divide", "svc-a"));
+        assertEquals(List.of("sel-b"), cache.getByService(TEST_NS, TEST_INGRESS, "divide", "svc-b"));
+        assertTrue(cache.getByService(TEST_NS, TEST_INGRESS, "divide", "svc-missing").isEmpty());
         assertEquals(new IngressSelectorCache.SelectorBackend("svc-a", httpPort),
                 cache.getBackend(TEST_NS, TEST_INGRESS, "divide", "sel-a"));
-        assertNull(cache.getBackend(TEST_NS, TEST_INGRESS, "divide", "sel-legacy"));
+        assertNull(cache.getBackend(TEST_NS, TEST_INGRESS, "divide", "sel-unbound"));
         assertTrue(cache.getByService(TEST_NS, "unknown-ingress", "divide", "svc-a").isEmpty());
+    }
+
+    @Test
+    public void testGetByServiceMatchesPrimaryAndFallbackAndGetReturnsDefensiveCopies() {
+        IngressBackendPort httpPort = IngressBackendPort.from(new V1ServiceBackendPort().number(PORT_HTTP));
+        IngressBackendPort adminPort = IngressBackendPort.from(new V1ServiceBackendPort().number(PORT_ADMIN));
+        IngressSelectorCache.SelectorBackend withFallback =
+                new IngressSelectorCache.SelectorBackend("svc-primary", httpPort, "svc-default", adminPort);
+
+        List<String> afterPut = cache.put(TEST_NS, TEST_INGRESS, "divide", "sel-fb", withFallback);
+        afterPut.add("mutated");
+        List<String> snapshot = cache.get(TEST_NS, TEST_INGRESS, "divide");
+        assertEquals(List.of("sel-fb"), snapshot);
+        snapshot.clear();
+        assertEquals(List.of("sel-fb"), cache.get(TEST_NS, TEST_INGRESS, "divide"));
+
+        assertEquals(List.of("sel-fb"), cache.getByService(TEST_NS, TEST_INGRESS, "divide", "svc-primary"));
+        assertEquals(List.of("sel-fb"), cache.getByService(TEST_NS, TEST_INGRESS, "divide", "svc-default"));
+        assertTrue(cache.getByService(TEST_NS, TEST_INGRESS, "divide", "svc-other").isEmpty());
+        assertTrue(withFallback.isPrimaryService("svc-primary"));
+        assertTrue(withFallback.matchesService("svc-default"));
     }
 
     @Test

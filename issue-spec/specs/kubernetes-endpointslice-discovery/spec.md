@@ -45,7 +45,7 @@ Proposal Issues:
 #### Scenario: Default backend fallback keeps ownership and cleanup consistent
 
 - **WHEN** a path rule's named Service has no endpoints and falls back to `defaultBackend` upstreams
-- **THEN** the selector records `defaultBackend` as its owning backend and `IngressReconciler` indexes the `defaultBackend` Service so later endpoint updates refresh it and Ingress deletion cleans up its cache entries
+- **THEN** the selector retains its primary path Service ownership alongside `defaultBackend` fallback ownership, `defaultBackend` endpoint updates refresh it while the path Service has no endpoints, arrival of the path Service's endpoints self-heals the selector back to the path Service, and subsequent `defaultBackend` updates do not overwrite healthy path Service upstreams
 
 Source SPEC comments:
 - https://github.com/apache/shenyu/issues/8793#issuecomment-7283599393
