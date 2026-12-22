@@ -17,20 +17,30 @@
 
 package org.apache.shenyu.infra.zookeeper.client;
 
+import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.test.TestingServer;
+import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.infra.zookeeper.config.ZookeeperConfig;
 import org.apache.zookeeper.CreateMode;
+import org.apache.zookeeper.KeeperException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
 /**
  * Test cases for ZookeeperClient.
@@ -133,5 +143,33 @@ class ZookeeperClientTest {
         assertEquals("findById", client.getDirectly(key + "/findById"));
         assertEquals("v2", client.getDirectly(key + "/findById/v2"));
         assertEquals("save", client.getDirectly(key + "/save"));
+    }
+
+    @Test
+    void testDeleteKeepingChildrenDoesNotOverwriteAConcurrentChange() throws Exception {
+        String key = "/test/concurrent";
+        String child = key + "/findById";
+        client.createOrUpdate(key, "order", CreateMode.PERSISTENT);
+        client.createOrUpdate(child, "old", CreateMode.PERSISTENT);
+        Field field = ZookeeperClient.class.getDeclaredField("client");
+        field.setAccessible(true);
+        CuratorFramework curator = (CuratorFramework) field.get(client);
+        CuratorFramework concurrentlyChanged = mock(CuratorFramework.class, delegatesTo(curator));
+        // the children were read before the transaction is started
+        doAnswer(invocation -> {
+            curator.setData().forPath(child, "new".getBytes(StandardCharsets.UTF_8));
+            return curator.transaction();
+        }).when(concurrentlyChanged).transaction();
+
+        field.set(client, concurrentlyChanged);
+        try {
+            ShenyuException exception = assertThrows(ShenyuException.class, () -> client.deleteKeepingChildren(key));
+            assertInstanceOf(KeeperException.BadVersionException.class, exception.getCause());
+        } finally {
+            field.set(client, curator);
+        }
+
+        assertEquals("order", client.getDirectly(key));
+        assertEquals("new", client.getDirectly(child));
     }
 }
