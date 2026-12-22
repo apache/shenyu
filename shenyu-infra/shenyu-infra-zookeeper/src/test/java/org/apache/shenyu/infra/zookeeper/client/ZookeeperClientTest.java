@@ -108,4 +108,30 @@ class ZookeeperClientTest {
         assertTrue(children.contains("child1"));
         assertTrue(children.contains("child2"));
     }
+
+    @Test
+    void testDeleteKeepingChildrenOfNodeWithoutChildren() {
+        String key = "/test/leaf";
+        client.createOrUpdate(key, "value", CreateMode.PERSISTENT);
+
+        client.deleteKeepingChildren(key);
+
+        assertFalse(client.isExist(key));
+    }
+
+    @Test
+    void testDeleteKeepingChildrenOfNodeWithChildren() {
+        String key = "/test/order";
+        client.createOrUpdate(key, "order", CreateMode.PERSISTENT);
+        client.createOrUpdate(key + "/findById", "findById", CreateMode.PERSISTENT);
+        client.createOrUpdate(key + "/findById/v2", "v2", CreateMode.PERSISTENT);
+        client.createOrUpdate(key + "/save", "save", CreateMode.PERSISTENT);
+
+        client.deleteKeepingChildren(key);
+
+        assertEquals("", client.getDirectly(key));
+        assertEquals("findById", client.getDirectly(key + "/findById"));
+        assertEquals("v2", client.getDirectly(key + "/findById/v2"));
+        assertEquals("save", client.getDirectly(key + "/save"));
+    }
 }

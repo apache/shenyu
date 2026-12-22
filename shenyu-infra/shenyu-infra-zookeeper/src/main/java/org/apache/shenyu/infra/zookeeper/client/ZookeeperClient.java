@@ -22,6 +22,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.CuratorFrameworkFactory;
 import org.apache.curator.framework.api.CuratorWatcher;
+import org.apache.curator.framework.api.transaction.CuratorOp;
 import org.apache.curator.framework.state.ConnectionState;
 import org.apache.curator.framework.state.ConnectionStateListener;
 import org.apache.curator.framework.recipes.cache.ChildData;
@@ -35,10 +36,13 @@ import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.infra.zookeeper.config.ZookeeperConfig;
 import org.apache.zookeeper.CreateMode;
+import org.apache.zookeeper.KeeperException;
+import org.apache.zookeeper.data.Stat;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -256,6 +260,47 @@ public class ZookeeperClient implements AutoCloseable {
             client.delete().guaranteed().deletingChildrenIfNeeded().forPath(key);
         } catch (Exception e) {
             throw new ShenyuException(e);
+        }
+    }
+
+    /**
+     * delete a node with specific key, and keep the nodes below it.
+     *
+     * <p>ZooKeeper only deletes nodes without children. A node that has some is deleted together with them in one
+     * transaction that writes them back, under an empty node in place of the deleted one. Watchers see the deletion of
+     * the node, and the nodes below it deleted and created again.
+     *
+     * @param key zookeeper path key.
+     */
+    public void deleteKeepingChildren(final String key) {
+        try {
+            synchronized (ZookeeperClient.class) {
+                try {
+                    client.delete().guaranteed().forPath(key);
+                } catch (KeeperException.NotEmptyException e) {
+                    List<CuratorOp> deletes = new ArrayList<>();
+                    List<CuratorOp> creates = new ArrayList<>();
+                    creates.add(client.transactionOp().create().withMode(CreateMode.PERSISTENT).forPath(key, new byte[0]));
+                    collectRewriteOfChildren(key, deletes, creates);
+                    deletes.add(client.transactionOp().delete().forPath(key));
+                    deletes.addAll(creates);
+                    client.transaction().forOperations(deletes);
+                }
+            }
+        } catch (Exception e) {
+            throw new ShenyuException(e);
+        }
+    }
+
+    private void collectRewriteOfChildren(final String parent, final List<CuratorOp> deletes, final List<CuratorOp> creates) throws Exception {
+        for (String child : client.getChildren().forPath(parent)) {
+            String path = parent + "/" + child;
+            Stat stat = new Stat();
+            byte[] data = client.getData().storingStatIn(stat).forPath(path);
+            creates.add(client.transactionOp().create().withMode(CreateMode.PERSISTENT).forPath(path, data));
+            collectRewriteOfChildren(path, deletes, creates);
+            // children go first, and a node written in the meantime fails the transaction instead of losing that write
+            deletes.add(client.transactionOp().delete().withVersion(stat.getVersion()).forPath(path));
         }
     }
 
