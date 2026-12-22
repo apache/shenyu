@@ -31,6 +31,10 @@ public class IngressConfiguration {
 
     private final List<MetaData> metaDataList;
 
+    private final String backendServiceName;
+
+    private final IngressBackendPort backendPort;
+
     /**
      * constructor.
      * @param selectorData selectorData
@@ -38,9 +42,28 @@ public class IngressConfiguration {
      * @param metaDataList metaData
      */
     public IngressConfiguration(final SelectorData selectorData, final List<RuleData> ruleDataList, final List<MetaData> metaDataList) {
+        this(selectorData, ruleDataList, metaDataList, null, null);
+    }
+
+    /**
+     * Constructor carrying the owning Kubernetes Service backend metadata.
+     *
+     * @param selectorData selectorData
+     * @param ruleDataList ruleDataList
+     * @param metaDataList metaDataList
+     * @param backendServiceName owning Kubernetes Service name, may be null
+     * @param backendPort owning Kubernetes Service port, may be null
+     */
+    public IngressConfiguration(final SelectorData selectorData,
+                                final List<RuleData> ruleDataList,
+                                final List<MetaData> metaDataList,
+                                final String backendServiceName,
+                                final IngressBackendPort backendPort) {
         this.selectorData = selectorData;
         this.ruleDataList = ruleDataList;
         this.metaDataList = metaDataList;
+        this.backendServiceName = backendServiceName;
+        this.backendPort = backendPort;
     }
 
     /**
@@ -65,5 +88,23 @@ public class IngressConfiguration {
      */
     public List<MetaData> getMetaDataList() {
         return metaDataList;
+    }
+
+    /**
+     * Get the owning Kubernetes Service name.
+     *
+     * @return backend service name, or null when unspecified
+     */
+    public String getBackendServiceName() {
+        return backendServiceName;
+    }
+
+    /**
+     * Get the owning Kubernetes Service port.
+     *
+     * @return backend service port, or null when unspecified
+     */
+    public IngressBackendPort getBackendPort() {
+        return backendPort;
     }
 }

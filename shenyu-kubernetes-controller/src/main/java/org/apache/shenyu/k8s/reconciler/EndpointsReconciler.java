@@ -107,14 +107,17 @@ public class EndpointsReconciler implements Reconciler {
             return new Result(false);
         }
 
-        updateSelectors(ingressList, v1Endpoints, PluginEnum.DIVIDE.getName());
-        updateSelectors(ingressList, v1Endpoints, PluginEnum.WEB_SOCKET.getName());
+        updateSelectors(ingressList, v1Endpoints, request.getName(), PluginEnum.DIVIDE.getName());
+        updateSelectors(ingressList, v1Endpoints, request.getName(), PluginEnum.WEB_SOCKET.getName());
         LOG.info("Update selector for endpoint {}", request);
 
         return new Result(false);
     }
 
-    private void updateSelectors(final List<ServiceIngressRelation> ingressList, final V1Endpoints v1Endpoints, final String pluginName) {
+    private void updateSelectors(final List<ServiceIngressRelation> ingressList,
+                                 final V1Endpoints v1Endpoints,
+                                 final String serviceName,
+                                 final String pluginName) {
         if (!ENDPOINT_UPSTREAM_PLUGINS.contains(pluginName)) {
             return;
         }
@@ -123,39 +126,59 @@ public class EndpointsReconciler implements Reconciler {
             return;
         }
         for (ServiceIngressRelation relation : ingressList) {
-            List<String> selectorIdList = IngressSelectorCache.getInstance()
-                    .get(relation.getIngressNamespace(), relation.getIngressName(), pluginName);
-            if (CollectionUtils.isEmpty(selectorIdList)) {
+            updateIngressSelectors(relation, v1Endpoints, serviceName, pluginName, totalSelectors);
+        }
+    }
+
+    private void updateIngressSelectors(final ServiceIngressRelation relation,
+                                        final V1Endpoints v1Endpoints,
+                                        final String serviceName,
+                                        final String pluginName,
+                                        final List<SelectorData> totalSelectors) {
+        List<String> selectorIdList = IngressSelectorCache.getInstance()
+                .getByService(relation.getIngressNamespace(), relation.getIngressName(), pluginName, serviceName);
+        if (CollectionUtils.isEmpty(selectorIdList)) {
+            return;
+        }
+        // each selector keeps its own service port binding, falling back to the ingress-level relation port
+        V1Ingress ingress = ingressLister.namespace(relation.getIngressNamespace()).get(relation.getIngressName());
+        for (SelectorData selectorData : totalSelectors) {
+            if (!selectorIdList.contains(selectorData.getId())) {
                 continue;
             }
-            // each ingress selects its own service port, so the upstream handle of an ingress must
-            // be rebuilt with the endpoints of that port
-            V1Ingress ingress = ingressLister.namespace(relation.getIngressNamespace()).get(relation.getIngressName());
-            String handle = getUpstreamHandle(endpointAddresses(v1Endpoints, relation.getPort()), pluginName, ingress);
+            IngressBackendPort targetPort = resolveSelectorPort(relation, pluginName, selectorData.getId());
+            String handle = getUpstreamHandle(endpointAddresses(v1Endpoints, targetPort), pluginName, ingress);
             if (Objects.isNull(handle)) {
                 LOG.info("Cannot find endpoint addresses of the backend port {} for ingress {}/{}",
-                        relation.getPort(), relation.getIngressNamespace(), relation.getIngressName());
+                        targetPort, relation.getIngressNamespace(), relation.getIngressName());
                 continue;
             }
-            totalSelectors.forEach(selectorData -> {
-                if (selectorIdList.contains(selectorData.getId())) {
-                    SelectorData newSelectorData = SelectorData.builder().id(selectorData.getId())
-                            .pluginId(selectorData.getPluginId())
-                            .pluginName(selectorData.getPluginName())
-                            .name(selectorData.getName())
-                            .matchMode(selectorData.getMatchMode())
-                            .type(selectorData.getType())
-                            .sort(selectorData.getSort())
-                            .enabled(selectorData.getEnabled())
-                            .logged(selectorData.getLogged())
-                            .continued(selectorData.getContinued())
-                            .handle(handle)
-                            .conditionList(selectorData.getConditionList())
-                            .matchRestful(selectorData.getMatchRestful()).build();
-                    shenyuCacheRepository.saveOrUpdateSelectorData(newSelectorData);
-                }
-            });
+            shenyuCacheRepository.saveOrUpdateSelectorData(copySelectorWithHandle(selectorData, handle));
         }
+    }
+
+    private IngressBackendPort resolveSelectorPort(final ServiceIngressRelation relation,
+                                                   final String pluginName,
+                                                   final String selectorId) {
+        IngressSelectorCache.SelectorBackend backend = IngressSelectorCache.getInstance()
+                .getBackend(relation.getIngressNamespace(), relation.getIngressName(), pluginName, selectorId);
+        return Objects.nonNull(backend) ? backend.port() : relation.getPort();
+    }
+
+    private SelectorData copySelectorWithHandle(final SelectorData selectorData, final String handle) {
+        return SelectorData.builder().id(selectorData.getId())
+                .pluginId(selectorData.getPluginId())
+                .pluginName(selectorData.getPluginName())
+                .name(selectorData.getName())
+                .matchMode(selectorData.getMatchMode())
+                .type(selectorData.getType())
+                .sort(selectorData.getSort())
+                .enabled(selectorData.getEnabled())
+                .logged(selectorData.getLogged())
+                .continued(selectorData.getContinued())
+                .handle(handle)
+                .conditionList(selectorData.getConditionList())
+                .matchRestful(selectorData.getMatchRestful()).build();
     }
 
     private String getUpstreamHandle(final List<Pair<V1EndpointAddress, String>> addresses, final String pluginName, final V1Ingress ingress) {

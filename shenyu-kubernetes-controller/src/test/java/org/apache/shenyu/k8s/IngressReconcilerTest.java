@@ -29,6 +29,7 @@ import io.kubernetes.client.openapi.models.V1EndpointAddress;
 import io.kubernetes.client.openapi.models.V1EndpointSubsetBuilder;
 import io.kubernetes.client.openapi.models.V1Endpoints;
 import io.kubernetes.client.openapi.models.V1EndpointsBuilder;
+import io.kubernetes.client.openapi.models.V1HTTPIngressPath;
 import io.kubernetes.client.openapi.models.V1HTTPIngressPathBuilder;
 import io.kubernetes.client.openapi.models.V1Ingress;
 import io.kubernetes.client.openapi.models.V1IngressBackendBuilder;
@@ -37,6 +38,7 @@ import io.kubernetes.client.openapi.models.V1IngressRule;
 import io.kubernetes.client.openapi.models.V1IngressRuleBuilder;
 import io.kubernetes.client.openapi.models.V1Secret;
 import io.kubernetes.client.openapi.models.V1Service;
+import io.kubernetes.client.openapi.models.V1ServiceBackendPort;
 import org.apache.shenyu.common.config.ssl.ShenyuSniAsyncMapping;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
@@ -46,6 +48,7 @@ import org.apache.shenyu.common.enums.PluginRoleEnum;
 import org.apache.shenyu.k8s.cache.IngressCache;
 import org.apache.shenyu.k8s.cache.IngressSelectorCache;
 import org.apache.shenyu.k8s.cache.ServiceIngressCache;
+import org.apache.shenyu.k8s.common.IngressBackendPort;
 import org.apache.shenyu.k8s.common.IngressConfiguration;
 import org.apache.shenyu.k8s.common.IngressConstants;
 import org.apache.shenyu.k8s.common.ServiceIngressRelation;
@@ -54,6 +57,7 @@ import org.apache.shenyu.k8s.parser.IngressPluginDefinition;
 import org.apache.shenyu.k8s.parser.IngressParser;
 import org.apache.shenyu.k8s.reconciler.IngressReconciler;
 import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -66,6 +70,7 @@ import java.util.Map;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -97,7 +102,17 @@ public final class IngressReconcilerTest {
 
     private static final int ENDPOINT_PORT = 9090;
 
+    private static final int WS_PORT_A = 8001;
+
+    private static final int WS_PORT_B = 8002;
+
+    private static final String SERVICE_A = "reconciler-service-a";
+
+    private static final String SERVICE_B = "reconciler-service-b";
+
     private Indexer<V1Ingress> ingressIndexer;
+
+    private Indexer<V1Endpoints> endpointsIndexer;
 
     private ShenyuCacheRepository shenyuCacheRepository;
 
@@ -116,7 +131,7 @@ public final class IngressReconcilerTest {
         when(serviceInformer.getIndexer()).thenReturn(mock(Indexer.class));
 
         SharedIndexInformer<V1Endpoints> endpointsInformer = mock(SharedIndexInformer.class);
-        Indexer<V1Endpoints> endpointsIndexer = mock(Indexer.class);
+        endpointsIndexer = mock(Indexer.class);
         when(endpointsInformer.getIndexer()).thenReturn(endpointsIndexer);
         V1Endpoints endpoints = new V1EndpointsBuilder()
                 .withKind("Endpoints")
@@ -140,10 +155,22 @@ public final class IngressReconcilerTest {
         ingressReconciler = new IngressReconciler(ingressInformer, secretInformer, shenyuCacheRepository,
                 new ShenyuSniAsyncMapping(), new IngressParser(serviceInformer, endpointsInformer), mock(ApiClient.class));
 
+        clearCaches();
+    }
+
+    @AfterEach
+    public void tearDown() {
+        clearCaches();
+    }
+
+    private void clearCaches() {
         IngressCache.getInstance().remove(NAMESPACE, INGRESS_NAME);
         IngressSelectorCache.getInstance().remove(NAMESPACE, INGRESS_NAME, PluginEnum.DIVIDE.getName());
         IngressSelectorCache.getInstance().remove(NAMESPACE, INGRESS_NAME, PluginEnum.WEB_SOCKET.getName());
+        IngressSelectorCache.getInstance().remove(NAMESPACE, INGRESS_NAME, "fake");
         ServiceIngressCache.getInstance().removeAllIngressName(NAMESPACE, SERVICE_NAME);
+        ServiceIngressCache.getInstance().removeAllIngressName(NAMESPACE, SERVICE_A);
+        ServiceIngressCache.getInstance().removeAllIngressName(NAMESPACE, SERVICE_B);
     }
 
     @Test
@@ -302,6 +329,221 @@ public final class IngressReconcilerTest {
 
         verify(shenyuCacheRepository, atLeastOnce()).deleteSelectorData(eq("fake"), anyString());
         assertNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, "fake"));
+    }
+
+    @Test
+    public void testReconcileMultiServiceDivideIngressScopesSelectorsToOwningService() {
+        mockEndpoints(SERVICE_A, "10.0.0.1", BACKEND_PORT);
+        mockEndpoints(SERVICE_B, "10.0.0.2", ENDPOINT_PORT);
+        V1IngressRule rule = new V1IngressRuleBuilder().withNewHttp().withPaths(
+                        pathToService("/svc-a", SERVICE_A, BACKEND_PORT),
+                        pathToService("/svc-b", SERVICE_B, ENDPOINT_PORT))
+                .endHttp().build();
+        mockIngressWithRule(shenyuAnnotations(new HashMap<>()), rule, null);
+
+        Result result = ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+        assertEquals(new Result(false), result);
+        Map<String, String> latestHandleByPath = latestSelectorHandlesByName();
+        assertThat(latestHandleByPath.get("/svc-a"), containsString("10.0.0.1:" + BACKEND_PORT));
+        assertThat(latestHandleByPath.get("/svc-a"), not(containsString("10.0.0.2")));
+        assertThat(latestHandleByPath.get("/svc-b"), containsString("10.0.0.2:" + ENDPOINT_PORT));
+        assertThat(latestHandleByPath.get("/svc-b"), not(containsString("10.0.0.1")));
+    }
+
+    @Test
+    public void testReconcileSameServiceMultiPortDivideIngressPreservesSelectorPorts() {
+        mockEndpointsWithPorts(SERVICE_NAME, "10.0.0.5", BACKEND_PORT, ENDPOINT_PORT);
+        V1IngressRule rule = new V1IngressRuleBuilder().withNewHttp().withPaths(
+                        pathToService("/api", SERVICE_NAME, BACKEND_PORT),
+                        pathToService("/admin", SERVICE_NAME, ENDPOINT_PORT))
+                .endHttp().build();
+        mockIngressWithRule(shenyuAnnotations(new HashMap<>()), rule, null);
+
+        Result result = ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+        assertEquals(new Result(false), result);
+        Map<String, String> latestHandleByPath = latestSelectorHandlesByName();
+        assertThat(latestHandleByPath.get("/api"), containsString("10.0.0.5:" + BACKEND_PORT));
+        assertThat(latestHandleByPath.get("/api"), not(containsString(":" + ENDPOINT_PORT)));
+        assertThat(latestHandleByPath.get("/admin"), containsString("10.0.0.5:" + ENDPOINT_PORT));
+        assertThat(latestHandleByPath.get("/admin"), not(containsString(":" + BACKEND_PORT)));
+    }
+
+    @Test
+    public void testReconcileMultiServiceWebSocketIngressScopesSelectorsToOwningService() {
+        mockEndpoints(SERVICE_A, "10.0.0.11", WS_PORT_A);
+        mockEndpoints(SERVICE_B, "10.0.0.12", WS_PORT_B);
+        Map<String, String> annotations = new HashMap<>();
+        annotations.put(IngressConstants.PLUGIN_WEB_SOCKET_ENABLED, "true");
+        V1IngressRule rule = new V1IngressRuleBuilder().withNewHttp().withPaths(
+                        pathToService("/ws-a", SERVICE_A, WS_PORT_A),
+                        pathToService("/ws-b", SERVICE_B, WS_PORT_B))
+                .endHttp().build();
+        mockIngressWithRule(shenyuAnnotations(annotations), rule, null);
+
+        Result result = ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+        assertEquals(new Result(false), result);
+        Map<String, String> latestHandleByPath = latestSelectorHandlesByName();
+        assertThat(latestHandleByPath.get("/ws-a"), containsString("10.0.0.11:" + WS_PORT_A));
+        assertThat(latestHandleByPath.get("/ws-a"), not(containsString("10.0.0.12")));
+        assertThat(latestHandleByPath.get("/ws-b"), containsString("10.0.0.12:" + WS_PORT_B));
+        assertThat(latestHandleByPath.get("/ws-b"), not(containsString("10.0.0.11")));
+    }
+
+    @Test
+    public void testPathWithoutServiceBackendInheritsDefaultBackendBinding() {
+        mockEndpoints(SERVICE_A, "10.0.0.21", BACKEND_PORT);
+        mockEndpoints(SERVICE_B, "10.0.0.22", ENDPOINT_PORT);
+        V1IngressRule rule = new V1IngressRuleBuilder().withNewHttp().withPaths(
+                        new V1HTTPIngressPathBuilder()
+                                .withPath("/fallback")
+                                .withPathType("Prefix")
+                                .withNewBackend().withNewResource().withName("custom-res").withKind("Custom").endResource().endBackend()
+                                .build(),
+                        pathToService("/svc-b", SERVICE_B, ENDPOINT_PORT))
+                .endHttp().build();
+        V1Ingress ingress = new V1IngressBuilder()
+                .withNewMetadata().withName(INGRESS_NAME).withNamespace(NAMESPACE)
+                .withAnnotations(shenyuAnnotations(new HashMap<>())).withLabels(new HashMap<>()).endMetadata()
+                .withNewSpec()
+                .withDefaultBackend(new V1IngressBackendBuilder()
+                        .withNewService().withName(SERVICE_A).withNewPort().withNumber(BACKEND_PORT).endPort().endService()
+                        .build())
+                .withRules(rule)
+                .endSpec()
+                .withKind("Ingress")
+                .build();
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(ingress);
+
+        ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+        String fallbackSelectorId = savedSelectorData.stream()
+                .filter(selector -> "/fallback".equals(selector.getName()))
+                .map(SelectorData::getId)
+                .findFirst().orElseThrow();
+        IngressBackendPort expectedPort = IngressBackendPort.from(new V1ServiceBackendPort().number(BACKEND_PORT));
+        assertEquals(new IngressSelectorCache.SelectorBackend(SERVICE_A, expectedPort),
+                IngressSelectorCache.getInstance().getBackend(NAMESPACE, INGRESS_NAME, PluginEnum.DIVIDE.getName(), fallbackSelectorId));
+        Map<String, String> latestHandleByPath = latestSelectorHandlesByName();
+        assertThat(latestHandleByPath.get("/fallback"), containsString("10.0.0.21:" + BACKEND_PORT));
+        assertThat(latestHandleByPath.get("/fallback"), not(containsString("10.0.0.22")));
+        assertThat(latestHandleByPath.get("/svc-b"), containsString("10.0.0.22:" + ENDPOINT_PORT));
+        assertThat(latestHandleByPath.get("/svc-b"), not(containsString("10.0.0.21")));
+    }
+
+    @Test
+    public void testNamedServiceWithEmptyEndpointsFallingBackToDefaultBackendSharesDefaultOwnership() {
+        mockEndpoints(SERVICE_A, "10.0.0.31", BACKEND_PORT);
+        V1IngressRule rule = new V1IngressRuleBuilder().withNewHttp().withPaths(
+                        pathToService("/missing-ep", SERVICE_B, ENDPOINT_PORT))
+                .endHttp().build();
+        V1Ingress ingress = new V1IngressBuilder()
+                .withNewMetadata().withName(INGRESS_NAME).withNamespace(NAMESPACE)
+                .withAnnotations(shenyuAnnotations(new HashMap<>())).withLabels(new HashMap<>()).endMetadata()
+                .withNewSpec()
+                .withDefaultBackend(new V1IngressBackendBuilder()
+                        .withNewService().withName(SERVICE_A).withNewPort().withNumber(BACKEND_PORT).endPort().endService()
+                        .build())
+                .withRules(rule)
+                .endSpec()
+                .withKind("Ingress")
+                .build();
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(ingress);
+
+        ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+        String selectorId = savedSelectorData.stream()
+                .filter(selector -> "/missing-ep".equals(selector.getName()))
+                .map(SelectorData::getId)
+                .findFirst().orElseThrow();
+        IngressBackendPort expectedPort = IngressBackendPort.from(new V1ServiceBackendPort().number(BACKEND_PORT));
+        assertEquals(new IngressSelectorCache.SelectorBackend(SERVICE_A, expectedPort),
+                IngressSelectorCache.getInstance().getBackend(NAMESPACE, INGRESS_NAME, PluginEnum.DIVIDE.getName(), selectorId));
+        assertThat(latestSelectorHandlesByName().get("/missing-ep"), containsString("10.0.0.31:" + BACKEND_PORT));
+        assertTrue(ServiceIngressCache.getInstance().getIngressName(NAMESPACE, SERVICE_A).stream()
+                .anyMatch(relation -> relation.isSameIngress(NAMESPACE, INGRESS_NAME)));
+    }
+
+    @Test
+    public void testPathWithNullServiceNameRefreshesFromDefaultBackend() {
+        mockEndpoints(SERVICE_A, "10.0.0.41", BACKEND_PORT);
+        V1IngressRule rule = new V1IngressRuleBuilder().withNewHttp().withPaths(
+                        new V1HTTPIngressPathBuilder()
+                                .withPath("/null-name")
+                                .withPathType("Prefix")
+                                .withNewBackend().withNewService().withNewPort().withNumber(ENDPOINT_PORT).endPort().endService().endBackend()
+                                .build())
+                .endHttp().build();
+        V1Ingress ingress = new V1IngressBuilder()
+                .withNewMetadata().withName(INGRESS_NAME).withNamespace(NAMESPACE)
+                .withAnnotations(shenyuAnnotations(new HashMap<>())).withLabels(new HashMap<>()).endMetadata()
+                .withNewSpec()
+                .withDefaultBackend(new V1IngressBackendBuilder()
+                        .withNewService().withName(SERVICE_A).withNewPort().withNumber(BACKEND_PORT).endPort().endService()
+                        .build())
+                .withRules(rule)
+                .endSpec()
+                .withKind("Ingress")
+                .build();
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(ingress);
+
+        ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+        List<ServiceIngressRelation> relations = ServiceIngressCache.getInstance().getIngressName(NAMESPACE, SERVICE_A);
+        assertEquals(1, relations.size());
+        assertEquals(INGRESS_NAME, relations.get(0).getIngressName());
+        assertThat(latestSelectorHandlesByName().get("/null-name"), containsString("10.0.0.41:" + BACKEND_PORT));
+    }
+
+    private void mockIngressWithRule(final Map<String, String> annotations, final V1IngressRule rule,
+                                     final String ingressClassName) {
+        V1Ingress ingress = new V1IngressBuilder()
+                .withNewMetadata().withName(INGRESS_NAME).withNamespace(NAMESPACE)
+                .withAnnotations(annotations).withLabels(new HashMap<>()).endMetadata()
+                .withNewSpec().withRules(rule).withIngressClassName(ingressClassName).endSpec()
+                .withKind("Ingress")
+                .build();
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(ingress);
+    }
+
+    private V1HTTPIngressPath pathToService(final String path,
+                                            final String serviceName,
+                                            final int port) {
+        return new V1HTTPIngressPathBuilder()
+                .withPath(path)
+                .withPathType("Exact")
+                .withNewBackend()
+                    .withNewService().withName(serviceName).withNewPort().withNumber(port).endPort().endService()
+                .endBackend()
+                .build();
+    }
+
+    private void mockEndpoints(final String serviceName, final String ip, final int port) {
+        mockEndpointsWithPorts(serviceName, ip, port);
+    }
+
+    private void mockEndpointsWithPorts(final String serviceName, final String ip, final int... ports) {
+        V1EndpointSubsetBuilder subsetBuilder = new V1EndpointSubsetBuilder()
+                .withAddresses(new V1EndpointAddress().ip(ip));
+        for (int port : ports) {
+            subsetBuilder.addToPorts(new CoreV1EndpointPort().port(port).protocol("TCP"));
+        }
+        V1Endpoints endpoints = new V1EndpointsBuilder()
+                .withKind("Endpoints")
+                .withNewMetadata().withNamespace(NAMESPACE).withName(serviceName).endMetadata()
+                .withSubsets(subsetBuilder.build())
+                .build();
+        when(endpointsIndexer.getByKey(NAMESPACE + "/" + serviceName)).thenReturn(endpoints);
+    }
+
+    private Map<String, String> latestSelectorHandlesByName() {
+        Map<String, String> handles = new HashMap<>();
+        for (SelectorData selector : savedSelectorData) {
+            handles.put(selector.getName(), selector.getHandle());
+        }
+        return handles;
     }
 
     private Map<String, String> shenyuAnnotations(final Map<String, String> annotations) {

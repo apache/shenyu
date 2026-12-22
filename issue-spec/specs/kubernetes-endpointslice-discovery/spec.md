@@ -28,5 +28,25 @@ Proposal Issues:
 - **WHEN** `instanceId` is `null` or blank
 - **THEN** `UpstreamIdentity` equality/hashCode and `Upstream.buildSelectorKey(selectorId)` are identical to existing non-Kubernetes behavior
 
+### Requirement: Scope Kubernetes Ingress selector upstream updates by owning backend Service and port
+
+`IngressSelectorCache`, `DivideIngressParser`, `WebSocketParser`, `IngressReconciler`, and `EndpointsReconciler` MUST track per-selector owning `(serviceName, port)` metadata scoped per Ingress so an `Endpoints` update for one Kubernetes `Service` refreshes only selectors backed by that Service using each selector's recorded backend port. When a path rule falls back to `defaultBackend` upstreams, its recorded owning backend MUST stay aligned with `defaultBackend` and `IngressReconciler` MUST register `defaultBackend` Services for subsequent endpoint updates and delete cleanup. Existing `IngressSelectorCache` and `IngressConfiguration` method signatures and single-Service single-port Ingress behavior MUST remain backward-compatible.
+
+#### Scenario: Multi-Service Ingress isolates selector updates
+
+- **WHEN** an Ingress routes distinct paths to `service-a:8080` and `service-b:9090` and an `Endpoints` update arrives for `service-a`
+- **THEN** only the selector backed by `service-a` has its upstreams updated, leaving the selector backed by `service-b` unchanged
+
+#### Scenario: Same-Service multi-port Ingress preserves each selector's port
+
+- **WHEN** an Ingress routes distinct paths to `service-a:8080` and `service-a:9090` and an `Endpoints` update arrives for `service-a`
+- **THEN** each selector rebuilds its upstreams with its own recorded port (`8080` vs `9090`) rather than overwriting both with one Service-level port
+
+#### Scenario: Default backend fallback keeps ownership and cleanup consistent
+
+- **WHEN** a path rule's named Service has no endpoints and falls back to `defaultBackend` upstreams
+- **THEN** the selector records `defaultBackend` as its owning backend and `IngressReconciler` indexes the `defaultBackend` Service so later endpoint updates refresh it and Ingress deletion cleans up its cache entries
+
 Source SPEC comments:
 - https://github.com/apache/shenyu/issues/8793#issuecomment-7283599393
+- https://github.com/apache/shenyu/issues/8793#issuecomment-7959888864

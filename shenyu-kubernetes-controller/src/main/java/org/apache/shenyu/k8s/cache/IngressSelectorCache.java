@@ -18,10 +18,15 @@
 package org.apache.shenyu.k8s.cache;
 
 import com.google.common.collect.Maps;
+import org.apache.shenyu.k8s.common.IngressBackendPort;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -32,6 +37,10 @@ public final class IngressSelectorCache implements SelectorCache {
     private static final IngressSelectorCache INSTANCE = new IngressSelectorCache();
 
     private static final Map<String, List<String>> SELECTOR_MAP = Maps.newConcurrentMap();
+
+    private static final Map<String, Map<String, SelectorBackend>> SELECTOR_BACKEND_MAP = Maps.newConcurrentMap();
+
+    private static final Object LOCK = new Object();
 
     private static final AtomicLong GROWING_ID = new AtomicLong(10);
 
@@ -61,7 +70,12 @@ public final class IngressSelectorCache implements SelectorCache {
                             final String name,
                             final String pluginName,
                             final List<String> selectorIdList) {
-        return SELECTOR_MAP.put(getKey(namespace, name, pluginName), selectorIdList);
+        String key = getKey(namespace, name, pluginName);
+        synchronized (LOCK) {
+            List<String> previous = SELECTOR_MAP.put(key, selectorIdList);
+            removeStaleBackends(key, previous, selectorIdList);
+            return previous;
+        }
     }
 
     /**
@@ -77,9 +91,63 @@ public final class IngressSelectorCache implements SelectorCache {
                             final String name,
                             final String pluginName,
                             final String selectorId) {
-        List<String> selectorIdList = SELECTOR_MAP.computeIfAbsent(getKey(namespace, name, pluginName), k -> new ArrayList<>());
-        selectorIdList.add(selectorId);
-        return SELECTOR_MAP.put(getKey(namespace, name, pluginName), selectorIdList);
+        String key = getKey(namespace, name, pluginName);
+        synchronized (LOCK) {
+            List<String> selectorIdList = SELECTOR_MAP.computeIfAbsent(key, k -> new ArrayList<>());
+            selectorIdList.add(selectorId);
+            return SELECTOR_MAP.put(key, selectorIdList);
+        }
+    }
+
+    /**
+     * Put selector id by ingress together with its owning Kubernetes Service backend binding.
+     * Passing a null backend (or a backend with a null serviceName) clears any prior binding
+     * recorded for this selector under the same ingress and plugin.
+     *
+     * @param namespace ingress namespace
+     * @param name ingress name
+     * @param pluginName plugin name
+     * @param selectorId selector id
+     * @param backend owning service backend binding, may be null
+     * @return the previous selector id list
+     */
+    public List<String> put(final String namespace,
+                            final String name,
+                            final String pluginName,
+                            final String selectorId,
+                            final SelectorBackend backend) {
+        String key = getKey(namespace, name, pluginName);
+        synchronized (LOCK) {
+            if (Objects.nonNull(selectorId)) {
+                updateBackendLocked(key, selectorId, backend);
+            }
+            List<String> selectorIdList = SELECTOR_MAP.computeIfAbsent(key, k -> new ArrayList<>());
+            selectorIdList.add(selectorId);
+            return SELECTOR_MAP.put(key, selectorIdList);
+        }
+    }
+
+    /**
+     * Get the owning Kubernetes Service backend binding recorded for a selector under an ingress and plugin.
+     *
+     * @param namespace ingress namespace
+     * @param name ingress name
+     * @param pluginName plugin name
+     * @param selectorId selector id
+     * @return backend binding, or null when absent
+     */
+    public SelectorBackend getBackend(final String namespace,
+                                      final String name,
+                                      final String pluginName,
+                                      final String selectorId) {
+        if (Objects.isNull(selectorId)) {
+            return null;
+        }
+        String key = getKey(namespace, name, pluginName);
+        synchronized (LOCK) {
+            Map<String, SelectorBackend> bindings = SELECTOR_BACKEND_MAP.get(key);
+            return Objects.isNull(bindings) ? null : bindings.get(selectorId);
+        }
     }
 
     /**
@@ -92,7 +160,41 @@ public final class IngressSelectorCache implements SelectorCache {
      */
     @Override
     public List<String> get(final String namespace, final String name, final String pluginName) {
-        return SELECTOR_MAP.get(getKey(namespace, name, pluginName));
+        synchronized (LOCK) {
+            return SELECTOR_MAP.get(getKey(namespace, name, pluginName));
+        }
+    }
+
+    /**
+     * Get selector ids for an ingress that are bound to the given Service name.
+     * Selectors registered without backend metadata remain included for backward compatibility.
+     *
+     * @param namespace ingress namespace
+     * @param name ingress name
+     * @param pluginName plugin name
+     * @param serviceName Kubernetes Service name
+     * @return matching selector ids, never null
+     */
+    public List<String> getByService(final String namespace,
+                                     final String name,
+                                     final String pluginName,
+                                     final String serviceName) {
+        String key = getKey(namespace, name, pluginName);
+        synchronized (LOCK) {
+            List<String> selectorIds = SELECTOR_MAP.get(key);
+            if (Objects.isNull(selectorIds) || selectorIds.isEmpty()) {
+                return Collections.emptyList();
+            }
+            Map<String, SelectorBackend> bindings = SELECTOR_BACKEND_MAP.get(key);
+            List<String> matched = new ArrayList<>(selectorIds.size());
+            for (String selectorId : selectorIds) {
+                SelectorBackend backend = Objects.isNull(bindings) ? null : bindings.get(selectorId);
+                if (Objects.isNull(backend) || Objects.equals(serviceName, backend.serviceName())) {
+                    matched.add(selectorId);
+                }
+            }
+            return matched;
+        }
     }
 
     /**
@@ -105,7 +207,45 @@ public final class IngressSelectorCache implements SelectorCache {
      */
     @Override
     public List<String> remove(final String namespace, final String name, final String pluginName) {
-        return SELECTOR_MAP.remove(getKey(namespace, name, pluginName));
+        String key = getKey(namespace, name, pluginName);
+        synchronized (LOCK) {
+            SELECTOR_BACKEND_MAP.remove(key);
+            return SELECTOR_MAP.remove(key);
+        }
+    }
+
+    private void updateBackendLocked(final String key, final String selectorId, final SelectorBackend backend) {
+        if (Objects.nonNull(backend) && Objects.nonNull(backend.serviceName())) {
+            SELECTOR_BACKEND_MAP.computeIfAbsent(key, k -> Maps.newConcurrentMap()).put(selectorId, backend);
+            return;
+        }
+        Map<String, SelectorBackend> bindings = SELECTOR_BACKEND_MAP.get(key);
+        if (Objects.nonNull(bindings)) {
+            bindings.remove(selectorId);
+            if (bindings.isEmpty()) {
+                SELECTOR_BACKEND_MAP.remove(key);
+            }
+        }
+    }
+
+    private void removeStaleBackends(final String key, final List<String> previous, final List<String> current) {
+        if (Objects.isNull(current) || current.isEmpty()) {
+            SELECTOR_BACKEND_MAP.remove(key);
+            return;
+        }
+        Map<String, SelectorBackend> bindings = SELECTOR_BACKEND_MAP.get(key);
+        if (Objects.isNull(previous) || Objects.isNull(bindings)) {
+            return;
+        }
+        Set<String> retained = new HashSet<>(current);
+        for (String selectorId : previous) {
+            if (Objects.nonNull(selectorId) && !retained.contains(selectorId)) {
+                bindings.remove(selectorId);
+            }
+        }
+        if (bindings.isEmpty()) {
+            SELECTOR_BACKEND_MAP.remove(key);
+        }
     }
 
     /**
@@ -137,5 +277,14 @@ public final class IngressSelectorCache implements SelectorCache {
 
     private String getKey(final String namespace, final String name, final String pluginName) {
         return String.format("%s-%s-%s", namespace, name, pluginName);
+    }
+
+    /**
+     * Owning Kubernetes Service backend binding for an Ingress selector.
+     *
+     * @param serviceName Kubernetes Service name
+     * @param port selected backend Service port, may be null
+     */
+    public record SelectorBackend(String serviceName, IngressBackendPort port) {
     }
 }

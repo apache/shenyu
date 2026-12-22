@@ -39,11 +39,13 @@ import org.apache.shenyu.k8s.common.IngressBackendPort;
 import org.apache.shenyu.k8s.common.ServiceIngressRelation;
 import org.apache.shenyu.k8s.reconciler.EndpointsReconciler;
 import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -71,6 +73,14 @@ public final class EndpointsReconcilerTest {
     private Indexer<V1Endpoints> endpointsIndexer;
 
     private ShenyuCacheRepository shenyuCacheRepository;
+
+    private final List<Runnable> cleanups = new ArrayList<>();
+
+    @AfterEach
+    public void tearDown() {
+        cleanups.forEach(Runnable::run);
+        cleanups.clear();
+    }
 
     @BeforeEach
     public void init() {
@@ -244,6 +254,119 @@ public final class EndpointsReconcilerTest {
         Assertions.assertEquals(PluginEnum.DIVIDE.getName(), updatedSelector.getPluginName());
         assertThat(updatedSelector.getHandle(), containsString("\"protocol\":\"https://\""));
         assertThat(updatedSelector.getHandle(), containsString("\"upstreamUrl\":\"127.0.0.1:8443\""));
+    }
+
+    @Test
+    public void testUpdateMultiServiceDivideIngressTouchesOnlyOwningSelector() {
+        final String namespace = "endpoint-multi-svc-divide-ns";
+        final String ingressName = "endpoint-multi-svc-divide-ingress";
+        final String serviceA = "svc-a";
+        final String serviceB = "svc-b";
+        final String selectorA = "sel-svc-a";
+        final String selectorB = "sel-svc-b";
+        registerCleanup(namespace, ingressName, PluginEnum.DIVIDE.getName(), serviceA, serviceB);
+
+        mockEndpoints(namespace, serviceA, endpointPort(8080, null));
+        ServiceIngressCache.getInstance().putIngressName(namespace, serviceA,
+                new ServiceIngressRelation(namespace, ingressName, backendPort(8080)));
+        IngressSelectorCache.getInstance().put(namespace, ingressName, PluginEnum.DIVIDE.getName(), selectorA,
+                new IngressSelectorCache.SelectorBackend(serviceA, backendPort(8080)));
+        IngressSelectorCache.getInstance().put(namespace, ingressName, PluginEnum.DIVIDE.getName(), selectorB,
+                new IngressSelectorCache.SelectorBackend(serviceB, backendPort(9090)));
+        when(shenyuCacheRepository.findSelectorDataList(PluginEnum.DIVIDE.getName()))
+                .thenReturn(List.of(selector(selectorA, PluginEnum.DIVIDE), selector(selectorB, PluginEnum.DIVIDE)));
+        when(shenyuCacheRepository.findSelectorDataList(PluginEnum.WEB_SOCKET.getName()))
+                .thenReturn(Collections.emptyList());
+
+        Result result = newReconciler().reconcile(new Request(namespace, serviceA));
+
+        Assertions.assertEquals(new Result(false), result);
+        Map<String, String> updated = captureUpdatedHandles(1);
+        Assertions.assertTrue(updated.containsKey(selectorA));
+        Assertions.assertFalse(updated.containsKey(selectorB));
+        assertThat(updated.get(selectorA), containsString("\"upstreamUrl\":\"127.0.0.1:8080\""));
+    }
+
+    @Test
+    public void testUpdateSameServiceMultiPortDivideSelectorsKeepOwnPorts() {
+        final String namespace = "endpoint-multi-port-divide-ns";
+        final String ingressName = "endpoint-multi-port-divide-ingress";
+        final String serviceName = "shared-svc";
+        final String apiSelector = "sel-api";
+        final String adminSelector = "sel-admin";
+        registerCleanup(namespace, ingressName, PluginEnum.DIVIDE.getName(), serviceName);
+
+        mockEndpoints(namespace, serviceName, endpointPort(8080, null), endpointPort(9090, null));
+        ServiceIngressCache.getInstance().putIngressName(namespace, serviceName,
+                new ServiceIngressRelation(namespace, ingressName, backendPort(8080)));
+        IngressSelectorCache.getInstance().put(namespace, ingressName, PluginEnum.DIVIDE.getName(), apiSelector,
+                new IngressSelectorCache.SelectorBackend(serviceName, backendPort(8080)));
+        IngressSelectorCache.getInstance().put(namespace, ingressName, PluginEnum.DIVIDE.getName(), adminSelector,
+                new IngressSelectorCache.SelectorBackend(serviceName, backendPort(9090)));
+        when(shenyuCacheRepository.findSelectorDataList(PluginEnum.DIVIDE.getName()))
+                .thenReturn(List.of(selector(apiSelector, PluginEnum.DIVIDE), selector(adminSelector, PluginEnum.DIVIDE)));
+        when(shenyuCacheRepository.findSelectorDataList(PluginEnum.WEB_SOCKET.getName()))
+                .thenReturn(Collections.emptyList());
+
+        Result result = newReconciler().reconcile(new Request(namespace, serviceName));
+
+        Assertions.assertEquals(new Result(false), result);
+        Map<String, String> updated = captureUpdatedHandles(2);
+        assertThat(updated.get(apiSelector), containsString("\"upstreamUrl\":\"127.0.0.1:8080\""));
+        assertThat(updated.get(apiSelector), not(containsString(":9090")));
+        assertThat(updated.get(adminSelector), containsString("\"upstreamUrl\":\"127.0.0.1:9090\""));
+        assertThat(updated.get(adminSelector), not(containsString(":8080")));
+    }
+
+    @Test
+    public void testUpdateMultiServiceWebSocketIngressTouchesOnlyOwningSelector() {
+        final String namespace = "endpoint-multi-svc-ws-ns";
+        final String ingressName = "endpoint-multi-svc-ws-ingress";
+        final String wsServiceA = "ws-a";
+        final String wsServiceB = "ws-b";
+        final String selectorA = "sel-ws-a";
+        final String selectorB = "sel-ws-b";
+        registerCleanup(namespace, ingressName, PluginEnum.WEB_SOCKET.getName(), wsServiceA, wsServiceB);
+
+        mockEndpoints(namespace, wsServiceA, endpointPort(8001, null));
+        ServiceIngressCache.getInstance().putIngressName(namespace, wsServiceA,
+                new ServiceIngressRelation(namespace, ingressName, backendPort(8001)));
+        IngressSelectorCache.getInstance().put(namespace, ingressName, PluginEnum.WEB_SOCKET.getName(), selectorA,
+                new IngressSelectorCache.SelectorBackend(wsServiceA, backendPort(8001)));
+        IngressSelectorCache.getInstance().put(namespace, ingressName, PluginEnum.WEB_SOCKET.getName(), selectorB,
+                new IngressSelectorCache.SelectorBackend(wsServiceB, backendPort(8002)));
+        mockWebSocketSelectors(selectorA, selectorB);
+
+        Result result = newReconciler().reconcile(new Request(namespace, wsServiceA));
+
+        Assertions.assertEquals(new Result(false), result);
+        Map<String, String> updated = captureUpdatedHandles(1);
+        Assertions.assertTrue(updated.containsKey(selectorA));
+        Assertions.assertFalse(updated.containsKey(selectorB));
+        assertThat(updated.get(selectorA), containsString("\"upstreamUrl\":\"127.0.0.1:8001\""));
+    }
+
+    private void registerCleanup(final String namespace,
+                                 final String ingressName,
+                                 final String pluginName,
+                                 final String... serviceNames) {
+        cleanups.add(() -> {
+            IngressSelectorCache.getInstance().remove(namespace, ingressName, pluginName);
+            for (String serviceName : serviceNames) {
+                ServiceIngressCache.getInstance().removeAllIngressName(namespace, serviceName);
+            }
+        });
+    }
+
+    private SelectorData selector(final String selectorId, final PluginEnum pluginEnum) {
+        return SelectorData.builder()
+                .id(selectorId)
+                .pluginId(String.valueOf(pluginEnum.getCode()))
+                .pluginName(pluginEnum.getName())
+                .name("/**")
+                .handle("[]")
+                .enabled(true)
+                .build();
     }
 
     private EndpointsReconciler newReconciler() {
