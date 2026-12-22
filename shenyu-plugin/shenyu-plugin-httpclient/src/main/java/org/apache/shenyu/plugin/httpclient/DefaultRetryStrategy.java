@@ -162,7 +162,7 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
         final Upstream initial = owner.current();
         return primary.doFinally(signal -> {
             if (signal != SignalType.ON_COMPLETE) {
-                owner.release(initial);
+                owner.release(initial, signal);
             }
         });
     }
@@ -205,7 +205,7 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             // reaching a resend means the previous attempt failed; release that attempt before
             // selecting and reserving the next one. The release is idempotent with the failure
             // callback that may run just after this method starts (#8158).
-            owner.releaseCurrent();
+            owner.releaseCurrent(SignalType.ON_ERROR);
         }
         SharedHttpRequestDeadline shared = exchange.getAttribute(SharedHttpRequestDeadline.ATTRIBUTE);
         if (Objects.nonNull(shared) && shared.expired()) {
@@ -226,6 +226,7 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             return Mono.error(new ShenyuException("CANNOT_FIND_HEALTHY_UPSTREAM_URL_AFTER_FAILOVER"));
         }
         final boolean ownerPresent = Objects.nonNull(owner);
+        final long attemptStartMillis = System.currentTimeMillis();
         boolean reserved = false;
         try {
             if (LoadBalanceEnum.LEAST_ACTIVITY.getName().equals(loadBalance)) {
@@ -259,21 +260,32 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
                     if (signal != SignalType.ON_COMPLETE) {
                         // identity CAS: an immediate resend may already have moved ownership to the
                         // next attempt, and this callback must never release that newer target
-                        owner.release(upstream);
+                        owner.release(upstream, signal);
                     }
                 });
             } else if (reserved) {
                 // no Divide attempt owner (non-Divide caller): keep the previous accounting
-                retryResponse = retryResponse.doFinally(signal -> upstream.getInflight().decrementAndGet());
+                retryResponse = retryResponse.doFinally(signal ->
+                        releaseUnownedRetryAttempt(upstream, loadBalance, exchange, attemptStartMillis, signal));
             }
             return circuitBreaker.trackOutcome(retryResponse, breakerKey);
         } catch (RuntimeException ex) {
             if (ownerPresent) {
-                owner.release(upstream);
+                owner.release(upstream, SignalType.ON_ERROR);
             } else if (reserved) {
-                upstream.getInflight().decrementAndGet();
+                releaseUnownedRetryAttempt(upstream, loadBalance, exchange, attemptStartMillis, SignalType.ON_ERROR);
             }
             throw ex;
+        }
+    }
+
+    private void releaseUnownedRetryAttempt(final Upstream upstream, final String loadBalance,
+                                            final ServerWebExchange exchange, final long attemptStartMillis,
+                                            final SignalType signal) {
+        if (LoadBalanceEnum.ADAPTIVE.getName().equals(loadBalance)) {
+            UpstreamAttemptOwner.releaseAdaptive(upstream, exchange, System.currentTimeMillis() - attemptStartMillis, signal);
+        } else {
+            upstream.getInflight().decrementAndGet();
         }
     }
 

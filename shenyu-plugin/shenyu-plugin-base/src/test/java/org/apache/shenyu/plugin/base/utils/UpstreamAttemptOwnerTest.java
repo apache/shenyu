@@ -18,7 +18,14 @@
 package org.apache.shenyu.plugin.base.utils;
 
 import org.apache.shenyu.loadbalancer.entity.Upstream;
+import org.apache.shenyu.loadbalancer.spi.AdaptiveLoadBalancer;
+import org.apache.shenyu.loadbalancer.spi.AdaptiveOutcome;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.server.reactive.ServerHttpResponse;
+import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.SignalType;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -29,6 +36,13 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.when;
 
 /**
  * Tests inflight reservation ownership across initial and retry attempts.
@@ -119,6 +133,66 @@ class UpstreamAttemptOwnerTest {
         assertFalse(owner.release(retry));
 
         assertEquals(List.of(initial, retry), released);
+    }
+
+    @Test
+    void testSignalAwareReleaserReceivesSignalAndElapsedOnRelease() {
+        final List<String> events = new ArrayList<>();
+        final UpstreamAttemptOwner signalOwner = new UpstreamAttemptOwner((target, signalType, elapsedMillis) -> {
+            assertTrue(elapsedMillis >= 0L);
+            events.add(target.getUrl() + ":" + signalType.name());
+        });
+        final Upstream initial = upstream("initial.test:8080");
+        final Upstream retry = upstream("retry.test:8081");
+
+        signalOwner.move(initial);
+        assertTrue(signalOwner.release(initial, SignalType.ON_ERROR));
+        assertFalse(signalOwner.release(initial, SignalType.CANCEL));
+
+        signalOwner.move(retry);
+        signalOwner.releaseCurrent(SignalType.ON_COMPLETE);
+
+        assertEquals(List.of("initial.test:8080:ON_ERROR", "retry.test:8081:ON_COMPLETE"), events);
+    }
+
+    @Test
+    void testReleaseAdaptiveClassifiesOutcomesAndSkipsCancelFeedback() {
+        final Upstream target = upstream("adaptive.test:8080");
+        final ServerWebExchange exchange = mock(ServerWebExchange.class);
+        final ServerHttpResponse response = mock(ServerHttpResponse.class);
+        when(exchange.getResponse()).thenReturn(response);
+
+        try (MockedStatic<AdaptiveLoadBalancer> adaptive = mockStatic(AdaptiveLoadBalancer.class)) {
+            target.getInflight().set(1L);
+            UpstreamAttemptOwner.releaseAdaptive(target, exchange, 12L, SignalType.CANCEL);
+            assertEquals(0L, target.getInflight().get());
+            adaptive.verifyNoInteractions();
+
+            target.getInflight().set(1L);
+            UpstreamAttemptOwner.releaseAdaptive(target, exchange, 15L, SignalType.ON_ERROR);
+            assertEquals(0L, target.getInflight().get());
+            adaptive.verify(() -> AdaptiveLoadBalancer.feedback(target, 15L, AdaptiveOutcome.TRANSPORT_ERROR));
+
+            when(response.getStatusCode()).thenReturn(HttpStatus.BAD_GATEWAY);
+            target.getInflight().set(1L);
+            UpstreamAttemptOwner.releaseAdaptive(target, exchange, 18L, SignalType.ON_COMPLETE);
+            assertEquals(0L, target.getInflight().get());
+            adaptive.verify(() -> AdaptiveLoadBalancer.feedback(target, 18L, AdaptiveOutcome.SERVER_ERROR));
+
+            when(response.getStatusCode()).thenReturn(HttpStatus.BAD_REQUEST);
+            target.getInflight().set(1L);
+            UpstreamAttemptOwner.releaseAdaptive(target, exchange, 20L, SignalType.ON_COMPLETE);
+            assertEquals(0L, target.getInflight().get());
+            adaptive.verify(() -> AdaptiveLoadBalancer.feedback(target, 20L, AdaptiveOutcome.CLIENT_ERROR));
+
+            when(response.getStatusCode()).thenReturn(HttpStatus.OK);
+            target.getInflight().set(1L);
+            UpstreamAttemptOwner.releaseAdaptive(target, exchange, 22L, SignalType.ON_COMPLETE);
+            assertEquals(0L, target.getInflight().get());
+            adaptive.verify(() -> AdaptiveLoadBalancer.feedback(target, 22L, AdaptiveOutcome.SUCCESS));
+            adaptive.verify(() -> AdaptiveLoadBalancer.feedback(eq(target), anyLong(), eq(AdaptiveOutcome.SUCCESS)));
+            adaptive.verify(() -> AdaptiveLoadBalancer.feedback(eq(target), eq(12L), any()), never());
+        }
     }
 
     private static Upstream upstream(final String url) {

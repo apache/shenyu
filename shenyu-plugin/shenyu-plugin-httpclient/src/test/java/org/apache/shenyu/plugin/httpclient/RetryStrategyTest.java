@@ -22,6 +22,8 @@ import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.enums.RetryEnum;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
+import org.apache.shenyu.loadbalancer.spi.AdaptiveLoadBalancer;
+import org.apache.shenyu.loadbalancer.spi.AdaptiveOutcome;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.base.circuitbreaker.ShenyuLocalRejectException;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
@@ -42,8 +44,10 @@ import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
+import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 import reactor.test.StepVerifier;
 import reactor.test.scheduler.VirtualTimeScheduler;
 
@@ -69,6 +73,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -669,6 +674,129 @@ public class RetryStrategyTest {
             UpstreamCircuitBreaker.getInstance().reset(UpstreamCircuitBreaker.buildKey("selector-adaptive-retry-sync", onlyStandby));
         }
         assertEquals(baseline, onlyStandby.getInflight().get());
+    }
+
+    @Test
+    void testFailoverUnownedAdaptiveRecordsStandbyFeedbackOnSuccessAndFailure() {
+        final AbstractHttpClientPlugin<String> plugin = mock(AbstractHttpClientPlugin.class);
+        final Upstream failed = Upstream.builder().url("adaptive-unowned-primary:8080").build();
+        final Upstream standby = Upstream.builder().protocol("http://").url("adaptive-unowned-standby:8081").build();
+        final UpstreamCacheManager cacheManager = mock(UpstreamCacheManager.class);
+        when(cacheManager.findUpstreamListBySelectorId("selector-adaptive-unowned-fb")).thenReturn(Arrays.asList(failed, standby));
+
+        final ServerWebExchange successExchange = createFailoverExchange("http://adaptive-unowned-primary:8080/test?mode=retry");
+        successExchange.getAttributes().put(Constants.LOAD_BALANCE, "adaptive");
+        successExchange.getAttributes().put(Constants.DIVIDE_SELECTOR_ID, "selector-adaptive-unowned-fb");
+        when(plugin.getCachedRequestBody(successExchange)).thenReturn(Flux.empty());
+        when(plugin.doRequest(eq(successExchange), eq("GET"), any(URI.class), any())).thenAnswer(invocation -> {
+            successExchange.getResponse().setStatusCode(HttpStatus.OK);
+            return Mono.just("ok");
+        });
+
+        final ServerWebExchange failExchange = createFailoverExchange("http://adaptive-unowned-primary:8080/test?mode=retry");
+        failExchange.getAttributes().put(Constants.LOAD_BALANCE, "adaptive");
+        failExchange.getAttributes().put(Constants.DIVIDE_SELECTOR_ID, "selector-adaptive-unowned-fb");
+        when(plugin.getCachedRequestBody(failExchange)).thenReturn(Flux.empty());
+        when(plugin.doRequest(eq(failExchange), eq("GET"), any(URI.class), any())).thenReturn(Mono.error(new TimeoutException("standby failed")));
+
+        final long baseline = standby.getInflight().get();
+        try (MockedStatic<UpstreamCacheManager> cacheMock = mockStatic(UpstreamCacheManager.class);
+             MockedStatic<AdaptiveLoadBalancer> adaptive = mockStatic(AdaptiveLoadBalancer.class)) {
+            cacheMock.when(UpstreamCacheManager::getInstance).thenReturn(cacheManager);
+            StepVerifier.create(new DefaultRetryStrategy<>(plugin).execute(Mono.error(new TimeoutException("initial failed")),
+                            successExchange, Duration.ofSeconds(5), 1))
+                    .expectNext("ok")
+                    .verifyComplete();
+            assertEquals(baseline, standby.getInflight().get());
+            adaptive.verify(() -> AdaptiveLoadBalancer.feedback(eq(standby), anyLong(), eq(AdaptiveOutcome.SUCCESS)));
+
+            StepVerifier.create(new DefaultRetryStrategy<>(plugin).execute(Mono.error(new TimeoutException("initial failed")),
+                            failExchange, Duration.ofSeconds(5), 1))
+                    .expectErrorSatisfies(error -> {
+                        assertInstanceOf(ResponseStatusException.class, error);
+                        assertEquals(HttpStatus.GATEWAY_TIMEOUT, ((ResponseStatusException) error).getStatusCode());
+                    })
+                    .verify();
+            assertEquals(baseline, standby.getInflight().get());
+            adaptive.verify(() -> AdaptiveLoadBalancer.feedback(eq(standby), anyLong(), eq(AdaptiveOutcome.TRANSPORT_ERROR)));
+        } finally {
+            UpstreamCircuitBreaker.getInstance().reset(UpstreamCircuitBreaker.buildKey("selector-adaptive-unowned-fb", standby));
+        }
+    }
+
+    @Test
+    void testFailoverUnownedAdaptiveSkipsFeedbackOnCancellation() {
+        final AbstractHttpClientPlugin<String> plugin = mock(AbstractHttpClientPlugin.class);
+        final ServerWebExchange exchange = createFailoverExchange("http://adaptive-unowned-cancel:8080/test?mode=retry");
+        exchange.getAttributes().put(Constants.LOAD_BALANCE, "adaptive");
+        exchange.getAttributes().put(Constants.DIVIDE_SELECTOR_ID, "selector-adaptive-unowned-cancel");
+        final Upstream failed = Upstream.builder().url("adaptive-unowned-cancel:8080").build();
+        final Upstream standby = Upstream.builder().protocol("http://").url("adaptive-unowned-cancel-standby:8081").build();
+        final UpstreamCacheManager cacheManager = mock(UpstreamCacheManager.class);
+        when(cacheManager.findUpstreamListBySelectorId("selector-adaptive-unowned-cancel")).thenReturn(Arrays.asList(failed, standby));
+        when(plugin.getCachedRequestBody(exchange)).thenReturn(Flux.empty());
+        final AtomicBoolean standbyStarted = new AtomicBoolean(false);
+        final AtomicLong standbyInflightWhileActive = new AtomicLong(-1L);
+        when(plugin.doRequest(eq(exchange), eq("GET"), any(URI.class), any())).thenReturn(Mono.defer(() -> {
+            standbyStarted.set(true);
+            standbyInflightWhileActive.set(standby.getInflight().get());
+            return Mono.never();
+        }));
+        final long baseline = standby.getInflight().get();
+
+        try (MockedStatic<UpstreamCacheManager> cacheMock = mockStatic(UpstreamCacheManager.class);
+             MockedStatic<AdaptiveLoadBalancer> adaptive = mockStatic(AdaptiveLoadBalancer.class)) {
+            cacheMock.when(UpstreamCacheManager::getInstance).thenReturn(cacheManager);
+            final Disposable subscription = new DefaultRetryStrategy<>(plugin)
+                    .execute(Mono.error(new TimeoutException("initial failed")), exchange, Duration.ofSeconds(5), 1)
+                    .subscribe();
+            assertTrue(standbyStarted.get());
+            assertEquals(baseline + 1, standbyInflightWhileActive.get());
+            subscription.dispose();
+            assertEquals(baseline, standby.getInflight().get());
+            adaptive.verifyNoInteractions();
+        } finally {
+            UpstreamCircuitBreaker.getInstance().reset(UpstreamCircuitBreaker.buildKey("selector-adaptive-unowned-cancel", standby));
+        }
+    }
+
+    @Test
+    void testFailoverWithSignalAwareOwnerAttributesInitialFailureBeforeStandby() {
+        final AbstractHttpClientPlugin<String> plugin = mock(AbstractHttpClientPlugin.class);
+        final ServerWebExchange exchange = createFailoverExchange("http://adaptive-owned-primary:8080/test?mode=retry");
+        exchange.getAttributes().put(Constants.LOAD_BALANCE, "adaptive");
+        exchange.getAttributes().put(Constants.DIVIDE_SELECTOR_ID, "selector-adaptive-owned");
+        final Upstream initial = Upstream.builder().url("adaptive-owned-primary:8080").build();
+        final Upstream standby = Upstream.builder().protocol("http://").url("adaptive-owned-standby:8081").build();
+        final List<String> releasedEvents = new ArrayList<>();
+        final UpstreamAttemptOwner signalOwner = new UpstreamAttemptOwner((target, signal, elapsed) ->
+                releasedEvents.add(target.getUrl() + ":" + signal.name()));
+        signalOwner.move(initial);
+        exchange.getAttributes().put(UpstreamAttemptOwner.ATTRIBUTE, signalOwner);
+
+        final UpstreamCacheManager cacheManager = mock(UpstreamCacheManager.class);
+        when(cacheManager.findUpstreamListBySelectorId("selector-adaptive-owned")).thenReturn(Arrays.asList(initial, standby));
+        when(plugin.getCachedRequestBody(exchange)).thenReturn(Flux.empty());
+        final List<String> releasesBeforeStandby = new ArrayList<>();
+        when(plugin.doRequest(eq(exchange), eq("GET"), any(URI.class), any())).thenReturn(Mono.defer(() -> {
+            releasesBeforeStandby.addAll(releasedEvents);
+            return Mono.just("ok");
+        }));
+
+        try (MockedStatic<UpstreamCacheManager> cacheMock = mockStatic(UpstreamCacheManager.class)) {
+            cacheMock.when(UpstreamCacheManager::getInstance).thenReturn(cacheManager);
+            StepVerifier.create(new DefaultRetryStrategy<>(plugin).execute(Mono.error(new TimeoutException("initial failed")),
+                            exchange, Duration.ofSeconds(5), 1))
+                    .expectNext("ok")
+                    .verifyComplete();
+            assertEquals(List.of("adaptive-owned-primary:8080:ON_ERROR"), releasesBeforeStandby);
+            assertSame(standby, signalOwner.current());
+            signalOwner.releaseCurrent(SignalType.ON_COMPLETE);
+            assertEquals(List.of("adaptive-owned-primary:8080:ON_ERROR", "adaptive-owned-standby:8081:ON_COMPLETE"),
+                    releasedEvents);
+        } finally {
+            UpstreamCircuitBreaker.getInstance().reset(UpstreamCircuitBreaker.buildKey("selector-adaptive-owned", standby));
+        }
     }
 
     @Test
