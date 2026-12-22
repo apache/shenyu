@@ -27,8 +27,15 @@ import java.util.Objects;
  *
  * <p>The index is a derived view of the selector list, so the two must never be
  * published separately. A reader that saw a new index with the old selector list, or
- * the old index with the new list, would be given a wrong answer. Both views live in
- * this one immutable object, so they always agree.
+ * the old index with the new list, would be given a wrong answer. The list lives in
+ * this one immutable object and the index is derived from that list, so the two
+ * always agree by construction.
+ *
+ * <p>The index is built on demand rather than at publication time. A gateway that
+ * does not use the index never asks for it, and pays nothing for it; a gateway that
+ * uses it builds it once per configuration change, on the first request that needs
+ * it. Building it on the request path keeps the cost away from the configuration
+ * write path, which every gateway runs whether it uses the index or not.
  */
 public final class SelectorSnapshot {
 
@@ -38,24 +45,24 @@ public final class SelectorSnapshot {
     private final List<SelectorData> selectors;
 
     /**
-     * The index built from {@link #selectors}.
+     * The index built from {@link #selectors}, or {@code null} until it is built.
      */
-    private final SelectorIndex index;
+    private volatile SelectorIndex index;
 
-    private SelectorSnapshot(final List<SelectorData> selectors, final SelectorIndex index) {
+    private SelectorSnapshot(final List<SelectorData> selectors) {
         this.selectors = selectors;
-        this.index = index;
     }
 
     /**
-     * A snapshot of a plugin's selectors and the index built from them.
+     * A snapshot of a plugin's selectors. The index is built when it is first asked
+     * for.
      *
      * @param selectors the plugin's selectors
      * @return the snapshot
      */
     public static SelectorSnapshot of(final List<SelectorData> selectors) {
         final List<SelectorData> safe = Objects.isNull(selectors) ? List.of() : selectors;
-        return new SelectorSnapshot(safe, SelectorIndex.build(safe));
+        return new SelectorSnapshot(safe);
     }
 
     /**
@@ -70,9 +77,35 @@ public final class SelectorSnapshot {
     /**
      * The index built from the selectors.
      *
+     * <p>The index is built on the first call and kept. It is a pure function of the
+     * selector list, so two builds of the same list are equivalent, and a concurrent
+     * second build is harmless.
+     *
      * @return the index
      */
     public SelectorIndex getIndex() {
-        return index;
+        SelectorIndex current = index;
+        if (Objects.isNull(current)) {
+            synchronized (this) {
+                current = index;
+                if (Objects.isNull(current)) {
+                    current = SelectorIndex.build(selectors);
+                    index = current;
+                }
+            }
+        }
+        return current;
+    }
+
+    /**
+     * Whether the index has been built.
+     *
+     * <p>This is what makes the default-off deployment free: a gateway that does not
+     * use the index never asks for it, so it is never built.
+     *
+     * @return {@code true} when the index has been built
+     */
+    public boolean isIndexBuilt() {
+        return Objects.nonNull(index);
     }
 }

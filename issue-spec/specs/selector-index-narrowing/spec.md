@@ -67,6 +67,15 @@ The index MUST be rebuilt atomically with the configuration snapshot it was buil
 There MUST be no per-request key invalidation, because the index stores no
 request-derived state.
 
+The index MUST NOT be built while the feature is disabled. A gateway that does not use
+the index MUST pay nothing for it, neither on the configuration write path nor on the
+request path. The index MAY be built on first use instead of at publication time, so
+that the cost is paid only by a gateway that uses it.
+
+A write MUST compute the new selector list and build the snapshot from it BEFORE it
+changes the shared selector list. A failure while the snapshot is built MUST therefore
+leave the published list and the published snapshot describing the same configuration.
+
 The configuration writes MUST be serialized, so that the state a writer publishes
 always describes the list it published with it. Two writers that interleave their
 read-update-publish sequence would otherwise let the later publisher carry a state
@@ -77,6 +86,11 @@ behind the selector list, and another writer's snapshot would be dropped entirel
 
 - **WHEN** a configuration change publishes a new selector list and its index while a request reads the plugin's selectors
 - **THEN** the request observes either the previous list with the previous index, or the new list with the new index, and never a list paired with an index built from another list
+
+#### Scenario: A disabled index costs nothing
+
+- **WHEN** the feature is disabled and a configuration change publishes selectors
+- **THEN** no index is built for the plugin, and the publication does not pay the cost of building one
 
 #### Scenario: Concurrent writers do not lose an update
 
@@ -139,6 +153,11 @@ route differently from the unindexed path.
 - **WHEN** a selector constrains the keying parameter with an operator other than equality
 - **THEN** that selector is not bucketed on that parameter
 
+#### Scenario: A condition without a usable configured value does not key a bucket
+
+- **WHEN** a selector's equality condition carries a null or blank configured value
+- **THEN** that selector is not bucketed, and building the index does not fail
+
 ### Requirement: The request value keys the bucket exactly as the judge reads it
 
 The bucket key MUST be the request's value for the keying parameter, read the way the
@@ -151,6 +170,10 @@ judge compares against.
 The keying parameter MUST be the header or query parameter whose equality condition
 carries the most selectors of the plugin. When no parameter qualifies, the index MUST
 not narrow anything and every selector MUST remain a candidate.
+
+Selecting the keying parameter MUST NOT cost more than a linear pass over the plugin's
+selectors. A plugin with a few thousand selectors MUST NOT pay a quadratic number of
+comparisons to publish one configuration change.
 
 #### Scenario: A padded request value does not match
 
@@ -216,6 +239,12 @@ An unknown keying value MUST reach only the selectors that are not bucketed. The
 MUST NOT grow with the number of distinct request values it has seen, and MUST NOT
 write anything on a miss.
 
+The index stores no request-derived state at all: it is derived from the configuration
+snapshot and rebuilt with it, so it has no key cardinality to bound and no per-request
+key invalidation. A request allocates the lightweight view that carries the bucket and
+the general list, and nothing else: it stores no per-request state and allocates no
+merged collection.
+
 #### Scenario: An unknown value reaches only the non-bucketed selectors
 
 - **WHEN** a request carries a keying value that no selector configures
@@ -224,7 +253,7 @@ write anything on a miss.
 #### Scenario: Hostile traffic does not grow the index
 
 - **WHEN** many requests carry distinct keying values that no selector configures
-- **THEN** the index's bucket count is unchanged and the gateway allocates nothing per request for them
+- **THEN** the index's bucket count is unchanged and the gateway allocates no per-request state for them
 
 ## Out of scope
 

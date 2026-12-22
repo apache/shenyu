@@ -61,8 +61,10 @@ traffic cannot grow the structure.
 
 JMH 1.37, average time, microseconds per operation. Run: `-f 2 -wi 3 -i 8 -r 1s -w 1s`.
 Machine: Windows 11 Home China, OpenJDK 17.0.12, CPU load ~22% at start, no other
-workload. Raw numbers in `run-wired.json`, raw log in `run-wired.log`, formatted tables
-in `final-tables.md`.
+workload. The formatted tables are in `final-tables.md`. The raw JMH output of the run
+these tables come from is attached to https://github.com/apache/shenyu/issues/9283 , and
+is not carried in this repository: it is a dump of one machine's runs, and it would go
+stale.
 
 ### Mixed scenario, known tenant (X-Tenant: tenant-0)
 
@@ -155,17 +157,19 @@ not the summary table. All three were applied to this run.
 
 ### Rejected readings
 
-`rejected-pathonly-contaminated.json` / `.log` — an earlier path-only run in which the
-linear side read **257362.016 ± 940913.158 µs** at 50 and 500 tenants, against 312 µs at
-200 tenants. An error bar six orders of magnitude wider than the value is not a
-measurement, and the value does not grow monotonically. It is kept under `rejected-*` so
-it cannot be mistaken for evidence.
+Three earlier runs were discarded rather than reported, and their raw output is attached
+to https://github.com/apache/shenyu/issues/9283 together with the accepted run:
 
-`rejected-jmh-lock-conflict.json` — a run that exited immediately on a stale JMH lock and
-printed the previous run's buffered table.
+- A path-only run in which the linear side read **257362.016 ± 940913.158 µs** at 50 and
+  500 tenants, against 312 µs at 200 tenants. An error bar six orders of magnitude wider
+  than the value is not a measurement, and the value does not grow monotonically.
+- A run that exited immediately on a stale JMH lock and printed the previous run's
+  buffered table.
+- A run taken while the machine was busy, where the per-iteration minimum and median
+  diverged.
 
-`rejected-pathonly-loaded-machine.json` — a run taken while the machine was busy, where
-the per-iteration minimum and median diverged.
+They are listed here so that the accepted numbers are read with the three checks above
+in mind, and so that a reader who has seen them elsewhere knows they were not used.
 
 ## Scope of these numbers
 

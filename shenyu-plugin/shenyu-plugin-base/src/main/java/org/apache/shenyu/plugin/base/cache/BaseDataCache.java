@@ -77,16 +77,6 @@ public final class BaseDataCache {
     private static final Object SELECTOR_WRITE_LOCK = new Object();
 
     /**
-     * pluginName -> SelectorData.
-     *
-     * <p>The selector lists live in {@link #selectorState}, which is where they are
-     * published. This field mirrors the state's list map so that the field name and
-     * the map identity the callers already rely on are kept, and it is updated in the
-     * same write that publishes the state. It is not a publication point of its own.
-     */
-    private static ConcurrentMap<String, List<SelectorData>> selectorMap = Maps.newConcurrentMap();
-
-    /**
      * selectorId -> RuleData.
      */
     private static volatile ConcurrentMap<String, List<RuleData>> ruleMap = Maps.newConcurrentMap();
@@ -187,20 +177,18 @@ public final class BaseDataCache {
     private void removeSelectData(final String pluginName, final String selectorId) {
         synchronized (SELECTOR_WRITE_LOCK) {
             final SelectorCacheState current = selectorState;
-            final List<SelectorData>[] published = newListHolder();
-            current.getSelectors().compute(pluginName, (key, value) -> {
-                if (Objects.isNull(value)) {
-                    return null;
-                }
-                final List<SelectorData> result = value.stream()
-                        .filter(selector -> !Objects.equals(selector.getId(), selectorId))
-                        .collect(Collectors.toList());
-                published[0] = result.isEmpty() ? null : List.copyOf(result);
-                return published[0];
-            });
-            publish(current.withSnapshot(pluginName, Objects.isNull(published[0])
+            final List<SelectorData> existing = current.getSelectors().get(pluginName);
+            final List<SelectorData> remaining = Objects.isNull(existing)
                     ? null
-                    : SelectorSnapshot.of(published[0])));
+                    : existing.stream()
+                            .filter(selector -> !Objects.equals(selector.getId(), selectorId))
+                            .collect(Collectors.toList());
+            final List<SelectorData> published = Objects.isNull(remaining) || remaining.isEmpty() ? null : List.copyOf(remaining);
+            // The snapshot is built before the shared list is touched, so a failure here
+            // cannot leave a changed list paired with a snapshot of the old one.
+            final SelectorSnapshot snapshot = Objects.isNull(published) ? null : SelectorSnapshot.of(published);
+            current.getSelectors().compute(pluginName, (key, value) -> published);
+            publish(current.withSnapshot(pluginName, snapshot));
         }
     }
 
@@ -273,20 +261,18 @@ public final class BaseDataCache {
     private void removeSelectDataByIds(final String pluginName, final Set<String> selectorIds) {
         synchronized (SELECTOR_WRITE_LOCK) {
             final SelectorCacheState current = selectorState;
-            final List<SelectorData>[] published = newListHolder();
-            current.getSelectors().compute(pluginName, (key, value) -> {
-                if (Objects.isNull(value)) {
-                    return null;
-                }
-                final List<SelectorData> result = value.stream()
-                        .filter(selector -> !selectorIds.contains(selector.getId()))
-                        .collect(Collectors.toList());
-                published[0] = result.isEmpty() ? null : List.copyOf(result);
-                return published[0];
-            });
-            publish(current.withSnapshot(pluginName, Objects.isNull(published[0])
+            final List<SelectorData> existing = current.getSelectors().get(pluginName);
+            final List<SelectorData> remaining = Objects.isNull(existing)
                     ? null
-                    : SelectorSnapshot.of(published[0])));
+                    : existing.stream()
+                            .filter(selector -> !selectorIds.contains(selector.getId()))
+                            .collect(Collectors.toList());
+            final List<SelectorData> published = Objects.isNull(remaining) || remaining.isEmpty() ? null : List.copyOf(remaining);
+            // The snapshot is built before the shared list is touched, so a failure here
+            // cannot leave a changed list paired with a snapshot of the old one.
+            final SelectorSnapshot snapshot = Objects.isNull(published) ? null : SelectorSnapshot.of(published);
+            current.getSelectors().compute(pluginName, (key, value) -> published);
+            publish(current.withSnapshot(pluginName, snapshot));
         }
     }
     
@@ -457,12 +443,13 @@ public final class BaseDataCache {
     private void selectorAccept(final SelectorData data) {
         synchronized (SELECTOR_WRITE_LOCK) {
             final SelectorCacheState current = selectorState;
-            final List<SelectorData>[] published = newListHolder();
-            current.getSelectors().compute(data.getPluginName(), (key, value) -> {
-                published[0] = upsertSorted(value, List.of(data), SelectorData::getId, SelectorData::getSort);
-                return published[0];
-            });
-            publish(current.withSnapshot(data.getPluginName(), SelectorSnapshot.of(published[0])));
+            final List<SelectorData> published = upsertSorted(current.getSelectors().get(data.getPluginName()),
+                    List.of(data), SelectorData::getId, SelectorData::getSort);
+            // The snapshot is built before the shared list is touched, so a failure here
+            // cannot leave a changed list paired with a snapshot of the old one.
+            final SelectorSnapshot snapshot = SelectorSnapshot.of(published);
+            current.getSelectors().compute(data.getPluginName(), (key, value) -> published);
+            publish(current.withSnapshot(data.getPluginName(), snapshot));
         }
     }
 
@@ -470,14 +457,14 @@ public final class BaseDataCache {
      * Publish a new selector state.
      *
      * <p>The state carries the selector lists and the index built from them, so one
-     * write publishes both. The list map field is updated in the same step, so a
-     * caller that reads it sees the map the state holds.
+     * write publishes both. The state is the only publication point, and it is
+     * replaced in one write, so a reader sees either the previous list with the
+     * previous index or the new list with the new index.
      *
      * @param next the new state
      */
     private static void publish(final SelectorCacheState next) {
         selectorState = next;
-        selectorMap = next.getSelectors();
     }
 
     /**
@@ -493,21 +480,6 @@ public final class BaseDataCache {
      * @param <T> the entry type
      * @return a new immutable list sorted by the sort key
      */
-
-    /**
-     * A one-element holder for the list that a {@code compute} callback publishes.
-     *
-     * <p>The callback of {@code ConcurrentMap.compute} cannot return the list it
-     * computed and the snapshot built from that list at the same time, so the list is
-     * handed over through the holder and the snapshot is published afterwards.</p>
-     *
-     * @param <T> the element type
-     * @return an empty holder
-     */
-    @SuppressWarnings("unchecked")
-    private static <T> List<T>[] newListHolder() {
-        return new List[1];
-    }
 
     private <T> List<T> upsertSorted(final List<T> current, final List<T> batch,
                                      final Function<T, String> idOf, final Function<T, Integer> sortOf) {
@@ -557,8 +529,11 @@ public final class BaseDataCache {
             grouped.forEach((pluginName, batch) -> {
                 final List<SelectorData> merged = upsertSorted(current.getSelectors().get(pluginName), batch,
                         SelectorData::getId, SelectorData::getSort);
-                next.compute(pluginName, (key, value) -> merged);
+                // The snapshot is built before the new list map is assembled, so a
+                // failure here cannot leave a changed list paired with a snapshot of
+                // the old one.
                 replacements.put(pluginName, SelectorSnapshot.of(merged));
+                next.compute(pluginName, (key, value) -> merged);
             });
             publish(current.withAll(replacements, next));
         }

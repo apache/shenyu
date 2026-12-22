@@ -55,6 +55,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -125,6 +126,40 @@ class SelectorIndexWiringTest {
 
         assertEquals("tenant-t1", plugin.selector.getId(),
                 "the default configuration must still match the tenant selector");
+    }
+
+    /**
+     * A gateway that does not use the index must not build it.
+     *
+     * <p>The index is a derived view of the selector list, so building it costs work
+     * on every configuration change. A deployment that never enables the feature must
+     * not pay that cost, whether the feature is off or the plugin's selectors cannot
+     * be bucketed at all.
+     */
+    @Test
+    void theIndexIsNotBuiltWhileTheFeatureIsOff() {
+        publish(tenantSelector("t1", 0), fallbackSelector());
+
+        execute("t1");
+        execute("t2");
+
+        assertFalse(indexBuilt(),
+                "a gateway that does not use the index must not build it");
+    }
+
+    /**
+     * The index is built when the feature is on, because that is the only case in
+     * which it is used.
+     */
+    @Test
+    void theIndexIsBuiltWhenTheFeatureIsOn() {
+        enableIndex();
+        publish(tenantSelector("t1", 0), fallbackSelector());
+
+        execute("t1");
+
+        assertTrue(indexBuilt(),
+                "the index must be built when the feature narrows the candidates");
     }
 
     /**
@@ -582,6 +617,19 @@ class SelectorIndexWiringTest {
     private int bucketCount() {
         final SelectorSnapshot snapshot = BaseDataCache.getInstance().obtainSelectorSnapshot(PLUGIN);
         return Objects.isNull(snapshot) ? 0 : snapshot.getIndex().bucketCount();
+    }
+
+    /**
+     * Whether the plugin's index has been built.
+     *
+     * <p>This deliberately does not ask for the index: asking for it would build it,
+     * and the assertion is about whether the index was built on its own.
+     *
+     * @return {@code true} when the index has been built
+     */
+    private boolean indexBuilt() {
+        final SelectorSnapshot snapshot = BaseDataCache.getInstance().obtainSelectorSnapshot(PLUGIN);
+        return Objects.nonNull(snapshot) && snapshot.isIndexBuilt();
     }
 
     /**

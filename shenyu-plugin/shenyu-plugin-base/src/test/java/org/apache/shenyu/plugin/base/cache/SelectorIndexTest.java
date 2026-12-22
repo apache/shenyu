@@ -628,6 +628,78 @@ public final class SelectorIndexTest {
     }
 
     /**
+     * A selector whose equality condition carries no usable configured value cannot
+     * key a bucket.
+     *
+     * <p>The value is null or blank, so the production equality judge would fail on
+     * the request that evaluates the condition. The index must not fail while the
+     * configuration is being published, and it must not narrow the selector away:
+     * the selector stays a candidate and the production matcher decides it, exactly as
+     * it does with the index off.</p>
+     */
+    @Test
+    public void aSelectorWithoutAConfiguredValueIsNotBucketed() {
+        final SelectorData nullValue = SelectorData.builder()
+                .id("null-value")
+                .pluginName(PLUGIN)
+                .enabled(true)
+                .logged(false)
+                .matchRestful(false)
+                .type(SelectorTypeEnum.CUSTOM_FLOW.getCode())
+                .matchMode(0)
+                .sort(0)
+                .conditionList(List.of(headerCondition(null)))
+                .build();
+        final SelectorData blankValue = SelectorData.builder()
+                .id("blank-value")
+                .pluginName(PLUGIN)
+                .enabled(true)
+                .logged(false)
+                .matchRestful(false)
+                .type(SelectorTypeEnum.CUSTOM_FLOW.getCode())
+                .matchMode(0)
+                .sort(1)
+                .conditionList(List.of(headerCondition("   ")))
+                .build();
+        final SelectorIndex index = SelectorIndex.build(List.of(nullValue, blankValue, tenantSelector("t1", 2)));
+
+        assertTrue(index.isPartitionable(),
+                "the tenant selector still carries exactly one keyable condition");
+        // The two selectors without a usable value are candidates for every request.
+        assertEquals(3, index.candidates("t1").size(),
+                "a selector without a configured value must stay a candidate for every request");
+        assertEquals(2, index.candidates("t2").size(),
+                "a selector without a configured value must stay a candidate for every request");
+    }
+
+    /**
+     * The keying parameter is the one whose equality condition carries the most
+     * selectors of the plugin.
+     *
+     * <p>The index counts the selectors per parameter in one pass over the list. This
+     * pins the outcome of that count: the header carries more selectors than the query
+     * parameter, so the header keys the buckets even though the query parameter comes
+     * first in the configuration.</p>
+     */
+    @Test
+    public void theKeyingParameterIsTheOneCarryingTheMostSelectors() {
+        final SelectorData query = queryTenantSelector("t1", 0);
+        final SelectorData headerOne = tenantSelector("t2", 1);
+        final SelectorData headerTwo = tenantSelector("t3", 2);
+        final SelectorIndex index = SelectorIndex.build(List.of(query, headerOne, headerTwo));
+
+        assertEquals("header", index.getParamType(),
+                "the parameter carrying the most selectors must key the buckets");
+        assertEquals(TENANT_HEADER, index.getParamName());
+        // The bucket of the request value, plus the query selector that no bucket
+        // carries. The other header selector is in a different bucket.
+        assertEquals(2, index.candidates("t2").size(),
+                "a selector keyed by another parameter must stay a candidate for every request");
+        assertEquals(1, index.candidates("t9").size(),
+                "only the selectors that carry no keyable condition remain for an unknown value");
+    }
+
+    /**
      * A selector that constrains two different parameters with equality is not bucketed
      * in this version: only a selector that carries exactly one equality condition on a
      * header or query parameter identifies one request attribute, so the others stay in

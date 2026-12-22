@@ -69,6 +69,12 @@ public final class SelectorIndex {
     public static final String EQUALS_OPERATOR = "=";
 
     /**
+     * The separator between a parameter type and a parameter name in the key they are
+     * counted under. A parameter type never contains it.
+     */
+    private static final String PARAMETER_KEY_SEPARATOR = "\n";
+
+    /**
      * The type of the parameter whose value keys the buckets.
      */
     private final String paramType;
@@ -192,15 +198,16 @@ public final class SelectorIndex {
      *
      * <p>The returned list holds the bucket of that value and the general selectors,
      * in the configuration order they had in the plugin. It is a view, not a copy: the
-     * matcher walks it without allocating.
+     * matcher walks it without allocating a merged collection.
+     *
+     * <p>Only iteration is supported. The merged order is the configuration order,
+     * which is the order of neither underlying list, so finding an element by index
+     * would have to walk the merge.
      *
      * @param keyingValue the request's value for the keying parameter, untrimmed
      * @return the candidates, in configuration order
      */
     public List<SelectorData> candidates(final String keyingValue) {
-        if (!partitionable) {
-            return new GeneralView(general);
-        }
         final List<Entry> bucket = buckets.get(keyingValue);
         if (Objects.isNull(bucket)) {
             return new GeneralView(general);
@@ -227,9 +234,10 @@ public final class SelectorIndex {
     }
 
     private static String[] findKeyingParameter(final List<SelectorData> selectors) {
-        String bestType = null;
-        String bestName = null;
-        int bestCount = 0;
+        // One pass over the list counts how many selectors each candidate parameter
+        // carries. A second pass over the same list buckets them, so the whole build
+        // costs two passes rather than one pass per selector.
+        final Map<String, Integer> counts = new LinkedHashMap<>();
         for (SelectorData selector : selectors) {
             if (!isBucketable(selector)) {
                 continue;
@@ -238,17 +246,33 @@ public final class SelectorIndex {
             if (Objects.isNull(condition)) {
                 continue;
             }
-            final int count = countSelectorsFor(selectors, condition.getParamType(), condition.getParamName());
-            if (count > bestCount) {
-                bestType = condition.getParamType();
-                bestName = condition.getParamName();
-                bestCount = count;
+            counts.merge(parameterKey(condition.getParamType(), condition.getParamName()), 1, Integer::sum);
+        }
+        String bestKey = null;
+        int bestCount = 0;
+        // The map keeps the parameters in the order the configuration lists them, so
+        // a tie keeps the parameter that comes first in the configuration.
+        for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+            if (entry.getValue() > bestCount) {
+                bestKey = entry.getKey();
+                bestCount = entry.getValue();
             }
         }
-        if (Objects.isNull(bestType)) {
+        if (Objects.isNull(bestKey)) {
             return null;
         }
-        return new String[]{bestType, bestName};
+        final int separator = bestKey.indexOf(PARAMETER_KEY_SEPARATOR);
+        return new String[]{bestKey.substring(0, separator), bestKey.substring(separator + 1)};
+    }
+
+    /**
+     * The key a parameter is counted under.
+     *
+     * <p>The type and the name are joined into one key so that a header and a query
+     * parameter of the same name are counted separately.
+     */
+    private static String parameterKey(final String paramType, final String paramName) {
+        return paramType + PARAMETER_KEY_SEPARATOR + paramName;
     }
 
     private static boolean isBucketable(final SelectorData selector) {
@@ -296,22 +320,6 @@ public final class SelectorIndex {
         return Objects.nonNull(condition.getParamName()) && !condition.getParamName().isEmpty();
     }
 
-    private static int countSelectorsFor(final List<SelectorData> selectors, final String paramType, final String paramName) {
-        int count = 0;
-        for (SelectorData selector : selectors) {
-            if (!isBucketable(selector)) {
-                continue;
-            }
-            final ConditionData condition = singleKeyableCondition(selector);
-            if (Objects.nonNull(condition)
-                    && Objects.equals(condition.getParamType(), paramType)
-                    && Objects.equals(condition.getParamName(), paramName)) {
-                count++;
-            }
-        }
-        return count;
-    }
-
     /**
      * The bucket a selector belongs to.
      *
@@ -328,7 +336,15 @@ public final class SelectorIndex {
                 || !Objects.equals(condition.getParamName(), paramName)) {
             return null;
         }
-        return condition.getParamValue().trim();
+        final String paramValue = condition.getParamValue();
+        if (Objects.isNull(paramValue) || paramValue.trim().isEmpty()) {
+            // A condition without a usable configured value cannot key a bucket: the
+            // judge would fail on the request that evaluates it, and the index must
+            // not fail while the configuration is being published. A selector that is
+            // not bucketed is decided by the production matcher as before.
+            return null;
+        }
+        return paramValue.trim();
     }
 
     /**

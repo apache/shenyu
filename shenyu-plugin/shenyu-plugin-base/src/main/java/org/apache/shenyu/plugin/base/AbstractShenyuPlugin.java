@@ -420,6 +420,9 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
      * <p>With the index disabled, or when the plugin's selectors cannot be bucketed,
      * every selector is a candidate and the behaviour is exactly the unindexed one.
      *
+     * <p>The index is only asked for when the feature is enabled, so a gateway that
+     * does not use it never builds it and never pays for it.
+     *
      * @param snapshot the plugin's selector snapshot
      * @param exchange the exchange
      * @return the candidates
