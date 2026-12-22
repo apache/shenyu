@@ -24,6 +24,7 @@ import org.apache.shenyu.common.dto.convert.rule.RedirectHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.UriUtils;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.api.security.PathSecurityChecker;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.redirect.handler.RedirectPluginDataHandler;
@@ -36,6 +37,8 @@ import org.springframework.web.reactive.DispatcherHandler;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
+import java.net.URI;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -49,8 +52,11 @@ public class RedirectPlugin extends AbstractShenyuPlugin {
 
     private final DispatcherHandler dispatcherHandler;
 
-    public RedirectPlugin(final DispatcherHandler dispatcherHandler) {
+    private final List<PathSecurityChecker> pathSecurityCheckers;
+
+    public RedirectPlugin(final DispatcherHandler dispatcherHandler, final List<PathSecurityChecker> pathSecurityCheckers) {
         this.dispatcherHandler = dispatcherHandler;
+        this.pathSecurityCheckers = pathSecurityCheckers;
     }
 
     @Override
@@ -73,15 +79,29 @@ public class RedirectPlugin extends AbstractShenyuPlugin {
             return chain.execute(exchange);
         }
         if (redirectHandle.getRedirectURI().startsWith(ROOT_PATH_PREFIX)) {
-            ServerHttpRequest request = exchange.getRequest().mutate()
-                    .uri(Objects.requireNonNull(UriUtils.createUri(redirectHandle.getRedirectURI()))).build();
-            ServerWebExchange mutated = exchange.mutate().request(request).build();
-            return dispatcherHandler.handle(mutated);
+            final URI redirectUri = Objects.requireNonNull(UriUtils.createUri(redirectHandle.getRedirectURI()));
+            final String checkPath = StringUtils.defaultIfBlank(redirectUri.getRawPath(), redirectHandle.getRedirectURI());
+            return checkPathSecurity(exchange, checkPath).flatMap(allowed -> {
+                if (!allowed) {
+                    return Mono.empty();
+                }
+                ServerHttpRequest request = exchange.getRequest().mutate().uri(redirectUri).build();
+                ServerWebExchange mutated = exchange.mutate().request(request).build();
+                return dispatcherHandler.handle(mutated);
+            });
         } else {
             ServerHttpResponse response = exchange.getResponse();
             response.setRawStatusCode(redirectHandle.getHttpStatusCode());
             response.getHeaders().add(HttpHeaders.LOCATION, redirectHandle.getRedirectURI());
             return response.setComplete();
         }
+    }
+
+    private Mono<Boolean> checkPathSecurity(final ServerWebExchange exchange, final String path) {
+        Mono<Boolean> result = Mono.just(true);
+        for (PathSecurityChecker checker : pathSecurityCheckers) {
+            result = result.flatMap(allowed -> allowed ? checker.check(exchange, path) : Mono.just(false));
+        }
+        return result;
     }
 }

@@ -18,9 +18,11 @@
 package org.apache.shenyu.springboot.starter.plugin.rewrite;
 
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
+import org.apache.shenyu.plugin.api.security.PathSecurityChecker;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.rewrite.RewritePlugin;
 import org.apache.shenyu.plugin.rewrite.handler.RewritePluginDataHandler;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -35,11 +37,12 @@ public class RewritePluginConfiguration {
     /**
      * Rewrite plugin.
      *
+     * @param pathSecurityCheckers the path security checkers
      * @return the shenyu plugin
      */
     @Bean
-    public ShenyuPlugin rewritePlugin() {
-        return new RewritePlugin();
+    public ShenyuPlugin rewritePlugin(final ObjectProvider<PathSecurityChecker> pathSecurityCheckers) {
+        return new RewritePlugin(pathSecurityCheckers.orderedStream().toList());
     }
 
     /**

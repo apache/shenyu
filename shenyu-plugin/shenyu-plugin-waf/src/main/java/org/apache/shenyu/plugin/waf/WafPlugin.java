@@ -29,6 +29,7 @@ import org.apache.shenyu.common.enums.WafModelEnum;
 import org.apache.shenyu.common.utils.Singleton;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.result.ShenyuResultWrap;
+import org.apache.shenyu.plugin.api.security.PathSecurityChecker;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
@@ -37,18 +38,25 @@ import org.apache.shenyu.plugin.waf.handler.WafPluginDataHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.web.server.ServerWebExchange;
+import org.springframework.web.server.ServerWebExchangeDecorator;
+import org.springframework.web.util.UriComponentsBuilder;
 import reactor.core.publisher.Mono;
 
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * use waf plugin we can control some access.
  */
-public class WafPlugin extends AbstractShenyuPlugin {
+public class WafPlugin extends AbstractShenyuPlugin implements PathSecurityChecker {
 
     private static final Logger LOG = LoggerFactory.getLogger(WafPlugin.class);
-    
+
+    private static final String WAF_CHECK_PASSED = "WAF_CHECK_PASSED";
+
     @Override
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
         WafConfig wafConfig = Singleton.INST.get(WafConfig.class);
@@ -85,6 +93,17 @@ public class WafPlugin extends AbstractShenyuPlugin {
     }
 
     @Override
+    public Mono<Boolean> check(final ServerWebExchange exchange, final String path) {
+        final ServerWebExchange probeExchange = pathProbeExchange(exchange, path);
+        final ShenyuPluginChain FakeChain = ignored -> {
+            probeExchange.getAttributes().put(WAF_CHECK_PASSED, Boolean.TRUE);
+            return Mono.empty();
+        };
+        return execute(probeExchange, FakeChain)
+                .then(Mono.fromSupplier(() -> Boolean.TRUE.equals(probeExchange.getAttributes().remove(WAF_CHECK_PASSED))));
+    }
+
+    @Override
     public String named() {
         return PluginEnum.WAF.getName();
     }
@@ -96,5 +115,26 @@ public class WafPlugin extends AbstractShenyuPlugin {
     
     private WafHandle buildRuleHandle(final RuleData rule) {
         return WafPluginDataHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(rule));
+    }
+
+    private ServerWebExchange pathProbeExchange(final ServerWebExchange exchange, final String path) {
+        final ServerHttpRequest request = exchange.getRequest().mutate()
+                .uri(UriComponentsBuilder.fromUri(exchange.getRequest().getURI()).replacePath(path).build(true).toUri())
+                .build();
+        final Map<String, Object> attributes = new ConcurrentHashMap<>(exchange.getAttributes());
+        attributes.remove(Constants.CONTEXT_PATH);
+        attributes.remove(Constants.REWRITE_CONTEXT_PATH);
+        attributes.remove(Constants.REWRITE_URI);
+        return new ServerWebExchangeDecorator(exchange) {
+            @Override
+            public ServerHttpRequest getRequest() {
+                return request;
+            }
+
+            @Override
+            public Map<String, Object> getAttributes() {
+                return attributes;
+            }
+        };
     }
 }

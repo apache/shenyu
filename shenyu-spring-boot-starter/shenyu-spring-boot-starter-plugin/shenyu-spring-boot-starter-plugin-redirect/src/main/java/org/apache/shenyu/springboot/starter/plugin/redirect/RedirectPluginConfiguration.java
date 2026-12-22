@@ -18,9 +18,11 @@
 package org.apache.shenyu.springboot.starter.plugin.redirect;
 
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
+import org.apache.shenyu.plugin.api.security.PathSecurityChecker;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.redirect.RedirectPlugin;
 import org.apache.shenyu.plugin.redirect.handler.RedirectPluginDataHandler;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -37,11 +39,13 @@ public class RedirectPluginConfiguration {
      * Redirect plugin.
      *
      * @param dispatcherHandler {@link DispatcherHandler}
+     * @param pathSecurityCheckers the path security checkers
      * @return the shenyu plugin
      */
     @Bean
-    public ShenyuPlugin redirectPlugin(final DispatcherHandler dispatcherHandler) {
-        return new RedirectPlugin(dispatcherHandler);
+    public ShenyuPlugin redirectPlugin(final DispatcherHandler dispatcherHandler,
+                                       final ObjectProvider<PathSecurityChecker> pathSecurityCheckers) {
+        return new RedirectPlugin(dispatcherHandler, pathSecurityCheckers.orderedStream().toList());
     }
 
     /**

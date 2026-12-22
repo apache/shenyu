@@ -33,6 +33,7 @@ import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
 import org.apache.shenyu.plugin.base.utils.PathMatchUtils;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.api.security.PathSecurityChecker;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.rewrite.handler.RewritePluginDataHandler;
@@ -41,6 +42,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -52,6 +54,12 @@ import java.util.concurrent.ThreadLocalRandom;
 public class RewritePlugin extends AbstractShenyuPlugin {
 
     private static final Logger LOG = LoggerFactory.getLogger(RewritePlugin.class);
+
+    private final List<PathSecurityChecker> pathSecurityCheckers;
+
+    public RewritePlugin(final List<PathSecurityChecker> pathSecurityCheckers) {
+        this.pathSecurityCheckers = pathSecurityCheckers;
+    }
     
     @Override
     protected String getRawPath(final ServerWebExchange exchange) {
@@ -101,29 +109,44 @@ public class RewritePlugin extends AbstractShenyuPlugin {
             if (Objects.isNull(rewriteUri)) {
                 return chain.execute(exchange);
             }
-            Map<String, Object> attributes = exchange.getAttributes();
-            if (Optional.ofNullable(rewriteHandle.getRewriteMetaData()).orElse(false)) {
-                // when the rewritten uri crosses plugins, this is necessary
-                // an absent context path must contribute an empty prefix, or the lookup key starts with the literal "null"
-                final String contextPath = StringUtils.defaultString(Optional.ofNullable((String) exchange.getAttribute(Constants.REWRITE_CONTEXT_PATH))
-                        .orElseGet(() -> exchange.getAttribute(Constants.CONTEXT_PATH)));
-                MetaData metaData = MetaDataCache.getInstance().obtain(contextPath + rewriteUri);
-                Optional.ofNullable(exchange.getAttribute(Constants.META_DATA))
-                        .ifPresent(metadata -> attributes.put(Constants.OLD_CONTEXT_PATH_META_DATA, metadata));
-                if (Objects.nonNull(metaData)) {
-                    attributes.put(Constants.META_DATA, metaData);
+            final String rewrittenUri = rewriteUri;
+            return checkPathSecurity(exchange, rewrittenUri).flatMap(allowed -> {
+                if (!allowed) {
+                    return Mono.empty();
                 }
-                ShenyuContext context = exchange.getAttribute(Constants.CONTEXT);
-                Objects.requireNonNull(context);
-                if (Objects.nonNull(metaData) && Boolean.TRUE.equals(metaData.getEnabled())) {
-                    context.setRpcType(metaData.getRpcType());
-                } else {
-                    context.setRpcType(RpcTypeEnum.HTTP.getName());
+                Map<String, Object> attributes = exchange.getAttributes();
+                if (Optional.ofNullable(rewriteHandle.getRewriteMetaData()).orElse(false)) {
+                    // when the rewritten uri crosses plugins, this is necessary
+                    // an absent context path must contribute an empty prefix, or the lookup key starts with the literal "null"
+                    final String contextPath = StringUtils.defaultString(Optional.ofNullable((String) exchange.getAttribute(Constants.REWRITE_CONTEXT_PATH))
+                            .orElseGet(() -> exchange.getAttribute(Constants.CONTEXT_PATH)));
+                    MetaData metaData = MetaDataCache.getInstance().obtain(contextPath + rewrittenUri);
+                    Optional.ofNullable(exchange.getAttribute(Constants.META_DATA))
+                            .ifPresent(metadata -> attributes.put(Constants.OLD_CONTEXT_PATH_META_DATA, metadata));
+                    if (Objects.nonNull(metaData)) {
+                        attributes.put(Constants.META_DATA, metaData);
+                    }
+                    ShenyuContext context = exchange.getAttribute(Constants.CONTEXT);
+                    Objects.requireNonNull(context);
+                    if (Objects.nonNull(metaData) && Boolean.TRUE.equals(metaData.getEnabled())) {
+                        context.setRpcType(metaData.getRpcType());
+                    } else {
+                        context.setRpcType(RpcTypeEnum.HTTP.getName());
+                    }
                 }
-            }
-            attributes.put(Constants.REWRITE_URI, rewriteUri);
+                attributes.put(Constants.REWRITE_URI, rewrittenUri);
+                return chain.execute(exchange);
+            });
         }
         return chain.execute(exchange);
+    }
+
+    private Mono<Boolean> checkPathSecurity(final ServerWebExchange exchange, final String path) {
+        Mono<Boolean> result = Mono.just(true);
+        for (PathSecurityChecker checker : pathSecurityCheckers) {
+            result = result.flatMap(allowed -> allowed ? checker.check(exchange, path) : Mono.just(false));
+        }
+        return result;
     }
 
     @Override
