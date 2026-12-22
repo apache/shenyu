@@ -31,7 +31,11 @@ import io.kubernetes.client.openapi.ApiException;
 import io.kubernetes.client.openapi.models.V1Namespace;
 import io.kubernetes.client.util.generic.dynamic.DynamicKubernetesObject;
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.enums.PluginEnum;
+import org.apache.shenyu.k8s.observability.K8sControllerMetrics;
+import org.apache.shenyu.k8s.observability.K8sResourceCorrelation;
+import org.apache.shenyu.k8s.observability.K8sResourceCorrelationCache;
 import org.apache.shenyu.k8s.cache.GatewayRouteCache;
 import org.apache.shenyu.k8s.common.GatewayApiConstants;
 import org.apache.shenyu.k8s.common.IngressConfiguration;
@@ -52,6 +56,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /**
  * Reconciler for HTTPRoute resources. Every parentRef is evaluated and reported in
@@ -116,55 +121,111 @@ public class HTTPRouteReconciler implements Reconciler {
 
     @Override
     public Result reconcile(final Request request) {
+        long startTime = System.nanoTime();
         String namespace = request.getNamespace();
         String routeName = request.getName();
         LOG.debug("Starting to reconcile HTTPRoute {}/{}", namespace, routeName);
 
-        DynamicKubernetesObject httpRoute = httpRouteLister.namespace(namespace).get(routeName);
-        if (Objects.isNull(httpRoute)) {
-            deleteConfig(namespace, routeName);
-            statusPatchFailures.remove(routeKey(namespace, routeName));
-            return new Result(false);
-        }
-
-        List<ParentDecision> decisions = evaluateParents(httpRoute);
-        if (decisions.isEmpty()) {
-            // Not attached to any ShenYu Gateway: drop config and our status entries.
-            deleteConfig(namespace, routeName);
-            boolean patched = removeShenyuParentStatus(httpRoute, namespace, routeName);
-            return statusPatchResult(namespace, routeName, patched);
-        }
-
-        List<ParentDecision> accepted = new ArrayList<>();
-        for (ParentDecision decision : decisions) {
-            if (decision.accepted) {
-                accepted.add(decision);
-            }
-        }
-
-        ShenyuMemoryConfig config = null;
-        if (accepted.isEmpty()) {
-            // All ShenYu parents rejected the attachment: clean up but still report status.
-            deleteConfig(namespace, routeName);
-        } else {
-            config = httpRouteParser.parse(httpRoute, effectiveHostnames(accepted));
-            if (Objects.nonNull(config.getRuleRejectionMessage())) {
+        try {
+            DynamicKubernetesObject httpRoute = httpRouteLister.namespace(namespace).get(routeName);
+            if (Objects.isNull(httpRoute)) {
                 deleteConfig(namespace, routeName);
-            } else {
-                GatewayRouteCache cache = GatewayRouteCache.getInstance();
-                List<String> newSelectorIds = selectorIdsOf(config);
-                // read the previous snapshot before putRouteSelectors overwrites it
-                List<String> oldSelectorIds = Objects.requireNonNullElse(
-                        cache.getRouteSelectors(namespace, routeName, PluginEnum.DIVIDE.getName()), List.of());
-                applyConfig(config, namespace, routeName);
-                deleteStaleSelectors(namespace, routeName, oldSelectorIds, newSelectorIds);
-                cache.putRouteSelectors(namespace, routeName, PluginEnum.DIVIDE.getName(), newSelectorIds);
-                rebindGateways(cache, namespace, routeName, accepted);
+                statusPatchFailures.remove(routeKey(namespace, routeName));
+                K8sResourceCorrelationCache.getInstance().recordDeleted(GatewayApiConstants.HTTP_ROUTE_KIND, namespace, routeName);
+                K8sControllerMetrics.getInstance().recordReconcile(GatewayApiConstants.HTTP_ROUTE_KIND, "deleted", System.nanoTime() - startTime);
+                return new Result(false);
             }
+
+            List<ParentDecision> decisions = evaluateParents(httpRoute);
+            if (decisions.isEmpty()) {
+                // Not attached to any ShenYu Gateway: drop config and our status entries.
+                deleteConfig(namespace, routeName);
+                boolean patched = removeShenyuParentStatus(httpRoute, namespace, routeName);
+                K8sResourceCorrelationCache.getInstance().recordDeleted(GatewayApiConstants.HTTP_ROUTE_KIND, namespace, routeName);
+                K8sControllerMetrics.getInstance().recordReconcile(GatewayApiConstants.HTTP_ROUTE_KIND, "ignored", System.nanoTime() - startTime);
+                return statusPatchResult(namespace, routeName, patched);
+            }
+
+            ShenyuMemoryConfig config = processRouteDecisions(httpRoute, namespace, routeName, decisions);
+            boolean patched = updateHTTPRouteStatus(httpRoute, decisions, config, namespace, routeName);
+            String outcome = (Objects.isNull(config) || Objects.nonNull(config.getRuleRejectionMessage()))
+                    ? "rejected" : "success";
+            K8sControllerMetrics.getInstance().recordReconcile(GatewayApiConstants.HTTP_ROUTE_KIND, outcome, System.nanoTime() - startTime);
+            return statusPatchResult(namespace, routeName, patched);
+        } catch (Throwable t) {
+            K8sControllerMetrics.getInstance().recordReconcileError(GatewayApiConstants.HTTP_ROUTE_KIND, t.getClass().getSimpleName());
+            throw t;
+        }
+    }
+
+    private ShenyuMemoryConfig processRouteDecisions(final DynamicKubernetesObject httpRoute,
+                                                     final String namespace,
+                                                     final String routeName,
+                                                     final List<ParentDecision> decisions) {
+        JsonObject metadata = JsonFields.getJsonObject(httpRoute.getRaw(), "metadata");
+        List<ParentDecision> accepted = decisions.stream().filter(d -> d.accepted).collect(Collectors.toList());
+
+        if (accepted.isEmpty()) {
+            deleteConfig(namespace, routeName);
+            ParentDecision primaryRejection = decisions.get(0);
+            recordRouteRejected(correlationBuilder(namespace, routeName, metadata, decisions)
+                    .rejectionReason(primaryRejection.reason)
+                    .rejectionMessage(primaryRejection.message)
+                    .build());
+            return null;
         }
 
-        boolean patched = updateHTTPRouteStatus(httpRoute, decisions, config, namespace, routeName);
-        return statusPatchResult(namespace, routeName, patched);
+        ShenyuMemoryConfig config = httpRouteParser.parse(httpRoute, effectiveHostnames(accepted));
+        if (Objects.nonNull(config.getRuleRejectionMessage())) {
+            deleteConfig(namespace, routeName);
+            String reason = config.isHasUnsupportedFilters() ? "UnsupportedFilters" : GatewayApiConstants.REASON_UNSUPPORTED_VALUE;
+            recordRouteRejected(correlationBuilder(namespace, routeName, metadata, accepted)
+                    .rejectionReason(reason)
+                    .rejectionMessage(config.getRuleRejectionMessage())
+                    .build());
+            return config;
+        }
+
+        GatewayRouteCache cache = GatewayRouteCache.getInstance();
+        List<String> newSelectorIds = selectorIdsOf(config);
+        List<String> oldSelectorIds = Objects.requireNonNullElse(
+                cache.getRouteSelectors(namespace, routeName, PluginEnum.DIVIDE.getName()), List.of());
+        applyConfig(config, namespace, routeName);
+        deleteStaleSelectors(namespace, routeName, oldSelectorIds, newSelectorIds);
+        cache.putRouteSelectors(namespace, routeName, PluginEnum.DIVIDE.getName(), newSelectorIds);
+        rebindGateways(cache, namespace, routeName, accepted);
+
+        K8sResourceCorrelationCache.getInstance().recordAccepted(
+                correlationBuilder(namespace, routeName, metadata, accepted)
+                        .selectorIds(newSelectorIds)
+                        .ruleIds(ruleIdsOf(config))
+                        .build());
+        return config;
+    }
+
+    private K8sResourceCorrelation.Builder correlationBuilder(final String namespace, final String routeName,
+                                                              final JsonObject metadata,
+                                                              final List<ParentDecision> sourceDecisions) {
+        return K8sResourceCorrelation.builder()
+                .kind(GatewayApiConstants.HTTP_ROUTE_KIND)
+                .namespace(namespace)
+                .name(routeName)
+                .uid(JsonFields.getString(metadata, "uid"))
+                .generation(JsonFields.getLong(metadata, "generation"))
+                .resourceVersion(JsonFields.getString(metadata, "resourceVersion"))
+                .parentGateways(parentGatewayKeys(sourceDecisions));
+    }
+
+    private void recordRouteRejected(final K8sResourceCorrelation rejection) {
+        K8sResourceCorrelationCache.getInstance().recordRejected(rejection);
+        K8sControllerMetrics.getInstance().recordRejectedRoute(
+                GatewayApiConstants.HTTP_ROUTE_KIND, rejection.getRejectionReason());
+    }
+
+    private Set<String> parentGatewayKeys(final List<ParentDecision> decisions) {
+        return decisions.stream()
+                .map(d -> d.parentNamespace + PATH_SEPARATOR + d.parentName)
+                .collect(Collectors.toSet());
     }
 
     /** Requeue a failed status patch with exponential backoff until the API server accepts it. */
@@ -182,6 +243,20 @@ public class HTTPRouteReconciler implements Reconciler {
 
     private String routeKey(final String namespace, final String routeName) {
         return namespace + PATH_SEPARATOR + routeName;
+    }
+
+    private List<String> ruleIdsOf(final ShenyuMemoryConfig config) {
+        List<String> ids = new ArrayList<>();
+        if (Objects.nonNull(config) && Objects.nonNull(config.getRouteConfigList())) {
+            for (IngressConfiguration rc : config.getRouteConfigList()) {
+                if (CollectionUtils.isNotEmpty(rc.getRuleDataList())) {
+                    for (RuleData ruleData : rc.getRuleDataList()) {
+                        ids.add(ruleData.getId());
+                    }
+                }
+            }
+        }
+        return ids;
     }
 
     private List<String> selectorIdsOf(final ShenyuMemoryConfig config) {
@@ -662,6 +737,9 @@ public class HTTPRouteReconciler implements Reconciler {
             return true;
         } catch (ApiException e) {
             LOG.warn("Failed to update status of HTTPRoute {}/{}: {}", namespace, routeName, e.getMessage());
+            String errorType = e.getCode() > 0 ? "StatusPatch" + e.getCode() : "StatusPatchError";
+            K8sControllerMetrics.getInstance().recordReconcileError(GatewayApiConstants.HTTP_ROUTE_KIND, errorType);
+            K8sControllerMetrics.getInstance().recordReconcileError(GatewayApiConstants.HTTP_ROUTE_KIND, e.getClass().getSimpleName());
             return false;
         }
     }
