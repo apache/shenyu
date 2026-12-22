@@ -109,8 +109,11 @@ public class ContextPathPlugin extends AbstractShenyuPlugin {
             attributes.put(Constants.REWRITE_CONTEXT_PATH, rewriteContextPath);
         }
         String addPrefix = handle.getAddPrefix();
-        if (StringUtils.isNotBlank(addPrefix) && StringUtils.isBlank(contextPath)) {
-            context.setRealUrl(addPrefix + context.getPath());
+        if (StringUtils.isBlank(contextPath)) {
+            // Nothing was stripped, so only a configured prefix changes the real url.
+            if (StringUtils.isNotBlank(addPrefix)) {
+                context.setRealUrl(addPrefix + context.getPath());
+            }
             return;
         }
         // An exact context-path match keeps its empty suffix.

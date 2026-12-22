@@ -34,6 +34,7 @@ import org.apache.shenyu.plugin.api.utils.RequestUrlUtils;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
+import org.apache.shenyu.plugin.context.path.handler.ContextPathPluginDataHandler;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -254,5 +255,33 @@ public final class ContextPathPluginTest {
     @Test
     public void getOrderTest() {
         assertEquals(PluginEnum.CONTEXT_PATH.getCode(), contextPathPlugin.getOrder());
+    }
+
+    @Test
+    public void testNonContinuedSelectorKeepsRealUrl() {
+        shenyuContext.setPath("/http/order/findById");
+        shenyuContext.setRealUrl("/http/order/findById");
+        SelectorData selector = SelectorData.builder().id("non-continued").continued(false).build();
+        new ContextPathPluginDataHandler().handlerSelector(selector);
+        RuleData defaultRule = RuleData.builder().id(Constants.DEFAULT_RULE).selectorId(selector.getId()).build();
+
+        contextPathPlugin.doExecute(exchange, chain, selector, defaultRule);
+
+        assertEquals("/http/order/findById", shenyuContext.getRealUrl());
+    }
+
+    @Test
+    public void testRewriteContextPathAloneKeepsRealUrl() {
+        shenyuContext.setPath("/http/order/findById");
+        shenyuContext.setRealUrl("/http/order/findById");
+        ContextMappingRuleHandle handle = new ContextMappingRuleHandle();
+        handle.setRewriteContextPath("/v2");
+        when(ruleData.getId()).thenReturn("rewrite-only");
+        CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), handle);
+
+        contextPathPlugin.doExecute(exchange, chain, selectorData, ruleData);
+
+        assertEquals("/http/order/findById", shenyuContext.getRealUrl());
+        assertEquals("/v2", exchange.getAttribute(Constants.REWRITE_CONTEXT_PATH));
     }
 }
