@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.httpclient;
 
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.convert.rule.RequestHandle;
 import org.apache.shenyu.common.enums.HeaderUniqueStrategyEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
@@ -30,6 +31,7 @@ import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
+import org.apache.shenyu.plugin.base.utils.DeferredRequestHeader;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -67,6 +69,8 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -283,6 +287,25 @@ public final class WebClientPluginTest {
         assertEquals(List.of("first", "last", "last"), exchange.getRequest().getHeaders().get("X-Duplicate"));
         assertFalse(captor.getValue().headers().containsHeader(HttpHeaders.HOST));
         assertEquals("preserved", exchange.getResponse().getHeaders().getFirst("X-Gateway"));
+    }
+
+    @Test
+    public void testDeferredRequestHeaderModificationAppliedToUpstream() {
+        final MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/test")
+                .header("X-Mode", "original").header("X-Remove", "value").build());
+        RequestHandle.ShenyuRequestHeader header = new RequestHandle().new ShenyuRequestHeader();
+        header.setSetHeaders(Map.of("X-Mode", "rewritten"));
+        header.setAddHeaders(Map.of("X-Added", "added"));
+        header.setRemoveHeaderKeys(Set.of("X-Remove"));
+        DeferredRequestHeader.defer(exchange, header);
+        when(exchangeFunction.exchange(captor.capture())).thenReturn(Mono.just(ClientResponse.create(HttpStatus.OK).build()));
+        WebClientPlugin plugin = new WebClientPlugin(WebClient.builder().exchangeFunction(exchangeFunction).build(), Constants.BYTES_PER_MB);
+        StepVerifier.create(plugin.doRequest(exchange, "GET", URI.create("http://upstream.example/test"), Flux.empty()))
+                .expectNextCount(1).verifyComplete();
+        assertEquals(List.of("rewritten"), captor.getValue().headers().get("X-Mode"));
+        assertEquals(List.of("added"), captor.getValue().headers().get("X-Added"));
+        assertFalse(captor.getValue().headers().containsHeader("X-Remove"));
+        assertEquals(List.of("original"), exchange.getRequest().getHeaders().get("X-Mode"));
     }
 
     @Test

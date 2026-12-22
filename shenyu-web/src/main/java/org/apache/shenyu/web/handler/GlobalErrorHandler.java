@@ -58,7 +58,8 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
     @Override
     @NonNull
     public Mono<Void> handle(@NonNull final ServerWebExchange exchange, @NonNull final Throwable throwable) {
-        if (throwable instanceof StreamIdleTimeoutException && exchange.getResponse().isCommitted()) {
+        if (exchange.getResponse().isCommitted()
+                && (throwable instanceof StreamIdleTimeoutException || LocalPoolRejectionException.isLocalRejection(throwable))) {
             return Mono.error(throwable);
         }
         if (!LocalPoolRejectionException.isLocalRejection(throwable)) {
@@ -94,8 +95,9 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
             errorResult = ShenyuResultWrap.error(exchange, httpStatusCode.value(), errMsg, null);
             errorMsg = errMsg;
         } else {
-            httpStatusCode = HttpStatus.INTERNAL_SERVER_ERROR;
-            HttpStatus httpStatus = (HttpStatus) httpStatusCode;
+            HttpStatus httpStatus = LocalPoolRejectionException.isLocalRejection(throwable)
+                    ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.INTERNAL_SERVER_ERROR;
+            httpStatusCode = httpStatus;
             errorResult = ShenyuResultWrap.error(exchange, httpStatusCode.value(), httpStatus.getReasonPhrase(), null);
             errorMsg = httpStatus.getReasonPhrase();
         }

@@ -2087,7 +2087,7 @@ Copyright (c) 2011-2026 Thymeleaf (http://www.thymeleaf.org)
 
 ========================================================================
 Bundled resources:
-  tomcat-embed-core-11.0.27.jar / META-INF/NOTICE
+  tomcat-embed-core-11.0.30.jar / META-INF/NOTICE
 ========================================================================
 
 Apache Tomcat
@@ -2124,8 +2124,8 @@ http://www.oracle.com/webfolder/technetwork/jsc/xml/ns/javaee/index.html
 
 ========================================================================
 Bundled resources:
-  tomcat-embed-el-11.0.27.jar / META-INF/NOTICE
-  tomcat-embed-websocket-11.0.27.jar / META-INF/NOTICE
+  tomcat-embed-el-11.0.30.jar / META-INF/NOTICE
+  tomcat-embed-websocket-11.0.30.jar / META-INF/NOTICE
 ========================================================================
 
 Apache Tomcat

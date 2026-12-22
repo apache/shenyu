@@ -37,6 +37,7 @@ import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.BoundServerPort;
+import org.apache.shenyu.common.utils.DigestUtils;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.SystemInfoUtils;
 import org.apache.shenyu.common.utils.ThreadUtils;
@@ -227,6 +228,9 @@ public class HttpSyncDataService implements SyncDataService {
         // A successful update to another group must not bypass the retry delay for failed rules.
         final int retryDelay = Arrays.asList(groups).contains(ConfigGroupEnum.RULE) ? factory.ruleRecoveryDelaySeconds() : 0;
         if (updated && retryDelay == 0) {
+            if (LOG.isDebugEnabled()) {
+                LOG.debug("get latest configs, server: [{}], size: {}, md5: {}", server, json.length(), DigestUtils.md5Hex(json));
+            }
             return;
         }
         LOG.info("Configuration from [{}] was unchanged or not fully applied, delaying the next poll", server);
@@ -288,7 +292,7 @@ public class HttpSyncDataService implements SyncDataService {
             ResponseBody responseBody = response.body();
             Assert.notNull(responseBody, "Resolve response body failed.");
             String json = responseBody.string();
-            LOG.info("listener result: [{}]", json);
+            LOG.info("listener result, server: [{}], size: {} chars", server, json.length());
             JsonElement responseFromServer = GsonUtils.getGson().fromJson(json, JsonElement.class);
             if (Objects.isNull(responseFromServer) || responseFromServer.isJsonNull()) {
                 return;

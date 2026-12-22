@@ -185,7 +185,7 @@
         <elasticsearch-java.version>8.2.3</elasticsearch-java.version>
         <jackson-databind.version>2.21.7</jackson-databind.version>
         <jackson-bom.version>2.21.7</jackson-bom.version>
-        <tomcat.version>11.0.27</tomcat.version>
+        <tomcat.version>11.0.30</tomcat.version>
         <commons-beanutils.version>1.11.0</commons-beanutils.version>
         <xstream.version>1.4.21</xstream.version>
         <jose4j.version>0.9.6</jose4j.version>

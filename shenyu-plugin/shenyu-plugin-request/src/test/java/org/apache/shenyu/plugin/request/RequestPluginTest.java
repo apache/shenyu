@@ -32,6 +32,7 @@ import org.apache.shenyu.common.enums.UniqueHeaderEnum;
 import org.apache.shenyu.common.enums.HeaderUniqueStrategyEnum;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
+import org.apache.shenyu.plugin.base.utils.DeferredRequestHeader;
 import org.apache.shenyu.plugin.request.handler.RequestPluginHandler;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -233,6 +234,32 @@ public class RequestPluginTest {
         assertTrue(checkMapSizeAndEqualVal(queryParams, "newKey", "oldValue"));
         assertTrue(checkMapSizeAndEqualVal(queryParams, "setKey", "newValue"));
         assertFalse(queryParams.containsKey("removeKey"));
+    }
+
+    @Test
+    public void testDeferredHeaderModificationKeepsExchangeHeadersForRouteSelection() {
+        ruleData.setHandle("{\"deferHeaderModification\":true,\"header\":{\"setHeaders\":{\"X-Mode\":\"rewritten\"},"
+                + "\"addHeaders\":{\"X-Added\":\"added\"},\"removeHeaderKeys\":[\"X-Remove\"]}}");
+        new RequestPluginHandler().handlerRule(ruleData);
+        when(this.chain.execute(any())).thenReturn(Mono.empty());
+        ServerWebExchange deferredExchange = MockServerWebExchange.from(MockServerHttpRequest.get("/test")
+                .header("X-Mode", "original").header("X-Remove", "value").build());
+
+        StepVerifier.create(requestPlugin.doExecute(deferredExchange, chain, new SelectorData(), ruleData)).verifyComplete();
+
+        ArgumentCaptor<ServerWebExchange> captor = ArgumentCaptor.forClass(ServerWebExchange.class);
+        Mockito.verify(chain).execute(captor.capture());
+        ServerWebExchange routed = captor.getValue();
+        assertEquals("original", routed.getRequest().getHeaders().getFirst("X-Mode"));
+        assertEquals("value", routed.getRequest().getHeaders().getFirst("X-Remove"));
+        assertEquals(1, routed.getRequest().getHeaders().get("X-Mode").size());
+
+        HttpHeaders upstream = new HttpHeaders();
+        upstream.addAll(routed.getRequest().getHeaders());
+        DeferredRequestHeader.applyDeferred(routed, upstream);
+        assertEquals("rewritten", upstream.getFirst("X-Mode"));
+        assertEquals("added", upstream.getFirst("X-Added"));
+        assertFalse(upstream.containsHeader("X-Remove"));
     }
 
     /**
