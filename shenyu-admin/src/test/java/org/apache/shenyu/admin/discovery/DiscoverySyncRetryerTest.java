@@ -17,22 +17,12 @@
 
 package org.apache.shenyu.admin.discovery;
 
-import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
-import org.apache.shenyu.admin.mapper.DiscoveryMapper;
-import org.apache.shenyu.admin.mapper.DiscoveryRelMapper;
-import org.apache.shenyu.admin.mapper.DiscoveryUpstreamMapper;
-import org.apache.shenyu.admin.mapper.PluginMapper;
-import org.apache.shenyu.admin.mapper.ProxySelectorMapper;
-import org.apache.shenyu.admin.mapper.SelectorMapper;
-import org.apache.shenyu.admin.model.entity.DiscoveryDO;
-import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
-import org.apache.shenyu.admin.service.impl.DiscoveryServiceImpl;
+import org.apache.shenyu.admin.exception.ShenyuAdminException;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.springframework.transaction.PlatformTransactionManager;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -40,15 +30,12 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Delayed;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoMoreInteractions;
-import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Test cases for {@link DiscoverySyncRetryer}.
@@ -59,8 +46,11 @@ class DiscoverySyncRetryerTest {
 
     private final Map<String, RuntimeException> failures = new HashMap<>();
 
+    private Runnable duringRetry = () -> { };
+
     private final DiscoverySyncRetryer retryer = new DiscoverySyncRetryer(discoveryId -> {
         synchronizedIds.add(discoveryId);
+        duringRetry.run();
         if (failures.containsKey(discoveryId)) {
             throw failures.get(discoveryId);
         }
@@ -85,36 +75,65 @@ class DiscoverySyncRetryerTest {
     }
 
     @Test
-    void testRetryDropsAnUnexpectedFailure() {
+    void testRetryDropsAPermanentFailure() {
         failures.put("broken", new IllegalStateException("broken configuration"));
-        retryer.retryLater(Arrays.asList("broken", "healthy"));
-        assertEquals(Arrays.asList("broken", "healthy"), retry());
+        failures.put("misconfigured", new ShenyuAdminException("before start ProxySelector you need init DiscoveryId=misconfigured"));
+        retryer.retryLater(Arrays.asList("broken", "healthy", "misconfigured"));
+        assertEquals(Arrays.asList("broken", "healthy", "misconfigured"), retry());
         assertEquals(Collections.emptyList(), retry());
     }
 
     @Test
-    void testRegistryClientIsNotCreatedRepeatedly() {
-        DiscoveryDO discovery = DiscoveryDO.builder().id("discovery-id").discoveryType("etcd").build();
-        DiscoveryMapper discoveryMapper = mock(DiscoveryMapper.class);
-        when(discoveryMapper.selectAll()).thenReturn(Collections.singletonList(discovery));
-        when(discoveryMapper.selectById("discovery-id")).thenReturn(discovery);
-        DiscoveryProcessor processor = mock(DiscoveryProcessor.class);
-        doThrow(new ShenyuException("etcd is down")).when(processor).createDiscovery(discovery);
-        DiscoveryProcessorHolder holder = mock(DiscoveryProcessorHolder.class);
-        when(holder.chooseProcessor("etcd")).thenReturn(processor);
-        DiscoveryServiceImpl service = new DiscoveryServiceImpl(discoveryMapper, mock(ProxySelectorMapper.class), mock(DiscoveryRelMapper.class),
-                mock(DiscoveryHandlerMapper.class), mock(SelectorMapper.class), holder, mock(RegistrationFencingGuard.class),
-                mock(PlatformTransactionManager.class), mock(PluginMapper.class), mock(DiscoveryUpstreamMapper.class));
-        try {
-            assertThrows(ShenyuException.class, service::syncData);
-            DiscoverySyncRetryer syncRetryer = (DiscoverySyncRetryer) ReflectionTestUtils.getField(service, "syncRetryer");
-            syncRetryer.retry();
-            syncRetryer.retry();
-            verify(processor, times(2)).createDiscovery(discovery);
-            verifyNoMoreInteractions(processor);
-        } finally {
-            service.close();
+    void testDelayGrowsWhileADiscoveryIsPending() {
+        retryer.retryLater(Collections.singletonList("busy"));
+        for (long expected : new long[] {10, 20, 40, 80, 120, 120}) {
+            assertEquals(expected, takeScheduledDelay());
+            retry();
         }
+        failures.put("busy", new IllegalStateException("not pending any more"));
+        takeScheduledDelay();
+        retry();
+        assertTrue(scheduledRetries().getQueue().isEmpty());
+        retryer.retryLater(Collections.singletonList("busy"));
+        assertEquals(10, takeScheduledDelay(), "The next outage must start with the initial delay");
+    }
+
+    @Test
+    void testRetryStopsAfterTheLastAttempt() {
+        retryer.retryLater(Collections.singletonList("busy"));
+        for (int i = 0; i < 29; i++) {
+            retry();
+        }
+        retryer.retryLater(Collections.singletonList("busy"));
+        for (int i = 0; i < 30; i++) {
+            assertEquals(Collections.singletonList("busy"), retry(), "A new failure must start a new count");
+        }
+        assertEquals(Collections.emptyList(), retry());
+    }
+
+    @Test
+    void testRetryLaterDuringARetryIsScheduledAfterIt() {
+        retryer.retryLater(Collections.singletonList("healthy"));
+        takeScheduledDelay();
+        duringRetry = () -> {
+            duringRetry = () -> { };
+            retryer.retryLater(Collections.singletonList("late"));
+            assertTrue(scheduledRetries().getQueue().isEmpty(), "The delay must start when the running retry ends");
+        };
+        assertEquals(Collections.singletonList("healthy"), retry());
+        assertEquals(1, scheduledRetries().getQueue().size());
+        assertEquals(Collections.singletonList("late"), retry());
+    }
+
+    @Test
+    void testCloseDuringARetryStopsRetrying() {
+        retryer.retryLater(Collections.singletonList("busy"));
+        duringRetry = retryer::close;
+        assertEquals(Collections.singletonList("busy"), retry());
+        assertTrue(scheduledRetries().isShutdown());
+        assertTrue(scheduledRetries().getQueue().isEmpty());
+        retryer.retryLater(Collections.singletonList("late"));
+        assertTrue(scheduledRetries().getQueue().isEmpty());
     }
 
     private List<String> retry() {
@@ -122,5 +141,17 @@ class DiscoverySyncRetryerTest {
         retryer.retry();
         Collections.sort(synchronizedIds);
         return new ArrayList<>(synchronizedIds);
+    }
+
+    private long takeScheduledDelay() {
+        assertEquals(1, scheduledRetries().getQueue().size());
+        // a part of the first second has passed already
+        long delay = ((Delayed) scheduledRetries().getQueue().peek()).getDelay(TimeUnit.SECONDS) + 1;
+        scheduledRetries().getQueue().clear();
+        return delay;
+    }
+
+    private ScheduledThreadPoolExecutor scheduledRetries() {
+        return (ScheduledThreadPoolExecutor) ReflectionTestUtils.getField(retryer, "executor");
     }
 }

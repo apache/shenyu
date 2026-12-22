@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.discovery;
 
+import org.apache.shenyu.admin.exception.ShenyuAdminException;
 import org.apache.shenyu.common.concurrent.ShenyuThreadFactory;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.slf4j.Logger;
@@ -24,14 +25,13 @@ import org.slf4j.LoggerFactory;
 import org.springframework.core.NestedRuntimeException;
 
 import java.util.Collection;
-import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Predicate;
 
 /**
  * Repeats the synchronization of discoveries whose registry could not be reached.
@@ -43,49 +43,68 @@ public class DiscoverySyncRetryer {
 
     private static final Logger LOG = LoggerFactory.getLogger(DiscoverySyncRetryer.class);
 
-    private static final long RETRY_DELAY_SECONDS = 10;
+    private static final long INITIAL_DELAY_SECONDS = 10;
 
-    private final Set<String> pendingDiscoveryIds = ConcurrentHashMap.newKeySet();
+    private static final long MAX_DELAY_SECONDS = 120;
+
+    /**
+     * With the delays above, the last attempt is made after about 55 minutes.
+     */
+    private static final int MAX_ATTEMPTS = 30;
+
+    /**
+     * The number of failed attempts by discovery id.
+     */
+    private final Map<String, Integer> pendingDiscoveries = new ConcurrentHashMap<>();
 
     private final AtomicBoolean scheduled = new AtomicBoolean();
 
-    private final Predicate<String> synchronizer;
+    private final Synchronizer synchronizer;
 
     private final ScheduledExecutorService executor;
+
+    private volatile long delaySeconds = INITIAL_DELAY_SECONDS;
 
     /**
      * DiscoverySyncRetryer.
      *
-     * @param synchronizer synchronizes the discovery of the given id, returns false when it has to be tried again
+     * @param synchronizer synchronizes one discovery
      */
-    public DiscoverySyncRetryer(final Predicate<String> synchronizer) {
+    public DiscoverySyncRetryer(final Synchronizer synchronizer) {
         this.synchronizer = synchronizer;
-        // the thread is only started by the first failed synchronization
-        this.executor = new ScheduledThreadPoolExecutor(1, ShenyuThreadFactory.create("discovery-sync-retry", true));
+        // the thread is only started by the first failed synchronization, and nothing is scheduled after close
+        this.executor = new ScheduledThreadPoolExecutor(1, ShenyuThreadFactory.create("discovery-sync-retry", true),
+                new ThreadPoolExecutor.DiscardPolicy());
     }
 
     /**
-     * Synchronize these discoveries again later.
+     * Synchronize these discoveries again later, and count their attempts from the beginning.
      *
      * @param discoveryIds the discovery ids
      */
     public void retryLater(final Collection<String> discoveryIds) {
-        pendingDiscoveryIds.addAll(discoveryIds);
+        discoveryIds.forEach(discoveryId -> pendingDiscoveries.put(discoveryId, 0));
         schedule();
     }
 
     /**
-     * Synchronize the pending discoveries, and keep those whose registry still cannot be reached.
+     * Synchronize the pending discoveries, and keep those that have to be tried again.
+     *
+     * <p>The delay doubles as long as discoveries are pending.
      */
     void retry() {
-        scheduled.set(false);
-        for (String discoveryId : List.copyOf(pendingDiscoveryIds)) {
-            pendingDiscoveryIds.remove(discoveryId);
-            if (!synchronize(discoveryId)) {
-                pendingDiscoveryIds.add(discoveryId);
-            }
+        try {
+            Map.copyOf(pendingDiscoveries).forEach((discoveryId, failedAttempts) -> {
+                pendingDiscoveries.remove(discoveryId);
+                if (!synchronize(discoveryId)) {
+                    keepPending(discoveryId, failedAttempts + 1);
+                }
+            });
+        } finally {
+            delaySeconds = pendingDiscoveries.isEmpty() ? INITIAL_DELAY_SECONDS : Math.min(delaySeconds * 2, MAX_DELAY_SECONDS);
+            scheduled.set(false);
+            schedule();
         }
-        schedule();
     }
 
     /**
@@ -97,7 +116,10 @@ public class DiscoverySyncRetryer {
 
     private boolean synchronize(final String discoveryId) {
         try {
-            return synchronizer.test(discoveryId);
+            return synchronizer.trySync(discoveryId);
+        } catch (ShenyuAdminException e) {
+            LOG.error("shenyu discovery {} is not configured correctly, stop retrying", discoveryId, e);
+            return true;
         } catch (ShenyuException | NestedRuntimeException e) {
             // the registry, or the database, is not available
             LOG.warn("shenyu discovery {} cannot be synchronized yet: {}", discoveryId, e.getMessage());
@@ -108,9 +130,34 @@ public class DiscoverySyncRetryer {
         }
     }
 
-    private void schedule() {
-        if (!pendingDiscoveryIds.isEmpty() && !executor.isShutdown() && scheduled.compareAndSet(false, true)) {
-            executor.schedule(this::retry, RETRY_DELAY_SECONDS, TimeUnit.SECONDS);
+    private void keepPending(final String discoveryId, final int failedAttempts) {
+        if (failedAttempts < MAX_ATTEMPTS) {
+            // a synchronization that failed in the meantime has started a new count
+            pendingDiscoveries.putIfAbsent(discoveryId, failedAttempts);
+        } else {
+            LOG.error("shenyu discovery {} cannot be synchronized after {} attempts, stop retrying until another synchronization fails",
+                    discoveryId, failedAttempts);
         }
+    }
+
+    private void schedule() {
+        if (!pendingDiscoveries.isEmpty() && scheduled.compareAndSet(false, true)) {
+            executor.schedule(this::retry, delaySeconds, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * Synchronizes one discovery.
+     */
+    @FunctionalInterface
+    public interface Synchronizer {
+
+        /**
+         * Try to synchronize a discovery.
+         *
+         * @param discoveryId the discovery id
+         * @return true if the discovery is done, false if it has to be tried again
+         */
+        boolean trySync(String discoveryId);
     }
 }
