@@ -46,7 +46,11 @@ import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.X509EncodedKeySpec;
 import java.time.Instant;
-import java.util.*;
+import java.util.Base64;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -198,7 +202,7 @@ class MessageSignaturePluginTest {
     }
 
     private static final class MatchedRewrite extends RewritePlugin {
-        public MatchedRewrite() {
+        MatchedRewrite() {
             super(List.of());
         }
 
