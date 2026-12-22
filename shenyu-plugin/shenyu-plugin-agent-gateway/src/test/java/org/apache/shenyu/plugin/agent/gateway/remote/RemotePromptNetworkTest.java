@@ -240,10 +240,12 @@ class RemotePromptNetworkTest {
             try {
                 client.initialize().block(WAIT);
                 fixture.holdNext.set(true);
-                var cancelled = client.getPrompt("summary", Map.of("topic", "cancelled")).toFuture();
+                final var cancelled = client.getPrompt("summary", Map.of("topic", "cancelled")).toFuture();
                 assertTrue(fixture.started.await(10, TimeUnit.SECONDS));
                 assertEquals("first.summary:peer", client.getPrompt("summary", Map.of("topic", "peer")).block(WAIT)
                         .path("messages").get(0).path("content").path("text").asText());
+                // The peer can return from block() before doFinally releases its slot.
+                await().atMost(WAIT).untilAsserted(() -> assertEquals(1, client.pending()));
                 assertTrue(cancelled.cancel(true));
                 assertEquals(0, client.pending());
                 fixture.release.countDown();
