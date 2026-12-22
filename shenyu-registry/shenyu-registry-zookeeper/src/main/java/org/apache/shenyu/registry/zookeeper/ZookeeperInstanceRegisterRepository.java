@@ -159,8 +159,12 @@ public class ZookeeperInstanceRegisterRepository implements ShenyuInstanceRegist
             }
             return snapshot.instances;
         } catch (Exception e) {
-            LOGGER.error("zookeeper registry client selectInstances error:", e);
-            return Collections.emptyList();
+            if (isNoNodeException(e)) {
+                LOGGER.warn("zookeeper registry has no instance path for {}", selectKey);
+                return Collections.emptyList();
+            }
+            // An empty list tells the caller that no instance is registered, which a failed read does not know.
+            throw new ShenyuException("zookeeper registry failed to select instances of " + selectKey, e);
         }
     }
 

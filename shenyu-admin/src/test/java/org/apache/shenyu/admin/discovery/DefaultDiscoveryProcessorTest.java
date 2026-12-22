@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.admin.discovery;
 
+import org.apache.curator.framework.CuratorFramework;
+import org.apache.curator.framework.api.CuratorWatcher;
+import org.apache.curator.framework.listen.Listenable;
 import org.apache.shenyu.admin.exception.ShenyuAdminException;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.DiscoveryUpstreamMapper;
@@ -26,11 +29,15 @@ import org.apache.shenyu.admin.model.entity.DiscoveryDO;
 import org.apache.shenyu.admin.model.entity.DiscoveryUpstreamDO;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
+import org.apache.shenyu.common.exception.ShenyuException;
+import org.apache.shenyu.infra.zookeeper.client.ZookeeperClient;
 import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
 import org.apache.shenyu.registry.api.config.RegisterConfig;
 import org.apache.shenyu.registry.api.entity.InstanceEntity;
 import org.apache.shenyu.registry.api.event.ChangedEventListener;
+import org.apache.shenyu.registry.zookeeper.ZookeeperInstanceRegisterRepository;
 import org.apache.shenyu.spi.ExtensionLoader;
+import org.apache.zookeeper.KeeperException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,6 +46,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.mockito.InjectMocks;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
+import org.mockito.MockedConstruction;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -65,6 +73,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -201,6 +210,42 @@ public class DefaultDiscoveryProcessorTest {
         verify(eventPublisher).publishEvent(eventCaptor.capture());
         final DiscoverySyncData published = (DiscoverySyncData) ((List<?>) eventCaptor.getValue().getSource()).get(0);
         assertTrue(published.getUpstreamDataList().isEmpty());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testFetchAllKeepsUpstreamsWhenZookeeperIsUnreachable() {
+        final DiscoveryUpstreamDO persisted = DiscoveryUpstreamDO.builder().id("persisted").url("10.0.0.2:8080").weight(20).build();
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId("handler-id")).thenReturn(Collections.singletonList(persisted));
+        final DiscoveryDO discovery = new DiscoveryDO();
+        discovery.setId("unreachable-zookeeper");
+        discovery.setDiscoveryType("zookeeper");
+        discovery.setProps("{}");
+        discovery.setServerList("localhost:2181");
+        final DiscoveryHandlerDTO handler = new DiscoveryHandlerDTO();
+        handler.setId("handler-id");
+        handler.setDiscoveryId(discovery.getId());
+        handler.setListenerNode("order-service");
+        try (MockedConstruction<ZookeeperClient> ignored = mockConstruction(ZookeeperClient.class, (client, context) -> {
+            final CuratorFramework curator = mock(CuratorFramework.class);
+            when(curator.getConnectionStateListenable()).thenReturn(mock(Listenable.class));
+            when(client.getClient()).thenReturn(curator);
+            when(client.subscribeChildrenChanges(anyString(), any(CuratorWatcher.class)))
+                    .thenThrow(new ShenyuException(new KeeperException.ConnectionLossException()));
+        })) {
+            repositoryLoader.stubRepositories("zookeeper", new ZookeeperInstanceRegisterRepository());
+            defaultDiscoveryProcessor.createDiscovery(discovery);
+
+            defaultDiscoveryProcessor.fetchAll(handler, new ProxySelectorDTO());
+        }
+
+        verify(discoveryUpstreamMapper, never()).deleteByIds(anyList());
+        final ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        final DiscoverySyncData published = (DiscoverySyncData) ((List<?>) eventCaptor.getValue().getSource()).get(0);
+        assertEquals(1, published.getUpstreamDataList().size());
+        assertEquals("10.0.0.2:8080", published.getUpstreamDataList().get(0).getUrl());
+        assertEquals(20, published.getUpstreamDataList().get(0).getWeight());
     }
 
     @Test

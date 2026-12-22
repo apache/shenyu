@@ -192,7 +192,15 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
         String discoveryId = discoveryHandlerDTO.getDiscoveryId();
         if (discoveryServiceCache.containsKey(discoveryId)) {
             ShenyuInstanceRegisterRepository shenyuDiscoveryService = discoveryServiceCache.get(discoveryId);
-            final List<InstanceEntity> instanceEntities = shenyuDiscoveryService.selectInstances(buildProxySelectorKey(discoveryHandlerDTO.getListenerNode()));
+            final List<InstanceEntity> instanceEntities;
+            try {
+                instanceEntities = shenyuDiscoveryService.selectInstances(buildProxySelectorKey(discoveryHandlerDTO.getListenerNode()));
+            } catch (Exception e) {
+                LOG.error("shenyu discovery {} failed to read the instances of selector {}, keep the persisted upstreams",
+                        discoveryId, proxySelectorDTO.getId(), e);
+                publishPersistedUpstreams(discoveryHandlerDTO, proxySelectorDTO);
+                return;
+            }
             List<DiscoveryUpstreamData> discoveryUpstreamDataList = instanceEntities.stream().map(instanceEntity -> {
                 final DiscoveryUpstreamData discoveryUpstreamData = new DiscoveryUpstreamData();
                 String uri = String.format("%s:%s", instanceEntity.getHost(), instanceEntity.getPort());
@@ -228,22 +236,26 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
                     discoveryUpstreamMapper.insert(discoveryUpstreamDO);
                 }
             }
-            // Publish persisted configuration instead of registry defaults for existing upstreams.
-            List<DiscoveryUpstreamData> persistedUpstreamDataList = discoveryUpstreamMapper.selectByDiscoveryHandlerId(discoveryHandlerDTO.getId()).stream()
-                    .map(upstream -> {
-                        DiscoveryUpstreamData data = DiscoveryTransfer.INSTANCE.mapToData(upstream);
-                        data.setNamespaceId(upstream.getNamespaceId());
-                        return data;
-                    }).collect(Collectors.toList());
-            DiscoverySyncData discoverySyncData = new DiscoverySyncData();
-            discoverySyncData.setSelectorId(proxySelectorDTO.getId());
-            discoverySyncData.setSelectorName(proxySelectorDTO.getName());
-            discoverySyncData.setPluginName(proxySelectorDTO.getPluginName());
-            discoverySyncData.setUpstreamDataList(persistedUpstreamDataList);
-            discoverySyncData.setNamespaceId(proxySelectorDTO.getNamespaceId());
-            DataChangedEvent dataChangedEvent = new DataChangedEvent(ConfigGroupEnum.DISCOVER_UPSTREAM, DataEventTypeEnum.UPDATE, Collections.singletonList(discoverySyncData));
-            eventPublisher.publishEvent(dataChangedEvent);
+            publishPersistedUpstreams(discoveryHandlerDTO, proxySelectorDTO);
         }
+    }
+
+    private void publishPersistedUpstreams(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
+        // Publish persisted configuration instead of registry defaults for existing upstreams.
+        List<DiscoveryUpstreamData> persistedUpstreamDataList = discoveryUpstreamMapper.selectByDiscoveryHandlerId(discoveryHandlerDTO.getId()).stream()
+                .map(upstream -> {
+                    DiscoveryUpstreamData data = DiscoveryTransfer.INSTANCE.mapToData(upstream);
+                    data.setNamespaceId(upstream.getNamespaceId());
+                    return data;
+                }).collect(Collectors.toList());
+        DiscoverySyncData discoverySyncData = new DiscoverySyncData();
+        discoverySyncData.setSelectorId(proxySelectorDTO.getId());
+        discoverySyncData.setSelectorName(proxySelectorDTO.getName());
+        discoverySyncData.setPluginName(proxySelectorDTO.getPluginName());
+        discoverySyncData.setUpstreamDataList(persistedUpstreamDataList);
+        discoverySyncData.setNamespaceId(proxySelectorDTO.getNamespaceId());
+        DataChangedEvent dataChangedEvent = new DataChangedEvent(ConfigGroupEnum.DISCOVER_UPSTREAM, DataEventTypeEnum.UPDATE, Collections.singletonList(discoverySyncData));
+        eventPublisher.publishEvent(dataChangedEvent);
     }
 
     /**

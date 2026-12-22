@@ -237,8 +237,9 @@ public class NacosInstanceRegisterRepository implements ShenyuInstanceRegisterRe
         try {
             List<Instance> instances = namingService.selectInstances(selectKey, groupName, true);
             instances.forEach(instance -> result.add(convertFromInstance(instance)));
-        } catch (Exception e) {
-            LOGGER.error("getInstanceRegisterDTOS error", e);
+        } catch (NacosException e) {
+            // An empty list tells the caller that no instance is registered, which a failed read does not know.
+            throw new ShenyuException("nacos registry failed to select instances of " + selectKey, e);
         }
         return result;
     }
