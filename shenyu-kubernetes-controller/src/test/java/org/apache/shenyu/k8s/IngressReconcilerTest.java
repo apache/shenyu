@@ -262,6 +262,37 @@ public final class IngressReconcilerTest {
     }
 
     @Test
+    public void testContextPathCleanupOnUpdateAndDelete() {
+        final Request request = new Request(NAMESPACE, INGRESS_NAME);
+        mockIngress(shenyuAnnotations(Map.of(IngressConstants.PLUGIN_CONTEXT_PATH_PATH, "/old")), "/test", "Prefix", null);
+        ingressReconciler.reconcile(request);
+        SelectorData oldContext = savedSelector(PluginEnum.CONTEXT_PATH);
+        final SelectorData oldDivide = savedSelector(PluginEnum.DIVIDE);
+        when(shenyuCacheRepository.findRuleDataList(oldContext.getId()))
+                .thenReturn(Collections.singletonList(RuleData.builder().id("old-rule").pluginName(oldContext.getPluginName()).build()));
+
+        savedSelectorData.clear();
+        mockIngress(shenyuAnnotations(Map.of(IngressConstants.PLUGIN_CONTEXT_PATH_PATH, "/new")), "/test", "Prefix", null);
+        ingressReconciler.reconcile(request);
+        verify(shenyuCacheRepository).deleteRuleData(PluginEnum.CONTEXT_PATH.getName(), oldContext.getId(), "old-rule");
+        verify(shenyuCacheRepository).deleteSelectorData(PluginEnum.CONTEXT_PATH.getName(), oldContext.getId());
+        verify(shenyuCacheRepository).deleteSelectorData(PluginEnum.DIVIDE.getName(), oldDivide.getId());
+
+        // The selector still belongs to contextPath even when its rules have already gone.
+        final SelectorData newContext = savedSelector(PluginEnum.CONTEXT_PATH);
+        final SelectorData newDivide = savedSelector(PluginEnum.DIVIDE);
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(null);
+        ingressReconciler.reconcile(request);
+        verify(shenyuCacheRepository).deleteSelectorData(PluginEnum.CONTEXT_PATH.getName(), newContext.getId());
+        verify(shenyuCacheRepository).deleteSelectorData(PluginEnum.DIVIDE.getName(), newDivide.getId());
+        assertNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, PluginEnum.DIVIDE.getName()));
+    }
+
+    private SelectorData savedSelector(final PluginEnum plugin) {
+        return savedSelectorData.stream().filter(selector -> plugin.getName().equals(selector.getPluginName())).findFirst().orElseThrow();
+    }
+
+    @Test
     public void testReconcileDeletedIngressRemovesConfig() {
         mockIngress(shenyuAnnotations(new HashMap<>()), "/test", "Exact", null);
         ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));

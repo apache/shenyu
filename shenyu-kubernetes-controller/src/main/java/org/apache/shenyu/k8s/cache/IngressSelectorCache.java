@@ -20,18 +20,21 @@ package org.apache.shenyu.k8s.cache;
 import com.google.common.collect.Maps;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * The cache mapping Ingress to Selector id list.
+ * Maps each Ingress and its routing plugin to selector IDs and their owning plugins.
  */
 public final class IngressSelectorCache implements SelectorCache {
 
     private static final IngressSelectorCache INSTANCE = new IngressSelectorCache();
 
-    private static final Map<String, List<String>> SELECTOR_MAP = Maps.newConcurrentMap();
+    private static final Map<String, Map<String, String>> SELECTOR_MAP = Maps.newConcurrentMap();
 
     private static final AtomicLong GROWING_ID = new AtomicLong(10);
 
@@ -61,7 +64,9 @@ public final class IngressSelectorCache implements SelectorCache {
                             final String name,
                             final String pluginName,
                             final List<String> selectorIdList) {
-        return SELECTOR_MAP.put(getKey(namespace, name, pluginName), selectorIdList);
+        Map<String, String> selectors = new LinkedHashMap<>();
+        selectorIdList.forEach(id -> selectors.put(id, pluginName));
+        return selectorIds(SELECTOR_MAP.put(getKey(namespace, name, pluginName), Collections.synchronizedMap(selectors)));
     }
 
     /**
@@ -71,15 +76,46 @@ public final class IngressSelectorCache implements SelectorCache {
      * @param name name
      * @param pluginName plugin name
      * @param selectorId selector id
-     * @return the previous selector id list
+     * @return the updated selector id list
      */
     public List<String> put(final String namespace,
                             final String name,
                             final String pluginName,
                             final String selectorId) {
-        List<String> selectorIdList = SELECTOR_MAP.computeIfAbsent(getKey(namespace, name, pluginName), k -> new ArrayList<>());
-        selectorIdList.add(selectorId);
-        return SELECTOR_MAP.put(getKey(namespace, name, pluginName), selectorIdList);
+        put(namespace, name, pluginName, selectorId, pluginName);
+        return get(namespace, name, pluginName);
+    }
+
+    /**
+     * Keep the routing plugin as the lookup key even for selectors owned by another plugin.
+     *
+     * @param namespace ingress namespace
+     * @param name ingress name
+     * @param pluginName ingress routing plugin
+     * @param selectorId selector id
+     * @param selectorPlugin plugin owning the selector
+     */
+    public void put(final String namespace, final String name, final String pluginName, final String selectorId, final String selectorPlugin) {
+        SELECTOR_MAP.computeIfAbsent(getKey(namespace, name, pluginName), key -> Collections.synchronizedMap(new LinkedHashMap<>()))
+                .put(selectorId, Objects.requireNonNullElse(selectorPlugin, pluginName));
+    }
+
+    /**
+     * Get a snapshot for cleanup, including selectors that no longer have rules.
+     *
+     * @param namespace ingress namespace
+     * @param name ingress name
+     * @param pluginName ingress routing plugin
+     * @return selector ids mapped to their owning plugins
+     */
+    public Map<String, String> getSelectorPlugins(final String namespace, final String name, final String pluginName) {
+        Map<String, String> selectors = SELECTOR_MAP.get(getKey(namespace, name, pluginName));
+        if (Objects.isNull(selectors)) {
+            return Collections.emptyMap();
+        }
+        synchronized (selectors) {
+            return new LinkedHashMap<>(selectors);
+        }
     }
 
     /**
@@ -92,7 +128,7 @@ public final class IngressSelectorCache implements SelectorCache {
      */
     @Override
     public List<String> get(final String namespace, final String name, final String pluginName) {
-        return SELECTOR_MAP.get(getKey(namespace, name, pluginName));
+        return selectorIds(SELECTOR_MAP.get(getKey(namespace, name, pluginName)));
     }
 
     /**
@@ -105,7 +141,11 @@ public final class IngressSelectorCache implements SelectorCache {
      */
     @Override
     public List<String> remove(final String namespace, final String name, final String pluginName) {
-        return SELECTOR_MAP.remove(getKey(namespace, name, pluginName));
+        return selectorIds(SELECTOR_MAP.remove(getKey(namespace, name, pluginName)));
+    }
+
+    private List<String> selectorIds(final Map<String, String> selectors) {
+        return Objects.isNull(selectors) ? null : new ArrayList<>(selectors.keySet());
     }
 
     /**

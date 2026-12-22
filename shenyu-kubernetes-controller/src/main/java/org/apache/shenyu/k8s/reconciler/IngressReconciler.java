@@ -231,39 +231,23 @@ public class IngressReconciler implements Reconciler {
 
     private void doDeleteConfigByIngress(final Request request, final V1Ingress oldIngress) {
         final Map<String, String> annotations = getAnnotations(oldIngress);
-        List<String> selectorList = new ArrayList<>();
         Optional<IngressPluginDefinition> pluginDefinition = ingressParser.findPluginDefinition(oldIngress);
         if (pluginDefinition.isPresent()) {
             List<String> metadataPaths = ingressParser.findMetadataPaths(pluginDefinition.get(), oldIngress);
-            selectorList = deleteSelectorByIngressName(request.getNamespace(), request.getName(), pluginDefinition.get().pluginName(),
+            deleteSelectorByIngressName(request.getNamespace(), request.getName(), pluginDefinition.get().pluginName(),
                     metadataPaths);
         } else if (Objects.equals(annotations.get(IngressConstants.PLUGIN_DUBBO_ENABLED), "true")) {
-            selectorList = deleteSelectorByIngressName(request.getNamespace(), request.getName(), PluginEnum.DUBBO.getName(),
+            deleteSelectorByIngressName(request.getNamespace(), request.getName(), PluginEnum.DUBBO.getName(),
                     annotations.get(IngressConstants.PLUGIN_DUBBO_CONTEXT_PATH));
         } else if (Objects.equals(annotations.get(IngressConstants.PLUGIN_WEB_SOCKET_ENABLED), "true")) {
-            selectorList = deleteSelectorByIngressName(request.getNamespace(), request.getName(), PluginEnum.WEB_SOCKET.getName(), "");
+            deleteSelectorByIngressName(request.getNamespace(), request.getName(), PluginEnum.WEB_SOCKET.getName(), "");
         } else if (Objects.equals(annotations.get(IngressConstants.PLUGIN_GRPC_ENABLED), "true")) {
-            selectorList = deleteSelectorByIngressName(request.getNamespace(), request.getName(), PluginEnum.GRPC.getName(), "");
+            deleteSelectorByIngressName(request.getNamespace(), request.getName(), PluginEnum.GRPC.getName(), "");
         } else if (Objects.equals(annotations.get(IngressConstants.PLUGIN_SOFA_ENABLED), "true")) {
-            selectorList = deleteSelectorByIngressName(request.getNamespace(), request.getName(), PluginEnum.SOFA.getName(),
+            deleteSelectorByIngressName(request.getNamespace(), request.getName(), PluginEnum.SOFA.getName(),
                     annotations.get(IngressConstants.PLUGIN_SOFA_CONTEXT_PATH));
         } else {
-            selectorList = deleteSelectorByIngressName(request.getNamespace(), request.getName(), PluginEnum.DIVIDE.getName(), "");
-        }
-        if (Objects.nonNull(selectorList) && !selectorList.isEmpty()) {
-            if (pluginDefinition.isPresent()) {
-                IngressSelectorCache.getInstance().remove(request.getNamespace(), request.getName(), pluginDefinition.get().pluginName());
-            } else if (Objects.equals(annotations.get(IngressConstants.PLUGIN_DUBBO_ENABLED), "true")) {
-                IngressSelectorCache.getInstance().remove(request.getNamespace(), request.getName(), PluginEnum.DUBBO.getName());
-            } else if (Objects.equals(annotations.get(IngressConstants.PLUGIN_WEB_SOCKET_ENABLED), "true")) {
-                IngressSelectorCache.getInstance().remove(request.getNamespace(), request.getName(), PluginEnum.WEB_SOCKET.getName());
-            } else if (Objects.equals(annotations.get(IngressConstants.PLUGIN_GRPC_ENABLED), "true")) {
-                IngressSelectorCache.getInstance().remove(request.getNamespace(), request.getName(), PluginEnum.GRPC.getName());
-            } else if (Objects.equals(annotations.get(IngressConstants.PLUGIN_SOFA_ENABLED), "true")) {
-                IngressSelectorCache.getInstance().remove(request.getNamespace(), request.getName(), PluginEnum.SOFA.getName());
-            } else {
-                IngressSelectorCache.getInstance().remove(request.getNamespace(), request.getName(), PluginEnum.DIVIDE.getName());
-            }
+            deleteSelectorByIngressName(request.getNamespace(), request.getName(), PluginEnum.DIVIDE.getName(), "");
         }
         final String serviceNamespace = Objects.requireNonNull(oldIngress.getMetadata()).getNamespace();
         parseServiceFromIngress(oldIngress).forEach((serviceName, port) -> {
@@ -381,18 +365,19 @@ public class IngressReconciler implements Reconciler {
         }
     }
 
-    private List<String> deleteSelectorByIngressName(final String namespace, final String name,
-                                                     final String pluginName, final String path) {
+    private void deleteSelectorByIngressName(final String namespace, final String name,
+                                             final String pluginName, final String path) {
         List<String> metadataPaths = Objects.isNull(path) || path.isEmpty() ? Collections.emptyList() : Collections.singletonList(path);
-        return deleteSelectorByIngressName(namespace, name, pluginName, metadataPaths);
+        deleteSelectorByIngressName(namespace, name, pluginName, metadataPaths);
     }
 
-    private List<String> deleteSelectorByIngressName(final String namespace, final String name,
-                                                     final String pluginName, final List<String> paths) {
-        final List<String> selectorList = IngressSelectorCache.getInstance().get(namespace, name, pluginName);
-        if (Objects.nonNull(selectorList) && !selectorList.isEmpty()) {
+    private void deleteSelectorByIngressName(final String namespace, final String name,
+                                             final String pluginName, final List<String> paths) {
+        Map<String, String> selectors = IngressSelectorCache.getInstance().getSelectorPlugins(namespace, name, pluginName);
+        if (!selectors.isEmpty()) {
             Set<String> metadataPaths = new LinkedHashSet<>(CollectionUtils.emptyIfNull(paths));
-            for (String selectorId : selectorList) {
+            for (Map.Entry<String, String> selector : selectors.entrySet()) {
+                String selectorId = selector.getKey();
                 List<RuleData> ruleList = shenyuCacheRepository.findRuleDataList(selectorId);
                 // To avoid ConcurrentModificationException, copy the ruleId to list
                 List<String> ruleIdList = new ArrayList<>();
@@ -404,12 +389,12 @@ public class IngressReconciler implements Reconciler {
                     }
                 }
                 for (String id : ruleIdList) {
-                    shenyuCacheRepository.deleteRuleData(pluginName, selectorId, id);
+                    shenyuCacheRepository.deleteRuleData(selector.getValue(), selectorId, id);
                 }
-                shenyuCacheRepository.deleteSelectorData(pluginName, selectorId);
+                shenyuCacheRepository.deleteSelectorData(selector.getValue(), selectorId);
             }
+            IngressSelectorCache.getInstance().remove(namespace, name, pluginName);
         }
-        return selectorList;
     }
 
     /**
@@ -522,7 +507,8 @@ public class IngressReconciler implements Reconciler {
                 Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace(),
                 v1Ingress.getMetadata().getName(),
                 pluginName,
-                selectorData.getId()
+                selectorData.getId(),
+                selectorData.getPluginName()
         );
     }
 
@@ -565,7 +551,8 @@ public class IngressReconciler implements Reconciler {
                             Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace(),
                             v1Ingress.getMetadata().getName(),
                             pluginName,
-                            selectorData.getId()
+                            selectorData.getId(),
+                            selectorData.getPluginName()
                     );
                 }
             }

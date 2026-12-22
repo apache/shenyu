@@ -21,6 +21,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -42,6 +43,7 @@ public final class IngressSelectorCacheTest {
     public void tearDown() {
         cache.remove(TEST_NS, TEST_INGRESS, "divide");
         cache.remove(TEST_NS, TEST_INGRESS, "contextPath");
+        cache.remove("other", TEST_INGRESS, "divide");
     }
 
     @Test
@@ -60,6 +62,22 @@ public final class IngressSelectorCacheTest {
 
         assertEquals(List.of("sel-3"), cache.remove(TEST_NS, TEST_INGRESS, "divide"));
         assertNull(cache.get(TEST_NS, TEST_INGRESS, "divide"));
+    }
+
+    @Test
+    public void testSelectorOwnershipIsScopedToIngressAndReplacedWithIds() {
+        cache.put(TEST_NS, TEST_INGRESS, "divide", "route");
+        cache.put(TEST_NS, TEST_INGRESS, "divide", "path", "contextPath");
+        cache.put("other", TEST_INGRESS, "divide", "other-path", "contextPath");
+
+        assertEquals(List.of("route", "path"), cache.get(TEST_NS, TEST_INGRESS, "divide"));
+        assertEquals(Map.of("route", "divide", "path", "contextPath"), cache.getSelectorPlugins(TEST_NS, TEST_INGRESS, "divide"));
+        cache.put(TEST_NS, TEST_INGRESS, "divide", List.of("replacement"));
+        assertEquals(Map.of("replacement", "divide"), cache.getSelectorPlugins(TEST_NS, TEST_INGRESS, "divide"));
+
+        cache.remove(TEST_NS, TEST_INGRESS, "divide");
+        assertTrue(cache.getSelectorPlugins(TEST_NS, TEST_INGRESS, "divide").isEmpty());
+        assertEquals(Map.of("other-path", "contextPath"), cache.getSelectorPlugins("other", TEST_INGRESS, "divide"));
     }
 
     @Test
