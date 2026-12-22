@@ -32,7 +32,9 @@ import org.springframework.context.ApplicationListener;
 import org.springframework.context.event.ContextRefreshedEvent;
 import org.springframework.core.Ordered;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 public final class ClientDiscoveryConfigRefreshedEventListener implements ApplicationListener<ContextRefreshedEvent>, Ordered {
 
@@ -50,6 +52,8 @@ public final class ClientDiscoveryConfigRefreshedEventListener implements Applic
      * multiple namespace support.
      */
     private final List<String> namespace;
+
+    private final Set<String> registeredNamespaces = new HashSet<>();
 
     public ClientDiscoveryConfigRefreshedEventListener(final ShenyuDiscoveryConfig shenyuDiscoveryConfig,
                                                        final HttpClientRegisterRepository httpClientRegisterRepository,
@@ -69,13 +73,14 @@ public final class ClientDiscoveryConfigRefreshedEventListener implements Applic
     }
 
     @Override
-    public void onApplicationEvent(final ContextRefreshedEvent event) {
-        List<String> namespaceIds = this.getNamespace();
-        namespaceIds.forEach(namespaceId -> {
-            DiscoveryConfigRegisterDTO discoveryConfigRegisterDTO = buildDiscoveryConfigRegisterDTO(shenyuDiscoveryConfig, namespaceId);
-            httpClientRegisterRepository.doPersistDiscoveryConfig(discoveryConfigRegisterDTO);
-        });
-
+    public synchronized void onApplicationEvent(final ContextRefreshedEvent event) {
+        // A later refresh may retry a failed namespace without replaying earlier successes.
+        for (String namespaceId : namespace) {
+            if (!registeredNamespaces.contains(namespaceId)) {
+                httpClientRegisterRepository.doPersistDiscoveryConfig(buildDiscoveryConfigRegisterDTO(shenyuDiscoveryConfig, namespaceId));
+                registeredNamespaces.add(namespaceId);
+            }
+        }
     }
 
     protected DiscoveryConfigRegisterDTO buildDiscoveryConfigRegisterDTO(final ShenyuDiscoveryConfig shenyuDiscoveryConfig, final String namespaceId) {
