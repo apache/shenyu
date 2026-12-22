@@ -302,7 +302,6 @@ public class AccessTokenManager {
                     return LoginResult.REJECTED;
                 }
                 String tokenJson = GsonUtils.getInstance().toJson(resultMap.get(Constants.ADMIN_RESULT_DATA));
-                LOG.info("login success: {} ", tokenJson);
                 Map<String, Object> tokenMap = GsonUtils.getInstance().convertToMap(tokenJson);
                 if (Objects.isNull(tokenMap)) {
                     LOG.warn("get token from server : [{}] returned null data", server);
@@ -321,6 +320,8 @@ public class AccessTokenManager {
                 this.accessToken = (String) token;
                 this.tokenExpiredTime = ((Number) expiredTime).longValue();
                 this.tokenRefreshWindow = this.tokenExpiredTime / 10;
+                LOG.info("login success from server : [{}], result code: {}, token expires at {}",
+                        server, resultMap.get(Constants.ADMIN_RESULT_CODE), this.tokenExpiredTime);
                 return LoginResult.SUCCESS;
             }
         } catch (IOException e) {
