@@ -26,6 +26,7 @@ import org.apache.shenyu.common.dto.convert.rule.RewriteHandle;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.api.security.PathSecurityChecker;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.rewrite.handler.RewritePluginDataHandler;
@@ -41,6 +42,8 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -49,6 +52,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -73,7 +77,7 @@ public final class RewritePluginTest {
     public void setUp() {
         exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/shenyu/test").build());
         exchange.getAttributes().put(Constants.CONTEXT, new ShenyuContext());
-        rewritePlugin = new RewritePlugin();
+        rewritePlugin = new RewritePlugin(List.of());
     }
 
     @Test
@@ -98,6 +102,39 @@ public final class RewritePluginTest {
         SelectorData selectorData = mock(SelectorData.class);
         StepVerifier.create(rewritePlugin.doExecute(exchange, chain, selectorData, data)).expectSubscription().verifyComplete();
         assertEquals("/shenyu/rewrite", exchange.getAttributes().get(Constants.REWRITE_URI));
+    }
+
+    @Test
+    public void shouldCommitRewriteWhenPathSecurityAllows() {
+        final AtomicReference<String> checkedPath = new AtomicReference<>();
+        final PathSecurityChecker checker = (exchange, path) -> {
+            checkedPath.set(path);
+            return Mono.just(true);
+        };
+        final RewritePlugin securedPlugin = new RewritePlugin(List.of(checker));
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"test\",\"replace\":\"rewrite\"}");
+        RewriteHandle rewriteHandle = GsonUtils.getGson().fromJson(data.getHandle(), RewriteHandle.class);
+        RewritePluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(data), rewriteHandle);
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        SelectorData selectorData = mock(SelectorData.class);
+        StepVerifier.create(securedPlugin.doExecute(exchange, chain, selectorData, data)).expectSubscription().verifyComplete();
+        assertEquals("/shenyu/rewrite", exchange.getAttributes().get(Constants.REWRITE_URI));
+        assertEquals("/shenyu/rewrite", checkedPath.get());
+    }
+
+    @Test
+    public void shouldNotCommitRewriteWhenPathSecurityDenies() {
+        final PathSecurityChecker checker = (exchange, path) -> Mono.just(false);
+        final RewritePlugin securedPlugin = new RewritePlugin(List.of(checker));
+        RuleData data = new RuleData();
+        data.setHandle("{\"regex\":\"test\",\"replace\":\"rewrite\"}");
+        RewriteHandle rewriteHandle = GsonUtils.getGson().fromJson(data.getHandle(), RewriteHandle.class);
+        RewritePluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(data), rewriteHandle);
+        SelectorData selectorData = mock(SelectorData.class);
+        StepVerifier.create(securedPlugin.doExecute(exchange, chain, selectorData, data)).expectSubscription().verifyComplete();
+        assertNull(exchange.getAttributes().get(Constants.REWRITE_URI));
+        verify(chain, never()).execute(exchange);
     }
 
     @Test

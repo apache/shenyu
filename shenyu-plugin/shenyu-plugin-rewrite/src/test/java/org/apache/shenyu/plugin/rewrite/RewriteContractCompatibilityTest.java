@@ -33,6 +33,7 @@ import org.springframework.mock.web.server.MockServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -87,7 +88,7 @@ class RewriteContractCompatibilityTest {
                 MetaDataCache.getInstance().initCache(metadataPath, data, metadataPath);
             }
             AtomicInteger continued = new AtomicInteger();
-            StepVerifier.create(new RewritePlugin().doExecute(exchange, next -> {
+            StepVerifier.create(new RewritePlugin(List.of()).doExecute(exchange, next -> {
                 continued.incrementAndGet();
                 return Mono.empty();
             }, new SelectorData(), rule)).verifyComplete();
