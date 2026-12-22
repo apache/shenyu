@@ -34,6 +34,7 @@ import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.dto.ProxyApiKeyData;
 import org.apache.shenyu.common.dto.ProxySelectorData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -208,6 +209,8 @@ public final class AbstractDataChangedListenerTest {
         when(proxySelectorService.listAllByNamespaceId("namespace-b")).thenReturn(Collections.emptyList());
         when(discoveryUpstreamService.listAllByNamespaceId("namespace-a")).thenReturn(Collections.emptyList());
         when(discoveryUpstreamService.listAllByNamespaceId("namespace-b")).thenReturn(Collections.emptyList());
+        when(aiProxyApiKeyService.listAllByNamespaceId("namespace-a")).thenReturn(Collections.emptyList());
+        when(aiProxyApiKeyService.listAllByNamespaceId("namespace-b")).thenReturn(Collections.emptyList());
 
         AppAuthData appAuthA = appAuthData("namespace-a");
         AppAuthData appAuthB = appAuthData("namespace-b");
@@ -230,6 +233,9 @@ public final class AbstractDataChangedListenerTest {
         DiscoverySyncData discoveryA = discoverySyncData("namespace-a");
         DiscoverySyncData discoveryB = discoverySyncData("namespace-b");
         DiscoverySyncData discoveryDefault = discoverySyncData(null);
+        ProxyApiKeyData apiKeyA = proxyApiKeyData("namespace-a");
+        ProxyApiKeyData apiKeyB = proxyApiKeyData("namespace-b");
+        ProxyApiKeyData apiKeyDefault = proxyApiKeyData(null);
         DataEventTypeEnum eventType = DataEventTypeEnum.UPDATE;
 
         listener.onAppAuthChanged(Lists.newArrayList(appAuthB, null, appAuthDefault, appAuthA), eventType);
@@ -239,8 +245,9 @@ public final class AbstractDataChangedListenerTest {
         listener.onSelectorChanged(Lists.newArrayList(selectorB, null, selectorDefault, selectorA), eventType);
         listener.onProxySelectorChanged(Lists.newArrayList(proxySelectorB, null, proxySelectorDefault, proxySelectorA), eventType);
         listener.onDiscoveryUpstreamChanged(Lists.newArrayList(discoveryB, null, discoveryDefault, discoveryA), eventType);
+        listener.onAiProxyApiKeyChanged(Lists.newArrayList(apiKeyB, null, apiKeyDefault, apiKeyA), eventType);
 
-        assertEquals(21, listener.callbackBatches.size());
+        assertEquals(24, listener.callbackBatches.size());
         assertCallbackBatch(ConfigGroupEnum.APP_AUTH, "namespace-a", appAuthA);
         assertCallbackBatch(ConfigGroupEnum.APP_AUTH, "namespace-b", appAuthB);
         assertCallbackBatch(ConfigGroupEnum.APP_AUTH, SYS_DEFAULT_NAMESPACE_ID, appAuthDefault);
@@ -262,6 +269,9 @@ public final class AbstractDataChangedListenerTest {
         assertCallbackBatch(ConfigGroupEnum.DISCOVER_UPSTREAM, "namespace-a", discoveryA);
         assertCallbackBatch(ConfigGroupEnum.DISCOVER_UPSTREAM, "namespace-b", discoveryB);
         assertCallbackBatch(ConfigGroupEnum.DISCOVER_UPSTREAM, SYS_DEFAULT_NAMESPACE_ID, discoveryDefault);
+        assertCallbackBatch(ConfigGroupEnum.AI_PROXY_API_KEY, "namespace-a", apiKeyA);
+        assertCallbackBatch(ConfigGroupEnum.AI_PROXY_API_KEY, "namespace-b", apiKeyB);
+        assertCallbackBatch(ConfigGroupEnum.AI_PROXY_API_KEY, SYS_DEFAULT_NAMESPACE_ID, apiKeyDefault);
     }
 
     private AppAuthData appAuthData(final String namespaceId) {
@@ -302,6 +312,12 @@ public final class AbstractDataChangedListenerTest {
 
     private DiscoverySyncData discoverySyncData(final String namespaceId) {
         DiscoverySyncData data = mock(DiscoverySyncData.class);
+        when(data.getNamespaceId()).thenReturn(namespaceId);
+        return data;
+    }
+
+    private ProxyApiKeyData proxyApiKeyData(final String namespaceId) {
+        ProxyApiKeyData data = mock(ProxyApiKeyData.class);
         when(data.getNamespaceId()).thenReturn(namespaceId);
         return data;
     }
@@ -563,6 +579,11 @@ public final class AbstractDataChangedListenerTest {
         @Override
         protected void afterDiscoveryUpstreamDataChanged(final List<DiscoverySyncData> changed, final DataEventTypeEnum eventType, final String namespaceId) {
             recordCallback(ConfigGroupEnum.DISCOVER_UPSTREAM, changed, namespaceId);
+        }
+
+        @Override
+        protected void afterAiProxyApiKeyChanged(final List<ProxyApiKeyData> changed, final DataEventTypeEnum eventType, final String namespaceId) {
+            recordCallback(ConfigGroupEnum.AI_PROXY_API_KEY, changed, namespaceId);
         }
 
         private void recordCallback(final ConfigGroupEnum group, final List<?> changed, final String namespaceId) {

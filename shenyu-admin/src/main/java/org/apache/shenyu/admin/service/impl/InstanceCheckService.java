@@ -31,6 +31,8 @@ import org.apache.shenyu.admin.utils.InstanceInfoUtils;
 import org.apache.shenyu.common.concurrent.ShenyuThreadFactory;
 import org.apache.shenyu.common.constant.InstanceTypeConstants;
 import org.apache.shenyu.common.enums.InstanceStatusEnum;
+import org.apache.shenyu.common.enums.ReadinessStatusEnum;
+import org.apache.shenyu.common.telemetry.ReadinessTelemetryProvider;
 import org.apache.shenyu.register.common.dto.InstanceBeatInfoDTO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -58,6 +60,11 @@ import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_
 
 /**
  * This is the client check service.
+ *
+ * <p>Readiness telemetry ({@code bootId}, {@code readinessStatus}, {@code reasonCode},
+ * {@code observationTime}, and {@code lastObservationAge}) is currently held per-Admin-node
+ * in memory (not persisted to the database) and defaults {@code readinessStatus} to
+ * {@link ReadinessStatusEnum#UNKNOWN} when omitted.
  */
 @Component
 public class InstanceCheckService {
@@ -216,22 +223,77 @@ public class InstanceCheckService {
             long heartbeatTime = clock.millis();
             if (Objects.nonNull(existing)) {
                 existing.setLastHeartBeatTime(heartbeatTime);
+                if (!isStaleOrOutOfOrder(existing, instanceBeatInfoDTO, key)) {
+                    updateInstanceReadinessTelemetry(existing, instanceBeatInfoDTO, heartbeatTime);
+                }
                 if (StringUtils.isNotBlank(instanceBeatInfoDTO.getInstanceInfo())) {
                     existing.setInstanceInfo(InstanceInfoUtils.normalize(instanceBeatInfoDTO.getInstanceInfo()));
                 }
                 return existing;
             }
-            InstanceInfoVO instance = new InstanceInfoVO();
-            instance.setInstanceIp(instanceBeatInfoDTO.getInstanceIp());
-            instance.setInstanceState(InstanceStatusEnum.ONLINE.getCode());
-            instance.setInstanceInfo(InstanceInfoUtils.normalize(instanceBeatInfoDTO.getInstanceInfo()));
-            instance.setInstanceType(instanceBeatInfoDTO.getInstanceType());
-            instance.setLastHeartBeatTime(heartbeatTime);
-            instance.setInstancePort(instanceBeatInfoDTO.getInstancePort());
-            instance.setNamespaceId(instanceBeatInfoDTO.getNamespaceId());
-            return instance;
+            return createNewInstanceInfoVO(instanceBeatInfoDTO, heartbeatTime);
         });
         return true;
+    }
+
+    private boolean isStaleOrOutOfOrder(final InstanceInfoVO current, final InstanceBeatInfoDTO incoming, final String instanceKey) {
+        String currentBootId = current.getBootId();
+        String incomingBootId = incoming.getBootId();
+        Long currentObsTime = current.getObservationTime();
+        Long incomingObsTime = incoming.getObservationTime();
+
+        if (StringUtils.isBlank(currentBootId) || StringUtils.isBlank(incomingBootId)) {
+            if (StringUtils.isNotBlank(incomingBootId)) {
+                current.setBootId(incomingBootId);
+            }
+            return false;
+        }
+
+        if (!Objects.equals(incomingBootId, currentBootId)) {
+            LOG.info("detected process restart for instance: {}, old bootId: {}, new bootId: {}",
+                    instanceKey, currentBootId, incomingBootId);
+            current.setBootId(incomingBootId);
+            current.setInstanceState(InstanceStatusEnum.ONLINE.getCode());
+            return false;
+        }
+
+        if (Objects.nonNull(currentObsTime) && Objects.nonNull(incomingObsTime) && incomingObsTime < currentObsTime) {
+            LOG.warn("ignored out-of-order heartbeat for bootId: {}, observationTime: {}, latest recorded observationTime: {}",
+                    incomingBootId, incomingObsTime, currentObsTime);
+            return true;
+        }
+        return false;
+    }
+
+    private void updateInstanceReadinessTelemetry(final InstanceInfoVO vo, final InstanceBeatInfoDTO beatInfo, final long currentTime) {
+        Long incomingObsTime = beatInfo.getObservationTime();
+        vo.setObservationTime(incomingObsTime);
+        vo.setLastObservationAge(Objects.nonNull(incomingObsTime) ? Math.max(0L, currentTime - incomingObsTime) : null);
+        vo.setReadinessStatus(StringUtils.defaultIfBlank(beatInfo.getReadinessStatus(), ReadinessStatusEnum.UNKNOWN.getName()));
+        vo.setReasonCode(boundReasonCode(beatInfo.getReasonCode()));
+    }
+
+    private String boundReasonCode(final String reasonCode) {
+        if (Objects.isNull(reasonCode)) {
+            return null;
+        }
+        return reasonCode.length() > ReadinessTelemetryProvider.MAX_REASON_CODE_LENGTH
+                ? reasonCode.substring(0, ReadinessTelemetryProvider.MAX_REASON_CODE_LENGTH)
+                : reasonCode;
+    }
+
+    private InstanceInfoVO createNewInstanceInfoVO(final InstanceBeatInfoDTO beatInfo, final long currentTime) {
+        InstanceInfoVO instanceInfoVO = new InstanceInfoVO();
+        instanceInfoVO.setInstanceIp(beatInfo.getInstanceIp());
+        instanceInfoVO.setInstanceState(InstanceStatusEnum.ONLINE.getCode());
+        instanceInfoVO.setInstanceInfo(InstanceInfoUtils.normalize(beatInfo.getInstanceInfo()));
+        instanceInfoVO.setInstanceType(beatInfo.getInstanceType());
+        instanceInfoVO.setLastHeartBeatTime(currentTime);
+        instanceInfoVO.setInstancePort(beatInfo.getInstancePort());
+        instanceInfoVO.setNamespaceId(beatInfo.getNamespaceId());
+        instanceInfoVO.setBootId(beatInfo.getBootId());
+        updateInstanceReadinessTelemetry(instanceInfoVO, beatInfo, currentTime);
+        return instanceInfoVO;
     }
 
     private boolean isBlankIdentity(final InstanceBeatInfoDTO instanceBeatInfoDTO) {
@@ -273,6 +335,9 @@ public class InstanceCheckService {
                             instance.getNamespaceId(), instance.getInstanceType(), instance.getInstanceIp(), instance.getInstancePort());
                     instance.setInstanceState(InstanceStatusEnum.DELETED.getCode());
                 }
+            }
+            if (Objects.nonNull(instance.getObservationTime())) {
+                instance.setLastObservationAge(Math.max(0L, currentTime - instance.getObservationTime()));
             }
         });
         // sample the aggregated state once per scheduled cycle, after all instances are updated
@@ -394,6 +459,11 @@ public class InstanceCheckService {
         copy.setDateCreated(vo.getDateCreated());
         copy.setDateUpdated(vo.getDateUpdated());
         copy.setLastHeartBeatTime(vo.getLastHeartBeatTime());
+        copy.setBootId(vo.getBootId());
+        copy.setReadinessStatus(vo.getReadinessStatus());
+        copy.setReasonCode(vo.getReasonCode());
+        copy.setObservationTime(vo.getObservationTime());
+        copy.setLastObservationAge(vo.getLastObservationAge());
         return copy;
     }
 
