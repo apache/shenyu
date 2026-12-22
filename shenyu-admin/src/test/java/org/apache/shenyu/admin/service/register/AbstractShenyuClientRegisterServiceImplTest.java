@@ -78,6 +78,7 @@ import java.util.stream.Collectors;
 
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -181,11 +182,16 @@ public final class AbstractShenyuClientRegisterServiceImplTest {
         "/http/order/{id}/name, /http/order/**/name, match",
         "/http/{tenant}/{id}, /http/**, pathPattern",
         "/http/order/{id:[0-9]+}, /http/order/**, pathPattern",
+        "/http/order/{id:\\d{2}}, /http/order/**, pathPattern",
+        "/http/order/{id:[a-z]{2}\\d{3}}/name, /http/order/**/name, match",
+        "/http/order/{id:a%7Db}, /http/order/**, pathPattern",
         "/http/order/findById, /http/order/findById, ="
     })
     public void testRegisterTurnsPathVariablesIntoWildcards(final String mapping, final String conditionPath, final String operator) {
         // the HTTP clients send the encoded form
-        List<String> paths = List.of(mapping, UriComponentsBuilder.fromUriString(mapping).build().encode().toUriString());
+        String encoded = UriComponentsBuilder.fromUriString(mapping).build().encode().toUriString();
+        assertFalse(encoded.contains("{"), encoded);
+        List<String> paths = List.of(mapping, encoded);
 
         List<RuleConditionDTO> conditions = registerAndCaptureRuleConditions(paths);
 
@@ -196,7 +202,7 @@ public final class AbstractShenyuClientRegisterServiceImplTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/http/order/%7bid%7d", "/http/order/%7Bid%7d"})
+    @ValueSource(strings = {"/http/order/%7bid%7d", "/http/order/%7Bid%7d", "/http/order/%7bid:%5cd%7b2%7d%7d"})
     public void testRegisterTurnsLowercaseEncodedPathVariablesIntoWildcards(final String path) {
         RuleConditionDTO condition = registerAndCaptureRuleConditions(List.of(path)).get(0);
 

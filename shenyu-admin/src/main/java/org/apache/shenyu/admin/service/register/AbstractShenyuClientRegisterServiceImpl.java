@@ -88,7 +88,8 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
     
     private static final Logger LOG = LoggerFactory.getLogger(AbstractShenyuClientRegisterServiceImpl.class);
 
-    private static final Pattern PATH_VARIABLES = Pattern.compile("(/(\\{|%7B).*?(}|%7D))+", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PATH_VARIABLES = Pattern.compile("(?:/(?:"
+            + variablePattern("\\{", "[^{}]*", "}") + "|" + variablePattern("%7B", "(?:(?!%7[BD]).)*", "%7D") + "))+", Pattern.CASE_INSENSITIVE);
     
     /**
      * The Event publisher.
@@ -703,5 +704,17 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
      */
     private String rewritePath(final String path) {
         return PATH_VARIABLES.matcher(path).replaceAll("/**");
+    }
+
+    /**
+     * build the pattern of a variable, whose regular expression can have braces of its own, such as '{id:\d{2}}'.
+     *
+     * @param open  the pattern of the opening brace
+     * @param text  the pattern of the text without braces
+     * @param close the pattern of the closing brace
+     * @return the pattern of the variable
+     */
+    private static String variablePattern(final String open, final String text, final String close) {
+        return open + text + "(?:" + open + text + close + text + ")*" + close;
     }
 }

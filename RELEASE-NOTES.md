@@ -21,6 +21,12 @@
   `web-client` matched neither condition, so the gateway started successfully without any http
   client plugin and every proxied request failed without a startup hint. Deployments that
   currently run with an unsupported value have to correct it before upgrading. (#8321)
+- Admin now turns the path variables that Spring MVC and Spring WebSocket clients register into
+  wildcards again. These clients percent-encode the path, so `/order/{id}` got a rule for the
+  literal path `/order/%7Bid%7D`, which no request matches. Rules that were created that way are
+  not changed by the upgrade, because a registration keeps an existing rule with the same name.
+  Correct their condition, here to the path `/order/**` with the operator `pathPattern`, or delete
+  them before the client registers again. (#9345)
 
 ## 2.7.2
 
