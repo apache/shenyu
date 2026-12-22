@@ -26,9 +26,23 @@ import java.util.Map;
 @ConfigurationProperties(prefix = "shenyu.k8s.prometheus")
 public class PrometheusProperties {
 
+    public static final long DEFAULT_CONNECT_TIMEOUT_MS = 5_000L;
+
+    public static final long DEFAULT_READ_TIMEOUT_MS = 10_000L;
+
+    public static final long DEFAULT_CALL_TIMEOUT_MS = 15_000L;
+
+    public static final long MAX_TIMEOUT_MS = 120_000L;
+
     private String url;
 
     private Map<String, String> queries;
+
+    private long connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS;
+
+    private long readTimeoutMs = DEFAULT_READ_TIMEOUT_MS;
+
+    private long callTimeoutMs = DEFAULT_CALL_TIMEOUT_MS;
 
     /**
      * getUrl.
@@ -64,5 +78,93 @@ public class PrometheusProperties {
      */
     public void setQueries(final Map<String, String> queries) {
         this.queries = queries;
+    }
+
+    /**
+     * getConnectTimeoutMs.
+     *
+     * @return configured connect timeout in milliseconds
+     */
+    public long getConnectTimeoutMs() {
+        return connectTimeoutMs;
+    }
+
+    /**
+     * setConnectTimeoutMs.
+     *
+     * @param connectTimeoutMs connect timeout in milliseconds
+     */
+    public void setConnectTimeoutMs(final long connectTimeoutMs) {
+        this.connectTimeoutMs = connectTimeoutMs;
+    }
+
+    /**
+     * getReadTimeoutMs.
+     *
+     * @return configured read timeout in milliseconds
+     */
+    public long getReadTimeoutMs() {
+        return readTimeoutMs;
+    }
+
+    /**
+     * setReadTimeoutMs.
+     *
+     * @param readTimeoutMs read timeout in milliseconds
+     */
+    public void setReadTimeoutMs(final long readTimeoutMs) {
+        this.readTimeoutMs = readTimeoutMs;
+    }
+
+    /**
+     * getCallTimeoutMs.
+     *
+     * @return configured whole-call timeout in milliseconds
+     */
+    public long getCallTimeoutMs() {
+        return callTimeoutMs;
+    }
+
+    /**
+     * setCallTimeoutMs.
+     *
+     * @param callTimeoutMs whole-call timeout in milliseconds
+     */
+    public void setCallTimeoutMs(final long callTimeoutMs) {
+        this.callTimeoutMs = callTimeoutMs;
+    }
+
+    /**
+     * Resolve the effective connect timeout, bounded to {@link #MAX_TIMEOUT_MS}.
+     *
+     * @return positive connect timeout in milliseconds
+     */
+    public long effectiveConnectTimeoutMs() {
+        return boundTimeout(connectTimeoutMs, DEFAULT_CONNECT_TIMEOUT_MS);
+    }
+
+    /**
+     * Resolve the effective read timeout, bounded to {@link #MAX_TIMEOUT_MS}.
+     *
+     * @return positive read timeout in milliseconds
+     */
+    public long effectiveReadTimeoutMs() {
+        return boundTimeout(readTimeoutMs, DEFAULT_READ_TIMEOUT_MS);
+    }
+
+    /**
+     * Resolve the effective whole-call timeout, bounded to {@link #MAX_TIMEOUT_MS}.
+     *
+     * @return positive whole-call timeout in milliseconds
+     */
+    public long effectiveCallTimeoutMs() {
+        return boundTimeout(callTimeoutMs, DEFAULT_CALL_TIMEOUT_MS);
+    }
+
+    private static long boundTimeout(final long configured, final long fallback) {
+        if (configured <= 0L) {
+            return fallback;
+        }
+        return Math.min(configured, MAX_TIMEOUT_MS);
     }
 }
