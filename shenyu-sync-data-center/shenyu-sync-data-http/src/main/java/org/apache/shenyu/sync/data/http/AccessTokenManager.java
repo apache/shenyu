@@ -320,8 +320,7 @@ public class AccessTokenManager {
                 this.accessToken = (String) token;
                 this.tokenExpiredTime = ((Number) expiredTime).longValue();
                 this.tokenRefreshWindow = this.tokenExpiredTime / 10;
-                LOG.info("login success from server : [{}], result code: {}, token expires at {}",
-                        server, resultMap.get(Constants.ADMIN_RESULT_CODE), this.tokenExpiredTime);
+                LOG.info("login success from server : [{}], token lifetime: {} ms", server, this.tokenExpiredTime);
                 return LoginResult.SUCCESS;
             }
         } catch (IOException e) {
