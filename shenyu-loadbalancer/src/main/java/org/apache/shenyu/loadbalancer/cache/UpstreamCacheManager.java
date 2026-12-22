@@ -404,6 +404,8 @@ public final class UpstreamCacheManager {
         validUpstreamList.forEach(validUp -> {
             Upstream matchedExistUp = existUpstreamMap.get(validUp.identity());
             if (Objects.nonNull(matchedExistUp)) {
+                // an instance first seen offline is cached with that status, and has no weight until it is online again
+                matchedExistUp.setStatus(validUp.isStatus());
                 matchedExistUp.setWeight(validUp.getWeight());
                 matchedExistUp.setWarmup(validUp.getWarmup());
                 matchedExistUp.setHealthCheckEnabled(validUp.isHealthCheckEnabled());

@@ -18,8 +18,10 @@
 package org.apache.shenyu.loadbalancer.cache;
 
 import org.apache.shenyu.common.config.ShenyuConfig;
+import org.apache.shenyu.loadbalancer.entity.LoadBalanceData;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.loadbalancer.entity.UpstreamIdentity;
+import org.apache.shenyu.loadbalancer.factory.LoadBalancerFactory;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Test;
@@ -33,9 +35,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -825,6 +829,35 @@ public class UpstreamCacheManagerTest {
         Assertions.assertSame(initialIdentity, existing.identity());
         Assertions.assertEquals(25, existing.getWeight());
         manager.removeByKey(selectorId);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"roundRobin", "random"})
+    @Order(20)
+    public void testInstanceFirstSeenOfflineIsSelectedAfterItRecovers(final String loadBalance) {
+        final UpstreamCacheManager manager = newManagerWithLocalChecksEnabled();
+        final String selectorId = "FIRST_SEEN_OFFLINE_TEST_" + loadBalance;
+        manager.submit(selectorId, List.of(upstream("steady:8080", true), upstream("recovering:8080", false)));
+        manager.submit(selectorId, List.of(upstream("steady:8080", true), upstream("recovering:8080", true)));
+
+        // a passed probe moves the cached instance to the healthy pool
+        final UpstreamCheckTask task = getUpstreamCheckTask(manager);
+        final Upstream recovered = task.getUnhealthyUpstream().get(selectorId).get(0);
+        recovered.setHealthy(true);
+        task.putToMap(task.getHealthyUpstream(), selectorId, recovered);
+        task.removeFromMap(task.getUnhealthyUpstream(), selectorId, recovered);
+
+        final List<Upstream> candidates = manager.findUpstreamListBySelectorId(selectorId);
+        final Set<String> selected = new HashSet<>();
+        for (int i = 0; i < 100; i++) {
+            selected.add(LoadBalancerFactory.selector(candidates, loadBalance, new LoadBalanceData()).getUrl());
+        }
+        manager.removeByKey(selectorId);
+        Assertions.assertEquals(Set.of("steady:8080", "recovering:8080"), selected);
+    }
+
+    private static Upstream upstream(final String url, final boolean status) {
+        return Upstream.builder().protocol("http://").url(url).weight(50).status(status).healthCheckEnabled(true).build();
     }
 
     /**
