@@ -34,6 +34,8 @@ import org.slf4j.LoggerFactory;
 
 import com.google.common.base.Utf8;
 import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.ToNumberPolicy;
 import com.google.gson.reflect.TypeToken;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.Message;
@@ -62,7 +64,10 @@ public final class MessageWriter<T extends Message> implements StreamObserver<T>
 
     private static final Logger LOG = LoggerFactory.getLogger(MessageWriter.class);
 
-    private static final Gson GSON = new Gson();
+    /**
+     * Keeps integers, which Gson reads as double by default.
+     */
+    private static final Gson GSON = new GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
 
     private static final Type RESPONSE_OBJECT_TYPE = new TypeToken<HashMap<String, Object>>() {
     }.getType();
