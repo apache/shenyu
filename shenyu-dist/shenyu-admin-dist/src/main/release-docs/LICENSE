@@ -270,11 +270,11 @@ The text of each license is the standard Apache 2.0 license.
     micrometer-commons 1.18.1: https://mvnrepository.com/artifact/io.micrometer/micrometer-commons, Apache 2.0
     micrometer-registry-prometheus 1.18.1: https://mvnrepository.com/artifact/io.micrometer/micrometer-registry-prometheus, Apache 2.0
     jackson-annotations 2.21: http://github.com/FasterXML/jackson, Apache 2.0
-    jackson-core 2.21.7: http://github.com/FasterXML/jackson, Apache 2.0
-    jackson-databind 2.21.7: http://github.com/FasterXML/jackson, Apache 2.0
-    jackson-datatype-jdk8 2.21.7: http://github.com/FasterXML/jackson, Apache 2.0
-    jackson-datatype-jsr310 2.21.7: http://github.com/FasterXML/jackson, Apache 2.0
-    jackson-module-parameter-names 2.21.7: http://github.com/FasterXML/jackson, Apache 2.0
+    jackson-core 2.21.9: http://github.com/FasterXML/jackson, Apache 2.0
+    jackson-databind 2.21.9: http://github.com/FasterXML/jackson, Apache 2.0
+    jackson-datatype-jdk8 2.21.9: http://github.com/FasterXML/jackson, Apache 2.0
+    jackson-datatype-jsr310 2.21.9: http://github.com/FasterXML/jackson, Apache 2.0
+    jackson-module-parameter-names 2.21.9: http://github.com/FasterXML/jackson, Apache 2.0
     jakarta.validation-api 3.1.1: http://beanvalidation.org, Apache 2.0
     javassist 3.33.0-GA: https://github.com/jboss-javassist/javassist, Apache 2.0
     jboss-logging 3.6.3.Final: http://www.jboss.org, Apache 2.0
@@ -297,24 +297,24 @@ The text of each license is the standard Apache 2.0 license.
     nacos-client 2.2.4: https://github.com/alibaba/nacos, Apache 2.0
     nacos-auth-plugin 2.2.4: https://github.com/alibaba/nacos, Apache 2.0
     nacos-encryption-plugin 2.2.4: https://github.com/alibaba/nacos, Apache 2.0
-    netty-buffer 4.2.20.Final: https://github.com/netty, Apache 2.0
-    netty-codec-dns 4.2.20.Final: https://github.com/netty, Apache 2.0
-    netty-codec-http2 4.2.20.Final: https://github.com/netty, Apache 2.0
-    netty-codec-http 4.2.20.Final: https://github.com/netty, Apache 2.0
-    netty-codec-socks 4.2.20.Final: https://github.com/netty, Apache 2.0
-    netty-common 4.2.20.Final: https://github.com/netty, Apache 2.0
-    netty-handler 4.2.20.Final: https://github.com/netty, Apache 2.0
-    netty-handler-proxy 4.2.20.Final: https://github.com/netty, Apache 2.0
-    netty-resolver 4.2.20.Final: https://github.com/netty, Apache 2.0
-    netty-resolver-dns 4.2.20.Final: https://github.com/netty, Apache 2.0
-    netty-transport 4.2.20.Final: https://github.com/netty, Apache 2.0
-    netty-transport-classes-epoll 4.2.20.Final: https://github.com/netty, Apache 2.0
-    netty-transport-native-unix-common 4.2.20.Final: https://github.com/netty, Apache 2.0
-    netty-resolver-dns-classes-macos 4.2.20.Final: https://github.com/netty, Apache 2.0
-    netty-resolver-dns-native-macos 4.2.20.Final https://github.com/netty, Apache 2.0
-    netty-transport-native-epoll 4.2.20.Final https://github.com/netty, Apache 2.0
-    netty-tcnative-classes 2.0.85.Final: https://github.com/netty, Apache 2.0
-    netty-tcnative-boringssl-static 2.0.85.Final: https://github.com/netty, Apache 2.0
+    netty-buffer 4.2.22.Final: https://github.com/netty, Apache 2.0
+    netty-codec-dns 4.2.22.Final: https://github.com/netty, Apache 2.0
+    netty-codec-http2 4.2.22.Final: https://github.com/netty, Apache 2.0
+    netty-codec-http 4.2.22.Final: https://github.com/netty, Apache 2.0
+    netty-codec-socks 4.2.22.Final: https://github.com/netty, Apache 2.0
+    netty-common 4.2.22.Final: https://github.com/netty, Apache 2.0
+    netty-handler 4.2.22.Final: https://github.com/netty, Apache 2.0
+    netty-handler-proxy 4.2.22.Final: https://github.com/netty, Apache 2.0
+    netty-resolver 4.2.22.Final: https://github.com/netty, Apache 2.0
+    netty-resolver-dns 4.2.22.Final: https://github.com/netty, Apache 2.0
+    netty-transport 4.2.22.Final: https://github.com/netty, Apache 2.0
+    netty-transport-classes-epoll 4.2.22.Final: https://github.com/netty, Apache 2.0
+    netty-transport-native-unix-common 4.2.22.Final: https://github.com/netty, Apache 2.0
+    netty-resolver-dns-classes-macos 4.2.22.Final: https://github.com/netty, Apache 2.0
+    netty-resolver-dns-native-macos 4.2.22.Final https://github.com/netty, Apache 2.0
+    netty-transport-native-epoll 4.2.22.Final https://github.com/netty, Apache 2.0
+    netty-tcnative-classes 2.0.86.Final: https://github.com/netty, Apache 2.0
+    netty-tcnative-boringssl-static 2.0.86.Final: https://github.com/netty, Apache 2.0
     objenesis 3.3: http://objenesis.org, Apache 2.0
     okhttp 4.12.0: https://github.com/square/okhttp, Apache 2.0
     okio 3.6.0: https://github.com/square/okio, Apache 2.0
@@ -416,7 +416,7 @@ The text of each license is the standard Apache 2.0 license.
     reactor-netty-core 1.4.1 https://github.com/reactor/reactor/blob/main/LICENSE, Apache 2.0
     reactor-netty-http 1.4.1 https://github.com/reactor/reactor-netty/blob/main/LICENSE, Apache 2.0
     jakarta.inject-api 2.0.1: https://mvnrepository.com/artifact/jakarta.inject/jakarta.inject-api, Apache 2.0
-    jackson-dataformat-yaml 2.21.7: https://github.com/FasterXML/jackson-dataformats-text, Apache 2.0
+    jackson-dataformat-yaml 2.21.9: https://github.com/FasterXML/jackson-dataformats-text, Apache 2.0
     kotlin-stdlib 2.4.21 https://kotlinlang.org, Apache 2.0
     kotlin-stdlib-common 1.9.10 https://kotlinlang.org, Apache 2.0
     reactor-core 3.9.1 https://github.com/reactor/reactor-core/blob/main/LICENSE, Apache 2.0
@@ -458,11 +458,11 @@ The text of each license is the standard Apache 2.0 license.
     jackson-databind 3.1.9: https://github.com/FasterXML/jackson, Apache 2.0
     nacos-api 2.2.4: https://github.com/alibaba/nacos, Apache 2.0
     nacos-common 2.2.4: https://github.com/alibaba/nacos, Apache 2.0
-    netty-codec-base 4.2.20.Final: https://github.com/netty/netty, Apache 2.0
-    netty-codec-classes-quic 4.2.20.Final: https://github.com/netty/netty, Apache 2.0
-    netty-codec-compression 4.2.20.Final: https://github.com/netty/netty, Apache 2.0
-    netty-codec-http3 4.2.20.Final: https://github.com/netty/netty, Apache 2.0
-    netty-codec-native-quic 4.2.20.Final: https://github.com/netty/netty, Apache 2.0
+    netty-codec-base 4.2.22.Final: https://github.com/netty/netty, Apache 2.0
+    netty-codec-classes-quic 4.2.22.Final: https://github.com/netty/netty, Apache 2.0
+    netty-codec-compression 4.2.22.Final: https://github.com/netty/netty, Apache 2.0
+    netty-codec-http3 4.2.22.Final: https://github.com/netty/netty, Apache 2.0
+    netty-codec-native-quic 4.2.22.Final: https://github.com/netty/netty, Apache 2.0
     spring-boot-health 4.2.1: https://spring.io/projects/spring-boot, Apache 2.0
     spring-boot-http-converter 4.2.1: https://spring.io/projects/spring-boot, Apache 2.0
     spring-boot-integration 4.2.1: https://spring.io/projects/spring-boot, Apache 2.0

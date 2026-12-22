@@ -72,29 +72,29 @@ Bundled resources:
   httpcore-4.4.16.jar / META-INF/LICENSE
   httpcore-nio-4.4.16.jar / META-INF/LICENSE
   jackson-annotations-2.21.jar / META-INF/LICENSE
-  jackson-core-2.21.7.jar / META-INF/LICENSE
+  jackson-core-2.21.9.jar / META-INF/LICENSE
   jackson-core-3.1.9.jar / META-INF/LICENSE
-  jackson-databind-2.21.7.jar / META-INF/LICENSE
+  jackson-databind-2.21.9.jar / META-INF/LICENSE
   jackson-databind-3.1.9.jar / META-INF/LICENSE
-  jackson-module-kotlin-2.21.7.jar / META-INF/LICENSE
+  jackson-module-kotlin-2.21.9.jar / META-INF/LICENSE
   kafka-clients-3.9.2.jar / LICENSE
   log4j-api-2.25.5.jar / META-INF/LICENSE
   log4j-to-slf4j-2.25.5.jar / META-INF/LICENSE
-  netty-tcnative-boringssl-static-2.0.85.Final-linux-aarch_64.jar / META-INF/LICENSE.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-linux-aarch_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-linux-aarch_64.jar / META-INF/license/LICENSE.tomcat-native.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-linux-x86_64.jar / META-INF/LICENSE.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-linux-x86_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-linux-x86_64.jar / META-INF/license/LICENSE.tomcat-native.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-osx-aarch_64.jar / META-INF/LICENSE.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-osx-aarch_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-osx-aarch_64.jar / META-INF/license/LICENSE.tomcat-native.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-osx-x86_64.jar / META-INF/LICENSE.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-osx-x86_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-osx-x86_64.jar / META-INF/license/LICENSE.tomcat-native.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-windows-x86_64.jar / META-INF/LICENSE.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-windows-x86_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-windows-x86_64.jar / META-INF/license/LICENSE.tomcat-native.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-aarch_64.jar / META-INF/LICENSE.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-aarch_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-aarch_64.jar / META-INF/license/LICENSE.tomcat-native.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-x86_64.jar / META-INF/LICENSE.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-x86_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-x86_64.jar / META-INF/license/LICENSE.tomcat-native.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-aarch_64.jar / META-INF/LICENSE.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-aarch_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-aarch_64.jar / META-INF/license/LICENSE.tomcat-native.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-x86_64.jar / META-INF/LICENSE.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-x86_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-x86_64.jar / META-INF/license/LICENSE.tomcat-native.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-windows-x86_64.jar / META-INF/LICENSE.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-windows-x86_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-windows-x86_64.jar / META-INF/license/LICENSE.tomcat-native.txt
   rocketmq-acl-4.9.3.jar / META-INF/LICENSE
   rocketmq-client-4.9.3.jar / META-INF/LICENSE
   rocketmq-common-4.9.3.jar / META-INF/LICENSE
@@ -1729,7 +1729,7 @@ Apache License
 
 ========================================================================
 Bundled resources:
-  jackson-dataformat-yaml-2.21.7.jar / META-INF/LICENSE
+  jackson-dataformat-yaml-2.21.9.jar / META-INF/LICENSE
 ========================================================================
 
 This copy of Jackson JSON processor YAML module is licensed under the
@@ -1743,7 +1743,7 @@ http://www.apache.org/licenses/LICENSE-2.0
 
 ========================================================================
 Bundled resources:
-  jackson-datatype-jdk8-2.21.7.jar / META-INF/LICENSE
+  jackson-datatype-jdk8-2.21.9.jar / META-INF/LICENSE
 ========================================================================
 
 This copy of Jackson JSON processor Java 8 datatype module is licensed under the
@@ -1757,7 +1757,7 @@ http://www.apache.org/licenses/LICENSE-2.0
 
 ========================================================================
 Bundled resources:
-  jackson-datatype-jsr310-2.21.7.jar / META-INF/LICENSE
+  jackson-datatype-jsr310-2.21.9.jar / META-INF/LICENSE
 ========================================================================
 
 This copy of Jackson JSON processor Java 8 Date/Time module is licensed under the
@@ -1771,7 +1771,7 @@ http://www.apache.org/licenses/LICENSE-2.0
 
 ========================================================================
 Bundled resources:
-  jackson-module-parameter-names-2.21.7.jar / META-INF/LICENSE
+  jackson-module-parameter-names-2.21.9.jar / META-INF/LICENSE
 ========================================================================
 
 This copy of Jackson JSON processor Java 8 parameter names module is licensed under the
@@ -2857,11 +2857,11 @@ SOFTWARE.
 ========================================================================
 Bundled resources:
   grpc-netty-shaded-1.84.1.jar / META-INF/license/LICENSE.boringssl.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-linux-aarch_64.jar / META-INF/license/LICENSE.boringssl.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-linux-x86_64.jar / META-INF/license/LICENSE.boringssl.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-osx-aarch_64.jar / META-INF/license/LICENSE.boringssl.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-osx-x86_64.jar / META-INF/license/LICENSE.boringssl.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-windows-x86_64.jar / META-INF/license/LICENSE.boringssl.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-aarch_64.jar / META-INF/license/LICENSE.boringssl.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-x86_64.jar / META-INF/license/LICENSE.boringssl.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-aarch_64.jar / META-INF/license/LICENSE.boringssl.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-x86_64.jar / META-INF/license/LICENSE.boringssl.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-windows-x86_64.jar / META-INF/license/LICENSE.boringssl.txt
 ========================================================================
 
 Apache License
@@ -3104,11 +3104,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
 Bundled resources:
-  netty-codec-native-quic-4.2.20.Final-linux-aarch_64.jar / META-INF/LICENSE.txt
-  netty-codec-native-quic-4.2.20.Final-linux-x86_64.jar / META-INF/LICENSE.txt
-  netty-codec-native-quic-4.2.20.Final-osx-aarch_64.jar / META-INF/LICENSE.txt
-  netty-codec-native-quic-4.2.20.Final-osx-x86_64.jar / META-INF/LICENSE.txt
-  netty-codec-native-quic-4.2.20.Final-windows-x86_64.jar / META-INF/LICENSE.txt
+  netty-codec-native-quic-4.2.22.Final-linux-aarch_64.jar / META-INF/LICENSE.txt
+  netty-codec-native-quic-4.2.22.Final-linux-x86_64.jar / META-INF/LICENSE.txt
+  netty-codec-native-quic-4.2.22.Final-osx-aarch_64.jar / META-INF/LICENSE.txt
+  netty-codec-native-quic-4.2.22.Final-osx-x86_64.jar / META-INF/LICENSE.txt
+  netty-codec-native-quic-4.2.22.Final-windows-x86_64.jar / META-INF/LICENSE.txt
 ========================================================================
 
 Apache License

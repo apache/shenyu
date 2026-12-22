@@ -170,7 +170,7 @@
         <shiro.version>3.0.2</shiro.version>
         <jwt.version>3.12.0</jwt.version>
         <spring-boot.version>4.2.1</spring-boot.version>
-        <netty.version>4.2.20.Final</netty.version>
+        <netty.version>4.2.22.Final</netty.version>
         <aspectjweaver.version>1.9.25.1</aspectjweaver.version>
         <h2.version>2.3.232</h2.version>
         <jetcd-core.version>0.7.3</jetcd-core.version>
@@ -183,8 +183,8 @@
         <rocketmq-client.version>4.9.3</rocketmq-client.version>
         <lz4-java.version>1.11.4</lz4-java.version>
         <elasticsearch-java.version>8.2.3</elasticsearch-java.version>
-        <jackson-databind.version>2.21.7</jackson-databind.version>
-        <jackson-bom.version>2.21.7</jackson-bom.version>
+        <jackson-databind.version>2.21.9</jackson-databind.version>
+        <jackson-bom.version>2.21.9</jackson-bom.version>
         <tomcat.version>11.0.30</tomcat.version>
         <commons-beanutils.version>1.11.0</commons-beanutils.version>
         <xstream.version>1.4.21</xstream.version>

@@ -439,7 +439,7 @@ The Apache Software Foundation (http://www.apache.org/).
 ========================================================================
 Bundled resources:
   jackson-annotations-2.21.jar / META-INF/NOTICE
-  jackson-databind-2.21.7.jar / META-INF/NOTICE
+  jackson-databind-2.21.9.jar / META-INF/NOTICE
 ========================================================================
 
 # Jackson JSON processor
@@ -493,7 +493,7 @@ from the source code management (SCM) system project uses.
 
 ========================================================================
 Bundled resources:
-  jackson-core-2.21.7.jar / META-INF/NOTICE
+  jackson-core-2.21.9.jar / META-INF/NOTICE
 ========================================================================
 
 # Jackson JSON processor
@@ -589,7 +589,7 @@ See Schubfach-LICENSE.
 
 ========================================================================
 Bundled resources:
-  jackson-dataformat-yaml-2.21.7.jar / META-INF/NOTICE
+  jackson-dataformat-yaml-2.21.9.jar / META-INF/NOTICE
 ========================================================================
 
 # Jackson JSON processor
@@ -616,9 +616,9 @@ from the source code management (SCM) system project uses.
 
 ========================================================================
 Bundled resources:
-  jackson-datatype-jdk8-2.21.7.jar / META-INF/NOTICE
-  jackson-datatype-jsr310-2.21.7.jar / META-INF/NOTICE
-  jackson-module-parameter-names-2.21.7.jar / META-INF/NOTICE
+  jackson-datatype-jdk8-2.21.9.jar / META-INF/NOTICE
+  jackson-datatype-jsr310-2.21.9.jar / META-INF/NOTICE
+  jackson-module-parameter-names-2.21.9.jar / META-INF/NOTICE
 ========================================================================
 
 # Jackson JSON processor
@@ -1468,11 +1468,11 @@ Spring Framework
 ========================================================================
 Bundled resources:
   grpc-netty-shaded-1.84.1.jar / META-INF/NOTICE.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-linux-aarch_64.jar / META-INF/NOTICE.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-linux-x86_64.jar / META-INF/NOTICE.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-osx-aarch_64.jar / META-INF/NOTICE.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-osx-x86_64.jar / META-INF/NOTICE.txt
-  netty-tcnative-boringssl-static-2.0.85.Final-windows-x86_64.jar / META-INF/NOTICE.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-aarch_64.jar / META-INF/NOTICE.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-x86_64.jar / META-INF/NOTICE.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-aarch_64.jar / META-INF/NOTICE.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-x86_64.jar / META-INF/NOTICE.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-windows-x86_64.jar / META-INF/NOTICE.txt
 ========================================================================
 
 The Netty Project
@@ -2367,7 +2367,7 @@ Additional upstream notices for bundled dependencies.
 
 
 ========================================================================
-Netty 4.2.20.Final / upstream NOTICE.txt
+Netty 4.2.22.Final / upstream NOTICE.txt
 ========================================================================
 
 The Netty Project
@@ -2650,7 +2650,7 @@ This product is statically linked against boringssl.
     * https://boringssl.googlesource.com/boringssl/
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/NOTICE.harmony.txt
+Netty 4.2.22.Final / upstream license/NOTICE.harmony.txt
 ========================================================================
 
 Apache Harmony

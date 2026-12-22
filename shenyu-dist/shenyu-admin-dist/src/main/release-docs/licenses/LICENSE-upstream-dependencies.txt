@@ -4,7 +4,7 @@ listed in its upstream license inventory are not all bundled by ShenYu.
 
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.aalto-xml.txt
+Netty 4.2.22.Final / upstream license/LICENSE.aalto-xml.txt
 ========================================================================
 
 This copy of Aalto XML processor is licensed under the
@@ -22,7 +22,7 @@ that file should be located next to this file: in source distribution
 the location should be "release-notes/asl"; and in jar "META-INF/"
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.base64.txt
+Netty 4.2.22.Final / upstream license/LICENSE.base64.txt
 ========================================================================
 
 The person or persons who have associated work with this document (the
@@ -53,7 +53,7 @@ and in any way, including by methods that have not yet been invented or
 conceived.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.bouncycastle.txt
+Netty 4.2.22.Final / upstream license/LICENSE.bouncycastle.txt
 ========================================================================
 
 The MIT License (MIT)
@@ -80,11 +80,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.brotli4j.txt
-Netty 4.2.20.Final / upstream license/LICENSE.caliper.txt
-Netty 4.2.20.Final / upstream license/LICENSE.lz4.txt
-Netty 4.2.20.Final / upstream license/LICENSE.lzma-java.txt
-Netty 4.2.20.Final / upstream license/LICENSE.mvn-wrapper.txt
+Netty 4.2.22.Final / upstream license/LICENSE.brotli4j.txt
+Netty 4.2.22.Final / upstream license/LICENSE.caliper.txt
+Netty 4.2.22.Final / upstream license/LICENSE.lz4.txt
+Netty 4.2.22.Final / upstream license/LICENSE.lzma-java.txt
+Netty 4.2.22.Final / upstream license/LICENSE.mvn-wrapper.txt
 ========================================================================
 
 Apache License
@@ -290,12 +290,12 @@ Apache License
    limitations under the License.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.commons-lang.txt
-Netty 4.2.20.Final / upstream license/LICENSE.commons-logging.txt
-Netty 4.2.20.Final / upstream license/LICENSE.harmony.txt
-Netty 4.2.20.Final / upstream license/LICENSE.jboss-marshalling.txt
-Netty 4.2.20.Final / upstream license/LICENSE.jctools.txt
-Netty 4.2.20.Final / upstream license/LICENSE.log4j.txt
+Netty 4.2.22.Final / upstream license/LICENSE.commons-lang.txt
+Netty 4.2.22.Final / upstream license/LICENSE.commons-logging.txt
+Netty 4.2.22.Final / upstream license/LICENSE.harmony.txt
+Netty 4.2.22.Final / upstream license/LICENSE.jboss-marshalling.txt
+Netty 4.2.22.Final / upstream license/LICENSE.jctools.txt
+Netty 4.2.22.Final / upstream license/LICENSE.log4j.txt
 ========================================================================
 
 Apache License
@@ -476,7 +476,7 @@ Apache License
    END OF TERMS AND CONDITIONS
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.compress-lzf.txt
+Netty 4.2.22.Final / upstream license/LICENSE.compress-lzf.txt
 ========================================================================
 
 Copyright 2009-2010 Ning, Inc.
@@ -492,7 +492,7 @@ License for the specific language governing permissions and limitations under
 the License.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.hpack.txt
+Netty 4.2.22.Final / upstream license/LICENSE.hpack.txt
 ========================================================================
 
 Apache License
@@ -698,7 +698,7 @@ Apache License
    limitations under the License.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.hyper-hpack.txt
+Netty 4.2.22.Final / upstream license/LICENSE.hyper-hpack.txt
 ========================================================================
 
 The MIT License (MIT)
@@ -724,7 +724,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.jbzip2.txt
+Netty 4.2.22.Final / upstream license/LICENSE.jbzip2.txt
 ========================================================================
 
 Copyright (c) 2010-2011 Matthew J. Francis and Contributors of the jbzip2 Project
@@ -748,7 +748,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.jfastlz.txt
+Netty 4.2.22.Final / upstream license/LICENSE.jfastlz.txt
 ========================================================================
 
 The MIT License
@@ -777,7 +777,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.jsr166y.txt
+Netty 4.2.22.Final / upstream license/LICENSE.jsr166y.txt
 ========================================================================
 
 The person or persons who have associated work with this document (the
@@ -808,7 +808,7 @@ and in any way, including by methods that have not yet been invented or
 conceived.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.jzlib.txt
+Netty 4.2.22.Final / upstream license/LICENSE.jzlib.txt
 ========================================================================
 
 Copyright (c) 2000,2001,2002,2003,2004 ymnk, JCraft,Inc. All rights reserved.
@@ -838,7 +838,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
 EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.libdivsufsort.txt
+Netty 4.2.22.Final / upstream license/LICENSE.libdivsufsort.txt
 ========================================================================
 
 Copyright (c) 2003-2008 Yuta Mori All Rights Reserved.
@@ -865,7 +865,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.nghttp2-hpack.txt
+Netty 4.2.22.Final / upstream license/LICENSE.nghttp2-hpack.txt
 ========================================================================
 
 The MIT License
@@ -893,7 +893,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.protobuf.txt
+Netty 4.2.22.Final / upstream license/LICENSE.protobuf.txt
 ========================================================================
 
 Protocol Buffers - Google's data interchange format
@@ -932,7 +932,7 @@ standalone and requires a support library to be linked with it.  This
 support library is itself covered by the above license.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.slf4j.txt
+Netty 4.2.22.Final / upstream license/LICENSE.slf4j.txt
 ========================================================================
 
 /* 
@@ -960,7 +960,7 @@ Netty 4.2.20.Final / upstream license/LICENSE.slf4j.txt
  */
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.snappy.txt
+Netty 4.2.22.Final / upstream license/LICENSE.snappy.txt
 ========================================================================
 
 Copyright 2011, Google Inc.
@@ -993,7 +993,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.webbit.txt
+Netty 4.2.22.Final / upstream license/LICENSE.webbit.txt
 ========================================================================
 
 (BSD License: https://www.opensource.org/licenses/bsd-license)
@@ -1035,7 +1035,7 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.zstd-jni.txt
+Netty 4.2.22.Final / upstream license/LICENSE.zstd-jni.txt
 ========================================================================
 
 Zstd-jni: JNI bindings to Zstd Library
@@ -1164,7 +1164,7 @@ JOpt Simple 5.0.4 / upstream LICENSE.txt
 */
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.dnsinfo.txt
+Netty 4.2.22.Final / upstream license/LICENSE.dnsinfo.txt
 ========================================================================
 
 /*
@@ -1586,7 +1586,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.boringssl.txt
+Netty 4.2.22.Final / upstream license/LICENSE.boringssl.txt
 ========================================================================
 
 Apache License
@@ -1828,7 +1828,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-Netty 4.2.20.Final / upstream license/LICENSE.quiche.txt
+Netty 4.2.22.Final / upstream license/LICENSE.quiche.txt
 ========================================================================
 
 Copyright (C) 2018-2019, Cloudflare, Inc.
