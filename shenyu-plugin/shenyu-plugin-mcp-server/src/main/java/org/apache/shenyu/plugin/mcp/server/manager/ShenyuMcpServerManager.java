@@ -492,7 +492,7 @@ public class ShenyuMcpServerManager implements AutoCloseable {
                 String result = callback.call(JsonParser.toJson(request.arguments()), context);
                 return McpSchema.CallToolResult.builder().addTextContent(result).isError(false).build();
             } catch (Exception e) {
-                LOG.debug("Failed to execute MCP tool {}", definition.name(), e);
+                LOG.error("Failed to execute MCP tool {}", definition.name(), e);
                 return McpSchema.CallToolResult.builder().addTextContent("Tool execution failed").isError(true).build();
             }
         }).subscribeOn(Schedulers.boundedElastic()));

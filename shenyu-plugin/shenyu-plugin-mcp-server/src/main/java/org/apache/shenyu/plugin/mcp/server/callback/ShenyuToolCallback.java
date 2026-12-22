@@ -160,8 +160,6 @@ public class ShenyuToolCallback implements ToolCallback {
             return executeToolCall(originExchange, chain, sessionId, configStr, input);
 
         } catch (Exception e) {
-            LOG.error("Failed to process tool call for '{}': {}", toolDefinition.name(), e.getMessage(), e);
-
             throw new RuntimeException("Tool execution failed: " + e.getMessage(), e);
         }
     }
