@@ -26,5 +26,5 @@ trap 'rm -rf -- "$src"' EXIT
 git init -q "$src"
 git -C "$src" fetch -q --depth=1 https://github.com/apolloconfig/apollo-java.git "$revision"
 git -C "$src" checkout -q --detach "$revision"
-mvn -B -ntp "$@" -Drevision="$version" -f "$src/pom.xml" -pl apollo-client,apollo-openapi -am \
+./mvnw -B -ntp "$@" -Drevision="$version" -f "$src/pom.xml" -pl apollo-client,apollo-openapi -am \
     -DskipTests -Dmaven.javadoc.skip=true install

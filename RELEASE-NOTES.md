@@ -2,6 +2,10 @@
 
 ### Spring Boot 4.2 upgrade
 
+- **Release blocker:** Replace the temporary Apollo source build with a published
+  version containing [apollo-java#152](https://github.com/apolloconfig/apollo-java/pull/152)
+  before releasing ShenYu. Until then, run `bash .github/scripts/install-apollo.sh`
+  from the repository root before building modules that depend on Apollo.
 - Admin uses Spring Integration 7.2 for JDBC leader election. Stop all Admin
   instances before applying the 2.7.2 to 2.7.3 upgrade script for your database.
   The script adds `EXPIRED_AFTER` to `SHENYU_LOCK` and expires existing leases.
