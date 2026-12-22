@@ -17,11 +17,15 @@
 
 package org.apache.shenyu.plugin.resilience4j.executor;
 
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import io.github.resilience4j.ratelimiter.RateLimiterConfig;
 import io.github.resilience4j.timelimiter.TimeLimiterConfig;
 import org.apache.shenyu.common.utils.UriUtils;
 import org.apache.shenyu.plugin.resilience4j.conf.Resilience4JConf;
+import org.apache.shenyu.plugin.resilience4j.factory.Resilience4JRegistryFactory;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -33,7 +37,15 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -45,9 +57,17 @@ public final class CombinedExecutorTest {
 
     private CombinedExecutor combinedExecutor;
 
+    private List<String> registeredIds;
+
     @BeforeEach
     public void setUp() {
         combinedExecutor = new CombinedExecutor();
+        registeredIds = new ArrayList<>();
+    }
+
+    @AfterEach
+    public void tearDown() {
+        registeredIds.forEach(Resilience4JRegistryFactory::remove);
     }
 
     @Test
@@ -96,5 +116,81 @@ public final class CombinedExecutorTest {
 
         assertEquals(HttpStatus.FOUND, exchange.getResponse().getStatusCode());
         assertEquals("https://example.com", exchange.getResponse().getHeaders().getLocation().toString());
+    }
+
+    @Test
+    public void nullFallbackPropagatesErrorTest() {
+        Resilience4JConf conf = newConf("combined-null-fallback",
+                CircuitBreakerConfig.ofDefaults(),
+                RateLimiterConfig.ofDefaults(),
+                TimeLimiterConfig.ofDefaults());
+
+        StepVerifier.create(combinedExecutor.run(Mono.error(new IllegalStateException("boom")), null, conf))
+                .expectError(IllegalStateException.class)
+                .verify();
+    }
+
+    @Test
+    public void timeoutTriggersFallbackAndRecordsCircuitBreakerErrorTest() {
+        String id = "combined-timeout-cb";
+        Resilience4JConf conf = newConf(id,
+                CircuitBreakerConfig.ofDefaults(),
+                RateLimiterConfig.ofDefaults(),
+                TimeLimiterConfig.custom().timeoutDuration(Duration.ofMillis(100)).build());
+
+        StepVerifier.withVirtualTime(() -> combinedExecutor.run(Mono.never(), t -> {
+            assertInstanceOf(TimeoutException.class, t);
+            return Mono.just("TIMEOUT_FALLBACK");
+        }, conf))
+                .expectSubscription()
+                .thenAwait(Duration.ofMillis(200))
+                .expectNext("TIMEOUT_FALLBACK")
+                .verifyComplete();
+
+        CircuitBreaker breaker = Resilience4JRegistryFactory.circuitBreaker(id, CircuitBreakerConfig.ofDefaults());
+        assertEquals(1, breaker.getMetrics().getNumberOfFailedCalls());
+    }
+
+    @Test
+    public void openCircuitBreakerRejectsWithCallNotPermittedExceptionTest() {
+        String id = "combined-open-cb";
+        CircuitBreakerConfig cbConfig = CircuitBreakerConfig.custom()
+                .slidingWindowSize(2)
+                .minimumNumberOfCalls(2)
+                .failureRateThreshold(50F)
+                .waitDurationInOpenState(Duration.ofSeconds(60))
+                .build();
+        Resilience4JConf conf = newConf(id, cbConfig, RateLimiterConfig.ofDefaults(), TimeLimiterConfig.ofDefaults());
+
+        for (int i = 0; i < 2; i++) {
+            StepVerifier.create(combinedExecutor.run(Mono.error(new RuntimeException("downstream error")), Mono::error, conf))
+                    .expectError(RuntimeException.class)
+                    .verify();
+        }
+
+        CircuitBreaker breaker = Resilience4JRegistryFactory.circuitBreaker(id, cbConfig);
+        assertEquals(CircuitBreaker.State.OPEN, breaker.getState());
+
+        AtomicBoolean upstreamInvoked = new AtomicBoolean(false);
+        Mono<String> guarded = Mono.defer(() -> {
+            upstreamInvoked.set(true);
+            return Mono.just("OK");
+        });
+
+        StepVerifier.create(combinedExecutor.run(guarded, t -> {
+            assertInstanceOf(CallNotPermittedException.class, t);
+            return Mono.just("OPEN_FALLBACK");
+        }, conf))
+                .expectNext("OPEN_FALLBACK")
+                .verifyComplete();
+        assertFalse(upstreamInvoked.get());
+    }
+
+    private Resilience4JConf newConf(final String id,
+                                     final CircuitBreakerConfig cbConfig,
+                                     final RateLimiterConfig rlConfig,
+                                     final TimeLimiterConfig tlConfig) {
+        registeredIds.add(id);
+        return new Resilience4JConf(id, null, rlConfig, tlConfig, cbConfig);
     }
 }

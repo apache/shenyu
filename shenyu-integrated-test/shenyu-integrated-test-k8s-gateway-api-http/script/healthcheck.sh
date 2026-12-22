@@ -32,5 +32,8 @@ do
     done
 done
 
+kubectl wait --for=condition=Programmed gateway/shenyu-gateway --timeout=120s
+kubectl get gateway shenyu-gateway -o jsonpath='{.status.addresses[0].value}' | grep -qx localhost
+
 sleep 20
 echo -e "\n-------------------"

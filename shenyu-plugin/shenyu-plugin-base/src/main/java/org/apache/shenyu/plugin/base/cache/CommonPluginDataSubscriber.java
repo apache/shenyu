@@ -47,6 +47,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.locks.Lock;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -152,7 +153,8 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
 
     @Override
     public void onSubscribe(final PluginData pluginData) {
-        LOG.info("subscribe plugin data for plugin: [id: {}, name: {}]", pluginData.getId(), pluginData.getName());
+        LOG.info("subscribe plugin data for plugin: [id: {}, name: {}, enabled: {}, namespace: {}]",
+                pluginData.getId(), pluginData.getName(), pluginData.getEnabled(), pluginData.getNamespaceId());
         subscribeDataHandler(pluginData, DataEventTypeEnum.UPDATE);
     }
     
@@ -406,7 +408,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
             // the cache only after its own removal callback succeeded, keeping a failed cleanup retryable.
             final List<RuleData> cleaned = new ArrayList<>(stale.size());
             for (RuleData data : stale) {
-                if (runCallback(propagateHandlerFailures, data, () -> removeRuleHandle(data))) {
+                if (removeSnapshotRule(propagateHandlerFailures, data)) {
                     cleaned.add(data);
                 }
             }
@@ -424,6 +426,42 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
             // mirroring rows the aborted apply already replaced.
             invalidateRuleMatchCacheByPlugins(collectAffectedPlugins(incoming, stale, RuleData::getPluginName));
             invalidateDanglingRuleMatchCache(incoming, stale);
+        }
+    }
+
+    private boolean removeSnapshotRule(final boolean propagateHandlerFailures, final RuleData data) {
+        final Runnable removal = () -> removeRuleHandle(data);
+        if (propagateHandlerFailures || !InitialSyncApplication.isObserving()) {
+            return runCallback(propagateHandlerFailures, data, removal);
+        }
+        // Track just this row so one rejected cleanup does not retain every stale rule.
+        final CompletableFuture<Void> completion = InitialSyncApplication.observe(() -> {
+            try {
+                removal.run();
+            } catch (Exception failure) {
+                // Wait for work registered before the throw and report the row once at completion.
+                InitialSyncApplication.reportFailure(failure);
+            }
+        });
+        if (completion.isDone() && !completion.isCompletedExceptionally()) {
+            return true;
+        }
+        // Keep the row discoverable for retry until both the handler and cache cleanup finish.
+        InitialSyncApplication.register(completion.thenRun(() -> finishRuleRemoval(data)).whenComplete((ignored, failure) -> {
+            if (Objects.nonNull(failure)) {
+                LOG.error("Snapshot removal failed for rule {} in selector {}", data.getId(), data.getSelectorId(), failure);
+            }
+        }));
+        return false;
+    }
+
+    private void finishRuleRemoval(final RuleData data) {
+        BaseDataCache.getInstance().removeRuleDataIfCurrent(data);
+        final String pluginName = data.getPluginName();
+        if (StringUtils.isBlank(pluginName)) {
+            invalidateDanglingRuleMatchCache(List.of(), List.of(data));
+        } else {
+            invalidateRuleMatchCacheByPlugins(Set.of(pluginName));
         }
     }
 
@@ -562,8 +600,10 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
                 throw new IllegalStateException("Initial configuration application failed", e);
             }
             InitialSyncApplication.reportFailure(e);
-            LOG.error("Subscription failed for {} update {}", classData.getClass().getSimpleName(), dataType, e);
-            return !(e instanceof LifecycleException failure) || !Set.of(Reason.CAPACITY, Reason.BUSY, Reason.PREPARATION_FAILED).contains(failure.reason());
+            LOG.error("subscribe data handler error, dataClass: {}, dataType: {}",
+                    Objects.isNull(classData) ? null : classData.getClass().getSimpleName(), dataType, e);
+            return !(e instanceof LifecycleException failure)
+                    || !Set.of(Reason.CAPACITY, Reason.BUSY, Reason.PREPARATION_FAILED).contains(failure.reason());
         }
         return true;
     }
@@ -745,7 +785,12 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
             if (InitialSyncApplication.isActive()) {
                 throw new IllegalStateException("Initial configuration application failed", e);
             }
-            LOG.error("Snapshot handler failed for {}", data.getClass().getSimpleName(), e);
+            InitialSyncApplication.reportFailure(e);
+            if (data instanceof RuleData rule) {
+                LOG.error("Snapshot handler failed for rule {} in selector {}", rule.getId(), rule.getSelectorId(), e);
+            } else {
+                LOG.error("Snapshot handler failed for {}", data.getClass().getSimpleName(), e);
+            }
             return false;
         }
     }

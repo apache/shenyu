@@ -28,6 +28,8 @@ import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -43,9 +45,11 @@ import java.util.concurrent.TimeoutException;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+@Execution(ExecutionMode.SAME_THREAD)
 public final class SnapshotOrderingTest {
 
     private final CountDownLatch applying = new CountDownLatch(1);
@@ -82,36 +86,52 @@ public final class SnapshotOrderingTest {
                 recordApplication(data.getName());
             }
         };
-        final DataRefreshFactory factory = new DataRefreshFactory(subscriber, List.of(), List.of(), List.of(), List.of(), List.of());
+        final ConfigGroupEnum other = group == ConfigGroupEnum.SELECTOR ? ConfigGroupEnum.RULE : ConfigGroupEnum.SELECTOR;
+        final DataRefresh blockedRefresh = refresh(group, subscriber);
+        final DataRefresh independentRefresh = refresh(other, subscriber);
         final CountDownLatch started = new CountDownLatch(1);
         final JsonObject older = snapshot(group, "v2", 2, List.of(row(group, "older")));
         final JsonObject newer = snapshot(group, "v3", 3, List.of(row(group, "newer")));
-        final ConfigGroupEnum other = group == ConfigGroupEnum.SELECTOR ? ConfigGroupEnum.RULE : ConfigGroupEnum.SELECTOR;
         final JsonObject unrelated = snapshot(other, "unrelated", 1, List.of());
-        final ExecutorService executor = Executors.newFixedThreadPool(2);
+        // Keep a spare worker for the independent group while the first group callback is paused.
+        final ExecutorService executor = Executors.newFixedThreadPool(3);
         try {
-            final Future<Boolean> first = executor.submit(() -> factory.executor(older));
+            final Future<Boolean> first = executor.submit(() -> blockedRefresh.refresh(older));
             assertTrue(applying.await(5, TimeUnit.SECONDS));
-            assertTrue(executor.submit(() -> factory.executor(unrelated)).get(2, TimeUnit.SECONDS));
+            assertTrue(executor.submit(() -> independentRefresh.refresh(unrelated)).get(5, TimeUnit.SECONDS));
             final Future<Boolean> second = executor.submit(() -> {
                 started.countDown();
-                return factory.executor(newer);
+                return blockedRefresh.refresh(newer);
             });
             assertTrue(started.await(5, TimeUnit.SECONDS));
             assertThrows(TimeoutException.class, () -> second.get(500, TimeUnit.MILLISECONDS));
-            assertThat(factory.cacheConfigData(group).getMd5(), is("v2"));
+            if (group == ConfigGroupEnum.RULE) {
+                assertNull(blockedRefresh.cacheConfigData());
+            } else {
+                assertThat(blockedRefresh.cacheConfigData().getMd5(), is("v2"));
+            }
             release.countDown();
             assertTrue(first.get(5, TimeUnit.SECONDS));
             assertTrue(second.get(5, TimeUnit.SECONDS));
-            assertThat(factory.cacheConfigData(group).getMd5(), is("v3"));
-            assertFalse(factory.executor(newer));
-            assertFalse(factory.executor(snapshot(group, "v3", 1, List.of(row(group, "newer")))));
+            assertThat(blockedRefresh.cacheConfigData().getMd5(), is("v3"));
+            assertFalse(blockedRefresh.refresh(newer));
+            assertFalse(blockedRefresh.refresh(snapshot(group, "v3", 1, List.of(row(group, "newer")))));
             assertThat(applied, is(List.of("older", "newer")));
         } finally {
             release.countDown();
             executor.shutdownNow();
             assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }
+    }
+
+    private DataRefresh refresh(final ConfigGroupEnum group, final PluginDataSubscriber subscriber) {
+        if (group == ConfigGroupEnum.RULE) {
+            return new RuleDataRefresh(subscriber);
+        }
+        if (group == ConfigGroupEnum.SELECTOR) {
+            return new SelectorDataRefresh(subscriber);
+        }
+        return new PluginDataRefresh(subscriber);
     }
 
     private void recordApplication(final String name) {

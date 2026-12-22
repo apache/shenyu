@@ -56,6 +56,18 @@ final class AgentGovernanceAuditAdapterTest {
     }
 
     @Test
+    void failOpenEnforcePolicyErrorRemainsAnAllowedAudit() {
+        AgentRequestContext context = new AgentRequestContext("request-1", "mcp", "selector-1", "rule-1");
+        AgentInvocationAuditEvent event = AgentGovernanceAuditAdapter.toEvent(context, decision(
+                AgentGovernanceDecision.Mode.ENFORCE, AgentGovernanceDecision.Result.ALLOW,
+                AgentGovernanceDecision.Reason.POLICY_ERROR));
+        assertEquals(AgentInvocationAuditEvent.Decision.ALLOWED, event.getDecision());
+        assertEquals("GOVERNANCE", event.getRecordType().name());
+        assertEquals("ALLOW", event.getOutcome());
+        assertEquals("POLICY_ERROR", event.getReason());
+    }
+
+    @Test
     void enforceAllowDoesNotInventShadowOrExecutionSuccess() {
         AgentInvocationAuditEvent event = AgentGovernanceAuditAdapter.toEvent(
                 new AgentRequestContext("request-1", "mcp", "selector", "rule"), decision(

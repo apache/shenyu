@@ -12,19 +12,4 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-
-name: IssueSpec PR update
-
-on:
-  pull_request:
-    branches: [master]
-    types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
-
-permissions: {}
-
-jobs:
-  notify:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Trigger the default-branch policy evaluator
-        run: echo "The IssueSpec Policy workflow evaluates the current PR on workflow completion."
+org.apache.shenyu.springboot.starter.ai.ledger.AiUsageLedgerConfiguration
