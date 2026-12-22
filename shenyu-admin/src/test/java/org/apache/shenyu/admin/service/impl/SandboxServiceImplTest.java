@@ -17,26 +17,34 @@
 
 package org.apache.shenyu.admin.service.impl;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.List;
+import java.util.stream.Stream;
 
 import org.apache.shenyu.admin.model.dto.ProxyGatewayDTO;
 import org.apache.shenyu.admin.model.entity.AppAuthDO;
 import org.apache.shenyu.admin.model.vo.ShenyuDictVO;
 import org.apache.shenyu.admin.service.AppAuthService;
 import org.apache.shenyu.admin.service.ShenyuDictService;
+import org.apache.shenyu.common.exception.ShenyuException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
@@ -97,6 +105,65 @@ final class SandboxServiceImplTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void requestProxyGatewayShouldLogOnlyHostAndPortWhenRejected() {
+        when(shenyuDictService.list(anyString())).thenReturn(Collections.singletonList(buildDict(9195)));
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        try {
+            Throwable thrown = requestWithUrl("http://urlUser:urlPassword@untrusted.example:8080/urlPath?token=urlToken#urlFragment");
+
+            assertThat(thrown).isInstanceOf(ShenyuException.class).hasMessage("untrusted.example:8080 is not allowed.");
+            assertThat(formattedMessages(appender))
+                    .contains("Unsecure access, details: untrusted.example:8080")
+                    .noneMatch(this::containsUrlSecret);
+        } finally {
+            detachAppender(appender);
+        }
+    }
+
+    @Test
+    void requestProxyGatewayShouldNotExposeMalformedUrl() {
+        ListAppender<ILoggingEvent> appender = attachAppender();
+        try {
+            Throwable thrown = requestWithUrl("http://urlUser:urlPassword/@untrusted.example/urlPath?token=urlToken");
+
+            // ExceptionHandlers logs the stack trace, so the exception text must not carry the URL either.
+            assertThat(thrown).isNotNull();
+            assertThat(containsUrlSecret(thrown.toString())).isFalse();
+            assertThat(thrown.getCause()).isNull();
+            assertThat(formattedMessages(appender)).noneMatch(this::containsUrlSecret);
+        } finally {
+            detachAppender(appender);
+        }
+    }
+
+    private boolean containsUrlSecret(final String text) {
+        return Stream.of("urlUser", "urlPassword", "urlPath", "urlToken", "urlFragment").anyMatch(text::contains);
+    }
+
+    private Throwable requestWithUrl(final String requestUrl) {
+        ProxyGatewayDTO dto = buildProxyGatewayDTO(0);
+        dto.setRequestUrl(requestUrl);
+        SandboxServiceImpl sandboxService = new SandboxServiceImpl(appAuthService, shenyuDictService);
+        return catchThrowable(() -> sandboxService.requestProxyGateway(dto, new MockHttpServletRequest(), new MockHttpServletResponse()));
+    }
+
+    private ListAppender<ILoggingEvent> attachAppender() {
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        ((Logger) LoggerFactory.getLogger(SandboxServiceImpl.class)).addAppender(appender);
+        return appender;
+    }
+
+    private void detachAppender(final ListAppender<ILoggingEvent> appender) {
+        ((Logger) LoggerFactory.getLogger(SandboxServiceImpl.class)).detachAppender(appender);
+        appender.stop();
+    }
+
+    private List<String> formattedMessages(final ListAppender<ILoggingEvent> appender) {
+        return appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
     }
 
     private ProxyGatewayDTO buildProxyGatewayDTO(final int port) {
