@@ -34,7 +34,6 @@ import org.apache.shenyu.plugin.api.utils.RequestUrlUtils;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
-import org.apache.shenyu.plugin.context.path.handler.ContextPathPluginDataHandler;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -261,27 +260,42 @@ public final class ContextPathPluginTest {
     public void testNonContinuedSelectorKeepsRealUrl() {
         shenyuContext.setPath("/http/order/findById");
         shenyuContext.setRealUrl("/http/order/findById");
-        SelectorData selector = SelectorData.builder().id("non-continued").continued(false).build();
-        new ContextPathPluginDataHandler().handlerSelector(selector);
-        RuleData defaultRule = RuleData.builder().id(Constants.DEFAULT_RULE).selectorId(selector.getId()).build();
+        // the data handler caches an empty handle for the default rule of such a selector
+        RuleData defaultRule = RuleData.builder().id(Constants.DEFAULT_RULE).selectorId("non-continued").build();
+        String key = CacheKeyUtils.INST.getKey(defaultRule);
+        CACHED_HANDLE.get().cachedHandle(key, ContextMappingRuleHandle.newInstance());
+        try {
+            contextPathPlugin.doExecute(exchange, chain, selectorData, defaultRule).block();
 
-        contextPathPlugin.doExecute(exchange, chain, selector, defaultRule);
-
-        assertEquals("/http/order/findById", shenyuContext.getRealUrl());
+            assertEquals("/http/order/findById", shenyuContext.getRealUrl());
+        } finally {
+            CACHED_HANDLE.get().removeHandle(key);
+        }
     }
 
     @Test
-    public void testRewriteContextPathAloneKeepsRealUrl() {
+    public void testRewriteContextPathAloneKeepsRealUrlAndResolvesItsMetadata() {
         shenyuContext.setPath("/http/order/findById");
         shenyuContext.setRealUrl("/http/order/findById");
         ContextMappingRuleHandle handle = new ContextMappingRuleHandle();
         handle.setRewriteContextPath("/v2");
         when(ruleData.getId()).thenReturn("rewrite-only");
-        CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), handle);
+        String key = CacheKeyUtils.INST.getKey(ruleData);
+        CACHED_HANDLE.get().cachedHandle(key, handle);
+        MetaData rewritten = new MetaData();
+        MetaDataCache cache = mock(MetaDataCache.class);
+        when(cache.obtain("/v2/http/order/findById")).thenReturn(rewritten);
+        try (MockedStatic<MetaDataCache> mocked = mockStatic(MetaDataCache.class)) {
+            mocked.when(MetaDataCache::getInstance).thenReturn(cache);
 
-        contextPathPlugin.doExecute(exchange, chain, selectorData, ruleData);
+            contextPathPlugin.doExecute(exchange, chain, selectorData, ruleData).block();
 
-        assertEquals("/http/order/findById", shenyuContext.getRealUrl());
-        assertEquals("/v2", exchange.getAttribute(Constants.REWRITE_CONTEXT_PATH));
+            assertEquals("/http/order/findById", shenyuContext.getRealUrl());
+            assertEquals("/v2", exchange.getAttribute(Constants.REWRITE_CONTEXT_PATH));
+            assertEquals("/v2/http/order/findById", RequestUrlUtils.getRewrittenRawPath(exchange));
+            assertSame(rewritten, exchange.getAttribute(Constants.META_DATA));
+        } finally {
+            CACHED_HANDLE.get().removeHandle(key);
+        }
     }
 }

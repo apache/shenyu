@@ -82,7 +82,8 @@ public class ContextPathPlugin extends AbstractShenyuPlugin {
      */
     private void buildRealURI(final ServerWebExchange exchange, final ShenyuContext context, final ContextMappingRuleHandle handle) {
         Map<String, Object> attributes = exchange.getAttributes();
-        String realURI = "";
+        // Without a context path nothing is stripped, and the rewritten metadata is looked up for the whole path.
+        String realURI = context.getPath();
         boolean suffixNeedsSeparator = false;
         String contextPath = handle.getContextPath();
         if (StringUtils.isNoneBlank(contextPath)) {
@@ -110,9 +111,9 @@ public class ContextPathPlugin extends AbstractShenyuPlugin {
         }
         String addPrefix = handle.getAddPrefix();
         if (StringUtils.isBlank(contextPath)) {
-            // Nothing was stripped, so only a configured prefix changes the real url.
+            // Only a configured prefix changes the real url.
             if (StringUtils.isNotBlank(addPrefix)) {
-                context.setRealUrl(addPrefix + context.getPath());
+                context.setRealUrl(addPrefix + realURI);
             }
             return;
         }
