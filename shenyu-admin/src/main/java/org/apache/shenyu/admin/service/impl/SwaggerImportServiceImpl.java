@@ -100,7 +100,7 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
     
     @Override
     public String importSwagger(final SwaggerImportRequest request) {
-        LOG.info("Start importing Swagger document: {}", SwaggerImportLogSanitizer.describe(request));
+        LOG.info("Start importing Swagger document: {}", SwaggerImportLogSanitizer.describe(request.getProjectName(), request.getNamespaceId(), request.getSwaggerUrl()));
         
         try {
             // 1. Validate URL
@@ -135,7 +135,7 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
 
     @Override
     public String importMcpConfig(final SwaggerImportRequest request) {
-        LOG.info("Start importing Mcp config: {}", SwaggerImportLogSanitizer.describe(request));
+        LOG.info("Start importing Mcp config: {}", SwaggerImportLogSanitizer.describe(request.getProjectName(), request.getNamespaceId(), request.getSwaggerUrl()));
 
         try {
             Dns validatedDns = validateSwaggerUrl(request.getSwaggerUrl());

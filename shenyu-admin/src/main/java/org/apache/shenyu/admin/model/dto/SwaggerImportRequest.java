@@ -74,8 +74,8 @@ public class SwaggerImportRequest {
     public String toString() {
         return "SwaggerImportRequest{"
                 + "swaggerUrl='" + SwaggerImportLogSanitizer.redactUrl(swaggerUrl) + '\''
-                + ", projectName='" + projectName + '\''
-                + ", namespaceId='" + namespaceId + '\''
+                + ", projectName='" + SwaggerImportLogSanitizer.sanitizeText(projectName) + '\''
+                + ", namespaceId='" + SwaggerImportLogSanitizer.sanitizeText(namespaceId) + '\''
                 + '}';
     }
 } 

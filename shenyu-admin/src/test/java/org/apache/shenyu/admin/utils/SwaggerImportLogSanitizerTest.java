@@ -44,6 +44,26 @@ class SwaggerImportLogSanitizerTest {
     @Test
     void testRedactUrlKeepsPlainUrl() {
         assertEquals("https://8.8.8.8/swagger.json", SwaggerImportLogSanitizer.redactUrl("https://8.8.8.8/swagger.json"));
+        assertEquals("https://swagger.example.com:8443/v3/api-docs",
+                SwaggerImportLogSanitizer.redactUrl("https://swagger.example.com:8443/v3/api-docs"));
+    }
+
+    @Test
+    void testRedactUrlKeepsHostWithUnderscoreAndDropsUserInfo() {
+        assertEquals("http://swagger_api:8080/v3/api-docs",
+                SwaggerImportLogSanitizer.redactUrl("http://swagger_api:8080/v3/api-docs"));
+        assertEquals("http://swagger_api:8080/v3/api-docs?<redacted>",
+                SwaggerImportLogSanitizer.redactUrl("http://user:super-secret@swagger_api:8080/v3/api-docs?token=abc123"));
+    }
+
+    @Test
+    void testRedactUrlStripsMatrixParametersFromPath() {
+        String redacted = SwaggerImportLogSanitizer.redactUrl(
+                "https://example.com/docs;jsessionid=SECRET/openapi.json;v=2?token=abc123");
+
+        assertEquals("https://example.com/docs/openapi.json?<redacted>", redacted);
+        assertFalse(redacted.contains("SECRET"));
+        assertFalse(redacted.contains("jsessionid"));
     }
 
     @Test
@@ -70,8 +90,24 @@ class SwaggerImportLogSanitizerTest {
         assertFalse(text.contains("abc123"));
         assertFalse(text.contains("confidential description"));
 
-        String described = SwaggerImportLogSanitizer.describe(request);
+        String described = SwaggerImportLogSanitizer.describe(request.getProjectName(), request.getNamespaceId(), request.getSwaggerUrl());
         assertEquals("projectName='demo', namespaceId='namespace-1', "
                 + "swaggerUrl='https://swagger.example.com/docs?<redacted>#<redacted>'", described);
+    }
+
+    @Test
+    void testDescribeAndToStringStripControlCharacters() {
+        SwaggerImportRequest request = new SwaggerImportRequest();
+        request.setSwaggerUrl("http://swagger_api:8080/v3/api-docs");
+        request.setProjectName("demo\nINFO forged");
+        request.setNamespaceId("namespace-1\r\nINFO forged");
+
+        String text = request.toString();
+        String described = SwaggerImportLogSanitizer.describe(request.getProjectName(), request.getNamespaceId(), request.getSwaggerUrl());
+        assertFalse(text.contains("\n"));
+        assertFalse(text.contains("\r"));
+        assertFalse(described.contains("\n"));
+        assertFalse(described.contains("\r"));
+        assertTrue(described.startsWith("projectName='demo_INFO forged', namespaceId='namespace-1__INFO forged'"));
     }
 }

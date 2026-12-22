@@ -56,7 +56,7 @@ public class SwaggerImportController {
      */
     @PostMapping("/import")
     public ShenyuAdminResult importSwagger(@Valid @RequestBody final SwaggerImportRequest request) {
-        LOG.info("Received Swagger import request: {}", SwaggerImportLogSanitizer.describe(request));
+        LOG.info("Received Swagger import request: {}", SwaggerImportLogSanitizer.describe(request.getProjectName(), request.getNamespaceId(), request.getSwaggerUrl()));
 
         try {
             String result = swaggerImportService.importSwagger(request);
@@ -81,7 +81,7 @@ public class SwaggerImportController {
      */
     @PostMapping("import/mcp")
     public ShenyuAdminResult importMcpConfig(@Valid @RequestBody final SwaggerImportRequest request) {
-        LOG.info("Received import Mcp config request: {}", SwaggerImportLogSanitizer.describe(request));
+        LOG.info("Received import Mcp config request: {}", SwaggerImportLogSanitizer.describe(request.getProjectName(), request.getNamespaceId(), request.getSwaggerUrl()));
         try {
             String result = swaggerImportService.importMcpConfig(request);
             return ShenyuAdminResult.success(result);

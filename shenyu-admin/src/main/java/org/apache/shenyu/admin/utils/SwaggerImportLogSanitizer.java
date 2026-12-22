@@ -18,7 +18,6 @@
 package org.apache.shenyu.admin.utils;
 
 import org.apache.commons.lang3.StringUtils;
-import org.apache.shenyu.admin.model.dto.SwaggerImportRequest;
 
 import java.net.URI;
 import java.util.Objects;
@@ -39,19 +38,36 @@ public final class SwaggerImportLogSanitizer {
     /**
      * Describe an import request for logging without exposing credentials, project description or raw URLs.
      *
-     * @param request import request
+     * @param projectName project name
+     * @param namespaceId namespace id
+     * @param swaggerUrl raw Swagger URL
      * @return log-safe summary with project name, namespace and redacted URL
      */
-    public static String describe(final SwaggerImportRequest request) {
-        if (Objects.isNull(request)) {
-            return "{}";
-        }
-        return "projectName='" + request.getProjectName() + "', namespaceId='" + request.getNamespaceId()
-                + "', swaggerUrl='" + redactUrl(request.getSwaggerUrl()) + "'";
+    public static String describe(final String projectName, final String namespaceId, final String swaggerUrl) {
+        return "projectName='" + sanitizeText(projectName) + "', namespaceId='" + sanitizeText(namespaceId)
+                + "', swaggerUrl='" + redactUrl(swaggerUrl) + "'";
     }
 
     /**
-     * Keep only the scheme, host, port and path of the URL; drop user-info and redact query and fragment.
+     * Replace ISO control characters so user supplied values cannot forge log lines.
+     *
+     * @param value raw value
+     * @return value without control characters
+     */
+    public static String sanitizeText(final String value) {
+        if (Objects.isNull(value)) {
+            return null;
+        }
+        StringBuilder sanitized = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char current = value.charAt(i);
+            sanitized.append(Character.isISOControl(current) ? '_' : current);
+        }
+        return sanitized.toString();
+    }
+
+    /**
+     * Keep only the scheme, host, port and path of the URL; drop user-info, matrix parameters, query and fragment.
      *
      * @param swaggerUrl raw user supplied URL
      * @return redacted URL safe for logging
@@ -63,15 +79,15 @@ public final class SwaggerImportLogSanitizer {
         try {
             URI uri = URI.create(swaggerUrl.trim());
             String scheme = uri.getScheme();
-            String host = uri.getHost();
-            if (StringUtils.isBlank(scheme) || StringUtils.isBlank(host)) {
+            if (StringUtils.isBlank(scheme)) {
                 return REDACTED;
             }
-            StringBuilder redacted = new StringBuilder(scheme).append("://").append(host);
-            if (uri.getPort() != -1) {
-                redacted.append(':').append(uri.getPort());
+            String authority = endpointAuthority(uri);
+            if (StringUtils.isBlank(authority)) {
+                return REDACTED;
             }
-            String path = uri.getRawPath();
+            StringBuilder redacted = new StringBuilder(scheme).append("://").append(authority);
+            String path = stripMatrixParameters(uri.getRawPath());
             if (StringUtils.isNotBlank(path)) {
                 redacted.append(path);
             }
@@ -85,5 +101,36 @@ public final class SwaggerImportLogSanitizer {
         } catch (IllegalArgumentException e) {
             return REDACTED;
         }
+    }
+
+    private static String endpointAuthority(final URI uri) {
+        String host = uri.getHost();
+        if (StringUtils.isNotBlank(host)) {
+            return uri.getPort() == -1 ? host : host + ":" + uri.getPort();
+        }
+        String rawAuthority = uri.getRawAuthority();
+        if (StringUtils.isBlank(rawAuthority)) {
+            return null;
+        }
+        int userInfoSeparator = rawAuthority.lastIndexOf('@');
+        String authority = userInfoSeparator >= 0 ? rawAuthority.substring(userInfoSeparator + 1) : rawAuthority;
+        return StringUtils.isBlank(authority) ? null : authority;
+    }
+
+    private static String stripMatrixParameters(final String rawPath) {
+        if (StringUtils.isBlank(rawPath)) {
+            return rawPath;
+        }
+        String[] segments = rawPath.split("/", -1);
+        StringBuilder path = new StringBuilder(rawPath.length());
+        for (int i = 0; i < segments.length; i++) {
+            if (i > 0) {
+                path.append('/');
+            }
+            String segment = segments[i];
+            int matrixSeparator = segment.indexOf(';');
+            path.append(matrixSeparator >= 0 ? segment.substring(0, matrixSeparator) : segment);
+        }
+        return path.toString();
     }
 }
