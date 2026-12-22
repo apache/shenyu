@@ -36,6 +36,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -122,6 +123,22 @@ public class JsonMessageTest {
             descriptorMockedStatic.when(() -> Descriptors.FileDescriptor.buildFrom(any(), any(Descriptors.FileDescriptor[].class))).thenThrow(Descriptors.DescriptorValidationException.class);
             assertThrows(RuntimeException.class, JsonMessage::buildJsonMessage);
         }
+    }
+
+    @Test
+    public void testMethodDescriptorFollowsChangedMethodType() {
+        DynamicMessage message = JsonMessage.buildJsonMessage();
+        MethodDescriptor<DynamicMessage, DynamicMessage> unary = JsonMessage.createJsonMarshallerMethodDescriptor("changed.service", "list",
+                MethodDescriptor.MethodType.UNARY, message, message);
+        assertEquals(MethodDescriptor.MethodType.UNARY, unary.getType());
+
+        MethodDescriptor<DynamicMessage, DynamicMessage> streaming = JsonMessage.createJsonMarshallerMethodDescriptor("changed.service", "list",
+                MethodDescriptor.MethodType.SERVER_STREAMING, message, message);
+
+        assertEquals(MethodDescriptor.MethodType.SERVER_STREAMING, streaming.getType());
+        assertEquals(unary.getFullMethodName(), streaming.getFullMethodName());
+        assertSame(streaming, JsonMessage.createJsonMarshallerMethodDescriptor("changed.service", "list",
+                MethodDescriptor.MethodType.SERVER_STREAMING, message, message));
     }
 
     @Test
