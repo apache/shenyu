@@ -76,6 +76,7 @@ import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.function.Supplier;
 import java.util.function.BiConsumer;
+import java.util.regex.Pattern;
 
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 
@@ -86,6 +87,8 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
         implements ShenyuClientRegisterService, FencedRegisterService {
     
     private static final Logger LOG = LoggerFactory.getLogger(AbstractShenyuClientRegisterServiceImpl.class);
+
+    private static final Pattern PATH_VARIABLES = Pattern.compile("(/(\\{|%7B).*?(}|%7D))+");
     
     /**
      * The Event publisher.
@@ -693,14 +696,12 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
     /**
      * adjustment such as '/aa/${xxx}/cc' replace to `/aa/`**`/cc` for client simpler annotation.
      * link: https://github.com/apache/shenyu/pull/3819
+     * The HTTP clients percent-encode the path they register, so a variable also arrives as '%7Bxxx%7D'.
      *
      * @param path the path
      * @return the replaced path
      */
     private String rewritePath(final String path) {
-        if (path.contains(AdminConstants.URI_VARIABLE_SUFFIX)) {
-            return path.replaceAll("(/\\{.*?})+", "/**");
-        }
-        return path;
+        return PATH_VARIABLES.matcher(path).replaceAll("/**");
     }
 }

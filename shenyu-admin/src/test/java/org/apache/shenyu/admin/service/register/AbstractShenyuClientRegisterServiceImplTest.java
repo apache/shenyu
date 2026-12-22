@@ -22,6 +22,7 @@ import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
 import org.apache.shenyu.admin.mapper.PluginMapper;
 import org.apache.shenyu.admin.mapper.SelectorMapper;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
+import org.apache.shenyu.admin.model.dto.RuleConditionDTO;
 import org.apache.shenyu.admin.model.dto.RuleDTO;
 import org.apache.shenyu.admin.model.entity.PluginDO;
 import org.apache.shenyu.admin.model.entity.SelectorDO;
@@ -51,8 +52,10 @@ import org.apache.shenyu.register.common.enums.EventType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -66,6 +69,7 @@ import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.util.UriComponentsBuilder;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -168,6 +172,43 @@ public final class AbstractShenyuClientRegisterServiceImplTest {
 
         dto.setPath("Path/*{id}");
         assertEquals(ShenyuResultMessage.SUCCESS, abstractShenyuClientRegisterService.register(dto));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "/http/order/{id}, /http/order/**, pathPattern",
+        "/http/order/{id}/name, /http/order/**/name, match",
+        "/http/{tenant}/{id}, /http/**, pathPattern",
+        "/http/order/{id:[0-9]+}, /http/order/**, pathPattern",
+        "/http/order/findById, /http/order/findById, ="
+    })
+    public void testRegisterTurnsPathVariablesIntoWildcards(final String mapping, final String conditionPath, final String operator) {
+        PluginDO pluginDO = new PluginDO();
+        pluginDO.setId("1");
+        pluginDO.setName(PluginEnum.GRPC.getName());
+        when(pluginMapper.selectByName(PluginEnum.GRPC.getName())).thenReturn(pluginDO);
+        NamespacePluginVO namespacePluginVO = new NamespacePluginVO();
+        namespacePluginVO.setPluginId("1");
+        namespacePluginVO.setNamespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID);
+        when(namespacePluginRelMapper.selectByPluginIdAndNamespaceId(pluginDO.getId(), Constants.SYS_DEFAULT_NAMESPACE_ID)).thenReturn(namespacePluginVO);
+        when(selectorService.registerDefault(any(), any(), any())).thenReturn("SELECTOR_ID");
+        MetaDataRegisterDTO dto = MetaDataRegisterDTO.builder().build();
+        dto.setContextPath("/http");
+        dto.setNamespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID);
+        // the HTTP clients send the encoded form
+        String encoded = UriComponentsBuilder.fromUriString(mapping).build().encode().toUriString();
+        for (String path : List.of(mapping, encoded)) {
+            dto.setPath(path);
+            assertEquals(ShenyuResultMessage.SUCCESS, abstractShenyuClientRegisterService.register(dto));
+        }
+
+        ArgumentCaptor<RuleDTO> rules = ArgumentCaptor.forClass(RuleDTO.class);
+        verify(ruleService, times(2)).registerDefault(rules.capture());
+        for (RuleDTO rule : rules.getAllValues()) {
+            RuleConditionDTO condition = rule.getRuleConditions().get(0);
+            assertEquals(conditionPath, condition.getParamValue());
+            assertEquals(operator, condition.getOperator());
+        }
     }
 
     @Test
