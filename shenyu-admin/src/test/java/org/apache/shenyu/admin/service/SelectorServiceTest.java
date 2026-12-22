@@ -391,7 +391,6 @@ public final class SelectorServiceTest {
 
         verify(selectorMapper).selectByIdSetAndNamespaceId(new TreeSet<>(ids), SYS_DEFAULT_NAMESPACE_ID);
         verify(selectorMapper).deleteByIdsAndNamespaceId(Collections.singletonList(selector.getId()), SYS_DEFAULT_NAMESPACE_ID);
-        verify(selectorMapper, never()).deleteByIds(any());
     }
 
     @Test

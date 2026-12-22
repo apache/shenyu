@@ -67,15 +67,13 @@ public final class BatchNamespaceCommonDTOTest {
     }
 
     @Test
-    public void testEmptyIdsIsRejected() {
+    public void testEmptyIdsIsAllowed() {
         final BatchNamespaceCommonDTO dto = new BatchNamespaceCommonDTO();
         dto.setNamespaceId("default");
         dto.setIds(Collections.emptyList());
 
-        final var violations = validator.validate(dto);
-
-        assertThat(violations.size(), is(1));
-        assertThat(violations.iterator().next().getPropertyPath().toString(), is("ids"));
+        // an empty batch is a no-op answered with 0 by the scoped services, not a validation error
+        assertThat(validator.validate(dto), is(empty()));
     }
 
     @Test

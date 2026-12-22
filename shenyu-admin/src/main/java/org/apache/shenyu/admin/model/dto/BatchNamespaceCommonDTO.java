@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.model.dto;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
 import org.apache.shenyu.admin.mapper.NamespaceMapper;
 import org.apache.shenyu.admin.validation.annotation.Existed;
 
@@ -33,7 +34,7 @@ public class BatchNamespaceCommonDTO implements Serializable {
 
     private static final long serialVersionUID = 834870704708184767L;
 
-    @NotEmpty
+    @NotNull
     private List<@NotBlank String> ids;
 
     private Boolean enabled;
