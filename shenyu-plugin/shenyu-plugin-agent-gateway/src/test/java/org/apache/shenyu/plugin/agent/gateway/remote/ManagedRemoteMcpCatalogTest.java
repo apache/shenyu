@@ -44,6 +44,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 import reactor.test.StepVerifier;
+import reactor.test.scheduler.VirtualTimeScheduler;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentMatchers;
@@ -239,7 +240,7 @@ class ManagedRemoteMcpCatalogTest {
                 {"name":"orders","endpoint":"https://192.0.2.10:443/mcp","credentialRef":"service/orders","credentialVersion":"v1","bearerToken":"mounted-secret"}
                 """);
         try (ProfileServer server = new ProfileServer();
-                ManagedRemoteMcpCatalog catalog = new ManagedRemoteMcpCatalog(Set.of(ProfileServer.ENDPOINT), Set.of(), new FileRemoteServiceCredentialResolver(root))) {
+                ManagedRemoteMcpCatalog catalog = server.catalog(new FileRemoteServiceCredentialResolver(root), false)) {
             var gateway = handler(catalog, Set.of("orders.lookup"));
             catalog.reload(config()).block(WAIT);
             assertEquals("2025-06-18", send(gateway, "tools/call", true, 200).block(WAIT).at("/result/content/0/text").asText());
@@ -350,15 +351,14 @@ class ManagedRemoteMcpCatalogTest {
 
     @Test
     void validConfigurationReplacesAdmissionLimitsAfterCredentialResolution() throws InterruptedException {
-        AgentMcpResourceAdmission.ResourceAdmissionController admission = AgentMcpResourceAdmission.create(
-                new org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig(128, 64, 32, 16, 8, 16));
-        ManagedRemoteMcpCatalog catalog = new ManagedRemoteMcpCatalog(Set.of(URI.create("https://192.0.2.10:443/mcp")), Set.of(), target ->
-                new RemoteServerBinding.Credential(target, "fixed-test-token"), admission, false);
-        try {
+        try (AgentMcpResourceAdmission.ResourceAdmissionController admission = AgentMcpResourceAdmission.create(
+                new AgentGatewayAdmissionConfig(128, 64, 32, 16, 8, 16));
+                ManagedRemoteMcpCatalog catalog = new ManagedRemoteMcpCatalog(Set.of(URI.create("https://192.0.2.10:443/mcp")), Set.of(),
+                        target -> new RemoteServerBinding.Credential(target, "fixed-test-token"), admission, false)) {
             assertEquals(128, catalog.admissionConfig().globalInFlight());
             catalog.accept(event(true, configWithAdmission(16, 8, 4)));
             admission.replace(AgentMcpResourceAdmission.create(
-                    new org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig(16, 32, 16, 8, 8, 4)));
+                    new AgentGatewayAdmissionConfig(16, 32, 16, 8, 8, 4)));
             await(() -> catalog.diagnosticsState().lifecycle().currentVersion() > 1L);
             assertEquals(16, catalog.admissionConfig().globalInFlight());
             assertEquals(8, catalog.admissionConfig().remoteInFlight());
@@ -366,8 +366,6 @@ class ManagedRemoteMcpCatalogTest {
             assertEquals(16, admission.snapshot().stream()
                     .filter(state -> state.scope() == org.apache.shenyu.common.metrics.AgentAdmissionMetrics.Scope.GLOBAL)
                     .findFirst().orElseThrow().inFlightLimit());
-        } finally {
-            catalog.close();
         }
     }
 
@@ -798,8 +796,13 @@ class ManagedRemoteMcpCatalogTest {
         }
 
         ManagedRemoteMcpCatalog catalog() {
-            return new ManagedRemoteMcpCatalog(Set.of(ENDPOINT), Set.of(), target -> new RemoteServerBinding.Credential(target, "service-secret"),
-                    AgentMcpResourceAdmission.create(AgentGatewayAdmissionConfig.parse(null)), true);
+            return catalog(target -> new RemoteServerBinding.Credential(target, "service-secret"), true);
+        }
+
+        private ManagedRemoteMcpCatalog catalog(final RemoteServiceCredentialResolver credentials, final boolean resourcesEnabled) {
+            // Mockito static mocks are confined to the test thread.
+            return new ManagedRemoteMcpCatalog(Set.of(ENDPOINT), Set.of(), credentials, resourcesEnabled,
+                    Schedulers.immediate(), VirtualTimeScheduler.create());
         }
 
         String config(final ProtocolProfile profile) {

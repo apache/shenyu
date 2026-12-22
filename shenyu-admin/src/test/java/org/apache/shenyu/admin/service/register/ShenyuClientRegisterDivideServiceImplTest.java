@@ -63,6 +63,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -90,6 +91,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -181,6 +183,7 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
         context.registerBean("mockDiscoveryService", DiscoveryService.class, () -> discoveryService);
         context.registerBean("mockDiscoveryUpstreamService", DiscoveryUpstreamService.class, () -> discoveryUpstreamService);
         context.registerBean("mockPluginMapper", PluginMapper.class, () -> pluginMapper);
+        context.registerBean("mockSelectorMapper", SelectorMapper.class, () -> selectorMapper);
         context.registerBean("mockNamespacePluginRelMapper", NamespacePluginRelMapper.class, () -> namespacePluginRelMapper);
         context.registerBean("mockInstanceInfoReportEventPublisher", InstanceInfoReportEventPublisher.class, () -> publisher);
         context.registerBean("mockRegistrationFencingGuard", RegistrationFencingGuard.class, () -> registrationFencingGuard);
@@ -645,5 +648,30 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
         List<DiscoveryUpstreamData> list = new ArrayList<>();
         list.add(disabled);
         return list;
+    }
+
+    @Test
+    public void testOfflineCancelsThePendingRetryBeforeItsTransaction() {
+        final ShenyuClientRegisterDivideServiceImpl service = spy(shenyuClientRegisterDivideService);
+        final List<URIRegisterDTO> offlineList = List.of(URIRegisterDTO.builder().host("localhost").port(8090).build());
+        doReturn("").when(service).executeRegistrationTransaction(any());
+
+        service.offline("selector", offlineList, "namespace");
+
+        final InOrder order = inOrder(service);
+        order.verify(service).cancelPendingRegistration("selector", offlineList, "namespace");
+        order.verify(service).executeRegistrationTransaction(any());
+    }
+
+    @Test
+    public void testFencedOfflineDoesNotWaitForThePendingRetry() {
+        final ShenyuClientRegisterDivideServiceImpl service = spy(shenyuClientRegisterDivideService);
+        final List<URIRegisterDTO> offlineList = List.of(URIRegisterDTO.builder().host("localhost").port(8090).build());
+        doReturn("").when(service).executeRegistrationTransaction(any());
+
+        service.offlineWithoutFallback("selector", offlineList, "namespace");
+
+        verify(service, never()).cancelPendingRegistration(any(), any(), any());
+        verify(service).executeRegistrationTransaction(any());
     }
 }
