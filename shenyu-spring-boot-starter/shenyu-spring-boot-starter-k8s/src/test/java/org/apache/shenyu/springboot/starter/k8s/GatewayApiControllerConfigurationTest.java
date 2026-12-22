@@ -32,6 +32,8 @@ import io.kubernetes.client.openapi.models.V1Namespace;
 import io.kubernetes.client.openapi.models.V1Service;
 import io.kubernetes.client.util.generic.GenericKubernetesApi;
 import io.kubernetes.client.util.generic.dynamic.DynamicKubernetesObject;
+import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.k8s.cache.K8sCacheReadiness;
 import org.apache.shenyu.k8s.common.GatewayApiOptions;
 import org.apache.shenyu.k8s.parser.HttpRouteParser;
@@ -39,9 +41,13 @@ import org.apache.shenyu.k8s.reconciler.GatewayReconciler;
 import org.apache.shenyu.k8s.reconciler.HTTPRouteReconciler;
 import org.apache.shenyu.k8s.reconciler.HttpRouteNamespaceHandler;
 import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
+import org.apache.shenyu.plugin.base.cache.CommonDiscoveryUpstreamDataSubscriber;
+import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
+import org.apache.shenyu.plugin.global.subsciber.MetaDataCacheSubscriber;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedConstruction;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.DependsOn;
@@ -52,9 +58,11 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
+import java.util.stream.Collectors;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.verify;
@@ -154,6 +162,20 @@ public final class GatewayApiControllerConfigurationTest {
         when(httpRouteFactory.getExistingSharedIndexInformer(V1Namespace.class)).thenReturn(null);
 
         Assertions.assertThrows(IllegalStateException.class, this::readiness);
+    }
+
+    @Test
+    public void testShenyuCacheRepositoryEnablesFilterPlugins() {
+        CommonPluginDataSubscriber subscriber = mock(CommonPluginDataSubscriber.class);
+        configuration.shenyuCacheRepository(subscriber, mock(CommonDiscoveryUpstreamDataSubscriber.class),
+                mock(MetaDataCacheSubscriber.class));
+
+        ArgumentCaptor<PluginData> captor = ArgumentCaptor.forClass(PluginData.class);
+        verify(subscriber, atLeastOnce()).onSubscribe(captor.capture());
+        Set<String> enabled = captor.getAllValues().stream().map(PluginData::getName).collect(Collectors.toSet());
+        Assertions.assertTrue(enabled.contains(PluginEnum.REQUEST.getName()));
+        Assertions.assertTrue(enabled.contains(PluginEnum.REDIRECT.getName()));
+        Assertions.assertTrue(enabled.contains(PluginEnum.DIVIDE.getName()));
     }
 
     @Test

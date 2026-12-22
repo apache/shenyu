@@ -471,6 +471,8 @@ public class GatewayApiControllerConfiguration {
         enablePlugin(repository, PluginEnum.GLOBAL, null);
         enablePlugin(repository, PluginEnum.URI, null);
         enablePlugin(repository, PluginEnum.NETTY_HTTP_CLIENT, null);
+        enablePlugin(repository, PluginEnum.REQUEST, null);
+        enablePlugin(repository, PluginEnum.REDIRECT, null);
         enablePlugin(repository, PluginEnum.DIVIDE, "{multiSelectorHandle: 1, multiRuleHandle:0}");
         return repository;
     }
