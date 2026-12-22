@@ -109,6 +109,21 @@ public class GeneralContextPluginTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    public void testDoExecuteLeavesOutAHeaderTheRequestDoesNotHave() {
+        List<GeneralContextHandle> contextHandles = List.of(
+                new GeneralContextHandle(Constants.TRANSMIT_HEADER_TO_GENERAL_CONTEXT_TYPE, "absentHeader", "absentHeaderNewKey"),
+                new GeneralContextHandle(Constants.TRANSMIT_HEADER_TO_GENERAL_CONTEXT_TYPE, "shenyuTestHeaderKey", ""));
+        GeneralContextPluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(this.ruleData), Map.of(PluginEnum.GRPC.getName(), contextHandles));
+        when(this.chain.execute(any())).thenReturn(Mono.empty());
+
+        StepVerifier.create(generalContextPlugin.doExecute(this.exchange, this.chain, mock(SelectorData.class), this.ruleData)).verifyComplete();
+
+        Map<String, Map<String, String>> generalContext = (Map<String, Map<String, String>>) this.exchange.getAttributes().get(Constants.GENERAL_CONTEXT);
+        assertEquals(Map.of("shenyuTestHeaderKey", "shenyuTestHeaderValue"), generalContext.get(PluginEnum.GRPC.getName()));
+    }
+
+    @Test
     public void testDoExecuteWithoutACachedHandlePassesThrough() {
         // regression for #6657: the rule handle cache returns null on a miss, the plugin must not dereference it
         GeneralContextPluginDataHandler.CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(this.ruleData));

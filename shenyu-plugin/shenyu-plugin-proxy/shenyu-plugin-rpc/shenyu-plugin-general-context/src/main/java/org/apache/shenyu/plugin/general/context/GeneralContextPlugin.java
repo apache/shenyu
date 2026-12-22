@@ -73,8 +73,11 @@ public class GeneralContextPlugin extends AbstractShenyuPlugin {
                         break;
                     case Constants.TRANSMIT_HEADER_TO_GENERAL_CONTEXT_TYPE:
                         final List<String> header = headers.get(each.getGeneralContextKey());
-                        generalContextMapWithRpcType.put(StringUtils.isBlank(each.getGeneralContextValue()) ? each.getGeneralContextKey() : each.getGeneralContextValue(),
-                                CollectionUtils.isEmpty(header) ? null : String.join(", ", header));
+                        // leave out a header that the request does not have, gRPC metadata rejects a null value
+                        if (!CollectionUtils.isEmpty(header)) {
+                            generalContextMapWithRpcType.put(StringUtils.isBlank(each.getGeneralContextValue()) ? each.getGeneralContextKey() : each.getGeneralContextValue(),
+                                    String.join(", ", header));
+                        }
                         break;
                     default:
                         break;
