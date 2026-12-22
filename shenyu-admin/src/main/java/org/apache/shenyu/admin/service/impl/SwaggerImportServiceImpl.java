@@ -36,6 +36,7 @@ import org.apache.shenyu.admin.service.SwaggerImportService;
 import org.apache.shenyu.admin.service.manager.DocManager;
 import org.apache.shenyu.admin.service.register.ShenyuClientRegisterMcpServiceImpl;
 import org.apache.shenyu.admin.utils.HttpUtils;
+import org.apache.shenyu.admin.utils.SwaggerImportLogSanitizer;
 import org.apache.shenyu.admin.utils.UrlSecurityUtils;
 import org.apache.shenyu.register.mcp.common.dto.ShenyuMcpRequestConfig;
 import org.apache.shenyu.register.mcp.common.dto.ShenyuMcpTool;
@@ -99,7 +100,7 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
     
     @Override
     public String importSwagger(final SwaggerImportRequest request) {
-        LOG.info("Start importing Swagger document: {}", request);
+        LOG.info("Start importing Swagger document: {}", SwaggerImportLogSanitizer.describe(request));
         
         try {
             // 1. Validate URL
@@ -134,7 +135,7 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
 
     @Override
     public String importMcpConfig(final SwaggerImportRequest request) {
-        LOG.info("Start importing Mcp config: {}", request);
+        LOG.info("Start importing Mcp config: {}", SwaggerImportLogSanitizer.describe(request));
 
         try {
             Dns validatedDns = validateSwaggerUrl(request.getSwaggerUrl());
@@ -271,7 +272,7 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
                 return response.code() == 200;
             }
         } catch (Exception e) {
-            LOG.warn("Failed to test Swagger URL connection: {}", swaggerUrl, e);
+            LOG.warn("Failed to test Swagger URL connection: {}", SwaggerImportLogSanitizer.redactUrl(swaggerUrl), e);
             return false;
         }
     }

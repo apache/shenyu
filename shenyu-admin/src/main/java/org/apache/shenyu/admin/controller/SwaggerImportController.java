@@ -21,6 +21,7 @@ import jakarta.validation.Valid;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
 import org.apache.shenyu.admin.model.dto.SwaggerImportRequest;
 import org.apache.shenyu.admin.service.SwaggerImportService;
+import org.apache.shenyu.admin.utils.SwaggerImportLogSanitizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -55,7 +56,7 @@ public class SwaggerImportController {
      */
     @PostMapping("/import")
     public ShenyuAdminResult importSwagger(@Valid @RequestBody final SwaggerImportRequest request) {
-        LOG.info("Received Swagger import request: {}", request);
+        LOG.info("Received Swagger import request: {}", SwaggerImportLogSanitizer.describe(request));
 
         try {
             String result = swaggerImportService.importSwagger(request);
@@ -80,7 +81,7 @@ public class SwaggerImportController {
      */
     @PostMapping("import/mcp")
     public ShenyuAdminResult importMcpConfig(@Valid @RequestBody final SwaggerImportRequest request) {
-        LOG.info("Received import Mcp config request: {}", request);
+        LOG.info("Received import Mcp config request: {}", SwaggerImportLogSanitizer.describe(request));
         try {
             String result = swaggerImportService.importMcpConfig(request);
             return ShenyuAdminResult.success(result);
@@ -102,7 +103,7 @@ public class SwaggerImportController {
      */
     @PostMapping("/test-connection")
     public ShenyuAdminResult testConnection(@RequestParam final String swaggerUrl) {
-        LOG.info("Testing Swagger URL connection: {}", swaggerUrl);
+        LOG.info("Testing Swagger URL connection: {}", SwaggerImportLogSanitizer.redactUrl(swaggerUrl));
 
         try {
             boolean isConnected = swaggerImportService.testConnection(swaggerUrl);
