@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.plugin.ai.transformer.request.template;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -25,6 +27,8 @@ import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -99,12 +103,19 @@ class AiRequestTransformerTemplateTest {
     }
 
     @Test
-    void testAssembleMessageWithHeaders() {
+    void testAssembleMessageWithHeaders() throws Exception {
 
         String userContent = "Test user content";
         ServerHttpRequest request = MockServerHttpRequest.post("/")
-                .header(HttpHeaders.AUTHORIZATION, "Bearer token")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer secret-token")
+                .header(HttpHeaders.COOKIE, "SESSION=secret-cookie")
+                .header(HttpHeaders.SET_COOKIE, "SESSION=new-secret")
+                .header("X-Forwarded-For", "10.0.0.1")
+                .header("X-Tenant-Id", "tenant-a")
+                .header("X-Internal-Trust", "true")
                 .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .header(HttpHeaders.ACCEPT, MediaType.APPLICATION_JSON_VALUE)
+                .header(HttpHeaders.USER_AGENT, "shenyu-test")
                 .body("");
 
         AiRequestTransformerTemplate template = new AiRequestTransformerTemplate(userContent, request);
@@ -116,9 +127,28 @@ class AiRequestTransformerTemplateTest {
                     assertNotNull(message, "Message should not be null");
                     assertTrue(message.contains("system_prompt"), "Message should contain system_prompt");
                     assertTrue(message.contains("user_prompt"), "Message should contain user_prompt");
-                    assertTrue(message.contains("Authorization"), "Message should contain Authorization header");
-                    assertTrue(message.contains("Bearer token"), "Message should contain Authorization value");
+                    JsonNode headers = readHeaders(message, "request");
+                    assertEquals(MediaType.APPLICATION_JSON_VALUE, headers.get("Content-Type").asText());
+                    assertEquals(MediaType.APPLICATION_JSON_VALUE, headers.get("Accept").asText());
+                    assertEquals("shenyu-test", headers.get("User-Agent").asText());
+                    assertFalse(headers.has("Authorization"), "Authorization must not reach the model");
+                    assertFalse(headers.has("Cookie"), "Cookie must not reach the model");
+                    assertFalse(headers.has("Set-Cookie"), "Set-Cookie must not reach the model");
+                    assertFalse(headers.has("X-Forwarded-For"), "Forwarding headers must not reach the model");
+                    assertFalse(headers.has("X-Tenant-Id"), "Tenant headers must not reach the model");
+                    assertFalse(headers.has("X-Internal-Trust"), "Internal trust headers must not reach the model");
+                    assertFalse(message.contains("secret-token"), "Authorization value must not reach the model");
+                    assertFalse(message.contains("secret-cookie"), "Cookie value must not reach the model");
+                    assertFalse(message.contains("new-secret"), "Set-Cookie value must not reach the model");
                 })
                 .verifyComplete();
+    }
+
+    private JsonNode readHeaders(final String message, final String section) {
+        try {
+            return new ObjectMapper().readTree(message).get(section).get("headers");
+        } catch (Exception e) {
+            throw new IllegalStateException("Assembled message is not valid JSON", e);
+        }
     }
 }

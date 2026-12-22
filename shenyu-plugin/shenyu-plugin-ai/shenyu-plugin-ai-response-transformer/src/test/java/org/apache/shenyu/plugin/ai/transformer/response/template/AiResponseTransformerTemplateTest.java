@@ -34,6 +34,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.http.server.reactive.MockServerHttpResponse;
+import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Flux;
@@ -341,11 +342,12 @@ class AiResponseTransformerTemplateTest {
                     assertTrue(message.contains("request"));
                     assertTrue(message.contains("response"));
                     assertTrue(message.contains("status"));
-                    // Verify response header information
+                    // Verify only allow-listed response headers are shared with the model
                     assertTrue(message.contains("Cache-Control"));
-                    assertTrue(message.contains("Pragma"));
-                    assertTrue(message.contains("Expires"));
-                    assertTrue(message.contains("X-Custom-Header"));
+                    assertFalse(message.contains("Pragma"));
+                    assertFalse(message.contains("Expires"));
+                    assertFalse(message.contains("X-Custom-Header"));
+                    assertFalse(message.contains("Bearer test-token"));
                 })
                 .verifyComplete();
     }
@@ -437,6 +439,77 @@ class AiResponseTransformerTemplateTest {
                     assertTrue(message.contains("{\\\"cu"));
                 })
                 .verifyComplete();
+    }
+
+    @Test
+    void testAssembleMessageExcludesSensitiveHeadersFromPrompt() {
+        final MockServerHttpRequest sensitiveRequest = MockServerHttpRequest
+                .method(HttpMethod.POST, "/orders")
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer secret-token")
+                .header("Cookie", "SESSION=secret-cookie")
+                .header("X-Forwarded-For", "10.0.0.1")
+                .header("X-Tenant-Id", "tenant-a")
+                .header("Accept", "application/json")
+                .body("{\"test\":\"data\"}");
+        MockServerHttpResponse sensitiveResponse = new MockServerHttpResponse();
+        sensitiveResponse.setStatusCode(HttpStatus.OK);
+        sensitiveResponse.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        sensitiveResponse.getHeaders().set("Set-Cookie", "SESSION=new-secret; HttpOnly");
+        sensitiveResponse.getHeaders().set("X-Internal-Trust", "true");
+        sensitiveResponse.getHeaders().set("Cache-Control", "no-store");
+        MockServerWebExchange sensitiveExchange = MockServerWebExchange.from(sensitiveRequest);
+        sensitiveExchange.getResponse().setStatusCode(HttpStatus.OK);
+        sensitiveExchange.getResponse().getHeaders().putAll(sensitiveResponse.getHeaders());
+
+        AiResponseTransformerTemplate sensitiveTemplate =
+                new AiResponseTransformerTemplate("Transform this response", sensitiveRequest);
+        String message = sensitiveTemplate.assembleMessage(sensitiveExchange).block();
+        assertNotNull(message);
+        try {
+            com.fasterxml.jackson.databind.JsonNode root = new com.fasterxml.jackson.databind.ObjectMapper().readTree(message);
+            com.fasterxml.jackson.databind.JsonNode requestHeaders = root.get("request").get("headers");
+            final com.fasterxml.jackson.databind.JsonNode responseHeaders = root.get("response").get("headers");
+            assertEquals("application/json", requestHeaders.get("Content-Type").asText());
+            assertEquals("application/json", requestHeaders.get("Accept").asText());
+            assertFalse(requestHeaders.has("Authorization"));
+            assertFalse(requestHeaders.has("Cookie"));
+            assertFalse(requestHeaders.has("X-Forwarded-For"));
+            assertFalse(requestHeaders.has("X-Tenant-Id"));
+            assertEquals("application/json", responseHeaders.get("Content-Type").asText());
+            assertEquals("no-store", responseHeaders.get("Cache-Control").asText());
+            assertFalse(responseHeaders.has("Set-Cookie"));
+            assertFalse(responseHeaders.has("X-Internal-Trust"));
+        } catch (Exception e) {
+            throw new IllegalStateException("Assembled message is not valid JSON", e);
+        }
+        assertFalse(message.contains("secret-token"));
+        assertFalse(message.contains("secret-cookie"));
+        assertFalse(message.contains("new-secret"));
+    }
+
+    @Test
+    void testAssembleMessageDoesNotLogPromptAtDebug() {
+        ch.qos.logback.classic.Logger logger =
+                (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(AiResponseTransformerTemplate.class);
+        ch.qos.logback.classic.Level previousLevel = logger.getLevel();
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                new ch.qos.logback.core.read.ListAppender<>();
+        appender.setContext(logger.getLoggerContext());
+        appender.start();
+        logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+        logger.addAppender(appender);
+        try {
+            String message = template.assembleMessage(exchange).block();
+            assertNotNull(message);
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(previousLevel);
+        }
+        assertTrue(appender.list.stream().noneMatch(event -> event.getFormattedMessage().contains("Assembled message")),
+                "the assembled prompt must not be logged");
+        assertTrue(appender.list.stream().noneMatch(event -> event.getFormattedMessage().contains("Transform this response")),
+                "the configured prompt must not be logged");
     }
 
     private String readBody(final Flux<DataBuffer> body) {
