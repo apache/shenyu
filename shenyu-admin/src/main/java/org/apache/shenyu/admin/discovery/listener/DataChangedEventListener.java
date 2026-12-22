@@ -40,6 +40,13 @@ public interface DataChangedEventListener {
     boolean addListener(DiscoverySyncData discoverySyncData);
 
     /**
+     * Give a selector that joined this listener the instances that were reported before it joined.
+     *
+     * @param joined the selector that joined
+     */
+    void syncJoinedSelector(DiscoverySyncData joined);
+
+    /**
      * Stop serving a selector.
      *
      * @param selectorId the selector id

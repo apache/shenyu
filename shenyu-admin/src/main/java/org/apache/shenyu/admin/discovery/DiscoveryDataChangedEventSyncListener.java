@@ -165,6 +165,10 @@ public class DiscoveryDataChangedEventSyncListener implements DataChangedEventLi
                 throw new IllegalStateException("DiscoveryDataChangedEventSyncListener find IllegalState");
         }
         // Registry events contain individual instances, but gateways consume a complete snapshot.
+        publishSnapshot(syncData, discoveryHandlerId);
+    }
+
+    private void publishSnapshot(final DiscoverySyncData syncData, final String discoveryHandlerId) {
         syncData.setUpstreamDataList(discoveryUpstreamMapper.selectByDiscoveryHandlerId(discoveryHandlerId).stream()
                 .map(DiscoveryTransfer.INSTANCE::mapToData).collect(Collectors.toList()));
         if (TransactionSynchronizationManager.isActualTransactionActive()
@@ -225,6 +229,48 @@ public class DiscoveryDataChangedEventSyncListener implements DataChangedEventLi
             return true;
         }
         return false;
+    }
+
+    @Override
+    public void syncJoinedSelector(final DiscoverySyncData joined) {
+        // The watch stored the instances it reported for the selectors that were there before, with the
+        // protocol of each instance. The registry lookup of fetchAll does not know that protocol.
+        discoverySyncDataList.stream()
+                .filter(data -> !Objects.equals(data.getDiscoveryHandlerId(), joined.getDiscoveryHandlerId()))
+                .findFirst()
+                .ifPresent(source -> copyUpstreams(source.getDiscoveryHandlerId(), joined));
+        DiscoverySyncData syncData = new DiscoverySyncData();
+        syncData.setSelectorId(joined.getSelectorId());
+        syncData.setSelectorName(joined.getSelectorName());
+        syncData.setPluginName(joined.getPluginName());
+        syncData.setNamespaceId(joined.getNamespaceId());
+        publishSnapshot(syncData, joined.getDiscoveryHandlerId());
+    }
+
+    private void copyUpstreams(final String sourceHandlerId, final DiscoverySyncData joined) {
+        final String handlerId = joined.getDiscoveryHandlerId();
+        final Timestamp now = new Timestamp(System.currentTimeMillis());
+        discoveryUpstreamMapper.selectByDiscoveryHandlerId(sourceHandlerId).stream()
+                .filter(upstream -> Objects.equals(StringUtils.defaultIfBlank(upstream.getNamespaceId(), joined.getNamespaceId()), joined.getNamespaceId()))
+                .filter(upstream -> Objects.isNull(discoveryUpstreamMapper.selectByDiscoveryHandlerIdAndUrl(handlerId, upstream.getUpstreamUrl())))
+                .forEach(upstream -> {
+                    try {
+                        discoveryUpstreamMapper.insert(DiscoveryUpstreamDO.builder()
+                                .id(UUIDUtils.getInstance().generateShortUuid())
+                                .discoveryHandlerId(handlerId)
+                                .namespaceId(joined.getNamespaceId())
+                                .protocol(upstream.getProtocol())
+                                .url(upstream.getUpstreamUrl())
+                                .status(upstream.getUpstreamStatus())
+                                .weight(upstream.getWeight())
+                                .props(upstream.getProps())
+                                .dateCreated(now)
+                                .dateUpdated(now)
+                                .build());
+                    } catch (DuplicateKeyException ex) {
+                        LOG.info("[DiscoveryDataChangedEventSyncListener] Upstream {} exist", upstream.getUpstreamUrl());
+                    }
+                });
     }
 
     @Override

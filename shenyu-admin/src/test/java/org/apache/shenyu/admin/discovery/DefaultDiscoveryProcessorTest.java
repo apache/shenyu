@@ -293,6 +293,16 @@ public class DefaultDiscoveryProcessorTest {
     public void testSelectorJoiningSharedListenerNodeIsPublishedWithItsUpstreams() {
         when(shenyuDiscoveryService.selectInstances("order-service"))
                 .thenReturn(Collections.singletonList(InstanceEntity.builder().host("10.0.0.1").port(8080).build()));
+        // the watch stored the TCP instance for the first selector, with the protocol of its registration
+        final DiscoveryUpstreamDO watched = DiscoveryUpstreamDO.builder().id("watched").discoveryHandlerId("handler-1")
+                .namespaceId("namespace-id").protocol("tcp").url("10.0.0.1:8080").status(0).weight(1).props("{}").build();
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId("handler-1")).thenReturn(Collections.singletonList(watched));
+        final List<DiscoveryUpstreamDO> joinedRows = new ArrayList<>();
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId("handler-2")).thenReturn(joinedRows);
+        when(discoveryUpstreamMapper.insert(any(DiscoveryUpstreamDO.class))).thenAnswer(invocation -> {
+            joinedRows.add(invocation.getArgument(0));
+            return 1;
+        });
         final DiscoveryHandlerDTO firstHandler = sharedHandler("handler-1");
         final DiscoveryHandlerDTO secondHandler = sharedHandler("handler-2");
         final ProxySelectorDTO second = proxySelector("selector-2");
@@ -313,6 +323,13 @@ public class DefaultDiscoveryProcessorTest {
         verify(discoveryUpstreamMapper).insert(inserted.capture());
         assertEquals("handler-2", inserted.getValue().getDiscoveryHandlerId());
         assertEquals("10.0.0.1:8080", inserted.getValue().getUpstreamUrl());
+        assertEquals("tcp", inserted.getValue().getProtocol());
+        final List<DiscoverySyncData> published = events.getAllValues().stream()
+                .filter(event -> ConfigGroupEnum.DISCOVER_UPSTREAM == event.getGroupKey())
+                .map(event -> (DiscoverySyncData) ((List<?>) event.getSource()).get(0))
+                .collect(Collectors.toList());
+        assertEquals(List.of("selector-2"), published.stream().map(DiscoverySyncData::getSelectorId).collect(Collectors.toList()));
+        assertEquals(List.of("tcp"), published.get(0).getUpstreamDataList().stream().map(DiscoveryUpstreamData::getProtocol).collect(Collectors.toList()));
     }
 
     @Test

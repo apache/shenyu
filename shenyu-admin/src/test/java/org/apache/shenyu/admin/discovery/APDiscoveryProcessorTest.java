@@ -185,8 +185,8 @@ public final class APDiscoveryProcessorTest {
         watcherCaptor.getValue().onEvent("/k", "{\"url\":\"127.0.0.1:8081\",\"status\":0}", ChangedEventListener.Event.ADDED);
 
         ArgumentCaptor<ApplicationEvent> eventCaptor = ArgumentCaptor.forClass(ApplicationEvent.class);
-        // two created selectors, the existing upstreams of the second, and two events per selector for the added instance
-        verify(eventPublisher, times(7)).publishEvent(eventCaptor.capture());
+        // two created selectors, the snapshot of the second and its health refresh, and two events per selector for the added instance
+        verify(eventPublisher, times(8)).publishEvent(eventCaptor.capture());
         Set<String> updatedSelectors = eventCaptor.getAllValues().stream()
                 .filter(DataChangedEvent.class::isInstance)
                 .map(DataChangedEvent.class::cast)

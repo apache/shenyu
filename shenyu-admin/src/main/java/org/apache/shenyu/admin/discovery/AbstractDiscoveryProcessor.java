@@ -298,7 +298,7 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
             if (changedEventListener.addListener(discoverySyncData)) {
                 // the watch announced its instances before this selector joined it
                 publishProxySelectorCreated(proxySelectorDTO);
-                fetchAll(discoveryHandlerDTO, proxySelectorDTO);
+                changedEventListener.syncJoinedSelector(discoverySyncData);
             }
         }
     }
