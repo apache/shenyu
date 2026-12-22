@@ -77,10 +77,12 @@ plane (`shenyu.k8s.mode=gateway-api`), and writes parsed config straight into th
 
 Consequences that the rest of this document depends on:
 
-- **The listener port must equal `server.port`** (default `9195`). A listener on any other port
-  is rejected with `PortUnavailable`; there is no port remapping. The conformance suite's base
-  manifests use listener ports 80 (HTTP) and 443 (HTTPS), so this alone blocks a conformance run
-  — see [§7.1](#71-listener-port-is-not-decoupled-from-the-data-plane-port-blocks-conformance).
+- **A listener port must equal `server.port`** (default `9195`) **or be listed in
+  `shenyu.k8s.gateway-api.listener-ports`**, which maps externally reachable listener ports (for
+  example 80) to the served data-plane port. A listener on a port that is neither served nor mapped
+  is rejected with `PortUnavailable`. The fronting Service/NodePort must forward mapped ports to the
+  pod. `Gateway.status.addresses` is published from `shenyu.k8s.gateway-api.addresses`; `spec.addresses`
+  remains ignored — see [§7.1](#71-listener-ports-require-explicit-configuration) and §7.9.
 - **Only plain HTTP listeners are served.** `HTTPS`, `TLS` and every other protocol are rejected
   with `UnsupportedProtocol`; TLS termination is expected to happen in front of the gateway. See
   [§7.2](#72-https-listeners-are-not-supported-blocks-conformance).
@@ -112,14 +114,14 @@ Consequences that the rest of this document depends on:
 | Field / behaviour | Support |
 | --- | --- |
 | `spec.listeners[].protocol` | `HTTP` only. Everything else → listener `Accepted=False`, `UnsupportedProtocol`. |
-| `spec.listeners[].port` | Must equal the data-plane port. Otherwise → listener `Accepted=False`, `PortUnavailable`. |
+| `spec.listeners[].port` | Must equal the data-plane port or be listed in `shenyu.k8s.gateway-api.listener-ports` (mapped to the data-plane port). Otherwise → listener `Accepted=False`, `PortUnavailable`. Mapped ports rely on the fronting Service/NodePort to reach the pod. |
 | `spec.listeners[].hostname` | Honoured; intersected with `HTTPRoute.spec.hostnames`. Exact names and `*.` suffix wildcards, which match one or more leading labels (`*.example.com` matches `a.example.com` and `a.b.example.com`). |
 | `spec.listeners[].allowedRoutes.namespaces.from` | `Same` (default), `All` and `Selector`. Selector evaluates the **route Namespace's labels**, with conjunctive `matchLabels` and `matchExpressions` (`In`, `NotIn`, `Exists`, `DoesNotExist`). An empty selector matches any present Namespace; a missing Namespace or malformed/missing selector denies attachment with `Accepted=False`, `NotAllowedByListeners`. |
 | `spec.listeners[].allowedRoutes.kinds` | Honoured; absent means "all protocol-matching kinds", i.e. HTTPRoute. |
 | `spec.listeners[].tls` | Not supported (no TLS listener). Ignored for HTTP listeners. |
 | `spec.addresses` | **Ignored** — the controller does not bind the requested address (see §5.2). |
 | `spec.infrastructure` | **Ignored** — no labels/annotations are propagated to generated resources, and `parametersRef` is not read. |
-| `status.addresses` | **Not written** (gap, see §7.9). |
+| `status.addresses` | Written from `shenyu.k8s.gateway-api.addresses`: IP literals use type `IPAddress`, other values `Hostname`; empty when unconfigured. `spec.addresses` is not honoured (see §7.9). |
 | `status.listeners[]` | Written: `name`, `supportedKinds=[HTTPRoute]`, `attachedRoutes`, `conditions[Accepted,Programmed]`. |
 | `status.conditions` | `Accepted` and `Programmed`. `Programmed=False` with `ListenersNotValid` when no listener is usable. |
 
@@ -289,7 +291,7 @@ a gap in §7:
 
 | Core test | Blocked by |
 | --- | --- |
-| every test (suite dials the Gateway's declared port) | §7.1 port model |
+| every test (suite dials the Gateway's declared port) | §7.1 mapped ports must be configured and forwarded by the fronting Service |
 | `HTTPRouteHTTPSListener` | §7.2 no HTTPS listener |
 | `HTTPRouteRequestHeaderModifier` | §7.3 no filters |
 | `HTTPRouteRedirectHostAndStatus` | §7.3 no filters |
@@ -313,13 +315,16 @@ Ordered by what blocks what. §7.1–§7.5 each block the core `GATEWAY-HTTP` ru
 correctness or completeness gaps to be scheduled. Everything here was verified against the source
 of this repository and, where it concerns the specification, against Gateway API v1.5.1.
 
-### 7.1 Listener port is not decoupled from the data-plane port *(blocks conformance)*
+### 7.1 Listener ports require explicit configuration
 
-`GatewayReconciler` rejects any listener whose port differs from `server.port`, while the
-conformance suite's base manifests declare listeners on 80 (HTTP) and 443 (HTTPS). Running the
-suite requires either a real port mapping model (declared listener port → served port, validated
-against the Service/NodePort that fronts the pod) or binding the data plane on those ports. Needs
-a design decision before implementation.
+`GatewayReconciler` accepts a listener when its port equals `server.port` or is listed in
+`shenyu.k8s.gateway-api.listener-ports` (for example `[80]`), which maps externally reachable
+listener ports to the served data-plane port. Ports that are neither served nor mapped still get
+`PortUnavailable`. The mapping is explicit configuration and is not validated against the Service
+or NodePort that fronts the pod; the operator must expose each mapped port to the pod. The kind
+integration case declares listener port 80, exposes it through the NodePort Service and calls the
+published `localhost` address. The conformance suite's base manifests use 80 (HTTP) and 443
+(HTTPS); 80 can now be served with a configured mapping, while 443 still needs §7.2.
 
 ### 7.2 HTTPS listeners are not supported *(blocks conformance)*
 
@@ -386,11 +391,12 @@ The data plane picks a selector by **condition count first**, then sort
 (path + method + 16 headers + 16 query params), and any match above 16 then wins by condition
 count, overriding hostname/path precedence.
 
-### 7.9 `Gateway.status.addresses` is never written
+### 7.9 `Gateway.status.addresses` comes from configuration
 
-`spec.addresses` and `spec.infrastructure` are ignored and `status.addresses` is never populated.
-The conformance suite can be pointed at an explicit address, so this is not a hard blocker, but a
-gateway that does not publish its address is incomplete for every consumer that reads status.
+`status.addresses` is published from `shenyu.k8s.gateway-api.addresses` (IP literals use
+`IPAddress`, other values `Hostname`) and is updated on reconcile, so it is stable across pod
+restarts and Service changes. `spec.addresses` and `spec.infrastructure` remain ignored: the
+controller does not bind requested addresses or derive them from the fronting Service.
 
 ### 7.10 HTTPRoute timeouts and retry defaults
 

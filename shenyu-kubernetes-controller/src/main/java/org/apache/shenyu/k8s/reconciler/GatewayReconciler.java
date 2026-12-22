@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.k8s.reconciler;
 
+import com.google.common.net.InetAddresses;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -32,6 +33,7 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.k8s.cache.GatewayRouteCache;
 import org.apache.shenyu.k8s.common.GatewayApiConstants;
+import org.apache.shenyu.k8s.common.GatewayApiOptions;
 import org.apache.shenyu.k8s.common.JsonFields;
 import org.apache.shenyu.k8s.common.ListenerSupport;
 import org.apache.shenyu.k8s.common.StatusMergePatch;
@@ -47,13 +49,15 @@ import java.util.Set;
 
 /**
  * Reconciler for Gateway resources. Reports Accepted/Programmed plus per-listener status
- * (supportedKinds, attachedRoutes, Accepted/Programmed); a listener is usable only for
- * plain HTTP on the served port ({@code server.port}), everything else gets the
- * spec-defined rejection reason.
+ * (supportedKinds, attachedRoutes, Accepted/Programmed) and configured status addresses; a
+ * listener is usable only for plain HTTP on the served port ({@code server.port}) or an
+ * explicitly mapped listener port, everything else gets the spec-defined rejection reason.
  */
 public class GatewayReconciler implements Reconciler {
 
     private static final Logger LOG = LoggerFactory.getLogger(GatewayReconciler.class);
+
+    private static final String FIELD_ADDRESSES = "addresses";
 
     private final Lister<DynamicKubernetesObject> gatewayLister;
 
@@ -69,8 +73,8 @@ public class GatewayReconciler implements Reconciler {
 
     private final ApiClient apiClient;
 
-    /** The port the embedded ShenYu data plane actually listens on ({@code server.port}). */
-    private final int servedPort;
+    /** Data-plane port, mapped listener ports and published Gateway addresses. */
+    private final GatewayApiOptions options;
 
     public GatewayReconciler(final SharedIndexInformer<DynamicKubernetesObject> gatewayInformer,
                              final SharedIndexInformer<DynamicKubernetesObject> gatewayClassInformer,
@@ -80,6 +84,18 @@ public class GatewayReconciler implements Reconciler {
                              final RateLimitingQueue<Request> gatewayClassWorkQueue,
                              final ApiClient apiClient,
                              final int servedPort) {
+        this(gatewayInformer, gatewayClassInformer, httpRouteInformer, shenyuCacheRepository,
+                httpRouteWorkQueue, gatewayClassWorkQueue, apiClient, GatewayApiOptions.defaults(servedPort));
+    }
+
+    public GatewayReconciler(final SharedIndexInformer<DynamicKubernetesObject> gatewayInformer,
+                             final SharedIndexInformer<DynamicKubernetesObject> gatewayClassInformer,
+                             final SharedIndexInformer<DynamicKubernetesObject> httpRouteInformer,
+                             final ShenyuCacheRepository shenyuCacheRepository,
+                             final RateLimitingQueue<Request> httpRouteWorkQueue,
+                             final RateLimitingQueue<Request> gatewayClassWorkQueue,
+                             final ApiClient apiClient,
+                             final GatewayApiOptions options) {
         this.gatewayLister = new Lister<>(gatewayInformer.getIndexer());
         this.gatewayClassLister = new Lister<>(gatewayClassInformer.getIndexer());
         this.httpRouteLister = new Lister<>(httpRouteInformer.getIndexer());
@@ -87,7 +103,7 @@ public class GatewayReconciler implements Reconciler {
         this.httpRouteWorkQueue = httpRouteWorkQueue;
         this.gatewayClassWorkQueue = gatewayClassWorkQueue;
         this.apiClient = apiClient;
-        this.servedPort = servedPort;
+        this.options = options;
     }
 
     @Override
@@ -340,7 +356,7 @@ public class GatewayReconciler implements Reconciler {
         for (JsonObject listener : listeners) {
             boolean protocolOk = ListenerSupport.isSupportedProtocol(listener);
             Long port = ListenerSupport.portOf(listener);
-            boolean portOk = Objects.nonNull(port) && port == servedPort;
+            boolean portOk = options.servesPort(port);
             boolean usable = protocolOk && portOk;
             anyUsableListener |= usable;
 
@@ -365,7 +381,7 @@ public class GatewayReconciler implements Reconciler {
                 String reason = protocolOk ? GatewayApiConstants.REASON_PORT_UNAVAILABLE
                         : GatewayApiConstants.REASON_UNSUPPORTED_PROTOCOL;
                 String message = protocolOk
-                        ? "listener port " + port + " is not served by this gateway (serving " + servedPort + ")"
+                        ? "listener port " + port + " is not served by this gateway (serving " + options.getServedPort() + ")"
                         : "listener protocol " + ListenerSupport.protocolOf(listener) + " is not supported, only HTTP";
                 listenerConditions.add(buildCondition(GatewayApiConstants.CONDITION_ACCEPTED, "False", reason, message, generation));
                 listenerConditions.add(buildCondition(GatewayApiConstants.CONDITION_PROGRAMMED, "False",
@@ -390,7 +406,21 @@ public class GatewayReconciler implements Reconciler {
         JsonObject status = new JsonObject();
         status.add("conditions", conditions);
         status.add("listeners", listenerStatuses);
+        status.add(FIELD_ADDRESSES, buildAddresses());
         return status;
+    }
+
+    /** Publish configured addresses; IP literals are typed IPAddress, everything else Hostname. */
+    private JsonArray buildAddresses() {
+        JsonArray addresses = new JsonArray();
+        for (String address : options.getPublishedAddresses()) {
+            JsonObject entry = new JsonObject();
+            entry.addProperty("type", InetAddresses.isInetAddress(address)
+                    ? GatewayApiConstants.ADDRESS_TYPE_IP : GatewayApiConstants.ADDRESS_TYPE_HOSTNAME);
+            entry.addProperty("value", address);
+            addresses.add(entry);
+        }
+        return addresses;
     }
 
     /** Whether the existing status matches desired (ignoring timestamps); keeps the steady state patch-free. */
@@ -401,6 +431,10 @@ public class GatewayReconciler implements Reconciler {
         }
         if (!conditionsMatch(JsonFields.getJsonArray(existingStatus, "conditions"),
                 desiredStatus.getAsJsonArray("conditions"))) {
+            return false;
+        }
+        if (!addressesMatch(JsonFields.getJsonArray(existingStatus, FIELD_ADDRESSES),
+                desiredStatus.getAsJsonArray(FIELD_ADDRESSES))) {
             return false;
         }
         JsonArray existingListeners = JsonFields.getJsonArray(existingStatus, "listeners");
@@ -420,6 +454,13 @@ public class GatewayReconciler implements Reconciler {
             }
         }
         return true;
+    }
+
+    /** Treat a missing existing addresses array as empty so an unconfigured Gateway stays patch-free. */
+    private boolean addressesMatch(final JsonArray existing, final JsonArray desired) {
+        JsonArray actual = Objects.requireNonNullElseGet(existing, JsonArray::new);
+        JsonArray expected = Objects.requireNonNullElseGet(desired, JsonArray::new);
+        return actual.equals(expected);
     }
 
     private JsonObject findListenerStatus(final JsonArray listeners, final String name) {

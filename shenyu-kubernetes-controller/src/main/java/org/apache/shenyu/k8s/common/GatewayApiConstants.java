@@ -87,6 +87,12 @@ public final class GatewayApiConstants {
     /** The only listener protocol this controller serves. */
     public static final String PROTOCOL_HTTP = "HTTP";
 
+    /** Gateway status address type for an IP address. */
+    public static final String ADDRESS_TYPE_IP = "IPAddress";
+
+    /** Gateway status address type for a hostname. */
+    public static final String ADDRESS_TYPE_HOSTNAME = "Hostname";
+
     public static final String SHENYU_CONTROLLER_NAME = "gateway.shenyu.apache.org/shenyu-controller";
 
     /** Wording shared by every Accepted=True message this controller writes; used to recognize ShenYu's own status payload on resources whose conditions carry no controllerName. */
