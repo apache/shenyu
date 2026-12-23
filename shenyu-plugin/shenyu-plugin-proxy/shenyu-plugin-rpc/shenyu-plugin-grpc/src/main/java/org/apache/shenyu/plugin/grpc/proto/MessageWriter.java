@@ -65,7 +65,7 @@ public final class MessageWriter<T extends Message> implements StreamObserver<T>
     private static final Logger LOG = LoggerFactory.getLogger(MessageWriter.class);
 
     /**
-     * Keeps integers, which Gson reads as double by default.
+     * Keeps integers in the long range, which Gson reads as double by default. The proto3 JSON mapping writes 64-bit integers as strings.
      */
     private static final Gson GSON = new GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
 

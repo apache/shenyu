@@ -75,7 +75,7 @@ public class MessageWriterTest {
     public void numbersKeepTheirJsonForm() {
         ShenyuGrpcResponse response = new ShenyuGrpcResponse();
         MessageWriter<DynamicMessage> messageWriter = MessageWriter.newInstance(response);
-        String payload = "{\"id\":1,\"max\":2147483647,\"price\":1.5,\"items\":[{\"count\":-3}]}";
+        String payload = "{\"id\":1,\"max\":2147483647,\"unsigned\":4294967295,\"int64\":\"9223372036854775807\",\"price\":1.5,\"items\":[{\"count\":-3}]}";
 
         messageWriter.onNext(jsonMessage(payload));
 
