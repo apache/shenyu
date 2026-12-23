@@ -22,6 +22,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -66,6 +68,19 @@ class AiTransformerHeaderUtilsTest {
         assertFalse(node.has("X-Internal-Trust"));
         assertFalse(node.has("Host"));
         assertFalse(node.has("Referer"));
+    }
+
+    @Test
+    void testHandlesNullHeadersAndEmptyValues() {
+        ObjectNode nullNode = AiTransformerHeaderUtils.toSafeJson(null, objectMapper);
+        assertTrue(nullNode.isEmpty());
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.put(HttpHeaders.ACCEPT, List.of());
+        headers.add("X-Empty", "");
+        ObjectNode node = AiTransformerHeaderUtils.toSafeJson(headers, objectMapper);
+        assertEquals("", node.get(HttpHeaders.ACCEPT).asText());
+        assertFalse(node.has("X-Empty"));
     }
 
     @Test

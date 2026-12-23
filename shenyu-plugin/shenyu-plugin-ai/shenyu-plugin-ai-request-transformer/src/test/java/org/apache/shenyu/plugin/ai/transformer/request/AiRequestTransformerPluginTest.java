@@ -35,6 +35,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.core.io.buffer.DataBuffer;
@@ -258,7 +259,7 @@ class AiRequestTransformerPluginTest {
             HttpHeaders headers = current.getRequest().getHeaders();
             assertEquals("after", headers.getFirst("X-Display-Mode"));
             assertEquals(List.of("one", "two"), headers.get("X-Tag"));
-            assertFalse(headers.containsKey("X-Obsolete"));
+            assertEquals("old", headers.getFirst("X-Obsolete"));
             assertEquals(MediaType.parseMediaType(expectedType), headers.getContentType());
             assertFalse(headers.containsKey(HttpHeaders.CONTENT_LENGTH));
             assertEquals("chunked", headers.getFirst(HttpHeaders.TRANSFER_ENCODING));
@@ -546,9 +547,56 @@ class AiRequestTransformerPluginTest {
             result -> StepVerifier.create(result).verifyComplete());
 
         assertEquals("yes", downstreamHeaders.get().getFirst("X-Transformed"));
-        assertNull(downstreamHeaders.get().getFirst("X-Original"));
+        assertEquals("stale", downstreamHeaders.get().getFirst("X-Original"));
         assertEquals(MediaType.APPLICATION_FORM_URLENCODED, downstreamHeaders.get().getContentType());
         assertEquals("name=shenyu", downstreamBody.get());
+    }
+
+    @Test
+    void testSensitiveHeadersAreForwardedButNotSentToModel() {
+        AiRequestTransformerHandle handle = new AiRequestTransformerHandle();
+        handle.setProvider("TEST_PROVIDER");
+        handle.setBaseUrl("http://test.invalid");
+        handle.setApiKey("synthetic-audit-key");
+        handle.setModel("audit-model");
+        ChatClient mockClient = mock(ChatClient.class, RETURNS_DEEP_STUBS);
+        ArgumentCaptor<String> promptCaptor = ArgumentCaptor.forClass(String.class);
+        when(mockClient.prompt().user(promptCaptor.capture()).stream().content())
+                .thenReturn(Flux.just("POST /test HTTP/1.1\r\nContent-Type: application/json\r\nX-Transformed: yes\r\n\r\n{\"ok\":true}"));
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test?access_token=query-secret")
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer secret-token")
+                .header(HttpHeaders.COOKIE, "SESSION=secret-cookie")
+                .header("X-Tenant-Id", "tenant-a")
+                .body("{\"original\":true}"));
+        RuleData rule = RuleData.builder().selectorId("test-selector-id").id("sensitive-headers-rule-id").build();
+        when(chatClientCache.getClient(rule.getId())).thenReturn(mockClient);
+        AtomicReference<HttpHeaders> downstreamHeaders = new AtomicReference<>();
+        ShenyuPluginChain capturingChain = downstream -> {
+            downstreamHeaders.set(downstream.getRequest().getHeaders());
+            return ServerRequest.create(downstream, HandlerStrategies.withDefaults().messageReaders())
+                    .bodyToMono(String.class).then();
+        };
+
+        String cacheKey = CacheKeyUtils.INST.getKey(rule);
+        AiRequestTransformerPluginHandler.CACHED_HANDLE.get().cachedHandle(cacheKey, handle);
+        try (MockedStatic<ChatClientCache> mockedCache = mockStatic(ChatClientCache.class)) {
+            mockedCache.when(ChatClientCache::getInstance).thenReturn(chatClientCache);
+            StepVerifier.create(plugin.doExecute(exchange, capturingChain, new SelectorData(), rule)).verifyComplete();
+        } finally {
+            AiRequestTransformerPluginHandler.CACHED_HANDLE.get().removeHandle(cacheKey);
+        }
+
+        HttpHeaders forwarded = downstreamHeaders.get();
+        assertEquals("Bearer secret-token", forwarded.getFirst(HttpHeaders.AUTHORIZATION));
+        assertEquals("SESSION=secret-cookie", forwarded.getFirst(HttpHeaders.COOKIE));
+        assertEquals("tenant-a", forwarded.getFirst("X-Tenant-Id"));
+        assertEquals("yes", forwarded.getFirst("X-Transformed"));
+        String prompt = promptCaptor.getValue();
+        assertFalse(prompt.contains("secret-token"), "Authorization must not reach the model");
+        assertFalse(prompt.contains("secret-cookie"), "Cookie must not reach the model");
+        assertFalse(prompt.contains("tenant-a"), "Tenant header must not reach the model");
+        assertFalse(prompt.contains("query-secret"), "Query values must not reach the model");
     }
 
     @Test

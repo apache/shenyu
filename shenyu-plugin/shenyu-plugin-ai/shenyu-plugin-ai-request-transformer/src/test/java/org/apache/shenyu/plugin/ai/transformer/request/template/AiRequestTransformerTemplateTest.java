@@ -144,9 +144,26 @@ class AiRequestTransformerTemplateTest {
                 .verifyComplete();
     }
 
+    @Test
+    void testAssembleMessageRedactsQueryValues() throws Exception {
+        ServerHttpRequest request = MockServerHttpRequest.post("/orders?access_token=query-secret&page=2")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("");
+        AiRequestTransformerTemplate template = new AiRequestTransformerTemplate("Test user content", request);
+
+        String message = template.assembleMessage("").block();
+
+        assertNotNull(message);
+        assertFalse(message.contains("query-secret"), "Query values must not reach the model");
+        JsonNode root = new ObjectMapper().readTree(message);
+        assertEquals("/orders?access_token=***&page=***", root.get("request").get("path").asText());
+    }
+
     private JsonNode readHeaders(final String message, final String section) {
         try {
-            return new ObjectMapper().readTree(message).get(section).get("headers");
+            JsonNode headers = new ObjectMapper().readTree(message).path(section).path("headers");
+            assertFalse(headers.isMissingNode(), "Assembled message must contain the " + section + " headers");
+            return headers;
         } catch (Exception e) {
             throw new IllegalStateException("Assembled message is not valid JSON", e);
         }

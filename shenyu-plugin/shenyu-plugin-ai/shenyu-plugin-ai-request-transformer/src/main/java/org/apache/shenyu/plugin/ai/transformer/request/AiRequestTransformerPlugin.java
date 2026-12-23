@@ -343,20 +343,25 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
             return Mono.just(exchange);
         }
         HttpHeaders originalHeaders = exchange.getRequest().getHeaders();
+        // Start from the inbound headers so credentials and routing headers the model never sees are not dropped,
+        // then let the model's answer add or override headers.
+        HttpHeaders mergedHeaders = new HttpHeaders();
+        mergedHeaders.putAll(originalHeaders);
+        mergedHeaders.putAll(newHeaders);
         if (Objects.isNull(newHeaders.getContentType()) && originalHeaders.containsKey(HttpHeaders.CONTENT_TYPE)) {
-            newHeaders.put(HttpHeaders.CONTENT_TYPE, originalHeaders.get(HttpHeaders.CONTENT_TYPE));
+            mergedHeaders.put(HttpHeaders.CONTENT_TYPE, originalHeaders.get(HttpHeaders.CONTENT_TYPE));
         }
         // Keep the replayed body's framing until replaceBody supplies the framing for a rewritten body.
         for (String name : List.of(HttpHeaders.CONTENT_LENGTH, HttpHeaders.TRANSFER_ENCODING)) {
             if (originalHeaders.containsKey(name)) {
-                newHeaders.put(name, originalHeaders.get(name));
+                mergedHeaders.put(name, originalHeaders.get(name));
             } else {
-                newHeaders.remove(name);
+                mergedHeaders.remove(name);
             }
         }
         ServerHttpRequest mutatedRequest = exchange.getRequest().mutate().headers(httpHeaders -> {
             httpHeaders.clear();
-            httpHeaders.putAll(newHeaders);
+            httpHeaders.putAll(mergedHeaders);
         }).build();
         return Mono.just(exchange.mutate().request(mutatedRequest).build());
     }

@@ -17,6 +17,12 @@
 
 package org.apache.shenyu.plugin.ai.transformer.response.template;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -467,9 +473,9 @@ class AiResponseTransformerTemplateTest {
         String message = sensitiveTemplate.assembleMessage(sensitiveExchange).block();
         assertNotNull(message);
         try {
-            com.fasterxml.jackson.databind.JsonNode root = new com.fasterxml.jackson.databind.ObjectMapper().readTree(message);
-            com.fasterxml.jackson.databind.JsonNode requestHeaders = root.get("request").get("headers");
-            final com.fasterxml.jackson.databind.JsonNode responseHeaders = root.get("response").get("headers");
+            JsonNode root = new ObjectMapper().readTree(message);
+            JsonNode requestHeaders = root.get("request").get("headers");
+            final JsonNode responseHeaders = root.get("response").get("headers");
             assertEquals("application/json", requestHeaders.get("Content-Type").asText());
             assertEquals("application/json", requestHeaders.get("Accept").asText());
             assertFalse(requestHeaders.has("Authorization"));
@@ -490,14 +496,12 @@ class AiResponseTransformerTemplateTest {
 
     @Test
     void testAssembleMessageDoesNotLogPromptAtDebug() {
-        ch.qos.logback.classic.Logger logger =
-                (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(AiResponseTransformerTemplate.class);
-        ch.qos.logback.classic.Level previousLevel = logger.getLevel();
-        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
-                new ch.qos.logback.core.read.ListAppender<>();
+        Logger logger = (Logger) org.slf4j.LoggerFactory.getLogger(AiResponseTransformerTemplate.class);
+        Level previousLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.setContext(logger.getLoggerContext());
         appender.start();
-        logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+        logger.setLevel(Level.DEBUG);
         logger.addAppender(appender);
         try {
             String message = template.assembleMessage(exchange).block();
@@ -505,6 +509,7 @@ class AiResponseTransformerTemplateTest {
         } finally {
             logger.detachAppender(appender);
             logger.setLevel(previousLevel);
+            appender.stop();
         }
         assertTrue(appender.list.stream().noneMatch(event -> event.getFormattedMessage().contains("Assembled message")),
                 "the assembled prompt must not be logged");

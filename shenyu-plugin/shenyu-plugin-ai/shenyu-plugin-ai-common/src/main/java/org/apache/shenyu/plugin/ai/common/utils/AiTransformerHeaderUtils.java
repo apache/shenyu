@@ -36,7 +36,7 @@ public final class AiTransformerHeaderUtils {
     /**
      * Lower-case names of the headers that are safe to include in a model prompt.
      */
-    public static final Set<String> SAFE_HEADERS = Set.of(
+    private static final Set<String> SAFE_HEADERS = Set.of(
             HttpHeaders.ACCEPT.toLowerCase(Locale.ROOT),
             HttpHeaders.ACCEPT_LANGUAGE.toLowerCase(Locale.ROOT),
             HttpHeaders.CACHE_CONTROL.toLowerCase(Locale.ROOT),
@@ -55,7 +55,7 @@ public final class AiTransformerHeaderUtils {
      * @param headerName header name
      * @return true when the header is on the allow-list
      */
-    public static boolean isSafeHeader(final String headerName) {
+    static boolean isSafeHeader(final String headerName) {
         return Objects.nonNull(headerName) && SAFE_HEADERS.contains(headerName.toLowerCase(Locale.ROOT));
     }
 
