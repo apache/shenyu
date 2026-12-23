@@ -189,6 +189,10 @@ public class HTTPRouteReconciler implements Reconciler {
             return new Result(false);
         }
         int failures = statusPatchFailures.record(key, System.currentTimeMillis());
+        if (failures == 1 || (failures & (failures - 1)) == 0) {
+            LOG.warn("Status patch failed {} consecutive time(s) for HTTPRoute {}/{}; {} route(s) tracked for status-patch retry",
+                    failures, namespace, routeName, statusPatchFailures.size());
+        }
         long delayMillis = Math.min(STATUS_PATCH_RETRY_MAX_MILLIS,
                 STATUS_PATCH_RETRY_BASE_MILLIS << Math.min(failures - 1, STATUS_PATCH_RETRY_MAX_DOUBLINGS));
         return new Result(true, Duration.ofMillis(delayMillis));
