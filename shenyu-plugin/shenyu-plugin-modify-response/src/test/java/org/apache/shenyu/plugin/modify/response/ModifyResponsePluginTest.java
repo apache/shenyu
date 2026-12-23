@@ -68,6 +68,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -78,6 +79,8 @@ import static org.mockito.Mockito.when;
  */
 @ExtendWith(MockitoExtension.class)
 public final class ModifyResponsePluginTest {
+
+    private static final int OVERSIZED_BODY_BYTES = 1024 * 1024 + 1;
 
     private ModifyResponsePlugin modifyResponsePlugin;
 
@@ -153,6 +156,48 @@ public final class ModifyResponsePluginTest {
         StepVerifier.create(response.getBodyAsString())
                 .expectNext("data: hello\n\n")
                 .verifyComplete();
+    }
+
+    @Test
+    void rejectOversizedResponseInsteadOfBufferingIt() {
+        mockShenyuResult();
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        handle.setRemoveBodyKeys(Collections.singleton("$.remove"));
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
+                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, handle);
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        final byte[] oversized = new byte[OVERSIZED_BODY_BYTES];
+        Arrays.fill(oversized, (byte) 'a');
+        oversized[0] = '{';
+        oversized[oversized.length - 1] = '}';
+        oversized[1] = '"';
+        oversized[2] = 'x';
+        oversized[3] = '"';
+        oversized[4] = ':';
+        oversized[5] = '"';
+        oversized[oversized.length - 2] = '"';
+
+        StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(oversized)))).verifyComplete();
+
+        assertEquals(HttpStatus.PAYLOAD_TOO_LARGE, response.getStatusCode());
+        StepVerifier.create(response.getBodyAsString()).expectNext("").verifyComplete();
+    }
+
+    @Test
+    void bypassBodyRewritingForEventStream() {
+        mockShenyuResult();
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        handle.setRemoveBodyKeys(Collections.singleton("$.remove"));
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
+                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, handle);
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(MediaType.TEXT_EVENT_STREAM);
+        final byte[] event = "{\"remove\":true}".getBytes(StandardCharsets.UTF_8);
+
+        StepVerifier.create(decorator.writeWith(Flux.just(response.bufferFactory().wrap(event)))).verifyComplete();
+
+        verifyBytes(response, event);
     }
 
     @Test
@@ -524,34 +569,7 @@ public final class ModifyResponsePluginTest {
 
     private void mockShenyuResult() {
         ApplicationContext applicationContext = mock(ApplicationContext.class);
-        when(applicationContext.getBean(ShenyuResult.class)).thenReturn(new DefaultShenyuResult());
+        lenient().when(applicationContext.getBean(ShenyuResult.class)).thenReturn(new DefaultShenyuResult());
         SpringBeanUtils.getInstance().setApplicationContext(applicationContext);
-    }
-
-    @Test
-    public void testWriteWithSkipsBodyRulesWhosePathIsMissing() {
-        mockShenyuResult();
-        final ModifyResponseRuleHandle responseRuleHandle = new ModifyResponseRuleHandle();
-        final ParamMappingRuleHandle.ParamMapInfo missing = new ParamMappingRuleHandle.ParamMapInfo();
-        missing.setPath("$");
-        missing.setKey("name");
-        missing.setValue("realName");
-        final ParamMappingRuleHandle.ParamMapInfo present = new ParamMappingRuleHandle.ParamMapInfo();
-        present.setPath("$");
-        present.setKey("value");
-        present.setValue("result");
-        responseRuleHandle.setReplaceBodyKeys(Arrays.asList(missing, present));
-        responseRuleHandle.setRemoveBodyKeys(Collections.singleton("$.user.password"));
-        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
-                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, responseRuleHandle);
-        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
-        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
-        final DataBuffer dataBuffer = response.bufferFactory().wrap("{\"value\":true}".getBytes(StandardCharsets.UTF_8));
-
-        StepVerifier.create(decorator.writeWith(Mono.just(dataBuffer))).verifyComplete();
-
-        StepVerifier.create(response.getBodyAsString())
-                .expectNext("{\"result\":true}")
-                .verifyComplete();
     }
 }

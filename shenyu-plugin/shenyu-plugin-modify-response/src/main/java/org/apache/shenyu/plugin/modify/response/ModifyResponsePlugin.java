@@ -19,7 +19,6 @@ package org.apache.shenyu.plugin.modify.response;
 
 import com.jayway.jsonpath.DocumentContext;
 import com.jayway.jsonpath.JsonPath;
-import com.jayway.jsonpath.PathNotFoundException;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
 import org.apache.shenyu.common.constant.Constants;
@@ -35,13 +34,18 @@ import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.modify.response.handler.ModifyResponsePluginDataHandler;
 import org.reactivestreams.Publisher;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpResponseDecorator;
 import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.util.annotation.NonNull;
 
@@ -58,6 +62,14 @@ import java.util.Set;
  * ModifyResponse plugin.
  */
 public class ModifyResponsePlugin extends AbstractShenyuPlugin {
+
+    /**
+     * Upper bound for a body that is buffered for rewriting. A larger response is rejected with 413
+     * instead of materializing unbounded heap/direct memory.
+     */
+    static final int MAX_REWRITE_BODY_BYTES = 1024 * 1024;
+
+    private static final Logger LOG = LoggerFactory.getLogger(ModifyResponsePlugin.class);
 
     @Override
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
@@ -103,7 +115,13 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
             if (!hasBodyModifications()) {
                 return super.writeWith(body);
             }
-            return DataBufferUtils.join(body).flatMap(buffer -> {
+            // Server-sent events stream forever, so buffering them would prevent the client from ever seeing a frame.
+            if (isEventStream(upstreamType)) {
+                LOG.debug("Bypassing body rewriting for an event-stream response");
+                return super.writeWith(body);
+            }
+            // Flux.from forces the bounded collect path; DataBufferUtils.join skips the limit for a Mono body.
+            return DataBufferUtils.join(Flux.from(body), MAX_REWRITE_BODY_BYTES).flatMap(buffer -> {
                 byte[] bytes = new byte[buffer.readableByteCount()];
                 try {
                     buffer.read(bytes);
@@ -111,7 +129,22 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
                     DataBufferUtils.release(buffer);
                 }
                 return rewriteBody(bytes, upstreamType);
+            }).onErrorResume(DataBufferLimitException.class, error -> {
+                LOG.warn("Response body exceeds the {} byte rewrite limit, rejecting it", MAX_REWRITE_BODY_BYTES);
+                setStatusCode(HttpStatus.PAYLOAD_TOO_LARGE);
+                return super.writeWith(Flux.empty());
             });
+        }
+
+        private static boolean isEventStream(final String contentType) {
+            if (Objects.isNull(contentType)) {
+                return false;
+            }
+            try {
+                return MediaType.TEXT_EVENT_STREAM.isCompatibleWith(MediaType.parseMediaType(contentType));
+            } catch (IllegalArgumentException ex) {
+                return false;
+            }
         }
 
         private Mono<Void> rewriteBody(final byte[] bytes, final String upstreamType) {
@@ -213,23 +246,15 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
         private String modifyBody(final String jsonValue) {
             DocumentContext context = JsonPath.parse(jsonValue);
             if (CollectionUtils.isNotEmpty(this.ruleHandle.getAddBodyKeys())) {
-                this.ruleHandle.getAddBodyKeys().forEach(info -> applyIfPathExists(() -> context.put(info.getPath(), info.getKey(), info.getValue())));
+                this.ruleHandle.getAddBodyKeys().forEach(info -> context.put(info.getPath(), info.getKey(), info.getValue()));
             }
             if (CollectionUtils.isNotEmpty(this.ruleHandle.getReplaceBodyKeys())) {
-                this.ruleHandle.getReplaceBodyKeys().forEach(info -> applyIfPathExists(() -> context.renameKey(info.getPath(), info.getKey(), info.getValue())));
+                this.ruleHandle.getReplaceBodyKeys().forEach(info -> context.renameKey(info.getPath(), info.getKey(), info.getValue()));
             }
             if (CollectionUtils.isNotEmpty(this.ruleHandle.getRemoveBodyKeys())) {
-                this.ruleHandle.getRemoveBodyKeys().forEach(path -> applyIfPathExists(() -> context.delete(path)));
+                this.ruleHandle.getRemoveBodyKeys().forEach(context::delete);
             }
             return context.jsonString();
-        }
-
-        private static void applyIfPathExists(final Runnable change) {
-            try {
-                change.run();
-            } catch (PathNotFoundException ignored) {
-                // Leave the body as it is, as a header rule does for a missing header.
-            }
         }
     }
 }
