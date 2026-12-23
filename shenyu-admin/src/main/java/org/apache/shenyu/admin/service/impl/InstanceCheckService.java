@@ -71,6 +71,8 @@ public class InstanceCheckService {
 
     private static final int MAX_HISTORY_SIZE = 20;
 
+    private static final int MAX_RETIRED_BOOT_IDS = 4;
+
     private static final long DB_CLEANUP_INTERVAL_MS = TimeUnit.HOURS.toMillis(1);
 
     private static final Logger LOG = LoggerFactory.getLogger(InstanceCheckService.class);
@@ -96,6 +98,8 @@ public class InstanceCheckService {
     private final InstanceRetentionProperties instanceRetentionProperties;
 
     private final Map<Integer, Deque<Long>> stateHistoryMap;
+
+    private final Map<String, Deque<String>> retiredBootIds;
 
     private final ReentrantLock syncLock = new ReentrantLock();
 
@@ -125,6 +129,7 @@ public class InstanceCheckService {
         this.registrationFencingGuard = registrationFencingGuard;
         this.instanceRetentionProperties = instanceRetentionProperties;
         this.stateHistoryMap = new ConcurrentHashMap<>();
+        this.retiredBootIds = new ConcurrentHashMap<>();
         this.namespaceStateHistoryMap = new HashMap<>();
     }
 
@@ -250,6 +255,18 @@ public class InstanceCheckService {
         }
 
         if (!Objects.equals(incomingBootId, currentBootId)) {
+            Deque<String> retired = retiredBootIds.computeIfAbsent(instanceKey, key -> new ArrayDeque<>());
+            if (retired.contains(incomingBootId)) {
+                // A delayed heartbeat from a boot session that was already replaced must not
+                // make the retired process the active one again (review of #9315).
+                LOG.warn("ignored heartbeat from retired boot session for instance: {}, bootId: {}, active bootId: {}",
+                        instanceKey, incomingBootId, currentBootId);
+                return true;
+            }
+            retired.addFirst(currentBootId);
+            while (retired.size() > MAX_RETIRED_BOOT_IDS) {
+                retired.removeLast();
+            }
             LOG.info("detected process restart for instance: {}, old bootId: {}, new bootId: {}",
                     instanceKey, currentBootId, incomingBootId);
             current.setBootId(incomingBootId);
@@ -378,6 +395,7 @@ public class InstanceCheckService {
             });
             if (purged.get()) {
                 purgedCount++;
+                retiredBootIds.remove(instanceKey);
                 LOG.info("[instanceHealthInfo]namespace:{},type:{},Ip:{},Port:{} purged after retention ttl!",
                         instance.getNamespaceId(), instance.getInstanceType(), instance.getInstanceIp(), instance.getInstancePort());
             }
