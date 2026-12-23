@@ -25,6 +25,7 @@ import org.apache.shenyu.admin.service.InstanceInfoService;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.common.constant.InstanceTypeConstants;
 import org.apache.shenyu.common.enums.InstanceStatusEnum;
+import org.apache.shenyu.common.enums.ReadinessStatusEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.register.common.dto.InstanceBeatInfoDTO;
 import org.junit.jupiter.api.BeforeEach;
@@ -1075,6 +1076,165 @@ public final class InstanceCheckServiceTest {
                 System.currentTimeMillis() - Duration.ofHours(2).toMillis());
         instanceCheckService.purgeExpiredInstances();
         verify(instanceInfoService, times(2)).deleteExpired(anyLong());
+    }
+
+    @Test
+    void testBootIdValidationStaleFilterAndProcessRestart() {
+        InstanceBeatInfoDTO initial = buildDTO("127.0.0.1", "8080", "http", "ns");
+        initial.setBootId("boot-1");
+        initial.setObservationTime(1000L);
+        initial.setReadinessStatus(ReadinessStatusEnum.READY.getName());
+        initial.setReasonCode("HEALTHY");
+
+        assertTrue(instanceCheckService.handleBeatInfo(initial));
+        InstanceInfoVO actual = instanceCheckService.getInstanceHealthBeatInfo(initial);
+        assertNotNull(actual);
+        assertEquals("boot-1", actual.getBootId());
+        assertEquals(1000L, actual.getObservationTime());
+        assertEquals(ReadinessStatusEnum.READY.getName(), actual.getReadinessStatus());
+        assertEquals("HEALTHY", actual.getReasonCode());
+
+        // Out-of-order heartbeat for the same bootId with older observationTime still refreshes liveness
+        // and returns true, while keeping the newer readiness/observationTime payload.
+        InstanceBeatInfoDTO outOfOrder = buildDTO("127.0.0.1", "8080", "http", "ns");
+        outOfOrder.setBootId("boot-1");
+        outOfOrder.setObservationTime(800L);
+        outOfOrder.setReadinessStatus(ReadinessStatusEnum.READINESS_FAILED.getName());
+        outOfOrder.setReasonCode("STALE_FAILURE");
+        assertTrue(instanceCheckService.handleBeatInfo(outOfOrder));
+        actual = instanceCheckService.getInstanceHealthBeatInfo(initial);
+        assertEquals("boot-1", actual.getBootId());
+        assertEquals(1000L, actual.getObservationTime());
+        assertEquals(ReadinessStatusEnum.READY.getName(), actual.getReadinessStatus());
+        assertEquals("HEALTHY", actual.getReasonCode());
+
+        // Process restart with new bootId and older observationTime (clock skew) must be accepted
+        InstanceBeatInfoDTO clockSkewRestart = buildDTO("127.0.0.1", "8080", "http", "ns");
+        clockSkewRestart.setBootId("boot-2");
+        clockSkewRestart.setObservationTime(500L);
+        clockSkewRestart.setReadinessStatus(ReadinessStatusEnum.INITIALIZING.getName());
+        clockSkewRestart.setReasonCode("RESTART_CLOCK_SKEW");
+        assertTrue(instanceCheckService.handleBeatInfo(clockSkewRestart));
+
+        actual = instanceCheckService.getInstanceHealthBeatInfo(initial);
+        assertEquals("boot-2", actual.getBootId());
+        assertEquals(500L, actual.getObservationTime());
+        assertEquals(ReadinessStatusEnum.INITIALIZING.getName(), actual.getReadinessStatus());
+        assertEquals("RESTART_CLOCK_SKEW", actual.getReasonCode());
+
+        // Process restart with new bootId and newer observationTime must be accepted
+        InstanceBeatInfoDTO restart = buildDTO("127.0.0.1", "8080", "http", "ns");
+        restart.setBootId("boot-3");
+        restart.setObservationTime(2000L);
+        restart.setReadinessStatus(ReadinessStatusEnum.READY.getName());
+        restart.setReasonCode("RESTART_READY");
+        assertTrue(instanceCheckService.handleBeatInfo(restart));
+
+        actual = instanceCheckService.getInstanceHealthBeatInfo(initial);
+        assertEquals("boot-3", actual.getBootId());
+        assertEquals(2000L, actual.getObservationTime());
+        assertEquals(ReadinessStatusEnum.READY.getName(), actual.getReadinessStatus());
+        assertEquals("RESTART_READY", actual.getReasonCode());
+    }
+
+    @Test
+    void testReadinessSeparatedFromLiveness() {
+        InstanceBeatInfoDTO dto = buildDTO("127.0.0.1", "8080", "http", "ns");
+        dto.setBootId("boot-readiness-test");
+        dto.setObservationTime(1000L);
+        dto.setReadinessStatus(ReadinessStatusEnum.READINESS_FAILED.getName());
+        dto.setReasonCode("DEPENDENCY_DOWN");
+
+        assertTrue(instanceCheckService.handleBeatInfo(dto));
+        InstanceInfoVO actual = instanceCheckService.getInstanceHealthBeatInfo(dto);
+        assertNotNull(actual);
+        // Transport liveness must strictly reflect heartbeat presence (ONLINE)
+        assertEquals(InstanceStatusEnum.ONLINE.getCode(), actual.getInstanceState());
+        // Readiness must expose true readiness failure
+        assertEquals(ReadinessStatusEnum.READINESS_FAILED.getName(), actual.getReadinessStatus());
+        assertEquals("DEPENDENCY_DOWN", actual.getReasonCode());
+        assertNotNull(actual.getLastObservationAge());
+    }
+
+    @Test
+    void testLegacyClientHeartbeatFallback() {
+        // Legacy client without bootId, readinessStatus, observationTime
+        InstanceBeatInfoDTO legacy = buildDTO("127.0.0.1", "8080", "http", "ns");
+        legacy.setBootId(null);
+        legacy.setReadinessStatus(null);
+        legacy.setObservationTime(null);
+
+        assertTrue(instanceCheckService.handleBeatInfo(legacy));
+        InstanceInfoVO actual = instanceCheckService.getInstanceHealthBeatInfo(legacy);
+        assertNotNull(actual);
+        assertEquals(InstanceStatusEnum.ONLINE.getCode(), actual.getInstanceState());
+        assertEquals(ReadinessStatusEnum.UNKNOWN.getName(), actual.getReadinessStatus());
+        assertNull(actual.getObservationTime());
+        assertNull(actual.getLastObservationAge());
+    }
+
+    @Test
+    void testReadinessStateIsolatedByNamespace() {
+        InstanceBeatInfoDTO ns1Beat = buildDTO("127.0.0.1", "8080", "http", "ns-1");
+        ns1Beat.setBootId("boot-ns1");
+        ns1Beat.setObservationTime(1000L);
+        ns1Beat.setReadinessStatus(ReadinessStatusEnum.READY.getName());
+        ns1Beat.setReasonCode("NS1_READY");
+
+        InstanceBeatInfoDTO ns2Beat = buildDTO("127.0.0.1", "8080", "http", "ns-2");
+        ns2Beat.setBootId("boot-ns2");
+        ns2Beat.setObservationTime(2000L);
+        ns2Beat.setReadinessStatus(ReadinessStatusEnum.READINESS_FAILED.getName());
+        ns2Beat.setReasonCode("NS2_FAILED");
+
+        assertTrue(instanceCheckService.handleBeatInfo(ns1Beat));
+        assertTrue(instanceCheckService.handleBeatInfo(ns2Beat));
+
+        InstanceInfoVO ns1Actual = instanceCheckService.getInstanceHealthBeatInfo(ns1Beat);
+        InstanceInfoVO ns2Actual = instanceCheckService.getInstanceHealthBeatInfo(ns2Beat);
+        assertNotNull(ns1Actual);
+        assertNotNull(ns2Actual);
+
+        assertEquals("boot-ns1", ns1Actual.getBootId());
+        assertEquals(ReadinessStatusEnum.READY.getName(), ns1Actual.getReadinessStatus());
+        assertEquals("NS1_READY", ns1Actual.getReasonCode());
+        assertEquals(1000L, ns1Actual.getObservationTime());
+
+        assertEquals("boot-ns2", ns2Actual.getBootId());
+        assertEquals(ReadinessStatusEnum.READINESS_FAILED.getName(), ns2Actual.getReadinessStatus());
+        assertEquals("NS2_FAILED", ns2Actual.getReasonCode());
+        assertEquals(2000L, ns2Actual.getObservationTime());
+    }
+
+    @Test
+    void testBackwardClockStepRefreshesLivenessButKeepsNewerReadiness() {
+        Clock clock = mock(Clock.class);
+        when(clock.millis()).thenReturn(1000L, 2000L);
+
+        InstanceBeatInfoDTO initial = buildDTO("127.0.0.1", "8080", "http", "ns");
+        initial.setBootId("boot-1");
+        initial.setObservationTime(1000L);
+        initial.setReadinessStatus(ReadinessStatusEnum.READY.getName());
+        initial.setReasonCode("HEALTHY");
+        final InstanceCheckService controlledService = new InstanceCheckService(
+                instanceInfoService, registrationFencingGuard, instanceRetentionProperties, clock);
+        assertTrue(controlledService.handleBeatInfo(initial));
+
+        InstanceBeatInfoDTO backward = buildDTO("127.0.0.1", "8080", "http", "ns");
+        backward.setBootId("boot-1");
+        backward.setObservationTime(800L);
+        backward.setReadinessStatus(ReadinessStatusEnum.READINESS_FAILED.getName());
+        backward.setReasonCode("CLOCK_SKEW");
+        assertTrue(controlledService.handleBeatInfo(backward));
+
+        InstanceInfoVO actual = controlledService.getInstanceHealthBeatInfo(initial);
+        assertNotNull(actual);
+        assertEquals(2000L, actual.getLastHeartBeatTime());
+        ReflectionTestUtils.invokeMethod(controlledService, "doCheck");
+        assertEquals(InstanceStatusEnum.ONLINE.getCode(), actual.getInstanceState());
+        assertEquals(1000L, actual.getObservationTime());
+        assertEquals(ReadinessStatusEnum.READY.getName(), actual.getReadinessStatus());
+        assertEquals("HEALTHY", actual.getReasonCode());
     }
 
     private InstanceInfoVO buildVO(final String ip, final String port, final String type, final String ns) {

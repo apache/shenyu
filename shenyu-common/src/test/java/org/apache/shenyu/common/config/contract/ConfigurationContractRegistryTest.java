@@ -45,6 +45,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ConfigurationContractRegistryTest {
 
     @Test
+    void validationExceptionMessageStaysBoundedWithoutViolations() {
+        ConfigurationValidation absent = new ConfigurationValidation("divide", ConfigurationScope.RULE, "1",
+                ConfigurationValidation.Status.VALID, List.of());
+        ConfigurationValidationException error = new ConfigurationValidationException(absent);
+        assertEquals("Invalid configuration: divide RULE VALID without violations", error.getMessage());
+        assertEquals(absent, error.validation());
+        assertTrue(new ConfigurationValidationException(null).getMessage().startsWith("Invalid configuration:"));
+    }
+
+    @Test
     void absentEnumerationIsOptionalInBothFieldConstructors() {
         ConfigurationContract.Field shortForm = new ConfigurationContract.Field(STRING, false, false, null, null, false, null, null, null);
         ConfigurationContract.Field fullForm = new ConfigurationContract.Field(STRING, false, false, null, null, false, null, null, null, null);

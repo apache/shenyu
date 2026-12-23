@@ -733,7 +733,8 @@ apache/shenyu-website#1172.
 ### 15.3 Later work explicitly not advertised as part of opaque forwarding
 
 Descriptor-aware field validation/redaction/transformation, message-rate and byte-rate policies,
-gRPC-Web, reflection policy, Kubernetes `GRPCRoute` integration (evaluated in #8171), and a shared
+gRPC-Web, reflection policy, Kubernetes `GRPCRoute` integration (evaluated in #8171; see
+[`docs/grpcroute-and-backendtlspolicy-evaluation.md`](grpcroute-and-backendtlspolicy-evaluation.md)), and a shared
 HTTP/gRPC listener. If reflection is ever exposed, it requires an explicit access policy rather than
 being automatically public.
 

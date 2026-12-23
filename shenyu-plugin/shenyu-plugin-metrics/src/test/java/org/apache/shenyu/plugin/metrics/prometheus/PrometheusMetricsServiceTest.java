@@ -18,9 +18,11 @@
 package org.apache.shenyu.plugin.metrics.prometheus;
 
 import io.prometheus.client.CollectorRegistry;
+import io.prometheus.client.Gauge;
 import io.prometheus.client.exporter.HTTPServer;
 import org.apache.shenyu.common.config.ShenyuConfig.MetricsConfig;
 import org.apache.shenyu.common.metrics.LoggingQueueMetrics;
+import org.apache.shenyu.common.metrics.AgentMcpCatalogMetrics;
 import org.apache.shenyu.common.metrics.LoggingQueueMetrics.Mode;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.ReflectUtils;
@@ -29,7 +31,6 @@ import org.hamcrest.MatcherAssert;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.reflect.Field;
 import java.util.Properties;
@@ -38,6 +39,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.hamcrest.CoreMatchers.is;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -53,19 +55,38 @@ public final class PrometheusMetricsServiceTest {
     }
     
     @Test
-    public void testRegistersLoggingQueueMetrics() {
+    public void testRegistersOwnedCollectorsAcrossExporterRestarts() {
+        long previousRecoveries = AgentMcpCatalogMetrics.totals().recoveries();
         LoggingQueueMetrics metrics = new LoggingQueueMetrics(getClass(), Mode.SINGLE, () -> 2, () -> 10);
+        AgentMcpCatalogMetrics catalog = new AgentMcpCatalogMetrics(() -> new AgentMcpCatalogMetrics.Snapshot(2, 1, 1, 0, 5000, true, true, false));
+        PrometheusMetricsService service = new PrometheusMetricsService();
+        Gauge sharedGauge = Gauge.build().name("test_shared_exporter_gauge").help("Shared registry retention").register();
+        sharedGauge.set(7);
         try {
             metrics.register();
+            catalog.register();
             MetricsConfig config = new MetricsConfig();
             config.setProps(new Properties());
-            PrometheusMetricsService service = new PrometheusMetricsService();
-            ReflectionTestUtils.invokeMethod(service, "register", config);
-            ReflectionTestUtils.invokeMethod(service, "register", config);
+            config.setHost("127.0.0.1");
+            config.setPort(0);
+            PrometheusMetricsRegister register = new PrometheusMetricsRegister();
+            service.start(config, register);
+            service.start(config, register);
             assertEquals(2.0, CollectorRegistry.defaultRegistry.getSampleValue(LabelNames.LOGGING_QUEUE_SIZE,
                     new String[]{"collector", "mode"}, new String[]{getClass().getName(), "single"}));
+            assertEquals(5.0, CollectorRegistry.defaultRegistry.getSampleValue(LabelNames.AGENT_MCP_CATALOG_LAST_SUCCESS_AGE_SECONDS));
+            assertEquals(previousRecoveries + 1.0, CollectorRegistry.defaultRegistry.getSampleValue(LabelNames.AGENT_MCP_CATALOG_RECOVERIES_TOTAL));
+            service.stop();
+            assertNull(CollectorRegistry.defaultRegistry.getSampleValue(LabelNames.AGENT_MCP_CATALOG_LAST_SUCCESS_AGE_SECONDS));
+            assertEquals(7.0, CollectorRegistry.defaultRegistry.getSampleValue("test_shared_exporter_gauge"));
+
+            service.start(config, register);
+            assertEquals(5.0, CollectorRegistry.defaultRegistry.getSampleValue(LabelNames.AGENT_MCP_CATALOG_LAST_SUCCESS_AGE_SECONDS));
+            assertEquals(7.0, CollectorRegistry.defaultRegistry.getSampleValue("test_shared_exporter_gauge"));
         } finally {
+            service.stop();
             metrics.unregister();
+            catalog.unregister();
             CollectorRegistry.defaultRegistry.clear();
         }
     }

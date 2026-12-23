@@ -64,6 +64,11 @@ management:
 shenyu:
   k8s:
     mode: gateway-api
+    gateway-api:
+      listener-ports:
+        - 80
+      addresses:
+        - localhost
   selectorMatchCache:
     cache:
       enabled: false
