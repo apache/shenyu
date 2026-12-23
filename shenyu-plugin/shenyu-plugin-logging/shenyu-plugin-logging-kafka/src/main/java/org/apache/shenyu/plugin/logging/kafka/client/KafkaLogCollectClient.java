@@ -27,6 +27,7 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.serialization.StringSerializer;
+import org.apache.shenyu.common.concurrent.ShenyuThreadFactory;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.JsonUtils;
@@ -51,11 +52,42 @@ import java.util.Properties;
  */
 public class KafkaLogCollectClient extends AbstractLogConsumeClient<KafkaLogCollectConfig.KafkaLogConfig, ShenyuRequestLog> {
 
+    private static final long RECONNECT_INTERVAL_MILLIS = 30_000L;
+
     private static Map<String, String> apiTopicMap = new HashMap<>();
+
+    private final long reconnectIntervalMillis;
+
+    private volatile Thread reconnectThread;
 
     private KafkaProducer<String, String> producer;
 
     private String topic;
+
+    public KafkaLogCollectClient() {
+        this(RECONNECT_INTERVAL_MILLIS);
+    }
+
+    KafkaLogCollectClient(final long reconnectIntervalMillis) {
+        this.reconnectIntervalMillis = reconnectIntervalMillis;
+    }
+
+    @Override
+    public void initClient(final KafkaLogCollectConfig.KafkaLogConfig config) {
+        // a running attempt holds the lock and can block for max.block.ms, so interrupt it first
+        stopReconnect();
+        synchronized (this) {
+            super.initClient(config);
+        }
+    }
+
+    @Override
+    public void close() {
+        stopReconnect();
+        synchronized (this) {
+            super.close();
+        }
+    }
 
     /**
      * init producer.
@@ -95,18 +127,80 @@ public class KafkaLogCollectClient extends AbstractLogConsumeClient<KafkaLogColl
                                     config.getUserName(), config.getPassWord()));
         }
         try {
-            producer = new KafkaProducer<>(props);
-            producer.partitionsFor(this.topic);
-            LOG.info("kafka topic metadata fetched successfully");
+            connect(props);
             return true;
         } catch (KafkaException e) {
-            LOG.error("Failed to initialize kafka producer", e);
-            if (Objects.nonNull(producer)) {
-                producer.close();
-                producer = null;
-            }
+            LOG.error("Failed to initialize kafka producer, access logs are dropped until a retry succeeds", e);
+            startReconnect(props);
             return false;
         }
+    }
+
+    private void connect(final Properties props) {
+        try {
+            producer = createProducer(props);
+            producer.partitionsFor(this.topic);
+            LOG.info("kafka topic metadata fetched successfully");
+        } catch (KafkaException e) {
+            closeFailedProducer();
+            throw e;
+        }
+    }
+
+    KafkaProducer<String, String> createProducer(final Properties props) {
+        return new KafkaProducer<>(props);
+    }
+
+    private void closeFailedProducer() {
+        if (Objects.isNull(producer)) {
+            return;
+        }
+        try {
+            producer.close();
+        } catch (KafkaException e) {
+            // an interrupted attempt closes the producer too, and close() reports the interrupt
+            LOG.warn("kafka producer close error: {}", e.getMessage());
+        } finally {
+            producer = null;
+        }
+    }
+
+    private void startReconnect(final Properties props) {
+        reconnectThread = ShenyuThreadFactory.create("kafka-log-reconnect", true).newThread(() -> reconnect(props));
+        reconnectThread.start();
+    }
+
+    private void stopReconnect() {
+        Thread thread = reconnectThread;
+        reconnectThread = null;
+        if (Objects.nonNull(thread)) {
+            thread.interrupt();
+        }
+    }
+
+    private void reconnect(final Properties props) {
+        try {
+            do {
+                Thread.sleep(reconnectIntervalMillis);
+            } while (!tryReconnect(props));
+        } catch (InterruptedException e) {
+            LOG.debug("kafka log client stops reconnecting");
+        }
+    }
+
+    private synchronized boolean tryReconnect(final Properties props) {
+        if (reconnectThread != Thread.currentThread()) {
+            return true;
+        }
+        try {
+            connect(props);
+        } catch (KafkaException e) {
+            LOG.warn("kafka is still unavailable, access logs are dropped: {}", e.getMessage());
+            return false;
+        }
+        reconnectThread = null;
+        markStarted();
+        return true;
     }
 
     /**

@@ -95,6 +95,7 @@ public class KafkaLogCollectClientTest {
             verify(construction.constructed().get(0)).close();
             verify(construction.constructed().get(0), never()).send(any());
         }
+        kafkaLogCollectClient.close();
     }
 
     @Test
