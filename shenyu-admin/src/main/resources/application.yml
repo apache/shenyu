@@ -76,6 +76,11 @@ shenyu:
       zombieCheckTimes: 5
       scheduledTime: 10
       nacosNameSpace: ShenyuRegisterCenter
+    divide:
+      # Defaults applied only when automatic client registration creates a new Divide rule.
+      # Existing rules and explicitly edited rules are never changed by these values.
+      retry: 3
+      timeout: 3000
   sync:
     websocket:
       enabled: true
@@ -280,12 +285,23 @@ shenyu:
       scale-down-stabilization-ms: 300000
       startup-grace-ms: 120000
       max-metric-staleness-ms: 60000
+      # Opt-in dynamic scale-down guard (default false): gateway /metrics exports
+      # shenyu_gateway_streams_active with only the protocol label; Prometheus Kubernetes SD/relabeling
+      # must attach namespace and pod labels (missing labels keep dynamic scale-down blocked).
+      # Requires pods/list RBAC on Admin and max-metric-staleness-ms >> Prometheus scrape_interval
+      # (recommended >= 2x; max-metric-staleness-ms: 0 is not recommended with this guard enabled).
+      # Threshold 0 pauses dynamic scale-down while any SSE/WebSocket stream stays active
+      # (explicit fixed/time-window policies do not consult this guard).
+      block-scale-down-with-active-streams: false
+      max-active-streams-for-scale-down: 0
     prometheus:
       url: http://localhost:9090
+      # Format arguments: %1$s = deployment.namespace, %2$s = raw deployment.name, %3$s = resolved Deployment Pod regex matcher.
+      # Templates referencing %3$s must use explicit positional specifiers (%1$s, %2$s, %3$s); templates without %3$s use standard 2-argument formatting.
       queries:
-        cpu_usage: "sum(rate(container_cpu_usage_seconds_total{namespace='%s', pod=~'%s.*'}[5m]))"
-        memory_usage: "sum(container_memory_usage_bytes{namespace='%s', pod=~'%s.*'})"
-        request_count: "sum(rate(http_requests_total{namespace='%s', pod=~'%s.*'}[1m]))"
+        cpu_usage: "sum(rate(container_cpu_usage_seconds_total{namespace='%1$s', pod=~'%3$s'}[5m]))"
+        memory_usage: "sum(container_memory_usage_bytes{namespace='%1$s', pod=~'%3$s'})"
+        request_count: "sum(rate(http_requests_total{namespace='%1$s', pod=~'%3$s'}[1m]))"
     deployment:
       name: "shenyu-bootstrap"
       namespace: "shenyu"

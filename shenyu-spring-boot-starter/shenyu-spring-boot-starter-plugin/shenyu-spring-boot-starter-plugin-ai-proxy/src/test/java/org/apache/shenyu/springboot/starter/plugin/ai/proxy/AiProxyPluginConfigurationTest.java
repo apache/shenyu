@@ -21,6 +21,7 @@ import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
+import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiCallOutcome;
 import org.apache.shenyu.common.metrics.AiTerminalEvent;
@@ -284,6 +285,44 @@ class AiProxyPluginConfigurationTest {
                     await().atMost(5, TimeUnit.SECONDS).during(200, TimeUnit.MILLISECONDS)
                             .until(() -> exported.size() == 1);
                     assertEquals(1, applicationEvents.get());
+                });
+    }
+
+    @Test
+    void evaluationKeepsCompositeObserverAndAttemptCallbacks() {
+        final AtomicInteger logicalEvents = new AtomicInteger();
+        final AtomicInteger attemptEvents = new AtomicInteger();
+        final AtomicInteger unselectedEvents = new AtomicInteger();
+        final List<AiEvaluationExportRecord> exported = Collections.synchronizedList(new ArrayList<>());
+        final AiCallObserver.Composite composite = new AiCallObserver.Composite() {
+            @Override
+            public void record(final AiTerminalEvent event) {
+                logicalEvents.incrementAndGet();
+            }
+
+            @Override
+            public void recordAttempt(final AiAttemptEvent event) {
+                attemptEvents.incrementAndGet();
+            }
+        };
+        contextRunner.withPropertyValues("shenyu.plugins.ai.evaluation.enabled=true")
+                .withBean("applicationSink", AiCallObserver.class, () -> event -> unselectedEvents.incrementAndGet())
+                .withBean("compositeSink", AiCallObserver.class, () -> composite)
+                .withBean(AiEvaluationSink.class, () -> exported::addAll)
+                .run(context -> {
+                    org.assertj.core.api.Assertions.assertThat(context).hasNotFailed();
+                    context.getBean(AiProxyPluginHandler.class).handlerSelector(evaluationSelector("composite-and-eval"));
+                    AiCallObserver composed = context.getBean(AiProxyPluginConfiguration.class).observer(
+                            context.getBeanProvider(AiCallObserver.class), context.getBeanProvider(AiEvaluationSampleManager.class));
+                    AiTerminalEvent terminal = terminalEvent("composite-and-eval");
+                    composed.recordAttempt(new AiAttemptEvent(terminal.context(), 1, AiAttemptEvent.Kind.PRIMARY,
+                            "openai", "chat", false, AiCallOutcome.SUCCESS, 200, 5L, AiUsage.UNKNOWN));
+                    composed.record(terminal);
+
+                    await().atMost(5, TimeUnit.SECONDS).during(200, TimeUnit.MILLISECONDS).until(() -> exported.size() == 1);
+                    assertEquals(1, logicalEvents.get());
+                    assertEquals(1, attemptEvents.get());
+                    assertEquals(0, unselectedEvents.get());
                 });
     }
 

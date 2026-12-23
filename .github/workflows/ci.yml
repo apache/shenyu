@@ -81,6 +81,7 @@ jobs:
           python3 -B .github/scripts/test-actions-timings.py
           python3 -B .github/scripts/test-restore-shenyu-local-repo.py
           python3 -B .github/scripts/test-check-release-artifacts.py
+          python3 -B .github/scripts/test-clear-shenyu-repository.py
       - name: Test CI case resolver
         run: bash .github/scripts/resolve-test-case-matrix-test.sh
       - name: Test HTTP pool snapshot source provenance
@@ -262,13 +263,15 @@ jobs:
           print('Building unsigned release candidate:', version)
           PYTHON
             release_args=(-Prelease,apache-release -Dmaven.javadoc.skip=false -Dgpg.skip=true -DskipRemoteResources=false)
+            release_version="$(python3 -c "import xml.etree.ElementTree as E; print(E.parse('pom.xml').getroot().findtext('{http://maven.apache.org/POM/4.0.0}version'))")"
+            # Drop cached artifacts of this version so only this reactor's output is staged.
+            bash .github/scripts/clear-shenyu-repository.sh "${HOME}/.m2/repository" "${release_version}"
           fi
           ./mvnw -B -ntp -T 1C install "${release_args[@]}" -DskipTests \
             -Djacoco.skip=true -Drat.skip=true
 
           mkdir -p /tmp/shenyu-m2
           if [[ "$RELEASE_CANDIDATE" == "true" ]]; then
-            release_version="$(python3 -c "import xml.etree.ElementTree as E; print(E.parse('pom.xml').getroot().findtext('{http://maven.apache.org/POM/4.0.0}version'))")"
             repository_paths=()
             for artifact_dir in "${HOME}/.m2/repository/org/apache/shenyu/"*; do
               if [[ -d "${artifact_dir}/${release_version}" ]]; then

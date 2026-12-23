@@ -80,9 +80,11 @@ import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.dto.convert.rule.AiModelRoutingPolicy;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.enums.MatchModeEnum;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.SelectorTypeEnum;
 import org.apache.shenyu.common.utils.ContextPathUtils;
 import org.apache.shenyu.common.utils.JsonUtils;
@@ -215,6 +217,7 @@ public class SelectorServiceImpl implements SelectorService {
     @Transactional(rollbackFor = Exception.class)
     public String registerDefault(final SelectorDTO selectorDTO) {
         SelectorDO selectorDO = SelectorDO.buildSelectorDO(selectorDTO);
+        validateAiModelRouting(selectorDO, null, false);
         aiPassthroughSelectorGuard.validate(selectorDO, selectorDO, selectorDTO.getSelectorConditions());
         if (StringUtils.isEmpty(selectorDTO.getId())) {
             selectorMapper.insertSelective(selectorDO);
@@ -261,6 +264,7 @@ public class SelectorServiceImpl implements SelectorService {
     @Transactional(rollbackFor = Exception.class)
     public int create(final SelectorDTO selectorDTO) {
         SelectorDO selectorDO = SelectorDO.buildSelectorDO(selectorDTO);
+        validateAiModelRouting(selectorDO, null, false);
         aiPassthroughSelectorGuard.validate(selectorDO, selectorDO, selectorDTO.getSelectorConditions());
         final int selectorCount = selectorMapper.insertSelective(selectorDO);
         selectorDTO.setId(selectorDO.getId());
@@ -287,6 +291,7 @@ public class SelectorServiceImpl implements SelectorService {
         }
 
         SelectorDO selectorDO = SelectorDO.buildSelectorDO(selectorDTO);
+        validateAiModelRouting(selectorDO, before, true);
         if (Objects.equals(before.getNamespaceId(), selectorDO.getNamespaceId())) {
             aiPassthroughSelectorGuard.validate(selectorDO, before, selectorDTO.getSelectorConditions());
         }
@@ -335,6 +340,9 @@ public class SelectorServiceImpl implements SelectorService {
     public int updateSelective(final SelectorDO selectorDO) {
         registrationFencingGuard.assertSelectorWriteAllowed(selectorDO.getId());
         final SelectorDO before = selectorMapper.selectById(selectorDO.getId());
+        if (Objects.nonNull(selectorDO.getHandle())) {
+            validateAiModelRouting(selectorDO, before, true);
+        }
         aiPassthroughSelectorGuard.validate(selectorDO, before, null);
         final int updateCount = selectorMapper.updateSelective(selectorDO);
         if (updateCount > 0) {
@@ -352,6 +360,9 @@ public class SelectorServiceImpl implements SelectorService {
         final SelectorDO before = selectorMapper.selectByIdForUpdate(selectorDO.getId());
         if (Objects.isNull(before)) {
             return 0;
+        }
+        if (Objects.nonNull(selectorDO.getHandle())) {
+            validateAiModelRouting(selectorDO, before, false);
         }
         aiPassthroughSelectorGuard.validate(selectorDO, before, null);
         final int updateCount = selectorMapper.updateSelective(selectorDO);
@@ -810,8 +821,34 @@ public class SelectorServiceImpl implements SelectorService {
                 Collections.singletonList(selectorData)));
     }
 
+    private void validateAiModelRouting(final SelectorDO candidate, final SelectorDO previous, final boolean lockRevision) {
+        String pluginId = Objects.nonNull(previous) ? previous.getPluginId() : candidate.getPluginId();
+        PluginDO plugin = pluginMapper.selectById(pluginId);
+        if (Objects.isNull(plugin) || !PluginEnum.AI_PROXY.getName().equals(plugin.getName())) {
+            return;
+        }
+        SelectorDO current = lockRevision ? selectorMapper.selectByIdForUpdate(candidate.getId()) : previous;
+        if (lockRevision && Objects.isNull(current)) {
+            throw new ShenyuAdminException("The updated selector no longer exists");
+        }
+        validateAiPolicyRevision(candidate.getHandle(), Objects.isNull(current) ? null : current.getHandle());
+    }
+
+    private void validateAiPolicyRevision(final String candidate, final String previous) {
+        try {
+            AiModelRoutingPolicy next = AiModelRoutingPolicy.fromHandle(candidate);
+            AiModelRoutingPolicy active = AiModelRoutingPolicy.fromHandle(previous);
+            if (Objects.nonNull(active) && !active.equals(next) && (Objects.isNull(next) || next.revision() <= active.revision())) {
+                throw new ShenyuAdminException("Changing AI virtual models requires a newer policy revision");
+            }
+        } catch (IllegalArgumentException ex) {
+            throw new ShenyuAdminException("Invalid AI virtual-model policy");
+        }
+    }
+
     private int createForImport(final SelectorDTO selectorDTO, final List<SelectorData> importedSelectors) {
         SelectorDO selectorDO = SelectorDO.buildSelectorDO(selectorDTO);
+        validateAiModelRouting(selectorDO, null, false);
         aiPassthroughSelectorGuard.validate(selectorDO, selectorDO, selectorDTO.getSelectorConditions());
         final int selectorCount = selectorMapper.insertSelective(selectorDO);
         selectorDTO.setId(selectorDO.getId());

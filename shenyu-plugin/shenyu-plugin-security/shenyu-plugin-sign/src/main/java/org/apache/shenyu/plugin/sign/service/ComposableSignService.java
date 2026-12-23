@@ -114,7 +114,9 @@ public class ComposableSignService implements SignService {
                 .map(key -> SignAuthDataCache.getInstance().obtainAuthData(key))
                 .orElse(null);
 
-        VerifyResult result = verify(signParameters, appAuthData, signFunction);
+        String requestId = exchange.getRequest().getId();
+        String path = exchange.getRequest().getURI().getRawPath();
+        VerifyResult result = verify(signParameters, appAuthData, signFunction, requestId, path);
 
         if (result.isSuccess()) {
             handleExchange(exchange, appAuthData, shenyuContext);
@@ -125,50 +127,61 @@ public class ComposableSignService implements SignService {
 
     private VerifyResult verify(final SignParameters signParameters,
                                 final AppAuthData appAuthData,
-                                final BiFunction<String, SignParameters, String> signFunction) {
+                                final BiFunction<String, SignParameters, String> signFunction,
+                                final String requestId,
+                                final String path) {
 
         return VerifySupplier
-                .apply(() -> verifySignParameters(signParameters))
+                .apply(() -> verifySignParameters(signParameters, requestId, path))
                 .and(() -> verifyExpires(signParameters))
-                .and(() -> verifyAuthConfig(appAuthData, signParameters))
-                .and(() -> verifyPath(appAuthData, signParameters))
-                .and(() -> verifySign(appAuthData.getAppSecret(), signParameters, signFunction))
+                .and(() -> verifyAuthConfig(appAuthData, signParameters, requestId, path))
+                .and(() -> verifyPath(appAuthData, signParameters, requestId, path))
+                .and(() -> verifySign(appAuthData.getAppSecret(), signParameters, signFunction, requestId, path))
                 .verify();
 
     }
 
-    private VerifyResult verifyPath(final AppAuthData appAuthData, final SignParameters signParameters) {
+    private VerifyResult verifyPath(final AppAuthData appAuthData,
+                                    final SignParameters signParameters,
+                                    final String requestId,
+                                    final String path) {
         if (BooleanUtils.isNotTrue(appAuthData.getOpen())) {
             return VerifyResult.success();
         }
 
         List<AuthPathData> pathDataList = appAuthData.getPathDataList();
         if (CollectionUtils.isEmpty(pathDataList)) {
-            LOG.error("You have not configured the sign path:{}", signParameters.getAppKey());
+            logVerificationFailure("SIGN_PATH_NOT_CONFIGURED", requestId, path);
             return VerifyResult.fail(Constants.SIGN_PATH_NOT_EXIST);
         }
 
+        String requestPath = signParameters.getUri().getRawPath();
         boolean match = pathDataList.stream().filter(AuthPathData::getEnabled)
-                .anyMatch(e -> PathMatchUtils.match(e.getPath(), signParameters.getUri().getRawPath()));
+                .anyMatch(e -> PathMatchUtils.match(e.getPath(), requestPath));
         if (!match) {
-            LOG.error("You have not configured the sign path:{},{}", signParameters.getAppKey(), signParameters.getUri().getRawPath());
+            logVerificationFailure("SIGN_PATH_NOT_MATCHED", requestId, requestPath);
             return VerifyResult.fail(Constants.SIGN_PATH_NOT_EXIST);
         }
         return VerifyResult.success();
     }
 
-    private VerifyResult verifyAuthConfig(final AppAuthData appAuthData, final SignParameters signParameters) {
+    private VerifyResult verifyAuthConfig(final AppAuthData appAuthData,
+                                          final SignParameters signParameters,
+                                          final String requestId,
+                                          final String path) {
         if (Objects.isNull(appAuthData) || BooleanUtils.isFalse(appAuthData.getEnabled())) {
-            LOG.error("sign APP_KEY does not exist or has been disabled,{}", signParameters.getAppKey());
+            logVerificationFailure("SIGN_APP_KEY_UNAVAILABLE", requestId, path);
             return VerifyResult.fail(Constants.SIGN_APP_KEY_IS_NOT_EXIST);
         }
         return VerifyResult.success();
     }
 
-    private VerifyResult verifySignParameters(final SignParameters signParameters) {
+    private VerifyResult verifySignParameters(final SignParameters signParameters,
+                                              final String requestId,
+                                              final String path) {
 
         if (signParameters == SignParameters.VERSION_ERROR_PARAMETERS) {
-            LOG.error("sign version does not exist or is wrong");
+            logVerificationFailure("SIGN_VERSION_ERROR", requestId, path);
             return VerifyResult.fail(Constants.SIGN_VERSION_ERROR);
         }
 
@@ -178,7 +191,7 @@ public class ComposableSignService implements SignService {
         if (success) {
             return VerifyResult.success();
         }
-        LOG.error("sign parameters are incomplete,{}", signParameters);
+        logVerificationFailure("SIGN_PARAMS_INCOMPLETE", requestId, path);
         return VerifyResult.fail(Constants.SIGN_PARAMS_ERROR);
     }
 
@@ -200,23 +213,33 @@ public class ComposableSignService implements SignService {
 
     private VerifyResult verifySign(final String signKey,
                                     final SignParameters signParameters,
-                                    final BiFunction<String, SignParameters, String> signFunction) {
+                                    final BiFunction<String, SignParameters, String> signFunction,
+                                    final String requestId,
+                                    final String path) {
 
         final String sign;
         try {
             sign = signFunction.apply(signKey, signParameters);
         } catch (UnsupportedOperationException e) {
             // The algorithm is named by the request, so one that cannot run fails the verification like a wrong value.
-            LOG.error("the sign algorithm of the request is not supported:{}", signParameters.getSignAlg());
+            logVerificationFailure("SIGN_ALGORITHM_UNSUPPORTED", requestId, path);
             return VerifyResult.fail(Constants.SIGN_PARAMS_ERROR);
         }
 
         boolean result = signatureEquals(sign, signParameters.getSignature());
         if (!result) {
-            LOG.error("the SignUtils generated signature value is:{},the accepted value is:{}", sign, signParameters.getSignature());
+            logVerificationFailure("SIGNATURE_MISMATCH", requestId, path);
             return VerifyResult.fail(Constants.SIGN_VALUE_IS_ERROR);
         }
         return VerifyResult.success();
+    }
+
+    private static void logVerificationFailure(final String reason, final String requestId, final String path) {
+        LOG.error("Sign verification failed, plugin={}, reason={}, path={}, requestId={}",
+                PluginEnum.SIGN.getName(),
+                reason,
+                StringUtils.defaultIfBlank(path, "-"),
+                StringUtils.defaultIfBlank(requestId, "-"));
     }
 
     static boolean signatureEquals(final String expected, final String actual) {

@@ -56,6 +56,8 @@ public class AiProxyHandle {
      */
     private String apiKey;
 
+    private AiModelRoutingPolicy modelRouting;
+
     private String credentialRef;
 
     private String credentialVersion;
@@ -177,6 +179,9 @@ public class AiProxyHandle {
         if (!isPassthrough()) {
             throw new IllegalArgumentException("mode.unsupported");
         }
+        if (Objects.nonNull(modelRouting)) {
+            throw new IllegalArgumentException("mode.passthroughModelRouting");
+        }
         if (Objects.nonNull(credentialRef) || Objects.nonNull(credentialVersion)) {
             throw new IllegalArgumentException("mode.passthroughManagedCredential");
         }
@@ -246,6 +251,22 @@ public class AiProxyHandle {
         aiProxyHandle.setStream(false);
         aiProxyHandle.setFallbackConfig(new FallbackConfig());
         return aiProxyHandle;
+    }
+
+    /**
+     * Get the optional selector-scoped model routing policy.
+     * @return validated model routing policy
+     */
+    public AiModelRoutingPolicy getModelRouting() {
+        return modelRouting;
+    }
+
+    /**
+     * Set the selector-scoped model routing policy.
+     * @param modelRouting validated policy
+     */
+    public void setModelRouting(final AiModelRoutingPolicy modelRouting) {
+        this.modelRouting = modelRouting;
     }
 
     /**

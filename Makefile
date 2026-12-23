@@ -14,7 +14,9 @@
 # limitations under the License.
 
 SHENYU_HOME :=  "."
-VERSION ?= "2.7.1-SNAPSHOT"
+# Keep the image artifact version in step with the Maven project version.
+SHENYU_VERSION := $(shell awk '/<artifactId>shenyu<\/artifactId>/{seen=1} seen && /<version>/{gsub(/^[^<]*<version>|<\/version>.*$$/,""); print; exit}' pom.xml)
+VERSION ?= $(SHENYU_VERSION)
 
 REGISTRY ?= "docker.io"
 REPOSITORY_PREF ?= "apache/shenyu"

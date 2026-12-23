@@ -21,7 +21,9 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import io.kubernetes.client.util.generic.dynamic.DynamicKubernetesObject;
+import org.apache.shenyu.common.enums.PluginEnum;
 
+import java.util.List;
 import java.util.Objects;
 
 public final class GatewayApiConstants {
@@ -87,7 +89,17 @@ public final class GatewayApiConstants {
     /** The only listener protocol this controller serves. */
     public static final String PROTOCOL_HTTP = "HTTP";
 
+    /** Gateway status address type for an IP address. */
+    public static final String ADDRESS_TYPE_IP = "IPAddress";
+
+    /** Gateway status address type for a hostname. */
+    public static final String ADDRESS_TYPE_HOSTNAME = "Hostname";
+
     public static final String SHENYU_CONTROLLER_NAME = "gateway.shenyu.apache.org/shenyu-controller";
+
+    /** Plugins whose selectors and rules are generated from one HTTPRoute. */
+    public static final List<String> HTTP_ROUTE_PLUGIN_NAMES = List.of(
+            PluginEnum.DIVIDE.getName(), PluginEnum.REQUEST.getName(), PluginEnum.REDIRECT.getName());
 
     /** Wording shared by every Accepted=True message this controller writes; used to recognize ShenYu's own status payload on resources whose conditions carry no controllerName. */
     public static final String ACCEPTED_BY_SHENYU_MESSAGE = "accepted by the ShenYu controller";
