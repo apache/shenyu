@@ -96,6 +96,14 @@ shenyu:
   # Set to true to prefer lower sort values when multiple selectors or conditional rules match.
   # Equal sort values use condition specificity. Restart gateways with the same value on every replica.
   match-sort-first: false
+  ## Raw runtime configuration inspection (/actuator/pluginData, selectorData, ruleData,
+  ## metadata, ...). Disabled by default: the raw caches carry credentials and these
+  ## mappings bypass the plugin chain. The digest view (/actuator/pluginDigest,
+  ## selectorDigest, ruleDigest, metadataDigest, ...) is always available. See
+  ## docs/actuator-raw-data.md before enabling.
+  #  endpoint:
+  #    raw-data:
+  #      enabled: true
   selectorMatchCache:
     ## selector match cache
     cache:
