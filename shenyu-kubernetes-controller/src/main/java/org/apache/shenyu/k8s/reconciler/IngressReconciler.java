@@ -393,7 +393,7 @@ public class IngressReconciler implements Reconciler {
                 }
                 shenyuCacheRepository.deleteSelectorData(selector.getValue(), selectorId);
             }
-            IngressSelectorCache.getInstance().remove(namespace, name, pluginName);
+            IngressSelectorCache.getInstance().removeCleanedSelectors(namespace, name, pluginName, selectors);
         }
     }
 

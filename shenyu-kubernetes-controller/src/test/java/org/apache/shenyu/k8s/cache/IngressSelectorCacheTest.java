@@ -81,6 +81,19 @@ public final class IngressSelectorCacheTest {
     }
 
     @Test
+    public void testCleanupMatchesBothIdAndOwner() {
+        cache.put(TEST_NS, TEST_INGRESS, "divide", "route", null);
+        cache.put(TEST_NS, TEST_INGRESS, "divide", "path", "contextPath");
+        Map<String, String> snapshot = cache.getSelectorPlugins(TEST_NS, TEST_INGRESS, "divide");
+        assertEquals("divide", snapshot.get("route"));
+
+        cache.put(TEST_NS, TEST_INGRESS, "divide", "path", "divide");
+        cache.removeCleanedSelectors(TEST_NS, TEST_INGRESS, "divide", snapshot);
+
+        assertEquals(Map.of("path", "divide"), cache.getSelectorPlugins(TEST_NS, TEST_INGRESS, "divide"));
+    }
+
+    @Test
     public void testGeneratedIdsAreStrictlyIncreasing() {
         long selectorId = Long.parseLong(cache.generateSelectorId());
         long ruleId = Long.parseLong(cache.generateRuleId());

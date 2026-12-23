@@ -70,6 +70,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -77,6 +78,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -290,6 +292,42 @@ public final class IngressReconcilerTest {
 
     private SelectorData savedSelector(final PluginEnum plugin) {
         return savedSelectorData.stream().filter(selector -> plugin.getName().equals(selector.getPluginName())).findFirst().orElseThrow();
+    }
+
+    @Test
+    public void testCleanupPreservesSelectorRegisteredDuringDeletion() {
+        final Request request = new Request(NAMESPACE, INGRESS_NAME);
+        final String plugin = PluginEnum.DIVIDE.getName();
+        final IngressSelectorCache cache = IngressSelectorCache.getInstance();
+        mockIngress(shenyuAnnotations(new HashMap<>()), "/test", "Exact", null);
+        ingressReconciler.reconcile(request);
+        String oldId = savedSelector(PluginEnum.DIVIDE).getId();
+        doAnswer(invocation -> {
+            cache.put(NAMESPACE, INGRESS_NAME, plugin, "new-id", PluginEnum.CONTEXT_PATH.getName());
+            return null;
+        }).when(shenyuCacheRepository).deleteSelectorData(plugin, oldId);
+
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(null);
+        ingressReconciler.reconcile(request);
+
+        assertEquals(Map.of("new-id", PluginEnum.CONTEXT_PATH.getName()), cache.getSelectorPlugins(NAMESPACE, INGRESS_NAME, plugin));
+    }
+
+    @Test
+    public void testFailedCleanupKeepsSelectorForRetry() {
+        final Request request = new Request(NAMESPACE, INGRESS_NAME);
+        final String plugin = PluginEnum.DIVIDE.getName();
+        mockIngress(shenyuAnnotations(new HashMap<>()), "/test", "Exact", null);
+        ingressReconciler.reconcile(request);
+        String oldId = savedSelector(PluginEnum.DIVIDE).getId();
+        doThrow(new IllegalStateException("delete failed")).doNothing().when(shenyuCacheRepository).deleteSelectorData(plugin, oldId);
+
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(null);
+        assertThrows(IllegalStateException.class, () -> ingressReconciler.reconcile(request));
+        assertEquals(List.of(oldId), IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, plugin));
+
+        ingressReconciler.reconcile(request);
+        assertNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, plugin));
     }
 
     @Test
