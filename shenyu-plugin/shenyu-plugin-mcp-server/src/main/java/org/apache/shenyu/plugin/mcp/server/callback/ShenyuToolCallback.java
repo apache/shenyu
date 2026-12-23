@@ -35,7 +35,6 @@ import org.apache.shenyu.plugin.mcp.server.request.BodyWriterExchange;
 import org.apache.shenyu.plugin.mcp.server.request.ParameterFormatter;
 import org.apache.shenyu.plugin.mcp.server.request.RequestConfig;
 import org.apache.shenyu.plugin.mcp.server.request.RequestConfigHelper;
-import org.apache.shenyu.plugin.mcp.server.response.ShenyuMcpResponseDecorator;
 import org.apache.shenyu.plugin.mcp.server.response.NonCommittingMcpResponseDecorator;
 import org.apache.shenyu.plugin.mcp.server.session.McpSessionHelper;
 import org.slf4j.Logger;
@@ -94,11 +93,6 @@ public class ShenyuToolCallback implements ToolCallback {
      * MCP session ID attribute key.
      */
     private static final String MCP_SESSION_ID_ATTR = "MCP_TOOL_SESSION_ID";
-
-    /**
-     * Streamable HTTP protocol path indicator.
-     */
-    private static final String STREAMABLE_HTTP_PATH = "/streamablehttp";
 
     /**
      * Prefix used by McpSessionHelper for SDK compatibility failures.
@@ -625,13 +619,13 @@ public class ShenyuToolCallback implements ToolCallback {
     }
 
     /**
-     * Creates appropriate response decorator based on protocol type.
+     * Creates a non-committing response decorator for capturing MCP tool call results.
      *
      * @param originExchange the original exchange
      * @param sessionId      the session identifier
      * @param responseFuture the response future
      * @param configStr      the configuration string (for response template)
-     * @return the appropriate response decorator
+     * @return the non-committing response decorator
      */
     private ServerHttpResponseDecorator createResponseDecorator(final ServerWebExchange originExchange,
                                                                 final String sessionId,
@@ -640,16 +634,9 @@ public class ShenyuToolCallback implements ToolCallback {
 
         final RequestConfigHelper configHelper = new RequestConfigHelper(configStr);
         final JsonObject responseTemplate = configHelper.getResponseTemplate();
-
-        if (isStreamableHttpProtocol(originExchange)) {
-            LOG.debug("Using non-committing decorator for Streamable HTTP protocol, session: {}", sessionId);
-            return new NonCommittingMcpResponseDecorator(
-                    originExchange.getResponse(), sessionId, responseFuture, responseTemplate);
-        } else {
-            LOG.debug("Using standard decorator for SSE protocol, session: {}", sessionId);
-            return new ShenyuMcpResponseDecorator(
-                    originExchange.getResponse(), sessionId, responseFuture, responseTemplate);
-        }
+        LOG.debug("Using non-committing MCP response decorator for session: {}", sessionId);
+        return new NonCommittingMcpResponseDecorator(
+                originExchange.getResponse(), sessionId, responseFuture, responseTemplate);
     }
 
     /**
@@ -752,19 +739,6 @@ public class ShenyuToolCallback implements ToolCallback {
             shenyuContext.setRpcType(metaData.getRpcType());
             LOG.debug("Applied metadata for path: {}", decoratedPath);
         }
-    }
-
-    /**
-     * Checks if the protocol is Streamable HTTP based on URI path.
-     *
-     * @param exchange the server web exchange
-     * @return true if Streamable HTTP protocol is detected
-     */
-    private boolean isStreamableHttpProtocol(final ServerWebExchange exchange) {
-        final String uri = exchange.getRequest().getURI().getRawPath();
-        final boolean isStreamable = uri.contains(STREAMABLE_HTTP_PATH) || uri.endsWith(STREAMABLE_HTTP_PATH);
-        LOG.debug("Protocol detection - URI: {}, isStreamableHttp: {}", uri, isStreamable);
-        return isStreamable;
     }
 
     /**

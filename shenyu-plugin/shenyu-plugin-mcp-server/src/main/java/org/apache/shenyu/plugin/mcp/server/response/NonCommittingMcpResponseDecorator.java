@@ -17,29 +17,39 @@
 
 package org.apache.shenyu.plugin.mcp.server.response;
 
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.ResponseCookie;
 import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.http.server.reactive.ServerHttpResponseDecorator;
+import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.util.MultiValueMap;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.CompletableFuture;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /**
- * Non-committing MCP response decorator for Streamable HTTP protocol.
- * Intercepts response data without writing to the original response, avoiding premature
- * response commitment issues. Used for capturing response data for processing and transformation
- * before final output.
+ * Non-committing MCP response decorator for MCP server tool call execution.
+ * Intercepts response body, headers, status code, cookies, and commit callbacks without
+ * mutating or committing the original response, avoiding premature response commitment
+ * for both SSE and Streamable HTTP transports. Used for capturing response data for
+ * processing and transformation before delivering the tool call result.
  *
  * @see org.apache.shenyu.plugin.mcp.server.response.ShenyuMcpResponseDecorator
  * @since 2.7.0.2
@@ -54,6 +64,20 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
     private static final String PLACEHOLDER_PREFIX = "${";
 
     private static final String PLACEHOLDER_SUFFIX = "}";
+
+    private static final String CONTENT_TEMPLATE_KEY = "content";
+
+    private static final String BODY_TEMPLATE_KEY = "body";
+
+    private static final String BODY_ALL_PLACEHOLDER = "{{.}}";
+
+    private static final String BODY_FIELD_PREFIX = "{{.";
+
+    private static final String BODY_FIELD_SUFFIX = "}}";
+
+    private static final int BODY_FIELD_PREFIX_LENGTH = BODY_FIELD_PREFIX.length();
+
+    private static final int BODY_FIELD_SUFFIX_LENGTH = BODY_FIELD_SUFFIX.length();
 
     /**
      * Upper bound, in bytes, of the captured backend response for a single MCP tool result.
@@ -75,6 +99,14 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
      * sequences that span chunk boundaries are decoded correctly exactly once at completion.
      */
     private final ByteArrayOutputStream body = new ByteArrayOutputStream();
+
+    private final HttpHeaders isolatedHeaders = new HttpHeaders();
+
+    private final MultiValueMap<String, ResponseCookie> isolatedCookies = new LinkedMultiValueMap<>();
+
+    private final AtomicBoolean committed = new AtomicBoolean(false);
+
+    private volatile HttpStatusCode statusCode;
 
     /**
      * Set when the accumulated response exceeds {@link #MAX_CAPTURE_BYTES}; further chunks are
@@ -126,6 +158,65 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
                 .then()
                 .doOnSuccess(aVoid -> LOG.debug("Successfully completed writeAndFlushWith for session: {}", sessionId))
                 .doOnError(error -> handleProcessingError("writeAndFlushWith", error));
+    }
+
+    @Override
+    public HttpHeaders getHeaders() {
+        return isolatedHeaders;
+    }
+
+    @Override
+    public MultiValueMap<String, ResponseCookie> getCookies() {
+        return isolatedCookies;
+    }
+
+    @Override
+    public void addCookie(final ResponseCookie cookie) {
+        if (Objects.nonNull(cookie) && !committed.get()) {
+            isolatedCookies.add(cookie.getName(), cookie);
+        }
+    }
+
+    @Override
+    public boolean setStatusCode(final HttpStatusCode status) {
+        if (committed.get()) {
+            return false;
+        }
+        this.statusCode = status;
+        return true;
+    }
+
+    @Override
+    public HttpStatusCode getStatusCode() {
+        return statusCode;
+    }
+
+    @Override
+    @Deprecated
+    @SuppressWarnings("deprecation")
+    public boolean setRawStatusCode(final Integer value) {
+        if (committed.get()) {
+            return false;
+        }
+        this.statusCode = Objects.nonNull(value) ? HttpStatusCode.valueOf(value) : null;
+        return true;
+    }
+
+    @Override
+    @Deprecated
+    @SuppressWarnings("deprecation")
+    public Integer getRawStatusCode() {
+        return Objects.nonNull(statusCode) ? statusCode.value() : null;
+    }
+
+    @Override
+    public void beforeCommit(final Supplier<? extends Mono<Void>> action) {
+        // Non-committing: ignore commit hooks so the caller response stays untouched.
+    }
+
+    @Override
+    public boolean isCommitted() {
+        return committed.get();
     }
 
     @Override
@@ -182,6 +273,7 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
      * exceptionally with a deterministic error instead of returning a truncated result.
      */
     private void finishResponse() {
+        committed.compareAndSet(false, true);
         if (responseFuture.isDone()) {
             return;
         }
@@ -236,6 +328,9 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
             if (Objects.isNull(responseTemplate) || responseTemplate.size() == 0) {
                 return responseBody;
             }
+            if (responseTemplate.has(BODY_TEMPLATE_KEY) && !responseTemplate.has(CONTENT_TEMPLATE_KEY)) {
+                return applyBodyTemplate(responseBody);
+            }
 
             // Attempt to parse response as JSON for template processing
             final JsonObject responseJson = parseResponseAsJson(responseBody);
@@ -277,16 +372,46 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
     private String applyResponseTemplate(final JsonObject responseJson) {
         final JsonObject processedResponse = new JsonObject();
 
-        if (responseTemplate.has("content")) {
-            final JsonObject contentTemplate = responseTemplate.getAsJsonObject("content");
+        if (responseTemplate.has(CONTENT_TEMPLATE_KEY)) {
+            final JsonObject contentTemplate = responseTemplate.getAsJsonObject(CONTENT_TEMPLATE_KEY);
             final JsonObject content = buildContentFromTemplate(contentTemplate, responseJson);
-            processedResponse.add("content", content);
+            processedResponse.add(CONTENT_TEMPLATE_KEY, content);
         } else {
             // If no specific template structure, return original response
             return GsonUtils.getInstance().toJson(responseJson);
         }
 
         return GsonUtils.getInstance().toJson(processedResponse);
+    }
+
+    /**
+     * Applies body template transformations supporting {@code {{.}}} and {@code {{.field}}}.
+     *
+     * @param responseBody the raw response body
+     * @return the transformed response body or original body on fallback
+     */
+    private String applyBodyTemplate(final String responseBody) {
+        final JsonElement bodyTemplate = responseTemplate.get(BODY_TEMPLATE_KEY);
+        if (Objects.isNull(bodyTemplate) || !bodyTemplate.isJsonPrimitive()) {
+            return responseBody;
+        }
+        final String template = bodyTemplate.getAsString();
+        if (BODY_ALL_PLACEHOLDER.equals(template)) {
+            return responseBody;
+        }
+        if (!template.startsWith(BODY_FIELD_PREFIX) || !template.endsWith(BODY_FIELD_SUFFIX)) {
+            return responseBody;
+        }
+        final String field = template.substring(
+                BODY_FIELD_PREFIX_LENGTH, template.length() - BODY_FIELD_SUFFIX_LENGTH).trim();
+        if (field.isEmpty()) {
+            return responseBody;
+        }
+        final JsonElement parsed = JsonParser.parseString(responseBody);
+        if (parsed.isJsonObject() && parsed.getAsJsonObject().has(field)) {
+            return parsed.getAsJsonObject().get(field).toString();
+        }
+        return responseBody;
     }
 
     /**

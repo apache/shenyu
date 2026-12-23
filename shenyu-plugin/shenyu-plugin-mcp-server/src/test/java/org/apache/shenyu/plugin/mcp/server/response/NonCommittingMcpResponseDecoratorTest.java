@@ -29,6 +29,8 @@ import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.core.io.buffer.NettyDataBuffer;
 import org.springframework.core.io.buffer.NettyDataBufferFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseCookie;
 import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.mock.http.server.reactive.MockServerHttpResponse;
 import reactor.core.publisher.Flux;
@@ -40,6 +42,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
@@ -209,6 +213,58 @@ public final class NonCommittingMcpResponseDecoratorTest {
         assertTrue(future.isCompletedExceptionally());
         // The over-limit buffer must still be released.
         assertEquals(0, buffer.getNativeBuffer().refCnt());
+    }
+
+    @Test
+    void testResponseMetadataIsolatedFromDelegate() throws Exception {
+        final MockServerHttpResponse realDelegate = new MockServerHttpResponse();
+        final CompletableFuture<String> future = new CompletableFuture<>();
+        final NonCommittingMcpResponseDecorator decorator =
+                new NonCommittingMcpResponseDecorator(realDelegate, "session-iso", future, null);
+
+        assertTrue(decorator.setStatusCode(HttpStatus.I_AM_A_TEAPOT));
+        decorator.getHeaders().add("X-Backend-Header", "backend-val");
+        decorator.getHeaders().setContentLength(999L);
+        decorator.addCookie(ResponseCookie.from("sid", "abc").build());
+        decorator.beforeCommit(() -> Mono.error(new AssertionError("beforeCommit must not run on caller response")));
+
+        decorator.writeWith(Mono.just(buffer("{\"ok\":true}"))).block();
+
+        assertTrue(decorator.isCommitted());
+        assertFalse(realDelegate.isCommitted());
+        assertNull(realDelegate.getStatusCode());
+        assertTrue(realDelegate.getHeaders().isEmpty());
+        assertTrue(realDelegate.getCookies().isEmpty());
+        assertEquals(HttpStatus.I_AM_A_TEAPOT, decorator.getStatusCode());
+        assertEquals("backend-val", decorator.getHeaders().getFirst("X-Backend-Header"));
+        assertEquals("abc", decorator.getCookies().getFirst("sid").getValue());
+        assertEquals("{\"ok\":true}", future.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void testWriteWithAppliesBodyAllTemplate() throws Exception {
+        final JsonObject template = new JsonObject();
+        template.addProperty("body", "{{.}}");
+        final CompletableFuture<String> future = new CompletableFuture<>();
+        final NonCommittingMcpResponseDecorator decorator =
+                new NonCommittingMcpResponseDecorator(delegate, "session-body-all", future, template);
+
+        decorator.writeWith(Mono.just(buffer("plain text payload"))).block();
+
+        assertEquals("plain text payload", future.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void testWriteWithAppliesBodyFieldTemplate() throws Exception {
+        final JsonObject template = new JsonObject();
+        template.addProperty("body", "{{.message}}");
+        final CompletableFuture<String> future = new CompletableFuture<>();
+        final NonCommittingMcpResponseDecorator decorator =
+                new NonCommittingMcpResponseDecorator(delegate, "session-body-field", future, template);
+
+        decorator.writeWith(Mono.just(buffer("{\"message\":\"hello\",\"ignored\":1}"))).block();
+
+        assertEquals("\"hello\"", future.get(5, TimeUnit.SECONDS));
     }
 
     private DataBuffer buffer(final String content) {

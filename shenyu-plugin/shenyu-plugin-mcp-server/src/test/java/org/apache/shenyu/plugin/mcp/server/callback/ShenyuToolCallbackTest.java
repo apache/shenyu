@@ -27,6 +27,7 @@ import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.mcp.server.definition.ShenyuToolDefinition;
 import org.apache.shenyu.plugin.mcp.server.holder.ShenyuMcpExchangeHolder;
+import org.apache.shenyu.plugin.mcp.server.response.NonCommittingMcpResponseDecorator;
 import org.apache.shenyu.plugin.mcp.server.session.McpSessionHelper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,6 +40,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
@@ -52,12 +54,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -489,5 +493,32 @@ class ShenyuToolCallbackTest {
         } finally {
             DataBufferUtils.release(buffer);
         }
+    }
+
+    @Test
+    void testBuildDecoratedExchangeUsesNonCommittingDecoratorForSsePath() throws Exception {
+        final ShenyuToolCallback callback = new ShenyuToolCallback(toolDefinition);
+        final MockServerWebExchange originExchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("http://gateway.example:9195/mcp/message?sessionId=s1").build());
+        final CompletableFuture<String> responseFuture = new CompletableFuture<>();
+        final String config = "{\"requestTemplate\":{\"url\":\"/echo\",\"method\":\"GET\"}}";
+
+        final ServerWebExchange decoratedExchange = ReflectionTestUtils.invokeMethod(
+                callback, "buildDecoratedExchange", originExchange,
+                responseFuture, "s1", config, "{}");
+
+        assertNotNull(decoratedExchange);
+        assertInstanceOf(NonCommittingMcpResponseDecorator.class, decoratedExchange.getResponse());
+
+        decoratedExchange.getResponse().setStatusCode(HttpStatus.ACCEPTED);
+        decoratedExchange.getResponse().getHeaders().add("X-Backend", "1");
+        decoratedExchange.getResponse().beforeCommit(() -> Mono.error(new AssertionError("must not commit origin")));
+        decoratedExchange.getResponse().writeWith(Mono.just(decoratedExchange.getResponse().bufferFactory()
+                .wrap("{\"ok\":true}".getBytes(StandardCharsets.UTF_8)))).block();
+
+        assertFalse(originExchange.getResponse().isCommitted());
+        assertNull(originExchange.getResponse().getStatusCode());
+        assertTrue(originExchange.getResponse().getHeaders().isEmpty());
+        assertEquals("{\"ok\":true}", responseFuture.get(5, TimeUnit.SECONDS));
     }
 }
