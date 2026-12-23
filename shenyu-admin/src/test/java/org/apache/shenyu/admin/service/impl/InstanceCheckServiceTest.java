@@ -1191,6 +1191,55 @@ public final class InstanceCheckServiceTest {
     }
 
     @Test
+    void testHeartbeatOfRetiredSessionDoesNotKeepActiveOneOnline() {
+        Clock clock = mock(Clock.class);
+        InstanceCheckService service = new InstanceCheckService(instanceInfoService, registrationFencingGuard, instanceRetentionProperties, clock);
+        when(clock.millis()).thenReturn(1_000L);
+        service.handleBeatInfo(beat("boot-a", 1_000L, "{\"from\":\"a\"}"));
+        when(clock.millis()).thenReturn(2_000L);
+        service.handleBeatInfo(beat("boot-b", 2_000L, "{\"from\":\"b\"}"));
+        // boot-b dies here; a delayed heartbeat of boot-a arrives 13 s later
+        when(clock.millis()).thenReturn(15_000L);
+        service.handleBeatInfo(beat("boot-a", 1_500L, "{\"from\":\"a\"}"));
+        when(clock.millis()).thenReturn(25_000L);
+        ReflectionTestUtils.invokeMethod(service, "doCheck");
+
+        InstanceInfoVO actual = service.getInstanceHealthBeatInfo(beat("boot-b", 0L, ""));
+        assertEquals("boot-b OFFLINE {\"from\":\"b\"}",
+                actual.getBootId() + " " + InstanceStatusEnum.getNameByCode(actual.getInstanceState()).toUpperCase() + " " + actual.getInstanceInfo());
+    }
+
+    @Test
+    void testRunningSessionBecomesActiveAgainAfterLateHeartbeatOfOlderOne() {
+        Clock clock = mock(Clock.class);
+        InstanceCheckService service = new InstanceCheckService(instanceInfoService, registrationFencingGuard, instanceRetentionProperties, clock);
+        // Admin has just restarted: it sees the running boot-b first, then a late heartbeat of boot-a
+        when(clock.millis()).thenReturn(10_000L);
+        service.handleBeatInfo(beat("boot-b", 10_000L, "{\"from\":\"b\"}"));
+        when(clock.millis()).thenReturn(11_000L);
+        service.handleBeatInfo(beat("boot-a", 1_000L, "{\"from\":\"a\"}"));
+        // only boot-b is running, for the next five minutes
+        for (long time = 15_000L; time <= 310_000L; time += 5_000L) {
+            when(clock.millis()).thenReturn(time);
+            service.handleBeatInfo(beat("boot-b", time, "{\"from\":\"b\"}"));
+            ReflectionTestUtils.invokeMethod(service, "doCheck");
+        }
+
+        InstanceInfoVO actual = service.getInstanceHealthBeatInfo(beat("boot-b", 0L, ""));
+        assertEquals("boot-b ONLINE 310000",
+                actual.getBootId() + " " + InstanceStatusEnum.getNameByCode(actual.getInstanceState()).toUpperCase() + " " + actual.getObservationTime());
+    }
+
+    private InstanceBeatInfoDTO beat(final String bootId, final long observationTime, final String info) {
+        InstanceBeatInfoDTO dto = buildDTO("127.0.0.1", "8080", "http", "ns");
+        dto.setBootId(bootId);
+        dto.setObservationTime(observationTime);
+        dto.setReadinessStatus(ReadinessStatusEnum.READY.getName());
+        dto.setInstanceInfo(info);
+        return dto;
+    }
+
+    @Test
     void testReadinessSeparatedFromLiveness() {
         InstanceBeatInfoDTO dto = buildDTO("127.0.0.1", "8080", "http", "ns");
         dto.setBootId("boot-readiness-test");

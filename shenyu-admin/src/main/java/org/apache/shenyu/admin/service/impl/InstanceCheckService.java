@@ -227,6 +227,14 @@ public class InstanceCheckService {
         instanceHealthBeatInfo.compute(instanceKey, (key, existing) -> {
             long heartbeatTime = clock.millis();
             if (Objects.nonNull(existing)) {
+                if (isRetiredBootSession(existing, instanceBeatInfoDTO, key)
+                        && heartbeatTime - existing.getLastHeartBeatTime() <= instanceHeartBeatTimeOut) {
+                    // A delayed heartbeat of a replaced process must not keep the active session
+                    // alive or overwrite its instance data while the active session is healthy.
+                    LOG.warn("ignored heartbeat from retired boot session for instance: {}, bootId: {}, active bootId: {}",
+                            key, instanceBeatInfoDTO.getBootId(), existing.getBootId());
+                    return existing;
+                }
                 existing.setLastHeartBeatTime(heartbeatTime);
                 if (!isStaleOrOutOfOrder(existing, instanceBeatInfoDTO, key)) {
                     updateInstanceReadinessTelemetry(existing, instanceBeatInfoDTO, heartbeatTime);
@@ -239,6 +247,17 @@ public class InstanceCheckService {
             return createNewInstanceInfoVO(instanceBeatInfoDTO, heartbeatTime);
         });
         return true;
+    }
+
+    private boolean isRetiredBootSession(final InstanceInfoVO current, final InstanceBeatInfoDTO incoming, final String instanceKey) {
+        String currentBootId = current.getBootId();
+        String incomingBootId = incoming.getBootId();
+        if (StringUtils.isBlank(currentBootId) || StringUtils.isBlank(incomingBootId)
+                || Objects.equals(currentBootId, incomingBootId)) {
+            return false;
+        }
+        Deque<String> retired = retiredBootIds.get(instanceKey);
+        return Objects.nonNull(retired) && retired.contains(incomingBootId);
     }
 
     private boolean isStaleOrOutOfOrder(final InstanceInfoVO current, final InstanceBeatInfoDTO incoming, final String instanceKey) {
@@ -256,19 +275,20 @@ public class InstanceCheckService {
 
         if (!Objects.equals(incomingBootId, currentBootId)) {
             Deque<String> retired = retiredBootIds.computeIfAbsent(instanceKey, key -> new ArrayDeque<>());
-            if (retired.contains(incomingBootId)) {
-                // A delayed heartbeat from a boot session that was already replaced must not
-                // make the retired process the active one again (review of #9315).
-                LOG.warn("ignored heartbeat from retired boot session for instance: {}, bootId: {}, active bootId: {}",
-                        instanceKey, incomingBootId, currentBootId);
-                return true;
+            if (retired.remove(incomingBootId)) {
+                // The active session has missed the heartbeat timeout, so the retired session may
+                // take over again; for example after an Admin restart saw a late older boot first.
+                LOG.info("reactivated retired boot session for instance: {}, old bootId: {}, new bootId: {}",
+                        instanceKey, currentBootId, incomingBootId);
+            } else {
+                LOG.info("detected process restart for instance: {}, old bootId: {}, new bootId: {}",
+                        instanceKey, currentBootId, incomingBootId);
             }
+            retired.remove(currentBootId);
             retired.addFirst(currentBootId);
             while (retired.size() > MAX_RETIRED_BOOT_IDS) {
                 retired.removeLast();
             }
-            LOG.info("detected process restart for instance: {}, old bootId: {}, new bootId: {}",
-                    instanceKey, currentBootId, incomingBootId);
             current.setBootId(incomingBootId);
             current.setInstanceState(InstanceStatusEnum.ONLINE.getCode());
             return false;
