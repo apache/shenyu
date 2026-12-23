@@ -64,6 +64,7 @@ import org.apache.shenyu.admin.validation.validator.DivideProfileValidator;
 import org.apache.shenyu.common.config.contract.ConfigurationContractRegistry;
 import org.apache.shenyu.common.config.contract.ConfigurationScope;
 import org.apache.shenyu.common.config.contract.ConfigurationValidation;
+import org.apache.shenyu.common.config.contract.ConfigurationValidationException;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.RuleData;
@@ -312,6 +313,7 @@ public class RuleServiceImpl implements RuleService {
         if (Objects.isNull(plugin) || !PluginEnum.DIVIDE.getName().equals(plugin.getName())) {
             return;
         }
+        validateRegisteredHandle(plugin.getName(), handle);
         validateDivideHandle(selector, handle, () -> divideProfiles.lockConfiguration(selector));
     }
 
@@ -539,6 +541,7 @@ public class RuleServiceImpl implements RuleService {
         final SelectorDO selector = selectorMapper.selectById(ruleDTO.getSelectorId());
         final PluginDO plugin = findRulePlugin(selector);
         if (PluginEnum.DIVIDE.getName().equals(plugin.getName())) {
+            validateRegisteredHandle(plugin.getName(), ruleDTO.getHandle());
             validateDivideHandle(selector, ruleDTO.getHandle(), () -> divideProfiles.lockConfiguration(selector));
         } else {
             validateOtherPluginHandle(plugin, ruleDTO.getHandle());
@@ -562,17 +565,13 @@ public class RuleServiceImpl implements RuleService {
 
     private void validateOtherPluginHandle(final PluginDO plugin, final String handle) {
         RuleImportValidator.validateRuleHandle(plugin, handle);
-        validateRegisteredHandle(plugin, handle);
+        validateRegisteredHandle(plugin.getName(), handle);
     }
 
-    private void validateRegisteredHandle(final PluginDO plugin, final String handle) {
-        if (PluginEnum.REWRITE.getName().equals(plugin.getName())) {
-            return;
-        }
-        ConfigurationValidation validation = ConfigurationContractRegistry.shared().validate(plugin.getName(), ConfigurationScope.RULE, "1", handle);
+    private void validateRegisteredHandle(final String plugin, final String handle) {
+        ConfigurationValidation validation = ConfigurationContractRegistry.shared().validate(plugin, ConfigurationScope.RULE, "1", handle);
         if (validation.status() == ConfigurationValidation.Status.INVALID) {
-            throw new ShenyuAdminException("Invalid rule configuration: " + plugin.getName() + " " + validation.violations().get(0).path()
-                    + " " + validation.violations().get(0).code());
+            throw new ShenyuAdminException(new ConfigurationValidationException(validation).getMessage());
         }
     }
 

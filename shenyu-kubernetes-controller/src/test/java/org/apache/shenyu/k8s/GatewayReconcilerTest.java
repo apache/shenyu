@@ -29,6 +29,7 @@ import io.kubernetes.client.openapi.ApiClient;
 import io.kubernetes.client.openapi.ApiException;
 import io.kubernetes.client.util.generic.dynamic.DynamicKubernetesObject;
 import org.apache.shenyu.k8s.cache.GatewayRouteCache;
+import org.apache.shenyu.k8s.common.GatewayApiOptions;
 import org.apache.shenyu.k8s.reconciler.GatewayReconciler;
 import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
 import org.junit.jupiter.api.Assertions;
@@ -269,6 +270,122 @@ public final class GatewayReconcilerTest {
                 Assertions.assertEquals(0, attached, "unrelated listener must not count the route");
             }
         }
+    }
+
+    /** A listener on a mapped port is accepted/programmed and configured addresses are published with their types. */
+    @Test
+    public void testMappedListenerPortIsAcceptedAndAddressesPublished() throws Exception {
+        DynamicKubernetesObject gateway = buildGateway("mockedNamespace", "shenyu-gateway", "shenyu");
+        gateway.getRaw().getAsJsonObject("spec").getAsJsonArray("listeners")
+                .get(0).getAsJsonObject().addProperty("port", 80);
+        ArgumentCaptor<Object> bodyCaptor = ArgumentCaptor.forClass(Object.class);
+        GatewayReconciler reconciler = reconcilerFor(gateway, bodyCaptor,
+                new GatewayApiOptions(9195, Set.of(80), List.of("localhost", "10.0.0.1")));
+
+        Result result = reconciler.reconcile(new Request("mockedNamespace", "shenyu-gateway"));
+
+        Assertions.assertEquals(new Result(false), result);
+        JsonObject status = ((JsonObject) bodyCaptor.getValue()).getAsJsonObject("status");
+        assertCondition(status.getAsJsonArray("conditions"), "Programmed", "True", "Programmed");
+        JsonObject listenerStatus = status.getAsJsonArray("listeners").get(0).getAsJsonObject();
+        assertCondition(listenerStatus.getAsJsonArray("conditions"), "Accepted", "True", "Accepted");
+        assertCondition(listenerStatus.getAsJsonArray("conditions"), "Programmed", "True", "Programmed");
+        JsonArray addresses = status.getAsJsonArray("addresses");
+        Assertions.assertEquals(2, addresses.size());
+        Assertions.assertEquals("Hostname", addresses.get(0).getAsJsonObject().get("type").getAsString());
+        Assertions.assertEquals("localhost", addresses.get(0).getAsJsonObject().get("value").getAsString());
+        Assertions.assertEquals("IPAddress", addresses.get(1).getAsJsonObject().get("type").getAsString());
+        Assertions.assertEquals("10.0.0.1", addresses.get(1).getAsJsonObject().get("value").getAsString());
+    }
+
+    /** A listener on a port that is neither served nor mapped keeps PortUnavailable. */
+    @Test
+    public void testUnmappedListenerPortIsPortUnavailable() throws Exception {
+        DynamicKubernetesObject gateway = buildGateway("mockedNamespace", "shenyu-gateway", "shenyu");
+        gateway.getRaw().getAsJsonObject("spec").getAsJsonArray("listeners")
+                .get(0).getAsJsonObject().addProperty("port", 8080);
+        ArgumentCaptor<Object> bodyCaptor = ArgumentCaptor.forClass(Object.class);
+        GatewayReconciler reconciler = reconcilerFor(gateway, bodyCaptor,
+                new GatewayApiOptions(9195, Set.of(80), List.of()));
+
+        Result result = reconciler.reconcile(new Request("mockedNamespace", "shenyu-gateway"));
+
+        Assertions.assertEquals(new Result(false), result);
+        JsonObject status = ((JsonObject) bodyCaptor.getValue()).getAsJsonObject("status");
+        assertCondition(status.getAsJsonArray("conditions"), "Programmed", "False", "ListenersNotValid");
+        JsonObject listenerStatus = status.getAsJsonArray("listeners").get(0).getAsJsonObject();
+        assertCondition(listenerStatus.getAsJsonArray("conditions"), "Accepted", "False", "PortUnavailable");
+        Assertions.assertTrue(status.getAsJsonArray("addresses").isEmpty());
+    }
+
+    /** When status already carries the configured address, a steady-state reconcile patches nothing. */
+    @Test
+    public void testPublishedAddressesKeepSteadyStatePatchFree() throws Exception {
+        DynamicKubernetesObject gateway = buildGateway("mockedNamespace", "shenyu-gateway", "shenyu");
+        gateway.getRaw().getAsJsonObject("spec").getAsJsonArray("listeners")
+                .get(0).getAsJsonObject().addProperty("port", 80);
+        JsonObject status = new JsonObject();
+        status.add("conditions", buildConditions("True", "True"));
+        JsonObject listenerStatus = new JsonObject();
+        listenerStatus.addProperty("name", "http");
+        listenerStatus.addProperty("attachedRoutes", 0);
+        listenerStatus.add("conditions", buildConditions("True", "True"));
+        JsonArray listeners = new JsonArray();
+        listeners.add(listenerStatus);
+        status.add("listeners", listeners);
+        JsonObject address = new JsonObject();
+        address.addProperty("type", "Hostname");
+        address.addProperty("value", "localhost");
+        JsonArray addresses = new JsonArray();
+        addresses.add(address);
+        status.add("addresses", addresses);
+        gateway.getRaw().add("status", status);
+
+        ApiClient apiClient = mockApiClientWithStatusPatch();
+        GatewayReconciler reconciler = reconcilerFor(gateway, apiClient,
+                new GatewayApiOptions(9195, Set.of(80), List.of("localhost")));
+
+        Result result = reconciler.reconcile(new Request("mockedNamespace", "shenyu-gateway"));
+
+        Assertions.assertEquals(new Result(false), result);
+        verify(apiClient, never()).execute(any(okhttp3.Call.class));
+    }
+
+    private GatewayReconciler reconcilerFor(final DynamicKubernetesObject gateway,
+                                             final ArgumentCaptor<Object> bodyCaptor,
+                                             final GatewayApiOptions options) throws Exception {
+        ApiClient apiClient = mock(ApiClient.class);
+        when(apiClient.getAuthentications()).thenReturn(Map.of());
+        when(apiClient.buildCall(any(), any(), any(), any(), bodyCaptor.capture(), any(), any(), any(), any(), any()))
+                .thenReturn(mock(okhttp3.Call.class));
+        return reconcilerFor(gateway, apiClient, options);
+    }
+
+    private GatewayReconciler reconcilerFor(final DynamicKubernetesObject gateway,
+                                             final ApiClient apiClient,
+                                             final GatewayApiOptions options) {
+        Indexer<DynamicKubernetesObject> gatewayIndexer = mock(Indexer.class);
+        when(gatewayIndexer.getByKey("mockedNamespace/shenyu-gateway")).thenReturn(gateway);
+        SharedIndexInformer<DynamicKubernetesObject> gatewayInformer = mock(SharedIndexInformer.class);
+        when(gatewayInformer.getIndexer()).thenReturn(gatewayIndexer);
+        SharedIndexInformer<DynamicKubernetesObject> httpRouteInformer = mock(SharedIndexInformer.class);
+        when(httpRouteInformer.getIndexer()).thenReturn(mock(Indexer.class));
+        return new GatewayReconciler(gatewayInformer, mockGatewayClassInformer(), httpRouteInformer,
+                mock(ShenyuCacheRepository.class), mock(RateLimitingQueue.class), mock(RateLimitingQueue.class),
+                apiClient, options);
+    }
+
+    private void assertCondition(final JsonArray conditions, final String type,
+                                 final String status, final String reason) {
+        for (JsonElement element : conditions) {
+            JsonObject condition = element.getAsJsonObject();
+            if (type.equals(condition.get("type").getAsString())) {
+                Assertions.assertEquals(status, condition.get("status").getAsString());
+                Assertions.assertEquals(reason, condition.get("reason").getAsString());
+                return;
+            }
+        }
+        Assertions.fail("Missing condition " + type);
     }
 
     private JsonArray buildConditions(final String acceptedStatus, final String programmedStatus) {

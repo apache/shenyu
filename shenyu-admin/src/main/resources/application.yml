@@ -287,6 +287,15 @@ shenyu:
       scale-down-stabilization-ms: 300000
       startup-grace-ms: 120000
       max-metric-staleness-ms: 60000
+      # Opt-in dynamic scale-down guard (default false): gateway /metrics exports
+      # shenyu_gateway_streams_active with only the protocol label; Prometheus Kubernetes SD/relabeling
+      # must attach namespace and pod labels (missing labels keep dynamic scale-down blocked).
+      # Requires pods/list RBAC on Admin and max-metric-staleness-ms >> Prometheus scrape_interval
+      # (recommended >= 2x; max-metric-staleness-ms: 0 is not recommended with this guard enabled).
+      # Threshold 0 pauses dynamic scale-down while any SSE/WebSocket stream stays active
+      # (explicit fixed/time-window policies do not consult this guard).
+      block-scale-down-with-active-streams: false
+      max-active-streams-for-scale-down: 0
     prometheus:
       url: http://localhost:9090
       # Format arguments: %1$s = deployment.namespace, %2$s = raw deployment.name, %3$s = resolved Deployment Pod regex matcher.
