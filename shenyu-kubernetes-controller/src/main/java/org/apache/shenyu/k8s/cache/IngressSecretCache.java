@@ -20,10 +20,10 @@ package org.apache.shenyu.k8s.cache;
 import com.google.common.collect.Maps;
 import org.apache.shenyu.common.exception.ShenyuException;
 
-import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -40,6 +40,10 @@ public final class IngressSecretCache {
     private static final Map<String, Boolean> TLS_DIRTY_MAP = Maps.newConcurrentMap();
 
     private static final Map<String, String> TLS_REVISION_MAP = Maps.newConcurrentMap();
+
+    private static final Map<String, String> TLS_OBSERVED_REVISION_MAP = Maps.newConcurrentMap();
+
+    private static final Map<String, Set<String>> DEFAULT_SECRET_HOSTS_MAP = Maps.newConcurrentMap();
 
     private static final Map<String, String> DOMAIN_OWNER_MAP = Maps.newConcurrentMap();
 
@@ -63,7 +67,8 @@ public final class IngressSecretCache {
      * @param domain tls domain
      */
     public void putDomainByIngress(final String namespace, final String ingressName, final String domain) {
-        Set<String> set = INGRESS_DOMAIN_MAP.computeIfAbsent(getKey(namespace, ingressName), k -> new HashSet<>());
+        Set<String> set = INGRESS_DOMAIN_MAP.computeIfAbsent(getKey(namespace, ingressName),
+                k -> ConcurrentHashMap.newKeySet());
         set.add(domain);
     }
 
@@ -233,21 +238,68 @@ public final class IngressSecretCache {
     }
 
     /**
-     * Remove the content revision recorded for a domain of an Ingress.
+     * Get the content revision last observed for a domain of an Ingress, whether or not that
+     * Ingress owns the domain.
+     *
+     * @param namespace namespace
+     * @param ingressName ingress name
+     * @param domain tls domain
+     * @return the observed revision, or null when nothing was observed
+     */
+    public String getObservedTlsRevision(final String namespace, final String ingressName, final String domain) {
+        return TLS_OBSERVED_REVISION_MAP.get(getRevisionKey(namespace, ingressName, domain));
+    }
+
+    /**
+     * Record the content revision observed for a domain of an Ingress.
+     *
+     * @param namespace namespace
+     * @param ingressName ingress name
+     * @param domain tls domain
+     * @param revision content revision
+     */
+    public void putObservedTlsRevision(final String namespace, final String ingressName, final String domain, final String revision) {
+        TLS_OBSERVED_REVISION_MAP.put(getRevisionKey(namespace, ingressName, domain), revision);
+    }
+
+    /**
+     * Remove the content revisions recorded for a domain of an Ingress.
      *
      * @param namespace namespace
      * @param ingressName ingress name
      * @param domain tls domain
      */
     public void removeTlsRevision(final String namespace, final String ingressName, final String domain) {
-        TLS_REVISION_MAP.remove(getRevisionKey(namespace, ingressName, domain));
+        final String key = getRevisionKey(namespace, ingressName, domain);
+        TLS_REVISION_MAP.remove(key);
+        TLS_OBSERVED_REVISION_MAP.remove(key);
+    }
+
+    /**
+     * Record the host names covered by the default Secret certificate.
+     *
+     * @param sourceId the source identifier of the default Secret
+     * @param hosts the host names of the certificate
+     */
+    public void putDefaultSecretHosts(final String sourceId, final Set<String> hosts) {
+        DEFAULT_SECRET_HOSTS_MAP.put(sourceId, Set.copyOf(hosts));
+    }
+
+    /**
+     * Get the host names covered by the default Secret certificate.
+     *
+     * @param sourceId the source identifier of the default Secret
+     * @return the host names, empty when the default Secret was not applied
+     */
+    public Set<String> getDefaultSecretHosts(final String sourceId) {
+        return DEFAULT_SECRET_HOSTS_MAP.getOrDefault(sourceId, Set.of());
     }
 
     private String getKey(final String namespace, final String name) {
-        return namespace + "-" + name;
+        return namespace + "/" + name;
     }
 
     private String getRevisionKey(final String namespace, final String ingressName, final String domain) {
-        return namespace + "-" + ingressName + "-" + domain;
+        return namespace + "/" + ingressName + "/" + domain;
     }
 }

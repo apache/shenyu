@@ -107,7 +107,8 @@ validity for each active host; a host that stops being active reports `NaN`.
   gateway restarts.
 - ACME issuance and renewal are out of scope for this change. The certificate source contract leaves
   room for an externally managed source without changing the activation path.
-- SNI domain-pattern precedence and the existing wildcard matcher are unchanged.
+- SNI host matching prefers an exact host name over a wildcard, a wildcard covers one DNS label,
+  and matching is case-insensitive.
 - Certificate files must be readable by the gateway process; the private key is held in memory only
   and is never written to logs, diagnostics or configuration exports.
 

@@ -46,6 +46,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -119,6 +120,7 @@ class TlsSecretReconcilerTest {
         ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
         TlsCertificateCatalog catalog = new TlsCertificateCatalog();
         catalog.register(snapshot("old.example.com"));
+        IngressSecretCache.getInstance().putDefaultSecretHosts(DEFAULT_SOURCE, Set.of("old.example.com"));
         TlsSecretReconciler reconciler = new TlsSecretReconciler(ingressInformer(List.of()),
                 secretInformer(defaultSecret()), mock(WorkQueue.class),
                 new TlsSecretTargets(mapping, catalog, DEFAULT_NAMESPACE, DEFAULT_NAME, true));
@@ -128,6 +130,24 @@ class TlsSecretReconcilerTest {
         assertNotNull(resolve(mapping, "localhost"));
         assertTrue(catalog.snapshot("localhost").isPresent());
         assertFalse(catalog.snapshot("old.example.com").isPresent());
+        assertFalse(mapping.map("old.example.com", ImmediateEventExecutor.INSTANCE.newPromise()).isSuccess());
+        assertTrue(IngressSecretCache.getInstance().getDefaultSecretHosts(DEFAULT_SOURCE).contains("localhost"));
+        assertFalse(IngressSecretCache.getInstance().getDefaultSecretHosts(DEFAULT_SOURCE).contains("old.example.com"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldDropStaleDefaultHostsWithoutCatalog() throws IOException {
+        ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
+        mapping.addSslProvider("old.example.com", mock(SslProvider.class));
+        IngressSecretCache.getInstance().putDefaultSecretHosts(DEFAULT_SOURCE, Set.of("old.example.com"));
+        TlsSecretReconciler reconciler = new TlsSecretReconciler(ingressInformer(List.of()),
+                secretInformer(defaultSecret()), mock(WorkQueue.class),
+                new TlsSecretTargets(mapping, null, DEFAULT_NAMESPACE, DEFAULT_NAME, true));
+
+        reconciler.reconcile(new Request(DEFAULT_NAMESPACE, DEFAULT_NAME));
+
+        assertNotNull(resolve(mapping, "localhost"));
         assertFalse(mapping.map("old.example.com", ImmediateEventExecutor.INSTANCE.newPromise()).isSuccess());
     }
 
@@ -152,6 +172,7 @@ class TlsSecretReconcilerTest {
         ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
         TlsCertificateCatalog catalog = new TlsCertificateCatalog();
         catalog.register(snapshot("localhost"));
+        IngressSecretCache.getInstance().putDefaultSecretHosts(DEFAULT_SOURCE, Set.of("localhost"));
         V1Secret secret = new V1SecretBuilder().withNewMetadata().withName(DEFAULT_NAME).withNamespace(DEFAULT_NAMESPACE)
                 .endMetadata().withData(Map.of("tls.crt", readResource(CERTIFICATE_CHAIN), "tls.key", generateRsaKey())).build();
         TlsSecretReconciler reconciler = new TlsSecretReconciler(ingressInformer(List.of()),
@@ -170,6 +191,7 @@ class TlsSecretReconcilerTest {
         TlsCertificateCatalog catalog = new TlsCertificateCatalog();
         SslProvider ingressProvider = mock(SslProvider.class);
         mapping.addSslProvider("localhost", ingressProvider);
+        IngressSecretCache.getInstance().putDefaultSecretHosts(DEFAULT_SOURCE, Set.of());
         assertTrue(IngressSecretCache.getInstance().claimDomain("localhost", "owner-ns", "owner-ingress"));
         try {
             TlsSecretReconciler reconciler = new TlsSecretReconciler(ingressInformer(List.of()),

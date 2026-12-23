@@ -18,6 +18,7 @@
 package org.apache.shenyu.k8s.reconciler;
 
 import io.kubernetes.client.extended.controller.reconciler.Request;
+import io.kubernetes.client.extended.workqueue.WorkQueue;
 import io.kubernetes.client.informer.SharedIndexInformer;
 import io.kubernetes.client.informer.cache.Indexer;
 import io.kubernetes.client.openapi.ApiClient;
@@ -71,6 +72,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -84,19 +86,30 @@ class IngressReconcilerTlsTest {
 
     private static final String PRIVATE_KEY = "/ssl/localhost-key.pem";
 
+    private static final String ROTATED_CERTIFICATE_CHAIN = "/ssl/rotated-cert.pem";
+
+    private static final String ROTATED_PRIVATE_KEY = "/ssl/rotated-key.pem";
+
     private static final String DIVIDE = PluginEnum.DIVIDE.getName();
 
     @AfterEach
     void cleanUp() {
         for (String name : List.of("keep-ingress", "multi-ingress", "invalid-ingress", "valid-ingress", "deleted-ingress",
                 "retain-ingress", "retain-delete-ingress", "never-counted-ingress", "owner-ingress", "survivor-ingress",
-                "default-host-ingress", "manual-host-ingress")) {
+                "default-host-ingress", "manual-host-ingress", "rotate-ingress", "end-to-end-rotate-ingress",
+                "same-revision-ingress", "takeover-owner-ingress", "takeover-survivor-ingress")) {
             IngressCache.getInstance().remove(NAMESPACE, name);
             IngressSecretCache.getInstance().removeDomainByIngress(NAMESPACE, name);
             IngressSelectorCache.getInstance().remove(NAMESPACE, name, DIVIDE);
         }
         IngressSecretCache.getInstance().releaseDomain("handoff.example.com", NAMESPACE, "survivor-ingress");
         IngressSecretCache.getInstance().removeTlsRevision(NAMESPACE, "survivor-ingress", "handoff.example.com");
+        IngressSecretCache.getInstance().removeTlsRevision(NAMESPACE, "rotate-ingress", "rotate.example.com");
+        IngressSecretCache.getInstance().removeTlsRevision(NAMESPACE, "end-to-end-rotate-ingress", "end-to-end.example.com");
+        IngressSecretCache.getInstance().removeTlsRevision(NAMESPACE, "same-revision-ingress", "same-revision.example.com");
+        IngressSecretCache.getInstance().releaseDomain("takeover.example.com", NAMESPACE, "takeover-survivor-ingress");
+        IngressSecretCache.getInstance().removeTlsRevision(NAMESPACE, "takeover-owner-ingress", "takeover.example.com");
+        IngressSecretCache.getInstance().removeTlsRevision(NAMESPACE, "takeover-survivor-ingress", "takeover.example.com");
     }
 
     @Test
@@ -291,6 +304,106 @@ class IngressReconcilerTlsTest {
         assertFalse(catalog.snapshot(domain).isPresent());
     }
 
+    @Test
+    void shouldRebuildProviderWhenDirtyMarksAnUnchangedIngress() throws IOException {
+        String name = "rotate-ingress";
+        String domain = "rotate.example.com";
+        ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
+        V1Ingress ingress = tlsIngress(name, domain, "tls-rotate");
+        reconciler(ingress, parser(List.of(configWithTls(domain, resource(CERTIFICATE_CHAIN), resource(PRIVATE_KEY)))), mapping)
+                .reconcile(new Request(NAMESPACE, name));
+        final SslProvider original = resolve(mapping, domain);
+        assertNotNull(original);
+
+        // A Secret change marks the unchanged Ingress dirty; the next reconcile rebuilds the provider.
+        IngressSecretCache.getInstance().markTlsDirty(NAMESPACE, name);
+        reconciler(ingress, parser(List.of(configWithTls(domain, resource(ROTATED_CERTIFICATE_CHAIN), resource(ROTATED_PRIVATE_KEY)))), mapping)
+                .reconcile(new Request(NAMESPACE, name));
+
+        assertNotNull(resolve(mapping, domain));
+        assertNotSame(original, resolve(mapping, domain));
+        assertFalse(IngressSecretCache.getInstance().isTlsDirty(NAMESPACE, name));
+    }
+
+    @Test
+    void shouldKeepProviderWhenDirtyIngressSeesTheSameRevision() throws IOException {
+        String name = "same-revision-ingress";
+        String domain = "same-revision.example.com";
+        ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
+        V1Ingress ingress = tlsIngress(name, domain, "tls-same-revision");
+        List<ShenyuMemoryConfig> configs = List.of(configWithTls(domain, resource(CERTIFICATE_CHAIN), resource(PRIVATE_KEY)));
+        reconciler(ingress, parser(configs), mapping).reconcile(new Request(NAMESPACE, name));
+        final SslProvider original = resolve(mapping, domain);
+        assertNotNull(original);
+
+        IngressSecretCache.getInstance().markTlsDirty(NAMESPACE, name);
+        reconciler(ingress, parser(List.of(configWithTls(domain, resource(CERTIFICATE_CHAIN), resource(PRIVATE_KEY)))), mapping)
+                .reconcile(new Request(NAMESPACE, name));
+
+        assertSame(original, resolve(mapping, domain));
+        assertFalse(IngressSecretCache.getInstance().isTlsDirty(NAMESPACE, name));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldRotateProviderAfterTheSecretReconcilerMarksTheIngressDirty() throws IOException {
+        String name = "end-to-end-rotate-ingress";
+        String domain = "end-to-end.example.com";
+        ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
+        V1Ingress ingress = tlsIngress(name, domain, "tls-end-to-end");
+        reconciler(ingress, parser(List.of(configWithTls(domain, resource(CERTIFICATE_CHAIN), resource(PRIVATE_KEY)))), mapping)
+                .reconcile(new Request(NAMESPACE, name));
+        final SslProvider original = resolve(mapping, domain);
+
+        WorkQueue<Request> workQueue = mock(WorkQueue.class);
+        SharedIndexInformer<V1Ingress> ingressInformer = mock(SharedIndexInformer.class);
+        Indexer<V1Ingress> ingressIndexer = mock(Indexer.class);
+        when(ingressInformer.getIndexer()).thenReturn(ingressIndexer);
+        when(ingressIndexer.list()).thenReturn(List.of(ingress));
+        SharedIndexInformer<V1Secret> secretInformer = mock(SharedIndexInformer.class);
+        when(secretInformer.getIndexer()).thenReturn(mock(Indexer.class));
+        TlsSecretReconciler secretReconciler = new TlsSecretReconciler(ingressInformer, secretInformer, workQueue,
+                new TlsSecretTargets(mapping, null, null, null, false));
+        secretReconciler.reconcile(new Request(NAMESPACE, "tls-end-to-end"));
+
+        verify(workQueue).add(new Request(NAMESPACE, name));
+        assertTrue(IngressSecretCache.getInstance().isTlsDirty(NAMESPACE, name));
+
+        reconciler(ingress, parser(List.of(configWithTls(domain, resource(ROTATED_CERTIFICATE_CHAIN), resource(ROTATED_PRIVATE_KEY)))), mapping)
+                .reconcile(new Request(NAMESPACE, name));
+
+        assertNotNull(resolve(mapping, domain));
+        assertNotSame(original, resolve(mapping, domain));
+    }
+
+    @Test
+    void shouldHandOffDomainWhenTheOwnerStopsDeclaringIt() throws IOException {
+        String domain = "takeover.example.com";
+        String ownerName = "takeover-owner-ingress";
+        String survivorName = "takeover-survivor-ingress";
+        ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
+        TlsCertificateCatalog catalog = new TlsCertificateCatalog();
+        V1Ingress owner = tlsIngress(ownerName, domain, "tls-takeover-owner");
+        V1Ingress survivor = tlsIngress(survivorName, domain, "tls-takeover-survivor");
+        reconciler(owner, parser(List.of(configWithTls(domain, resource(CERTIFICATE_CHAIN), resource(PRIVATE_KEY)))),
+                mapping, catalog).reconcile(new Request(NAMESPACE, ownerName));
+        final SslProvider ownerProvider = resolve(mapping, domain);
+        TlsSecretTargets targets = new TlsSecretTargets(mapping, catalog, null, null, false);
+        V1Secret survivorSecret = tlsSecret(NAMESPACE, "tls-takeover-survivor", ROTATED_CERTIFICATE_CHAIN, ROTATED_PRIVATE_KEY);
+        reconciler(survivor, parser(List.of(configWithTls(domain, resource(ROTATED_CERTIFICATE_CHAIN), resource(ROTATED_PRIVATE_KEY)))),
+                targets, List.of(survivor), List.of(survivorSecret)).reconcile(new Request(NAMESPACE, survivorName));
+
+        // The owner drops the TLS block without being deleted; the surviving declarer takes over.
+        reconciler(plainIngress(ownerName), parser(List.of(configWithoutTls())),
+                targets, List.of(survivor), List.of(survivorSecret)).reconcile(new Request(NAMESPACE, ownerName));
+
+        assertNotNull(resolve(mapping, domain));
+        assertNotSame(ownerProvider, resolve(mapping, domain));
+        assertTrue(IngressSecretCache.getInstance().isDomainOwner(domain, NAMESPACE, survivorName));
+        assertEquals("kubernetes-ingress:" + NAMESPACE + "/" + survivorName,
+                catalog.snapshot(domain).orElseThrow().sourceId());
+    }
+
     private static ShenyuMemoryConfig configWithTls(final String domain, final byte[] certificate, final byte[] key) {
         return config(new SslCrtAndKeyStream(domain, new ByteArrayInputStream(certificate), new ByteArrayInputStream(key)));
     }
@@ -375,9 +488,14 @@ class IngressReconcilerTlsTest {
     }
 
     private static V1Secret tlsSecret(final String namespace, final String name) throws IOException {
+        return tlsSecret(namespace, name, CERTIFICATE_CHAIN, PRIVATE_KEY);
+    }
+
+    private static V1Secret tlsSecret(final String namespace, final String name,
+                                      final String certificate, final String key) throws IOException {
         return new V1SecretBuilder().withNewMetadata().withNamespace(namespace).withName(name).endMetadata()
-                .withData(Map.of(TlsSecretTargets.TLS_CERTIFICATE_KEY, resource(CERTIFICATE_CHAIN),
-                        TlsSecretTargets.TLS_PRIVATE_KEY_KEY, resource(PRIVATE_KEY)))
+                .withData(Map.of(TlsSecretTargets.TLS_CERTIFICATE_KEY, resource(certificate),
+                        TlsSecretTargets.TLS_PRIVATE_KEY_KEY, resource(key)))
                 .build();
     }
 

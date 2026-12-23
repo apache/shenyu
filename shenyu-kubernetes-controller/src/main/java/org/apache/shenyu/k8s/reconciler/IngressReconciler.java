@@ -43,6 +43,7 @@ import org.apache.commons.lang3.tuple.Pair;
 import org.apache.shenyu.common.config.ssl.CertificateActivation;
 import org.apache.shenyu.common.config.ssl.CertificateHosts;
 import org.apache.shenyu.common.config.ssl.CertificateMaterial;
+import org.apache.shenyu.common.config.ssl.CertificateSnapshot;
 import org.apache.shenyu.common.config.ssl.CertificateValidationException;
 import org.apache.shenyu.common.config.ssl.CertificateValidator;
 import org.apache.shenyu.common.config.ssl.ShenyuSniAsyncMapping;
@@ -76,6 +77,7 @@ import org.apache.shenyu.k8s.parser.EndpointsUnavailableException;
 import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import reactor.netty.tcp.SslProvider;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -632,12 +634,19 @@ public class IngressReconciler implements Reconciler {
     private void processTlsConfigurations(final ShenyuMemoryConfig shenyuMemoryConfig, final V1Ingress v1Ingress) throws IOException {
         final String namespace = Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace();
         final String ingressName = v1Ingress.getMetadata().getName();
-        Set<String> oldDomainSet = Optional.ofNullable(IngressSecretCache.getInstance().removeDomainByIngress(namespace, ingressName))
+        Set<String> oldDomainSet = Optional.ofNullable(IngressSecretCache.getInstance().getDomainByIngress(namespace, ingressName))
+                .map(HashSet::new)
                 .orElseGet(HashSet::new);
+        // Read and validate every certificate before changing any state, so an unreadable stream
+        // leaves the previous providers and the stored bookkeeping untouched.
         Set<String> newDomainSet = new HashSet<>();
+        List<PreparedCertificate> preparedCertificates = new ArrayList<>();
         for (SslCrtAndKeyStream sslCrtAndKeyStream : CollectionUtils.emptyIfNull(shenyuMemoryConfig.getTlsConfigList())) {
             newDomainSet.add(sslCrtAndKeyStream.getDomain());
-            applyTlsCertificate(namespace, ingressName, sslCrtAndKeyStream);
+            PreparedCertificate prepared = prepareTlsCertificate(namespace, ingressName, sslCrtAndKeyStream);
+            if (Objects.nonNull(prepared)) {
+                preparedCertificates.add(prepared);
+            }
         }
 
         // Keep a domain the Ingress still declares even when the parser produced no stream, for
@@ -650,9 +659,13 @@ public class IngressReconciler implements Reconciler {
             }
         }
 
+        for (PreparedCertificate prepared : preparedCertificates) {
+            activateTlsCertificate(namespace, ingressName, prepared);
+        }
+
         // Derive the reference counts from the stored sets: a domain that is newly stored but was
         // not counted before is incremented, so it can always be decremented exactly once when the
-        // Ingress later drops it.
+        // Ingress later drops it. Bookkeeping is updated only after every provider was activated.
         for (String domain : newDomainSet) {
             if (!oldDomainSet.contains(domain)) {
                 IngressSecretCache.getInstance().getAndIncrementDomainNums(domain);
@@ -687,37 +700,63 @@ public class IngressReconciler implements Reconciler {
         return domains;
     }
 
-    private boolean applyTlsCertificate(final String namespace, final String ingressName,
-                                        final SslCrtAndKeyStream sslCrtAndKeyStream) throws IOException {
+    private PreparedCertificate prepareTlsCertificate(final String namespace, final String ingressName,
+                                                      final SslCrtAndKeyStream sslCrtAndKeyStream) throws IOException {
         final String domain = sslCrtAndKeyStream.getDomain();
         byte[] certificateChain = IngressTlsStreams.read(sslCrtAndKeyStream.getKeyCertChainInputStream());
         byte[] privateKey = IngressTlsStreams.read(sslCrtAndKeyStream.getKeyInputStream());
         CertificateMaterial material = new CertificateMaterial(domain, certificateChain, privateKey,
                 "kubernetes-ingress:" + namespace + "/" + ingressName, Instant.now());
-        if (material.getRevision().equals(IngressSecretCache.getInstance().getTlsRevision(namespace, ingressName, domain))) {
-            return true;
+        final String revision = material.getRevision();
+        if (revision.equals(IngressSecretCache.getInstance().getTlsRevision(namespace, ingressName, domain))) {
+            return null;
+        }
+        if (revision.equals(IngressSecretCache.getInstance().getObservedTlsRevision(namespace, ingressName, domain))
+                && !IngressSecretCache.getInstance().isDomainOwner(domain, namespace, ingressName)
+                && IngressSecretCache.getInstance().hasDomainOwner(domain)) {
+            // The Secret content is unchanged while another Ingress owns the host: skip revalidation.
+            return null;
         }
         try {
             ValidatedCertificate validated = CertificateValidator.validate(material, Instant.now());
-            // Claim only after the replacement is valid so a rejected first Ingress cannot block a
-            // later valid one for the same host.
-            if (!IngressSecretCache.getInstance().claimDomain(domain, namespace, ingressName)) {
-                return false;
-            }
-            shenyuSniAsyncMapping.addSslProvider(domain, CertificateActivation.toProvider(validated));
-            if (Objects.nonNull(certificateCatalog)) {
-                certificateCatalog.register(CertificateActivation.snapshotFor(domain, validated));
-            }
-            IngressSecretCache.getInstance().putTlsRevision(namespace, ingressName, domain, material.getRevision());
-            LOG.info("Add ssl config for domain {}", domain);
-            return true;
+            return new PreparedCertificate(domain, revision, CertificateActivation.toProvider(validated),
+                    CertificateActivation.snapshotFor(domain, validated));
         } catch (CertificateValidationException e) {
             LOG.error("Reject ssl config for domain {} from ingress {}/{}: {}", domain, namespace, ingressName, e.getMessage());
             if (Objects.nonNull(certificateCatalog)) {
                 certificateCatalog.recordFailure(domain, e.getMessage());
             }
+            IngressSecretCache.getInstance().putObservedTlsRevision(namespace, ingressName, domain, revision);
+            return null;
+        }
+    }
+
+    private boolean activateTlsCertificate(final String namespace, final String ingressName, final PreparedCertificate prepared) {
+        final String domain = prepared.domain();
+        // Claim only after the replacement is valid so a rejected first Ingress cannot block a
+        // later valid one for the same host.
+        if (!IngressSecretCache.getInstance().claimDomain(domain, namespace, ingressName)) {
+            IngressSecretCache.getInstance().putObservedTlsRevision(namespace, ingressName, domain, prepared.revision());
             return false;
         }
+        shenyuSniAsyncMapping.addSslProvider(domain, prepared.provider());
+        if (Objects.nonNull(certificateCatalog)) {
+            certificateCatalog.register(prepared.snapshot());
+        }
+        IngressSecretCache.getInstance().putTlsRevision(namespace, ingressName, domain, prepared.revision());
+        IngressSecretCache.getInstance().putObservedTlsRevision(namespace, ingressName, domain, prepared.revision());
+        LOG.info("Add ssl config for domain {}", domain);
+        return true;
+    }
+
+    private boolean applyTlsCertificate(final String namespace, final String ingressName,
+                                        final SslCrtAndKeyStream sslCrtAndKeyStream) throws IOException {
+        final String domain = sslCrtAndKeyStream.getDomain();
+        PreparedCertificate prepared = prepareTlsCertificate(namespace, ingressName, sslCrtAndKeyStream);
+        if (Objects.isNull(prepared)) {
+            return Objects.nonNull(IngressSecretCache.getInstance().getTlsRevision(namespace, ingressName, domain));
+        }
+        return activateTlsCertificate(namespace, ingressName, prepared);
     }
 
     private void removeTlsDomain(final String domain) {
@@ -980,5 +1019,8 @@ public class IngressReconciler implements Reconciler {
             pluginName = PluginEnum.DIVIDE.getName();
         }
         return pluginName;
+    }
+
+    private record PreparedCertificate(String domain, String revision, SslProvider provider, CertificateSnapshot snapshot) {
     }
 }

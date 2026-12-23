@@ -32,7 +32,6 @@ import org.apache.commons.collections4.MapUtils;
 import org.apache.shenyu.common.config.ssl.CertificateActivation;
 import org.apache.shenyu.common.config.ssl.CertificateHosts;
 import org.apache.shenyu.common.config.ssl.CertificateMaterial;
-import org.apache.shenyu.common.config.ssl.CertificateSnapshot;
 import org.apache.shenyu.common.config.ssl.CertificateValidationException;
 import org.apache.shenyu.common.config.ssl.CertificateValidator;
 import org.apache.shenyu.common.config.ssl.ValidatedCertificate;
@@ -48,7 +47,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * Reconciles TLS Secret changes that do not modify the owning Ingress.
@@ -141,7 +139,7 @@ public class TlsSecretReconciler implements Reconciler {
             CertificateMaterial material = new CertificateMaterial(secretName, certificateChain, privateKey, sourceId, Instant.now());
             ValidatedCertificate validated = CertificateValidator.validate(material, Instant.now());
             Set<String> hosts = CertificateHosts.of(validated.getChain().get(0));
-            Set<String> staleHosts = new HashSet<>(activeDefaultHosts(sourceId));
+            Set<String> staleHosts = new HashSet<>(IngressSecretCache.getInstance().getDefaultSecretHosts(sourceId));
             staleHosts.removeAll(hosts);
             for (String host : staleHosts) {
                 if (IngressSecretCache.getInstance().hasDomainOwner(host)) {
@@ -164,25 +162,16 @@ public class TlsSecretReconciler implements Reconciler {
                     targets.certificateCatalog().register(CertificateActivation.snapshotFor(host, validated));
                 }
             }
+            IngressSecretCache.getInstance().putDefaultSecretHosts(sourceId, hosts);
             LOG.info("Apply rotated default certificate from {}/{} for {}", namespace, secretName, hosts);
         } catch (CertificateValidationException e) {
             LOG.error("Keep the active default certificate because {}/{} is rejected: {}", namespace, secretName, e.getMessage());
             if (Objects.nonNull(targets.certificateCatalog())) {
-                for (String host : activeDefaultHosts(sourceId)) {
+                for (String host : IngressSecretCache.getInstance().getDefaultSecretHosts(sourceId)) {
                     targets.certificateCatalog().recordFailure(host, e.getMessage());
                 }
             }
         }
-    }
-
-    private Set<String> activeDefaultHosts(final String sourceId) {
-        if (Objects.isNull(targets.certificateCatalog())) {
-            return Set.of();
-        }
-        return targets.certificateCatalog().snapshots().stream()
-                .filter(snapshot -> sourceId.equals(snapshot.sourceId()))
-                .map(CertificateSnapshot::domain)
-                .collect(Collectors.toSet());
     }
 
     /**

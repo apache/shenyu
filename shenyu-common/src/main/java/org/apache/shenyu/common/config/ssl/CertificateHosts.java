@@ -40,6 +40,8 @@ public final class CertificateHosts {
 
     private static final int DNS_NAME_TYPE = 2;
 
+    private static final String SINGLE_LABEL = "[^.]+";
+
     private CertificateHosts() {
     }
 
@@ -73,7 +75,7 @@ public final class CertificateHosts {
      * Whether any of the certificate host names covers the requested domain.
      *
      * <p>Wildcards follow the SNI matcher: a wildcard covers one DNS label, so {@code *.example.com}
-     * covers {@code api.example.com} but not {@code a.b.example.com}.</p>
+     * covers {@code api.example.com} but not {@code a.b.example.com}. Matching is case-insensitive.</p>
      *
      * @param hosts the host names a certificate can serve
      * @param domain the requested domain
@@ -91,7 +93,31 @@ public final class CertificateHosts {
      * @return true when the host name covers the domain
      */
     public static boolean matches(final String host, final String domain) {
-        return Pattern.matches(host.replace(".", "\\.").replace("*", "[^.]+"), domain);
+        return compile(host).matcher(domain).matches();
+    }
+
+    /**
+     * Compile one certificate host name into a case-insensitive pattern.
+     *
+     * <p>Every character except {@code *} is matched literally, so host names containing regex
+     * metacharacters cannot change the match or fail to compile. A {@code *} covers one DNS
+     * label.</p>
+     *
+     * @param host the certificate host name, which may contain a wildcard
+     * @return the compiled pattern
+     */
+    public static Pattern compile(final String host) {
+        String[] segments = host.split("\\*", -1);
+        StringBuilder regex = new StringBuilder();
+        for (int i = 0; i < segments.length; i++) {
+            if (i > 0) {
+                regex.append(SINGLE_LABEL);
+            }
+            if (!segments[i].isEmpty()) {
+                regex.append(Pattern.quote(segments[i]));
+            }
+        }
+        return Pattern.compile(regex.toString(), Pattern.CASE_INSENSITIVE);
     }
 
     private static List<String> subjectCommonNames(final X509Certificate certificate) {

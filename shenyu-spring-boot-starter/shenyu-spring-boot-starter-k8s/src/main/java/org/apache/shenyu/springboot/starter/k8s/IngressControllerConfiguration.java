@@ -50,6 +50,7 @@ import org.apache.shenyu.common.config.ssl.ShenyuSniAsyncMapping;
 import org.apache.shenyu.common.config.ssl.TlsCertificateCatalog;
 import org.apache.shenyu.common.config.ssl.ValidatedCertificate;
 import org.apache.shenyu.common.exception.ShenyuException;
+import org.apache.shenyu.k8s.cache.IngressSecretCache;
 import org.apache.shenyu.k8s.parser.IngressPluginDefinition;
 import org.apache.shenyu.k8s.parser.IngressParser;
 import org.apache.shenyu.k8s.reconciler.EndpointsReconciler;
@@ -77,6 +78,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
@@ -95,17 +97,12 @@ public class IngressControllerConfiguration {
      * Controller Manager.
      *
      * @param sharedInformerFactory sharedInformerFactory
-     * @param ingressController ingressController
-     * @param endpointsController endpointsController
-     * @param tlsSecretController tlsSecretController
+     * @param controllers all configured controllers
      * @return Controller Manager
      */
     @Bean("controller-manager")
-    public ControllerManager controllerManager(final SharedInformerFactory sharedInformerFactory,
-                                               @Qualifier("ingress-controller") final Controller ingressController,
-                                               @Qualifier("endpoints-controller") final Controller endpointsController,
-                                               @Qualifier("tls-secret-controller") final Controller tlsSecretController) {
-        return new ControllerManager(sharedInformerFactory, ingressController, endpointsController, tlsSecretController);
+    public ControllerManager controllerManager(final SharedInformerFactory sharedInformerFactory, final List<Controller> controllers) {
+        return new ControllerManager(sharedInformerFactory, controllers.toArray(new Controller[0]));
     }
 
     /**
@@ -213,6 +210,7 @@ public class IngressControllerConfiguration {
      * @return TLS Secret Controller
      */
     @Bean("tls-secret-controller")
+    @ConditionalOnProperty(value = {"shenyu.netty.http.web-server-factory-enabled", "shenyu.netty.http.sni.enabled"}, havingValue = "true")
     public Controller tlsSecretController(final SharedInformerFactory sharedInformerFactory, final TlsSecretReconciler tlsSecretReconciler,
                                           final ShenyuKubernetesControllerProperties properties) {
         DefaultControllerBuilder builder = ControllerBuilder.defaultBuilder(sharedInformerFactory);
@@ -350,12 +348,19 @@ public class IngressControllerConfiguration {
      *
      * @param apiClient apiClient
      * @param sharedInformerFactory sharedInformerFactory
+     * @param targets optional TLS targets
      * @return secretInformer
      */
     @Bean
-    public SharedIndexInformer<V1Secret> secretInformer(final ApiClient apiClient, final SharedInformerFactory sharedInformerFactory) {
+    public SharedIndexInformer<V1Secret> secretInformer(final ApiClient apiClient, final SharedInformerFactory sharedInformerFactory,
+                                                        final TlsSecretTargets targets) {
         GenericKubernetesApi<V1Secret, V1SecretList> genericApi = new GenericKubernetesApi<>(V1Secret.class,
                 V1SecretList.class, "", "v1", "secrets", apiClient);
+        if (Objects.isNull(targets.shenyuSniAsyncMapping())) {
+            // SNI is disabled, so no TLS Secret is read. Keep this informer off the shared factory so
+            // the controller manager does not start a cluster-wide Secret watch.
+            return new SharedInformerFactory(apiClient).sharedIndexInformerFor(genericApi, V1Secret.class, 0);
+        }
         return sharedInformerFactory.sharedIndexInformerFor(genericApi, V1Secret.class, 0);
     }
 
@@ -421,12 +426,14 @@ public class IngressControllerConfiguration {
             return;
         }
         SslProvider provider = CertificateActivation.toProvider(validated);
-        for (String host : CertificateHosts.of(validated.getChain().get(0))) {
+        Set<String> hosts = CertificateHosts.of(validated.getChain().get(0));
+        for (String host : hosts) {
             targets.shenyuSniAsyncMapping().addSslProvider(host, provider);
             if (Objects.nonNull(targets.certificateCatalog())) {
                 targets.certificateCatalog().register(CertificateActivation.snapshotFor(host, validated));
             }
         }
+        IngressSecretCache.getInstance().putDefaultSecretHosts(targets.secretSourceId(), hosts);
     }
 
     /**

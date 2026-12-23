@@ -141,4 +141,41 @@ public final class IngressSecretCacheTest {
         cache.removeTlsRevision("rev-ns", "rev-ingress", "rev.example.com");
         assertNull(cache.getTlsRevision("rev-ns", "rev-ingress", "rev.example.com"));
     }
+
+    @Test
+    public void shouldKeepCompositeKeysUnambiguous() {
+        cache.markTlsDirty("team-a", "tls-b");
+        assertFalse(cache.isTlsDirty("team-a-tls", "b"));
+        assertTrue(cache.consumeTlsDirty("team-a", "tls-b"));
+
+        cache.putTlsRevision("split-ns", "ing-a-b", "x", "revision-1");
+        cache.putTlsRevision("split-ns", "ing-a", "b-x", "revision-2");
+        assertEquals("revision-1", cache.getTlsRevision("split-ns", "ing-a-b", "x"));
+        assertEquals("revision-2", cache.getTlsRevision("split-ns", "ing-a", "b-x"));
+
+        cache.removeTlsRevision("split-ns", "ing-a-b", "x");
+        assertNull(cache.getTlsRevision("split-ns", "ing-a-b", "x"));
+        assertEquals("revision-2", cache.getTlsRevision("split-ns", "ing-a", "b-x"));
+        cache.removeTlsRevision("split-ns", "ing-a", "b-x");
+    }
+
+    @Test
+    public void shouldTrackObservedRevisionWithTheActivatedRevision() {
+        cache.putObservedTlsRevision("obs-ns", "obs-ingress", "obs.example.com", "revision-1");
+        assertEquals("revision-1", cache.getObservedTlsRevision("obs-ns", "obs-ingress", "obs.example.com"));
+
+        cache.removeTlsRevision("obs-ns", "obs-ingress", "obs.example.com");
+        assertNull(cache.getObservedTlsRevision("obs-ns", "obs-ingress", "obs.example.com"));
+    }
+
+    @Test
+    public void shouldKeepDefaultSecretHostsImmutable() {
+        Set<String> hosts = new HashSet<>(Set.of("default.example.com"));
+        cache.putDefaultSecretHosts("kubernetes-secret:default/default-cert", hosts);
+
+        hosts.add("leaked.example.com");
+
+        assertEquals(Set.of("default.example.com"),
+                cache.getDefaultSecretHosts("kubernetes-secret:default/default-cert"));
+    }
 }

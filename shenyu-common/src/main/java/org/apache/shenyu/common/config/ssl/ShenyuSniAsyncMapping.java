@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /**
  * Sni async map, can be used to dynamically configure ssl certificates.
@@ -38,8 +39,11 @@ public class ShenyuSniAsyncMapping implements AsyncMapping<String, SslProvider> 
 
     private final ConcurrentHashMap<String, SslProvider> sslProviderMap;
 
+    private final ConcurrentHashMap<String, Pattern> patternCache;
+
     public ShenyuSniAsyncMapping() {
         this.sslProviderMap = new ConcurrentHashMap<>();
+        this.patternCache = new ConcurrentHashMap<>();
     }
 
     public ShenyuSniAsyncMapping(final List<SslCrtAndKeyFile> sslCrtAndKeys) {
@@ -47,6 +51,7 @@ public class ShenyuSniAsyncMapping implements AsyncMapping<String, SslProvider> 
             throw new ShenyuException("The sslCrtAndKeys can not be null");
         }
         this.sslProviderMap = new ConcurrentHashMap<>();
+        this.patternCache = new ConcurrentHashMap<>();
         sslCrtAndKeys.forEach(sslCrtAndKey -> {
             Http11SslContextSpec sslContextSpec = Http11SslContextSpec.forServer(new File(sslCrtAndKey.getKeyCertChainFile()),
                     new File(sslCrtAndKey.getKeyFile()));
@@ -96,6 +101,7 @@ public class ShenyuSniAsyncMapping implements AsyncMapping<String, SslProvider> 
      */
     public void removeSslCertificate(final String domain) {
         this.sslProviderMap.remove(domain);
+        this.patternCache.remove(domain);
     }
 
     /**
@@ -125,6 +131,6 @@ public class ShenyuSniAsyncMapping implements AsyncMapping<String, SslProvider> 
     }
 
     private boolean matchDomain(final String domain, final String pattern) {
-        return CertificateHosts.matches(pattern, domain);
+        return patternCache.computeIfAbsent(pattern, CertificateHosts::compile).matcher(domain).matches();
     }
 }

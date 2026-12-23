@@ -57,6 +57,16 @@ class CertificateHostsTest {
         assertFalse(CertificateHosts.matches(hosts, "other.example.com"));
     }
 
+    @Test
+    void shouldMatchNamesLiterallyAndCaseInsensitively() {
+        assertTrue(CertificateHosts.matches("api.example.com", "API.Example.COM"));
+        assertTrue(CertificateHosts.matches("a+b.example.com", "a+b.example.com"));
+        assertFalse(CertificateHosts.matches("a+b.example.com", "aab.example.com"));
+        assertFalse(CertificateHosts.matches("ex$ample.com", "example.com"));
+        assertTrue(CertificateHosts.matches("bad[regex.com", "bad[regex.com"));
+        assertTrue(CertificateHosts.matches("*.Ex+ample.com", "api.ex+ample.com"));
+    }
+
     private static X509Certificate leaf() throws Exception {
         try (InputStream input = CertificateHostsTest.class.getResourceAsStream(CERTIFICATE_CHAIN)) {
             assertNotNull(input, "Missing test resource " + CERTIFICATE_CHAIN);
