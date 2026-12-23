@@ -130,6 +130,14 @@ public final class NacosInstanceRegisterRepositoryTest {
         assertThrows(ShenyuException.class, () -> repository.selectCompleteInstances("app"));
     }
 
+    @Test
+    public void testSelectInstancesReportsAnUnreadableInstance() throws NacosException {
+        when(namingService.selectInstances("app", "group", true)).thenReturn(Arrays.asList(newInstance("instance-1", "127.0.0.1"), newInstance("instance-2", "bad host")));
+
+        assertThrows(ShenyuException.class, () -> repository.selectInstances("app"));
+        assertThrows(ShenyuException.class, () -> repository.selectCompleteInstances("app"));
+    }
+
     @ParameterizedTest
     @NullAndEmptySource
     @ValueSource(strings = {"instance-1"})
