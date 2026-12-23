@@ -35,6 +35,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
@@ -188,6 +189,39 @@ public final class RpcParamTransformPluginTest {
         exchange.getAttributes().put(Constants.CONTEXT, context);
         Mono<Void> result = rpcParamTransformPlugin.execute(exchange, chain);
         StepVerifier.create(result).expectSubscription().verifyComplete();
+    }
+
+    /** An oversized JSON body is rejected with 413 before any aggregation reaches the chain. */
+    @Test
+    public void testJsonBodyOverLimitRejected() {
+        ServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("localhost").contentType(MediaType.APPLICATION_JSON).body("12345"));
+        ShenyuContext context = new ShenyuContext();
+        context.setRpcType(RpcTypeEnum.DUBBO.getName());
+        exchange.getAttributes().put(Constants.CONTEXT, context);
+        RpcParamTransformPlugin plugin = new RpcParamTransformPlugin(4);
+
+        StepVerifier.create(plugin.execute(exchange, chain)).expectSubscription().verifyComplete();
+
+        Assertions.assertEquals(HttpStatus.PAYLOAD_TOO_LARGE, exchange.getResponse().getStatusCode());
+        Mockito.verifyNoInteractions(chain);
+    }
+
+    /** An oversized form body is rejected with 413 instead of being parsed. */
+    @Test
+    public void testFormBodyOverLimitRejected() {
+        ServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("localhost")
+                        .contentType(MediaType.APPLICATION_FORM_URLENCODED).body("value=abcde"));
+        ShenyuContext context = new ShenyuContext();
+        context.setRpcType(RpcTypeEnum.DUBBO.getName());
+        exchange.getAttributes().put(Constants.CONTEXT, context);
+        RpcParamTransformPlugin plugin = new RpcParamTransformPlugin(4);
+
+        StepVerifier.create(plugin.execute(exchange, chain)).expectSubscription().verifyComplete();
+
+        Assertions.assertEquals(HttpStatus.PAYLOAD_TOO_LARGE, exchange.getResponse().getStatusCode());
+        Mockito.verifyNoInteractions(chain);
     }
 
     private static boolean matchesRequestMethod(final ServerWebExchange exchange, final String method) {
