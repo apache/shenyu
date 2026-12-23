@@ -63,7 +63,12 @@ public class DefaultJwtPayloadParseStrategy implements JwtPayloadParseStrategy {
         JwtParser jwtParser = jwtParserBuilder.build();
         if (jwtParser.isSigned(authorization)) {
             Jwt jwt = ThrowingFunction.wrap(() -> jwtParser.parse(authorization));
-            return Objects.isNull(jwt) ? null : (Map<String, Object>) jwt.getPayload();
+            if (Objects.isNull(jwt)) {
+                return null;
+            }
+            // a signed token whose payload is not a JSON claims set, as a nested token, authenticates nobody
+            Object payload = jwt.getPayload();
+            return payload instanceof Map<?, ?> ? (Map<String, Object>) payload : null;
         }
         return null;
     }

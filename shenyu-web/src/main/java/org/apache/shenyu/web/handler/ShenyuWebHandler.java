@@ -20,7 +20,6 @@ package org.apache.shenyu.web.handler;
 import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.binder.MeterBinder;
-import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
@@ -36,7 +35,6 @@ import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.apache.shenyu.plugin.api.utils.TraceIdUtils;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
-import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.plugin.base.cache.PluginHandlerEvent;
 import org.apache.shenyu.plugin.base.utils.ResponseCachePolicy;
 import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
@@ -54,18 +52,14 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BiConsumer;
-import java.util.stream.Collectors;
 
 /**
  * This is web handler request starter.
@@ -75,14 +69,11 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
     private static final Logger LOG = LoggerFactory.getLogger(ShenyuWebHandler.class);
 
     /**
-     * this filed can not set to be final, because we should copyOnWrite to update plugins.
+     * Legacy enabled plugin chain snapshot kept synchronized with {@link #pluginCatalog}.
      */
     private volatile List<ShenyuPlugin> plugins;
 
-    /**
-     * source plugins, these plugins load from ShenyuPlugin, this filed can't change.
-     */
-    private final List<ShenyuPlugin> sourcePlugins;
+    private final ShenyuPluginCatalog pluginCatalog;
 
     private final ShenyuLoaderService shenyuLoaderService;
 
@@ -110,7 +101,8 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
     }
 
     /**
-     * Create an optionally observed legacy handler without changing plugin lifecycle hooks.
+     * Create an optionally observed handler without changing plugin lifecycle hooks.
+     *
      * @param plugins ordered implementations
      * @param shenyuLoaderService loader
      * @param shenyuConfig gateway configuration
@@ -118,10 +110,48 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
      */
     public ShenyuWebHandler(final List<ShenyuPlugin> plugins, final ShenyuLoaderService shenyuLoaderService, final ShenyuConfig shenyuConfig,
                            final PluginObservationManager observations) {
-        this.observations = observations;
-        this.sourcePlugins = new ArrayList<>(plugins);
-        this.plugins = orderResponseCache(new ArrayList<>(plugins));
-        observations.prepare(this.plugins);
+        this.observations = Objects.isNull(observations) ? PluginObservationManager.disabled() : observations;
+        this.pluginCatalog = new ShenyuPluginCatalog(plugins, this::warnCacheBypassOnce);
+        this.plugins = this.pluginCatalog.getEnabledPlugins();
+        this.observations.prepare(this.plugins);
+        this.shenyuLoaderService = shenyuLoaderService;
+        ShenyuConfig.Scheduler config = shenyuConfig.getScheduler();
+        this.scheduled = config.getEnabled();
+        this.httpRequestBudget = shenyuConfig.getHttpRequestBudget();
+        if (scheduled) {
+            if (Objects.equals(config.getType(), "fixed")) {
+                this.scheduler = Schedulers.newParallel("shenyu-work-threads", config.getThreads());
+            } else {
+                this.scheduler = Schedulers.boundedElastic();
+            }
+        }
+    }
+
+    /**
+     * Instantiates a new shenyu web handler backed by a shared plugin catalog.
+     *
+     * @param pluginCatalog       shared authoritative plugin catalog
+     * @param shenyuLoaderService shenyuLoaderService
+     * @param shenyuConfig        plugins config
+     */
+    public ShenyuWebHandler(final ShenyuPluginCatalog pluginCatalog, final ShenyuLoaderService shenyuLoaderService, final ShenyuConfig shenyuConfig) {
+        this(pluginCatalog, shenyuLoaderService, shenyuConfig, PluginObservationManager.disabled());
+    }
+
+    /**
+     * Instantiates an optionally observed handler backed by a shared plugin catalog.
+     *
+     * @param pluginCatalog shared authoritative plugin catalog
+     * @param shenyuLoaderService shenyuLoaderService
+     * @param shenyuConfig plugins config
+     * @param observations optional bounded observation owner
+     */
+    public ShenyuWebHandler(final ShenyuPluginCatalog pluginCatalog, final ShenyuLoaderService shenyuLoaderService, final ShenyuConfig shenyuConfig,
+                           final PluginObservationManager observations) {
+        this.observations = Objects.isNull(observations) ? PluginObservationManager.disabled() : observations;
+        this.pluginCatalog = Objects.requireNonNull(pluginCatalog, "pluginCatalog must not be null");
+        this.plugins = this.pluginCatalog.getEnabledPlugins();
+        this.observations.prepare(this.plugins);
         this.shenyuLoaderService = shenyuLoaderService;
         ShenyuConfig.Scheduler config = shenyuConfig.getScheduler();
         this.scheduled = config.getEnabled();
@@ -179,7 +209,7 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
     public Mono<Void> handle(@NonNull final ServerWebExchange exchange) {
         return Mono.defer(() -> {
             if (!GatewayRuntimeMetrics.isTrackingEnabled()) {
-                return executeChain(exchange).doFinally(signalType -> after(exchange));
+                return executeChain(exchange);
             }
             GatewayRuntimeMetrics.incrementInFlightRequests();
             RequestMetricState state = new RequestMetricState();
@@ -196,14 +226,21 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
     private Mono<Void> executeChain(final ServerWebExchange exchange) {
         before(exchange);
         if (ResponseCachePolicy.requiresOrigin(exchange.getRequest())) {
-            // Preserve the original request's restrictions across downstream header and method rewrites.
             exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
         }
-        Mono<Void> execute = new DefaultShenyuPluginChain(plugins, this::warnCacheBypassOnce, observations.start(), null).execute(exchange);
+        List<ShenyuPlugin> snapshot = plugins;
+        PluginExecutionLease lease = pluginCatalog.acquireExecutionLease(snapshot);
+        Mono<Void> execute = new DefaultShenyuPluginChain(snapshot, this::warnCacheBypassOnce, observations.start(), null).execute(exchange);
         if (scheduled) {
             execute = execute.subscribeOn(scheduler);
         }
-        return limitAtAdmission(exchange, execute);
+        return limitAtAdmission(exchange, execute).doFinally(signalType -> {
+            try {
+                after(exchange);
+            } finally {
+                lease.close();
+            }
+        });
     }
 
     private void registerSseTracking(final ServerWebExchange exchange, final RequestMetricState state) {
@@ -231,7 +268,7 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
     private void releaseRequestMetrics(final ServerWebExchange exchange, final RequestMetricState state) {
         state.release(exchange, this);
     }
-    
+
     private Mono<Void> limitAtAdmission(final ServerWebExchange exchange, final Mono<Void> request) {
         if (Objects.isNull(httpRequestBudget) || httpRequestBudget.getTimeoutMillis() == 0
                 || !httpRequestBudget.getPaths().contains(exchange.getRequest().getURI().getRawPath())) {
@@ -279,8 +316,17 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
      *
      * @return installed plugins
      */
-    public synchronized List<ShenyuPlugin> getInstalledPlugins() {
-        return List.copyOf(sourcePlugins);
+    public List<ShenyuPlugin> getInstalledPlugins() {
+        return pluginCatalog.getInstalledPlugins();
+    }
+
+    /**
+     * Gets the shared authoritative plugin catalog backing this handler.
+     *
+     * @return the shared plugin catalog
+     */
+    public ShenyuPluginCatalog getPluginCatalog() {
+        return pluginCatalog;
     }
     
     /**
@@ -289,46 +335,7 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
      * @param extPlugins the ext plugins
      */
     public synchronized void putExtPlugins(final List<ShenyuPlugin> extPlugins) {
-        if (CollectionUtils.isEmpty(extPlugins)) {
-            return;
-        }
-        final List<ShenyuPlugin> shenyuAddPlugins = extPlugins.stream()
-                .filter(e -> plugins.stream().noneMatch(plugin -> plugin.named().equals(e.named())))
-                .collect(Collectors.toList());
-
-        final List<ShenyuPlugin> shenyuUpdatePlugins = extPlugins.stream()
-                .filter(e -> plugins.stream().anyMatch(plugin -> plugin.named().equals(e.named())))
-                .collect(Collectors.toList());
-
-        if (CollectionUtils.isEmpty(shenyuAddPlugins) && CollectionUtils.isEmpty(shenyuUpdatePlugins)) {
-            return;
-        }
-        // copy new list
-        List<ShenyuPlugin> newPluginList = new ArrayList<>(plugins);
-        
-        // Add extend plugin from pluginData or shenyu ext-lib
-        this.sourcePlugins.addAll(shenyuAddPlugins);
-
-        if (CollectionUtils.isNotEmpty(shenyuAddPlugins)) {
-            shenyuAddPlugins.forEach(plugin -> LOG.info("shenyu auto add extends plugins:{}", plugin.named()));
-            newPluginList.addAll(shenyuAddPlugins);
-        }
-        if (CollectionUtils.isNotEmpty(shenyuUpdatePlugins)) {
-            shenyuUpdatePlugins.forEach(plugin -> LOG.info("shenyu auto update extends plugins:{}", plugin.named()));
-            for (ShenyuPlugin updatePlugin : shenyuUpdatePlugins) {
-                for (int i = 0; i < newPluginList.size(); i++) {
-                    if (newPluginList.get(i).named().equals(updatePlugin.named())) {
-                        newPluginList.set(i, updatePlugin);
-                    }
-                }
-                for (int i = 0; i < this.sourcePlugins.size(); i++) {
-                    if (this.sourcePlugins.get(i).named().equals(updatePlugin.named())) {
-                        this.sourcePlugins.set(i, updatePlugin);
-                    }
-                }
-            }
-        }
-        plugins = sortPlugins(newPluginList);
+        replacePlugins(pluginCatalog.putExtPlugins(extPlugins));
     }
 
     /**
@@ -337,8 +344,7 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
      * @param classLoader owner class loader
      */
     public synchronized void removeExtPluginsByClassLoader(final ClassLoader classLoader) {
-        sourcePlugins.removeIf(plugin -> plugin.getClass().getClassLoader() == classLoader);
-        plugins = sortPlugins(plugins.stream().filter(plugin -> plugin.getClass().getClassLoader() != classLoader).collect(Collectors.toList()));
+        replacePlugins(pluginCatalog.removeExtPluginsByClassLoader(classLoader));
     }
 
     /**
@@ -347,12 +353,7 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
      * @param pluginNames plugin names
      */
     public synchronized void removeExtPlugins(final Set<String> pluginNames) {
-        if (CollectionUtils.isEmpty(pluginNames)) {
-            return;
-        }
-        pluginNames.forEach(pluginName -> LOG.info("shenyu auto remove extends plugin:{}", pluginName));
-        sourcePlugins.removeIf(plugin -> pluginNames.contains(plugin.named()));
-        plugins = sortPlugins(plugins.stream().filter(plugin -> !pluginNames.contains(plugin.named())).collect(Collectors.toList()));
+        replacePlugins(pluginCatalog.removeExtPlugins(pluginNames));
     }
 
     /**
@@ -369,72 +370,19 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
                 onPluginEnabled(pluginData);
                 break;
             case DELETE:
+                onPluginRemoved(pluginData, true);
+                break;
             case DISABLED:
                 // disable or removed plugin.
-                onPluginRemoved(pluginData);
+                onPluginRemoved(pluginData, false);
                 break;
             case SORTED:
                 // copy a new one, or there will be concurrency problems
-                this.plugins = sortPlugins(new ArrayList<>(this.plugins));
+                replacePlugins(pluginCatalog.sortEnabledPlugins(Objects.isNull(pluginData) ? null : pluginData.getName()));
                 break;
             default:
                 throw new IllegalStateException("Unexpected value: " + event.getPluginStateEnums());
         }
-    }
-
-    /**
-     * sort plugins.
-     *
-     * @param list list of plugin
-     * @return sorted list
-     */
-    private List<ShenyuPlugin> sortPlugins(final List<ShenyuPlugin> list) {
-        Map<String, Integer> pluginSortMap = list.stream().collect(Collectors.toMap(ShenyuPlugin::named, plugin -> {
-            PluginData pluginData = BaseDataCache.getInstance().obtainPluginData(plugin.named());
-            return Optional.ofNullable(pluginData).map(PluginData::getSort).orElse(plugin.getOrder());
-        }));
-        list.sort(Comparator.comparingLong((ShenyuPlugin plugin) -> pluginSortMap.get(plugin.named()))
-                .thenComparingInt(ShenyuPlugin::getOrder));
-        List<ShenyuPlugin> ordered = orderResponseCache(list);
-        observations.prepare(ordered);
-        return ordered;
-    }
-
-    private List<ShenyuPlugin> orderResponseCache(final List<ShenyuPlugin> list) {
-        int cacheIndex = -1;
-        for (int i = 0; i < list.size(); i++) {
-            if (PluginEnum.CACHE.getName().equals(list.get(i).named())) {
-                cacheIndex = i;
-                break;
-            }
-        }
-        if (cacheIndex < 0) {
-            return list;
-        }
-        int lastSecurityIndex = cacheIndex;
-        for (int i = cacheIndex + 1; i < list.size(); i++) {
-            String name = list.get(i).named();
-            if (ResponseCachePolicy.isUnknownPlugin(name)) {
-                warnCacheBypassOnce(name, "plugin " + name + " runs after cache and is not a recognized plugin");
-            }
-            if (ResponseCachePolicy.isRecognizedSecurityPlugin(name)) {
-                lastSecurityIndex = i;
-            }
-        }
-        for (int i = cacheIndex + 1; i < lastSecurityIndex; i++) {
-            String name = list.get(i).named();
-            if (ResponseCachePolicy.isUncrossablePlugin(name)) {
-                warnCacheBypassOnce("cross:" + name, "cache cannot move past plugin " + name + " to run after security plugin "
-                        + list.get(lastSecurityIndex).named());
-                return list;
-            }
-        }
-        if (lastSecurityIndex > cacheIndex) {
-            // A cache hit must not short-circuit security, including with persisted legacy sort values.
-            ShenyuPlugin cache = list.remove(cacheIndex);
-            list.add(lastSecurityIndex, cache);
-        }
-        return list;
     }
 
     private void warnCacheBypassOnce(final String key, final String message) {
@@ -454,25 +402,22 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
             LOG.info("shenyu start load plugin [{}] from upload plugin jar", pluginData.getName());
             shenyuLoaderService.loadExtOrUploadPlugins(pluginData);
         }
-        final List<ShenyuPlugin> enabledPlugins = this.sourcePlugins.stream().filter(plugin -> plugin.named().equals(pluginData.getName())
-                && pluginData.getEnabled()).collect(Collectors.toList());
-        enabledPlugins.removeAll(this.plugins);
-        // copy a new plugin list.
-        List<ShenyuPlugin> newPluginList = new ArrayList<>(this.plugins);
-        newPluginList.addAll(enabledPlugins);
-        this.plugins = sortPlugins(newPluginList);
+        replacePlugins(pluginCatalog.enablePlugin(pluginData));
     }
 
     /**
      * handle removed or disabled plugin.
      *
      * @param pluginData plugin data
+     * @param deleted    true when the plugin was deleted rather than disabled
      */
-    private synchronized void onPluginRemoved(final PluginData pluginData) {
-        // copy a new plugin list.
-        List<ShenyuPlugin> newPluginList = new ArrayList<>(this.plugins);
-        newPluginList.removeIf(plugin -> plugin.named().equals(pluginData.getName()));
-        this.plugins = sortPlugins(newPluginList);
+    private synchronized void onPluginRemoved(final PluginData pluginData, final boolean deleted) {
+        replacePlugins(pluginCatalog.disableOrDeletePlugin(pluginData, deleted));
+    }
+
+    private void replacePlugins(final List<ShenyuPlugin> next) {
+        this.plugins = next;
+        observations.prepare(next);
     }
 
     private static class DefaultShenyuPluginChain implements ShenyuPluginChain {
@@ -648,4 +593,5 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
             }
         }
     }
+
 }

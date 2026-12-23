@@ -101,13 +101,23 @@ public class ExceptionHandlers {
         if (bindingResult.getTarget() instanceof DiscoveryDTO discovery && discovery.hasDiscoveryBinding()) {
             return discoveryBadRequest(ShenyuResultMessage.UNSUPPORTED_NESTED_DISCOVERY);
         }
-        String errorMsg = bindingResult.getFieldErrors().stream()
-                .map(f -> f.getField().concat(": ").concat(Optional.ofNullable(f.getDefaultMessage()).orElse("")))
-                .collect(Collectors.joining("| "));
-        String message = String.format("Request error! invalid argument [%s]", errorMsg);
+        String message = formatValidationError(bindingResult);
         return bindingResult.getTarget() instanceof DiscoveryDTO
                 ? discoveryBadRequest(message)
                 : ResponseEntity.ok(ShenyuAdminResult.error(message));
+    }
+
+    /**
+     * Formats field errors for the Admin validation response.
+     *
+     * @param bindingResult request validation result
+     * @return the error message
+     */
+    public static String formatValidationError(final BindingResult bindingResult) {
+        String errorMsg = bindingResult.getFieldErrors().stream()
+                .map(f -> f.getField().concat(": ").concat(Optional.ofNullable(f.getDefaultMessage()).orElse("")))
+                .collect(Collectors.joining("| "));
+        return String.format("Request error! invalid argument [%s]", errorMsg);
     }
 
     @ExceptionHandler(UnsupportedDiscoveryBindingException.class)

@@ -111,8 +111,20 @@ public final class AiAttemptExecutor {
             } catch (RuntimeException refused) {
                 return Mono.just(new AiAttemptOutcome.Transition(Decision.PROPAGATE_ERROR, refused, Map.of()));
             }
-            AgentRequestContext target = lifecycle.observation().getContext()
+            if (Objects.nonNull(lifecycle.routedCall())) {
+                if (lifecycle.requestDeadline().expired()) {
+                    return Mono.error(lifecycle.requestDeadline().timeoutException());
+                }
+                lifecycle.routedCall().verifyDispatch(prepared);
+            }
+            AgentRequestContext actual = lifecycle.observation().getContext()
                     .withTarget(prepared.selectedModel(), prepared.operation().name(), null);
+            AgentRequestContext target = Objects.isNull(lifecycle.routedCall()) ? actual : lifecycle.routedCall().describe(actual);
+            // The attempt is admitted against the shared request deadline, so the remaining
+            // budget at this moment belongs to this attempt and is published before the
+            // attempt starts.
+            lifecycle.observation().admissionRemaining(
+                    lifecycle.requestDeadline().remainingBudgetMillis());
             AiRequestObservation.Attempt observation = lifecycle.observation().startAttempt(
                     target, attemptKind(phase, attemptIndex), new AiAttemptRoute(prepared.providerName(), prepared.clientProtocol(),
                             prepared.targetProtocol(), observedModel(prepared.requestedModel()), observedModel(prepared.selectedModel())), prepared.stream());

@@ -25,6 +25,7 @@ import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.selector.DivideUpstream;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
@@ -126,6 +127,15 @@ public class ShenyuCacheRepository {
      * @param selectorData SelectorData
      */
     public void saveOrUpdateSelectorData(final SelectorData selectorData) {
+        if (isRuleHandleSelector(selectorData.getPluginName())) {
+            if (selectorData.equals(findSelectorData(selectorData.getPluginName(), selectorData.getId()))) {
+                return;
+            }
+            subscriber.onSelectorSubscribe(selectorData);
+            LOG.info("Published {} selector {} for HTTPRoute coordinates {}", selectorData.getPluginName(),
+                    selectorData.getId(), selectorData.getName());
+            return;
+        }
         List<DiscoveryUpstreamData> upstreamDataList = new ArrayList<>(convert(selectorData.getPluginName(), selectorData.getHandle()));
         Set<String> newKeys = upstreamDataList.stream().map(ShenyuCacheRepository::upstreamKey).collect(Collectors.toSet());
         List<Upstream> cachedUpstreams = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(selectorData.getId());
@@ -157,6 +167,11 @@ public class ShenyuCacheRepository {
             subscriber.onSelectorSubscribe(selectorData);
             LOG.info("Published divide selector {} for HTTPRoute coordinates {}", selectorData.getId(), selectorData.getName());
         }
+    }
+
+    /** Request and redirect selectors carry no upstream list; their rule handle is an object, not a DivideUpstream array. */
+    private static boolean isRuleHandleSelector(final String pluginName) {
+        return PluginEnum.REQUEST.getName().equals(pluginName) || PluginEnum.REDIRECT.getName().equals(pluginName);
     }
 
     /**

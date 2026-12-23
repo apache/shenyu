@@ -73,7 +73,7 @@
          WHERE id = #{id, jdbcType=VARCHAR}
     </select>
 
-    <select id="selectByIdForUpdate" parameterType="java.lang.String" resultMap="BaseResultMap">
+    <select id="selectByIdForUpdate" parameterType="java.lang.String" resultMap="BaseResultMap" useCache="false" flushCache="true">
         SELECT
                <include refid="Base_Column_List"/>
           FROM rule
@@ -136,6 +136,14 @@
                <include refid="Base_Column_List"/>
           FROM rule
          WHERE selector_id = #{selectorId, jdbcType=VARCHAR}
+    </select>
+
+    <select id="findHandlesBySelectorIdsForUpdate" resultType="java.lang.String" useCache="false" flushCache="true">
+        SELECT handle FROM rule WHERE selector_id IN
+        <foreach item="id" collection="selectorIds" open="(" separator="," close=")">
+            #{id, jdbcType=VARCHAR}
+        </foreach>
+        FOR UPDATE
     </select>
 
     <select id="findBySelectorIds" parameterType="java.util.List" resultMap="BaseResultMap">

@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -69,6 +70,19 @@ public final class ListenerSupportTest {
         assertTrue(ListenerSupport.servesPort(httpsListener, 9195L));
         assertFalse(ListenerSupport.servesPort(httpsListener, 8080L));
         assertFalse(ListenerSupport.isSupportedProtocol(httpsListener));
+    }
+
+    @Test
+    public void testServesPortWithMappedListenerPorts() {
+        JsonObject listener80 = parse("{\"name\":\"http\",\"port\":80,\"protocol\":\"HTTP\"}");
+        JsonObject listener443 = parse("{\"name\":\"https\",\"port\":443,\"protocol\":\"HTTP\"}");
+        Set<Integer> mapped = Set.of(80);
+
+        assertTrue(ListenerSupport.servesPort(listener80, 9195L, mapped));
+        assertFalse(ListenerSupport.servesPort(listener443, 9195L, mapped));
+        assertFalse(ListenerSupport.servesPort(listener443, 9195L, Set.of()));
+        assertFalse(ListenerSupport.servesPort(parse("{\"name\":\"portless\",\"protocol\":\"HTTP\"}"), 9195L, mapped));
+        assertTrue(ListenerSupport.servesPort(parse("{\"port\":9195}"), 9195L, mapped));
     }
 
     @Test

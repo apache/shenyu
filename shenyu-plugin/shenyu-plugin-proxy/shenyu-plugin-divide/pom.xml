@@ -26,6 +26,13 @@
     <artifactId>shenyu-plugin-divide</artifactId>
 
     <dependencies>
+        <!-- Gateways using Spring Security can expose an anonymous Authentication as the WebFlux principal. -->
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-core</artifactId>
+            <version>${spring-security.version}</version>
+            <optional>true</optional>
+        </dependency>
         <!-- Canary failover regressions exercise the shared HTTP client's real retry strategy. -->
         <dependency>
             <groupId>org.apache.shenyu</groupId>

@@ -47,6 +47,7 @@ import org.apache.shenyu.k8s.cache.K8sCacheReadiness;
 import org.apache.shenyu.k8s.common.GatewayApiConstants;
 import org.apache.shenyu.k8s.common.GatewayApiCrdVersions;
 import org.apache.shenyu.k8s.common.GatewayApiCrdVerifier;
+import org.apache.shenyu.k8s.common.GatewayApiOptions;
 import org.apache.shenyu.k8s.parser.HttpRouteParser;
 import org.apache.shenyu.k8s.reconciler.GatewayClassReconciler;
 import org.apache.shenyu.k8s.reconciler.GatewayReconciler;
@@ -64,6 +65,7 @@ import org.springframework.boot.actuate.health.Health;
 import org.springframework.boot.actuate.health.HealthIndicator;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -74,8 +76,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.stream.Collectors;
 
 /**
  * Spring Boot auto-configuration for the Kubernetes Gateway API controller mode: the
@@ -86,6 +90,7 @@ import java.util.concurrent.Executors;
  */
 @Configuration
 @ConditionalOnProperty(name = "shenyu.k8s.mode", havingValue = "gateway-api")
+@EnableConfigurationProperties(ShenyuGatewayApiProperties.class)
 public class GatewayApiControllerConfiguration {
 
     /** Resync re-drives watch gaps (e.g. a grant added after ResolvedRefs=False); withResyncPeriod is a no-op in client-java. */
@@ -393,7 +398,8 @@ public class GatewayApiControllerConfiguration {
             @Qualifier("gatewayclass-work-queue") final RateLimitingQueue<Request> gatewayClassWorkQueue,
             final ShenyuCacheRepository shenyuCacheRepository,
             final ApiClient apiClient,
-            final Environment environment) {
+            final Environment environment,
+            final ShenyuGatewayApiProperties gatewayApiProperties) {
         SharedIndexInformer<DynamicKubernetesObject> gatewayInformer =
                 gatewayFactory.getExistingSharedIndexInformer(DynamicKubernetesObject.class);
         SharedIndexInformer<DynamicKubernetesObject> gatewayClassInformer =
@@ -403,7 +409,8 @@ public class GatewayApiControllerConfiguration {
         RateLimitingQueue<Request> httpRouteWorkQueue = ((DefaultController) httpRouteController).getWorkQueue();
         int servedPort = environment.getProperty("server.port", Integer.class, DEFAULT_SERVER_PORT);
         return new GatewayReconciler(gatewayInformer, gatewayClassInformer, httpRouteInformer,
-                shenyuCacheRepository, httpRouteWorkQueue, gatewayClassWorkQueue, apiClient, servedPort);
+                shenyuCacheRepository, httpRouteWorkQueue, gatewayClassWorkQueue, apiClient,
+                gatewayApiOptions(servedPort, gatewayApiProperties));
     }
 
     @Bean
@@ -415,7 +422,8 @@ public class GatewayApiControllerConfiguration {
             final HttpRouteParser httpRouteParser,
             final ShenyuCacheRepository shenyuCacheRepository,
             final ApiClient apiClient,
-            final Environment environment) {
+            final Environment environment,
+            final ShenyuGatewayApiProperties gatewayApiProperties) {
         SharedIndexInformer<DynamicKubernetesObject> httpRouteInformer =
                 httpRouteFactory.getExistingSharedIndexInformer(DynamicKubernetesObject.class);
         SharedIndexInformer<DynamicKubernetesObject> gatewayInformer =
@@ -426,7 +434,16 @@ public class GatewayApiControllerConfiguration {
         SharedIndexInformer<V1Namespace> namespaceInformer =
                 httpRouteFactory.getExistingSharedIndexInformer(V1Namespace.class);
         return new HTTPRouteReconciler(httpRouteInformer, gatewayInformer, gatewayClassInformer, namespaceInformer,
-                httpRouteParser, shenyuCacheRepository, apiClient, servedPort, gatewayWorkQueue);
+                httpRouteParser, shenyuCacheRepository, apiClient, gatewayApiOptions(servedPort, gatewayApiProperties),
+                gatewayWorkQueue);
+    }
+
+    private GatewayApiOptions gatewayApiOptions(final int servedPort, final ShenyuGatewayApiProperties properties) {
+        Set<Integer> listenerPorts = Objects.requireNonNullElse(properties.getListenerPorts(), List.<Integer>of()).stream()
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        List<String> addresses = Objects.requireNonNullElse(properties.getAddresses(), List.<String>of()).stream()
+                .filter(Objects::nonNull).collect(Collectors.toList());
+        return new GatewayApiOptions(servedPort, listenerPorts, addresses);
     }
 
     @Bean
@@ -454,6 +471,8 @@ public class GatewayApiControllerConfiguration {
         enablePlugin(repository, PluginEnum.GLOBAL, null);
         enablePlugin(repository, PluginEnum.URI, null);
         enablePlugin(repository, PluginEnum.NETTY_HTTP_CLIENT, null);
+        enablePlugin(repository, PluginEnum.REQUEST, null);
+        enablePlugin(repository, PluginEnum.REDIRECT, null);
         enablePlugin(repository, PluginEnum.DIVIDE, "{multiSelectorHandle: 1, multiRuleHandle:0}");
         return repository;
     }

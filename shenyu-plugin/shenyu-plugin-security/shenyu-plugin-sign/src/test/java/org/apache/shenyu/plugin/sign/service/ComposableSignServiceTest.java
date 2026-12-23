@@ -106,15 +106,15 @@ public final class ComposableSignServiceTest {
         BiFunction<String, SignParameters, String> nullSign = (key, params) -> null;
 
         SignParameters validParams = new SignParameters("1.0.0", "appKey", "1700000000000", "abcdef0123456789", URI.create("/uri"), "MD5");
-        VerifyResult validResult = ReflectionTestUtils.invokeMethod(this.signService, "verifySign", "secret", validParams, fixedSign);
+        VerifyResult validResult = ReflectionTestUtils.invokeMethod(this.signService, "verifySign", "secret", validParams, fixedSign, "req-1", "/uri");
         assertEquals(VerifyResult.success(), validResult);
 
         SignParameters prefixMatchParams = new SignParameters("1.0.0", "appKey", "1700000000000", "abcdef0123456780", URI.create("/uri"), "MD5");
-        VerifyResult prefixMismatchResult = ReflectionTestUtils.invokeMethod(this.signService, "verifySign", "secret", prefixMatchParams, fixedSign);
+        VerifyResult prefixMismatchResult = ReflectionTestUtils.invokeMethod(this.signService, "verifySign", "secret", prefixMatchParams, fixedSign, "req-2", "/uri");
         assertEquals(VerifyResult.fail(Constants.SIGN_VALUE_IS_ERROR), prefixMismatchResult);
 
         SignParameters nullSignatureParams = new SignParameters("1.0.0", "appKey", "1700000000000", null, URI.create("/uri"), "MD5");
-        VerifyResult bothNullResult = ReflectionTestUtils.invokeMethod(this.signService, "verifySign", "secret", nullSignatureParams, nullSign);
+        VerifyResult bothNullResult = ReflectionTestUtils.invokeMethod(this.signService, "verifySign", "secret", nullSignatureParams, nullSign, "req-3", "/uri");
         assertEquals(VerifyResult.fail(Constants.SIGN_VALUE_IS_ERROR), bothNullResult);
     }
 
