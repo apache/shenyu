@@ -306,15 +306,25 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
             discoverySyncData.setNamespaceId(proxySelectorDTO.getNamespaceId());
             discoverySyncData.setDiscoveryHandlerId(discoveryHandlerDTO.getId());
             if (changedEventListener.addListener(discoverySyncData)) {
-                // the watch announced its instances before this selector joined it
-                publishProxySelectorCreated(proxySelectorDTO);
-                final Map<String, String> replayed = changedEventListener.syncJoinedSelector(discoverySyncData);
-                afterCommit(() -> changedEventListener.reconcileJoinedSelector(discoverySyncData, replayed));
+                try {
+                    // the watch announced its instances before this selector joined it
+                    publishProxySelectorCreated(proxySelectorDTO);
+                    final Map<String, String> replayed = changedEventListener.syncJoinedSelector(discoverySyncData);
+                    completeJoin(() -> changedEventListener.reconcileJoinedSelector(discoverySyncData, replayed), () -> leave(changedEventListener, discoverySyncData));
+                } catch (RuntimeException ex) {
+                    leave(changedEventListener, discoverySyncData);
+                    throw ex;
+                }
             }
         }
     }
 
-    private void afterCommit(final Runnable action) {
+    private void leave(final DataChangedEventListener changedEventListener, final DiscoverySyncData joined) {
+        // left on the listener, it would get the next events without its rows and could not join again
+        changedEventListener.removeListener(joined.getSelectorId(), joined.getDiscoveryHandlerId());
+    }
+
+    private void completeJoin(final Runnable action, final Runnable undo) {
         if (Objects.isNull(transactionManager) || !TransactionSynchronizationManager.isSynchronizationActive()) {
             action.run();
             return;
@@ -330,6 +340,13 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
                 } catch (RuntimeException ex) {
                     // the transaction is committed, a failure must not stop the events that are published after it
                     LOG.error("Failed to reconcile the upstreams of a selector that joined a shared watch", ex);
+                }
+            }
+
+            @Override
+            public void afterCompletion(final int status) {
+                if (STATUS_ROLLED_BACK == status) {
+                    undo.run();
                 }
             }
         });

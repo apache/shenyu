@@ -41,6 +41,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.mockito.InjectMocks;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -48,6 +49,7 @@ import org.springframework.context.ApplicationEvent;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionSynchronizationUtils;
 
@@ -406,6 +408,44 @@ public class DefaultDiscoveryProcessorTest {
         assertEquals("selector-2", lastSnapshot().getSelectorId());
         assertEquals(Set.of("10.0.0.1:8080", "10.0.0.2:8080"), lastSnapshot().getUpstreamDataList().stream()
                 .map(DiscoveryUpstreamData::getUrl).collect(Collectors.toSet()));
+    }
+
+    @Test
+    public void testSelectorThatFailsToJoinCanJoinAgain() {
+        final Map<String, Map<String, DiscoveryUpstreamDO>> rows = storeUpstreamRows();
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-1"), proxySelector("selector-1"));
+        final ChangedEventListener watch = sharedWatch();
+        watch.onEvent("order-service", instance("10.0.0.1:8080", "tcp"), ChangedEventListener.Event.ADDED);
+        when(discoveryUpstreamMapper.insert(any(DiscoveryUpstreamDO.class))).thenThrow(new IllegalStateException("database is down"));
+
+        Assertions.assertThrows(IllegalStateException.class, () -> defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-2"), proxySelector("selector-2")));
+
+        Mockito.doAnswer(invocation -> insertRow(rows, invocation.getArgument(0))).when(discoveryUpstreamMapper).insert(any(DiscoveryUpstreamDO.class));
+        watch.onEvent("order-service", instance("10.0.0.2:8080", "tcp"), ChangedEventListener.Event.ADDED);
+        assertEquals(Set.of("handler-1"), rows.keySet());
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-2"), proxySelector("selector-2"));
+        assertEquals(Set.of("10.0.0.1:8080", "10.0.0.2:8080"), rows.get("handler-2").keySet());
+    }
+
+    @Test
+    public void testSelectorWhoseTransactionIsRolledBackCanJoinAgain() {
+        final Map<String, Map<String, DiscoveryUpstreamDO>> rows = storeUpstreamRows();
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-1"), proxySelector("selector-1"));
+        final ChangedEventListener watch = sharedWatch();
+        watch.onEvent("order-service", instance("10.0.0.1:8080", "tcp"), ChangedEventListener.Event.ADDED);
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-2"), proxySelector("selector-2"));
+            rows.remove("handler-2");
+            TransactionSynchronizationUtils.triggerAfterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        watch.onEvent("order-service", instance("10.0.0.2:8080", "tcp"), ChangedEventListener.Event.ADDED);
+        assertEquals(Set.of("handler-1"), rows.keySet());
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-2"), proxySelector("selector-2"));
+        assertEquals(Set.of("10.0.0.1:8080", "10.0.0.2:8080"), rows.get("handler-2").keySet());
     }
 
     @Test
