@@ -99,18 +99,20 @@ public class RpcParamTransformPlugin implements ShenyuPlugin {
         return Mono.from(DataBufferUtils.join(serverHttpRequest.getBody(), maxBodyBytes)
                 .flatMap(data -> Mono.just(Optional.of(data)))
                 .defaultIfEmpty(Optional.empty())
+                .onErrorResume(DataBufferLimitException.class,
+                        ex -> reject(exchange, HttpStatus.PAYLOAD_TOO_LARGE).then(Mono.empty()))
                 .flatMap(body -> {
                     body.ifPresent(dataBuffer -> exchange.getAttributes().put(Constants.PARAM_TRANSFORM, resolveBodyFromRequest(dataBuffer)));
                     return chain.execute(exchange);
-                }))
-                .onErrorResume(DataBufferLimitException.class,
-                        ex -> reject(exchange, HttpStatus.PAYLOAD_TOO_LARGE).then(Mono.empty()));
+                }));
     }
 
     private Mono<Void> formData(final ServerWebExchange exchange, final ServerHttpRequest serverHttpRequest, final ShenyuPluginChain chain) {
         return Mono.from(DataBufferUtils.join(serverHttpRequest.getBody(), maxBodyBytes)
                 .flatMap(data -> Mono.just(Optional.of(data)))
                 .defaultIfEmpty(Optional.empty())
+                .onErrorResume(DataBufferLimitException.class,
+                        ex -> reject(exchange, HttpStatus.PAYLOAD_TOO_LARGE).then(Mono.empty()))
                 .flatMap(map -> {
                     if (map.isPresent()) {
                         String param = resolveBodyFromRequest(map.get());
@@ -119,9 +121,7 @@ public class RpcParamTransformPlugin implements ShenyuPlugin {
                         exchange.getAttributes().put(Constants.PARAM_TRANSFORM, HttpParamConverter.toMap(() -> linkedMultiValueMap));
                     }
                     return chain.execute(exchange);
-                }))
-                .onErrorResume(DataBufferLimitException.class,
-                        ex -> reject(exchange, HttpStatus.PAYLOAD_TOO_LARGE).then(Mono.empty()));
+                }));
     }
 
     private Mono<Void> query(final ServerWebExchange exchange, final ServerHttpRequest serverHttpRequest, final ShenyuPluginChain chain) {

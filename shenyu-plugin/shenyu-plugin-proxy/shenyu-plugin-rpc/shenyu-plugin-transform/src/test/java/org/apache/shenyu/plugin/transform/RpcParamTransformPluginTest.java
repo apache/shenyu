@@ -34,6 +34,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -222,6 +223,45 @@ public final class RpcParamTransformPluginTest {
 
         Assertions.assertEquals(HttpStatus.PAYLOAD_TOO_LARGE, exchange.getResponse().getStatusCode());
         Mockito.verifyNoInteractions(chain);
+    }
+
+    /** A DataBufferLimitException raised by a later plugin is propagated unchanged for a JSON body. */
+    @Test
+    public void testLaterPluginDataBufferLimitExceptionIsNotMappedForJsonBody() {
+        ServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("localhost").contentType(MediaType.APPLICATION_JSON).body("{}"));
+        ShenyuContext context = new ShenyuContext();
+        context.setRpcType(RpcTypeEnum.DUBBO.getName());
+        exchange.getAttributes().put(Constants.CONTEXT, context);
+        DataBufferLimitException laterError = new DataBufferLimitException("later plugin");
+        Mockito.when(chain.execute(exchange)).thenReturn(Mono.error(laterError));
+
+        StepVerifier.create(rpcParamTransformPlugin.execute(exchange, chain))
+                .expectSubscription()
+                .expectErrorMatches(error -> error == laterError)
+                .verify();
+
+        Assertions.assertNotEquals(HttpStatus.PAYLOAD_TOO_LARGE, exchange.getResponse().getStatusCode());
+    }
+
+    /** A DataBufferLimitException raised by a later plugin is propagated unchanged for a form body. */
+    @Test
+    public void testLaterPluginDataBufferLimitExceptionIsNotMappedForFormBody() {
+        ServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("localhost")
+                        .contentType(MediaType.APPLICATION_FORM_URLENCODED).body("value=a"));
+        ShenyuContext context = new ShenyuContext();
+        context.setRpcType(RpcTypeEnum.DUBBO.getName());
+        exchange.getAttributes().put(Constants.CONTEXT, context);
+        DataBufferLimitException laterError = new DataBufferLimitException("later plugin");
+        Mockito.when(chain.execute(exchange)).thenReturn(Mono.error(laterError));
+
+        StepVerifier.create(rpcParamTransformPlugin.execute(exchange, chain))
+                .expectSubscription()
+                .expectErrorMatches(error -> error == laterError)
+                .verify();
+
+        Assertions.assertNotEquals(HttpStatus.PAYLOAD_TOO_LARGE, exchange.getResponse().getStatusCode());
     }
 
     private static boolean matchesRequestMethod(final ServerWebExchange exchange, final String method) {
