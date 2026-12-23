@@ -49,47 +49,31 @@ Run these commands from the repository root in Bash. This example uses the HTTP 
 For another Compose-based case, select its Maven module, example images, and case directory.
 The [integration test workflow](../.github/workflows/integrated-test.yml) shows how CI selects and builds the examples required by each case.
 
-## How to write a new integrated tests?
+## Add integration tests
 
-### Add test cases for existing plugin's integrated tests
+For an existing case, add tests under `shenyu-integrated-test-{plugin}/src/test`
+and adjust the case's gateway configuration if needed.
 
-That's the easy case!
+### Add a Compose-based case
 
-You just need to do those steps:
-1. Update the gateway configuration in the case module's `src/main/resources` directory if needed.
-2. Add test cases under `shenyu-integrated-test-{plugin}/src/test`.
+1. Register the new module in the [integration test POM](pom.xml). Use the
+   [HTTP case](shenyu-integrated-test-http) as a reference for the module POM
+   and gateway Dockerfile.
+2. Define the gateway and required backend services in `docker-compose.yml`.
+   Match the image names to the images built for the case. Provide a
+   [health check script](shenyu-integrated-test-http/script/healthcheck.sh)
+   at `script/healthcheck.sh` so CI can wait for the services before testing.
+3. Add tests under `src/test`. For tests that configure the gateway,
+   [AbstractPluginDataInit](shenyu-integrated-test-common/src/main/java/org/apache/shenyu/integratedtest/common/AbstractPluginDataInit.java)
+   provides `initPlugin` and `initSelectorAndRules`. Clean up the configuration
+   after the tests.
+4. Follow the quick start above with the new module and its backend images.
 
-### Write integrated tests for new plugin
-In this case, we didn't write tests for this plugin, so you need to setup the environment by yourself.
+### Check CI coverage
 
-#### Create a new module under `shenyu-integrated-test`
-
-The name should be `shenyu-integrated-test-{plugin}`. 
-
-You should read the shenyu's documents and add dependencies to `pom.xml` file.
-
-Write `Dockerfile` for this module. We will use this module's image to star up docker compose. 
-In this step you could copy other plugins' `Dockerfile` and update it.
-
-#### Write Dockerfile for plugin's example module
-
-We are using `shenyu-examples` module as the backend behind gateway. So you need to write `Dockerfile` for your plugin's example module.
-
-#### Write docker compose file
-
-You could copy other plugins' `docker-compose` file. Update the image of example's image and gateway's image
-
-#### Prepare data for integrated tests
-
-Now, we can request related path in `PluginController` in `shenyu-web` to modify the configuration of shenyu gateway.
-You could extends `AbstractPluginDataInit` and call method in `AbstractPluginDataInit` to change the configuration in shenyu.
-
-However, pls remember to clean after class.
-
-#### Write tests
-
-Write tests under `shenyu-integrated-test-{plugin}/src/test` and run them locally before committing.
-
-#### Write new github workflow
-
-You could copy other plugins' YAML file and then update the plugin name. And then you could make PR for us.
+The [shared workflow](../.github/workflows/integrated-test.yml) runs cases
+selected by the [matrix resolver](../.github/scripts/resolve-test-case-matrix.sh).
+Check whether the resolver selects the new case and the workflow builds its
+backend images. If CI changes are needed, follow the
+[contribution policy](../docs/ai-assisted-contributions.md) and agree on them
+with maintainers before opening a separate infrastructure PR.
