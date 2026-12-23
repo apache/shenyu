@@ -51,14 +51,19 @@ public class KubernetesScaler {
 
     private final ScaleProperties scaleProperties;
 
+    private final ActiveStreamsScaleDownGuard activeStreamsScaleDownGuard;
+
     private final ThreadLocal<Predicate<BooleanSupplier>> activeWriteGate = new ThreadLocal<>();
 
     public KubernetesScaler(final Optional<AppsV1Api> appsV1Api,
                             final DeploymentProperties deploymentProperties,
-                            final ScaleProperties scaleProperties) {
+                            final ScaleProperties scaleProperties,
+                            final ActiveStreamsScaleDownGuard activeStreamsScaleDownGuard) {
         this.appsV1Api = Objects.requireNonNull(appsV1Api, "appsV1Api must not be null").orElse(null);
         this.deploymentProperties = Objects.requireNonNull(deploymentProperties, "deploymentProperties must not be null");
         this.scaleProperties = Objects.requireNonNull(scaleProperties, "scaleProperties must not be null");
+        this.activeStreamsScaleDownGuard = Objects.requireNonNull(
+                activeStreamsScaleDownGuard, "activeStreamsScaleDownGuard must not be null");
     }
 
     /**
@@ -247,6 +252,9 @@ public class KubernetesScaler {
         if (currentReplicas <= min) {
             LOG.info("Deployment {}/{} is already at or below minReplicas ({}); skipping scale-down",
                     deploymentProperties.getNamespace(), deploymentProperties.getName(), min);
+            return false;
+        }
+        if (!activeStreamsScaleDownGuard.isScaleDownAllowed(deployment, currentReplicas)) {
             return false;
         }
         return replaceDeploymentScale(Math.max(min, currentReplicas - 1), deployment.getMetadata(), writeGate);

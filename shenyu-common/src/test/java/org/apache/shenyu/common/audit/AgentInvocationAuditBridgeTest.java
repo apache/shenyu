@@ -17,8 +17,10 @@
 
 package org.apache.shenyu.common.audit;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
+import org.apache.shenyu.common.metrics.AiBudgetFacts;
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiCallOutcome;
 import org.apache.shenyu.common.metrics.AiFallbackFacts;
@@ -45,6 +47,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class AgentInvocationAuditBridgeTest {
 
@@ -71,6 +75,7 @@ class AgentInvocationAuditBridgeTest {
         assertEquals(List.of(1, 2), records.stream().filter(event -> event.getAttempt().isPresent()).map(event -> event.getAttempt().orElseThrow()).toList());
         assertEquals(1, records.stream().filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL).count());
         assertTrue(records.stream().allMatch(event -> event.getApiKeyId().orElseThrow().equals("key-id-one")));
+        assertTrue(records.stream().allMatch(event -> event.getModelRoute().isEmpty()));
         assertNull(initial.getTarget());
         assertEquals("primary", records.get(0).getTarget().orElseThrow());
         assertEquals("fallback", records.get(1).getTarget().orElseThrow());
@@ -98,6 +103,25 @@ class AgentInvocationAuditBridgeTest {
     }
 
     @Test
+    void routedAttemptsKeepOptionalMetadataOutsideTheSerializedSchema() {
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentRequestContext context = context("routed").withTarget("actual-model", "chat", null).withModelRoute("assistant", "target-b", 3);
+        AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, records::add), context);
+        AiRequestObservation.Attempt attempt = observation.startAttempt(context, AiAttemptEvent.Kind.PRIMARY, "openai", "chat", false);
+        attempt.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(2, records.size());
+        for (AgentInvocationAuditEvent event : records) {
+            assertEquals(context.getModelRoute(), event.getModelRoute().orElseThrow());
+            assertEquals(AgentInvocationAuditEvent.SCHEMA_VERSION, event.getSchemaVersion());
+            assertEquals("actual-model", event.getTarget().orElseThrow());
+        }
+        ObjectMapper mapper = new ObjectMapper();
+        assertTrue(mapper.getSerializationConfig().introspect(mapper.constructType(AgentInvocationAuditEvent.class))
+                .findProperties().stream().noneMatch(property -> "modelRoute".equals(property.getName())));
+    }
+
+    @Test
     void independentReactorSubscriptionsDoNotShareIdentity() {
         List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
         AiCallObserver bridge = AgentInvocationAuditBridge.ai(null, records::add);
@@ -121,6 +145,7 @@ class AgentInvocationAuditBridgeTest {
 
     @Test
     void auditFailureDoesNotSuppressExistingObserverAndDisabledPathIsUnchanged() {
+        final long failuresBefore = AgentInvocationAuditBridge.deliveryFailureCount();
         AtomicInteger delivered = new AtomicInteger();
         AiCallObserver existing = event -> delivered.incrementAndGet();
         assertSame(existing, AgentInvocationAuditBridge.ai(existing, null));
@@ -129,6 +154,7 @@ class AgentInvocationAuditBridgeTest {
         }), context("one"));
         observation.finish(SignalType.ON_COMPLETE, 200);
         assertEquals(1, delivered.get());
+        assertTrue(AgentInvocationAuditBridge.deliveryFailureCount() > failuresBefore);
     }
 
     @Test
@@ -258,6 +284,74 @@ class AgentInvocationAuditBridgeTest {
                 context("one").withTarget(target, "chat", null));
         observation.finish(SignalType.ON_COMPLETE, 200);
         assertEquals(target, records.get(0).getTarget().orElseThrow());
+    }
+
+    @Test
+    void invalidOptionalIdentityAndRouteFieldsDoNotDiscardRecords() {
+        for (String invalid : List.of("x".repeat(257), " padded", "padded ", "control\nname", Character.toString(127), "", " ")) {
+            List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+            final long omittedBefore = AgentInvocationAuditBridge.omittedMetadataCount();
+            AgentRequestContext context = new AgentRequestContext("preserved", "llm", invalid, invalid)
+                    .withIdentity(invalid, invalid).withApiKeyId(invalid);
+            final AiCallObserver observer = AgentInvocationAuditBridge.ai(null, records::add);
+            AiAttemptEvent attempt = mock(AiAttemptEvent.class);
+            when(attempt.context()).thenReturn(context);
+            when(attempt.attemptNumber()).thenReturn(1);
+            when(attempt.outcome()).thenReturn(AiCallOutcome.ERROR);
+            when(attempt.provider()).thenReturn(invalid);
+            when(attempt.clientProtocol()).thenReturn(invalid);
+            when(attempt.targetProtocol()).thenReturn(invalid);
+            when(attempt.requestedModel()).thenReturn(invalid);
+            when(attempt.resolvedModel()).thenReturn(invalid);
+            observer.recordAttempt(attempt);
+            new AiRequestObservation(observer, context).finish(SignalType.ON_COMPLETE, 403);
+            assertEquals(2, records.size());
+            assertTrue(records.stream().allMatch(event -> event.getTenant().isEmpty() && event.getSubject().isEmpty()
+                    && event.getApiKeyId().isEmpty() && event.getSelectorId().isEmpty() && event.getRuleId().isEmpty()));
+            assertTrue(records.get(0).getProvider().isEmpty());
+            assertTrue(records.get(0).getClientProtocol().isEmpty());
+            assertTrue(records.get(0).getTargetProtocol().isEmpty());
+            assertTrue(records.get(0).getRequestedModel().isEmpty());
+            assertTrue(records.get(0).getResolvedModel().isEmpty());
+            assertTrue(AgentInvocationAuditBridge.omittedMetadataCount() >= omittedBefore + 15);
+        }
+    }
+
+    @Test
+    void validBoundaryIdentityAndModelsRemainUnchanged() {
+        String boundary = "x".repeat(256);
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentRequestContext context = new AgentRequestContext("boundary", "llm", boundary, boundary)
+                .withIdentity(boundary, boundary).withApiKeyId(boundary);
+        AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, records::add), context);
+        observation.startAttempt(context, AiAttemptEvent.Kind.PRIMARY,
+                new AiAttemptRoute("provider", "chat", "chat", boundary, boundary), false).finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(2, records.size());
+        assertTrue(records.stream().allMatch(event -> event.getTenant().orElseThrow().equals(boundary)
+                && event.getSubject().orElseThrow().equals(boundary) && event.getApiKeyId().orElseThrow().equals(boundary)
+                && event.getSelectorId().orElseThrow().equals(boundary) && event.getRuleId().orElseThrow().equals(boundary)));
+        assertEquals(boundary, records.get(0).getRequestedModel().orElseThrow());
+        assertEquals(boundary, records.get(0).getResolvedModel().orElseThrow());
+    }
+
+    @Test
+    void invalidOptionalMetadataDoesNotSuppressAttemptBudgetFacts() {
+        List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
+        AgentRequestContext context = new AgentRequestContext("budget", "llm", "selector", "rule")
+                .withIdentity(" padded", "subject");
+        AiBudgetFacts budget = new AiBudgetFacts(1000L, 500L);
+        AiAttemptEvent attempt = mock(AiAttemptEvent.class);
+        when(attempt.context()).thenReturn(context);
+        when(attempt.attemptNumber()).thenReturn(1);
+        when(attempt.outcome()).thenReturn(AiCallOutcome.ERROR);
+        when(attempt.provider()).thenReturn(" padded");
+        when(attempt.budgetFacts()).thenReturn(budget);
+        AgentInvocationAuditBridge.ai(null, records::add).recordAttempt(attempt);
+        assertEquals(1, records.size());
+        assertTrue(records.get(0).getTenant().isEmpty());
+        assertTrue(records.get(0).getProvider().isEmpty());
+        assertEquals(budget, records.get(0).getBudgetFacts().orElseThrow());
     }
 
 }

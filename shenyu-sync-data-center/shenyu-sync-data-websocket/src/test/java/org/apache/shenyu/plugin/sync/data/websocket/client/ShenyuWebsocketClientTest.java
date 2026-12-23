@@ -17,12 +17,18 @@
 
 package org.apache.shenyu.plugin.sync.data.websocket.client;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.google.gson.JsonElement;
 import org.apache.shenyu.common.constant.RunningModeConstants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.WebsocketData;
 import org.apache.shenyu.common.dto.WebsocketSyncFrame;
+import org.apache.shenyu.common.dto.WebsocketSyncFrameV2;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.enums.RunningModeEnum;
@@ -43,6 +49,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -60,6 +67,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -68,6 +76,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.mockito.Answers;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
@@ -143,6 +152,46 @@ public class ShenyuWebsocketClientTest {
     }
 
     @Test
+    void foreignPluginEnvelopeCannotDeleteLegacyRows() {
+        ShenyuWebsocketClient client = createSyncTestClient();
+        setField(client, "namespaceId", "ns");
+        doNothing().when(client).close();
+        String frame = """
+                {"eventType":"DELETE","groupType":"PLUGIN","namespaceId":"foreign","data":[{"name":"cache"}]}
+                """;
+        client.onMessage(frame);
+        verify(getHandler(client), never()).executor(any(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void structuredSnapshotReconcilesOnlyTheConnectionNamespace() {
+        ShenyuWebsocketClient client = createSyncTestClient();
+        setField(client, "namespaceId", "ns");
+        doNothing().when(client).close();
+        AtomicBoolean ready = new AtomicBoolean();
+        InitialSyncState state = new InitialSyncState(ready);
+        setField(client, "initialSyncState", state);
+        websocketData.setFullSnapshot(true);
+        websocketData.setNamespaceId("foreign");
+        String attempt = state.begin();
+        sendStructuredSnapshot(client, attempt);
+        verify(getHandler(client), never()).snapshot(any(), anyString(), anyString(), anyString());
+        assertFalse(ready.get());
+
+        websocketData.setNamespaceId("ns");
+        sendStructuredSnapshot(client, state.begin());
+        verify(getHandler(client)).snapshot(eq(ConfigGroupEnum.PLUGIN), anyString(),
+                eq("ns"), eq("ns"));
+        assertTrue(ready.get());
+    }
+
+    private void sendStructuredSnapshot(final ShenyuWebsocketClient client, final String attempt) {
+        JsonElement payload = GsonUtils.getGson().toJsonTree(websocketData);
+        client.onMessage(GsonUtils.getInstance().toJson(new WebsocketSyncFrameV2(attempt, 0, payload)));
+        client.onMessage(GsonUtils.getInstance().toJson(new WebsocketSyncFrameV2(attempt, 1, null)));
+    }
+
+    @Test
     void testReconnectReappliesTheSameRuleUpdate() {
         ShenyuWebsocketClient client = spy(shenyuWebsocketClient);
         doNothing().when(client).send(anyString());
@@ -208,6 +257,36 @@ public class ShenyuWebsocketClientTest {
         String json = GsonUtils.getInstance().toJson(websocketData);
         shenyuWebsocketClient.onMessage(json);
         verify(pluginDataSubscriber).onPluginRefresh(any());
+    }
+
+    @Test
+    void testOnMessageDoesNotLogRawFrame() {
+        List<PluginData> list = new ArrayList<>(1);
+        list.add(PluginData.builder().enabled(true).name("shenyu-plugin-grpc").id("shenyu-plugin-grpc")
+                .config("{\"password\":\"fake-password\"}").build());
+        WebsocketData<PluginData> data = new WebsocketData<>();
+        data.setEventType(DataEventTypeEnum.UPDATE.name());
+        data.setGroupType(ConfigGroupEnum.PLUGIN.name());
+        data.setData(list);
+        String json = GsonUtils.getInstance().toJson(data);
+
+        Logger logger = (Logger) LoggerFactory.getLogger(ShenyuWebsocketClient.class);
+        Level previous = logger.getLevel();
+        logger.setLevel(Level.DEBUG);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.setContext(logger.getLoggerContext());
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            shenyuWebsocketClient.onMessage(json);
+            String logs = appender.list.stream().map(ILoggingEvent::getFormattedMessage).collect(Collectors.joining("\n"));
+            assertFalse(logs.contains("fake-password"), "the raw websocket frame must not be logged");
+            assertTrue(logs.contains("received config message"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+            logger.setLevel(previous);
+        }
     }
 
     @Test
@@ -658,7 +737,7 @@ public class ShenyuWebsocketClientTest {
         ShenyuWebsocketClient client = createSyncTestClient();
         doNothing().when(client).close();
         doThrow(new RuntimeException("transient handler failure")).when(getHandler(client))
-                .executor(any(), anyString(), anyString());
+                .executor(any(), anyString(), anyString(), any());
         String json = GsonUtils.getInstance().toJson(websocketData);
 
         client.onMessage(json);
@@ -671,7 +750,7 @@ public class ShenyuWebsocketClientTest {
         ShenyuWebsocketClient client = createSyncTestClient();
         doNothing().when(client).close();
         WebsocketDataHandler handler = getHandler(client);
-        doThrow(new RuntimeException("poison data")).when(handler).executor(any(), anyString(), anyString());
+        doThrow(new RuntimeException("poison data")).when(handler).executor(any(), anyString(), anyString(), any());
         String json = GsonUtils.getInstance().toJson(websocketData);
 
         // failures 1 and 2 close the connection so the reconnect pulls a full snapshot
@@ -686,10 +765,10 @@ public class ShenyuWebsocketClientTest {
         verify(client, never()).nowClose();
 
         // A single successful legacy payload cannot prove a full-cycle recovery.
-        doNothing().when(handler).executor(any(), anyString(), anyString());
+        doNothing().when(handler).executor(any(), anyString(), anyString(), any());
         client.onMessage(json);
         assertEquals(3, ((AtomicInteger) getField(client, "consecutiveSyncFailures")).get());
-        doThrow(new RuntimeException("poison again")).when(handler).executor(any(), anyString(), anyString());
+        doThrow(new RuntimeException("poison again")).when(handler).executor(any(), anyString(), anyString(), any());
         client.onMessage(json);
         verify(client, times(2)).close();
         verify(client, never()).nowClose();
@@ -705,10 +784,10 @@ public class ShenyuWebsocketClientTest {
         // and without consuming the bounded recovery budget
         client.onMessage("{invalid json");
         verify(client, never()).close();
-        verify(handler, never()).executor(any(), anyString(), anyString());
+        verify(handler, never()).executor(any(), anyString(), anyString(), any());
 
         String json = GsonUtils.getInstance().toJson(websocketData);
-        doThrow(new RuntimeException("transient")).when(handler).executor(any(), anyString(), anyString());
+        doThrow(new RuntimeException("transient")).when(handler).executor(any(), anyString(), anyString(), any());
         client.onMessage(json);
         verify(client, times(1)).close();
     }
@@ -717,7 +796,7 @@ public class ShenyuWebsocketClientTest {
     void testUnknownEventDoesNotConsumeFailureBudget() {
         ShenyuWebsocketClient client = createSyncTestClient();
         client.onMessage("{\"groupType\":\"RULE\",\"eventType\":\"FUTURE_EVENT\",\"data\":[{}]}");
-        verify(getHandler(client), never()).executor(any(), anyString(), anyString());
+        verify(getHandler(client), never()).executor(any(), anyString(), anyString(), any());
         verify(client, never()).close();
         assertEquals(0, ((AtomicInteger) getField(client, "consecutiveSyncFailures")).get());
         assertEquals(0L, getField(client, "nextSyncRetryAt"));
@@ -729,7 +808,7 @@ public class ShenyuWebsocketClientTest {
         doNothing().when(client).close();
         doNothing().when(client).send(anyString());
         WebsocketDataHandler handler = getHandler(client);
-        doThrow(new RuntimeException("poison data")).when(handler).executor(any(), anyString(), anyString());
+        doThrow(new RuntimeException("poison data")).when(handler).executor(any(), anyString(), anyString(), any());
         String json = GsonUtils.getInstance().toJson(websocketData);
         client.onMessage(json);
         client.onMessage(json);
@@ -745,7 +824,7 @@ public class ShenyuWebsocketClientTest {
         verify(client, times(3)).close();
         client.onOpen(mock(ServerHandshake.class));
         verify(client).send(DataEventTypeEnum.MYSELF.name());
-        doNothing().when(handler).executor(any(), anyString(), anyString());
+        doNothing().when(handler).executor(any(), anyString(), anyString(), any());
         client.onMessage(json);
         assertEquals(3, ((AtomicInteger) getField(client, "consecutiveSyncFailures")).get());
         verify(client, never()).nowClose();
@@ -773,7 +852,7 @@ public class ShenyuWebsocketClientTest {
                 throw new IllegalStateException("same poison item on every replay");
             }
             return null;
-        }).when(getHandler(client)).executor(any(), anyString(), anyString());
+        }).when(getHandler(client)).executor(any(), anyString(), anyString(), any());
         for (int attempt = 1; attempt <= 3; attempt++) {
             client.onOpen(mock(ServerHandshake.class));
             sendSyncFrame(client, request.get(), 0, good);
@@ -792,7 +871,7 @@ public class ShenyuWebsocketClientTest {
         setField(client, "nextSyncRetryAt", System.nanoTime() - 1);
         invokePrivate(client, "healthCheck");
         verify(client, times(3)).close();
-        doNothing().when(getHandler(client)).executor(any(), anyString(), anyString());
+        doNothing().when(getHandler(client)).executor(any(), anyString(), anyString(), any());
         client.onOpen(mock(ServerHandshake.class));
         sendSyncFrame(client, request.get(), 0, good);
         sendSyncFrame(client, request.get(), 1, poison);
@@ -816,7 +895,7 @@ public class ShenyuWebsocketClientTest {
         doAnswer(invocation -> {
             InitialSyncApplication.register(pending);
             return null;
-        }).when(getHandler(client)).executor(any(), anyString(), anyString());
+        }).when(getHandler(client)).executor(any(), anyString(), anyString(), any());
         String request = state.begin();
         sendSyncFrame(client, request, 0, GsonUtils.getInstance().toJson(websocketData));
         sendSyncFrame(client, request, 1, null);
@@ -861,7 +940,7 @@ public class ShenyuWebsocketClientTest {
         if (fullSnapshot) {
             doAnswer(apply).when(handler).snapshot(any(), anyString(), anyString(), anyString());
         } else {
-            doAnswer(apply).when(handler).executor(any(), anyString(), anyString());
+            doAnswer(apply).when(handler).executor(any(), anyString(), anyString(), any());
         }
         for (int attempt = 1; attempt <= 3; attempt++) {
             client.onOpen(mock(ServerHandshake.class));
@@ -895,11 +974,11 @@ public class ShenyuWebsocketClientTest {
         WebsocketDataHandler handler = getHandler(client);
         String json = GsonUtils.getInstance().toJson(websocketData);
 
-        doThrow(new RuntimeException("transient")).when(handler).executor(any(), anyString(), anyString());
+        doThrow(new RuntimeException("transient")).when(handler).executor(any(), anyString(), anyString(), any());
         client.onMessage(json);
-        doNothing().when(handler).executor(any(), anyString(), anyString());
+        doNothing().when(handler).executor(any(), anyString(), anyString(), any());
         client.onMessage(json);
-        doThrow(new RuntimeException("transient again")).when(handler).executor(any(), anyString(), anyString());
+        doThrow(new RuntimeException("transient again")).when(handler).executor(any(), anyString(), anyString(), any());
         client.onMessage(json);
 
         assertEquals(2, ((AtomicInteger) getField(client, "consecutiveSyncFailures")).get());

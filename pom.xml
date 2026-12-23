@@ -186,7 +186,7 @@
         <elasticsearch-java.version>8.2.3</elasticsearch-java.version>
         <jackson-databind.version>2.21.7</jackson-databind.version>
         <jackson-bom.version>2.21.7</jackson-bom.version>
-        <tomcat.version>10.1.61</tomcat.version>
+        <tomcat.version>10.1.62</tomcat.version>
         <commons-beanutils.version>1.11.0</commons-beanutils.version>
         <xstream.version>1.4.21</xstream.version>
         <jose4j.version>0.9.6</jose4j.version>
@@ -787,6 +787,11 @@
                 <groupId>com.github.ben-manes.caffeine</groupId>
                 <artifactId>caffeine</artifactId>
                 <version>${caffeine.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.httpcomponents</groupId>
+                <artifactId>httpasyncclient</artifactId>
+                <version>${httpasyncclient.version}</version>
             </dependency>
 
             <dependency>

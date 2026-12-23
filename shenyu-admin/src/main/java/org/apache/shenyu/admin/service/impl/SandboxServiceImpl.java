@@ -86,7 +86,7 @@ public class SandboxServiceImpl implements SandboxService {
 
         Set<String> permitHostPorts = getPermitHostPorts();
         if (!permitHostPorts.contains(proxyHostPort)) {
-            LOG.error("Unsecure access, details: {}", proxyGatewayDTO.getRequestUrl());
+            LOG.error("Unsecure access, details: {}", proxyHostPort);
             throw new ShenyuException(proxyHostPort + " is not allowed.");
         }
 

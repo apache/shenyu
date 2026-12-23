@@ -34,6 +34,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -71,9 +72,15 @@ public class ShenyuPicker extends AbstractReadyPicker {
         }
         List<GrpcUpstream> grpcUpstreams = ApplicationConfigCache.getInstance().getGrpcUpstreamListCache(selectorId);
         if (CollectionUtils.isNotEmpty(grpcUpstreams)) {
+            // Balance over the connected upstreams only, the choice of another one has no subchannel to return.
+            Set<String> readyUrls = list.stream().map(SubChannelCopy::getUrl).collect(Collectors.toSet());
+            List<GrpcUpstream> readyUpstreams = grpcUpstreams.stream().filter(each -> readyUrls.contains(each.getUpstreamUrl())).toList();
+            if (readyUpstreams.isEmpty()) {
+                return null;
+            }
             LoadBalanceData data = new LoadBalanceData();
             data.setIp(remoteAddressIp);
-            Upstream upstream = LoadBalancerFactory.selector(convertUpstreamList(grpcUpstreams), cacheRuleHandle.getLoadBalance(), data);
+            Upstream upstream = LoadBalancerFactory.selector(convertUpstreamList(readyUpstreams), cacheRuleHandle.getLoadBalance(), data);
             if (StringUtils.isBlank(upstream.getUrl()) && StringUtils.isBlank(upstream.getGroup()) && StringUtils.isBlank(upstream.getVersion())) {
                 return randomPicker.pick(list);
             }

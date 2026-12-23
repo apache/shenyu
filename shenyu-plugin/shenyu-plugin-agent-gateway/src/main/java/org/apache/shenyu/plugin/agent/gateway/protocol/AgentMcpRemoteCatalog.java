@@ -43,7 +43,6 @@ public interface AgentMcpRemoteCatalog {
         return AgentMcpResourceAdmission.NOOP;
     }
 
-
     /** Distinguishes an unavailable catalog from unexpected gateway failures. */
     final class CatalogUnavailableException extends IllegalStateException {
 
@@ -74,6 +73,14 @@ public interface AgentMcpRemoteCatalog {
          * @return metadata copies; no credentials
          */
         Map<String, ObjectNode> definitions();
+
+        default Map<String, ObjectNode> promptDefinitions() {
+            return Map.of();
+        }
+
+        default Mono<ObjectNode> getPrompt(final String name, final Map<String, String> arguments, final AgentMcpExecutionContext context) {
+            return Mono.error(new SecurityException("Prompt is not available"));
+        }
 
         /**
          * Return request-owned resource metadata for this same pinned generation.

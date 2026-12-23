@@ -47,7 +47,7 @@ public class AppAuthDataRefresh extends AbstractDataRefresh<AppAuthData> {
 
     private final List<AuthDataSubscriber> authDataSubscribers;
 
-    // Guarded by the monitor of refresh(JsonObject): the app keys of the snapshot applied last, in its order.
+    // The snapshot lock in AbstractDataRefresh protects the app keys from the last applied snapshot.
     private final Set<String> previousAppKeys = new LinkedHashSet<>();
 
     public AppAuthDataRefresh(final List<AuthDataSubscriber> authDataSubscribers) {
@@ -73,13 +73,6 @@ public class AppAuthDataRefresh extends AbstractDataRefresh<AppAuthData> {
     @Override
     public ConfigData<?> cacheConfigData() {
         return GROUP_CACHE.get(ConfigGroupEnum.APP_AUTH);
-    }
-
-    @Override
-    public synchronized Boolean refresh(final JsonObject data) {
-        // Version selection and the subscriber callbacks must complete in the same order. Otherwise a snapshot
-        // that was selected first is reconciled against a newer one, and removes apps that the newer one still has.
-        return super.refresh(data);
     }
 
     @Override

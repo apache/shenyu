@@ -41,6 +41,7 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -148,5 +149,46 @@ public class JsonOperatorTest {
         StepVerifier.create(jsonOperator.apply(jsonExchange, this.chain, rule)).verifyComplete();
         return body.get();
     }
-}
 
+    @Test
+    public void testRenameOfMissingKeyLeavesBody() {
+        ParamMappingRuleHandle rule = new ParamMappingRuleHandle();
+        rule.setReplaceParameterKeys(Collections.singletonList(mapInfo("$", "name", "realName")));
+
+        assertEquals("{\"age\":\"18\"}", applyAndReadBody(jsonExchange("{\"age\":\"18\"}"), rule));
+    }
+
+    @Test
+    public void testRemoveOfMissingNestedKeyLeavesBody() {
+        ParamMappingRuleHandle rule = new ParamMappingRuleHandle();
+        rule.setRemoveParameterKeys(Collections.singleton("$.user.password"));
+
+        assertEquals("{\"age\":\"18\"}", applyAndReadBody(jsonExchange("{\"age\":\"18\"}"), rule));
+    }
+
+    @Test
+    public void testMissingPathsSkipOnlyTheirOwnChange() {
+        ParamMappingRuleHandle rule = new ParamMappingRuleHandle();
+        rule.setAddParameterKeys(Arrays.asList(mapInfo("$.profile", "level", "1"), mapInfo("$", "webName", "SHENYU")));
+        rule.setReplaceParameterKeys(Arrays.asList(mapInfo("$", "nick", "nickName"), mapInfo("$", "name", "realName")));
+        rule.setRemoveParameterKeys(new HashSet<>(Arrays.asList("$.user.password", "$.age")));
+
+        DocumentContext body = JsonPath.parse(applyAndReadBody(jsonExchange("{\"name\":\"shenyu\",\"age\":\"18\"}"), rule));
+        assertEquals("SHENYU", body.read("$.webName"));
+        assertEquals("shenyu", body.read("$.realName"));
+        assertEquals(2, body.<Map<String, Object>>read("$").size());
+    }
+
+    private static ServerWebExchange jsonExchange(final String body) {
+        return MockServerWebExchange.from(MockServerHttpRequest.post("/json")
+                .contentType(MediaType.APPLICATION_JSON).body(body));
+    }
+
+    private static ParamMappingRuleHandle.ParamMapInfo mapInfo(final String path, final String key, final String value) {
+        ParamMappingRuleHandle.ParamMapInfo info = new ParamMappingRuleHandle.ParamMapInfo();
+        info.setPath(path);
+        info.setKey(key);
+        info.setValue(value);
+        return info;
+    }
+}

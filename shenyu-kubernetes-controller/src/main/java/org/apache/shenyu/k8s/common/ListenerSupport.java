@@ -87,8 +87,21 @@ public final class ListenerSupport {
      * @return true if the listener's port is served
      */
     public static boolean servesPort(final JsonObject listener, final long servedPort) {
+        return servesPort(listener, servedPort, Set.of());
+    }
+
+    /**
+     * True when the listener's port is served directly or is explicitly mapped to the served
+     * data-plane port; a portless listener cannot be confirmed served.
+     *
+     * @param listener the listener object
+     * @param servedPort the port the data plane listens on
+     * @param mappedListenerPorts externally reachable listener ports mapped to the served port
+     * @return true if the listener's port is served
+     */
+    public static boolean servesPort(final JsonObject listener, final long servedPort, final Set<Integer> mappedListenerPorts) {
         Long port = portOf(listener);
-        return Objects.nonNull(port) && port == servedPort;
+        return Objects.nonNull(port) && (port == servedPort || mappedListenerPorts.contains(port.intValue()));
     }
 
     public static String nameOf(final JsonObject listener) {

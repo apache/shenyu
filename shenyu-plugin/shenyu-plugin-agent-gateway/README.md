@@ -28,6 +28,24 @@ JDK HTTP adapter for outbound calls. Only the MCP entry reads its body.
 
 Agent Gateway 插件为匹配的 LLM 请求建立请求级上下文并继续现有链；显式匹配的 MCP 规则使用有界入口，可单独启用远程 tools 聚合以及本地/远程 resources。它不替换 AI Proxy 或旧 MCP Server；聚合复用仓库统一管理的 MCP SDK `mcp-core` 协议模型，出站调用使用请求独享的 JDK HTTP 适配。仅 MCP 入口读取自己的正文。
 
+## AI request id correlation
+
+The optional `aiRequestId` plugin (default sort 168) establishes one logical AI
+request id before Agent Gateway. A matched LLM rule reuses that id instead of
+generating a second one; MCP rules keep their own entry id in the first delivery.
+When the AI RequestId plugin is absent or does not match, Agent Gateway continues
+to generate a fresh LLM id as before.
+
+Response headers remain compatible:
+
+- `X-Shenyu-Agent-Request-Id` is still controlled only by `responseRequestId`.
+- The AI RequestId plugin writes the canonical `X-Shenyu-Ai-Request-Id`.
+- When both are returned they carry the same value; Agent Gateway does not write
+  the canonical header itself.
+
+See [AI RequestId](../../../docs/ai-request-id.md) for activation, ordering,
+CORS exposure, logging and upgrade details.
+
 ## Enablement
 
 Add the starter dependency:
@@ -319,16 +337,18 @@ uses per-request version metadata rather than an initialization handshake.
 | `resources/read` | One authorized registered resource; its URI is an identifier, never a caller-selected destination |
 | Successful response | JSON object, or one final `event: message` SSE frame; no progress stream |
 | Inbound lifecycle | No `initialize`, protocol session, GET listener or session DELETE endpoint; outbound sessions are managed separately |
-| Other methods | Rejected; no prompts, MRTR, Tasks or subscriptions |
+| `prompts/list`, `prompts/get` | See [authorized prompts](../../docs/agent-gateway-prompts.md) |
+| Other methods | Rejected; no MRTR, Tasks or subscriptions |
 
 These behaviors apply only after an enabled, continued MCP rule matches. The
 plugin does not expose a universal `/mcp` path. Unmatched or disabled traffic,
 LLM rules and independently routed legacy MCP traffic keep their existing chain.
 An initialization-based client must use a separately configured legacy endpoint
-or an explicit client adapter. Upgrading the SDK alone does not provide interoperability
-with the newer wire contract. The remote aggregation adapter connects to the
-fixed older outbound contract described below; it does not relax inbound checks
-or provide arbitrary protocol-version negotiation.
+or an explicit client adapter. Upgrading the SDK alone does not provide
+interoperability with the newer wire contract. Each remote binding selects
+its own outbound profile as described under [Remote tools aggregation](#remote-tools-aggregation).
+This selection does not relax inbound checks or allow arbitrary protocol
+version negotiation.
 
 The parser accepts one UTF-8 JSON-RPC 2.0 object with a string or integral ID,
 object `params`, and object `_meta`. It requires a string
@@ -500,8 +520,10 @@ in-flight gauges and persistent reporting remain outside this first version.
 ## Scope
 
 The entry supports local/remote tools and explicitly configured resources.
-Prompts, callback bridging and usage/cost accounting are not included.
+Callback bridging and usage/cost accounting are not included.
 Tool result filtering is described separately below. Legacy MCP sessions and AI Proxy stay separate.
+
+For the remote-owned long-running task experiment and its measured limits, see the [MCP Tasks lifecycle proposal](src/test/interop/tasks-lifecycle.md).
 
 ## Remote tools aggregation
 
@@ -532,6 +554,40 @@ Save this secret-free **plugin** configuration in Admin, not a rule handle:
 ```json
 {"aggregation":{"revision":"orders-v1","servers":[{"name":"orders","endpoint":"https://192.0.2.10:443/mcp","credentialRef":"service/orders","credentialVersion":"v1"}]}}
 ```
+
+Each server accepts an optional string `protocolProfile`. Omitting the field
+selects `legacy-2025-06-18`. To use a stateless upstream, add
+`"protocolProfile":"native-2026-07-28"` beside `credentialVersion`.
+Explicit null, blank, unknown and non-string values are rejected. Both profiles
+use the same endpoint allowlist and mounted credential file format.
+
+| Outbound profile | Catalog refresh | Tool invocation | Remote resources |
+| --- | --- | --- | --- |
+| `legacy-2025-06-18` | `initialize`, `notifications/initialized`, then paginated `tools/list` when advertised | Uses the negotiated session ID when supplied. A session is closed with DELETE. | Available when enabled and advertised |
+| `native-2026-07-28` | `server/discover` must advertise `2026-07-28` in `supportedVersions` and include the tools capability before `tools/list` | Each `tools/call` POST carries the version, empty client capabilities, and mirrored method and tool name. Only `resultType="complete"` is supported. | Skipped, including when legacy targets in the same catalog expose resources |
+
+Native requests can move between gateway instances. Each gateway discovers its
+own directory. Each POST describes the entire protocol request and uses the
+target's fixed service credential. There is no initialization handshake, session
+header, GET recovery stream or DELETE. An unsupported result (including
+`input_required` or a missing discriminator), a protocol error, or a disconnect
+ends the call. ShenYu never replays a dispatched tool call or switches profiles
+on failure. A tool requiring custom `Mcp-Param-*` headers or input schema
+constraints that the catalog cannot represent causes the refresh to fail.
+Optional display metadata can be omitted when mapping a tool definition into
+the catalog. The invocation path retains the upstream's complete raw tool result.
+The [versioned interoperability evidence](src/test/interop/interop-evidence-v1.json)
+records the SDK revisions, transport modes and observed calls. To reproduce it
+from the repository root with Java 17, Node.js and npm, run:
+
+```sh
+npm --prefix shenyu-plugin/shenyu-plugin-agent-gateway/src/test/interop ci --ignore-scripts --no-audit --no-fund
+SHENYU_MCP_SDK_INTEROP=true ./mvnw -pl shenyu-plugin/shenyu-plugin-agent-gateway -am test \
+  -Dtest=McpSdkInteropTest -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+The test starts local SDK processes and two independent gateways. The Surefire
+report for `McpSdkInteropTest` should show one executed test and zero skips.
 
 Admin validates unknown/duplicate/missing fields, bounds and endpoint syntax
 before saving or importing; the gateway uses the same parser. Existing data-sync
@@ -577,10 +633,12 @@ target-bound fixed service credential. Debug response diagnostics contain only
 server, method, generated outbound id, status and byte count, never credentials,
 Agent identity or result bodies.
 
-Resolve all credentials before replacing the directory. Invalid config/missing
-credentials reject the update and preserve the previous generation. Once a
-valid replacement starts, failed discovery leaves remote access unavailable until
-an explicit successful update. Old in-flight calls retain their captured version;
+Validate configuration before replacing the directory. Invalid configuration
+leaves the previous directory available until its original freshness deadline.
+A valid replacement withdraws the old directory before resolving credentials.
+Missing credentials or failed discovery leave remote access unavailable until
+a successful recovery or explicit update.
+Old in-flight calls retain their captured version;
 removing a credential file alone does not revoke already captured leases.
 Disable/removal withdraws new remote access immediately, including an in-progress
 candidate. Queue overflow also withdraws access and requires an explicit valid refresh.
@@ -595,6 +653,11 @@ clears the superseded failure even when the older event exits without publicatio
 An empty failure field does not mean ready: check the current generation too.
 Typed `diagnosticsState()` snapshots are available to Java callers; `diagnostics()`
 retains the secret-free map export for existing management consumers.
+The active generation's `capabilities` list names each server, the gateway entry
+and ingress version, its outbound profile and version, supported methods and
+result types, JSON/SSE response modes, resource support, and translation limits.
+Retired generations keep their clients for admitted calls. The capability list
+describes the generation available to new requests.
 
 Fail-closed scope: while the enabled catalog has no complete current generation,
 every MCP operation using that catalog is refused, including discovery and purely
@@ -602,17 +665,145 @@ local tools. The entry returns HTTP 503 / JSON-RPC `-32023` rather than a generi
 gateway-bug error. There is no implicit last-good-generation or local-only fallback.
 An explicit empty remote configuration can restore a complete local-only view.
 
-Outbound support remains fixed `2025-06-18` initialize/initialized, bounded tools
-pagination/call, opt-in resource pagination/read and JSON or a single final SSE response. It does not add GET stream
-recovery, OAuth, Tasks or nonempty request `_meta` delegation, nor change the inbound
-version. Conservative limits retained from verified experiments: 8 Servers, 4 pages
-per Server, 16 remote tools, 8 KiB request/response, 64 in-flight requests per client,
-5-second directory update, a 5-minute outbound idle threshold, and 2-second session
-DELETE completion. The trusted
-request deadline bounds the individual HTTP future; cancellation does not promise
+Both outbound profiles accept JSON or a single final SSE response. They bound tool
+pagination and calls and reject delegation of nonempty request `_meta`. Only the
+legacy profile supports opt-in resource pagination and reads, and prompt pagination and retrieval.
+The limits are 8 servers, 4 pages per server, 16 remote tools, 8 KiB per request
+or response, 64 in-flight requests per client and a 5-second directory update.
+Legacy sessions have a 5-minute idle threshold and a 2-second DELETE timeout.
+The trusted request deadline bounds the individual HTTP future; cancellation does not promise
 remote business rollback, termination of arbitrary backend code or stopped billing.
 
-### Outbound session recovery
+### Managed refresh timing and recovery
+
+The aggregation object accepts optional `refreshConcurrency` (default 1, range
+1-8) and `refreshPolicy`. An omitted policy uses the defaults below. An explicit
+policy must contain all four integer fields; null, strings, decimals, integer
+overflow, unknown fields and duplicate fields are rejected by the shared parser.
+
+```json
+{
+  "aggregation": {
+    "revision": "orders-v1",
+    "servers": [],
+    "refreshConcurrency": 2,
+    "refreshPolicy": {
+      "refreshIntervalMs": 60000,
+      "initialBackoffMs": 1000,
+      "maxBackoffMs": 30000,
+      "maxRetries": 3
+    }
+  }
+}
+```
+
+The empty server list in this example does not poll; configure the trusted
+server references shown above to enable remote discovery. The normal interval
+is bounded to 5 seconds-1 hour. Backoff must satisfy
+`1 second <= initialBackoff <= maxBackoff <= refreshInterval`; the fast-retry
+budget is 0-8 retries after the initial attempt. No value is silently clamped.
+
+One delayed task is scheduled after an attempt finishes. It submits a signal
+to the existing bounded serial control queue; credential resolution remains on
+the owned blocking-capable worker. Successful discovery resets the failure streak
+and schedules the normal interval. Default temporary-failure waits are 1, 2 and
+4 seconds, followed by one recovery probe per 60-second interval until success.
+Credential-resolution and rejected-definition failures use the normal interval
+without fast retries. Invalid configuration stops polling until corrected;
+queue overflow requires an explicit valid update. Endpoint cleanup follows the quarantine budget described below.
+Every attempt resolves credentials again. No discovery retry replays `tools/call`.
+Before resolving credentials, a periodic attempt withdraws the previous directory
+and closes idle retired clients. A slow credential source therefore cannot keep
+the previous directory available while the refresh waits.
+
+The normal refresh interval is also the hard admission age of a published remote
+snapshot (60 seconds by default). At or beyond that age, new operations fail closed
+even if the timer or control worker has been delayed. The age check and snapshot
+lease acquisition share the publication monitor. Existing leases may finish;
+retired clients close after their final lease ends. There is no age grace period.
+Publication and its monotonic timestamp are committed together, before asynchronous
+cleanup finishes. The internal publication callback is nonblocking and identifies
+one complete generation; it is not a public contract version or an approval hook.
+
+Polling uses each server's configured outbound protocol profile. It does not
+subscribe to change notifications. Discovery observes added, changed and
+removed tool definitions and publishes a complete directory. Each refresh still
+uses the fail-closed lifecycle, including a temporary unavailable period during
+discovery. Old-snapshot retention and automatic local-only fallback are disabled.
+Configuration replacement, disable and close cancel the pending timer and fence
+late results under the same monitor used for final publication. A polling attempt
+keeps its configuration revision while allocating a new directory generation;
+neither value is a stable public tool-contract version or a contract pin.
+
+### Catalog diagnostics and Prometheus metrics
+
+`diagnosticsState().refresh()` contains immutable, secret-free numeric state.
+`lastSuccessAgeMillis` uses a monotonic clock and grows without another refresh.
+It is -1 until the current configuration first publishes; it continues growing
+after an outage and resets on recovery. Configuration replacement, disable and
+close discard the prior configuration's timestamp. Availability is separate from
+age: a remembered successful publication does not authorize stale-directory use.
+
+With the existing Prometheus metrics service enabled, the process exposes:
+
+| Metric | Meaning |
+| --- | --- |
+| `shenyu_agent_mcp_catalog_refresh_total` | Remote discovery attempts started |
+| `shenyu_agent_mcp_catalog_failures_total` | Failed current attempts; invalid configuration and superseded outcomes excluded |
+| `shenyu_agent_mcp_catalog_recoveries_total` | Successful discovery following failures in the same configuration |
+| `shenyu_agent_mcp_catalog_configured` | Active catalogs configured with remote targets |
+| `shenyu_agent_mcp_catalog_available` | Active catalogs publishing remote directories |
+| `shenyu_agent_mcp_catalog_failure_active` | Active catalogs with a current validation or discovery failure |
+| `shenyu_agent_mcp_catalog_consecutive_failures` | Largest bounded failure streak |
+| `shenyu_agent_mcp_catalog_last_success_age_seconds` | Largest live last-success age; -1 if no current configuration has published |
+
+These fixed series have no target, tool, revision, endpoint, principal or credential
+labels. Sources can register before or after the metrics service starts and are
+removed on catalog close; at most 16 active sources are retained. Normally the
+starter creates one source per gateway context. Multiple active sources are summed
+for state counts and use the maximum for age/streak gauges. Discovery counters
+are process-wide: closing a catalog removes its live state but retains its
+counts. A failed snapshot supplier reports unavailable with an active failure
+without interrupting other sources or resetting the counters.
+
+For alerts, distinguish `failure_active > 0` from the expected temporary
+`configured > available` state during discovery. Treat age -1 as unknown, not fresh.
+Choose an operational alert delay allowing for discovery and cleanup, separately
+from the hard snapshot admission age above. Metric age does not authorize stale
+access. A custom credential resolver must itself bound blocking work: polling
+does not forcibly terminate arbitrary resolver code. Failure/recovery logs contain
+only categories and fixed messages, with no exception messages or credentials.
+
+### Official TypeScript client acceptance
+
+The opt-in `RemotePromptNetworkTest#officialSdkListsAndGetsLocalAndRemotePrompts`
+runs the unmodified `@modelcontextprotocol/client` **2.4.0** against real gateway
+and upstream HTTP sockets. It pins the inbound `2026-07-28` protocol through the
+SDK's public `versionNegotiation` option; it does not replace initialization with
+a handwritten request transport. Both gateway response modes and upstream
+JSON/SSE results are exercised. The client verifies local and namespaced remote
+list/get, pagination, required arguments, denied authentication and permission
+revocation. The fixture also checks fixed outbound credentials, no forwarded
+client cookie/identity and no remote get after revocation.
+
+Install this test-only client in a directory **outside the repository**, using
+Node.js 20 or newer:
+
+```shell
+npm install --prefix /absolute/path/mcp-client --save-exact --ignore-scripts @modelcontextprotocol/client@2.4.0
+./mvnw -pl shenyu-plugin/shenyu-plugin-agent-gateway -am test \
+  -Dtest=RemotePromptNetworkTest \
+  -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dshenyu.test.mcp.client.root=/absolute/path/mcp-client
+```
+
+Set `shenyu.test.node` when the Node executable is not on PATH. The SDK cases
+are opt-in when `shenyu.test.mcp.client.root` is absent; Java HTTP regressions
+continue to run normally. Per-client method/status summaries are written under
+the module's `target/official-prompts-*.json`; they contain fixture data only.
+This demonstrates the pinned SDK client path, not arbitrary-client compatibility.
+
+### Legacy outbound session recovery
 
 The request-owned adapter remembers the optional `MCP-Session-Id` returned by the older
 remote contract. If a request carrying that ID receives HTTP 404, only that client's
@@ -686,8 +877,8 @@ existing allowlisted endpoints, fixed service credentials, request-owned HTTP
 adapter and complete directory generations. They require the additional
 deployment opt-in `shenyu.plugins.agent.gateway.aggregation.resources-enabled=true`.
 Its default is false; existing tools-only deployments do not issue resource
-discovery requests. Only targets advertising resources are queried. A resource-only
-target does not receive `tools/list`.
+discovery requests. Only legacy targets advertising resources are queried.
+A legacy resource-only target does not receive `tools/list`.
 
 An Admin MCP rule can specify:
 
@@ -745,8 +936,9 @@ at most four pages per list and sixteen combined resource/template definitions;
 local registration is limited to sixteen definitions and a read to sixteen
 content items. Existing transport byte/deadline limits still apply. The inbound
 list is complete and unpaginated; supplying a cursor is an error, not silently
-ignored. Remote directory changes follow the existing explicit configuration
-reload lifecycle; no periodic upstream refresh is implied.
+ignored. When resource discovery is enabled, resources and tools share the managed
+refresh policy above and publish as one complete directory generation. Changed or
+removed resources are discovered by the same bounded polling and recovery cycle.
 
 Resource results support text or canonical-base64 binary content. Unknown and
 unauthorized identifiers use the same sanitized HTTP403 / JSON-RPC `-32002`

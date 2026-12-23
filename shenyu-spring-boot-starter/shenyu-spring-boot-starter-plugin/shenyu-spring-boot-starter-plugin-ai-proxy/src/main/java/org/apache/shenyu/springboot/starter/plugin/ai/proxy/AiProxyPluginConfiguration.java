@@ -22,7 +22,9 @@ import io.opentelemetry.api.trace.Tracer;
 import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
 import org.apache.shenyu.common.audit.AgentInvocationAuditObserver;
 
+import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiCallObserver;
+import org.apache.shenyu.common.metrics.AiTerminalEvent;
 import org.apache.shenyu.plugin.ai.common.evaluation.AiEvaluationSink;
 import org.apache.shenyu.plugin.ai.common.evaluation.LoggingAiEvaluationSink;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyPlugin;
@@ -267,11 +269,7 @@ public class AiProxyPluginConfiguration {
 
     AiCallObserver observer(final ObjectProvider<AiCallObserver> provider,
                             final ObjectProvider<AiEvaluationSampleManager> evaluationManagers) {
-        List<AiCallObserver> candidates = provider.stream().toList();
-        if (candidates.size() > 1) {
-            throw new IllegalStateException("AI terminal observation requires one unambiguous application sink");
-        }
-        AiCallObserver application = candidates.isEmpty() ? null : candidates.get(0);
+        AiCallObserver application = AiCallObserver.select(provider.stream().toList());
         AiEvaluationSampleManager evaluation = evaluationManagers.getIfAvailable();
         AiCallObserver evaluationSink = Objects.isNull(evaluation) ? null : evaluation::record;
         if (Objects.isNull(application)) {
@@ -284,9 +282,17 @@ public class AiProxyPluginConfiguration {
         // manager is an additional internal observer, not a second application sink.
         // The manager is not an AiCallObserver bean, so it cannot leak into the
         // application candidates or into other ObjectProvider<AiCallObserver> consumers.
-        return event -> {
-            application.record(event);
-            evaluationSink.record(event);
+        return new AiCallObserver() {
+            @Override
+            public void record(final AiTerminalEvent event) {
+                application.record(event);
+                evaluationSink.record(event);
+            }
+
+            @Override
+            public void recordAttempt(final AiAttemptEvent event) {
+                application.recordAttempt(event);
+            }
         };
     }
 
