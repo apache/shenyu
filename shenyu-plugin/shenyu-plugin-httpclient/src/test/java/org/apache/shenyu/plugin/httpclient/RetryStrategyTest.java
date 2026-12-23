@@ -25,6 +25,7 @@ import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.loadbalancer.spi.AdaptiveLoadBalancer;
 import org.apache.shenyu.loadbalancer.spi.AdaptiveOutcome;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.base.circuitbreaker.LocalPoolRejectionException;
 import org.apache.shenyu.plugin.base.circuitbreaker.ShenyuLocalRejectException;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.UpstreamAttemptOwner;
@@ -769,7 +770,7 @@ public class RetryStrategyTest {
         final Upstream initial = Upstream.builder().url("adaptive-owned-primary:8080").build();
         final Upstream standby = Upstream.builder().protocol("http://").url("adaptive-owned-standby:8081").build();
         final List<String> releasedEvents = new ArrayList<>();
-        final UpstreamAttemptOwner signalOwner = new UpstreamAttemptOwner((target, signal, elapsed) ->
+        final UpstreamAttemptOwner signalOwner = new UpstreamAttemptOwner((target, signal, elapsed, error) ->
                 releasedEvents.add(target.getUrl() + ":" + signal.name()));
         signalOwner.move(initial);
         exchange.getAttributes().put(UpstreamAttemptOwner.ATTRIBUTE, signalOwner);
@@ -796,6 +797,35 @@ public class RetryStrategyTest {
                     releasedEvents);
         } finally {
             UpstreamCircuitBreaker.getInstance().reset(UpstreamCircuitBreaker.buildKey("selector-adaptive-owned", standby));
+        }
+    }
+
+    @Test
+    void testFailoverUnownedAdaptiveSkipsFeedbackOnLocalRejection() {
+        final AbstractHttpClientPlugin<String> plugin = mock(AbstractHttpClientPlugin.class);
+        final ServerWebExchange exchange = createFailoverExchange("http://adaptive-unowned-local:8080/test?mode=retry");
+        exchange.getAttributes().put(Constants.LOAD_BALANCE, "adaptive");
+        exchange.getAttributes().put(Constants.DIVIDE_SELECTOR_ID, "selector-adaptive-unowned-local");
+        final Upstream failed = Upstream.builder().url("adaptive-unowned-local:8080").build();
+        final Upstream standby = Upstream.builder().protocol("http://").url("adaptive-unowned-local-standby:8081").build();
+        final UpstreamCacheManager cacheManager = mock(UpstreamCacheManager.class);
+        when(cacheManager.findUpstreamListBySelectorId("selector-adaptive-unowned-local")).thenReturn(Arrays.asList(failed, standby));
+        when(plugin.getCachedRequestBody(exchange)).thenReturn(Flux.empty());
+        final LocalPoolRejectionException poolRejection = new LocalPoolRejectionException(new IllegalStateException("pool full"));
+        when(plugin.doRequest(eq(exchange), eq("GET"), any(URI.class), any())).thenReturn(Mono.error(poolRejection));
+        final long baseline = standby.getInflight().get();
+
+        try (MockedStatic<UpstreamCacheManager> cacheMock = mockStatic(UpstreamCacheManager.class);
+             MockedStatic<AdaptiveLoadBalancer> adaptive = mockStatic(AdaptiveLoadBalancer.class)) {
+            cacheMock.when(UpstreamCacheManager::getInstance).thenReturn(cacheManager);
+            StepVerifier.create(new DefaultRetryStrategy<>(plugin).execute(Mono.error(new TimeoutException("initial failed")),
+                            exchange, Duration.ofSeconds(5), 1))
+                    .expectError(LocalPoolRejectionException.class)
+                    .verify();
+            assertEquals(baseline, standby.getInflight().get());
+            adaptive.verifyNoInteractions();
+        } finally {
+            UpstreamCircuitBreaker.getInstance().reset(UpstreamCircuitBreaker.buildKey("selector-adaptive-unowned-local", standby));
         }
     }
 

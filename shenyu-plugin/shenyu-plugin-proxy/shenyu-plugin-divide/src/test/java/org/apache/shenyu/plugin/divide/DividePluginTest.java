@@ -43,6 +43,7 @@ import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
 import org.apache.shenyu.plugin.base.circuitbreaker.LocalPoolRejectionException;
+import org.apache.shenyu.plugin.base.circuitbreaker.ShenyuLocalRejectException;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.base.utils.LoadbalancerUtils;
@@ -704,9 +705,102 @@ public final class DividePluginTest {
             }, mono -> StepVerifier.create(mono).verifyComplete());
         }
         for (int i = 0; i < 10; i++) {
+            // Keep primary inside FORCE_GAP so slow test runs do not trigger forced exploration.
+            primary.setLastPicked(System.currentTimeMillis());
             final Upstream picked = LoadBalancerFactory.selector(List.of(primary, standby), "adaptive", new LoadBalanceData());
             assertSame(standby, picked);
             standby.getInflight().decrementAndGet();
+        }
+    }
+
+    @Test
+    public void currentRetryStrategyWithAdaptiveReleasesAndSkipsLocalRejectionFeedback() {
+        final String selectorId = "adaptive-current-selector";
+        final Upstream target = Upstream.builder().url("adaptive-current:8080").protocol("http://").weight(50).status(true).build();
+        when(selectorData.getId()).thenReturn(selectorId);
+        final DivideRuleHandle ruleHandle = DividePluginDataHandler.CACHED_HANDLE.get()
+                .obtainHandle(CacheKeyUtils.INST.getKey(ruleData));
+        ruleHandle.setLoadBalance("adaptive");
+        ruleHandle.setRetryStrategy(RetryEnum.CURRENT.getName());
+        ruleHandle.setRetry(0);
+        final UpstreamCacheManager cache = UpstreamCacheManager.getInstance();
+        cache.submit(selectorId, List.of(target));
+        final UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        final String breakerKey = UpstreamCircuitBreaker.buildKey(selectorId, target);
+        final long baseline = target.getInflight().get();
+        try (MockedStatic<AdaptiveLoadBalancer> adaptive = mockStatic(AdaptiveLoadBalancer.class, Answers.CALLS_REAL_METHODS)) {
+            StepVerifier.create(dividePlugin.doExecute(freshExchange(), current -> {
+                current.getResponse().setStatusCode(HttpStatus.OK);
+                return Mono.empty();
+            }, selectorData, ruleData)).verifyComplete();
+            assertEquals(baseline, target.getInflight().get());
+            adaptive.verify(() -> AdaptiveLoadBalancer.feedback(eq(target), anyLong(), eq(AdaptiveOutcome.SUCCESS)));
+
+            StepVerifier.create(dividePlugin.doExecute(freshExchange(),
+                    current -> Mono.error(new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE, "too large")),
+                    selectorData, ruleData))
+                    .expectError(ShenyuLocalRejectException.class)
+                    .verify();
+            assertEquals(baseline, target.getInflight().get());
+            adaptive.verify(() -> AdaptiveLoadBalancer.feedback(eq(target), anyLong(), eq(AdaptiveOutcome.TRANSPORT_ERROR)), never());
+        } finally {
+            breaker.reset(breakerKey);
+            cache.removeByKey(selectorId);
+        }
+    }
+
+    @Test
+    public void failoverWithAdaptiveLoadBalanceSkipsFeedbackOnLocalRejections() {
+        final String selectorId = "adaptive-failover-local-reject";
+        final Upstream primary = Upstream.builder().url("adaptive-local-primary:8080").protocol("http://").weight(50).status(true).build();
+        final Upstream standby = Upstream.builder().url("adaptive-local-standby:8081").protocol("http://").weight(50).status(true).build();
+        when(selectorData.getId()).thenReturn(selectorId);
+        final DivideRuleHandle ruleHandle = DividePluginDataHandler.CACHED_HANDLE.get()
+                .obtainHandle(CacheKeyUtils.INST.getKey(ruleData));
+        ruleHandle.setLoadBalance("adaptive");
+        ruleHandle.setRetryStrategy(RetryEnum.FAILOVER.getName());
+        ruleHandle.setRetry(1);
+        final UpstreamCacheManager cache = UpstreamCacheManager.getInstance();
+        cache.submit(selectorId, List.of(primary, standby));
+        final UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        final String primaryKey = UpstreamCircuitBreaker.buildKey(selectorId, primary);
+        final String standbyKey = UpstreamCircuitBreaker.buildKey(selectorId, standby);
+        final long primaryBaseline = primary.getInflight().get();
+        final long standbyBaseline = standby.getInflight().get();
+        final LocalPoolRejectionException poolRejection = new LocalPoolRejectionException(new IllegalStateException("pool full"));
+        final DefaultRetryStrategy<HttpClientResponse> strategy = new DefaultRetryStrategy<>(new NettyHttpClientPlugin(HttpClient.create(), 1024) {
+            @Override
+            protected Mono<HttpClientResponse> doRequest(final ServerWebExchange request, final String method,
+                                                          final URI uri, final Flux<DataBuffer> body) {
+                return Mono.error(poolRejection);
+            }
+        });
+        final ShenyuPluginChain failover = current -> {
+            current.getAttributes().put(Constants.HTTP_URI, URI.create(primary.buildDomain() + "/test"));
+            return strategy.execute(Mono.error(poolRejection), current, Duration.ofSeconds(1), 1).then();
+        };
+        try (MockedStatic<LoadbalancerUtils> loadbalancer = mockStatic(LoadbalancerUtils.class, Answers.CALLS_REAL_METHODS);
+             MockedStatic<AdaptiveLoadBalancer> adaptive = mockStatic(AdaptiveLoadBalancer.class, Answers.CALLS_REAL_METHODS)) {
+            loadbalancer.when(() -> LoadbalancerUtils.getForExchange(any(), eq("adaptive"), any()))
+                    .thenAnswer(invocation -> {
+                        List<Upstream> candidates = invocation.getArgument(0);
+                        if (candidates.size() == 2) {
+                            primary.getInflight().incrementAndGet();
+                            primary.setLastPicked(System.currentTimeMillis());
+                            return primary;
+                        }
+                        return invocation.callRealMethod();
+                    });
+            StepVerifier.create(dividePlugin.doExecute(freshExchange(), failover, selectorData, ruleData))
+                    .expectError(LocalPoolRejectionException.class)
+                    .verify();
+            assertEquals(primaryBaseline, primary.getInflight().get());
+            assertEquals(standbyBaseline, standby.getInflight().get());
+            adaptive.verifyNoInteractions();
+        } finally {
+            breaker.reset(primaryKey);
+            breaker.reset(standbyKey);
+            cache.removeByKey(selectorId);
         }
     }
 

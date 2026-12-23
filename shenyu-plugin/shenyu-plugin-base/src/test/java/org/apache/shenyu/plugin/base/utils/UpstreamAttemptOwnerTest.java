@@ -20,6 +20,8 @@ package org.apache.shenyu.plugin.base.utils;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.loadbalancer.spi.AdaptiveLoadBalancer;
 import org.apache.shenyu.loadbalancer.spi.AdaptiveOutcome;
+import org.apache.shenyu.plugin.base.circuitbreaker.LocalPoolRejectionException;
+import org.apache.shenyu.plugin.base.circuitbreaker.ShenyuLocalRejectException;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.springframework.http.HttpStatus;
@@ -138,7 +140,7 @@ class UpstreamAttemptOwnerTest {
     @Test
     void testSignalAwareReleaserReceivesSignalAndElapsedOnRelease() {
         final List<String> events = new ArrayList<>();
-        final UpstreamAttemptOwner signalOwner = new UpstreamAttemptOwner((target, signalType, elapsedMillis) -> {
+        final UpstreamAttemptOwner signalOwner = new UpstreamAttemptOwner((target, signalType, elapsedMillis, error) -> {
             assertTrue(elapsedMillis >= 0L);
             events.add(target.getUrl() + ":" + signalType.name());
         });
@@ -192,6 +194,18 @@ class UpstreamAttemptOwnerTest {
             adaptive.verify(() -> AdaptiveLoadBalancer.feedback(target, 22L, AdaptiveOutcome.SUCCESS));
             adaptive.verify(() -> AdaptiveLoadBalancer.feedback(eq(target), anyLong(), eq(AdaptiveOutcome.SUCCESS)));
             adaptive.verify(() -> AdaptiveLoadBalancer.feedback(eq(target), eq(12L), any()), never());
+
+            target.getInflight().set(1L);
+            UpstreamAttemptOwner.releaseAdaptive(target, exchange, 25L, SignalType.ON_ERROR,
+                    new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE, "too large"));
+            assertEquals(0L, target.getInflight().get());
+            adaptive.verify(() -> AdaptiveLoadBalancer.feedback(eq(target), eq(25L), any()), never());
+
+            target.getInflight().set(1L);
+            UpstreamAttemptOwner.releaseAdaptive(target, exchange, 26L, SignalType.ON_ERROR,
+                    new LocalPoolRejectionException(new IllegalStateException("pool full")));
+            assertEquals(0L, target.getInflight().get());
+            adaptive.verify(() -> AdaptiveLoadBalancer.feedback(eq(target), eq(26L), any()), never());
         }
     }
 

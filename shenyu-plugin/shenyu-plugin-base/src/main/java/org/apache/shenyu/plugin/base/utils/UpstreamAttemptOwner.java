@@ -20,6 +20,7 @@ package org.apache.shenyu.plugin.base.utils;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.loadbalancer.spi.AdaptiveLoadBalancer;
 import org.apache.shenyu.loadbalancer.spi.AdaptiveOutcome;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.SignalType;
@@ -67,7 +68,7 @@ public final class UpstreamAttemptOwner {
 
     private static AttemptReleaser toAttemptReleaser(final Consumer<Upstream> releaser) {
         Objects.requireNonNull(releaser);
-        return (serving, signalType, elapsedMillis) -> releaser.accept(serving);
+        return (serving, signalType, elapsedMillis, error) -> releaser.accept(serving);
     }
 
     /**
@@ -89,9 +90,10 @@ public final class UpstreamAttemptOwner {
         if (Objects.isNull(upstream)) {
             return;
         }
+        // Attempt timing is only load-bearing for adaptive owners; other algorithms ignore elapsedMillis.
         final Attempt previous = current.getAndSet(new Attempt(upstream, System.currentTimeMillis()));
         if (Objects.nonNull(previous) && previous.upstream() != upstream) {
-            releaseAttempt(previous, SignalType.ON_ERROR);
+            releaseAttempt(previous, SignalType.ON_ERROR, null);
         }
     }
 
@@ -99,7 +101,7 @@ public final class UpstreamAttemptOwner {
      * Release the current attempt if one is reserved, assuming normal completion.
      */
     public void releaseCurrent() {
-        releaseCurrent(SignalType.ON_COMPLETE);
+        releaseCurrent(SignalType.ON_COMPLETE, null);
     }
 
     /**
@@ -108,9 +110,19 @@ public final class UpstreamAttemptOwner {
      * @param signalType the terminal signal observed for the current attempt
      */
     public void releaseCurrent(final SignalType signalType) {
+        releaseCurrent(signalType, null);
+    }
+
+    /**
+     * Release the current attempt if one is reserved, attributing the given signal and error.
+     *
+     * @param signalType the terminal signal observed for the current attempt
+     * @param error the terminal error if any, used to spare gateway-local rejections from penalties
+     */
+    public void releaseCurrent(final SignalType signalType, final Throwable error) {
         final Attempt serving = current.getAndSet(null);
         if (Objects.nonNull(serving)) {
-            releaseAttempt(serving, signalType);
+            releaseAttempt(serving, signalType, error);
         }
     }
 
@@ -121,7 +133,7 @@ public final class UpstreamAttemptOwner {
      * @return true when this call released the attempt
      */
     public boolean release(final Upstream attempt) {
-        return release(attempt, SignalType.ON_ERROR);
+        return release(attempt, SignalType.ON_ERROR, null);
     }
 
     /**
@@ -132,12 +144,24 @@ public final class UpstreamAttemptOwner {
      * @return true when this call released the attempt
      */
     public boolean release(final Upstream attempt, final SignalType signalType) {
+        return release(attempt, signalType, null);
+    }
+
+    /**
+     * Release a specific attempt only while it still owns the reservation, attributing the given signal and error.
+     *
+     * @param attempt the attempt that failed or was cancelled
+     * @param signalType the terminal signal observed for the attempt
+     * @param error the terminal error if any, used to spare gateway-local rejections from penalties
+     * @return true when this call released the attempt
+     */
+    public boolean release(final Upstream attempt, final SignalType signalType, final Throwable error) {
         if (Objects.isNull(attempt)) {
             return false;
         }
         final Attempt serving = current.get();
         if (Objects.nonNull(serving) && serving.upstream() == attempt && current.compareAndSet(serving, null)) {
-            releaseAttempt(serving, signalType);
+            releaseAttempt(serving, signalType, error);
             return true;
         }
         return false;
@@ -154,8 +178,26 @@ public final class UpstreamAttemptOwner {
      */
     public static void releaseAdaptive(final Upstream upstream, final ServerWebExchange exchange,
                                        final long elapsedMillis, final SignalType signalType) {
+        releaseAdaptive(upstream, exchange, elapsedMillis, signalType, null);
+    }
+
+    /**
+     * Release an adaptive load-balancer attempt and feed its classified outcome back into
+     * {@link AdaptiveLoadBalancer}. Downstream cancellations and gateway-local rejections
+     * release inflight without feedback so healthy upstreams are not penalized.
+     *
+     * @param upstream the upstream that served the attempt
+     * @param exchange the current server exchange
+     * @param elapsedMillis the measured attempt latency in milliseconds
+     * @param signalType the terminal signal observed for the attempt
+     * @param error the terminal error if any
+     */
+    public static void releaseAdaptive(final Upstream upstream, final ServerWebExchange exchange,
+                                       final long elapsedMillis, final SignalType signalType,
+                                       final Throwable error) {
         upstream.getInflight().decrementAndGet();
-        if (SignalType.CANCEL.equals(signalType)) {
+        if (SignalType.CANCEL.equals(signalType)
+                || (SignalType.ON_ERROR.equals(signalType) && UpstreamCircuitBreaker.isLocalReject(error))) {
             return;
         }
         AdaptiveLoadBalancer.feedback(upstream, elapsedMillis, classifyAdaptiveOutcome(exchange, signalType));
@@ -179,9 +221,9 @@ public final class UpstreamAttemptOwner {
         return AdaptiveOutcome.SUCCESS;
     }
 
-    private void releaseAttempt(final Attempt attempt, final SignalType signalType) {
+    private void releaseAttempt(final Attempt attempt, final SignalType signalType, final Throwable error) {
         final long elapsedMillis = Math.max(0L, System.currentTimeMillis() - attempt.startMillis());
-        releaser.release(attempt.upstream(), Objects.nonNull(signalType) ? signalType : SignalType.ON_ERROR, elapsedMillis);
+        releaser.release(attempt.upstream(), Objects.nonNull(signalType) ? signalType : SignalType.ON_ERROR, elapsedMillis, error);
     }
 
     /**
@@ -196,8 +238,9 @@ public final class UpstreamAttemptOwner {
          * @param upstream the upstream that served the attempt
          * @param signalType the terminal signal observed for the attempt
          * @param elapsedMillis elapsed attempt duration in milliseconds
+         * @param error the terminal error if any
          */
-        void release(Upstream upstream, SignalType signalType, long elapsedMillis);
+        void release(Upstream upstream, SignalType signalType, long elapsedMillis, Throwable error);
     }
 
     private record Attempt(Upstream upstream, long startMillis) {

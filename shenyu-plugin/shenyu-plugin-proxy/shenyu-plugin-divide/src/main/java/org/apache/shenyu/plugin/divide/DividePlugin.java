@@ -76,6 +76,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -457,8 +458,8 @@ public class DividePlugin extends AbstractShenyuPlugin {
         } else if (ADAPTIVE.equals(ruleHandle.getLoadBalance())) {
             // Each adaptive attempt measures its own start time and terminal outcome via the owner,
             // so failover retries release the failed primary and attribute feedback to the node that served.
-            attemptOwner = new UpstreamAttemptOwner((serving, signalType, elapsedMillis) ->
-                    UpstreamAttemptOwner.releaseAdaptive(serving, exchange, elapsedMillis, signalType));
+            attemptOwner = new UpstreamAttemptOwner((serving, signalType, elapsedMillis, error) ->
+                    UpstreamAttemptOwner.releaseAdaptive(serving, exchange, elapsedMillis, signalType, error));
         } else {
             attemptOwner = null;
         }
@@ -484,8 +485,11 @@ public class DividePlugin extends AbstractShenyuPlugin {
         }
         if (Objects.nonNull(attemptOwner)) {
             // the owner names whichever attempt is serving; failover moves it, and this terminal
-            // release runs when the response body is done, errors or is cancelled (#8158)
-            response = response.doFinally(attemptOwner::releaseCurrent);
+            // release runs when the response body is done, errors or is cancelled (#8158).
+            // Capture the terminal error so adaptive releases skip feedback for local rejections.
+            final AtomicReference<Throwable> terminalError = new AtomicReference<>();
+            response = response.doOnError(terminalError::set)
+                    .doFinally(signalType -> attemptOwner.releaseCurrent(signalType, terminalError.get()));
         }
         return probe ? response : circuitBreaker.trackOutcome(response, breakerKey,
                 () -> exchange.getAttribute(UpstreamCircuitBreaker.INITIAL_FAILOVER_LOCAL_REJECTION));
