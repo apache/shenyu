@@ -71,6 +71,7 @@ import org.apache.shenyu.admin.service.publish.DictEventPublisher;
 import org.apache.shenyu.admin.service.publish.MetaDataEventPublisher;
 import org.apache.shenyu.admin.service.publish.RuleEventPublisher;
 import org.apache.shenyu.admin.service.publish.SelectorEventPublisher;
+import org.apache.shenyu.admin.validation.validator.DivideProfileValidator;
 import org.apache.shenyu.common.dto.ProxySelectorData;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -167,7 +168,8 @@ public final class ConfigsImportDuplicateTest {
     @ValueSource(booleans = {false, true})
     public void testRulesDeduplicateAfterSelectorRemapping(final boolean existing) {
         final RuleServiceImpl service = new RuleServiceImpl(ruleMapper, mock(RuleConditionMapper.class), selectorMapper, pluginMapper,
-                mock(RuleEventPublisher.class), dictMapper, mock(AgentGatewayImportMapper.class), mock(DataPermissionChecker.class), mock(PluginDataPermissionChecker.class));
+                mock(RuleEventPublisher.class), dictMapper, mock(AgentGatewayImportMapper.class), mock(DataPermissionChecker.class),
+                mock(PluginDataPermissionChecker.class), mock(DivideProfileValidator.class));
         final ConfigsImportContext context = new ConfigsImportContext();
         context.getSelectorIdMapping().put("source", "target");
         context.getSelectorIdMapping().put("alias", "target");
@@ -396,6 +398,11 @@ public final class ConfigsImportDuplicateTest {
         dto.setPluginId(pluginId);
         dto.setName(name);
         dto.setType(0);
+        dto.setSort(0);
+        dto.setEnabled(true);
+        dto.setLogged(false);
+        dto.setContinued(true);
+        dto.setMatchRestful(false);
         dto.setSelectorConditions(Collections.emptyList());
         return dto;
     }
@@ -404,6 +411,11 @@ public final class ConfigsImportDuplicateTest {
         final RuleDTO dto = new RuleDTO();
         dto.setSelectorId(selectorId);
         dto.setName(name);
+        dto.setMatchMode(0);
+        dto.setSort(0);
+        dto.setEnabled(true);
+        dto.setLogged(false);
+        dto.setMatchRestful(false);
         dto.setRuleConditions(Collections.emptyList());
         return dto;
     }

@@ -26,6 +26,8 @@ import org.apache.shenyu.common.enums.UniqueHeaderEnum;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
+import org.apache.shenyu.plugin.base.utils.DeferredRequestHeader;
+import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.apache.shenyu.plugin.httpclient.config.UpstreamPoolGroupRegistry;
 import org.apache.shenyu.plugin.httpclient.exception.ShenyuUpstreamStatusException;
 import org.slf4j.Logger;
@@ -47,6 +49,7 @@ import reactor.netty.http.client.HttpClientResponse;
 import reactor.netty.http.server.HttpServerResponse;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
@@ -107,10 +110,9 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
      */
     private HttpClient resolveClient(final ServerWebExchange exchange) {
         String group = exchange.getAttribute(Constants.HTTP_POOL_GROUP);
-        if (StringUtils.isBlank(group)) {
-            return httpClient;
-        }
-        return poolGroups.httpClientFor(group);
+        HttpClient resolved = StringUtils.isBlank(group) ? httpClient : poolGroups.httpClientFor(group);
+        UpstreamRoutingContext routing = exchange.getAttribute(UpstreamRoutingContext.ATTRIBUTE);
+        return Objects.nonNull(routing) && routing.requiresMembershipCheck() ? ProfileHttpClientConnector.restrict(resolved) : resolved;
     }
 
     @Override
@@ -118,11 +120,19 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
         return response.responseHeaders().get(HttpHeaders.CONTENT_TYPE);
     }
 
+    /** Deep copy so deferred header modifications never leak back into the exchange used for route selection. */
+    private static HttpHeaders copyRequestHeaders(final ServerHttpRequest request) {
+        final HttpHeaders headers = new HttpHeaders();
+        request.getHeaders().forEach((name, values) -> headers.put(name, new ArrayList<>(values)));
+        return headers;
+    }
+
     @Override
     protected Mono<HttpClientResponse> doRequest(final ServerWebExchange exchange, final String httpMethod,
                                                  final URI uri, final Flux<DataBuffer> body) {
         ServerHttpRequest request = exchange.getRequest();
-        final HttpHeaders httpHeaders = new HttpHeaders(request.getHeaders());
+        final HttpHeaders httpHeaders = copyRequestHeaders(request);
+        DeferredRequestHeader.applyDeferred(exchange, httpHeaders);
         this.duplicateHeaders(exchange, httpHeaders, UniqueHeaderEnum.REQ_UNIQUE_HEADER);
         if (LOG.isDebugEnabled()) {
             LOG.debug("NettyHttpClient request: method={}, uri={}", httpMethod, uri);
@@ -139,7 +149,7 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
             headers.remove(HttpHeaders.HOST);
             Boolean preserveHost = exchange.getAttributeOrDefault(Constants.PRESERVE_HOST, Boolean.FALSE);
             if (preserveHost) {
-                headers.add(HttpHeaders.HOST, request.getHeaders().getFirst(HttpHeaders.HOST));
+                headers.add(HttpHeaders.HOST, httpHeaders.getFirst(HttpHeaders.HOST));
             }
             // the headers of the client have been copied by now, so the trace context of the gateway
             // wins and the upstream continues the trace of the gateway span. The headers handed to a

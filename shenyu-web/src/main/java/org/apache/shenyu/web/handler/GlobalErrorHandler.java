@@ -79,14 +79,19 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
             }
             errorMsg = errMsg;
         } else {
-            httpStatusCode = HttpStatus.INTERNAL_SERVER_ERROR;
-            HttpStatus httpStatus = (HttpStatus) httpStatusCode;
+            HttpStatus httpStatus = LocalPoolRejectionException.isLocalRejection(throwable)
+                    ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.INTERNAL_SERVER_ERROR;
+            httpStatusCode = httpStatus;
             errorMsg = httpStatus.getReasonPhrase();
         }
         Map<String, String> labels = new HashMap<>(8);
         labels.put("global", "error");
         labels.put("component", "gateway");
         AlarmSender.alarmMediumCritical("ShenYu-Gateway-Global-Error", errorMsg, labels);
+        if (exchange.getResponse().isCommitted()
+                && (throwable instanceof StreamIdleTimeoutException || LocalPoolRejectionException.isLocalRejection(throwable))) {
+            return Mono.error(throwable);
+        }
         if (facts.reason() == GatewayFailure.Reason.CANCELLATION || facts.output() == GatewayFailure.Output.STARTED_OR_COMMITTED) {
             return WebFluxResultUtils.failureResult(exchange, facts, null, 500, "Internal Server Error", throwable);
         }

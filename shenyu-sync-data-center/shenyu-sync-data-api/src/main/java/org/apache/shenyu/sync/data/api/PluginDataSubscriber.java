@@ -18,6 +18,7 @@
 package org.apache.shenyu.sync.data.api;
 
 import java.util.List;
+import java.util.Objects;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -73,6 +74,61 @@ public interface PluginDataSubscriber {
     default void unSelectorSubscribe(SelectorData selectorData) {
     }
     
+    /**
+     * Reject a foreign row before applying any part of a namespace-addressed plugin delivery.
+     * Legacy senders may omit row namespaces. Such rows cannot establish an authoritative absence.
+     *
+     * @param namespaceId trusted receiving namespace
+     * @param plugins plugin rows received from Admin
+     */
+    static void verifyPluginNamespaces(final String namespaceId, final List<PluginData> plugins) {
+        if (Objects.nonNull(plugins) && plugins.stream().anyMatch(row -> Objects.isNull(row)
+                || Objects.nonNull(row.getNamespaceId()) && !namespaceId.equals(row.getNamespaceId()))) {
+            throw new IllegalArgumentException("Plugin row namespace does not match the receiving namespace");
+        }
+    }
+
+    /**
+     * Notify interested resource owners about plugins absent from an authoritative namespace snapshot.
+     * The transport supplies its trusted namespace and the complete, explicitly present array.
+     * Existing cache publication and custom subscriber callbacks retain their usual ordering.
+     *
+     * @param namespaceId receiving namespace
+     * @param plugins complete plugin rows
+     */
+    default void reconcilePluginResources(String namespaceId, List<PluginData> plugins) {
+    }
+
+    /**
+     * Notify an optional resource owner that the local management API explicitly removed its plugin.
+     * @param namespaceId namespace configured on this gateway
+     * @param pluginName removed plugin
+     */
+    default void removePluginResources(String namespaceId, String pluginName) {
+    }
+
+    /**
+     * Begin a legacy whole-group refresh. A resource-aware subscriber can keep its usable plugin
+     * rows visible while preparing a replacement. Other subscribers retain their original clear.
+     * @param namespaceId receiving namespace
+     * @param plugins full array, or null when missing
+     */
+    default void preparePluginRefresh(String namespaceId, List<PluginData> plugins) {
+        reconcilePluginResources(namespaceId, plugins);
+        refreshPluginDataAll();
+    }
+
+    /**
+     * Apply a received row and report whether its resource owner accepted it. A later explicit
+     * delivery of the same desired configuration can retry only those rows that were rejected.
+     * @param pluginData received plugin row
+     * @return true unless an opted-in resource owner rejected the candidate
+     */
+    default boolean trySubscribePlugin(PluginData pluginData) {
+        onSubscribe(pluginData);
+        return true;
+    }
+
     /**
      * Refresh all selector data.
      */

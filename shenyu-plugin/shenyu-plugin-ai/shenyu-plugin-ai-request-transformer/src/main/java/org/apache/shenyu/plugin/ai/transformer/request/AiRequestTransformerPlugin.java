@@ -102,9 +102,16 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
 
     @Override
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
-        AiRequestTransformerConfig aiRequestTransformerConfig = Singleton.INST.get(AiRequestTransformerConfig.class);
-        if (Objects.isNull(aiRequestTransformerConfig)) {
-            aiRequestTransformerConfig = new AiRequestTransformerConfig();
+        // Start from a copy of the global configuration so that a rule handle which overrides only
+        // some fields inherits the others, and so that the shared global configuration is not mutated.
+        AiRequestTransformerConfig globalConfig = Singleton.INST.get(AiRequestTransformerConfig.class);
+        AiRequestTransformerConfig aiRequestTransformerConfig = new AiRequestTransformerConfig();
+        if (Objects.nonNull(globalConfig)) {
+            aiRequestTransformerConfig.setProvider(globalConfig.getProvider());
+            aiRequestTransformerConfig.setBaseUrl(globalConfig.getBaseUrl());
+            aiRequestTransformerConfig.setApiKey(globalConfig.getApiKey());
+            aiRequestTransformerConfig.setModel(globalConfig.getModel());
+            aiRequestTransformerConfig.setContent(globalConfig.getContent());
         }
 
         AiRequestTransformerHandle aiRequestTransformerHandle = AiRequestTransformerPluginHandler.CACHED_HANDLE.get()
@@ -112,7 +119,6 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
         ChatClient client = ChatClientCache.getInstance().getClient("default");
         // Create final config with rule handle taking precedence
         if (Objects.nonNull(aiRequestTransformerHandle)) {
-            aiRequestTransformerConfig = new AiRequestTransformerConfig();
             Optional.ofNullable(aiRequestTransformerHandle.getProvider()).ifPresent(aiRequestTransformerConfig::setProvider);
             Optional.ofNullable(aiRequestTransformerHandle.getBaseUrl()).ifPresent(aiRequestTransformerConfig::setBaseUrl);
             Optional.ofNullable(aiRequestTransformerHandle.getApiKey()).ifPresent(aiRequestTransformerConfig::setApiKey);
