@@ -102,7 +102,7 @@ public class KafkaLogCollectClient extends AbstractLogConsumeClient<KafkaLogColl
             return false;
         }
 
-        LOG.info("initClient0:{}", GsonUtils.getInstance().toJson(config));
+        LOG.info("init kafka log client, topic: {}, bootstrapServer: {}", config.getTopic(), config.getBootstrapServer());
         
         String topic = config.getTopic();
         String nameserverAddress = config.getBootstrapServer();

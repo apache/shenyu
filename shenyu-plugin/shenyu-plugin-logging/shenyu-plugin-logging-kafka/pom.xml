@@ -45,5 +45,10 @@
             <artifactId>lz4-java</artifactId>
             <version>${lz4-java.version}</version>
         </dependency>
+        <dependency>
+            <groupId>ch.qos.logback</groupId>
+            <artifactId>logback-classic</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 </project>

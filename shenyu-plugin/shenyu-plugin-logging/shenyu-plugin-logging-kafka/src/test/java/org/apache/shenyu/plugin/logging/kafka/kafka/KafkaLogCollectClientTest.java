@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.plugin.logging.kafka.kafka;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import net.jpountz.lz4.LZ4Factory;
 import org.apache.kafka.clients.producer.KafkaProducer;
@@ -27,6 +30,7 @@ import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.JsonUtils;
+import org.apache.shenyu.plugin.logging.common.client.AbstractLogConsumeClient;
 import org.apache.shenyu.plugin.logging.common.entity.ShenyuRequestLog;
 import org.apache.shenyu.plugin.logging.kafka.client.KafkaLogCollectClient;
 import org.apache.shenyu.plugin.logging.kafka.config.KafkaLogCollectConfig;
@@ -35,12 +39,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedConstruction;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
@@ -96,6 +102,27 @@ public class KafkaLogCollectClientTest {
             verify(construction.constructed().get(0), never()).send(any());
         }
         kafkaLogCollectClient.close();
+    }
+
+    @Test
+    public void testInitClientDoesNotLogThePassword() {
+        globalLogConfig.setSecurityProtocol("SASL_SSL");
+        globalLogConfig.setSaslMechanism("SCRAM-SHA-256");
+        globalLogConfig.setUserName("test-user");
+        globalLogConfig.setPassWord("test-password");
+        Logger logger = (Logger) LoggerFactory.getLogger(AbstractLogConsumeClient.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try (MockedConstruction<KafkaProducer> ignored = mockConstruction(KafkaProducer.class)) {
+            Assertions.assertTrue(kafkaLogCollectClient.initClient0(globalLogConfig));
+        } finally {
+            logger.detachAppender(appender);
+            kafkaLogCollectClient.close0();
+        }
+        String messages = appender.list.stream().map(ILoggingEvent::getFormattedMessage).collect(Collectors.joining("\n"));
+        Assertions.assertTrue(messages.contains("shenyu-access-logging"), messages);
+        Assertions.assertFalse(messages.contains("test-password"), messages);
     }
 
     @Test
