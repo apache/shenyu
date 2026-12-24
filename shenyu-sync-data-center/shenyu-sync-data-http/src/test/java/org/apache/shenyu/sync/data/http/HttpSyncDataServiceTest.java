@@ -288,7 +288,7 @@ public final class HttpSyncDataServiceTest {
 
         try {
             assertDoesNotThrow(() -> {
-                ReflectionTestUtils.invokeMethod(httpSyncDataService, "doLongPolling", getMockServerUrl());
+                ReflectionTestUtils.invokeMethod(httpSyncDataService, "doLongPolling", getMockServerUrl(), ConfigLifecycleRecorder.Channel.NONE);
             });
         } finally {
             wireMockServer.removeStub(stubMapping);

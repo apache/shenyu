@@ -20,6 +20,7 @@ package org.apache.shenyu.web.diagnostics;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.apache.shenyu.common.config.ShenyuConfig;
+import org.apache.shenyu.common.dto.BaseData;
 import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
@@ -265,6 +266,27 @@ class ConfigLifecycleCollectorTest {
         budget.cancel();
         assertEquals(SectionStatus.SKIPPED, collector.collect(budget).getStatus());
         assertEquals(SectionStatus.SKIPPED, collector.collect(new DiagnosticBudget(2000, 1)).getStatus());
+    }
+
+    @Test
+    void unsupportedRowsCannotContaminateRuleDelivery() {
+        try (Delivery delivery = store.channel(false).begin(ConfigGroupEnum.RULE, null, true)) {
+            store.row(new BaseData(), false, Mutation.WRITTEN, Outcome.FAILED);
+            delivery.signal(Signal.UPDATED, 0);
+        }
+        JsonObject snapshot = json();
+        JsonObject subscriber = snapshot.getAsJsonObject("subscriber");
+        assertEquals(0, counts("RULE").get("failed").getAsInt());
+        assertEquals(0, subscriber.getAsJsonArray("recentRejections").size());
+        assertFalse(group(snapshot).has("subscriber"));
+    }
+
+    @Test
+    void subscriberKindsFollowPluginSelectorRuleOrder() {
+        var kinds = json().getAsJsonObject("subscriber").getAsJsonArray("kinds");
+        assertEquals("PLUGIN", kinds.get(0).getAsJsonObject().get("kind").getAsString());
+        assertEquals("SELECTOR", kinds.get(1).getAsJsonObject().get("kind").getAsString());
+        assertEquals("RULE", kinds.get(2).getAsJsonObject().get("kind").getAsString());
     }
 
     @Test

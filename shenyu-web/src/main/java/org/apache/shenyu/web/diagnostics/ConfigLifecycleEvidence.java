@@ -74,7 +74,7 @@ public final class ConfigLifecycleEvidence implements ConfigLifecycleRecorder, A
 
     private final SecretKeySpec key;
 
-    private final Map<String, Counts> counts = Map.of("PLUGIN", new Counts(), "SELECTOR", new Counts(), "RULE", new Counts());
+    private final Map<String, Counts> counts = new LinkedHashMap<>();
 
     private final AtomicReferenceArray<Map<String, Object>> failures = new AtomicReferenceArray<>(MAX_FAILURES);
 
@@ -101,6 +101,9 @@ public final class ConfigLifecycleEvidence implements ConfigLifecycleRecorder, A
     private volatile boolean closed;
 
     public ConfigLifecycleEvidence() {
+        counts.put("PLUGIN", new Counts());
+        counts.put("SELECTOR", new Counts());
+        counts.put("RULE", new Counts());
         byte[] bytes = new byte[KEY_BYTES];
         new SecureRandom().nextBytes(bytes);
         key = new SecretKeySpec(bytes, ALGORITHM);
@@ -194,8 +197,13 @@ public final class ConfigLifecycleEvidence implements ConfigLifecycleRecorder, A
 
     @Override
     public void row(final BaseData data, final boolean delete, final Mutation mutation, final Outcome outcome) {
-        String kind = data instanceof PluginData ? "PLUGIN" : data instanceof SelectorData ? "SELECTOR" : "RULE";
-        record(kind, data, delete, mutation, outcome);
+        if (data instanceof PluginData) {
+            record(ConfigGroupEnum.PLUGIN.name(), data, delete, mutation, outcome);
+        } else if (data instanceof SelectorData) {
+            record(ConfigGroupEnum.SELECTOR.name(), data, delete, mutation, outcome);
+        } else if (data instanceof RuleData) {
+            record(ConfigGroupEnum.RULE.name(), data, delete, mutation, outcome);
+        }
     }
 
     @Override

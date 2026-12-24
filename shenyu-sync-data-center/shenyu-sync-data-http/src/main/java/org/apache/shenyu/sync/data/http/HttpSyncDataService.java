@@ -306,10 +306,6 @@ public class HttpSyncDataService implements SyncDataService {
                 .build();
     }
 
-    private void doLongPolling(final String server) {
-        doLongPolling(server, Channel.NONE);
-    }
-
     private void doLongPolling(final String server, final Channel source) {
         Request request = listenerRequest(server);
         JsonArray groupJson;

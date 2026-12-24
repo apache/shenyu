@@ -24,6 +24,7 @@ import okhttp3.Response;
 import okhttp3.ResponseBody;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.utils.BoundServerPort;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Channel;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.sync.data.http.config.HttpConfig;
 import org.junit.jupiter.api.Test;
@@ -89,7 +90,7 @@ class HttpSyncBoundPortTest {
             captured.set(invocation.getArgument(0));
             return listenerCall();
         });
-        ReflectionTestUtils.invokeMethod(service, "doLongPolling", "http://127.0.0.1:1");
+        ReflectionTestUtils.invokeMethod(service, "doLongPolling", "http://127.0.0.1:1", Channel.NONE);
         return Objects.requireNonNull(captured.get());
     }
 

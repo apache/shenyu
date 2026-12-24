@@ -152,7 +152,7 @@ final class HttpRuleSnapshotRecoveryTest {
     private void poll(final HttpSyncDataService service) {
         try (MockedStatic<SystemInfoUtils> systemInfo = mockStatic(SystemInfoUtils.class)) {
             systemInfo.when(SystemInfoUtils::getSystemInfo).thenReturn("{}");
-            ReflectionTestUtils.invokeMethod(service, "doLongPolling", SERVER);
+            ReflectionTestUtils.invokeMethod(service, "doLongPolling", SERVER, Channel.NONE);
         }
     }
 

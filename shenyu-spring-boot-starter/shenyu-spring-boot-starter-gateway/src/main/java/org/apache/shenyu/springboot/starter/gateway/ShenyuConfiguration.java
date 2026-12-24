@@ -45,7 +45,6 @@ import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.AutoConfigureAfter;
 import org.springframework.boot.autoconfigure.AutoConfigureBefore;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -82,9 +81,6 @@ public class ShenyuConfiguration {
      */
     private static final Logger LOG = LoggerFactory.getLogger(ShenyuConfiguration.class);
 
-    @Autowired(required = false)
-    private ConfigLifecycleRecorder recorder = ConfigLifecycleRecorder.NONE;
-    
     /**
      * Init ShenyuWebHandler.
      *
@@ -118,14 +114,17 @@ public class ShenyuConfiguration {
      * @param pluginDataHandlerList the plugin data handler list
      * @param eventPublisher event publisher
      * @param shenyuConfig shenyu config
+     * @param recorder optional lifecycle recorder
      * @return the plugin data subscriber
      */
     @Bean
     public CommonPluginDataSubscriber pluginDataSubscriber(final ObjectProvider<List<PluginDataHandler>> pluginDataHandlerList,
                                                            final ObjectProvider<ApplicationEventPublisher> eventPublisher,
-                                                           final ShenyuConfig shenyuConfig) {
+                                                           final ShenyuConfig shenyuConfig,
+                                                           final ObjectProvider<ConfigLifecycleRecorder> recorder) {
         return new CommonPluginDataSubscriber(pluginDataHandlerList.getIfAvailable(Collections::emptyList),
-                eventPublisher.getIfAvailable(), shenyuConfig.getSelectorMatchCache(), shenyuConfig.getRuleMatchCache(), recorder);
+                eventPublisher.getIfAvailable(), shenyuConfig.getSelectorMatchCache(), shenyuConfig.getRuleMatchCache(),
+                recorder.getIfAvailable(() -> ConfigLifecycleRecorder.NONE));
     }
     
     /**
