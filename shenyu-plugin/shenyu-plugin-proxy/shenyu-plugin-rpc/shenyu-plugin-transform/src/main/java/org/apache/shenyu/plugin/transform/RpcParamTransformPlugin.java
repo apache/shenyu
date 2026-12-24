@@ -26,7 +26,9 @@ import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.utils.BodyParamUtils;
 import org.apache.shenyu.plugin.base.utils.HttpParamConverter;
 import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.lang.NonNull;
@@ -42,6 +44,29 @@ import java.util.Optional;
  * The param transform plugin.
  */
 public class RpcParamTransformPlugin implements ShenyuPlugin {
+
+    /**
+     * Default maximum request body bytes that may be aggregated for parameter transformation.
+     */
+    public static final int DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
+
+    private final int maxBodyBytes;
+
+    public RpcParamTransformPlugin() {
+        this(DEFAULT_MAX_BODY_BYTES);
+    }
+
+    /**
+     * Creates the plugin with a custom request body limit.
+     *
+     * @param maxBodyBytes maximum bytes aggregated for parameter transformation
+     */
+    public RpcParamTransformPlugin(final int maxBodyBytes) {
+        if (maxBodyBytes <= 0) {
+            throw new IllegalArgumentException("maxBodyBytes must be positive");
+        }
+        this.maxBodyBytes = maxBodyBytes;
+    }
 
     @Override
     public Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
@@ -71,9 +96,11 @@ public class RpcParamTransformPlugin implements ShenyuPlugin {
     }
 
     private Mono<Void> body(final ServerWebExchange exchange, final ServerHttpRequest serverHttpRequest, final ShenyuPluginChain chain) {
-        return Mono.from(DataBufferUtils.join(serverHttpRequest.getBody())
+        return Mono.from(DataBufferUtils.join(serverHttpRequest.getBody(), maxBodyBytes)
                 .flatMap(data -> Mono.just(Optional.of(data)))
                 .defaultIfEmpty(Optional.empty())
+                .onErrorResume(DataBufferLimitException.class,
+                        ex -> reject(exchange, HttpStatus.PAYLOAD_TOO_LARGE).then(Mono.empty()))
                 .flatMap(body -> {
                     body.ifPresent(dataBuffer -> exchange.getAttributes().put(Constants.PARAM_TRANSFORM, resolveBodyFromRequest(dataBuffer)));
                     return chain.execute(exchange);
@@ -81,9 +108,11 @@ public class RpcParamTransformPlugin implements ShenyuPlugin {
     }
 
     private Mono<Void> formData(final ServerWebExchange exchange, final ServerHttpRequest serverHttpRequest, final ShenyuPluginChain chain) {
-        return Mono.from(DataBufferUtils.join(serverHttpRequest.getBody())
+        return Mono.from(DataBufferUtils.join(serverHttpRequest.getBody(), maxBodyBytes)
                 .flatMap(data -> Mono.just(Optional.of(data)))
                 .defaultIfEmpty(Optional.empty())
+                .onErrorResume(DataBufferLimitException.class,
+                        ex -> reject(exchange, HttpStatus.PAYLOAD_TOO_LARGE).then(Mono.empty()))
                 .flatMap(map -> {
                     if (map.isPresent()) {
                         String param = resolveBodyFromRequest(map.get());
@@ -107,6 +136,11 @@ public class RpcParamTransformPlugin implements ShenyuPlugin {
                 RpcTypeEnum.GRPC,
                 RpcTypeEnum.TARS,
                 RpcTypeEnum.SOFA);
+    }
+
+    private Mono<Void> reject(final ServerWebExchange exchange, final HttpStatus status) {
+        exchange.getResponse().setStatusCode(status);
+        return exchange.getResponse().setComplete();
     }
 
     @NonNull
