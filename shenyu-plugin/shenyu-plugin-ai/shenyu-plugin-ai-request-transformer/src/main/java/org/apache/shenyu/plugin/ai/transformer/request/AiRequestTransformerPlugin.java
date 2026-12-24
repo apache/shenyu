@@ -28,6 +28,7 @@ import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.Singleton;
 import org.apache.shenyu.plugin.ai.common.spring.ai.registry.AiModelFactoryRegistry;
+import org.apache.shenyu.plugin.ai.common.utils.AiTransformerQueryUtils;
 import org.apache.shenyu.plugin.ai.transformer.request.cache.ChatClientCache;
 import org.apache.shenyu.plugin.ai.transformer.request.handler.AiRequestTransformerPluginHandler;
 import org.apache.shenyu.plugin.ai.transformer.request.template.AiRequestTransformerTemplate;
@@ -93,6 +94,13 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
      * without AI transformation, so the buffer stays bounded.
      */
     private static final int MAX_REQUEST_BODY_SIZE_BYTES = 5 * 1024 * 1024;
+
+    /**
+     * Credential headers the prompt never shows the model. An inbound value stays authoritative and a
+     * model-invented value is dropped, so a prompt-injected answer cannot replace the caller's credentials.
+     */
+    private static final List<String> CREDENTIAL_HEADERS = List.of(
+            HttpHeaders.AUTHORIZATION, HttpHeaders.PROXY_AUTHORIZATION, HttpHeaders.COOKIE, HttpHeaders.SET_COOKIE);
 
     private final AiModelFactoryRegistry aiModelFactoryRegistry;
 
@@ -348,6 +356,13 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
         HttpHeaders mergedHeaders = new HttpHeaders();
         mergedHeaders.putAll(originalHeaders);
         mergedHeaders.putAll(newHeaders);
+        for (String credential : CREDENTIAL_HEADERS) {
+            if (originalHeaders.containsKey(credential)) {
+                mergedHeaders.put(credential, originalHeaders.get(credential));
+            } else {
+                mergedHeaders.remove(credential);
+            }
+        }
         if (Objects.isNull(newHeaders.getContentType()) && originalHeaders.containsKey(HttpHeaders.CONTENT_TYPE)) {
             mergedHeaders.put(HttpHeaders.CONTENT_TYPE, originalHeaders.get(HttpHeaders.CONTENT_TYPE));
         }
@@ -399,7 +414,9 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
             return Mono.just(exchange);
         }
 
-        String rewrittenTarget = Objects.isNull(newQuery) ? newPath : newPath + "?" + newQuery;
+        // A model that echoes the prompt returns the masking placeholder instead of a real credential.
+        String rewrittenTarget = Objects.isNull(newQuery) ? newPath
+                : newPath + "?" + AiTransformerQueryUtils.restoreRedactedQueryValues(newQuery, exchange.getRequest().getURI().getRawQuery());
 
         LOG.debug("Request path after validation and rewriting: {}", rewrittenTarget);
 

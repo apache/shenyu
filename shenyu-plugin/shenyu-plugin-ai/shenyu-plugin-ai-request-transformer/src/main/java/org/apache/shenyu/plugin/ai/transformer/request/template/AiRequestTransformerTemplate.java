@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.shenyu.plugin.ai.common.utils.AiTransformerHeaderUtils;
+import org.apache.shenyu.plugin.ai.common.utils.AiTransformerQueryUtils;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpRequest;
@@ -106,18 +107,6 @@ public class AiRequestTransformerTemplate {
                         LinkedHashMap::new));
     }
 
-    private static String redactQuery(final String query) {
-        if (query.isEmpty()) {
-            return query;
-        }
-        return Arrays.stream(query.split("&", -1))
-                .map(parameter -> {
-                    int separator = parameter.indexOf('=');
-                    return separator < 0 ? "***" : parameter.substring(0, separator) + "=***";
-                })
-                .collect(Collectors.joining("&"));
-    }
-
     private String urlDecode(final String s) {
         try {
             return URLDecoder.decode(s, StandardCharsets.UTF_8.name());
@@ -145,7 +134,7 @@ public class AiRequestTransformerTemplate {
         String query = originalRequest.getURI().getRawQuery();
 
         if (Objects.nonNull(query)) {
-            fullPath += "?" + redactQuery(query);
+            fullPath += "?" + AiTransformerQueryUtils.redactSensitiveQuery(query);
         }
 
         requestNode.put("path", fullPath);

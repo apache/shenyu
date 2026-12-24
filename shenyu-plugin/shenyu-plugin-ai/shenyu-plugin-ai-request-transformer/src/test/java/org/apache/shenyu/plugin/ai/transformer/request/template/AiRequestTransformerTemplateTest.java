@@ -156,7 +156,22 @@ class AiRequestTransformerTemplateTest {
         assertNotNull(message);
         assertFalse(message.contains("query-secret"), "Query values must not reach the model");
         JsonNode root = new ObjectMapper().readTree(message);
-        assertEquals("/orders?access_token=***&page=***", root.get("request").get("path").asText());
+        assertEquals("/orders?access_token=***&page=2", root.get("request").get("path").asText());
+    }
+
+    @Test
+    void testAssembleMessageKeepsNonCredentialQueryValues() throws Exception {
+        ServerHttpRequest request = MockServerHttpRequest.post("/orders?page=2&keyword=redshoes&api_key=hidden-key")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("");
+        AiRequestTransformerTemplate template = new AiRequestTransformerTemplate("Test user content", request);
+
+        String message = template.assembleMessage("").block();
+
+        assertNotNull(message);
+        assertFalse(message.contains("hidden-key"), "Credential-like query values must not reach the model");
+        JsonNode root = new ObjectMapper().readTree(message);
+        assertEquals("/orders?page=2&keyword=redshoes&api_key=***", root.get("request").get("path").asText());
     }
 
     private JsonNode readHeaders(final String message, final String section) {

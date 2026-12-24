@@ -514,6 +514,27 @@ class AiRequestTransformerPluginTest {
     }
 
     @Test
+    void testEchoedMaskedQueryValueIsRestoredBeforeForwarding() {
+        // The model sees access_token=*** in the prompt and echoes it; the inbound credential must survive.
+        String aiResponse = "POST /orders?access_token=***&page=2 HTTP/1.1\nContent-Type: application/json\n\n{}";
+
+        URI forwardedUri = forwardAndCaptureRequestUri(aiResponse, "/orders?access_token=query-secret&page=2");
+
+        assertEquals("/orders", forwardedUri.getPath());
+        assertEquals("access_token=query-secret&page=2", forwardedUri.getRawQuery());
+    }
+
+    @Test
+    void testNonCredentialQueryValueEchoedByTheModelIsForwardedUnchanged() {
+        String aiResponse = "POST /orders?page=***&sort=desc HTTP/1.1\nContent-Type: application/json\n\n{}";
+
+        URI forwardedUri = forwardAndCaptureRequestUri(aiResponse, "/orders?page=2&sort=desc");
+
+        assertEquals("/orders", forwardedUri.getPath());
+        assertEquals("page=2&sort=desc", forwardedUri.getRawQuery());
+    }
+
+    @Test
     void testTransformedHeadersAreAppliedAndUsedForBodyConversion() {
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test")
                 .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
@@ -597,6 +618,48 @@ class AiRequestTransformerPluginTest {
         assertFalse(prompt.contains("secret-cookie"), "Cookie must not reach the model");
         assertFalse(prompt.contains("tenant-a"), "Tenant header must not reach the model");
         assertFalse(prompt.contains("query-secret"), "Query values must not reach the model");
+    }
+
+    @Test
+    void testModelAnswerCannotReplaceInboundCredentials() {
+        AiRequestTransformerHandle handle = new AiRequestTransformerHandle();
+        handle.setProvider("TEST_PROVIDER");
+        handle.setBaseUrl("http://test.invalid");
+        handle.setApiKey("synthetic-audit-key");
+        handle.setModel("audit-model");
+        ChatClient mockClient = mock(ChatClient.class, RETURNS_DEEP_STUBS);
+        when(mockClient.prompt().user(anyString()).stream().content()).thenReturn(Flux.just("POST /test HTTP/1.1\n"
+                + "Content-Type: application/json\n"
+                + "Authorization: Bearer injected-token\n"
+                + "Cookie: SESSION=injected-cookie\n"
+                + "Set-Cookie: injected=1\n\n{}"));
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test")
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer secret-token")
+                .header(HttpHeaders.COOKIE, "SESSION=secret-cookie")
+                .body("{\"original\":true}"));
+        RuleData rule = RuleData.builder().selectorId("test-selector-id").id("credential-header-rule-id").build();
+        when(chatClientCache.getClient(rule.getId())).thenReturn(mockClient);
+        AtomicReference<HttpHeaders> downstreamHeaders = new AtomicReference<>();
+        ShenyuPluginChain capturingChain = downstream -> {
+            downstreamHeaders.set(downstream.getRequest().getHeaders());
+            return ServerRequest.create(downstream, HandlerStrategies.withDefaults().messageReaders())
+                    .bodyToMono(String.class).then();
+        };
+
+        String cacheKey = CacheKeyUtils.INST.getKey(rule);
+        AiRequestTransformerPluginHandler.CACHED_HANDLE.get().cachedHandle(cacheKey, handle);
+        try (MockedStatic<ChatClientCache> mockedCache = mockStatic(ChatClientCache.class)) {
+            mockedCache.when(ChatClientCache::getInstance).thenReturn(chatClientCache);
+            StepVerifier.create(plugin.doExecute(exchange, capturingChain, new SelectorData(), rule)).verifyComplete();
+        } finally {
+            AiRequestTransformerPluginHandler.CACHED_HANDLE.get().removeHandle(cacheKey);
+        }
+
+        HttpHeaders forwarded = downstreamHeaders.get();
+        assertEquals("Bearer secret-token", forwarded.getFirst(HttpHeaders.AUTHORIZATION));
+        assertEquals("SESSION=secret-cookie", forwarded.getFirst(HttpHeaders.COOKIE));
+        assertFalse(forwarded.containsKey(HttpHeaders.SET_COOKIE));
     }
 
     @Test
