@@ -18,6 +18,10 @@
 package org.apache.shenyu.plugin.divide.handler;
 
 import com.google.common.collect.ForwardingMap;
+import org.apache.shenyu.common.config.contract.ConfigurationContractRegistry;
+import org.apache.shenyu.common.config.contract.ConfigurationScope;
+import org.apache.shenyu.common.config.contract.ConfigurationValidation;
+import org.apache.shenyu.common.config.contract.ConfigurationValidationException;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
@@ -167,10 +171,18 @@ public class DividePluginDataHandler implements PluginDataHandler {
         Optional.ofNullable(ruleData.getHandle()).ifPresent(s -> {
             DivideRuleHandle divideRuleHandle;
             try {
+                ConfigurationValidation validation = ConfigurationContractRegistry.shared().validate("divide", ConfigurationScope.RULE, "1", s);
+                if (validation.status() == ConfigurationValidation.Status.INVALID) {
+                    throw new ConfigurationValidationException(validation);
+                }
                 divideRuleHandle = s.isBlank() ? DivideRuleHandle.newInstance() : CanaryConfigValidator.parseHandle(s);
                 if (Objects.nonNull(divideRuleHandle.getCanary())) {
-                    CanaryConfigValidator.validateExtensions(divideRuleHandle.getCanary(),
-                            ParameterDataFactory::newInstance, PredicateJudgeFactory::newInstance);
+                    try {
+                        CanaryConfigValidator.validateExtensions(divideRuleHandle.getCanary(),
+                                ParameterDataFactory::newInstance, PredicateJudgeFactory::newInstance);
+                    } catch (RuntimeException error) {
+                        throw ConfigurationValidationException.bindingUnavailable("divide", ConfigurationScope.RULE, "canary");
+                    }
                 }
             } catch (IllegalArgumentException ex) {
                 profileRoutes.ruleChanged(ruleData, true);

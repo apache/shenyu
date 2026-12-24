@@ -1,3 +1,5 @@
+#!/usr/bin/env bash
+#
 # Licensed to the Apache Software Foundation (ASF) under one or more
 # contributor license agreements.  See the NOTICE file distributed with
 # this work for additional information regarding copyright ownership.
@@ -13,18 +15,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-name: IssueSpec PR update
+# Remove every previously installed ShenYu artifact of one version from a
+# Maven repository so a release candidate only stages what the current reactor
+# produces, even when the dependency cache still holds the same version.
 
-on:
-  pull_request:
-    branches: [master]
-    types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
+set -euo pipefail
 
-permissions: {}
+repository="${1:?usage: clear-shenyu-repository.sh <maven-repository> <version>}"
+version="${2:?usage: clear-shenyu-repository.sh <maven-repository> <version>}"
+group_repository="${repository%/}/org/apache/shenyu"
 
-jobs:
-  notify:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Trigger the default-branch policy evaluator
-        run: echo "The IssueSpec Policy workflow evaluates the current PR on workflow completion."
+if [[ -d "${group_repository}" ]]; then
+  find "${group_repository}" -mindepth 2 -maxdepth 2 -type d -name "${version}" \
+    -prune -exec rm -rf -- {} +
+fi

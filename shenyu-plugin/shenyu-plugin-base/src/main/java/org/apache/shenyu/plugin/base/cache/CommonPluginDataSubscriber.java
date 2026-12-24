@@ -155,7 +155,8 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
 
     @Override
     public void onSubscribe(final PluginData pluginData) {
-        LOG.info("subscribe plugin data for plugin: [id: {}, name: {}]", pluginData.getId(), pluginData.getName());
+        LOG.info("subscribe plugin data for plugin: [id: {}, name: {}, enabled: {}, namespace: {}]",
+                pluginData.getId(), pluginData.getName(), pluginData.getEnabled(), pluginData.getNamespaceId());
         subscribeDataHandler(pluginData, DataEventTypeEnum.UPDATE);
     }
     
@@ -614,8 +615,10 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber {
                 throw new IllegalStateException("Initial configuration application failed", e);
             }
             InitialSyncApplication.reportFailure(e);
-            LOG.error("Subscription failed for {} update {}", classData.getClass().getSimpleName(), dataType, e);
-            return !(e instanceof LifecycleException failure) || !Set.of(Reason.CAPACITY, Reason.BUSY, Reason.PREPARATION_FAILED).contains(failure.reason());
+            LOG.error("subscribe data handler error, dataClass: {}, dataType: {}",
+                    Objects.isNull(classData) ? null : classData.getClass().getSimpleName(), dataType, e);
+            return !(e instanceof LifecycleException failure)
+                    || !Set.of(Reason.CAPACITY, Reason.BUSY, Reason.PREPARATION_FAILED).contains(failure.reason());
         }
         return true;
     }

@@ -63,6 +63,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -77,6 +78,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -90,6 +92,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -181,6 +184,7 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
         context.registerBean("mockDiscoveryService", DiscoveryService.class, () -> discoveryService);
         context.registerBean("mockDiscoveryUpstreamService", DiscoveryUpstreamService.class, () -> discoveryUpstreamService);
         context.registerBean("mockPluginMapper", PluginMapper.class, () -> pluginMapper);
+        context.registerBean("mockSelectorMapper", SelectorMapper.class, () -> selectorMapper);
         context.registerBean("mockNamespacePluginRelMapper", NamespacePluginRelMapper.class, () -> namespacePluginRelMapper);
         context.registerBean("mockInstanceInfoReportEventPublisher", InstanceInfoReportEventPublisher.class, () -> publisher);
         context.registerBean("mockRegistrationFencingGuard", RegistrationFencingGuard.class, () -> registrationFencingGuard);
@@ -326,6 +330,48 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
         } catch (Exception e) {
             throw new ShenyuException(e.getCause());
         }
+    }
+
+    /**
+     * Registering an instance that Admin cannot probe writes its discovery upstream but leaves the
+     * selector handle empty, so the offline of that instance must still delete the discovery upstream
+     * and publish the discovery change.
+     */
+    @Test
+    public void testOfflineWithEmptyHandleRemovesDiscoveryUpstream() {
+        SelectorDO selectorDO = SelectorDO.builder().id("s1").selectorName("selector-central").handle("").build();
+        when(selectorService.findByNameAndPluginNameAndNamespaceIdForUpdate(anyString(), anyString(), anyString())).thenReturn(selectorDO);
+        when(discoveryUpstreamService.findBySelectorId("s1")).thenReturn(new ArrayList<>());
+        URIRegisterDTO offline = URIRegisterDTO.builder().protocol("http://").host(LOCALHOST).port(8090)
+                .namespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID).build();
+
+        String result = shenyuClientRegisterDivideService.offline("selector-central", Collections.singletonList(offline),
+                Constants.SYS_DEFAULT_NAMESPACE_ID);
+
+        assertEquals(Constants.SUCCESS, result);
+        verify(discoveryUpstreamService).deleteBySelectorIdAndUrl("s1", LOCALHOST + ":8090");
+        ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        assertEquals(ConfigGroupEnum.DISCOVER_UPSTREAM, eventCaptor.getValue().getGroupKey());
+        verify(selectorService, never()).updateSelectiveForRegistration(any());
+    }
+
+    @Test
+    public void testRegisterUnprobedInstanceThenOfflineRemovesDiscoveryUpstream() {
+        SelectorDO selectorDO = SelectorDO.builder().id("s1").selectorName("selector-register").pluginId("p1")
+                .namespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID).handle("").build();
+        stubDoRegisterURIPath(selectorDO);
+        when(upstreamCheckService.checkAndSubmit(any(), any())).thenReturn(true);
+        when(discoveryUpstreamService.findBySelectorId("s1")).thenReturn(new ArrayList<>());
+
+        assertEquals(ShenyuResultMessage.SUCCESS,
+                shenyuClientRegisterDivideService.doRegisterURI("selector-register", buildRegisterUriList(), Constants.SYS_DEFAULT_NAMESPACE_ID));
+        verify(selectorService, never()).updateSelectiveForRegistration(any());
+        verify(discoveryUpstreamService).nativeCreateOrUpdate(any());
+
+        when(selectorService.findByNameAndPluginNameAndNamespaceIdForUpdate(anyString(), anyString(), anyString())).thenReturn(selectorDO);
+        shenyuClientRegisterDivideService.offline("selector-register", buildRegisterUriList(), Constants.SYS_DEFAULT_NAMESPACE_ID);
+        verify(discoveryUpstreamService).deleteBySelectorIdAndUrl("s1", LOCALHOST + ":8080");
     }
 
     /**
@@ -645,5 +691,30 @@ public final class ShenyuClientRegisterDivideServiceImplTest {
         List<DiscoveryUpstreamData> list = new ArrayList<>();
         list.add(disabled);
         return list;
+    }
+
+    @Test
+    public void testOfflineCancelsThePendingRetryBeforeItsTransaction() {
+        final ShenyuClientRegisterDivideServiceImpl service = spy(shenyuClientRegisterDivideService);
+        final List<URIRegisterDTO> offlineList = List.of(URIRegisterDTO.builder().host("localhost").port(8090).build());
+        doReturn("").when(service).executeRegistrationTransaction(any());
+
+        service.offline("selector", offlineList, "namespace");
+
+        final InOrder order = inOrder(service);
+        order.verify(service).cancelPendingRegistration("selector", offlineList, "namespace");
+        order.verify(service).executeRegistrationTransaction(any());
+    }
+
+    @Test
+    public void testFencedOfflineDoesNotWaitForThePendingRetry() {
+        final ShenyuClientRegisterDivideServiceImpl service = spy(shenyuClientRegisterDivideService);
+        final List<URIRegisterDTO> offlineList = List.of(URIRegisterDTO.builder().host("localhost").port(8090).build());
+        doReturn("").when(service).executeRegistrationTransaction(any());
+
+        service.offlineWithoutFallback("selector", offlineList, "namespace");
+
+        verify(service, never()).cancelPendingRegistration(any(), any(), any());
+        verify(service).executeRegistrationTransaction(any());
     }
 }

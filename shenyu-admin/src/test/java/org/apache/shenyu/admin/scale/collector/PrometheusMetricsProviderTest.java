@@ -37,6 +37,7 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
@@ -345,6 +346,120 @@ class PrometheusMetricsProviderTest {
             assertNull(provider.getMetricData("valid_pod"));
             assertNull(capturedQuery.get(), "invalid templates or unsafe resource names must fail closed");
         } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void shouldFetchSourceFreshnessAgeSecondsAndRejectNegativeOrInvalidProbes() throws IOException {
+        AtomicReference<String> capturedQuery = new AtomicReference<>();
+        AtomicReference<String> responseJson = new AtomicReference<>(
+                "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\","
+                        + "\"result\":[{\"metric\":{},\"value\":[1700000100,\"12.5\"]}]}}");
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/query", exchange -> {
+            String raw = "POST".equals(exchange.getRequestMethod())
+                    ? new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)
+                    : exchange.getRequestURI().getRawQuery();
+            capturedQuery.set(URLDecoder.decode(raw.substring(raw.indexOf("query=") + 6), StandardCharsets.UTF_8));
+            byte[] payload = responseJson.get().getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, payload.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(payload);
+            }
+        });
+        server.start();
+        try {
+            DeploymentProperties deploy = deployment();
+            deploy.setNamespace("shenyu");
+            deploy.setName("gw.v1");
+            PrometheusProperties prom = new PrometheusProperties();
+            prom.setUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            prom.setFreshnessQueries(Map.of(
+                    "request_count", "max(time() - timestamp(http_requests_total{namespace='%1$s', pod=~'%3$s'}))"));
+            ScaleProperties scale = new ScaleProperties();
+            scale.setMaxMetricStalenessMs(60_000L);
+            DeploymentPodDiscovery discovery = mock(DeploymentPodDiscovery.class);
+            PrometheusMetricsProvider provider = new PrometheusMetricsProvider(prom, deploy, scale, discovery);
+
+            // Unconfigured probe returns null without making an HTTP request
+            assertNull(provider.getSourceFreshnessAgeSeconds("unconfigured"));
+            assertNull(capturedQuery.get());
+
+            // Short-name probe uses tightened regex matcher and parses age seconds
+            MetricData ageSample = provider.getSourceFreshnessAgeSeconds("request_count");
+            assertNotNull(ageSample);
+            assertEquals(12.5D, ageSample.value());
+            assertEquals(Instant.ofEpochSecond(1_700_000_100L), ageSample.sampleTime());
+            assertTrue(capturedQuery.get().contains("pod=~'gw\\\\.v1-[a-z0-9]{1,10}-[a-z0-9]{5}'"));
+
+            // Long deployment name reuses Pod discovery
+            deploy.setName("a".repeat(47));
+            when(discovery.listActivePodsForQuery()).thenReturn(new PodSnapshot(LookupStatus.OK, Set.of("pod-1", "pod-2")));
+            assertNotNull(provider.getSourceFreshnessAgeSeconds("request_count"));
+            assertTrue(capturedQuery.get().contains("pod=~'pod-1|pod-2'"));
+
+            // Warnings are preserved on returned probe sample
+            responseJson.set("{\"status\":\"success\",\"warnings\":[\"partial\"],"
+                    + "\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[1700000100,\"3.0\"]}]}}");
+            MetricData warned = provider.getSourceFreshnessAgeSeconds("request_count");
+            assertNotNull(warned);
+            assertTrue(warned.hasWarnings());
+
+            // Negative, NaN, empty, and multi-series probe responses are rejected
+            responseJson.set("{\"status\":\"success\",\"data\":{\"resultType\":\"vector\","
+                    + "\"result\":[{\"metric\":{},\"value\":[1700000100,\"-1.5\"]}]}}");
+            assertNull(provider.getSourceFreshnessAgeSeconds("request_count"));
+
+            responseJson.set("{\"status\":\"success\",\"data\":{\"resultType\":\"vector\","
+                    + "\"result\":[{\"metric\":{},\"value\":[1700000100,\"NaN\"]}]}}");
+            assertNull(provider.getSourceFreshnessAgeSeconds("request_count"));
+
+            responseJson.set("{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[]}}");
+            assertNull(provider.getSourceFreshnessAgeSeconds("request_count"));
+
+            responseJson.set("{\"status\":\"success\",\"data\":{\"resultType\":\"vector\","
+                    + "\"result\":[{\"value\":[1700000100,\"1\"]},{\"value\":[1700000100,\"2\"]}]}}");
+            assertNull(provider.getSourceFreshnessAgeSeconds("request_count"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void shouldRespectConfiguredRequestTimeoutMs() throws IOException {
+        CountDownLatch releaseServer = new CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/query", exchange -> {
+            try {
+                releaseServer.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            DeploymentProperties deploy = deployment();
+            deploy.setNamespace("shenyu");
+            deploy.setName("gw");
+            PrometheusProperties prom = new PrometheusProperties();
+            prom.setUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            prom.setRequestTimeoutMs(150L);
+            prom.setFreshnessQueries(Map.of(
+                    "request_count", "max(time() - timestamp(http_requests_total{namespace='%1$s', pod=~'%3$s'}))"));
+            ScaleProperties scale = new ScaleProperties();
+            scale.setMaxMetricStalenessMs(60_000L);
+            PrometheusMetricsProvider provider = new PrometheusMetricsProvider(
+                    prom, deploy, scale, mock(DeploymentPodDiscovery.class));
+
+            long startNanos = System.nanoTime();
+            assertNull(provider.getSourceFreshnessAgeSeconds("request_count"));
+            long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+            assertTrue(elapsedMs < 3_000L, "Expected request to time out promptly, took " + elapsedMs + "ms");
+        } finally {
+            releaseServer.countDown();
             server.stop(0);
         }
     }

@@ -21,7 +21,12 @@ import com.google.gson.JsonSyntaxException;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.dto.convert.plugin.AiRequestTransformerConfig;
+import org.apache.shenyu.common.enums.AiModelProviderEnum;
 import org.apache.shenyu.common.dto.convert.rule.AiRequestTransformerHandle;
+import org.apache.shenyu.common.utils.Singleton;
+import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
+import org.apache.shenyu.plugin.ai.common.spring.ai.AiModelFactory;
 import org.apache.shenyu.plugin.ai.common.spring.ai.registry.AiModelFactoryRegistry;
 import org.apache.shenyu.plugin.ai.transformer.request.cache.ChatClientCache;
 import org.apache.shenyu.plugin.ai.transformer.request.handler.AiRequestTransformerPluginHandler;
@@ -37,6 +42,7 @@ import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
@@ -67,6 +73,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
@@ -383,6 +390,97 @@ class AiRequestTransformerPluginTest {
         };
 
         invokeWithModel(exchange, Flux.just(aiResponse), downstream, rule, result -> StepVerifier.create(result).verifyComplete());
+    }
+
+    @Test
+    void testRuleHandleInheritsMissingFieldsFromGlobalConfiguration() {
+        AiRequestTransformerConfig globalConfig = new AiRequestTransformerConfig();
+        globalConfig.setProvider("TEST_PROVIDER");
+        globalConfig.setBaseUrl("http://test.invalid");
+        globalConfig.setApiKey("synthetic-global-key");
+        globalConfig.setModel("global-model");
+        globalConfig.setContent("global content");
+        Singleton.INST.single(AiRequestTransformerConfig.class, globalConfig);
+
+        AiRequestTransformerHandle handle = new AiRequestTransformerHandle();
+        handle.setContent("rule content");
+        RuleData rule = RuleData.builder().selectorId("test-selector-id").id("partial-handle-rule-id").build();
+        String cacheKey = CacheKeyUtils.INST.getKey(rule);
+        AiRequestTransformerPluginHandler.CACHED_HANDLE.get().cachedHandle(cacheKey, handle);
+
+        ChatClient mockClient = mock(ChatClient.class, RETURNS_DEEP_STUBS);
+        when(mockClient.prompt().user(anyString()).stream().content())
+                .thenReturn(Flux.just("POST /test HTTP/1.1\nContent-Type: application/json\n\n{\"rewritten\":true}"));
+        when(chatClientCache.getClient(rule.getId())).thenReturn(mockClient);
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test")
+                .contentType(MediaType.APPLICATION_JSON).body("{\"original\":true}"));
+        AtomicReference<String> downstreamBody = new AtomicReference<>();
+        List<HttpMessageReader<?>> readers = HandlerStrategies.withDefaults().messageReaders();
+        when(chain.execute(any(ServerWebExchange.class))).thenAnswer(invocation ->
+                ServerRequest.create(invocation.getArgument(0), readers).bodyToMono(String.class)
+                        .doOnNext(downstreamBody::set).then());
+        try (MockedStatic<ChatClientCache> mockedCache = mockStatic(ChatClientCache.class)) {
+            mockedCache.when(ChatClientCache::getInstance).thenReturn(chatClientCache);
+            StepVerifier.create(plugin.doExecute(exchange, chain, new SelectorData(), rule)).verifyComplete();
+        } finally {
+            AiRequestTransformerPluginHandler.CACHED_HANDLE.get().removeHandle(cacheKey);
+            Singleton.INST.remove(AiRequestTransformerConfig.class);
+        }
+
+        assertEquals("{\"rewritten\":true}", downstreamBody.get());
+        assertEquals("http://test.invalid", globalConfig.getBaseUrl());
+    }
+
+    @Test
+    void testRuleHandleOverridesGlobalFieldsAndKeepsTheRest() {
+        AiRequestTransformerConfig globalConfig = new AiRequestTransformerConfig();
+        globalConfig.setProvider("OpenAI");
+        globalConfig.setBaseUrl("http://global.invalid");
+        globalConfig.setApiKey("synthetic-global-key");
+        globalConfig.setModel("global-model");
+        globalConfig.setContent("global content");
+        Singleton.INST.single(AiRequestTransformerConfig.class, globalConfig);
+
+        AiRequestTransformerHandle handle = new AiRequestTransformerHandle();
+        handle.setBaseUrl("http://rule.invalid");
+        handle.setModel("rule-model");
+        RuleData rule = RuleData.builder().selectorId("test-selector-id").id("override-handle-rule-id").build();
+        String cacheKey = CacheKeyUtils.INST.getKey(rule);
+        AiRequestTransformerPluginHandler.CACHED_HANDLE.get().cachedHandle(cacheKey, handle);
+
+        AtomicReference<AiCommonConfig> createdConfig = new AtomicReference<>();
+        AiModelFactoryRegistry registry = mock(AiModelFactoryRegistry.class);
+        AiModelFactory factory = mock(AiModelFactory.class);
+        when(registry.getFactory(AiModelProviderEnum.OPEN_AI)).thenReturn(factory);
+        when(factory.createAiModel(any(AiCommonConfig.class))).thenAnswer(invocation -> {
+            createdConfig.set(invocation.getArgument(0));
+            return mock(ChatModel.class);
+        });
+        ChatClient mockClient = mock(ChatClient.class, RETURNS_DEEP_STUBS);
+        when(mockClient.prompt().user(anyString()).stream().content())
+                .thenReturn(Flux.just("POST /test HTTP/1.1\nContent-Type: application/json\n\n{\"rewritten\":true}"));
+        when(chatClientCache.getClient(rule.getId())).thenReturn(null);
+        when(chatClientCache.init(eq(rule.getId()), any(ChatModel.class))).thenReturn(mockClient);
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test")
+                .contentType(MediaType.APPLICATION_JSON).body("{\"original\":true}"));
+        AtomicReference<String> downstreamBody = new AtomicReference<>();
+        List<HttpMessageReader<?>> readers = HandlerStrategies.withDefaults().messageReaders();
+        when(chain.execute(any(ServerWebExchange.class))).thenAnswer(invocation ->
+                ServerRequest.create(invocation.getArgument(0), readers).bodyToMono(String.class)
+                        .doOnNext(downstreamBody::set).then());
+        try (MockedStatic<ChatClientCache> mockedCache = mockStatic(ChatClientCache.class)) {
+            mockedCache.when(ChatClientCache::getInstance).thenReturn(chatClientCache);
+            StepVerifier.create(new AiRequestTransformerPlugin(registry).doExecute(exchange, chain, new SelectorData(), rule)).verifyComplete();
+        } finally {
+            AiRequestTransformerPluginHandler.CACHED_HANDLE.get().removeHandle(cacheKey);
+            Singleton.INST.remove(AiRequestTransformerConfig.class);
+        }
+
+        assertEquals("{\"rewritten\":true}", downstreamBody.get());
+        assertEquals("http://rule.invalid", createdConfig.get().getBaseUrl());
+        assertEquals("rule-model", createdConfig.get().getModel());
+        assertEquals("synthetic-global-key", createdConfig.get().getApiKey());
+        assertEquals("http://global.invalid", globalConfig.getBaseUrl());
     }
 
     @Test

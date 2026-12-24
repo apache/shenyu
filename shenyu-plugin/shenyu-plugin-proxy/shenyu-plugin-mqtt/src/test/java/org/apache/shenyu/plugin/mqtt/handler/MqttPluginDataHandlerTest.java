@@ -172,9 +172,9 @@ public class MqttPluginDataHandlerTest {
         final EventLoopGroup workerGroup = getField(server, "workerGroup", EventLoopGroup.class);
 
         mqttPluginDataHandlerUnderTest.handlerPlugin(pluginData(true, CONFIG));
-        // Defaults, JSON order, level case and the unused boss setting do not change the effective configuration.
+        // Defaults, JSON order, level case and an explicit matching boss setting do not change the effective configuration.
         mqttPluginDataHandlerUnderTest.handlerPlugin(pluginData(true, "{\"leakDetectorLevel\":\"disabled\",\"password\":\"shenyu\","
-                + "\"userName\":\"shenyu\",\"maxPayloadSize\":65536,\"bossGroupThreadCount\":2,\"workerGroupThreadCount\":1,\"port\":0}"));
+                + "\"userName\":\"shenyu\",\"maxPayloadSize\":65536,\"bossGroupThreadCount\":1,\"workerGroupThreadCount\":1,\"port\":0}"));
 
         assertSame(future, getField(server, "future", ChannelFuture.class));
         assertSame(bossGroup, getField(server, "bossGroup", EventLoopGroup.class));
@@ -367,7 +367,8 @@ public class MqttPluginDataHandlerTest {
 
     private static Stream<Arguments> configurationChanges() {
         return Stream.of(Arguments.of("port", "0"), Arguments.of("userName", "\"changed\""), Arguments.of("password", "\"changed\""),
-                Arguments.of("maxPayloadSize", "1024"), Arguments.of("workerGroupThreadCount", "2"), Arguments.of("leakDetectorLevel", "\"SIMPLE\""));
+                Arguments.of("maxPayloadSize", "1024"), Arguments.of("bossGroupThreadCount", "2"),
+                Arguments.of("workerGroupThreadCount", "2"), Arguments.of("leakDetectorLevel", "\"SIMPLE\""));
     }
 
     private PluginData pluginData(final boolean enabled, final String config) {

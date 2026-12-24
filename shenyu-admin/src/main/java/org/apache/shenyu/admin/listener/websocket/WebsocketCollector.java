@@ -356,6 +356,7 @@ public class WebsocketCollector {
             throw new ShenyuException("namespaceId can not be null");
         }
         if (LOG.isInfoEnabled()) {
+            // Log bounded delivery metadata instead of the credential-bearing payload.
             LOG.info("websocket send message to namespaceId: {}, eventType: {}, size: {} chars",
                     namespaceId, type, message.length());
         }

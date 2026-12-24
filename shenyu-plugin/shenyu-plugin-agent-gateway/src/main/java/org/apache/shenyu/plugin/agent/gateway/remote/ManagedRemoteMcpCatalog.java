@@ -78,6 +78,8 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     private static final int MAX_CONFIGURATION_BYTES = 16384;
 
+    private static final String DEADLINE_CONTEXT_KEY = "deadline";
+
     private final RemoteCatalogLifecycle lifecycle;
 
     private final RemoteTransportRouteSet routes;
@@ -189,8 +191,14 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
     private ManagedRemoteMcpCatalog(final Set<String> allowedRoutes, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
                                     final AgentMcpResourceAdmission.ResourceAdmissionController admission,
                                     final boolean resourcesEnabled, final javax.net.ssl.SSLContext verificationTlsContext) {
+        this(allowedRoutes, localNames, credentials, admission, resourcesEnabled, false, verificationTlsContext);
+    }
+
+    private ManagedRemoteMcpCatalog(final Set<String> allowedRoutes, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
+                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission, final boolean resourcesEnabled,
+                                    final boolean promptsEnabled, final javax.net.ssl.SSLContext verificationTlsContext) {
         this(allowedRoutes, localNames, credentials, resourcesEnabled, Schedulers.newBoundedElastic(CONFIG_SCHEDULER_THREAD_CAP, CONFIG_QUEUE_CAPACITY, "agent-mcp-config"),
-                Schedulers.newSingle("agent-mcp-refresh"), System::nanoTime, admission, verificationTlsContext);
+                Schedulers.newSingle("agent-mcp-refresh"), System::nanoTime, admission, promptsEnabled, verificationTlsContext);
     }
 
     ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
@@ -216,17 +224,24 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
     ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
                             final boolean resourcesEnabled, final Scheduler scheduler, final Scheduler timer, final LongSupplier monotonicTime,
                             final AgentMcpResourceAdmission.ResourceAdmissionController admission) {
-        this(fixedRoutes(allowedEndpoints), localNames, credentials, resourcesEnabled, scheduler, timer, monotonicTime, admission, null);
+        this(fixedRoutes(allowedEndpoints), localNames, credentials, resourcesEnabled, scheduler, timer, monotonicTime, admission, false, null);
+    }
+
+    ManagedRemoteMcpCatalog(final Set<URI> allowedEndpoints, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
+                            final boolean resourcesEnabled, final boolean promptsEnabled, final Scheduler scheduler, final Scheduler timer,
+                            final LongSupplier monotonicTime, final AgentMcpResourceAdmission.ResourceAdmissionController admission) {
+        this(fixedRoutes(allowedEndpoints), localNames, credentials, resourcesEnabled, scheduler, timer, monotonicTime, admission, promptsEnabled, null);
     }
 
     private ManagedRemoteMcpCatalog(final Set<String> allowedRoutes, final Set<String> localNames, final RemoteServiceCredentialResolver credentials,
                                     final boolean resourcesEnabled, final Scheduler scheduler, final Scheduler timer, final LongSupplier monotonicTime,
-                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission, final javax.net.ssl.SSLContext verificationTlsContext) {
+                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission, final boolean promptsEnabled,
+                                    final javax.net.ssl.SSLContext verificationTlsContext) {
         ownsAdmission = Objects.isNull(admission);
         this.admission = ownsAdmission ? AgentMcpResourceAdmission.create(AgentGatewayAdmissionConfig.parse(null)) : admission;
         try {
             // Revision changes, withdrawal and final publication share the same monitor.
-            lifecycle = new RemoteCatalogLifecycle(MAX_CATALOG_GENERATIONS, AgentGatewayAggregationConfig.DEFAULT_REFRESH_CONCURRENCY, resourcesEnabled, this);
+            lifecycle = new RemoteCatalogLifecycle(MAX_CATALOG_GENERATIONS, AgentGatewayAggregationConfig.DEFAULT_REFRESH_CONCURRENCY, resourcesEnabled, promptsEnabled, this);
             this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
             this.timer = Objects.requireNonNull(timer, "timer");
             this.monotonicTime = Objects.requireNonNull(monotonicTime, "monotonicTime");
@@ -307,6 +322,23 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
                                                     final RemoteServiceCredentialResolver credentials,
                                                     final AgentMcpResourceAdmission.ResourceAdmissionController admission, final boolean resourcesEnabled) {
         return new ManagedRemoteMcpCatalog(allowedRoutes, localNames, credentials, Objects.requireNonNull(admission), resourcesEnabled, null);
+    }
+
+    /**
+     * Create a route-aware catalog with independent resource and prompt discovery.
+     * @param allowedRoutes trusted routes
+     * @param localNames reserved tool names
+     * @param credentials service credential resolver
+     * @param admission shared admission controller
+     * @param resourcesEnabled enable resource discovery
+     * @param promptsEnabled enable prompt discovery
+     * @return managed catalog
+     */
+    public static ManagedRemoteMcpCatalog forRoutes(final Set<String> allowedRoutes, final Set<String> localNames,
+                                                    final RemoteServiceCredentialResolver credentials,
+                                                    final AgentMcpResourceAdmission.ResourceAdmissionController admission,
+                                                    final boolean resourcesEnabled, final boolean promptsEnabled) {
+        return new ManagedRemoteMcpCatalog(allowedRoutes, localNames, credentials, Objects.requireNonNull(admission), resourcesEnabled, promptsEnabled, null);
     }
 
     static ManagedRemoteMcpCatalog forRoutesWithVerificationTlsContext(final Set<String> allowedRoutes, final Set<String> localNames,
@@ -722,9 +754,20 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
         }
 
         @Override
+        public Map<String, ObjectNode> promptDefinitions() {
+            return directory.prompts().definitions();
+        }
+
+        @Override
+        public Mono<ObjectNode> getPrompt(final String name, final Map<String, String> arguments, final AgentMcpExecutionContext context) {
+            return directory.prompts().get(name, context.getAllowedPrompts(), arguments)
+                    .contextWrite(value -> value.put(McpTransportContext.KEY, McpTransportContext.create(Map.of(DEADLINE_CONTEXT_KEY, context.getDeadline()))));
+        }
+
+        @Override
         public Mono<ObjectNode> readResource(final String uri, final AgentMcpExecutionContext context) {
             return directory.resources().read(uri, context.getAllowedResources())
-                    .contextWrite(value -> value.put(McpTransportContext.KEY, McpTransportContext.create(Map.of("deadline", context.getDeadline()))));
+                    .contextWrite(value -> value.put(McpTransportContext.KEY, McpTransportContext.create(Map.of(DEADLINE_CONTEXT_KEY, context.getDeadline()))));
         }
 
         @Override
@@ -738,7 +781,7 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
             return directory
                 .callRaw(name, context.getRuleTools(), context.getAllowedTools(), values)
                 .contextWrite(value -> value.put(McpTransportContext.KEY, McpTransportContext.create(Map.of(
-                        "subject", context.getSubject(), "deadline", context.getDeadline(),
+                        "subject", context.getSubject(), DEADLINE_CONTEXT_KEY, context.getDeadline(),
                         AgentTraceContext.HEADERS_KEY, AgentTraceContext.headers(value.getOrDefault(AgentTraceContext.HEADERS_KEY, null))))));
         }
     }

@@ -363,6 +363,51 @@ public final class WebsocketDataHandlerTest {
     }
 
     @Test
+    public void testFailedRuleDeleteIsRetriedWithoutSkippingOtherRows() {
+        final var pluginHandler = mock(org.apache.shenyu.plugin.base.handler.PluginDataHandler.class);
+        Mockito.when(pluginHandler.pluginNamed()).thenReturn("divide");
+        final RuleData rejected = ruleUpdate("rejected-delete");
+        final RuleData accepted = ruleUpdate("accepted-delete");
+        Mockito.doThrow(new IllegalStateException("cleanup failed")).doNothing().when(pluginHandler).removeRule(rejected);
+        final PluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(pluginHandler),
+                new ShenyuConfig.SelectorMatchCache(), new ShenyuConfig.RuleMatchCache());
+        final WebsocketDataHandler handler = new WebsocketDataHandler(subscriber, List.of(), List.of(), List.of(), List.of(), List.of());
+        final String json = GsonUtils.getInstance().toJson(List.of(rejected, accepted));
+
+        handler.executor(ConfigGroupEnum.RULE, json, DataEventTypeEnum.DELETE.name());
+        verify(pluginHandler).removeRule(accepted);
+
+        handler.executor(ConfigGroupEnum.RULE, json, DataEventTypeEnum.DELETE.name());
+        handler.executor(ConfigGroupEnum.RULE, json, DataEventTypeEnum.DELETE.name());
+        verify(pluginHandler, Mockito.times(2)).removeRule(rejected);
+        verify(pluginHandler, Mockito.times(2)).removeRule(accepted);
+    }
+
+    @Test
+    public void testPendingSelectorDeleteIsRetriedOnlyAfterFailure() {
+        final CompletableFuture<Void> cleanup = new CompletableFuture<>();
+        final SelectorData selector = SelectorData.builder().id("deferred-delete").pluginName("divide").continued(true).sort(1).build();
+        Mockito.doAnswer(invocation -> {
+            InitialSyncApplication.register(cleanup);
+            return null;
+        }).doNothing().when(pluginDataSubscriber).unSelectorSubscribe(selector);
+        final String json = GsonUtils.getInstance().toJson(List.of(selector));
+
+        websocketDataHandler.executor(ConfigGroupEnum.SELECTOR, json, DataEventTypeEnum.DELETE.name());
+        websocketDataHandler.executor(ConfigGroupEnum.SELECTOR, json, DataEventTypeEnum.DELETE.name());
+        verify(pluginDataSubscriber).unSelectorSubscribe(selector);
+
+        cleanup.completeExceptionally(new IllegalStateException("cleanup failed"));
+        websocketDataHandler.executor(ConfigGroupEnum.SELECTOR, json, DataEventTypeEnum.DELETE.name());
+        websocketDataHandler.executor(ConfigGroupEnum.SELECTOR, json, DataEventTypeEnum.DELETE.name());
+        verify(pluginDataSubscriber, Mockito.times(2)).unSelectorSubscribe(selector);
+
+        websocketDataHandler.resetApplications();
+        websocketDataHandler.executor(ConfigGroupEnum.SELECTOR, json, DataEventTypeEnum.DELETE.name());
+        verify(pluginDataSubscriber, Mockito.times(3)).unSelectorSubscribe(selector);
+    }
+
+    @Test
     public void testSamePayloadWithAnotherEventTypeIsApplied() {
         String json = getJson();
         websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.REFRESH.name());

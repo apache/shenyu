@@ -20,6 +20,7 @@ package org.apache.shenyu.plugin.sign.api;
 import org.apache.shenyu.common.utils.SignUtils;
 
 import java.net.URI;
+import java.util.Objects;
 
 public class SignParameters {
 
@@ -139,14 +140,15 @@ public class SignParameters {
 
     @Override
     public String toString() {
+        String safeUri = Objects.isNull(uri) ? null : uri.getRawPath();
         return "SignParameters{"
                 + "appKey='" + appKey + '\''
                 + ", timestamp='" + timestamp + '\''
-                + ", signature='" + signature + '\''
-                + ", uri=" + uri
+                + ", signature='<redacted>'"
+                + ", uri=" + safeUri
                 + ", signAlg='" + signAlg + '\''
                 + ", version='" + version + '\''
-                + ", parameters='" + parameters + '\''
+                + ", parameters='<redacted>'"
                 + '}';
     }
 }
