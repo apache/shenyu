@@ -36,6 +36,7 @@ import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.cache.PluginHandlerEvent;
 import org.apache.shenyu.plugin.base.utils.ResponseCachePolicy;
 import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
+import org.apache.shenyu.web.graph.PluginExecutionDispatcher;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -76,6 +77,8 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
 
     private final boolean scheduled;
 
+    private final PluginExecutionDispatcher executionDispatcher;
+
     private final ShenyuConfig.HttpRequestBudget httpRequestBudget;
 
     private final LongAdder budgetExpirations = new LongAdder();
@@ -92,6 +95,21 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
      * @param shenyuConfig plugins config
      */
     public ShenyuWebHandler(final List<ShenyuPlugin> plugins, final ShenyuLoaderService shenyuLoaderService, final ShenyuConfig shenyuConfig) {
+        this(plugins, shenyuLoaderService, shenyuConfig, new PluginExecutionDispatcher());
+    }
+
+    /**
+     * Create a handler with an explicitly selected plugin execution path.
+     * Production wiring remains LEGACY until graph admission and compatibility are finalized.
+     *
+     * @param plugins existing plugin catalog
+     * @param shenyuLoaderService plugin loader
+     * @param shenyuConfig gateway configuration
+     * @param executionDispatcher complete pipeline dispatcher
+     */
+    public ShenyuWebHandler(final List<ShenyuPlugin> plugins, final ShenyuLoaderService shenyuLoaderService,
+                            final ShenyuConfig shenyuConfig, final PluginExecutionDispatcher executionDispatcher) {
+        this.executionDispatcher = Objects.requireNonNull(executionDispatcher, "executionDispatcher");
         this.pluginCatalog = new ShenyuPluginCatalog(plugins, this::warnCacheBypassOnce);
         this.plugins = this.pluginCatalog.getEnabledPlugins();
         this.shenyuLoaderService = shenyuLoaderService;
@@ -115,6 +133,7 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
      * @param shenyuConfig        plugins config
      */
     public ShenyuWebHandler(final ShenyuPluginCatalog pluginCatalog, final ShenyuLoaderService shenyuLoaderService, final ShenyuConfig shenyuConfig) {
+        this.executionDispatcher = new PluginExecutionDispatcher();
         this.pluginCatalog = Objects.requireNonNull(pluginCatalog, "pluginCatalog must not be null");
         this.plugins = this.pluginCatalog.getEnabledPlugins();
         this.shenyuLoaderService = shenyuLoaderService;
@@ -195,7 +214,7 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
         }
         List<ShenyuPlugin> snapshot = plugins;
         PluginExecutionLease lease = pluginCatalog.acquireExecutionLease(snapshot);
-        Mono<Void> execute = new DefaultShenyuPluginChain(snapshot, this::warnCacheBypassOnce, null).execute(exchange);
+        Mono<Void> execute = executionDispatcher.execute(exchange, () -> new DefaultShenyuPluginChain(snapshot, this::warnCacheBypassOnce, null));
         if (scheduled) {
             execute = execute.subscribeOn(scheduler);
         }
@@ -419,36 +438,30 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
                 }
                 if (this.index < plugins.size()) {
                     ShenyuPlugin plugin = plugins.get(this.index++);
-                    boolean skip = plugin.skip(exchange);
-                    if (skip) {
-                        return this.execute(exchange);
-                    }
-                    if (ResponseCachePolicy.isAuthenticationPlugin(plugin.named())
-                            && (!(plugin instanceof AbstractShenyuPlugin) || ResponseCachePolicy.isCustomAuthenticationPlugin(plugin.named()))) {
-                        exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
-                    }
-                    if (PluginEnum.CACHE.getName().equals(plugin.named())) {
-                        String lateSecurity = plugins.subList(index, plugins.size()).stream()
-                                .map(ShenyuPlugin::named)
-                                .filter(ResponseCachePolicy::isSecurityPlugin)
-                                .findFirst()
-                                .orElse(null);
-                        if (Objects.nonNull(lateSecurity)) {
-                            // Metadata may change after this request captured its plugin order.
-                            bypassWarning.accept("late:" + lateSecurity, "security plugin " + lateSecurity + " runs after cache");
-                            exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
-                        }
-                    }
-                    try {
-                        plugin.before(exchange);
-                        return plugin.execute(exchange, this);
-                    } finally {
-                        plugin.after(exchange);
-                    }
+                    return PluginInvocation.invoke(plugin, exchange, this, this::applyCachePolicy);
                 }
                 return Mono.empty();
             });
             return Objects.isNull(guard) ? next : next.contextWrite(context -> context.put(HttpToolDispatchGuard.class, guard));
+        }
+
+        private void applyCachePolicy(final ShenyuPlugin plugin, final ServerWebExchange exchange) {
+            if (ResponseCachePolicy.isAuthenticationPlugin(plugin.named())
+                    && (!(plugin instanceof AbstractShenyuPlugin) || ResponseCachePolicy.isCustomAuthenticationPlugin(plugin.named()))) {
+                exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
+            }
+            if (PluginEnum.CACHE.getName().equals(plugin.named())) {
+                String lateSecurity = plugins.subList(index, plugins.size()).stream()
+                        .map(ShenyuPlugin::named)
+                        .filter(ResponseCachePolicy::isSecurityPlugin)
+                        .findFirst()
+                        .orElse(null);
+                if (Objects.nonNull(lateSecurity)) {
+                    // Metadata may change after this request captured its plugin order.
+                    bypassWarning.accept("late:" + lateSecurity, "security plugin " + lateSecurity + " runs after cache");
+                    exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
+                }
+            }
         }
     }
 

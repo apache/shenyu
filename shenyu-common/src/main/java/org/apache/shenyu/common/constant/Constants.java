@@ -25,6 +25,11 @@ import org.apache.shenyu.register.common.protocol.RegistrationProtocol;
 public interface Constants {
 
     /**
+     * Supported major version of the plugin graph definition format.
+     */
+    int PLUGIN_GRAPH_SCHEMA_VERSION = 1;
+
+    /**
      * Per-connection Discovery wire capability advertised during the WebSocket handshake.
      */
     String X_SHENYU_DISCOVERY_PAYLOAD = "X-Shenyu-Discovery-Payload";

@@ -28,6 +28,18 @@ The corrections for #8009, #8010, #8011, #8013, #8014, #8015, #8017 and #8018 be
 contract requirements**, not evidence that a GRAPH compiler or executor exists. Their runtime
 acceptance tests remain part of the owning implementation tasks.
 
+### Implementation status
+
+The gateway starter still uses the three-argument `ShenyuWebHandler`. It always selects LEGACY.
+**GRAPH is inert in production.** The mode and graph ID in §10 are proposed settings. Only an
+explicitly constructed dispatcher can run a bound plan in this increment. The
+[initial execution contract](../issue-spec/specs/plugin-graph-orchestration/spec.md) records the tested subset.
+
+Deployment selection is tracked in [#7996](https://github.com/apache/shenyu/issues/7996).
+Production use also depends on [revision delivery](https://github.com/apache/shenyu/issues/7998),
+[safe activation and plugin lifetimes](https://github.com/apache/shenyu/issues/7999) and
+[complete pipeline admission](https://github.com/apache/shenyu/issues/8010).
+
 ## 1. Scope and non-goals
 
 Phase 1 adds an **optional, serial** plugin execution graph as a *second execution mode* beside the
@@ -46,11 +58,11 @@ deferred; only deployment-level mode selection ships first.
 
 The contract is written against the code as it exists today:
 
-- `org.apache.shenyu.web.handler.ShenyuWebHandler#handle` builds a fresh
-  `DefaultShenyuPluginChain(plugins)` per subscription and runs it, optionally on a scheduler,
+- `org.apache.shenyu.web.handler.ShenyuWebHandler#handle` builds a fresh legacy cursor per subscription
+  over the enabled plugin snapshot and runs it, optionally on a scheduler,
   wrapped by `before`/`after` chain timing.
 - `DefaultShenyuPluginChain` is a mutable `index` cursor over an immutable sorted
-  `List<ShenyuPlugin>`; `execute` honours `plugin.skip`, then calls `plugin.before`,
+  `List<ShenyuPlugin>`. The shared `PluginInvocation` honours `plugin.skip`, then calls `plugin.before`,
   `plugin.execute(exchange, this)`, and `plugin.after` in a `finally`.
 - `ShenyuPluginChain#fork()` returns an **independent cursor over the same snapshot** for internal
   dispatch.
@@ -87,7 +99,7 @@ A graph definition carries the following fields. Types are indicative; the DTOs 
 | `deploymentBinding` | string | no | Optional explicit deployment/group id; else namespace-wide. |
 | `graphId` | string | yes | Stable identity across revisions. |
 | `revision` | long | yes | Monotonic per `graphId`; activation ordering key. |
-| `contentHash` | string | yes | Hash of the normalized node/edge content; change detection + idempotent sync. |
+| `contentHash` | string | yes | SHA-256 of the normalized execution definition, used for change detection. |
 | `entryNodeId` | string | yes | Must reference a node in `nodes`. |
 | `nodes` | list<Node> | yes | Non-empty; unique `nodeId`s. |
 
@@ -103,8 +115,8 @@ A graph definition carries the following fields. Types are indicative; the DTOs 
 | `defaultTarget` | string (nodeId) | CHOICE | Required fallback when no condition matches. |
 | `required` | bool | PLUGIN | If true, installed/enabled dependency availability is mandatory; this does not establish request authentication (§12). |
 
-`Branch` = `{ List<ConditionData> conditions; MatchStrategy match; String target; }` — reusing the
-existing `ConditionData` model so operators author conditions exactly as they do for selectors/rules.
+Each branch has a `target`, a required `matchMode` (0 for AND, 1 for OR), and a non-empty
+`conditions` list of non-null `ConditionData` entries, as used for selectors and rules.
 
 ## 5. Node model and semantics
 
@@ -200,6 +212,11 @@ plan memory, retained-revision memory, and internal-dispatch recursion.
 | max fork/internal-dispatch recursion depth | 8 | bound `fork()` re-entry |
 | max retained revisions per graph | 8 | bound admin/gateway memory |
 | max graphs per namespace | 32 | bound sync + registry cardinality |
+
+Each declared CHOICE branch and its default count as separate edges, even when they share a target.
+Each PLUGIN `next` contributes one edge. The per-graph validator counts conditions across all branches.
+The executor enforces fork depth. The revision store and namespace registry own the retained-revision
+and graph-count limits when publication is implemented; checking one definition cannot count other revisions or graphs.
 
 Check aggregate bounds before materializing compiled predicates. Also bound source bytes, condition
 string lengths, installed catalog size and retained compiled-plan bytes in the implementation;
