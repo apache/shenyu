@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Shared low-level Prometheus instant-query HTTP client, response parser, and RE2-safe matcher helper.
@@ -74,7 +75,13 @@ public final class PrometheusQueryClient {
      */
     public PrometheusQueryClient(final PrometheusProperties prometheusProperties) {
         this.prometheusProperties = Objects.requireNonNull(prometheusProperties, "prometheusProperties must not be null");
-        this.httpClient = new OkHttpClient();
+        long timeoutMs = prometheusProperties.effectiveRequestTimeoutMs();
+        this.httpClient = new OkHttpClient.Builder()
+                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .build();
         this.objectMapper = new ObjectMapper();
     }
 
