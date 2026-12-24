@@ -20,6 +20,9 @@ package org.apache.shenyu.springboot.starter.k8s;
 import io.kubernetes.client.extended.controller.Controller;
 import io.kubernetes.client.extended.controller.ControllerManager;
 import io.kubernetes.client.extended.controller.DefaultController;
+import io.kubernetes.client.extended.controller.reconciler.Request;
+import io.kubernetes.client.extended.workqueue.DefaultRateLimitingQueue;
+import io.kubernetes.client.extended.workqueue.RateLimitingQueue;
 import io.kubernetes.client.informer.SharedIndexInformer;
 import io.kubernetes.client.informer.SharedInformerFactory;
 import io.kubernetes.client.openapi.models.V1Endpoints;
@@ -88,7 +91,8 @@ public final class IngressControllerConfigurationTest {
         properties.setWorkerCount(4);
         properties.setResyncPeriod(Duration.ofSeconds(30));
 
-        Controller ingressController = configuration.ingressController(sharedInformerFactory, mock(IngressReconciler.class), properties);
+        RateLimitingQueue<Request> ingressWorkQueue = new DefaultRateLimitingQueue<>();
+        Controller ingressController = configuration.ingressController(sharedInformerFactory, mock(IngressReconciler.class), properties, ingressWorkQueue);
         Controller endpointsController = configuration.endpointsController(sharedInformerFactory, mock(EndpointsReconciler.class), properties);
 
         assertThat(ingressController, instanceOf(DefaultController.class));

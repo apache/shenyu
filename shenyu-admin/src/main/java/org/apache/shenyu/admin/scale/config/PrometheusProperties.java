@@ -26,9 +26,15 @@ import java.util.Map;
 @ConfigurationProperties(prefix = "shenyu.k8s.prometheus")
 public class PrometheusProperties {
 
+    public static final long DEFAULT_REQUEST_TIMEOUT_MS = 5_000L;
+
     private String url;
 
+    private long requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS;
+
     private Map<String, String> queries;
+
+    private Map<String, String> freshnessQueries;
 
     /**
      * getUrl.
@@ -37,6 +43,33 @@ public class PrometheusProperties {
      */
     public String getUrl() {
         return url;
+    }
+
+    /**
+     * Get effective Prometheus HTTP request timeout in milliseconds.
+     *
+     * @return positive timeout in milliseconds, falling back to {@link #DEFAULT_REQUEST_TIMEOUT_MS}
+     */
+    public long effectiveRequestTimeoutMs() {
+        return requestTimeoutMs > 0L ? requestTimeoutMs : DEFAULT_REQUEST_TIMEOUT_MS;
+    }
+
+    /**
+     * getRequestTimeoutMs.
+     *
+     * @return configured request timeout in milliseconds
+     */
+    public long getRequestTimeoutMs() {
+        return requestTimeoutMs;
+    }
+
+    /**
+     * setRequestTimeoutMs.
+     *
+     * @param requestTimeoutMs configured request timeout in milliseconds
+     */
+    public void setRequestTimeoutMs(final long requestTimeoutMs) {
+        this.requestTimeoutMs = requestTimeoutMs;
     }
 
     /**
@@ -64,5 +97,23 @@ public class PrometheusProperties {
      */
     public void setQueries(final Map<String, String> queries) {
         this.queries = queries;
+    }
+
+    /**
+     * getFreshnessQueries.
+     *
+     * @return companion source-age probe PromQL templates keyed by metric name
+     */
+    public Map<String, String> getFreshnessQueries() {
+        return freshnessQueries;
+    }
+
+    /**
+     * setFreshnessQueries.
+     *
+     * @param freshnessQueries companion source-age probe PromQL templates keyed by metric name
+     */
+    public void setFreshnessQueries(final Map<String, String> freshnessQueries) {
+        this.freshnessQueries = freshnessQueries;
     }
 }
