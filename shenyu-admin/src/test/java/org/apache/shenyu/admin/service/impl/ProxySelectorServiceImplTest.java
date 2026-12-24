@@ -45,6 +45,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 
+import java.util.Arrays;
 import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -234,5 +235,70 @@ public final class ProxySelectorServiceImplTest {
         assertNotNull(discovery);
         assertTrue(discovery.getProps().contains("******"));
         assertFalse(discovery.getProps().contains("secret"));
+    }
+
+    @Test
+    public void deleteKeepsDiscoverySharedWithAnotherProxySelector() {
+        final DiscoveryHandlerDO handlerDO = buildHandler("handler-1", "discovery-1");
+        final DiscoveryHandlerDO otherHandlerDO = buildHandler("handler-2", "discovery-1");
+        final ProxySelectorDO proxySelectorDO = buildProxySelector("ps-1");
+        final DiscoveryDO discoveryDO = buildSelectorDiscovery("discovery-1");
+        when(discoveryHandlerMapper.selectByProxySelectorId("ps-1")).thenReturn(handlerDO);
+        when(proxySelectorMapper.selectById("ps-1")).thenReturn(proxySelectorDO);
+        when(discoveryMapper.selectById("discovery-1")).thenReturn(discoveryDO);
+        when(discoveryProcessorHolder.chooseProcessor("zookeeper")).thenReturn(discoveryProcessor);
+        when(discoveryHandlerMapper.selectByDiscoveryId("discovery-1")).thenReturn(Arrays.asList(handlerDO, otherHandlerDO));
+        when(discoveryHandlerMapper.delete("handler-1")).thenReturn(1);
+        when(proxySelectorMapper.deleteByIds(Collections.singletonList("ps-1"))).thenReturn(1);
+
+        assertEquals(ShenyuResultMessage.DELETE_SUCCESS, proxySelectorService.delete(Collections.singletonList("ps-1")));
+
+        verify(discoveryProcessor, never()).removeDiscovery(any());
+        verify(discoveryMapper, never()).delete(anyString(), anyString());
+        verify(discoveryHandlerMapper).delete("handler-1");
+        verify(discoveryUpstreamMapper).deleteByDiscoveryHandlerId("handler-1");
+        verify(discoveryRelMapper).deleteByDiscoveryHandlerId("handler-1");
+    }
+
+    @Test
+    public void deleteRemovesDiscoveryWhenLastProxySelectorIsDeleted() {
+        final DiscoveryHandlerDO handlerDO = buildHandler("handler-1", "discovery-1");
+        final ProxySelectorDO proxySelectorDO = buildProxySelector("ps-1");
+        final DiscoveryDO discoveryDO = buildSelectorDiscovery("discovery-1");
+        when(discoveryHandlerMapper.selectByProxySelectorId("ps-1")).thenReturn(handlerDO);
+        when(proxySelectorMapper.selectById("ps-1")).thenReturn(proxySelectorDO);
+        when(discoveryMapper.selectById("discovery-1")).thenReturn(discoveryDO);
+        when(discoveryProcessorHolder.chooseProcessor("zookeeper")).thenReturn(discoveryProcessor);
+        when(discoveryHandlerMapper.selectByDiscoveryId("discovery-1")).thenReturn(Collections.singletonList(handlerDO));
+        when(discoveryHandlerMapper.delete("handler-1")).thenReturn(1);
+        when(proxySelectorMapper.deleteByIds(Collections.singletonList("ps-1"))).thenReturn(1);
+
+        assertEquals(ShenyuResultMessage.DELETE_SUCCESS, proxySelectorService.delete(Collections.singletonList("ps-1")));
+
+        verify(discoveryProcessor).removeDiscovery(discoveryDO);
+        verify(discoveryMapper).delete("discovery-1", "default");
+    }
+
+    private DiscoveryHandlerDO buildHandler(final String id, final String discoveryId) {
+        final DiscoveryHandlerDO handlerDO = new DiscoveryHandlerDO();
+        handlerDO.setId(id);
+        handlerDO.setDiscoveryId(discoveryId);
+        return handlerDO;
+    }
+
+    private ProxySelectorDO buildProxySelector(final String id) {
+        final ProxySelectorDO proxySelectorDO = new ProxySelectorDO();
+        proxySelectorDO.setId(id);
+        proxySelectorDO.setNamespaceId("default");
+        return proxySelectorDO;
+    }
+
+    private DiscoveryDO buildSelectorDiscovery(final String id) {
+        final DiscoveryDO discoveryDO = new DiscoveryDO();
+        discoveryDO.setId(id);
+        discoveryDO.setDiscoveryType("zookeeper");
+        discoveryDO.setDiscoveryLevel("0");
+        discoveryDO.setNamespaceId("default");
+        return discoveryDO;
     }
 }
