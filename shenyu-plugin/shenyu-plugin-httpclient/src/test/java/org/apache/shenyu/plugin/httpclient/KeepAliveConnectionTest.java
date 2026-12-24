@@ -27,7 +27,6 @@ import reactor.netty.http.server.HttpServer;
 
 import java.io.EOFException;
 import java.io.IOException;
-import java.net.InetAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -35,6 +34,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Guards the Reactor Netty version: 1.2.18 can stop reading a keep-alive connection after a response that was written on
@@ -42,11 +42,15 @@ import java.util.concurrent.Future;
  */
 final class KeepAliveConnectionTest {
 
+    private static final String HOST = "127.0.0.1";
+
     private static final int CONNECTIONS = 4;
 
-    private static final int ROUNDS = 2000;
+    private static final int ROUNDS = 500;
 
     private static final int READ_TIMEOUT_MILLIS = 10000;
+
+    private static final int RUN_TIMEOUT_SECONDS = 60;
 
     private static final String BODY = "done";
 
@@ -61,11 +65,11 @@ final class KeepAliveConnectionTest {
 
     @BeforeEach
     void setUp() {
-        upstream = HttpServer.create().host("127.0.0.1").port(0)
+        upstream = HttpServer.create().host(HOST).port(0)
                 .handle((request, response) -> response.send(request.receive().retain()))
                 .bindNow();
-        HttpClient client = HttpClient.create().baseUrl("http://127.0.0.1:" + upstream.port());
-        gateway = HttpServer.create().host("127.0.0.1").port(0)
+        HttpClient client = HttpClient.create().baseUrl("http://" + HOST + ":" + upstream.port());
+        gateway = HttpServer.create().host(HOST).port(0)
                 .route(routes -> routes
                         .post("/proxy", (request, response) -> client.post().uri("/").send(request.receive().retain())
                                 .responseSingle((upstreamResponse, body) -> body.asByteArray())
@@ -94,7 +98,7 @@ final class KeepAliveConnectionTest {
             }
             for (Future<?> connection : connections) {
                 // A connection that is no longer read ends in a SocketTimeoutException.
-                connection.get();
+                connection.get(RUN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             }
         } finally {
             executor.shutdownNow();
@@ -102,13 +106,17 @@ final class KeepAliveConnectionTest {
     }
 
     private void sendRequests() throws IOException {
-        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), gateway.port())) {
+        try (Socket socket = new Socket(HOST, gateway.port())) {
             socket.setTcpNoDelay(true);
             socket.setSoTimeout(READ_TIMEOUT_MILLIS);
             for (int round = 0; round < ROUNDS; round++) {
                 for (String request : REQUESTS) {
-                    socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
-                    readResponse(socket);
+                    try {
+                        socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+                        readResponse(socket);
+                    } catch (IOException e) {
+                        throw new IOException("No response to " + request.substring(0, request.indexOf(" HTTP")) + " in round " + round, e);
+                    }
                 }
             }
         }

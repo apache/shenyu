@@ -248,7 +248,7 @@
                 <scope>import</scope>
             </dependency>
 
-            <!-- 1.2.18, the last 1.2.x release, can stop reading a keep-alive connection. The fix is only in 1.3.8 and later. -->
+            <!-- 1.2.18 can stop reading a keep-alive connection (#9404). Remove this pin with Spring Boot 4 (#9177), which brings a version with the fix. -->
             <dependency>
                 <groupId>io.projectreactor.netty</groupId>
                 <artifactId>reactor-netty</artifactId>
