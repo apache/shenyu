@@ -26,6 +26,7 @@ import org.apache.shenyu.admin.config.properties.WebsocketSyncProperties;
 import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.WebsocketRuleAcknowledgement;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -98,6 +99,30 @@ public class WebsocketConfiguratorTest {
         assertEquals("192.168.1.1", userProperties.get(WebsocketListener.CLIENT_IP_NAME));
         assertEquals("8080", userProperties.get(Constants.CLIENT_PORT_NAME));
         assertEquals("ns-123", userProperties.get(Constants.SHENYU_NAMESPACE_ID));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"6a7ce2ec-7580-4ec8-a666-c985c3c46db2", "bad-boot-id"})
+    void testRuleAcknowledgementRequiresValidBootId(final String bootId) {
+        websocketSyncProperties.setToken("websocket-sync-token");
+        final ServerEndpointConfig endpoint = mock(ServerEndpointConfig.class);
+        Map<String, Object> properties = new HashMap<>();
+        String header = WebsocketRuleAcknowledgement.BOOT_ID_HEADER;
+        properties.put(header, "stale-value");
+        when(endpoint.getUserProperties()).thenReturn(properties);
+        final HandshakeRequest request = mock(HandshakeRequest.class);
+        final Map<String, List<String>> headers = new HashMap<>();
+        headers.put(Constants.X_SHENYU_SYNC_TOKEN, List.of("websocket-sync-token"));
+        if (java.util.Objects.nonNull(bootId)) {
+            headers.put(header, List.of(bootId));
+        }
+        when(request.getHeaders()).thenReturn(headers);
+        when(request.getHttpSession()).thenReturn(mock(HttpSession.class));
+
+        websocketConfigurator.modifyHandshake(endpoint, request, mock(HandshakeResponse.class));
+
+        assertEquals("6a7ce2ec-7580-4ec8-a666-c985c3c46db2".equals(bootId) ? bootId : null, properties.get(header));
     }
 
     @ParameterizedTest
