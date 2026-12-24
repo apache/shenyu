@@ -31,6 +31,8 @@ import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.cache.cache.ApplicationConfigCache;
 import org.apache.shenyu.plugin.cache.cache.ResponseSingleFlight;
 import org.apache.shenyu.plugin.cache.handler.CachePluginDataHandler;
+import org.apache.shenyu.plugin.cache.memory.MemoryCache;
+import org.apache.shenyu.plugin.cache.utils.CacheUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -54,6 +56,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -621,6 +624,107 @@ class CacheSingleFlightTest {
         } finally {
             leaderSubscription.dispose();
         }
+    }
+
+    @ParameterizedTest(name = "Late response after cache replacement, selector backend = {0}")
+    @ValueSource(booleans = {true, false})
+    void testLateResponseCannotRepopulateAReplacement(final boolean selectorBackend) throws Exception {
+        Singleton.INST.single(ResponseSingleFlight.class, ResponseSingleFlight.disabled());
+        ICache previous = Singleton.INST.get(ICache.class);
+        if (!selectorBackend) {
+            ApplicationConfigCache.getInstance().invalidateCache(SELECTOR);
+            selector.setHandle("{\"cacheType\":\"memory\"}");
+            cache = new MemoryCache();
+            Singleton.INST.single(ICache.class, cache);
+        }
+        Sinks.One<Void> gate = Sinks.one();
+        AtomicInteger calls = new AtomicInteger();
+        ShenyuPluginChain chain = exchange -> {
+            exchange.getResponse().getHeaders().setContentType(MediaType.APPLICATION_JSON);
+            return calls.incrementAndGet() == 1 ? gate.asMono().then(write(exchange, "old")) : write(exchange, "new");
+        };
+        MockServerWebExchange original = request();
+        CompletableFuture<Void> inFlight = execute(original, chain).toFuture();
+        try {
+            assertEquals(1, calls.get());
+            if (selectorBackend) {
+                replaceSelectorCache();
+            } else {
+                Singleton.INST.single(ICache.class, new MemoryCache());
+                cache.close();
+            }
+            MockServerWebExchange replacement = request();
+            StepVerifier.create(execute(replacement, chain)).expectComplete().verify(Duration.ofSeconds(5));
+            assertEquals("new", replacement.getResponse().getBodyAsString().block());
+            assertEquals(2, calls.get());
+            assertReplacementHit();
+            gate.tryEmitEmpty();
+            inFlight.get(5, TimeUnit.SECONDS);
+            assertEquals("old", original.getResponse().getBodyAsString().block());
+            assertReplacementHit();
+            assertFalse(cache.isExist(CacheUtils.responseKey(original, SELECTOR, rule.getId())).block());
+        } finally {
+            inFlight.cancel(true);
+            if (!selectorBackend) {
+                CacheUtils.getCache().close();
+                if (Objects.isNull(previous)) {
+                    Singleton.INST.remove(ICache.class);
+                } else {
+                    Singleton.INST.single(ICache.class, previous);
+                }
+            }
+        }
+    }
+
+    @Test
+    void testConcurrentFillsStayWithTheirSelectorBackend() throws Exception {
+        Singleton.INST.single(ResponseSingleFlight.class, new ResponseSingleFlight(64, 64, 5000L, 30000L, 1048576L));
+        Sinks.One<Void> first = Sinks.one();
+        Sinks.One<Void> second = Sinks.one();
+        AtomicInteger calls = new AtomicInteger();
+        ShenyuPluginChain chain = exchange -> {
+            exchange.getResponse().getHeaders().setContentType(MediaType.APPLICATION_JSON);
+            return calls.incrementAndGet() == 1 ? first.asMono().then(write(exchange, "old")) : second.asMono().then(write(exchange, "new"));
+        };
+        MockServerWebExchange oldFollower = request();
+        MockServerWebExchange newFollower = request();
+        CompletableFuture<Void> oldFill = Mono.when(execute(request(), chain), execute(oldFollower, chain)).toFuture();
+        try {
+            assertEquals(1, calls.get());
+            replaceSelectorCache();
+            CompletableFuture<Void> newFill = Mono.when(execute(request(), chain), execute(newFollower, chain)).toFuture();
+            try {
+                assertEquals(2, calls.get(), "the replacement needs its own leader and must coalesce its own followers");
+                first.tryEmitEmpty();
+                oldFill.get(5, TimeUnit.SECONDS);
+                assertEquals("old", oldFollower.getResponse().getBodyAsString().block());
+                assertFalse(newFill.isDone());
+                ICache replacement = ApplicationConfigCache.getInstance().get(SELECTOR);
+                assertFalse(replacement.isExist(CacheUtils.responseKey(newFollower, SELECTOR, rule.getId())).block());
+                second.tryEmitEmpty();
+                newFill.get(5, TimeUnit.SECONDS);
+                assertEquals("new", newFollower.getResponse().getBodyAsString().block());
+                assertEquals(2, calls.get());
+                assertReplacementHit();
+            } finally {
+                newFill.cancel(true);
+            }
+        } finally {
+            oldFill.cancel(true);
+        }
+    }
+
+    private void replaceSelectorCache() {
+        selector.setContinued(true);
+        selector.setHandle("{\"cacheType\":\"memory\",\"url\":\"memory://replacement\"}");
+        new CachePluginDataHandler().handlerSelector(selector);
+    }
+
+    private void assertReplacementHit() {
+        MockServerWebExchange hit = request();
+        ShenyuPluginChain unexpected = exchange -> Mono.error(new AssertionError("expected a cache hit on the replacement"));
+        StepVerifier.create(execute(hit, unexpected)).expectComplete().verify(Duration.ofSeconds(5));
+        assertEquals("new", hit.getResponse().getBodyAsString().block());
     }
 
     private Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {

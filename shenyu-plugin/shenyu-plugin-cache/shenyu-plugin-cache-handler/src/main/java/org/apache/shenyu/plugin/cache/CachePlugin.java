@@ -100,21 +100,23 @@ public class CachePlugin extends AbstractShenyuPlugin {
     private Mono<Void> executeCache(final ServerWebExchange exchange, final ShenyuPluginChain chain,
                                    final SelectorData selector, final CacheRuleHandle cacheRuleHandle, final String ruleId) {
         CacheUpstream cacheUpstream = GsonUtils.getInstance().fromJson(selector.getHandle(), CacheUpstream.class);
-        final String responseKey = CacheUtils.responseKey(exchange, selector.getId(), ruleId);
-        CacheRequest request = new CacheRequest(selector.getId(), responseKey, cacheRuleHandle, null);
+        final String selectorId = selector.getId();
+        final String responseKey = CacheUtils.responseKey(exchange, selectorId, ruleId);
         String owner = resourceLeases.selectedOwner(cacheUpstream);
         if (Objects.nonNull(owner)) {
             return resourceLeases.use(owner, selector.getNamespaceId(),
-                    lease -> lookup(exchange, chain, request.withLease(lease), lease.resource().cache()), () -> chain.execute(exchange));
+                    lease -> lookup(exchange, chain, new CacheRequest(selectorId, responseKey, cacheRuleHandle, lease.resource().cache(), lease)),
+                    () -> chain.execute(exchange));
         }
-        return lookup(exchange, chain, request, getCache(selector.getId(), cacheUpstream));
+        ICache cache = getCache(selectorId, cacheUpstream);
+        return lookup(exchange, chain, new CacheRequest(selectorId, responseKey, cacheRuleHandle, cache, null));
     }
 
-    private Mono<Void> lookup(final ServerWebExchange exchange, final ShenyuPluginChain chain, final CacheRequest request, final ICache cache) {
-        if (Objects.isNull(cache)) {
+    private Mono<Void> lookup(final ServerWebExchange exchange, final ShenyuPluginChain chain, final CacheRequest request) {
+        if (Objects.isNull(request.cache())) {
             return fillCache(exchange, chain, request);
         }
-        return cache.getData(request.key())
+        return request.cache().getData(request.key())
                 .map(CachedResponse::decode)
                 .defaultIfEmpty(Optional.empty())
                 .flatMap(data -> data.filter(cached -> cached.matches(exchange.getRequest()))
@@ -124,9 +126,9 @@ public class CachePlugin extends AbstractShenyuPlugin {
 
     private Mono<Void> fillCache(final ServerWebExchange exchange, final ShenyuPluginChain chain, final CacheRequest request) {
         final ResponseSingleFlight singleFlight = request.singleFlight();
-        final Optional<ResponseSingleFlight.Fill> owned = singleFlight.lead(request.key());
+        final Optional<ResponseSingleFlight.Fill> owned = singleFlight.lead(request.key(), request.cache());
         if (owned.isEmpty()) {
-            final Optional<Mono<Optional<byte[]>>> followed = singleFlight.follow(request.key());
+            final Optional<Mono<Optional<byte[]>>> followed = singleFlight.follow(request.key(), request.cache());
             if (followed.isPresent()) {
                 return followed.get().flatMap(packet -> packet
                         .flatMap(CachedResponse::decode)
@@ -177,11 +179,12 @@ public class CachePlugin extends AbstractShenyuPlugin {
         return CachePluginDataHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(rule));
     }
 
-    private record CacheRequest(String selectorId, String key, CacheRuleHandle rule, Lease<CacheResourceLeases.Backend> lease) {
+    private static ICache currentCache(final String selectorId) {
+        ICache selector = Objects.isNull(selectorId) ? null : ApplicationConfigCache.getInstance().get(selectorId);
+        return Objects.isNull(selector) ? CacheUtils.getCache() : selector;
+    }
 
-        CacheRequest withLease(final Lease<CacheResourceLeases.Backend> selected) {
-            return new CacheRequest(selectorId, key, rule, selected);
-        }
+    private record CacheRequest(String selectorId, String key, CacheRuleHandle rule, ICache cache, Lease<CacheResourceLeases.Backend> lease) {
 
         ResponseSingleFlight singleFlight() {
             return Objects.isNull(lease) ? CacheUtils.getSingleFlight() : lease.resource().singleFlight();
@@ -194,9 +197,11 @@ public class CachePlugin extends AbstractShenyuPlugin {
                 return lease.useChild(backend -> Mono.defer(() -> backend.cache().cacheData(key, packet, rule.getTimeoutSeconds()))
                         .subscribeOn(Schedulers.boundedElastic())).singleOrEmpty();
             }
-            ICache selector = ApplicationConfigCache.getInstance().get(selectorId);
-            ICache cache = Objects.isNull(selector) ? CacheUtils.getCache() : selector;
-            return Objects.isNull(cache) ? Mono.empty() : cache.cacheData(key, packet, rule.getTimeoutSeconds()).subscribeOn(Schedulers.boundedElastic());
+            // Only the backend that missed may receive this response. A replacement may already hold a newer value.
+            if (Objects.isNull(cache) || cache != currentCache(selectorId)) {
+                return Mono.empty();
+            }
+            return cache.cacheData(key, packet, rule.getTimeoutSeconds()).subscribeOn(Schedulers.boundedElastic());
         }
     }
 
@@ -211,7 +216,7 @@ public class CachePlugin extends AbstractShenyuPlugin {
         CacheHttpResponse(final ServerWebExchange exchange,
                           final CacheRuleHandle cacheRuleHandle,
                           final String selectorId, final String responseKey) {
-            this(exchange, new CacheRequest(selectorId, responseKey, cacheRuleHandle, null), null);
+            this(exchange, new CacheRequest(selectorId, responseKey, cacheRuleHandle, currentCache(selectorId), null), null);
         }
 
         CacheHttpResponse(final ServerWebExchange exchange, final CacheRequest request, final ResponseSingleFlight.Fill fill) {
