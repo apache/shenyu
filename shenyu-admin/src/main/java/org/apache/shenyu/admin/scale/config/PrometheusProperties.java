@@ -32,9 +32,17 @@ public class PrometheusProperties {
 
     public static final long DEFAULT_CALL_TIMEOUT_MS = 15_000L;
 
+    /**
+     * Optional overall ceiling for one Prometheus HTTP request in milliseconds. {@code 0} applies no
+     * extra ceiling and leaves the per-phase timeouts in charge.
+     */
+    public static final long DEFAULT_REQUEST_TIMEOUT_MS = 0L;
+
     public static final long MAX_TIMEOUT_MS = 120_000L;
 
     private String url;
+
+    private long requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS;
 
     private Map<String, String> queries;
 
@@ -44,6 +52,8 @@ public class PrometheusProperties {
 
     private long callTimeoutMs = DEFAULT_CALL_TIMEOUT_MS;
 
+    private Map<String, String> freshnessQueries;
+
     /**
      * getUrl.
      *
@@ -51,6 +61,33 @@ public class PrometheusProperties {
      */
     public String getUrl() {
         return url;
+    }
+
+    /**
+     * Resolve the optional overall ceiling for one Prometheus HTTP request.
+     *
+     * @return positive ceiling in milliseconds, or {@code 0} when no extra ceiling is configured
+     */
+    public long effectiveRequestTimeoutMs() {
+        return requestTimeoutMs > 0L ? Math.min(requestTimeoutMs, MAX_TIMEOUT_MS) : 0L;
+    }
+
+    /**
+     * getRequestTimeoutMs.
+     *
+     * @return configured request timeout in milliseconds
+     */
+    public long getRequestTimeoutMs() {
+        return requestTimeoutMs;
+    }
+
+    /**
+     * setRequestTimeoutMs.
+     *
+     * @param requestTimeoutMs configured request timeout in milliseconds
+     */
+    public void setRequestTimeoutMs(final long requestTimeoutMs) {
+        this.requestTimeoutMs = requestTimeoutMs;
     }
 
     /**
@@ -166,5 +203,23 @@ public class PrometheusProperties {
             return fallback;
         }
         return Math.min(configured, MAX_TIMEOUT_MS);
+    }
+
+    /**
+     * getFreshnessQueries.
+     *
+     * @return companion source-age probe PromQL templates keyed by metric name
+     */
+    public Map<String, String> getFreshnessQueries() {
+        return freshnessQueries;
+    }
+
+    /**
+     * setFreshnessQueries.
+     *
+     * @param freshnessQueries companion source-age probe PromQL templates keyed by metric name
+     */
+    public void setFreshnessQueries(final Map<String, String> freshnessQueries) {
+        this.freshnessQueries = freshnessQueries;
     }
 }

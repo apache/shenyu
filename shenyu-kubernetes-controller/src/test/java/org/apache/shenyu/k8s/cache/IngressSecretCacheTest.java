@@ -25,6 +25,7 @@ import java.util.HashSet;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -47,6 +48,11 @@ public final class IngressSecretCacheTest {
     public void tearDown() {
         cache.removeDomainByIngress(TEST_NS, TEST_INGRESS_ONE);
         cache.removeDomainByIngress(TEST_NS, TEST_INGRESS_TWO);
+        cache.consumeTlsDirty("mark-ns", "mark-ingress");
+        cache.releaseDomain("own.example.com", "own-ns", "first");
+        cache.releaseDomain("own.example.com", "own-ns", "second");
+        cache.releaseDomain("probe.example.com", "probe-ns", "probe-ingress");
+        cache.removeTlsRevision("rev-ns", "rev-ingress", "rev.example.com");
     }
 
     @Test
@@ -86,5 +92,90 @@ public final class IngressSecretCacheTest {
 
         assertThrows(ShenyuException.class,
                 () -> cache.getAndDecrementDomainNums("never-incremented.secret-cache-test.local"));
+    }
+
+    @Test
+    public void shouldConsumeTheTlsMarkerOnce() {
+        cache.markTlsDirty("mark-ns", "mark-ingress");
+
+        assertTrue(cache.consumeTlsDirty("mark-ns", "mark-ingress"));
+        assertFalse(cache.consumeTlsDirty("mark-ns", "mark-ingress"));
+    }
+
+    @Test
+    public void shouldKeepTheFirstDomainOwner() {
+        assertTrue(cache.claimDomain("own.example.com", "own-ns", "first"));
+        assertFalse(cache.claimDomain("own.example.com", "own-ns", "second"));
+
+        cache.releaseDomain("own.example.com", "own-ns", "first");
+
+        assertTrue(cache.claimDomain("own.example.com", "own-ns", "second"));
+    }
+
+    @Test
+    public void shouldReportWhetherADomainHasAnOwner() {
+        assertFalse(cache.hasDomainOwner("probe.example.com"));
+
+        cache.claimDomain("probe.example.com", "probe-ns", "probe-ingress");
+        assertTrue(cache.hasDomainOwner("probe.example.com"));
+
+        cache.releaseDomain("probe.example.com", "probe-ns", "probe-ingress");
+        assertFalse(cache.hasDomainOwner("probe.example.com"));
+    }
+
+    @Test
+    public void shouldReportTheExactDomainOwner() {
+        assertTrue(cache.claimDomain("exact.example.com", "exact-ns", "exact-ingress"));
+        assertTrue(cache.isDomainOwner("exact.example.com", "exact-ns", "exact-ingress"));
+        assertFalse(cache.isDomainOwner("exact.example.com", "other-ns", "exact-ingress"));
+
+        cache.releaseDomain("exact.example.com", "exact-ns", "exact-ingress");
+        assertFalse(cache.hasDomainOwner("exact.example.com"));
+    }
+
+    @Test
+    public void shouldTrackAndRemoveTlsRevisions() {
+        cache.putTlsRevision("rev-ns", "rev-ingress", "rev.example.com", "revision-1");
+        assertEquals("revision-1", cache.getTlsRevision("rev-ns", "rev-ingress", "rev.example.com"));
+
+        cache.removeTlsRevision("rev-ns", "rev-ingress", "rev.example.com");
+        assertNull(cache.getTlsRevision("rev-ns", "rev-ingress", "rev.example.com"));
+    }
+
+    @Test
+    public void shouldKeepCompositeKeysUnambiguous() {
+        cache.markTlsDirty("team-a", "tls-b");
+        assertFalse(cache.isTlsDirty("team-a-tls", "b"));
+        assertTrue(cache.consumeTlsDirty("team-a", "tls-b"));
+
+        cache.putTlsRevision("split-ns", "ing-a-b", "x", "revision-1");
+        cache.putTlsRevision("split-ns", "ing-a", "b-x", "revision-2");
+        assertEquals("revision-1", cache.getTlsRevision("split-ns", "ing-a-b", "x"));
+        assertEquals("revision-2", cache.getTlsRevision("split-ns", "ing-a", "b-x"));
+
+        cache.removeTlsRevision("split-ns", "ing-a-b", "x");
+        assertNull(cache.getTlsRevision("split-ns", "ing-a-b", "x"));
+        assertEquals("revision-2", cache.getTlsRevision("split-ns", "ing-a", "b-x"));
+        cache.removeTlsRevision("split-ns", "ing-a", "b-x");
+    }
+
+    @Test
+    public void shouldTrackObservedRevisionWithTheActivatedRevision() {
+        cache.putObservedTlsRevision("obs-ns", "obs-ingress", "obs.example.com", "revision-1");
+        assertEquals("revision-1", cache.getObservedTlsRevision("obs-ns", "obs-ingress", "obs.example.com"));
+
+        cache.removeTlsRevision("obs-ns", "obs-ingress", "obs.example.com");
+        assertNull(cache.getObservedTlsRevision("obs-ns", "obs-ingress", "obs.example.com"));
+    }
+
+    @Test
+    public void shouldKeepDefaultSecretHostsImmutable() {
+        Set<String> hosts = new HashSet<>(Set.of("default.example.com"));
+        cache.putDefaultSecretHosts("kubernetes-secret:default/default-cert", hosts);
+
+        hosts.add("leaked.example.com");
+
+        assertEquals(Set.of("default.example.com"),
+                cache.getDefaultSecretHosts("kubernetes-secret:default/default-cert"));
     }
 }

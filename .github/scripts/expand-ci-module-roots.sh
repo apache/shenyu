@@ -32,7 +32,7 @@ add_module() {
     fi
   done
 
-  for existing in "${modules[@]}"; do
+  for existing in ${modules[@]+"${modules[@]}"}; do
     if [[ "${existing}" == "${module}" ]]; then
       return
     fi

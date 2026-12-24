@@ -32,10 +32,13 @@ import io.kubernetes.client.openapi.models.V1ServicePortBuilder;
 import io.kubernetes.client.util.generic.dynamic.DynamicKubernetesObject;
 import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.RuleData;
+import org.apache.shenyu.common.dto.convert.rule.RedirectHandle;
+import org.apache.shenyu.common.dto.convert.rule.RequestHandle;
 import org.apache.shenyu.common.dto.convert.rule.impl.DivideRuleHandle;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.selector.DivideUpstream;
 import org.apache.shenyu.common.enums.OperatorEnum;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.ParamTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.k8s.common.IngressConfiguration;
@@ -49,6 +52,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -658,6 +662,193 @@ public final class HttpRouteParserTest {
 
         Assertions.assertEquals(firstSelectorIds, secondSelectorIds, "selector IDs must be deterministic");
         Assertions.assertEquals(firstRuleIds, secondRuleIds, "rule IDs must be deterministic");
+    }
+
+    /** Rule-level RequestHeaderModifier maps set/add/remove onto the request plugin handle next to the divide rule. */
+    @Test
+    public void testRequestHeaderModifierTranslatesToRequestPlugin() {
+        DynamicKubernetesObject route = routeWithFilter("[{\"type\":\"RequestHeaderModifier\",\"requestHeaderModifier\":{"
+                + "\"set\":[{\"name\":\"X-Header-Set\",\"value\":\"set-overwrites-values\"}],"
+                + "\"add\":[{\"name\":\"X-Header-Add\",\"value\":\"add-appends-values\"}],"
+                + "\"remove\":[\"X-Header-Remove\"]}}]", false);
+        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockServiceLister(), mockReferenceGrantLister());
+
+        ShenyuMemoryConfig config = parser.parse(route, List.of());
+
+        Assertions.assertNull(config.getRuleRejectionMessage());
+        Assertions.assertEquals(2, config.getRouteConfigList().size());
+        IngressConfiguration divideConfig = config.getRouteConfigList().stream()
+                .filter(rc -> "divide".equals(rc.getSelectorData().getPluginName())).findFirst().orElseThrow();
+        IngressConfiguration requestConfig = config.getRouteConfigList().stream()
+                .filter(rc -> "request".equals(rc.getSelectorData().getPluginName())).findFirst().orElseThrow();
+        Assertions.assertEquals(String.valueOf(PluginEnum.REQUEST.getCode()), requestConfig.getSelectorData().getPluginId());
+        Assertions.assertEquals(divideConfig.getSelectorData().getSort(), requestConfig.getSelectorData().getSort());
+        Assertions.assertEquals(divideConfig.getSelectorData().getConditionList().size(),
+                requestConfig.getSelectorData().getConditionList().size());
+        RuleData requestRule = requestConfig.getRuleDataList().get(0);
+        Assertions.assertEquals("request", requestRule.getPluginName());
+        RequestHandle handle = GsonUtils.getInstance().fromJson(requestRule.getHandle(), RequestHandle.class);
+        Assertions.assertEquals(Boolean.TRUE, handle.getDeferHeaderModification());
+        Assertions.assertEquals("set-overwrites-values", handle.getHeader().getSetHeaders().get("X-Header-Set"));
+        Assertions.assertEquals("add-appends-values", handle.getHeader().getAddHeaders().get("X-Header-Add"));
+        Assertions.assertEquals(Set.of("X-Header-Remove"), handle.getHeader().getRemoveHeaderKeys());
+    }
+
+    /** RequestRedirect hostname and status code map onto the redirect plugin without backendRefs. */
+    @Test
+    public void testRequestRedirectHostAndStatusTranslatesToRedirectPlugin() {
+        DynamicKubernetesObject route = routeWithFilter("[{\"type\":\"RequestRedirect\","
+                + "\"requestRedirect\":{\"hostname\":\"example.org\",\"statusCode\":301}}]", true);
+        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockServiceLister(), mockReferenceGrantLister());
+
+        ShenyuMemoryConfig config = parser.parse(route, List.of());
+
+        Assertions.assertNull(config.getRuleRejectionMessage());
+        Assertions.assertEquals(1, config.getRouteConfigList().size());
+        IngressConfiguration redirectConfig = config.getRouteConfigList().get(0);
+        Assertions.assertEquals("redirect", redirectConfig.getSelectorData().getPluginName());
+        RuleData rule = redirectConfig.getRuleDataList().get(0);
+        Assertions.assertEquals("redirect", rule.getPluginName());
+        RedirectHandle handle = GsonUtils.getInstance().fromJson(rule.getHandle(), RedirectHandle.class);
+        Assertions.assertEquals(301, handle.getHttpStatusCode());
+        Assertions.assertEquals("http://example.org/host-and-status", handle.getRedirectURI());
+    }
+
+    /** RequestRedirect defaults and scheme/port/path fields produce the expected Location URI. */
+    @Test
+    public void testRequestRedirectFieldsBuildRedirectUri() {
+        assertRedirect("[{\"type\":\"RequestRedirect\",\"requestRedirect\":{\"hostname\":\"example.org\"}}]",
+                "http://example.org/host-and-status", 302);
+        assertRedirect("[{\"type\":\"RequestRedirect\",\"requestRedirect\":{\"scheme\":\"https\","
+                + "\"hostname\":\"example.org\",\"port\":8443,\"statusCode\":308,"
+                + "\"path\":{\"type\":\"ReplaceFullPath\",\"replaceFullPath\":\"/new\"}}}]",
+                "https://example.org:8443/new", 308);
+        assertRedirect("[{\"type\":\"RequestRedirect\",\"requestRedirect\":{\"scheme\":\"https\","
+                + "\"hostname\":\"example.org\",\"port\":443}}]",
+                "https://example.org/host-and-status", 302);
+        assertRedirect("[{\"type\":\"RequestRedirect\",\"requestRedirect\":{\"scheme\":\"http\","
+                + "\"hostname\":\"example.org\",\"port\":80}}]",
+                "http://example.org/host-and-status", 302);
+        assertRedirect("[{\"type\":\"RequestRedirect\",\"requestRedirect\":{\"hostname\":\"example.org\","
+                + "\"port\":8080}}]", "http://example.org:8080/host-and-status", 302);
+        assertRedirect("[{\"type\":\"RequestRedirect\",\"requestRedirect\":{\"hostname\":\"example.org\","
+                + "\"path\":{\"type\":\"ReplacePrefixMatch\",\"replacePrefixMatch\":\"/new\"}}}]",
+                "http://example.org/new", 302);
+    }
+
+    /** A redirect rule without matches keeps the root path in the static Location URI. */
+    @Test
+    public void testRequestRedirectWithoutMatchesUsesRootPath() {
+        DynamicKubernetesObject route = routeWithFilter("[{\"type\":\"RequestRedirect\","
+                + "\"requestRedirect\":{\"hostname\":\"example.org\"}}]", true);
+        route.getRaw().getAsJsonObject("spec").getAsJsonArray("rules").get(0).getAsJsonObject().remove("matches");
+        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockServiceLister(), mockReferenceGrantLister());
+
+        ShenyuMemoryConfig config = parser.parse(route, List.of());
+
+        Assertions.assertNull(config.getRuleRejectionMessage());
+        RedirectHandle handle = GsonUtils.getInstance().fromJson(
+                config.getRouteConfigList().get(0).getRuleDataList().get(0).getHandle(), RedirectHandle.class);
+        Assertions.assertEquals("http://example.org/", handle.getRedirectURI());
+    }
+
+    /** Unsupported or malformed filters reject the rule with UnsupportedValue and program nothing for it. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "[{\"type\":\"URLRewrite\",\"urlRewrite\":{}}]|filter URLRewrite is not supported by ShenYu|true",
+        "[{\"type\":\"RequestRedirect\",\"requestRedirect\":{\"hostname\":\"example.org\"}}]|must not be used together with backendRefs|false",
+        "[{\"type\":\"RequestRedirect\",\"requestRedirect\":{\"statusCode\":302}}]|hostname is required|true",
+        "[{\"type\":\"RequestRedirect\",\"requestRedirect\":{\"hostname\":\"example.org\",\"statusCode\":304}}]|statusCode|true",
+        "[{\"type\":\"RequestRedirect\",\"requestRedirect\":{\"hostname\":\"example.org\",\"scheme\":\"ftp\"}}]|scheme|true",
+        "[{\"type\":\"RequestRedirect\",\"requestRedirect\":{\"hostname\":\"example.org\",\"port\":70000}}]|port|true",
+        "[{\"type\":\"RequestRedirect\",\"requestRedirect\":{\"hostname\":\"example.org\",\"path\":{\"type\":\"ReplaceFullPath\"}}}]|replaceFullPath|true",
+        "[{\"type\":\"RequestRedirect\",\"requestRedirect\":{\"hostname\":\"example.org\",\"path\":{\"type\":\"Bogus\"}}}]|path.type|true",
+        "[{\"type\":\"RequestHeaderModifier\"}]|requestHeaderModifier must be an object|true",
+        "[{\"type\":\"RequestHeaderModifier\",\"requestHeaderModifier\":{\"set\":[{\"name\":\"X\"}]}}]|require name and value|true",
+        "[{\"type\":\"RequestHeaderModifier\",\"requestHeaderModifier\":{}},{\"type\":\"RequestHeaderModifier\",\"requestHeaderModifier\":{}}]|duplicate RequestHeaderModifier|true"
+    })
+    public void testUnsupportedOrMalformedFiltersRejectRule(final String filterJson, final String expectedMessage,
+                                                            final boolean removeBackendRefs) {
+        DynamicKubernetesObject route = routeWithFilter(filterJson, removeBackendRefs);
+        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockServiceLister(), mockReferenceGrantLister());
+
+        ShenyuMemoryConfig config = parser.parse(route, List.of());
+
+        Assertions.assertTrue(config.getRouteConfigList().isEmpty());
+        Assertions.assertNotNull(config.getRuleRejectionMessage());
+        Assertions.assertTrue(config.getRuleRejectionMessage().contains(expectedMessage),
+                "unexpected rejection message: " + config.getRuleRejectionMessage());
+    }
+
+    /** ReplacePrefixMatch requires exactly one explicit PathPrefix match. */
+    @Test
+    public void testReplacePrefixMatchRequiresSinglePathPrefixMatch() {
+        DynamicKubernetesObject route = buildHTTPRoute(NAMESPACE, "redirect-route", NAMESPACE, "shenyu-gateway",
+                SERVICE_NAME, SERVICE_PORT, "/old", "Exact", null, null);
+        JsonObject rule = route.getRaw().getAsJsonObject("spec").getAsJsonArray("rules").get(0).getAsJsonObject();
+        rule.remove("backendRefs");
+        rule.add("filters", JsonParser.parseString("[{\"type\":\"RequestRedirect\",\"requestRedirect\":{"
+                + "\"hostname\":\"example.org\",\"path\":{\"type\":\"ReplacePrefixMatch\",\"replacePrefixMatch\":\"/new\"}}}]"));
+        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockServiceLister(), mockReferenceGrantLister());
+
+        ShenyuMemoryConfig config = parser.parse(route, List.of());
+
+        Assertions.assertTrue(config.getRouteConfigList().isEmpty());
+        Assertions.assertTrue(config.getRuleRejectionMessage().contains("exactly one PathPrefix match"));
+    }
+
+    /** Redirect without a path modifier cannot represent a RegularExpression matched path statically. */
+    @Test
+    public void testRedirectWithRegexPathWithoutPathModifierIsRejected() {
+        DynamicKubernetesObject route = buildHTTPRoute(NAMESPACE, "redirect-route", NAMESPACE, "shenyu-gateway",
+                SERVICE_NAME, SERVICE_PORT, "/old.*", "RegularExpression", null, null);
+        JsonObject rule = route.getRaw().getAsJsonObject("spec").getAsJsonArray("rules").get(0).getAsJsonObject();
+        rule.remove("backendRefs");
+        rule.add("filters", JsonParser.parseString("[{\"type\":\"RequestRedirect\",\"requestRedirect\":{"
+                + "\"hostname\":\"example.org\"}}]"));
+        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockServiceLister(), mockReferenceGrantLister());
+
+        ShenyuMemoryConfig config = parser.parse(route, List.of());
+
+        Assertions.assertTrue(config.getRouteConfigList().isEmpty());
+        Assertions.assertTrue(config.getRuleRejectionMessage().contains("RegularExpression path match"));
+    }
+
+    /** Empty RequestHeaderModifier adds no request plugin config. */
+    @Test
+    public void testEmptyRequestHeaderModifierEmitsOnlyDivideConfig() {
+        DynamicKubernetesObject route = routeWithFilter("[{\"type\":\"RequestHeaderModifier\","
+                + "\"requestHeaderModifier\":{}}]", false);
+        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockServiceLister(), mockReferenceGrantLister());
+
+        ShenyuMemoryConfig config = parser.parse(route, List.of());
+
+        Assertions.assertNull(config.getRuleRejectionMessage());
+        Assertions.assertEquals(1, config.getRouteConfigList().size());
+        Assertions.assertEquals("divide", config.getRouteConfigList().get(0).getSelectorData().getPluginName());
+    }
+
+    private void assertRedirect(final String filterJson, final String expectedUri, final int expectedStatus) {
+        DynamicKubernetesObject route = routeWithFilter(filterJson, true);
+        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockServiceLister(), mockReferenceGrantLister());
+        ShenyuMemoryConfig config = parser.parse(route, List.of());
+
+        Assertions.assertNull(config.getRuleRejectionMessage());
+        RedirectHandle handle = GsonUtils.getInstance().fromJson(
+                config.getRouteConfigList().get(0).getRuleDataList().get(0).getHandle(), RedirectHandle.class);
+        Assertions.assertEquals(expectedUri, handle.getRedirectURI());
+        Assertions.assertEquals(expectedStatus, handle.getHttpStatusCode());
+    }
+
+    private DynamicKubernetesObject routeWithFilter(final String filterJson, final boolean removeBackendRefs) {
+        DynamicKubernetesObject route = buildHTTPRoute(NAMESPACE, "filter-route", NAMESPACE, "shenyu-gateway",
+                SERVICE_NAME, SERVICE_PORT, "/host-and-status", "PathPrefix", null, null);
+        JsonObject rule = route.getRaw().getAsJsonObject("spec").getAsJsonArray("rules").get(0).getAsJsonObject();
+        rule.add("filters", JsonParser.parseString(filterJson));
+        if (removeBackendRefs) {
+            rule.remove("backendRefs");
+        }
+        return route;
     }
 
     private Lister<V1Endpoints> mockEndpointsLister() {

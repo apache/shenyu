@@ -120,8 +120,8 @@ public class MetricsMonitor implements Subject {
                 MetricData metricData = fetchMetricData(rule.getMetricName());
                 observations.add(new RuleObservation(rule, metricData));
             }
+            notifyObservers(observations);
         }
-        notifyObservers(observations);
     }
 
     private MetricData fetchMetricData(final String metricName) {

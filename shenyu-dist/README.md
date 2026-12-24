@@ -16,12 +16,20 @@ Complete this checklist for every main repository or `shenyu-client-java` releas
 - [ ] Add or update exact version rows with dated, passing test evidence and supported, best-effort, or unsupported status. Preserve historical evidence and document remaining limitations.
 - [ ] Link the updated matrix and any incompatible changes from the release notes before publishing the release.
 
-### Quickstart
+### Build the binary archives
 
-* git clone https://github.com/apache/shenyu.git
-* mvn clean package -Dmaven.javadoc.skip=true -Dmaven.test.skip=true
+From the repository root, use JDK 17 and the Maven wrapper with the
+`release` profile to run the Admin and Bootstrap assemblies:
 
-Then you will see the `dist` directory in root directory.
+```bash
+./mvnw -Prelease -pl shenyu-dist/shenyu-admin-dist,shenyu-dist/shenyu-bootstrap-dist -am clean package -Dmaven.javadoc.skip=true -DskipTests
+```
+
+This skips test execution. Look for the archives in each module's `target`
+directory, replacing `<version>` with the project version from the root POM.
+
+- `shenyu-dist/shenyu-admin-dist/target/apache-shenyu-<version>-admin-bin.tar.gz`
+- `shenyu-dist/shenyu-bootstrap-dist/target/apache-shenyu-<version>-bootstrap-bin.tar.gz`
 
 ### How to run docker
 * build image and startup docker container

@@ -43,7 +43,7 @@ Response headers remain compatible:
 - When both are returned they carry the same value; Agent Gateway does not write
   the canonical header itself.
 
-See [AI RequestId](../../../docs/ai-request-id.md) for activation, ordering,
+See [AI RequestId](../../docs/ai-request-id.md) for activation, ordering,
 CORS exposure, logging and upgrade details.
 
 ## Enablement

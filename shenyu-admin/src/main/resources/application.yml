@@ -287,6 +287,11 @@ shenyu:
       scale-down-stabilization-ms: 300000
       startup-grace-ms: 120000
       max-metric-staleness-ms: 60000
+      # Rule-metric source scrape freshness policy for dynamic SCALE_DOWN (does not affect SCALE_UP or active-stream guard):
+      # off (default, opt-in) | best-effort | strict. Disabled when max-metric-staleness-ms <= 0.
+      # When enabling best-effort or strict for cAdvisor metrics (cpu_usage / memory_usage), set max-metric-staleness-ms >= 2x scrape_interval;
+      # Prometheus >= 2.48.0 can enable track_timestamps_staleness: true on the cAdvisor scrape job to avoid up to 5m post-rollout lookback hold.
+      source-freshness-mode: off
       # Opt-in dynamic scale-down guard (default false): gateway /metrics exports
       # shenyu_gateway_streams_active with only the protocol label; Prometheus Kubernetes SD/relabeling
       # must attach namespace and pod labels (missing labels keep dynamic scale-down blocked).
@@ -303,12 +308,22 @@ shenyu:
       connect-timeout-ms: 5000
       read-timeout-ms: 10000
       call-timeout-ms: 15000
+      # Optional overall ceiling applied to each timeout above. Unset or 0 applies no extra ceiling.
+      # request-timeout-ms: 5000
       # Format arguments: %1$s = deployment.namespace, %2$s = raw deployment.name, %3$s = resolved Deployment Pod regex matcher.
       # Templates referencing %3$s must use explicit positional specifiers (%1$s, %2$s, %3$s); templates without %3$s use standard 2-argument formatting.
       queries:
         cpu_usage: "sum(rate(container_cpu_usage_seconds_total{namespace='%1$s', pod=~'%3$s'}[5m]))"
         memory_usage: "sum(container_memory_usage_bytes{namespace='%1$s', pod=~'%3$s'})"
         request_count: "sum(rate(http_requests_total{namespace='%1$s', pod=~'%3$s'}[1m]))"
+      # Companion source-age probes (seconds) evaluated on dynamic SCALE_DOWN only; reuse %1$s/%2$s/%3$s.
+      # Always pass a bare instant vector selector to timestamp(...) (never wrap rate(...)).
+      # Keep entries aligned when customizing queries.* above; remove an entry to opt that rule out under best-effort.
+      # cAdvisor probes use time() - min(max by (pod) (timestamp(...))) so in-Pod container restarts do not veto scale-down.
+      freshness-queries:
+        cpu_usage: "time() - min(max by (pod) (timestamp(container_cpu_usage_seconds_total{namespace='%1$s', pod=~'%3$s'})))"
+        memory_usage: "time() - min(max by (pod) (timestamp(container_memory_usage_bytes{namespace='%1$s', pod=~'%3$s'})))"
+        request_count: "max(time() - timestamp(http_requests_total{namespace='%1$s', pod=~'%3$s'}))"
     deployment:
       name: "shenyu-bootstrap"
       namespace: "shenyu"

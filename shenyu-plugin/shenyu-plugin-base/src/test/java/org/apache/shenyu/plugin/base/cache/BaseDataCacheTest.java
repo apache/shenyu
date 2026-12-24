@@ -30,6 +30,7 @@ import java.util.AbstractList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -59,8 +60,6 @@ public final class BaseDataCacheTest {
     private final CountDownLatch publish = new CountDownLatch(1);
 
     private final String pluginMapStr = "pluginMap";
-
-    private final String selectorMapStr = "selectorMap";
 
     private final String ruleMapStr = "ruleMap";
 
@@ -148,7 +147,7 @@ public final class BaseDataCacheTest {
     public void testCacheSelectData() throws NoSuchFieldException, IllegalAccessException {
         SelectorData firstCachedSelectorData = SelectorData.builder().id("1").pluginName(mockPluginName1).sort(1).build();
         BaseDataCache.getInstance().cacheSelectData(firstCachedSelectorData);
-        ConcurrentHashMap<String, List<SelectorData>> selectorMap = getFieldByName(selectorMapStr);
+        ConcurrentMap<String, List<SelectorData>> selectorMap = cache.getSelectorMap();
         assertEquals(Lists.newArrayList(firstCachedSelectorData), selectorMap.get(mockPluginName1));
 
         SelectorData secondCachedSelectorData = SelectorData.builder().id("2").pluginName(mockPluginName1).sort(2).build();
@@ -159,7 +158,7 @@ public final class BaseDataCacheTest {
     @Test
     public void testRemoveSelectData() throws NoSuchFieldException, IllegalAccessException {
         SelectorData selectorData = SelectorData.builder().id("1").pluginName(mockPluginName1).build();
-        ConcurrentHashMap<String, List<SelectorData>> selectorMap = getFieldByName(selectorMapStr);
+        ConcurrentMap<String, List<SelectorData>> selectorMap = cache.getSelectorMap();
         selectorMap.put(mockPluginName1, Lists.newArrayList(selectorData));
 
         BaseDataCache.getInstance().removeSelectData(selectorData);
@@ -184,7 +183,7 @@ public final class BaseDataCacheTest {
     public void testCleanSelectorData() throws NoSuchFieldException, IllegalAccessException {
         SelectorData firstCachedSelectorData = SelectorData.builder().id("1").pluginName(mockPluginName1).build();
         SelectorData secondCachedSelectorData = SelectorData.builder().id("2").pluginName(mockPluginName2).build();
-        ConcurrentHashMap<String, List<SelectorData>> selectorMap = getFieldByName(selectorMapStr);
+        ConcurrentMap<String, List<SelectorData>> selectorMap = cache.getSelectorMap();
         selectorMap.put(mockPluginName1, Lists.newArrayList(firstCachedSelectorData));
         selectorMap.put(mockPluginName2, Lists.newArrayList(secondCachedSelectorData));
 
@@ -197,7 +196,7 @@ public final class BaseDataCacheTest {
     public void testCleanSelectorDataSelf() throws NoSuchFieldException, IllegalAccessException {
         SelectorData firstCachedSelectorData = SelectorData.builder().id("1").pluginName(mockPluginName1).build();
         SelectorData secondCachedSelectorData = SelectorData.builder().id("2").pluginName(mockPluginName2).build();
-        ConcurrentHashMap<String, List<SelectorData>> selectorMap = getFieldByName(selectorMapStr);
+        ConcurrentMap<String, List<SelectorData>> selectorMap = cache.getSelectorMap();
         selectorMap.put(mockPluginName1, Lists.newArrayList(firstCachedSelectorData));
         selectorMap.put(mockPluginName2, Lists.newArrayList(secondCachedSelectorData));
 
@@ -209,7 +208,7 @@ public final class BaseDataCacheTest {
     @Test
     public void testObtainSelectorData() throws NoSuchFieldException, IllegalAccessException {
         SelectorData selectorData = SelectorData.builder().id("1").pluginName(mockPluginName1).build();
-        ConcurrentHashMap<String, List<SelectorData>> selectorMap = getFieldByName(selectorMapStr);
+        ConcurrentMap<String, List<SelectorData>> selectorMap = cache.getSelectorMap();
         selectorMap.put(mockPluginName1, Lists.newArrayList(selectorData));
 
         List<SelectorData> selectorDataList = BaseDataCache.getInstance().obtainSelectorData(mockPluginName1);

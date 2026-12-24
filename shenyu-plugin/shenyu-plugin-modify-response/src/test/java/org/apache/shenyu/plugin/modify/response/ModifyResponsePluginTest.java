@@ -527,4 +527,31 @@ public final class ModifyResponsePluginTest {
         when(applicationContext.getBean(ShenyuResult.class)).thenReturn(new DefaultShenyuResult());
         SpringBeanUtils.getInstance().setApplicationContext(applicationContext);
     }
+
+    @Test
+    public void testWriteWithSkipsBodyRulesWhosePathIsMissing() {
+        mockShenyuResult();
+        final ModifyResponseRuleHandle responseRuleHandle = new ModifyResponseRuleHandle();
+        final ParamMappingRuleHandle.ParamMapInfo missing = new ParamMappingRuleHandle.ParamMapInfo();
+        missing.setPath("$");
+        missing.setKey("name");
+        missing.setValue("realName");
+        final ParamMappingRuleHandle.ParamMapInfo present = new ParamMappingRuleHandle.ParamMapInfo();
+        present.setPath("$");
+        present.setKey("value");
+        present.setValue("result");
+        responseRuleHandle.setReplaceBodyKeys(Arrays.asList(missing, present));
+        responseRuleHandle.setRemoveBodyKeys(Collections.singleton("$.user.password"));
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
+                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, responseRuleHandle);
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        final DataBuffer dataBuffer = response.bufferFactory().wrap("{\"value\":true}".getBytes(StandardCharsets.UTF_8));
+
+        StepVerifier.create(decorator.writeWith(Mono.just(dataBuffer))).verifyComplete();
+
+        StepVerifier.create(response.getBodyAsString())
+                .expectNext("{\"result\":true}")
+                .verifyComplete();
+    }
 }

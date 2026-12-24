@@ -77,15 +77,23 @@ plane (`shenyu.k8s.mode=gateway-api`), and writes parsed config straight into th
 
 Consequences that the rest of this document depends on:
 
-- **The listener port must equal `server.port`** (default `9195`). A listener on any other port
-  is rejected with `PortUnavailable`; there is no port remapping. The conformance suite's base
-  manifests use listener ports 80 (HTTP) and 443 (HTTPS), so this alone blocks a conformance run
-  — see [§7.1](#71-listener-port-is-not-decoupled-from-the-data-plane-port-blocks-conformance).
+- **A listener port must equal `server.port`** (default `9195`) **or be listed in
+  `shenyu.k8s.gateway-api.listener-ports`**, which maps externally reachable listener ports (for
+  example 80) to the served data-plane port. A listener on a port that is neither served nor mapped
+  is rejected with `PortUnavailable`. The fronting Service/NodePort must forward mapped ports to the
+  pod. `Gateway.status.addresses` is published from `shenyu.k8s.gateway-api.addresses`; `spec.addresses`
+  remains ignored — see [§7.1](#71-listener-ports-require-explicit-configuration) and §7.9.
 - **Only plain HTTP listeners are served.** `HTTPS`, `TLS` and every other protocol are rejected
   with `UnsupportedProtocol`; TLS termination is expected to happen in front of the gateway. See
   [§7.2](#72-https-listeners-are-not-supported-blocks-conformance).
 - **Routes from all accepted Gateways share one selector space.** Isolation between Gateways is
   therefore only as strong as the hostname/path conditions themselves.
+- **Filter translation uses the existing `request` and `redirect` plugins.** The gateway-api
+  controller enables both plugins in the data-plane cache; deployments must put
+  `shenyu-spring-boot-starter-plugin-request` and `shenyu-spring-boot-starter-plugin-redirect`
+  on the classpath (the integrated-test app does). Their plugin order (`redirect` 110, `request`
+  120) places both before `divide` (200); the `request` handle sets `deferHeaderModification` so
+  header changes are applied by the upstream HTTP client after route selection.
 - **Multiple replicas need no leader election**, but readiness must be gated on the
   `k8sCacheReadiness` health indicator, otherwise a cold pod serves traffic with empty config.
 - Informers resync every 60s; ReferenceGrant changes and Namespace create, label update or delete
@@ -112,14 +120,14 @@ Consequences that the rest of this document depends on:
 | Field / behaviour | Support |
 | --- | --- |
 | `spec.listeners[].protocol` | `HTTP` only. Everything else → listener `Accepted=False`, `UnsupportedProtocol`. |
-| `spec.listeners[].port` | Must equal the data-plane port. Otherwise → listener `Accepted=False`, `PortUnavailable`. |
+| `spec.listeners[].port` | Must equal the data-plane port or be listed in `shenyu.k8s.gateway-api.listener-ports` (mapped to the data-plane port). Otherwise → listener `Accepted=False`, `PortUnavailable`. Mapped ports rely on the fronting Service/NodePort to reach the pod. |
 | `spec.listeners[].hostname` | Honoured; intersected with `HTTPRoute.spec.hostnames`. Exact names and `*.` suffix wildcards, which match one or more leading labels (`*.example.com` matches `a.example.com` and `a.b.example.com`). |
 | `spec.listeners[].allowedRoutes.namespaces.from` | `Same` (default), `All` and `Selector`. Selector evaluates the **route Namespace's labels**, with conjunctive `matchLabels` and `matchExpressions` (`In`, `NotIn`, `Exists`, `DoesNotExist`). An empty selector matches any present Namespace; a missing Namespace or malformed/missing selector denies attachment with `Accepted=False`, `NotAllowedByListeners`. |
 | `spec.listeners[].allowedRoutes.kinds` | Honoured; absent means "all protocol-matching kinds", i.e. HTTPRoute. |
 | `spec.listeners[].tls` | Not supported (no TLS listener). Ignored for HTTP listeners. |
 | `spec.addresses` | **Ignored** — the controller does not bind the requested address (see §5.2). |
 | `spec.infrastructure` | **Ignored** — no labels/annotations are propagated to generated resources, and `parametersRef` is not read. |
-| `status.addresses` | **Not written** (gap, see §7.9). |
+| `status.addresses` | Written from `shenyu.k8s.gateway-api.addresses`: IP literals use type `IPAddress`, other values `Hostname`; empty when unconfigured. `spec.addresses` is not honoured (see §7.9). |
 | `status.listeners[]` | Written: `name`, `supportedKinds=[HTTPRoute]`, `attachedRoutes`, `conditions[Accepted,Programmed]`. |
 | `status.conditions` | `Accepted` and `Programmed`. `Programmed=False` with `ListenersNotValid` when no listener is usable. |
 
@@ -151,7 +159,7 @@ where they exist, because that is what decides whether a gap can block core conf
 | `spec.rules[].backendRefs[].weight` | Honoured, default `1`, `0` removes the backend from rotation. Weights are spread proportionally across endpoints, so replica count does not distort the split. |
 | `spec.rules[].backendRefs[].namespace` | Requires a `ReferenceGrant`, otherwise `ResolvedRefs=False`, `RefNotPermitted` — the correct reason for this condition. |
 | Backend resolution | Ready addresses from the Service's `Endpoints`; numeric and named `targetPort` are resolved via the Service spec. No ready address → `ResolvedRefs=False`, `BackendNotFound`. Services whose endpoints exist only as manually created `EndpointSlice` objects are not resolved (§7.5). |
-| `spec.rules[].filters` | **Not supported at all.** Any filter on a rule removes the route's whole config and sets `Accepted=False`, `UnsupportedValue`. At v1.5.1 a core test requires `RequestHeaderModifier` and another requires `RequestRedirect` (§7.3). |
+| `spec.rules[].filters` | Rule-level `RequestHeaderModifier` (`set`/`add`/`remove` → request plugin, applied by the HTTP client after route selection) and `RequestRedirect` (`scheme`/`hostname`/`port`/`statusCode`/`path` → redirect plugin, static `Location`; see the §7.3 spec deviation for query/suffix loss) are translated; see §7.3 for the mapping and limits. Any other filter type, or a malformed filter, rejects the route with `Accepted=False`, `UnsupportedValue` and no partial application. |
 | `spec.rules[].backendRefs[].filters` | **Rejected** when non-empty: the route's whole config is removed and `Accepted=False`, `UnsupportedValue`. An empty array is accepted. See §5.1 and §7.11. |
 | `spec.rules[].retry` | **Rejected**: the route's whole config is removed and `Accepted=False`, `UnsupportedValue`. The data plane always uses 3 retries. API level: Extended. |
 | `spec.rules[].timeouts` | Extended. `request` bounds proxy execution through downstream completion, including retries and backoff. `backendRequest` bounds each backend call through the full response body. See §7.10. |
@@ -214,7 +222,7 @@ Unsupported input falls into three classes. The classification is deliberate and
 
 | Input | Outcome |
 | --- | --- |
-| Route-level `filters` | Route config removed entirely, `Accepted=False` / `UnsupportedValue`. |
+| Unsupported or malformed route-level `filters` (for example `URLRewrite`, `RequestMirror`, `ResponseHeaderModifier`, a `RequestRedirect` with `backendRefs` or without a `hostname`) | Route config removed entirely, `Accepted=False` / `UnsupportedValue`. Supported `RequestHeaderModifier` and `RequestRedirect` filters are translated per §7.3. |
 | `rules[].retry`, `rules[].sessionPersistence`, non-empty `rules[].backendRefs[].filters` | The rule is rejected instead of silently ignored; the route config is removed entirely and `Accepted=False` / `UnsupportedValue` with the offending field in the message. |
 | Invalid `RegularExpression` in `path`, `headers` or `queryParams` | The rule is rejected; the route config is removed entirely and `Accepted=False` / `UnsupportedValue` with the match index and field in the message (§7.12). |
 | Non-Service `backendRef`, missing Service/Endpoints, denied cross-namespace reference | Only that backend is dropped; its declared weight becomes a fail-target (`127.0.0.1:1`, connection refused) so the invalid share fails instead of silently re-flowing onto healthy backends. `ResolvedRefs=False` with `InvalidKind` / `BackendNotFound` / `RefNotPermitted`. |
@@ -284,15 +292,15 @@ including `HTTPRouteMatching`, `HTTPRouteExactPathMatching`, `HTTPRouteHeaderMat
 `HTTPRouteListenerHostnameMatching`, `HTTPRouteHostnameIntersection`, `HTTPRoutePathMatchOrder`,
 `HTTPRouteMatchingAcrossRoutes`, `HTTPRouteWeight`, `HTTPRouteCrossNamespace`,
 `HTTPRouteReferenceGrant`, `HTTPRouteObservedGenerationBump` and the invalid-input tests. Most of
-those ShenYu already implements per §3. The following **core** tests fail today, each because of
-a gap in §7:
+those ShenYu already implements per §3. `HTTPRouteRequestHeaderModifier` and
+`HTTPRouteRedirectHostAndStatus` are covered by the filter translation in §7.3 (unit tests only;
+not yet run by the official suite). The following **core** tests fail today, each because of a
+gap in §7:
 
 | Core test | Blocked by |
 | --- | --- |
-| every test (suite dials the Gateway's declared port) | §7.1 port model |
+| every test (suite dials the Gateway's declared port) | §7.1 mapped ports must be configured and forwarded by the fronting Service |
 | `HTTPRouteHTTPSListener` | §7.2 no HTTPS listener |
-| `HTTPRouteRequestHeaderModifier` | §7.3 no filters |
-| `HTTPRouteRedirectHostAndStatus` | §7.3 no filters |
 | `HTTPRouteInvalidParentRefNotMatchingSectionName`, `HTTPRouteInvalidParentRefNotMatchingListenerPort`, `HTTPRouteInvalidParentRefSectionNameNotMatchingPort` | §7.4 wrong `Accepted` reason (`NoMatchingParent` expected) |
 | `HTTPRouteInvalidCrossNamespaceParentRef` | §7.4 wrong `Accepted` reason (`NotAllowedByListeners` expected) |
 | `HTTPRouteServiceTypes` | §7.5 `Endpoints`-only backend resolution |
@@ -309,17 +317,21 @@ green job with silently skipped features is worse than a red job.
 
 ## 7. Known limitations / open gaps
 
-Ordered by what blocks what. §7.1–§7.5 each block the core `GATEWAY-HTTP` run; the rest are
-correctness or completeness gaps to be scheduled. Everything here was verified against the source
-of this repository and, where it concerns the specification, against Gateway API v1.5.1.
+Ordered by what blocks what. §7.1, §7.2, §7.4 and §7.5 each block the core `GATEWAY-HTTP` run;
+§7.3 records the filter mapping that clears the two filter tests; the rest are correctness or
+completeness gaps to be scheduled. Everything here was verified against the source of this
+repository and, where it concerns the specification, against Gateway API v1.5.1.
 
-### 7.1 Listener port is not decoupled from the data-plane port *(blocks conformance)*
+### 7.1 Listener ports require explicit configuration
 
-`GatewayReconciler` rejects any listener whose port differs from `server.port`, while the
-conformance suite's base manifests declare listeners on 80 (HTTP) and 443 (HTTPS). Running the
-suite requires either a real port mapping model (declared listener port → served port, validated
-against the Service/NodePort that fronts the pod) or binding the data plane on those ports. Needs
-a design decision before implementation.
+`GatewayReconciler` accepts a listener when its port equals `server.port` or is listed in
+`shenyu.k8s.gateway-api.listener-ports` (for example `[80]`), which maps externally reachable
+listener ports to the served data-plane port. Ports that are neither served nor mapped still get
+`PortUnavailable`. The mapping is explicit configuration and is not validated against the Service
+or NodePort that fronts the pod; the operator must expose each mapped port to the pod. The kind
+integration case declares listener port 80, exposes it through the NodePort Service and calls the
+published `localhost` address. The conformance suite's base manifests use 80 (HTTP) and 443
+(HTTPS); 80 can now be served with a configured mapping, while 443 still needs §7.2.
 
 ### 7.2 HTTPS listeners are not supported *(blocks conformance)*
 
@@ -329,13 +341,51 @@ core test `HTTPRouteHTTPSListener` declares a Gateway with an HTTPS listener on 
 TLS in the data plane (or documenting a hard dependency on an external terminator and declaring
 the profile as not achievable), which is a product decision, not a bug fix.
 
-### 7.3 No support for HTTPRoute filters *(blocks conformance)*
+### 7.3 HTTPRoute core filters map to request and redirect plugins *(resolved)*
 
-Filters are rejected wholesale, so any filter-based core test fails. At v1.5.1 **core** requires
-at least `RequestHeaderModifier` (rule level) and `RequestRedirect` (hostname + status code);
-`ResponseHeaderModifier`, `URLRewrite`, `RequestMirror`, CORS, backend-scoped filters and
-`*Redirect` status-code cases are *extended*. Mapping the two core filters onto the existing
-request/rewrite/redirect plugins is the largest single piece of remaining work.
+Rule-level `RequestHeaderModifier` and `RequestRedirect` are translated onto the existing request
+and redirect plugins. Every other filter type (`ResponseHeaderModifier`, `URLRewrite`,
+`RequestMirror`, CORS, `ExtensionRef`, …) or a malformed filter still rejects the route with
+`Accepted=False` / `UnsupportedValue`, so a route is never partially applied.
+
+- **`RequestHeaderModifier`** — `set`, `add` and `remove` map to `RequestHandle.header`
+  (`setHeaders`, `addHeaders`, `removeHeaderKeys`) with `deferHeaderModification: true` and are
+  emitted as a `request` plugin selector/rule with the same hostname and match conditions and
+  the same precedence sort as the divide selector. Request plugin order 120 runs before divide
+  200, but the header change is deferred: the exchange headers stay unmodified so the divide
+  selector/rule conditions (including a header match on the same header the filter modifies)
+  still match the original request, and `WebClientPlugin`/`NettyHttpClientPlugin` apply the
+  modification to the outgoing upstream request headers. Header names are matched
+  case-insensitively by the plugin; the handle stores one value per header name, and duplicate
+  `RequestHeaderModifier` filters are rejected.
+- **`RequestRedirect`** — `scheme` (default `http`), `hostname`, `port`, `statusCode` (301, 302,
+  303, 307, 308; default 302) and `path` (`ReplaceFullPath` or `ReplacePrefixMatch`) build a
+  static `RedirectHandle.redirectURI` and are emitted as a `redirect` plugin selector/rule with
+  the same conditions and sort. Redirect plugin order 110 short-circuits the request chain. A
+  rule carrying `RequestRedirect` must not declare `backendRefs`.
+
+**Spec deviation (static `Location`).** `RedirectPlugin` only serves a static
+`RedirectHandle.redirectURI`, so `RequestRedirect` is accepted as a static translation and its
+`Location` differs from Gateway API semantics whenever the request has a query string or a
+`PathPrefix` suffix deeper than the matched prefix: the query string is not preserved, and
+neither an unmodified `PathPrefix` match nor `ReplacePrefixMatch` appends the remaining request
+path suffix. The core `HTTPRouteRedirectHostAndStatus` test requests the exact prefix paths
+without a query string, so it is unaffected; routes that rely on suffix or query preservation
+remain a known deviation until `RedirectPlugin` supports request-derived templates.
+
+Limits of the static translation, all visible in the code and tests:
+
+- `hostname` is required: `RedirectPlugin` has no request-host template, so a redirect without
+  `hostname` is rejected rather than guessed.
+- Without a path modifier the Location path is the matched static `Exact`/`PathPrefix` value;
+  a `RegularExpression` path match without a path modifier is rejected. `ReplacePrefixMatch`
+  requires exactly one explicit `PathPrefix` match and uses the replacement value as the static
+  path (see the spec deviation above for the dropped suffix and query string).
+- An omitted `port` is not derived from the listener port (http:80 and https:443 are omitted when
+  the port is explicit); the default scheme when omitted is `http`.
+- `RequestHeaderModifier` combined with `RequestRedirect` is accepted, but the redirect
+  short-circuits before the request plugin so the header change has no upstream to apply to.
+- `backendRefs[].filters` are rejected when non-empty, as are `retry` and `sessionPersistence` (§5.1, §7.11 and §7.10).
 
 ### 7.4 Route rejection reasons deviate from the specification *(blocks conformance)*
 
@@ -386,11 +436,12 @@ The data plane picks a selector by **condition count first**, then sort
 (path + method + 16 headers + 16 query params), and any match above 16 then wins by condition
 count, overriding hostname/path precedence.
 
-### 7.9 `Gateway.status.addresses` is never written
+### 7.9 `Gateway.status.addresses` comes from configuration
 
-`spec.addresses` and `spec.infrastructure` are ignored and `status.addresses` is never populated.
-The conformance suite can be pointed at an explicit address, so this is not a hard blocker, but a
-gateway that does not publish its address is incomplete for every consumer that reads status.
+`status.addresses` is published from `shenyu.k8s.gateway-api.addresses` (IP literals use
+`IPAddress`, other values `Hostname`) and is updated on reconcile, so it is stable across pod
+restarts and Service changes. `spec.addresses` and `spec.infrastructure` remain ignored: the
+controller does not bind requested addresses or derive them from the fronting Service.
 
 ### 7.10 HTTPRoute timeouts and retry defaults
 
