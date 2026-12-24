@@ -76,7 +76,7 @@ public class InstanceRegisterListener implements ApplicationListener<ContextRefr
 
     @Override
     public synchronized void onApplicationEvent(final ContextRefreshedEvent event) {
-        // Child contexts also publish refresh events to their parent.
+        // After successful registration this listener already owns a live repository across child and parent refreshes.
         if (Objects.nonNull(discoveryService)) {
             return;
         }
