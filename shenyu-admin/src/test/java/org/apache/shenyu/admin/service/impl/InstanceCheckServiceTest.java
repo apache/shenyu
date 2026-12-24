@@ -1138,6 +1138,36 @@ public final class InstanceCheckServiceTest {
     }
 
     @Test
+    void testHeartbeatFromRetiredBootSessionIsIgnored() {
+        InstanceBeatInfoDTO bootA = buildDTO("127.0.0.1", "8080", "http", "ns");
+        bootA.setBootId("retired-boot-a");
+        bootA.setObservationTime(1000L);
+        bootA.setReadinessStatus(ReadinessStatusEnum.READY.getName());
+        bootA.setReasonCode("HEALTHY");
+        assertTrue(instanceCheckService.handleBeatInfo(bootA));
+
+        InstanceBeatInfoDTO bootB = buildDTO("127.0.0.1", "8080", "http", "ns");
+        bootB.setBootId("retired-boot-b");
+        bootB.setObservationTime(2000L);
+        bootB.setReadinessStatus(ReadinessStatusEnum.INITIALIZING.getName());
+        assertTrue(instanceCheckService.handleBeatInfo(bootB));
+
+        // A delayed heartbeat from the replaced boot session must not become the active boot again.
+        InstanceBeatInfoDTO delayedA = buildDTO("127.0.0.1", "8080", "http", "ns");
+        delayedA.setBootId("retired-boot-a");
+        delayedA.setObservationTime(1001L);
+        delayedA.setReadinessStatus(ReadinessStatusEnum.READY.getName());
+        delayedA.setReasonCode("LATE_READY");
+        assertTrue(instanceCheckService.handleBeatInfo(delayedA));
+
+        InstanceInfoVO actual = instanceCheckService.getInstanceHealthBeatInfo(delayedA);
+        assertNotNull(actual);
+        assertEquals("retired-boot-b", actual.getBootId());
+        assertEquals(2000L, actual.getObservationTime());
+        assertEquals(ReadinessStatusEnum.INITIALIZING.getName(), actual.getReadinessStatus());
+    }
+
+    @Test
     void testReadinessSeparatedFromLiveness() {
         InstanceBeatInfoDTO dto = buildDTO("127.0.0.1", "8080", "http", "ns");
         dto.setBootId("boot-readiness-test");

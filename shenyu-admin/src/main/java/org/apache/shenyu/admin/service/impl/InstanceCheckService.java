@@ -71,6 +71,8 @@ public class InstanceCheckService {
 
     private static final int MAX_HISTORY_SIZE = 20;
 
+    private static final int MAX_RETIRED_BOOT_IDS = 8;
+
     private static final long DB_CLEANUP_INTERVAL_MS = TimeUnit.HOURS.toMillis(1);
 
     private static final Logger LOG = LoggerFactory.getLogger(InstanceCheckService.class);
@@ -102,6 +104,8 @@ public class InstanceCheckService {
     private final Map<String, Map<Integer, Deque<Long>>> namespaceStateHistoryMap;
 
     private final Object historyLock = new Object();
+
+    private final Map<String, Deque<String>> retiredBootIds = new ConcurrentHashMap<>();
 
     private volatile long lastDbCleanupTime;
 
@@ -242,6 +246,11 @@ public class InstanceCheckService {
         Long currentObsTime = current.getObservationTime();
         Long incomingObsTime = incoming.getObservationTime();
 
+        if (StringUtils.isNotBlank(incomingBootId) && isRetiredBootId(instanceKey, incomingBootId)) {
+            LOG.warn("ignored heartbeat from a retired boot session for instance: {}, bootId: {}", instanceKey, incomingBootId);
+            return true;
+        }
+
         if (StringUtils.isBlank(currentBootId) || StringUtils.isBlank(incomingBootId)) {
             if (StringUtils.isNotBlank(incomingBootId)) {
                 current.setBootId(incomingBootId);
@@ -252,6 +261,7 @@ public class InstanceCheckService {
         if (!Objects.equals(incomingBootId, currentBootId)) {
             LOG.info("detected process restart for instance: {}, old bootId: {}, new bootId: {}",
                     instanceKey, currentBootId, incomingBootId);
+            retireBootId(instanceKey, currentBootId);
             current.setBootId(incomingBootId);
             current.setInstanceState(InstanceStatusEnum.ONLINE.getCode());
             return false;
@@ -263,6 +273,26 @@ public class InstanceCheckService {
             return true;
         }
         return false;
+    }
+
+    private boolean isRetiredBootId(final String instanceKey, final String bootId) {
+        Deque<String> retired = retiredBootIds.get(instanceKey);
+        return Objects.nonNull(retired) && retired.contains(bootId);
+    }
+
+    private void retireBootId(final String instanceKey, final String bootId) {
+        if (StringUtils.isBlank(bootId)) {
+            return;
+        }
+        retiredBootIds.compute(instanceKey, (key, retired) -> {
+            Deque<String> ids = Objects.nonNull(retired) ? retired : new ArrayDeque<>(MAX_RETIRED_BOOT_IDS);
+            ids.remove(bootId);
+            ids.addLast(bootId);
+            while (ids.size() > MAX_RETIRED_BOOT_IDS) {
+                ids.removeFirst();
+            }
+            return ids;
+        });
     }
 
     private void updateInstanceReadinessTelemetry(final InstanceInfoVO vo, final InstanceBeatInfoDTO beatInfo, final long currentTime) {
@@ -487,6 +517,7 @@ public class InstanceCheckService {
             }
         } finally {
             instanceHealthBeatInfo.clear();
+            retiredBootIds.clear();
         }
     }
 
