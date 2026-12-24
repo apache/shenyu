@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.modify.response;
 
 import com.jayway.jsonpath.DocumentContext;
 import com.jayway.jsonpath.JsonPath;
+import com.jayway.jsonpath.PathNotFoundException;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
 import org.apache.shenyu.common.constant.Constants;
@@ -57,6 +58,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * ModifyResponse plugin.
@@ -64,10 +66,12 @@ import java.util.Set;
 public class ModifyResponsePlugin extends AbstractShenyuPlugin {
 
     /**
-     * Upper bound for a body that is buffered for rewriting. A larger response is rejected with 413
-     * instead of materializing unbounded heap/direct memory.
+     * A rejected oversized response is logged at most once per interval, so a rule that
+     * matches every request cannot flood the log.
      */
-    static final int MAX_REWRITE_BODY_BYTES = 1024 * 1024;
+    private static final long REJECT_LOG_INTERVAL_MS = 60_000L;
+
+    private static final AtomicLong LAST_REJECT_LOG_MS = new AtomicLong();
 
     private static final Logger LOG = LoggerFactory.getLogger(ModifyResponsePlugin.class);
 
@@ -80,7 +84,7 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
             return chain.execute(exchange);
         }
         return chain.execute(exchange.mutate()
-                .response(new ModifyResponseDecorator(exchange, ruleHandle)).build());
+                .response(new ModifyResponseDecorator(exchange, ruleHandle, CacheKeyUtils.INST.getKey(rule))).build());
     }
 
     @Override
@@ -99,11 +103,20 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
 
         private final ModifyResponseRuleHandle ruleHandle;
 
+        private final String ruleKey;
+
         ModifyResponseDecorator(final ServerWebExchange exchange,
                                 final ModifyResponseRuleHandle ruleHandle) {
+            this(exchange, ruleHandle, null);
+        }
+
+        ModifyResponseDecorator(final ServerWebExchange exchange,
+                                final ModifyResponseRuleHandle ruleHandle,
+                                final String ruleKey) {
             super(exchange.getResponse());
             this.exchange = exchange;
             this.ruleHandle = ruleHandle;
+            this.ruleKey = ruleKey;
         }
 
         @Override
@@ -121,7 +134,11 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
                 return super.writeWith(body);
             }
             // Flux.from forces the bounded collect path; DataBufferUtils.join skips the limit for a Mono body.
-            return DataBufferUtils.join(Flux.from(body), MAX_REWRITE_BODY_BYTES).flatMap(buffer -> {
+            final long maxBodySize = this.ruleHandle.getMaxBodySize();
+            final Mono<DataBuffer> joined = maxBodySize > 0
+                    ? DataBufferUtils.join(Flux.from(body), (int) Math.min(maxBodySize, Integer.MAX_VALUE))
+                    : DataBufferUtils.join(body);
+            return joined.flatMap(buffer -> {
                 byte[] bytes = new byte[buffer.readableByteCount()];
                 try {
                     buffer.read(bytes);
@@ -129,11 +146,25 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
                     DataBufferUtils.release(buffer);
                 }
                 return rewriteBody(bytes, upstreamType);
-            }).onErrorResume(DataBufferLimitException.class, error -> {
-                LOG.warn("Response body exceeds the {} byte rewrite limit, rejecting it", MAX_REWRITE_BODY_BYTES);
-                setStatusCode(HttpStatus.PAYLOAD_TOO_LARGE);
-                return super.writeWith(Flux.empty());
-            });
+            }).onErrorResume(DataBufferLimitException.class, error -> rejectOversizedBody());
+        }
+
+        private Mono<Void> rejectOversizedBody() {
+            final long now = System.currentTimeMillis();
+            final long previous = LAST_REJECT_LOG_MS.get();
+            if (now - previous >= REJECT_LOG_INTERVAL_MS && LAST_REJECT_LOG_MS.compareAndSet(previous, now)) {
+                LOG.warn("Response body exceeds the {} byte rewrite limit, rejecting it (rule {})",
+                        this.ruleHandle.getMaxBodySize(), this.ruleKey);
+            }
+            // The upstream entity headers describe the body that is no longer written.
+            final HttpHeaders responseHeaders = this.getDelegate().getHeaders();
+            responseHeaders.remove(HttpHeaders.CONTENT_LENGTH);
+            responseHeaders.remove(HttpHeaders.TRANSFER_ENCODING);
+            responseHeaders.remove(HttpHeaders.CONTENT_ENCODING);
+            if (!setStatusCode(HttpStatus.PAYLOAD_TOO_LARGE)) {
+                LOG.debug("Response is already committed, keeping its status for an oversized rewrite");
+            }
+            return super.writeWith(Flux.empty());
         }
 
         private static boolean isEventStream(final String contentType) {
@@ -246,15 +277,23 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
         private String modifyBody(final String jsonValue) {
             DocumentContext context = JsonPath.parse(jsonValue);
             if (CollectionUtils.isNotEmpty(this.ruleHandle.getAddBodyKeys())) {
-                this.ruleHandle.getAddBodyKeys().forEach(info -> context.put(info.getPath(), info.getKey(), info.getValue()));
+                this.ruleHandle.getAddBodyKeys().forEach(info -> applyIfPathExists(() -> context.put(info.getPath(), info.getKey(), info.getValue())));
             }
             if (CollectionUtils.isNotEmpty(this.ruleHandle.getReplaceBodyKeys())) {
-                this.ruleHandle.getReplaceBodyKeys().forEach(info -> context.renameKey(info.getPath(), info.getKey(), info.getValue()));
+                this.ruleHandle.getReplaceBodyKeys().forEach(info -> applyIfPathExists(() -> context.renameKey(info.getPath(), info.getKey(), info.getValue())));
             }
             if (CollectionUtils.isNotEmpty(this.ruleHandle.getRemoveBodyKeys())) {
-                this.ruleHandle.getRemoveBodyKeys().forEach(context::delete);
+                this.ruleHandle.getRemoveBodyKeys().forEach(path -> applyIfPathExists(() -> context.delete(path)));
             }
             return context.jsonString();
+        }
+
+        private static void applyIfPathExists(final Runnable change) {
+            try {
+                change.run();
+            } catch (PathNotFoundException ignored) {
+                // Leave the body as it is, as a header rule does for a missing header.
+            }
         }
     }
 }
