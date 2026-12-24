@@ -3,6 +3,10 @@
 Measures the request-matching hot path for a multi-tenant selector set and compares the
 current linear scan against the configuration-time index, on the **wired** path.
 
+The candidate view the index hands a request is measured separately, in
+[`allocation-tables.md`](allocation-tables.md): what a request pays to obtain its
+candidates, and what it paid before the views were cached with the index.
+
 The indexed side calls `SelectorIndex.candidates(SelectorIndex.keyingValue(exchange))` —
 the production index — and then runs the production matcher
 `AbstractShenyuPlugin.matchSelector` over the result. The linear side runs the same

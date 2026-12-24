@@ -43,8 +43,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -854,6 +856,91 @@ public final class SelectorIndexTest {
         assertEquals(1, index.candidates("t3").size());
         assertTrue(index.candidates("t4").isEmpty(),
                 "an unconfigured tenant must yield no bucket member");
+    }
+
+    /**
+     * The candidate view of a bucket is built when the index is built, so every
+     * request that carries the same keying value gets the same instance and a
+     * request allocates nothing to obtain its candidates.
+     */
+    @Test
+    public void theCandidateViewOfABucketIsTheSameInstanceForEveryRequest() {
+        final SelectorIndex index = SelectorIndex.build(List.of(
+                tenantSelector("t1", 0),
+                tenantSelector("t2", 1),
+                tenantSelector("t3", 2)));
+
+        assertSame(index.candidates("t1"), index.candidates("t1"),
+                "the same keying value must yield the same view instance");
+        assertSame(index.candidates("t2"), index.candidates("t2"),
+                "the same keying value must yield the same view instance");
+        assertNotSame(index.candidates("t1"), index.candidates("t2"),
+                "different keying values must not share one view");
+    }
+
+    /**
+     * A request whose keying value no selector configures reaches only the
+     * selectors that are not bucketed, and it gets the same instance every time.
+     */
+    @Test
+    public void anUnknownKeyingValueReusesTheGeneralView() {
+        final SelectorIndex index = SelectorIndex.build(List.of(
+                tenantSelector("t1", 0),
+                tenantSelector("t2", 1),
+                fallbackSelector(2)));
+
+        assertSame(index.candidates("unknown"), index.candidates("unknown"),
+                "an unknown value must yield the same general view instance");
+        assertNotSame(index.candidates("unknown"), index.candidates("t1"),
+                "a bucketed value and an unknown one must not share a view");
+        assertEquals(1, index.candidates("unknown").size(),
+                "an unknown value reaches only the selectors that are not bucketed");
+    }
+
+    /**
+     * The view is handed out to the matcher, so a caller that tries to modify it
+     * must be refused rather than be allowed to corrupt the index.
+     */
+    @Test
+    public void theCandidateViewCannotBeModified() {
+        final SelectorIndex index = SelectorIndex.build(List.of(
+                tenantSelector("t1", 0),
+                tenantSelector("t2", 1),
+                fallbackSelector(2)));
+
+        assertThrows(UnsupportedOperationException.class,
+                () -> index.candidates("t1").set(0, tenantSelector("t3", 2)),
+                "the candidate view must reject a replacement");
+        assertThrows(UnsupportedOperationException.class,
+                () -> index.candidates("t1").add(tenantSelector("t3", 2)),
+                "the candidate view must reject an addition");
+        assertThrows(UnsupportedOperationException.class,
+                () -> index.candidates("t1").remove(0),
+                "the candidate view must reject a removal");
+        assertThrows(UnsupportedOperationException.class,
+                () -> index.candidates("unknown").clear(),
+                "the general view must reject a clearing");
+    }
+
+    /**
+     * The view is shared, so a failed modification must leave it exactly as it was.
+     */
+    @Test
+    public void aRefusedModificationLeavesTheViewUnchanged() {
+        final SelectorIndex index = SelectorIndex.build(List.of(
+                tenantSelector("t1", 0),
+                tenantSelector("t2", 1)));
+
+        final List<SelectorData> view = index.candidates("t1");
+        final String before = productionWinner(view, exchange("t1")).getId();
+
+        assertThrows(UnsupportedOperationException.class,
+                () -> view.set(0, tenantSelector("t3", 2)));
+
+        assertEquals(before, productionWinner(index.candidates("t1"), exchange("t1")).getId(),
+                "a refused modification must leave the shared view unchanged");
+        assertEquals(1, index.candidates("t1").size(),
+                "a refused modification must leave the shared view unchanged");
     }
 
     /**
