@@ -173,6 +173,20 @@ public class ShenyuConfigurationTest {
     }
 
     @Test
+    public void testSelectorIndexConfiguration() {
+        applicationContextRunner.withPropertyValues("shenyu.selector-index-enabled=true")
+                .run(context -> assertTrue(context.getBean(ShenyuConfig.class).isSelectorIndexEnabled()));
+    }
+
+    @Test
+    public void testSelectorIndexIsOffByDefault() {
+        applicationContextRunner.run(context -> {
+            ShenyuConfig config = context.getBean("shenyuConfig", ShenyuConfig.class);
+            assertFalse(config.isSelectorIndexEnabled());
+        });
+    }
+
+    @Test
     public void testInvalidSortFirstConfiguration() {
         applicationContextRunner.withPropertyValues("shenyu.match-sort-first=invalid")
                 .run(context -> assertNotNull(context.getStartupFailure()));

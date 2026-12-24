@@ -28,6 +28,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
+import reactor.test.StepVerifier;
 
 import java.time.Duration;
 import java.util.List;
@@ -335,6 +336,58 @@ class RemoteCatalogLifecycleTest {
     }
 
     @Test
+    void shutdownReportsCleanupFailureAfterTheLastCallFinishes() {
+        RemoteCatalogLifecycle manager = new RemoteCatalogLifecycle(3);
+        Fake client = new Fake("busy");
+        client.result = Sinks.one();
+        client.failClose = true;
+        manager.refresh(List.of(config(client))).block(WAIT);
+        final var call = manager.callRaw("orders.lookup", TOOLS, TOOLS, Map.of()).toFuture();
+
+        final var shutdown = manager.closeGracefully().toFuture();
+        assertFalse(shutdown.isDone());
+        assertThrows(CatalogUnavailableException.class, () -> manager.withSnapshot(directory -> Mono.just(true)).block(WAIT));
+        assertEquals(1, manager.diagnosticsState().references());
+        assertEquals(0, client.closes.get());
+
+        ObjectNode result = client.json.createObjectNode().put("version", "busy");
+        assertEquals(Sinks.EmitResult.OK, client.result.tryEmitValue(result));
+        assertEquals(result, Mono.fromFuture(call).block(WAIT));
+        StepVerifier.create(Mono.fromFuture(shutdown))
+                .expectErrorMatches(error -> error instanceof IllegalStateException && "Client cleanup failed".equals(error.getMessage()))
+                .verify(WAIT);
+        assertEquals(3, client.closes.get());
+        assertEquals(0, manager.diagnosticsState().references());
+        assertEquals(1, manager.diagnosticsState().clients());
+
+        client.failClose = false;
+        manager.closeGracefully().block(WAIT);
+        assertEquals(0, manager.diagnosticsState().clients());
+    }
+
+    @Test
+    void shutdownRetriesOnlyTheFailedClientWhenTheLastCallIsCancelled() {
+        RemoteCatalogLifecycle manager = new RemoteCatalogLifecycle(3);
+        Fake busy = new Fake("busy");
+        busy.result = Sinks.one();
+        busy.closeFailuresBeforeSuccess = 2;
+        Fake healthy = new Fake("healthy");
+        manager.refresh(List.of(config(busy), config("other", healthy))).block(WAIT);
+        final var call = manager.callRaw("orders.lookup", TOOLS, TOOLS, Map.of()).toFuture();
+        final var shutdown = manager.closeGracefully().toFuture();
+        assertFalse(shutdown.isDone());
+        assertEquals(0, busy.closes.get());
+
+        assertTrue(call.cancel(true));
+        StepVerifier.create(Mono.fromFuture(shutdown)).expectComplete().verify(WAIT);
+        assertEquals(0, busy.result.currentSubscriberCount());
+        assertEquals(3, busy.closes.get());
+        assertEquals(1, healthy.closes.get());
+        assertEquals(0, manager.diagnosticsState().clients());
+        assertFalse(manager.diagnosticsState().cleanupFailures().isEmpty());
+    }
+
+    @Test
     void failedCloseRemainsObservableAndSuccessfulRetryAllowsCleanShutdown() {
         Fake client = new Fake("bad");
         client.failClose = true;
@@ -530,6 +583,8 @@ class RemoteCatalogLifecycleTest {
 
         private boolean failClose;
 
+        private int closeFailuresBeforeSuccess;
+
         private boolean failHandshake;
 
         private boolean repeatCursor;
@@ -589,8 +644,8 @@ class RemoteCatalogLifecycleTest {
 
         @Override
         public Mono<Void> closeGracefully() {
-            closes.incrementAndGet();
-            return failClose ? Mono.error(new IllegalStateException("injected close failure")) : Mono.empty();
+            int attempt = closes.incrementAndGet();
+            return failClose || attempt <= closeFailuresBeforeSuccess ? Mono.error(new IllegalStateException("injected close failure")) : Mono.empty();
         }
 
         @Override

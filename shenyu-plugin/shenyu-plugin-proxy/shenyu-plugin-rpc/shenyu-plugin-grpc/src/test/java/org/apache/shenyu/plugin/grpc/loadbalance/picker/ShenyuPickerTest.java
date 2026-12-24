@@ -23,6 +23,7 @@ import io.grpc.ConnectivityState;
 import io.grpc.ConnectivityStateInfo;
 import io.grpc.EquivalentAddressGroup;
 import io.grpc.LoadBalancer;
+import io.grpc.Status;
 import org.apache.shenyu.common.dto.convert.selector.GrpcUpstream;
 import org.apache.shenyu.loadbalancer.entity.LoadBalanceData;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
@@ -31,6 +32,8 @@ import org.apache.shenyu.plugin.grpc.cache.ApplicationConfigCache;
 import org.apache.shenyu.plugin.grpc.context.GrpcConstants;
 import org.apache.shenyu.plugin.grpc.loadbalance.SubChannels;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 
 import java.util.List;
@@ -106,6 +109,38 @@ public class ShenyuPickerTest {
                 .withOption(GrpcConstants.GRPC_SELECTOR_ID_OPTION, "selector")
                 .withOption(GrpcConstants.GRPC_RULE_ID_OPTION, "missing-rule"));
         assertSame(subchannel, picker.pickSubchannel(args).getSubchannel());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"hash", "random", "roundRobin"})
+    public void testPicksReadyUpstreamWhileAnotherIsDown(final String loadBalance) {
+        String selectorId = "one-down-selector";
+        String ruleId = "one-down-rule";
+        String readyUrl = "127.0.0.1:3888";
+        String downUrl = "127.0.0.1:3889";
+        LoadBalancer.Subchannel ready = readySubchannel(readyUrl);
+        LoadBalancer.Subchannel down = readySubchannel(downUrl);
+        SubChannels.setStateInfo(down, ConnectivityStateInfo.forTransientFailure(Status.UNAVAILABLE));
+        ShenyuPicker picker = new ShenyuPicker(List.of(ready, down));
+        LoadBalancer.PickSubchannelArgs args = mock(LoadBalancer.PickSubchannelArgs.class);
+        ApplicationConfigCache cache = ApplicationConfigCache.getInstance();
+        cache.cacheRuleHandle(ruleId, "{\"loadBalance\":\"" + loadBalance + "\"}");
+        cache.handlerUpstream(selectorId, List.of(
+                GrpcUpstream.builder().upstreamUrl(readyUrl).weight(50).status(true).build(),
+                GrpcUpstream.builder().upstreamUrl(downUrl).weight(50).status(true).build()));
+        try {
+            for (int i = 1; i <= 50; i++) {
+                when(args.getCallOptions()).thenReturn(CallOptions.DEFAULT
+                        .withOption(GrpcConstants.GRPC_SELECTOR_ID_OPTION, selectorId)
+                        .withOption(GrpcConstants.GRPC_RULE_ID_OPTION, ruleId)
+                        .withOption(GrpcConstants.GRPC_REMOTE_ADDRESS_OPTION, "192.0.2." + i));
+                LoadBalancer.PickResult result = picker.pickSubchannel(args);
+                assertSame(ready, result.getSubchannel(), "call " + i + " got " + result.getStatus());
+            }
+        } finally {
+            cache.removeRuleHandle(ruleId);
+            cache.handlerUpstream(selectorId, List.of());
+        }
     }
 
     private LoadBalancer.Subchannel readySubchannel(final String url) {

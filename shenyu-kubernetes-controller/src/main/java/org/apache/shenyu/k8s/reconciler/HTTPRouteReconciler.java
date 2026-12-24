@@ -31,9 +31,9 @@ import io.kubernetes.client.openapi.ApiException;
 import io.kubernetes.client.openapi.models.V1Namespace;
 import io.kubernetes.client.util.generic.dynamic.DynamicKubernetesObject;
 import org.apache.commons.collections4.CollectionUtils;
-import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.k8s.cache.GatewayRouteCache;
 import org.apache.shenyu.k8s.common.GatewayApiConstants;
+import org.apache.shenyu.k8s.common.GatewayApiOptions;
 import org.apache.shenyu.k8s.common.IngressConfiguration;
 import org.apache.shenyu.k8s.common.JsonFields;
 import org.apache.shenyu.k8s.common.ListenerSupport;
@@ -46,12 +46,12 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Reconciler for HTTPRoute resources. Every parentRef is evaluated and reported in
@@ -73,7 +73,7 @@ public class HTTPRouteReconciler implements Reconciler {
 
     private static final String GATEWAY_PREFIX = "Gateway ";
 
-    private final Map<String, Integer> statusPatchFailures = new ConcurrentHashMap<>();
+    private final StatusPatchFailureTracker statusPatchFailures = new StatusPatchFailureTracker();
 
     private final Lister<DynamicKubernetesObject> httpRouteLister;
 
@@ -91,8 +91,8 @@ public class HTTPRouteReconciler implements Reconciler {
 
     private final ApiClient apiClient;
 
-    /** The port the embedded ShenYu data plane actually listens on ({@code server.port}); route attachment is allowed only on listeners the gateway really serves. */
-    private final int servedPort;
+    /** Data-plane port and mapped listener ports; route attachment is allowed only on listeners the gateway really serves. */
+    private final GatewayApiOptions options;
 
     public HTTPRouteReconciler(final SharedIndexInformer<DynamicKubernetesObject> httpRouteInformer,
                                final SharedIndexInformer<DynamicKubernetesObject> gatewayInformer,
@@ -103,6 +103,19 @@ public class HTTPRouteReconciler implements Reconciler {
                                final ApiClient apiClient,
                                final int servedPort,
                                final RateLimitingQueue<Request> gatewayWorkQueue) {
+        this(httpRouteInformer, gatewayInformer, gatewayClassInformer, namespaceInformer, httpRouteParser,
+                shenyuCacheRepository, apiClient, GatewayApiOptions.defaults(servedPort), gatewayWorkQueue);
+    }
+
+    public HTTPRouteReconciler(final SharedIndexInformer<DynamicKubernetesObject> httpRouteInformer,
+                               final SharedIndexInformer<DynamicKubernetesObject> gatewayInformer,
+                               final SharedIndexInformer<DynamicKubernetesObject> gatewayClassInformer,
+                               final SharedIndexInformer<V1Namespace> namespaceInformer,
+                               final HttpRouteParser httpRouteParser,
+                               final ShenyuCacheRepository shenyuCacheRepository,
+                               final ApiClient apiClient,
+                               final GatewayApiOptions options,
+                               final RateLimitingQueue<Request> gatewayWorkQueue) {
         this.httpRouteLister = new Lister<>(httpRouteInformer.getIndexer());
         this.gatewayLister = new Lister<>(gatewayInformer.getIndexer());
         this.gatewayClassLister = new Lister<>(gatewayClassInformer.getIndexer());
@@ -111,7 +124,7 @@ public class HTTPRouteReconciler implements Reconciler {
         this.httpRouteParser = httpRouteParser;
         this.shenyuCacheRepository = shenyuCacheRepository;
         this.apiClient = apiClient;
-        this.servedPort = servedPort;
+        this.options = options;
     }
 
     @Override
@@ -123,7 +136,7 @@ public class HTTPRouteReconciler implements Reconciler {
         DynamicKubernetesObject httpRoute = httpRouteLister.namespace(namespace).get(routeName);
         if (Objects.isNull(httpRoute)) {
             deleteConfig(namespace, routeName);
-            statusPatchFailures.remove(routeKey(namespace, routeName));
+            statusPatchFailures.clear(routeKey(namespace, routeName));
             return new Result(false);
         }
 
@@ -152,13 +165,14 @@ public class HTTPRouteReconciler implements Reconciler {
                 deleteConfig(namespace, routeName);
             } else {
                 GatewayRouteCache cache = GatewayRouteCache.getInstance();
-                List<String> newSelectorIds = selectorIdsOf(config);
+                Map<String, List<String>> newSelectorIds = selectorIdsByPlugin(config);
                 // read the previous snapshot before putRouteSelectors overwrites it
-                List<String> oldSelectorIds = Objects.requireNonNullElse(
-                        cache.getRouteSelectors(namespace, routeName, PluginEnum.DIVIDE.getName()), List.of());
+                Map<String, List<String>> oldSelectorIds = routeSelectorIds(cache, namespace, routeName);
                 applyConfig(config, namespace, routeName);
                 deleteStaleSelectors(namespace, routeName, oldSelectorIds, newSelectorIds);
-                cache.putRouteSelectors(namespace, routeName, PluginEnum.DIVIDE.getName(), newSelectorIds);
+                for (String pluginName : GatewayApiConstants.HTTP_ROUTE_PLUGIN_NAMES) {
+                    cache.putRouteSelectors(namespace, routeName, pluginName, newSelectorIds.getOrDefault(pluginName, List.of()));
+                }
                 rebindGateways(cache, namespace, routeName, accepted);
             }
         }
@@ -171,10 +185,14 @@ public class HTTPRouteReconciler implements Reconciler {
     private Result statusPatchResult(final String namespace, final String routeName, final boolean statusPatched) {
         String key = routeKey(namespace, routeName);
         if (statusPatched) {
-            statusPatchFailures.remove(key);
+            statusPatchFailures.clear(key);
             return new Result(false);
         }
-        int failures = statusPatchFailures.merge(key, 1, Integer::sum);
+        int failures = statusPatchFailures.record(key, System.currentTimeMillis());
+        if (failures == 1 || (failures & (failures - 1)) == 0) {
+            LOG.warn("Status patch failed {} consecutive time(s) for HTTPRoute {}/{}; {} route(s) tracked for status-patch retry",
+                    failures, namespace, routeName, statusPatchFailures.size());
+        }
         long delayMillis = Math.min(STATUS_PATCH_RETRY_MAX_MILLIS,
                 STATUS_PATCH_RETRY_BASE_MILLIS << Math.min(failures - 1, STATUS_PATCH_RETRY_MAX_DOUBLINGS));
         return new Result(true, Duration.ofMillis(delayMillis));
@@ -184,12 +202,23 @@ public class HTTPRouteReconciler implements Reconciler {
         return namespace + PATH_SEPARATOR + routeName;
     }
 
-    private List<String> selectorIdsOf(final ShenyuMemoryConfig config) {
-        List<String> ids = new ArrayList<>();
+    private Map<String, List<String>> selectorIdsByPlugin(final ShenyuMemoryConfig config) {
+        Map<String, List<String>> idsByPlugin = new LinkedHashMap<>();
         for (IngressConfiguration rc : config.getRouteConfigList()) {
-            ids.add(rc.getSelectorData().getId());
+            String pluginName = rc.getSelectorData().getPluginName();
+            idsByPlugin.computeIfAbsent(pluginName, key -> new ArrayList<>()).add(rc.getSelectorData().getId());
         }
-        return ids;
+        return idsByPlugin;
+    }
+
+    private Map<String, List<String>> routeSelectorIds(final GatewayRouteCache cache, final String namespace,
+                                                       final String routeName) {
+        Map<String, List<String>> oldIds = new LinkedHashMap<>();
+        for (String pluginName : GatewayApiConstants.HTTP_ROUTE_PLUGIN_NAMES) {
+            oldIds.put(pluginName, Objects.requireNonNullElse(
+                    cache.getRouteSelectors(namespace, routeName, pluginName), List.of()));
+        }
+        return oldIds;
     }
 
     /** Union of per-parent hostname intersections; one accepting parent with no hostnames makes the route host-agnostic overall. */
@@ -305,7 +334,8 @@ public class HTTPRouteReconciler implements Reconciler {
         boolean hostnameMismatch = false;
         for (JsonObject listener : selected) {
             // Must mirror the Gateway reconciler's listener usability or status and data plane diverge.
-            if (!ListenerSupport.isSupportedProtocol(listener) || !ListenerSupport.servesPort(listener, servedPort)) {
+            if (!ListenerSupport.isSupportedProtocol(listener)
+                    || !ListenerSupport.servesPort(listener, options.getServedPort(), options.getMappedListenerPorts())) {
                 continue;
             }
             if (!ListenerSupport.allowsNamespace(listener, routeNamespace, parentNamespace, namespaceLabels(routeNamespace))
@@ -339,7 +369,7 @@ public class HTTPRouteReconciler implements Reconciler {
         }
         return ParentDecision.rejected(parentRef, parentNamespace, parentName,
                 GatewayApiConstants.REASON_UNSUPPORTED_VALUE,
-                "no listener with a supported protocol (HTTP) on a served port (serving " + servedPort + ")");
+                "no listener with a supported protocol (HTTP) on a served port (serving " + options.getServedPort() + ")");
     }
 
     private Map<String, String> namespaceLabels(final String namespace) {
@@ -378,22 +408,28 @@ public class HTTPRouteReconciler implements Reconciler {
 
     /** Delete selectors gone from the current parse; runs after the new config applies so a live interval never goes unmatched. */
     private void deleteStaleSelectors(final String namespace, final String routeName,
-                                      final List<String> oldSelectorIds, final List<String> newSelectorIds) {
-        Set<String> stale = new LinkedHashSet<>(oldSelectorIds);
-        stale.removeAll(newSelectorIds);
-        for (String selectorId : stale) {
-            shenyuCacheRepository.deleteSelectorWithRules(PluginEnum.DIVIDE.getName(), selectorId);
-            LOG.info("HTTPRoute {}/{}: removed stale divide selector {}", namespace, routeName, selectorId);
+                                      final Map<String, List<String>> oldSelectorIds,
+                                      final Map<String, List<String>> newSelectorIds) {
+        for (String pluginName : GatewayApiConstants.HTTP_ROUTE_PLUGIN_NAMES) {
+            Set<String> stale = new LinkedHashSet<>(oldSelectorIds.getOrDefault(pluginName, List.of()));
+            stale.removeAll(newSelectorIds.getOrDefault(pluginName, List.of()));
+            for (String selectorId : stale) {
+                shenyuCacheRepository.deleteSelectorWithRules(pluginName, selectorId);
+                LOG.info("HTTPRoute {}/{}: removed stale {} selector {}", namespace, routeName, pluginName, selectorId);
+            }
         }
     }
 
     private void deleteConfig(final String namespace, final String routeName) {
         GatewayRouteCache cache = GatewayRouteCache.getInstance();
-        List<String> selectorIds = cache.removeRouteSelectors(namespace, routeName, PluginEnum.DIVIDE.getName());
-        if (Objects.nonNull(selectorIds)) {
+        for (String pluginName : GatewayApiConstants.HTTP_ROUTE_PLUGIN_NAMES) {
+            List<String> selectorIds = cache.removeRouteSelectors(namespace, routeName, pluginName);
+            if (Objects.isNull(selectorIds)) {
+                continue;
+            }
             for (String selectorId : selectorIds) {
-                shenyuCacheRepository.deleteSelectorWithRules(PluginEnum.DIVIDE.getName(), selectorId);
-                LOG.info("HTTPRoute {}/{}: deleted divide selector {}", namespace, routeName, selectorId);
+                shenyuCacheRepository.deleteSelectorWithRules(pluginName, selectorId);
+                LOG.info("HTTPRoute {}/{}: deleted {} selector {}", namespace, routeName, pluginName, selectorId);
             }
         }
         Set<String> affectedGateways = gatewaysForRoute(cache, namespace, routeName);
