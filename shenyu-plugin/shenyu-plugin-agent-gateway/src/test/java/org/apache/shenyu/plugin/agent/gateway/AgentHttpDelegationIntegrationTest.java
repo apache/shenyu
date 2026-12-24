@@ -513,7 +513,7 @@ class AgentHttpDelegationIntegrationTest {
 
         private JsonObject verify(final ServerHttpRequest request) throws GeneralSecurityException {
             List<String> auth = request.getHeaders().getOrEmpty(HttpHeaders.AUTHORIZATION);
-            if (auth.size() != 1 || !auth.get(0).startsWith("Bearer ") || request.getHeaders().containsKey("X-Tenant")) {
+            if (auth.size() != 1 || !auth.get(0).startsWith("Bearer ") || request.getHeaders().containsHeader("X-Tenant")) {
                 throw new GeneralSecurityException();
             }
             String[] parts = auth.get(0).substring(7).split("\\.", -1);

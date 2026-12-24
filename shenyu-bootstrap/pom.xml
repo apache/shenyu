@@ -311,6 +311,10 @@
             <version>${nacos-discovery.version}</version>
             <exclusions>
                 <exclusion>
+                    <groupId>com.alibaba.nacos</groupId>
+                    <artifactId>nacos-client</artifactId>
+                </exclusion>
+                <exclusion>
                     <groupId>org.springframework.cloud</groupId>
                     <artifactId>spring-cloud-loadbalancer</artifactId>
                 </exclusion>

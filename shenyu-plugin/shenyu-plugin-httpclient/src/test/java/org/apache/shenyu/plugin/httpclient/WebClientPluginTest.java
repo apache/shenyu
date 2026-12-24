@@ -285,7 +285,7 @@ public final class WebClientPluginTest {
         assertEquals(expected, captor.getValue().headers().get("X-Duplicate"));
         assertEquals(expected, exchange.getResponse().getHeaders().get("X-Duplicate"));
         assertEquals(List.of("first", "last", "last"), exchange.getRequest().getHeaders().get("X-Duplicate"));
-        assertFalse(captor.getValue().headers().containsKey(HttpHeaders.HOST));
+        assertFalse(captor.getValue().headers().containsHeader(HttpHeaders.HOST));
         assertEquals("preserved", exchange.getResponse().getHeaders().getFirst("X-Gateway"));
     }
 
@@ -304,7 +304,7 @@ public final class WebClientPluginTest {
                 .expectNextCount(1).verifyComplete();
         assertEquals(List.of("rewritten"), captor.getValue().headers().get("X-Mode"));
         assertEquals(List.of("added"), captor.getValue().headers().get("X-Added"));
-        assertFalse(captor.getValue().headers().containsKey("X-Remove"));
+        assertFalse(captor.getValue().headers().containsHeader("X-Remove"));
         assertEquals(List.of("original"), exchange.getRequest().getHeaders().get("X-Mode"));
     }
 

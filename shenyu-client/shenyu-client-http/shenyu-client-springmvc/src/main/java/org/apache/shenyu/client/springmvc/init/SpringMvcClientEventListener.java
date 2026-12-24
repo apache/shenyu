@@ -17,12 +17,13 @@
 
 package org.apache.shenyu.client.springmvc.init;
 
-import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.client.core.client.AbstractContextRefreshedEventListener;
 import org.apache.shenyu.client.core.constant.ShenyuClientConstants;
+import org.apache.shenyu.client.core.register.registrar.HttpApiDocRegistrar;
 import org.apache.shenyu.client.core.utils.PortUtils;
 import org.apache.shenyu.client.springmvc.annotation.ShenyuSpringMvcClient;
+import org.apache.shenyu.client.springmvc.annotation.SpringMvcPaths;
 import org.apache.shenyu.common.enums.ApiHttpMethodEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
@@ -38,19 +39,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationContext;
 import org.springframework.core.annotation.AnnotatedElementUtils;
-import org.springframework.core.annotation.AnnotationUtils;
 import org.springframework.core.env.Environment;
 import org.springframework.lang.NonNull;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Controller;
 import org.springframework.util.ReflectionUtils;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -59,7 +57,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  * The type Shenyu spring mvc client event listener.
@@ -68,7 +65,6 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
 
     private static final Logger LOG = LoggerFactory.getLogger(SpringMvcClientEventListener.class);
 
-    private final List<Class<? extends Annotation>> mappingAnnotation = new ArrayList<>(3);
 
     private final Boolean isFull;
 
@@ -95,8 +91,6 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
         this.protocol = props.getProperty(ShenyuClientConstants.PROTOCOL, ShenyuClientConstants.HTTP);
         this.addPrefixed = Boolean.parseBoolean(props.getProperty(ShenyuClientConstants.ADD_PREFIXED,
                 Boolean.FALSE.toString()));
-        mappingAnnotation.add(ShenyuSpringMvcClient.class);
-        mappingAnnotation.add(RequestMapping.class);
     }
 
     @Override
@@ -105,12 +99,7 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
         String produce = requestMapping.produces().length == 0 ? ShenyuClientConstants.MEDIA_TYPE_ALL_VALUE : String.join(",", requestMapping.produces());
         String consume = requestMapping.consumes().length == 0 ? ShenyuClientConstants.MEDIA_TYPE_ALL_VALUE : String.join(",", requestMapping.consumes());
         String[] values = requestMapping.value();
-        RequestMethod[] requestMethods = requestMapping.method();
-        if (requestMethods.length == 0) {
-            requestMethods = RequestMethod.values();
-        }
-        List<ApiHttpMethodEnum> collect = Stream.of(requestMethods).map(item -> ApiHttpMethodEnum.of(item.name())).collect(Collectors.toList());
-        ApiHttpMethodEnum[] apiHttpMethodEnums = collect.toArray(new ApiHttpMethodEnum[]{});
+        ApiHttpMethodEnum[] apiHttpMethodEnums = HttpApiDocRegistrar.resolveHttpMethods(requestMapping).toArray(new ApiHttpMethodEnum[0]);
         String version = "v0.01";
         return Sextet.with(values, consume, produce, apiHttpMethodEnums, RpcTypeEnum.HTTP, version);
     }
@@ -195,24 +184,10 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
     @Override
     protected List<String> buildApiSuperPaths(final Class<?> clazz, @Nullable final ShenyuSpringMvcClient beanShenyuClient) {
         final String rootPath = buildRootPath();
-        if (Objects.nonNull(beanShenyuClient) && ArrayUtils.isNotEmpty(beanShenyuClient.path())) {
-            List<String> paths = Arrays.stream(beanShenyuClient.path())
-                    .filter(StringUtils::isNotBlank)
-                    .map(p -> formatPath(String.format("%s/%s", rootPath, p)))
-                    .collect(Collectors.toList());
-            if (!paths.isEmpty()) {
-                return paths;
-            }
-        }
-        RequestMapping requestMapping = AnnotationUtils.findAnnotation(clazz, RequestMapping.class);
-        if (Objects.nonNull(requestMapping) && ArrayUtils.isNotEmpty(requestMapping.path())) {
-            List<String> paths = Arrays.stream(requestMapping.path())
-                    .filter(StringUtils::isNotBlank)
-                    .map(p -> formatPath(String.format("%s/%s", rootPath, p)))
-                    .collect(Collectors.toList());
-            if (!paths.isEmpty()) {
-                return paths;
-            }
+        RequestMapping mapping = AnnotatedElementUtils.findMergedAnnotation(clazz, RequestMapping.class);
+        List<String> paths = SpringMvcPaths.resolve(beanShenyuClient, mapping);
+        if (!paths.isEmpty()) {
+            return paths.stream().map(path -> formatPath(String.format("%s/%s", rootPath, path))).collect(Collectors.toList());
         }
         return Collections.singletonList(formatPath(rootPath));
     }
@@ -272,16 +247,7 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
      */
     protected List<String> buildApiPaths(final Method method, final String superPath,
                                          @NonNull final ShenyuSpringMvcClient methodShenyuClient) {
-        final String contextPath = getContextPath();
-        final List<String> annotationPaths = distinctNonBlank(methodShenyuClient.path());
-        if (!annotationPaths.isEmpty()) {
-            return joinAll(contextPath, superPath, annotationPaths);
-        }
-        final List<String> nativePaths = getPathListByMethod(method);
-        if (!nativePaths.isEmpty()) {
-            return joinAll(contextPath, superPath, nativePaths);
-        }
-        return Collections.singletonList(pathJoin(contextPath, superPath));
+        return resolvePaths(method, superPath, methodShenyuClient);
     }
 
     String buildApiPathFromRequestMapping(final Method method, final String superPath) {
@@ -296,8 +262,12 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
      * @return all effective api paths, never empty
      */
     protected List<String> buildApiPathsFromRequestMapping(final Method method, final String superPath) {
+        return resolvePaths(method, superPath, null);
+    }
+
+    private List<String> resolvePaths(final Method method, final String superPath, @Nullable final ShenyuSpringMvcClient client) {
         final String contextPath = getContextPath();
-        final List<String> nativePaths = getPathListByMethod(method);
+        final List<String> nativePaths = SpringMvcPaths.resolve(client, AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class));
         if (!nativePaths.isEmpty()) {
             return joinAll(contextPath, superPath, nativePaths);
         }
@@ -312,40 +282,6 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
 
     private String formatPath(final String path) {
         return path.replaceAll("/+", "/").replaceFirst("/$", "");
-    }
-
-    private List<String> getPathListByMethod(@NonNull final Method method) {
-        for (Class<? extends Annotation> mapping : mappingAnnotation) {
-            final List<String> paths = getPathListByAnnotation(AnnotatedElementUtils.findMergedAnnotation(method, mapping));
-            if (!paths.isEmpty()) {
-                return paths;
-            }
-        }
-        return Collections.emptyList();
-    }
-
-    private List<String> getPathListByAnnotation(@Nullable final Annotation annotation) {
-        if (Objects.isNull(annotation)) {
-            return Collections.emptyList();
-        }
-        final Object value = AnnotationUtils.getValue(annotation, "value");
-        if (value instanceof String && StringUtils.isNotBlank((String) value)) {
-            return Collections.singletonList((String) value);
-        }
-        if (value instanceof String[]) {
-            return distinctNonBlank((String[]) value);
-        }
-        return Collections.emptyList();
-    }
-
-    private List<String> distinctNonBlank(final String[] paths) {
-        if (ArrayUtils.isEmpty(paths)) {
-            return Collections.emptyList();
-        }
-        return Arrays.stream(paths)
-                .filter(StringUtils::isNotBlank)
-                .distinct()
-                .collect(Collectors.toList());
     }
 
     @Override

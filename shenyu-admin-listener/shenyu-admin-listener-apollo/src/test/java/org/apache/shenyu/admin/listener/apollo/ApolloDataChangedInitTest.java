@@ -24,7 +24,7 @@ import org.apache.shenyu.common.constant.DefaultNodeConstants;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
@@ -40,10 +40,10 @@ import static org.mockito.Mockito.when;
 @ExtendWith(SpringExtension.class)
 public class ApolloDataChangedInitTest {
 
-    @MockBean
+    @MockitoBean
     private ApolloClient apolloClient;
 
-    @MockBean
+    @MockitoBean
     private ApolloDataChangedInit apolloDataChangedInit;
 
     /**

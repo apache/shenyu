@@ -84,7 +84,7 @@ public class AiRequestTransformerTemplate {
      */
     private JsonNode headersToJson(final HttpHeaders headers) {
         ObjectNode headersNode = objectMapper.createObjectNode();
-        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+        for (Map.Entry<String, List<String>> entry : headers.headerSet()) {
             String joinedValues = String.join(",", entry.getValue());
             headersNode.put(entry.getKey(), joinedValues);
         }

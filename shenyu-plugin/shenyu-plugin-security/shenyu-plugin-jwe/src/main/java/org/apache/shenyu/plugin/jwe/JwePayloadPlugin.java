@@ -128,7 +128,7 @@ public final class JwePayloadPlugin extends AbstractShenyuPlugin {
     }
 
     private static boolean mediaMatches(final HttpHeaders headers, final MediaType expected) {
-        if (headers.containsKey(HttpHeaders.CONTENT_ENCODING) || headers.getOrEmpty(HttpHeaders.CONTENT_TYPE).size() != 1) {
+        if (headers.containsHeader(HttpHeaders.CONTENT_ENCODING) || headers.getOrEmpty(HttpHeaders.CONTENT_TYPE).size() != 1) {
             return false;
         }
         try {

@@ -188,10 +188,10 @@ class CacheResponseReplayTest {
         StepVerifier.create(execute(hit, chain)).verifyComplete();
 
         assertEquals(1, calls.get());
-        assertFalse(hit.getResponse().getHeaders().containsKey(HttpHeaders.CONNECTION));
-        assertFalse(hit.getResponse().getHeaders().containsKey("Keep-Alive"));
-        assertFalse(hit.getResponse().getHeaders().containsKey("X-Hop"));
-        assertFalse(hit.getResponse().getHeaders().containsKey(HttpHeaders.TRANSFER_ENCODING));
+        assertFalse(hit.getResponse().getHeaders().containsHeader(HttpHeaders.CONNECTION));
+        assertFalse(hit.getResponse().getHeaders().containsHeader("Keep-Alive"));
+        assertFalse(hit.getResponse().getHeaders().containsHeader("X-Hop"));
+        assertFalse(hit.getResponse().getHeaders().containsHeader(HttpHeaders.TRANSFER_ENCODING));
         assertEquals(4, hit.getResponse().getHeaders().getContentLength());
     }
 

@@ -113,6 +113,7 @@ jobs:
       - name: Build with Maven
         shell: bash
         run: |
+          bash .github/scripts/install-apollo.sh
           ./mvnw -B -T 1C clean install -Dmaven.javadoc.skip=true -Dmaven.test.skip=true
 
       - name: Build integrated tests

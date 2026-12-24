@@ -17,7 +17,6 @@
 
 package org.apache.shenyu.client.springmvc.register;
 
-import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.client.core.disruptor.ShenyuClientRegisterEventPublisher;
 import org.apache.shenyu.client.core.register.ApiBean;
@@ -26,6 +25,7 @@ import org.apache.shenyu.client.core.register.matcher.AnnotatedApiDefinitionMatc
 import org.apache.shenyu.client.core.register.matcher.Matcher;
 import org.apache.shenyu.client.core.register.registrar.AbstractApiMetaRegistrar;
 import org.apache.shenyu.client.springmvc.annotation.ShenyuSpringMvcClient;
+import org.apache.shenyu.client.springmvc.annotation.SpringMvcPaths;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.common.utils.PathUtils;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
@@ -33,13 +33,11 @@ import org.springframework.core.annotation.AnnotationUtils;
 import org.springframework.web.bind.annotation.RequestMapping;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 public class SpringMvcApiMetaRegister extends AbstractApiMetaRegistrar {
 
@@ -73,13 +71,13 @@ public class SpringMvcApiMetaRegister extends AbstractApiMetaRegistrar {
 
         ShenyuSpringMvcClient annotation = apiBean.getAnnotation(ShenyuSpringMvcClient.class);
 
-        return Objects.nonNull(annotation) && isWildcard(annotation);
+        return Objects.nonNull(annotation) && isWildcard(apiBean, annotation);
     }
 
     @Override
     protected List<MetaDataRegisterDTO> preParseList(final ApiBean apiBean) {
         ShenyuSpringMvcClient annotation = apiBean.getAnnotation(ShenyuSpringMvcClient.class);
-        List<String> beanPaths = distinctNonBlank(annotation.path());
+        List<String> beanPaths = SpringMvcPaths.resolve(annotation, apiBean.getAnnotation(RequestMapping.class));
         if (beanPaths.isEmpty()) {
             beanPaths = Collections.singletonList(StringUtils.EMPTY);
         }
@@ -104,7 +102,7 @@ public class SpringMvcApiMetaRegister extends AbstractApiMetaRegistrar {
     private MetaDataRegisterDTO preParse(final ApiBean apiBean, final String namespaceId) {
 
         ShenyuSpringMvcClient annotation = apiBean.getAnnotation(ShenyuSpringMvcClient.class);
-        List<String> beanPaths = distinctNonBlank(annotation.path());
+        List<String> beanPaths = SpringMvcPaths.resolve(annotation, apiBean.getAnnotation(RequestMapping.class));
         String apiPath = PathUtils.pathJoin(clientRegisterConfig.getContextPath(),
                 beanPaths.isEmpty() ? StringUtils.EMPTY : beanPaths.get(0));
 
@@ -136,7 +134,7 @@ public class SpringMvcApiMetaRegister extends AbstractApiMetaRegistrar {
     protected Boolean match(final ApiBean apiBean) {
         ShenyuSpringMvcClient annotation = apiBean.getAnnotation(ShenyuSpringMvcClient.class);
         if (Objects.nonNull(annotation)) {
-            return !isWildcard(annotation);
+            return !isWildcard(apiBean, annotation);
         }
         return true;
     }
@@ -200,61 +198,18 @@ public class SpringMvcApiMetaRegister extends AbstractApiMetaRegistrar {
         return result;
     }
 
-    /**
-     * Resolves every effective class-level path alias, honouring an explicit {@link ShenyuSpringMvcClient}
-     * override first and falling back to the native {@link RequestMapping} array so that no alias is truncated.
-     */
-    private List<String> resolveBeanPaths(final ApiBean.ApiDefinition apiDefinition,
-                                          final ShenyuSpringMvcClient classAnnotation) {
-        if (Objects.nonNull(classAnnotation)) {
-            List<String> paths = distinctNonBlank(classAnnotation.path());
-            if (!paths.isEmpty()) {
-                return paths;
-            }
-        }
-        RequestMapping requestMapping = apiDefinition.getApiBean().getAnnotation(RequestMapping.class);
-        if (Objects.nonNull(requestMapping)) {
-            List<String> paths = distinctNonBlank(requestMapping.path());
-            if (!paths.isEmpty()) {
-                return paths;
-            }
-        }
-        return Collections.singletonList(StringUtils.defaultString(apiDefinition.getBeanPath()));
+    private List<String> resolveBeanPaths(final ApiBean.ApiDefinition definition, final ShenyuSpringMvcClient client) {
+        List<String> paths = SpringMvcPaths.resolve(client, definition.getApiBean().getAnnotation(RequestMapping.class));
+        return paths.isEmpty() ? Collections.singletonList(StringUtils.defaultString(definition.getBeanPath())) : paths;
     }
 
-    /**
-     * Resolves every effective method-level path alias, honouring an explicit {@link ShenyuSpringMvcClient}
-     * override first and falling back to the native {@link RequestMapping} array so that no alias is truncated.
-     */
-    private List<String> resolveMethodPaths(final ApiBean.ApiDefinition apiDefinition,
-                                            final ShenyuSpringMvcClient methodAnnotation) {
-        if (Objects.nonNull(methodAnnotation)) {
-            List<String> paths = distinctNonBlank(methodAnnotation.path());
-            if (!paths.isEmpty()) {
-                return paths;
-            }
-        }
-        RequestMapping requestMapping = apiDefinition.getAnnotation(RequestMapping.class);
-        if (Objects.nonNull(requestMapping)) {
-            List<String> paths = distinctNonBlank(requestMapping.path());
-            if (!paths.isEmpty()) {
-                return paths;
-            }
-        }
-        return Collections.singletonList(StringUtils.defaultString(apiDefinition.getMethodPath()));
+    private List<String> resolveMethodPaths(final ApiBean.ApiDefinition definition, final ShenyuSpringMvcClient client) {
+        List<String> paths = SpringMvcPaths.resolve(client, definition.getAnnotation(RequestMapping.class));
+        return paths.isEmpty() ? Collections.singletonList(StringUtils.defaultString(definition.getMethodPath())) : paths;
     }
 
-    private boolean isWildcard(final ShenyuSpringMvcClient annotation) {
-        return ArrayUtils.isNotEmpty(annotation.path()) && annotation.path()[0].endsWith("/**");
-    }
-
-    private List<String> distinctNonBlank(final String[] paths) {
-        if (ArrayUtils.isEmpty(paths)) {
-            return Collections.emptyList();
-        }
-        return Arrays.stream(paths)
-                .filter(StringUtils::isNotBlank)
-                .distinct()
-                .collect(Collectors.toList());
+    private boolean isWildcard(final ApiBean apiBean, final ShenyuSpringMvcClient annotation) {
+        List<String> paths = SpringMvcPaths.resolve(annotation, apiBean.getAnnotation(RequestMapping.class));
+        return !paths.isEmpty() && paths.get(0).endsWith("/**");
     }
 }

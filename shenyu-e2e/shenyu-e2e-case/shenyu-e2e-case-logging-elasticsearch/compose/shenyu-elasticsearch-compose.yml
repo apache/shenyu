@@ -18,18 +18,13 @@ version: '3.9'
 services:
   shenyu-elasticsearch:
     container_name: shenyu-elasticsearch
-    image: elasticsearch:8.2.3
+    image: elasticsearch:9.5.7
     restart: always
     environment:
       # Single-node, security disabled: disposable and credential-free for E2E.
       - discovery.type=single-node
       - xpack.security.enabled=false
-      # The bundled JDK in 8.2.3 can fail in the option parser before Elasticsearch
-      # starts when cgroup v2 has no memory controller (JDK-8287073). JDK_JAVA_OPTIONS
-      # applies to every Java process, unlike ES_JAVA_OPTS which only reaches the
-      # Elasticsearch JVM.
       - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
-      - "JDK_JAVA_OPTIONS=-XX:-UseContainerSupport"
     ports:
       - "39200:9200"
     healthcheck:

@@ -50,10 +50,10 @@ public final class ResponseCachePolicy {
 
     public static boolean requiresOrigin(final ServerHttpRequest request) {
         if (!HttpMethod.GET.equals(request.getMethod()) || request.getHeaders().getContentLength() > 0
-                || request.getHeaders().containsKey(HttpHeaders.TRANSFER_ENCODING)) {
+                || request.getHeaders().containsHeader(HttpHeaders.TRANSFER_ENCODING)) {
             return true;
         }
-        return ORIGIN_REQUEST_HEADERS.stream().anyMatch(request.getHeaders()::containsKey);
+        return ORIGIN_REQUEST_HEADERS.stream().anyMatch(request.getHeaders()::containsHeader);
     }
 
     public static boolean isResponsePlugin(final String name) {

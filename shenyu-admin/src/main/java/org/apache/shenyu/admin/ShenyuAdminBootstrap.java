@@ -19,12 +19,11 @@ package org.apache.shenyu.admin;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
-import org.springframework.boot.autoconfigure.ldap.LdapAutoConfiguration;
 
 /**
  * shenyu admin startShenyuAdminBootstrap.
  */
-@SpringBootApplication(exclude = {LdapAutoConfiguration.class})
+@SpringBootApplication(excludeName = "org.springframework.boot.ldap.autoconfigure.LdapAutoConfiguration")
 public class ShenyuAdminBootstrap {
 
     /**

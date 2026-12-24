@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.service;
 
 import com.github.pagehelper.Page;
 import com.github.pagehelper.PageInfo;
+import com.github.pagehelper.page.PageMethod;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import com.google.gson.JsonObject;
@@ -62,6 +63,7 @@ import org.apache.shenyu.admin.validation.validator.DivideProfileValidator;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shiro.authz.UnauthorizedException;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -154,6 +156,12 @@ public final class RuleServiceTest {
         when(dataPermissionMapper.listByUserId("1")).thenReturn(Collections.singletonList(DataPermissionDO.buildPermissionDO(new DataPermissionDTO())));
         ruleService = new RuleServiceImpl(ruleMapper, ruleConditionMapper, selectorMapper, pluginMapper, ruleEventPublisher, shenyuDictMapper,
                 agentGatewayImportMapper, dataPermissionChecker, pluginDataPermissionChecker, mock(DivideProfileValidator.class));
+    }
+
+    @AfterEach
+    public void clearPage() {
+        // The mocked mapper bypasses the MyBatis interceptor that normally clears the page.
+        PageMethod.clearPage();
     }
 
     @Test

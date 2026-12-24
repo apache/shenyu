@@ -222,8 +222,8 @@ public class DefaultJwtConvertStrategyTest {
                 .convert(defaultJwtConvertStrategy.parseHandleJson(handleJson), spoofed, jwtBody)
                 .getRequest().getHeaders();
 
-        assertFalse(headers.containsKey("X-Tenant"));
-        assertFalse(headers.containsKey("X-Nested"));
+        assertFalse(headers.containsHeader("X-Tenant"));
+        assertFalse(headers.containsHeader("X-Nested"));
     }
 
     @Test
@@ -241,8 +241,8 @@ public class DefaultJwtConvertStrategyTest {
                 .convert(defaultJwtConvertStrategy.parseHandleJson(handleJson), spoofed, body)
                 .getRequest().getHeaders();
 
-        assertFalse(headers.containsKey("X-User-Id"));
-        assertFalse(headers.containsKey("X-Deep"));
+        assertFalse(headers.containsHeader("X-User-Id"));
+        assertFalse(headers.containsHeader("X-Deep"));
     }
 
     @Test
@@ -282,8 +282,8 @@ public class DefaultJwtConvertStrategyTest {
                 .convert(defaultJwtConvertStrategy.parseHandleJson(handleJson), spoofed, body)
                 .getRequest().getHeaders();
 
-        assertFalse(headers.containsKey("X-Tenant"));
-        assertFalse(headers.containsKey("X-Nested"));
+        assertFalse(headers.containsHeader("X-Tenant"));
+        assertFalse(headers.containsHeader("X-Nested"));
     }
 
 }

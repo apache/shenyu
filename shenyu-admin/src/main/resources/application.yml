@@ -28,10 +28,10 @@ spring:
     enabled: true
     prefix: classpath:/static/
     suffix: .html
-  mvc:
-    pathmatch:
-      matching-strategy: ant_path_matcher
-  jackson:
+  http:
+    converters:
+      preferred-json-mapper: jackson2
+  jackson2:
     time-zone: GMT+8 # GMT , Asia/Shanghai
   messages:
     basename: message/i18n

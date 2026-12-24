@@ -74,7 +74,6 @@ import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.common.utils.ListUtil;
 import org.apache.shenyu.common.utils.UUIDUtils;
 import org.springframework.context.event.EventListener;
-import org.springframework.data.util.CastUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -163,7 +162,7 @@ public class RuleServiceImpl implements RuleService {
         }
 
         PageHelper.startPage(pageCondition.getPageNum(), pageCondition.getPageSize());
-        final Page<RuleDO> doList = CastUtils.cast(ruleMapper.selectByCondition(condition));
+        final Page<RuleDO> doList = (Page<RuleDO>) ruleMapper.selectByCondition(condition);
         PageInfo<RuleVO> doPageInfo = doList.toPageInfo(RuleVO::buildRuleVO);
         for (RuleVO rule : doPageInfo.getList()) {
             rule.setMatchModeName(MatchModeEnum.getMatchModeByCode(rule.getMatchMode()));

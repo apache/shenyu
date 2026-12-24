@@ -349,12 +349,12 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
             return Mono.just(exchange);
         }
         HttpHeaders originalHeaders = exchange.getRequest().getHeaders();
-        if (Objects.isNull(newHeaders.getContentType()) && originalHeaders.containsKey(HttpHeaders.CONTENT_TYPE)) {
+        if (Objects.isNull(newHeaders.getContentType()) && originalHeaders.containsHeader(HttpHeaders.CONTENT_TYPE)) {
             newHeaders.put(HttpHeaders.CONTENT_TYPE, originalHeaders.get(HttpHeaders.CONTENT_TYPE));
         }
         // Keep the replayed body's framing until replaceBody supplies the framing for a rewritten body.
         for (String name : List.of(HttpHeaders.CONTENT_LENGTH, HttpHeaders.TRANSFER_ENCODING)) {
-            if (originalHeaders.containsKey(name)) {
+            if (originalHeaders.containsHeader(name)) {
                 newHeaders.put(name, originalHeaders.get(name));
             } else {
                 newHeaders.remove(name);

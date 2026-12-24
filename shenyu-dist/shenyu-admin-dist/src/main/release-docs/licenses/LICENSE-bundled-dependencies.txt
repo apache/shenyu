@@ -84,10 +84,10 @@ Copyright (c) 2018 Oracle and/or its affiliates. All rights reserved.
 
 ========================================================================
 Bundled resources:
-  aopalliance-repackaged-3.0.6.jar / META-INF/LICENSE.md
-  hk2-api-3.0.6.jar / META-INF/LICENSE.md
-  hk2-locator-3.0.6.jar / META-INF/LICENSE.md
-  hk2-utils-3.0.6.jar / META-INF/LICENSE.md
+  aopalliance-repackaged-4.0.3.jar / META-INF/LICENSE.md
+  hk2-api-4.0.3.jar / META-INF/LICENSE.md
+  hk2-locator-4.0.3.jar / META-INF/LICENSE.md
+  hk2-utils-4.0.3.jar / META-INF/LICENSE.md
 ========================================================================
 
 # Eclipse Public License - v 2.0
@@ -730,7 +730,7 @@ Bundled resources:
 
 ========================================================================
 Bundled resources:
-  aspectjweaver-1.9.25.1.jar / LICENSE-AspectJ.adoc
+  aspectjweaver-1.9.27.jar / LICENSE-AspectJ.adoc
 ========================================================================
 
 SPDX-License-Identifier: EPL-2.0 AND BSD-3-Clause AND Apache-1.1
@@ -877,7 +877,7 @@ THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
 Bundled resources:
-  aspectjweaver-1.9.25.1.jar / licenses/LICENSE-Apache-1.1.txt
+  aspectjweaver-1.9.27.jar / licenses/LICENSE-Apache-1.1.txt
 ========================================================================
 
 /* ====================================================================
@@ -936,7 +936,7 @@ Bundled resources:
 
 ========================================================================
 Bundled resources:
-  aspectjweaver-1.9.25.1.jar / licenses/LICENSE-BSD-3-CLAUSE.txt
+  aspectjweaver-1.9.27.jar / licenses/LICENSE-BSD-3-CLAUSE.txt
 ========================================================================
 
 ASM: a very small and fast Java bytecode manipulation framework
@@ -969,7 +969,7 @@ THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
 Bundled resources:
-  aspectjweaver-1.9.25.1.jar / licenses/LICENSE-EPL-2.0.txt
+  aspectjweaver-1.9.27.jar / licenses/LICENSE-EPL-2.0.txt
 ========================================================================
 
 Eclipse Public License - v 2.0
@@ -1252,73 +1252,80 @@ version(s), and exceptions or additional permissions here}."
 
 ========================================================================
 Bundled resources:
-  attoparser-2.0.7.RELEASE.jar / META-INF/LICENSE.txt
+  attoparser-2.0.10.RELEASE.jar / META-INF/LICENSE.txt
   audience-annotations-0.12.0.jar / META-INF/LICENSE
   caffeine-2.9.3.jar / META-INF/LICENSE
-  commons-codec-1.18.0.jar / META-INF/LICENSE.txt
   commons-collections-3.2.2.jar / META-INF/LICENSE.txt
   commons-collections4-4.4.jar / META-INF/LICENSE.txt
   commons-configuration-1.10.jar / META-INF/LICENSE.txt
   commons-jxpath-1.3.jar / META-INF/LICENSE.txt
   commons-lang-2.6.jar / META-INF/LICENSE.txt
-  commons-logging-1.2.jar / META-INF/LICENSE.txt
   curator-client-5.7.0.jar / META-INF/LICENSE
   curator-framework-5.7.0.jar / META-INF/LICENSE
   curator-recipes-5.7.0.jar / META-INF/LICENSE
   failureaccess-1.0.3.jar / META-INF/LICENSE
+  grpc-netty-shaded-1.84.1.jar / META-INF/LICENSE.txt
+  grpc-netty-shaded-1.84.1.jar / META-INF/license/LICENSE.mvn-wrapper.txt
+  grpc-netty-shaded-1.84.1.jar / META-INF/license/LICENSE.tomcat-native.txt
   guava-33.7.2-jre.jar / META-INF/LICENSE
+  hibernate-validator-9.1.6.Final.jar / META-INF/license.txt
   httpasyncclient-4.1.5.jar / META-INF/LICENSE
   httpclient-4.5.14.jar / META-INF/LICENSE
   httpcore-4.4.16.jar / META-INF/LICENSE
   httpcore-nio-4.4.16.jar / META-INF/LICENSE
   jackson-annotations-2.21.jar / META-INF/LICENSE
-  jackson-core-2.21.7.jar / META-INF/LICENSE
-  jackson-databind-2.21.7.jar / META-INF/LICENSE
+  jackson-core-2.21.9.jar / META-INF/LICENSE
+  jackson-core-3.1.9.jar / META-INF/LICENSE
+  jackson-databind-2.21.9.jar / META-INF/LICENSE
+  jackson-databind-3.1.9.jar / META-INF/LICENSE
   jakarta.inject-api-2.0.1.jar / META-INF/LICENSE.txt
   joda-time-2.3.jar / META-INF/LICENSE.txt
   log4j-api-2.25.5.jar / META-INF/LICENSE
   log4j-to-slf4j-2.25.5.jar / META-INF/LICENSE
-  nacos-client-2.2.4.jar / META-INF/LICENSE.txt
-  nacos-client-2.2.4.jar / META-INF/license/LICENSE.mvn-wrapper.txt
-  nacos-client-2.2.4.jar / META-INF/license/LICENSE.tomcat-native.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-linux-aarch_64.jar / META-INF/LICENSE.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-linux-aarch_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-linux-aarch_64.jar / META-INF/license/LICENSE.tomcat-native.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-linux-x86_64.jar / META-INF/LICENSE.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-linux-x86_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-linux-x86_64.jar / META-INF/license/LICENSE.tomcat-native.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-osx-aarch_64.jar / META-INF/LICENSE.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-osx-aarch_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-osx-aarch_64.jar / META-INF/license/LICENSE.tomcat-native.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-osx-x86_64.jar / META-INF/LICENSE.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-osx-x86_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-osx-x86_64.jar / META-INF/license/LICENSE.tomcat-native.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-windows-x86_64.jar / META-INF/LICENSE.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-windows-x86_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-windows-x86_64.jar / META-INF/license/LICENSE.tomcat-native.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-aarch_64.jar / META-INF/LICENSE.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-aarch_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-aarch_64.jar / META-INF/license/LICENSE.tomcat-native.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-x86_64.jar / META-INF/LICENSE.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-x86_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-x86_64.jar / META-INF/license/LICENSE.tomcat-native.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-aarch_64.jar / META-INF/LICENSE.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-aarch_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-aarch_64.jar / META-INF/license/LICENSE.tomcat-native.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-x86_64.jar / META-INF/LICENSE.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-x86_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-x86_64.jar / META-INF/license/LICENSE.tomcat-native.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-windows-x86_64.jar / META-INF/LICENSE.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-windows-x86_64.jar / META-INF/license/LICENSE.mvn-wrapper.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-windows-x86_64.jar / META-INF/license/LICENSE.tomcat-native.txt
   objenesis-3.3.jar / META-INF/LICENSE
-  shiro-cache-2.2.1.jar / META-INF/LICENSE
-  shiro-config-core-2.2.1.jar / META-INF/LICENSE
-  shiro-config-ogdl-2.2.1.jar / META-INF/LICENSE
-  shiro-core-2.2.1-jakarta.jar / META-INF/LICENSE
-  shiro-crypto-cipher-2.2.1.jar / META-INF/LICENSE
-  shiro-crypto-core-2.2.1.jar / META-INF/LICENSE
-  shiro-crypto-hash-2.2.1.jar / META-INF/LICENSE
-  shiro-event-2.2.1.jar / META-INF/LICENSE
-  shiro-hashes-argon2-2.2.1.jar / META-INF/LICENSE
-  shiro-hashes-bcrypt-2.2.1.jar / META-INF/LICENSE
-  shiro-lang-2.2.1.jar / META-INF/LICENSE
-  shiro-spring-2.2.1-jakarta.jar / META-INF/LICENSE
-  shiro-spring-boot-starter-2.2.1-jakarta.jar / META-INF/LICENSE
-  shiro-spring-boot-web-starter-2.2.1-jakarta.jar / META-INF/LICENSE
-  shiro-web-2.2.1-jakarta.jar / META-INF/LICENSE
-  springdoc-openapi-starter-common-2.8.17.jar / META-INF/LICENSE
-  springdoc-openapi-starter-webmvc-api-2.8.17.jar / META-INF/LICENSE
-  springdoc-openapi-starter-webmvc-ui-2.8.17.jar / META-INF/LICENSE
-  thymeleaf-spring6-3.1.5.RELEASE.jar / META-INF/LICENSE.txt
-  tomcat-embed-el-10.1.61.jar / META-INF/LICENSE
-  tomcat-embed-websocket-10.1.61.jar / META-INF/LICENSE
-  unbescape-1.1.6.RELEASE.jar / META-INF/LICENSE.txt
+  prometheus-metrics-config-1.10.0.jar / META-INF/LICENSE
+  prometheus-metrics-core-1.10.0.jar / META-INF/LICENSE
+  prometheus-metrics-exposition-formats-1.10.0.jar / META-INF/LICENSE
+  prometheus-metrics-exposition-textformats-1.10.0.jar / META-INF/LICENSE
+  prometheus-metrics-model-1.10.0.jar / META-INF/LICENSE
+  prometheus-metrics-tracer-common-1.10.0.jar / META-INF/LICENSE
+  shiro-cache-3.0.2.jar / META-INF/LICENSE
+  shiro-config-core-3.0.2.jar / META-INF/LICENSE
+  shiro-config-ogdl-3.0.2.jar / META-INF/LICENSE
+  shiro-core-3.0.2.jar / META-INF/LICENSE
+  shiro-crypto-cipher-3.0.2.jar / META-INF/LICENSE
+  shiro-crypto-core-3.0.2.jar / META-INF/LICENSE
+  shiro-crypto-hash-3.0.2.jar / META-INF/LICENSE
+  shiro-event-3.0.2.jar / META-INF/LICENSE
+  shiro-hashes-argon2-3.0.2.jar / META-INF/LICENSE
+  shiro-hashes-bcrypt-3.0.2.jar / META-INF/LICENSE
+  shiro-lang-3.0.2.jar / META-INF/LICENSE
+  shiro-spring-3.0.2.jar / META-INF/LICENSE
+  shiro-spring-boot-starter-3.0.2.jar / META-INF/LICENSE
+  shiro-spring-boot-web-starter-3.0.2.jar / META-INF/LICENSE
+  shiro-web-3.0.2.jar / META-INF/LICENSE
+  springdoc-openapi-starter-common-3.0.3.jar / META-INF/LICENSE
+  springdoc-openapi-starter-webmvc-api-3.0.3.jar / META-INF/LICENSE
+  springdoc-openapi-starter-webmvc-ui-3.0.3.jar / META-INF/LICENSE
+  thymeleaf-spring6-3.1.7.RELEASE.jar / META-INF/LICENSE.txt
+  tomcat-embed-el-11.0.30.jar / META-INF/LICENSE
+  tomcat-embed-websocket-11.0.30.jar / META-INF/LICENSE
+  unbescape-1.1.8.RELEASE.jar / META-INF/LICENSE.txt
   xercesImpl-2.12.2.jar / META-INF/LICENSE
   xml-apis-1.4.01.jar / license/LICENSE
 ========================================================================
@@ -1603,7 +1610,7 @@ THE SOFTWARE.
 
 ========================================================================
 Bundled resources:
-  classmate-1.7.3.jar / META-INF/LICENSE
+  classmate-1.8.0.jar / META-INF/LICENSE
 ========================================================================
 
 This copy of Java ClassMate library is licensed under Apache (Software) License,
@@ -1617,9 +1624,11 @@ http://www.apache.org/licenses/LICENSE-2.0
 ========================================================================
 Bundled resources:
   commons-beanutils-1.11.0.jar / META-INF/LICENSE.txt
+  commons-codec-1.22.1.jar / META-INF/LICENSE.txt
   commons-compress-1.28.0.jar / META-INF/LICENSE.txt
   commons-io-2.21.0.jar / META-INF/LICENSE.txt
   commons-lang3-3.18.0.jar / META-INF/LICENSE.txt
+  commons-logging-1.4.0.jar / META-INF/LICENSE.txt
 ========================================================================
 
 Apache License
@@ -2379,7 +2388,7 @@ END OF TERMS AND CONDITIONS
 
 ========================================================================
 Bundled resources:
-  encoder-1.4.0.jar / META-INF/LICENSE
+  encoder-1.6.0.jar / META-INF/LICENSE
 ========================================================================
 
 Copyright (c) 2015 Jeff Ichnowski
@@ -2418,7 +2427,7 @@ OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
 Bundled resources:
-  jackson-dataformat-yaml-2.21.7.jar / META-INF/LICENSE
+  jackson-dataformat-yaml-2.21.9.jar / META-INF/LICENSE
 ========================================================================
 
 This copy of Jackson JSON processor YAML module is licensed under the
@@ -2432,7 +2441,7 @@ http://www.apache.org/licenses/LICENSE-2.0
 
 ========================================================================
 Bundled resources:
-  jackson-datatype-jdk8-2.21.7.jar / META-INF/LICENSE
+  jackson-datatype-jdk8-2.21.9.jar / META-INF/LICENSE
 ========================================================================
 
 This copy of Jackson JSON processor Java 8 datatype module is licensed under the
@@ -2446,7 +2455,7 @@ http://www.apache.org/licenses/LICENSE-2.0
 
 ========================================================================
 Bundled resources:
-  jackson-datatype-jsr310-2.21.7.jar / META-INF/LICENSE
+  jackson-datatype-jsr310-2.21.9.jar / META-INF/LICENSE
 ========================================================================
 
 This copy of Jackson JSON processor Java 8 Date/Time module is licensed under the
@@ -2460,7 +2469,7 @@ http://www.apache.org/licenses/LICENSE-2.0
 
 ========================================================================
 Bundled resources:
-  jackson-module-parameter-names-2.21.7.jar / META-INF/LICENSE
+  jackson-module-parameter-names-2.21.9.jar / META-INF/LICENSE
 ========================================================================
 
 This copy of Jackson JSON processor Java 8 parameter names module is licensed under the
@@ -2474,8 +2483,10 @@ http://www.apache.org/licenses/LICENSE-2.0
 
 ========================================================================
 Bundled resources:
-  jakarta.annotation-api-2.1.1.jar / META-INF/LICENSE.md
-  jakarta.ws.rs-api-3.1.0.jar / META-INF/LICENSE.md
+  jakarta.annotation-api-3.0.0.jar / META-INF/LICENSE.md
+  jakarta.mail-api-2.1.3.jar / META-INF/LICENSE.md
+  jakarta.ws.rs-api-4.0.0.jar / META-INF/LICENSE.md
+  osgi-resource-locator-3.0.0.jar / META-INF/LICENSE.md
 ========================================================================
 
 # Eclipse Public License - v 2.0
@@ -3118,7 +3129,7 @@ Bundled resources:
 
 ========================================================================
 Bundled resources:
-  jakarta.mail-2.0.5.jar / META-INF/LICENSE.md
+  angus-mail-2.0.5.jar / META-INF/LICENSE.md
 ========================================================================
 
 # Eclipse Public License - v 2.0
@@ -4093,10 +4104,10 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
 Bundled resources:
-  jersey-apache-connector-3.1.11.jar / META-INF/LICENSE.md
-  jersey-client-3.1.11.jar / META-INF/LICENSE.md
-  jersey-common-3.1.11.jar / META-INF/LICENSE.md
-  jersey-hk2-3.1.11.jar / META-INF/LICENSE.md
+  jersey-apache-connector-3.0.5.jar / META-INF/LICENSE.md
+  jersey-client-4.0.3.jar / META-INF/LICENSE.md
+  jersey-common-4.0.3.jar / META-INF/LICENSE.md
+  jersey-hk2-4.0.3.jar / META-INF/LICENSE.md
 ========================================================================
 
 # Eclipse Public License - v 2.0
@@ -4968,31 +4979,70 @@ twall[at]users[dot]sf[dot]net.
 
 ========================================================================
 Bundled resources:
-  micrometer-commons-1.15.12.jar / META-INF/LICENSE
-  micrometer-core-1.15.12.jar / META-INF/LICENSE
-  micrometer-jakarta9-1.15.12.jar / META-INF/LICENSE
-  micrometer-observation-1.15.12.jar / META-INF/LICENSE
-  micrometer-registry-prometheus-1.15.12.jar / META-INF/LICENSE
-  reactor-core-3.7.19.jar / META-INF/LICENSE
-  reactor-netty-core-1.2.18.jar / META-INF/LICENSE
-  reactor-netty-http-1.2.18.jar / META-INF/LICENSE
-  spring-boot-3.5.16.jar / META-INF/LICENSE.txt
-  spring-boot-actuator-3.5.16.jar / META-INF/LICENSE.txt
-  spring-boot-actuator-autoconfigure-3.5.16.jar / META-INF/LICENSE.txt
-  spring-boot-autoconfigure-3.5.16.jar / META-INF/LICENSE.txt
-  spring-boot-starter-3.5.16.jar / META-INF/LICENSE.txt
-  spring-boot-starter-actuator-3.5.16.jar / META-INF/LICENSE.txt
-  spring-boot-starter-integration-3.5.16.jar / META-INF/LICENSE.txt
-  spring-boot-starter-jdbc-3.5.16.jar / META-INF/LICENSE.txt
-  spring-boot-starter-json-3.5.16.jar / META-INF/LICENSE.txt
-  spring-boot-starter-logging-3.5.16.jar / META-INF/LICENSE.txt
-  spring-boot-starter-mail-3.5.16.jar / META-INF/LICENSE.txt
-  spring-boot-starter-thymeleaf-3.5.16.jar / META-INF/LICENSE.txt
-  spring-boot-starter-tomcat-3.5.16.jar / META-INF/LICENSE.txt
-  spring-boot-starter-validation-3.5.16.jar / META-INF/LICENSE.txt
-  spring-boot-starter-web-3.5.16.jar / META-INF/LICENSE.txt
-  spring-boot-starter-websocket-3.5.16.jar / META-INF/LICENSE.txt
-  spring-security-crypto-6.5.11.jar / META-INF/LICENSE.txt
+  micrometer-commons-1.18.1.jar / META-INF/LICENSE
+  micrometer-core-1.18.1.jar / META-INF/LICENSE
+  micrometer-jakarta9-1.18.1.jar / META-INF/LICENSE
+  micrometer-observation-1.18.1.jar / META-INF/LICENSE
+  micrometer-registry-prometheus-1.18.1.jar / META-INF/LICENSE
+  reactor-core-3.9.1.jar / META-INF/LICENSE
+  reactor-netty-core-1.4.1.jar / META-INF/LICENSE
+  reactor-netty-http-1.4.1.jar / META-INF/LICENSE
+  spring-aop-7.1.1.jar / META-INF/LICENSE
+  spring-beans-7.1.1.jar / META-INF/LICENSE
+  spring-boot-4.2.1.jar / META-INF/LICENSE
+  spring-boot-actuator-4.2.1.jar / META-INF/LICENSE
+  spring-boot-actuator-autoconfigure-4.2.1.jar / META-INF/LICENSE
+  spring-boot-autoconfigure-4.2.1.jar / META-INF/LICENSE
+  spring-boot-health-4.2.1.jar / META-INF/LICENSE
+  spring-boot-http-converter-4.2.1.jar / META-INF/LICENSE
+  spring-boot-integration-4.2.1.jar / META-INF/LICENSE
+  spring-boot-jackson-4.2.1.jar / META-INF/LICENSE
+  spring-boot-jackson2-4.2.1.jar / META-INF/LICENSE
+  spring-boot-jdbc-4.2.1.jar / META-INF/LICENSE
+  spring-boot-mail-4.2.1.jar / META-INF/LICENSE
+  spring-boot-micrometer-metrics-4.2.1.jar / META-INF/LICENSE
+  spring-boot-micrometer-observation-4.2.1.jar / META-INF/LICENSE
+  spring-boot-persistence-4.2.1.jar / META-INF/LICENSE
+  spring-boot-servlet-4.2.1.jar / META-INF/LICENSE
+  spring-boot-sql-4.2.1.jar / META-INF/LICENSE
+  spring-boot-starter-4.2.1.jar / META-INF/LICENSE
+  spring-boot-starter-actuator-4.2.1.jar / META-INF/LICENSE
+  spring-boot-starter-integration-4.2.1.jar / META-INF/LICENSE
+  spring-boot-starter-jackson-4.2.1.jar / META-INF/LICENSE
+  spring-boot-starter-jdbc-4.2.1.jar / META-INF/LICENSE
+  spring-boot-starter-logging-4.2.1.jar / META-INF/LICENSE
+  spring-boot-starter-mail-4.2.1.jar / META-INF/LICENSE
+  spring-boot-starter-micrometer-metrics-4.2.1.jar / META-INF/LICENSE
+  spring-boot-starter-thymeleaf-4.2.1.jar / META-INF/LICENSE
+  spring-boot-starter-tomcat-4.2.1.jar / META-INF/LICENSE
+  spring-boot-starter-tomcat-runtime-4.2.1.jar / META-INF/LICENSE
+  spring-boot-starter-validation-4.2.1.jar / META-INF/LICENSE
+  spring-boot-starter-web-4.2.1.jar / META-INF/LICENSE
+  spring-boot-starter-webmvc-4.2.1.jar / META-INF/LICENSE
+  spring-boot-starter-websocket-4.2.1.jar / META-INF/LICENSE
+  spring-boot-thymeleaf-4.2.1.jar / META-INF/LICENSE
+  spring-boot-tomcat-4.2.1.jar / META-INF/LICENSE
+  spring-boot-transaction-4.2.1.jar / META-INF/LICENSE
+  spring-boot-validation-4.2.1.jar / META-INF/LICENSE
+  spring-boot-web-server-4.2.1.jar / META-INF/LICENSE
+  spring-boot-webmvc-4.2.1.jar / META-INF/LICENSE
+  spring-boot-websocket-4.2.1.jar / META-INF/LICENSE
+  spring-context-7.1.1.jar / META-INF/LICENSE
+  spring-context-support-7.1.1.jar / META-INF/LICENSE
+  spring-core-7.1.1.jar / META-INF/LICENSE
+  spring-data-commons-4.2.1.jar / META-INF/license.txt
+  spring-data-ldap-4.2.1.jar / META-INF/license.txt
+  spring-expression-7.1.1.jar / META-INF/LICENSE
+  spring-integration-core-7.2.1.jar / META-INF/LICENSE
+  spring-integration-jdbc-7.2.1.jar / META-INF/LICENSE
+  spring-integration-zookeeper-7.2.1.jar / META-INF/LICENSE
+  spring-jdbc-7.1.1.jar / META-INF/LICENSE
+  spring-messaging-7.1.1.jar / META-INF/LICENSE
+  spring-security-crypto-7.2.1.jar / META-INF/LICENSE.txt
+  spring-tx-7.1.1.jar / META-INF/LICENSE
+  spring-web-7.1.1.jar / META-INF/LICENSE
+  spring-webmvc-7.1.1.jar / META-INF/LICENSE
+  spring-websocket-7.1.1.jar / META-INF/LICENSE
 ========================================================================
 
 Apache License
@@ -5262,11 +5312,12 @@ SOFTWARE.
 ========================================================================
 Bundled resources:
   mybatis-3.5.19.jar / META-INF/LICENSE
-  mybatis-spring-3.0.5.jar / META-INF/LICENSE
-  spring-integration-core-6.5.10.jar / META-INF/LICENSE.txt
-  spring-integration-jdbc-6.5.10.jar / META-INF/LICENSE.txt
-  spring-integration-zookeeper-6.5.10.jar / META-INF/LICENSE.txt
-  spring-retry-2.0.13.jar / META-INF/LICENSE-2.0.txt
+  mybatis-spring-4.1.0.jar / META-INF/LICENSE
+  netty-codec-native-quic-4.2.22.Final-linux-aarch_64.jar / META-INF/LICENSE.txt
+  netty-codec-native-quic-4.2.22.Final-linux-x86_64.jar / META-INF/LICENSE.txt
+  netty-codec-native-quic-4.2.22.Final-osx-aarch_64.jar / META-INF/LICENSE.txt
+  netty-codec-native-quic-4.2.22.Final-osx-x86_64.jar / META-INF/LICENSE.txt
+  netty-codec-native-quic-4.2.22.Final-windows-x86_64.jar / META-INF/LICENSE.txt
 ========================================================================
 
 Apache License
@@ -5473,362 +5524,6 @@ Apache License
 
 ========================================================================
 Bundled resources:
-  nacos-client-2.2.4.jar / META-INF/license/LICENSE.aix-netbsd.txt
-========================================================================
-
-LICENSE ISSUES
-  ==============
-
-  The OpenSSL toolkit stays under a double license, i.e. both the conditions of
-  the OpenSSL License and the original SSLeay license apply to the toolkit.
-  See below for the actual license texts.
-
-  OpenSSL License
-  ---------------
-
-/* ====================================================================
- * Copyright (c) 1998-2019 The OpenSSL Project.  All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *
- * 1. Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *
- * 2. Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in
- *    the documentation and/or other materials provided with the
- *    distribution.
- *
- * 3. All advertising materials mentioning features or use of this
- *    software must display the following acknowledgment:
- *    "This product includes software developed by the OpenSSL Project
- *    for use in the OpenSSL Toolkit. (http://www.openssl.org/)"
- *
- * 4. The names "OpenSSL Toolkit" and "OpenSSL Project" must not be used to
- *    endorse or promote products derived from this software without
- *    prior written permission. For written permission, please contact
- *    openssl-core@openssl.org.
- *
- * 5. Products derived from this software may not be called "OpenSSL"
- *    nor may "OpenSSL" appear in their names without prior written
- *    permission of the OpenSSL Project.
- *
- * 6. Redistributions of any form whatsoever must retain the following
- *    acknowledgment:
- *    "This product includes software developed by the OpenSSL Project
- *    for use in the OpenSSL Toolkit (http://www.openssl.org/)"
- *
- * THIS SOFTWARE IS PROVIDED BY THE OpenSSL PROJECT ``AS IS'' AND ANY
- * EXPRESSED OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE OpenSSL PROJECT OR
- * ITS CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
- * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
- * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
- * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
- * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
- * STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
- * OF THE POSSIBILITY OF SUCH DAMAGE.
- * ====================================================================
- *
- * This product includes cryptographic software written by Eric Young
- * (eay@cryptsoft.com).  This product includes software written by Tim
- * Hudson (tjh@cryptsoft.com).
- *
- */
-
- Original SSLeay License
- -----------------------
-
-/* Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com)
- * All rights reserved.
- *
- * This package is an SSL implementation written
- * by Eric Young (eay@cryptsoft.com).
- * The implementation was written so as to conform with Netscapes SSL.
- *
- * This library is free for commercial and non-commercial use as long as
- * the following conditions are aheared to.  The following conditions
- * apply to all code found in this distribution, be it the RC4, RSA,
- * lhash, DES, etc., code; not just the SSL code.  The SSL documentation
- * included with this distribution is covered by the same copyright terms
- * except that the holder is Tim Hudson (tjh@cryptsoft.com).
- *
- * Copyright remains Eric Young's, and as such any Copyright notices in
- * the code are not to be removed.
- * If this package is used in a product, Eric Young should be given attribution
- * as the author of the parts of the library used.
- * This can be in the form of a textual message at program startup or
- * in documentation (online or textual) provided with the package.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- * 1. Redistributions of source code must retain the copyright
- *    notice, this list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- * 3. All advertising materials mentioning features or use of this software
- *    must display the following acknowledgement:
- *    "This product includes cryptographic software written by
- *     Eric Young (eay@cryptsoft.com)"
- *    The word 'cryptographic' can be left out if the rouines from the library
- *    being used are not cryptographic related :-).
- * 4. If you include any Windows specific code (or a derivative thereof) from
- *    the apps directory (application code) you must include an acknowledgement:
- *    "This product includes software written by Tim Hudson (tjh@cryptsoft.com)"
- *
- * THIS SOFTWARE IS PROVIDED BY ERIC YOUNG ``AS IS'' AND
- * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
- * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
- * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
- * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
- * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
- * SUCH DAMAGE.
- *
- * The licence and distribution terms for any publically available version or
- * derivative of this code cannot be changed.  i.e. this code cannot simply be
- * copied and put under another distribution licence
- * [including the GNU Public Licence.]
- */
-
-========================================================================
-Bundled resources:
-  nacos-client-2.2.4.jar / META-INF/license/LICENSE.boringssl.txt
-========================================================================
-
-BoringSSL is a fork of OpenSSL. As such, large parts of it fall under OpenSSL
-licensing. Files that are completely new have a Google copyright and an ISC
-license. This license is reproduced at the bottom of this file.
-Contributors to BoringSSL are required to follow the CLA rules for Chromium:
-https://cla.developers.google.com/clas
-Files in third_party/ have their own licenses, as described therein. The MIT
-license, for third_party/fiat, which, unlike other third_party directories, is
-compiled into non-test libraries, is included below.
-The OpenSSL toolkit stays under a dual license, i.e. both the conditions of the
-OpenSSL License and the original SSLeay license apply to the toolkit. See below
-for the actual license texts. Actually both licenses are BSD-style Open Source
-licenses. In case of any license issues related to OpenSSL please contact
-openssl-core@openssl.org.
-The following are Google-internal bug numbers where explicit permission from
-some authors is recorded for use of their work. (This is purely for our own
-record keeping.)
-  27287199
-  27287880
-  27287883
-  OpenSSL License
-  ---------------
-/* ====================================================================
- * Copyright (c) 1998-2011 The OpenSSL Project.  All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- *
- * 1. Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer. 
- *
- * 2. Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in
- *    the documentation and/or other materials provided with the
- *    distribution.
- *
- * 3. All advertising materials mentioning features or use of this
- *    software must display the following acknowledgment:
- *    "This product includes software developed by the OpenSSL Project
- *    for use in the OpenSSL Toolkit. (http://www.openssl.org/)"
- *
- * 4. The names "OpenSSL Toolkit" and "OpenSSL Project" must not be used to
- *    endorse or promote products derived from this software without
- *    prior written permission. For written permission, please contact
- *    openssl-core@openssl.org.
- *
- * 5. Products derived from this software may not be called "OpenSSL"
- *    nor may "OpenSSL" appear in their names without prior written
- *    permission of the OpenSSL Project.
- *
- * 6. Redistributions of any form whatsoever must retain the following
- *    acknowledgment:
- *    "This product includes software developed by the OpenSSL Project
- *    for use in the OpenSSL Toolkit (http://www.openssl.org/)"
- *
- * THIS SOFTWARE IS PROVIDED BY THE OpenSSL PROJECT ``AS IS'' AND ANY
- * EXPRESSED OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE OpenSSL PROJECT OR
- * ITS CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
- * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
- * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
- * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
- * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
- * STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
- * OF THE POSSIBILITY OF SUCH DAMAGE.
- * ====================================================================
- *
- * This product includes cryptographic software written by Eric Young
- * (eay@cryptsoft.com).  This product includes software written by Tim
- * Hudson (tjh@cryptsoft.com).
- *
- */
- Original SSLeay License
- -----------------------
-/* Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com)
- * All rights reserved.
- *
- * This package is an SSL implementation written
- * by Eric Young (eay@cryptsoft.com).
- * The implementation was written so as to conform with Netscapes SSL.
- * 
- * This library is free for commercial and non-commercial use as long as
- * the following conditions are aheared to.  The following conditions
- * apply to all code found in this distribution, be it the RC4, RSA,
- * lhash, DES, etc., code; not just the SSL code.  The SSL documentation
- * included with this distribution is covered by the same copyright terms
- * except that the holder is Tim Hudson (tjh@cryptsoft.com).
- * 
- * Copyright remains Eric Young's, and as such any Copyright notices in
- * the code are not to be removed.
- * If this package is used in a product, Eric Young should be given attribution
- * as the author of the parts of the library used.
- * This can be in the form of a textual message at program startup or
- * in documentation (online or textual) provided with the package.
- * 
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- * 1. Redistributions of source code must retain the copyright
- *    notice, this list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- * 3. All advertising materials mentioning features or use of this software
- *    must display the following acknowledgement:
- *    "This product includes cryptographic software written by
- *     Eric Young (eay@cryptsoft.com)"
- *    The word 'cryptographic' can be left out if the rouines from the library
- *    being used are not cryptographic related :-).
- * 4. If you include any Windows specific code (or a derivative thereof) from 
- *    the apps directory (application code) you must include an acknowledgement:
- *    "This product includes software written by Tim Hudson (tjh@cryptsoft.com)"
- * 
- * THIS SOFTWARE IS PROVIDED BY ERIC YOUNG ``AS IS'' AND
- * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
- * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
- * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
- * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
- * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
- * SUCH DAMAGE.
- * 
- * The licence and distribution terms for any publically available version or
- * derivative of this code cannot be changed.  i.e. this code cannot simply be
- * copied and put under another distribution licence
- * [including the GNU Public Licence.]
- */
-ISC license used for completely new code in BoringSSL:
-/* Copyright (c) 2015, Google Inc.
- *
- * Permission to use, copy, modify, and/or distribute this software for any
- * purpose with or without fee is hereby granted, provided that the above
- * copyright notice and this permission notice appear in all copies.
- *
- * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
- * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
- * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
- * SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
- * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
- * OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
- * CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. */
-The code in third_party/fiat carries the MIT license:
-Copyright (c) 2015-2016 the fiat-crypto authors (see
-https://github.com/mit-plv/fiat-crypto/blob/master/AUTHORS).
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-Licenses for support code
--------------------------
-Parts of the TLS test suite are under the Go license. This code is not included
-in BoringSSL (i.e. libcrypto and libssl) when compiled, however, so
-distributing code linked against BoringSSL does not trigger this license:
-Copyright (c) 2009 The Go Authors. All rights reserved.
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-   * Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-   * Redistributions in binary form must reproduce the above
-copyright notice, this list of conditions and the following disclaimer
-in the documentation and/or other materials provided with the
-distribution.
-   * Neither the name of Google Inc. nor the names of its
-contributors may be used to endorse or promote products derived from
-this software without specific prior written permission.
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-BoringSSL uses the Chromium test infrastructure to run a continuous build,
-trybots etc. The scripts which manage this, and the script for generating build
-metadata, are under the Chromium license. Distributing code linked against
-BoringSSL does not trigger this license.
-Copyright 2015 The Chromium Authors. All rights reserved.
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-   * Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-   * Redistributions in binary form must reproduce the above
-copyright notice, this list of conditions and the following disclaimer
-in the documentation and/or other materials provided with the
-distribution.
-   * Neither the name of Google Inc. nor the names of its
-contributors may be used to endorse or promote products derived from
-this software without specific prior written permission.
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-========================================================================
-Bundled resources:
   nekohtml-1.9.22.jar / LICENSE.txt
 ========================================================================
 
@@ -6011,11 +5706,12 @@ Apache License
 
 ========================================================================
 Bundled resources:
-  netty-tcnative-boringssl-static-2.0.84.Final-linux-aarch_64.jar / META-INF/license/LICENSE.boringssl.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-linux-x86_64.jar / META-INF/license/LICENSE.boringssl.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-osx-aarch_64.jar / META-INF/license/LICENSE.boringssl.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-osx-x86_64.jar / META-INF/license/LICENSE.boringssl.txt
-  netty-tcnative-boringssl-static-2.0.84.Final-windows-x86_64.jar / META-INF/license/LICENSE.boringssl.txt
+  grpc-netty-shaded-1.84.1.jar / META-INF/license/LICENSE.boringssl.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-aarch_64.jar / META-INF/license/LICENSE.boringssl.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-linux-x86_64.jar / META-INF/license/LICENSE.boringssl.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-aarch_64.jar / META-INF/license/LICENSE.boringssl.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-osx-x86_64.jar / META-INF/license/LICENSE.boringssl.txt
+  netty-tcnative-boringssl-static-2.0.86.Final-windows-x86_64.jar / META-INF/license/LICENSE.boringssl.txt
 ========================================================================
 
 Apache License
@@ -6639,544 +6335,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 ========================================================================
 Bundled resources:
-  spring-aop-6.2.19.jar / META-INF/license.txt
-  spring-beans-6.2.19.jar / META-INF/license.txt
-  spring-context-6.2.19.jar / META-INF/license.txt
-  spring-context-support-6.2.19.jar / META-INF/license.txt
-  spring-core-6.2.19.jar / META-INF/license.txt
-  spring-expression-6.2.19.jar / META-INF/license.txt
-  spring-jcl-6.2.19.jar / META-INF/license.txt
-  spring-jdbc-6.2.19.jar / META-INF/license.txt
-  spring-messaging-6.2.19.jar / META-INF/license.txt
-  spring-tx-6.2.19.jar / META-INF/license.txt
-  spring-web-6.2.19.jar / META-INF/license.txt
-  spring-webmvc-6.2.19.jar / META-INF/license.txt
-  spring-websocket-6.2.19.jar / META-INF/license.txt
-========================================================================
-
-Apache License
-                           Version 2.0, January 2004
-                        https://www.apache.org/licenses/
-
-   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
-
-   1. Definitions.
-
-      "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 9 of this document.
-
-      "Licensor" shall mean the copyright owner or entity authorized by
-      the copyright owner that is granting the License.
-
-      "Legal Entity" shall mean the union of the acting entity and all
-      other entities that control, are controlled by, or are under common
-      control with that entity. For the purposes of this definition,
-      "control" means (i) the power, direct or indirect, to cause the
-      direction or management of such entity, whether by contract or
-      otherwise, or (ii) ownership of fifty percent (50%) or more of the
-      outstanding shares, or (iii) beneficial ownership of such entity.
-
-      "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License.
-
-      "Source" form shall mean the preferred form for making modifications,
-      including but not limited to software source code, documentation
-      source, and configuration files.
-
-      "Object" form shall mean any form resulting from mechanical
-      transformation or translation of a Source form, including but
-      not limited to compiled object code, generated documentation,
-      and conversions to other media types.
-
-      "Work" shall mean the work of authorship, whether in Source or
-      Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work
-      (an example is provided in the Appendix below).
-
-      "Derivative Works" shall mean any work, whether in Source or Object
-      form, that is based on (or derived from) the Work and for which the
-      editorial revisions, annotations, elaborations, or other modifications
-      represent, as a whole, an original work of authorship. For the purposes
-      of this License, Derivative Works shall not include works that remain
-      separable from, or merely link (or bind by name) to the interfaces of,
-      the Work and Derivative Works thereof.
-
-      "Contribution" shall mean any work of authorship, including
-      the original version of the Work and any modifications or additions
-      to that Work or Derivative Works thereof, that is intentionally
-      submitted to Licensor for inclusion in the Work by the copyright owner
-      or by an individual or Legal Entity authorized to submit on behalf of
-      the copyright owner. For the purposes of this definition, "submitted"
-      means any form of electronic, verbal, or written communication sent
-      to the Licensor or its representatives, including but not limited to
-      communication on electronic mailing lists, source code control systems,
-      and issue tracking systems that are managed by, or on behalf of, the
-      Licensor for the purpose of discussing and improving the Work, but
-      excluding communication that is conspicuously marked or otherwise
-      designated in writing by the copyright owner as "Not a Contribution."
-
-      "Contributor" shall mean Licensor and any individual or Legal Entity
-      on behalf of whom a Contribution has been received by Licensor and
-      subsequently incorporated within the Work.
-
-   2. Grant of Copyright License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      copyright license to reproduce, prepare Derivative Works of,
-      publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form.
-
-   3. Grant of Patent License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
-      where such license applies only to those patent claims licensable
-      by such Contributor that are necessarily infringed by their
-      Contribution(s) alone or by combination of their Contribution(s)
-      with the Work to which such Contribution(s) was submitted. If You
-      institute patent litigation against any entity (including a
-      cross-claim or counterclaim in a lawsuit) alleging that the Work
-      or a Contribution incorporated within the Work constitutes direct
-      or contributory patent infringement, then any patent licenses
-      granted to You under this License for that Work shall terminate
-      as of the date such litigation is filed.
-
-   4. Redistribution. You may reproduce and distribute copies of the
-      Work or Derivative Works thereof in any medium, with or without
-      modifications, and in Source or Object form, provided that You
-      meet the following conditions:
-
-      (a) You must give any other recipients of the Work or
-          Derivative Works a copy of this License; and
-
-      (b) You must cause any modified files to carry prominent notices
-          stating that You changed the files; and
-
-      (c) You must retain, in the Source form of any Derivative Works
-          that You distribute, all copyright, patent, trademark, and
-          attribution notices from the Source form of the Work,
-          excluding those notices that do not pertain to any part of
-          the Derivative Works; and
-
-      (d) If the Work includes a "NOTICE" text file as part of its
-          distribution, then any Derivative Works that You distribute must
-          include a readable copy of the attribution notices contained
-          within such NOTICE file, excluding those notices that do not
-          pertain to any part of the Derivative Works, in at least one
-          of the following places: within a NOTICE text file distributed
-          as part of the Derivative Works; within the Source form or
-          documentation, if provided along with the Derivative Works; or,
-          within a display generated by the Derivative Works, if and
-          wherever such third-party notices normally appear. The contents
-          of the NOTICE file are for informational purposes only and
-          do not modify the License. You may add Your own attribution
-          notices within Derivative Works that You distribute, alongside
-          or as an addendum to the NOTICE text from the Work, provided
-          that such additional attribution notices cannot be construed
-          as modifying the License.
-
-      You may add Your own copyright statement to Your modifications and
-      may provide additional or different license terms and conditions
-      for use, reproduction, or distribution of Your modifications, or
-      for any such Derivative Works as a whole, provided Your use,
-      reproduction, and distribution of the Work otherwise complies with
-      the conditions stated in this License.
-
-   5. Submission of Contributions. Unless You explicitly state otherwise,
-      any Contribution intentionally submitted for inclusion in the Work
-      by You to the Licensor shall be under the terms and conditions of
-      this License, without any additional terms or conditions.
-      Notwithstanding the above, nothing herein shall supersede or modify
-      the terms of any separate license agreement you may have executed
-      with Licensor regarding such Contributions.
-
-   6. Trademarks. This License does not grant permission to use the trade
-      names, trademarks, service marks, or product names of the Licensor,
-      except as required for reasonable and customary use in describing the
-      origin of the Work and reproducing the content of the NOTICE file.
-
-   7. Disclaimer of Warranty. Unless required by applicable law or
-      agreed to in writing, Licensor provides the Work (and each
-      Contributor provides its Contributions) on an "AS IS" BASIS,
-      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-      implied, including, without limitation, any warranties or conditions
-      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-      PARTICULAR PURPOSE. You are solely responsible for determining the
-      appropriateness of using or redistributing the Work and assume any
-      risks associated with Your exercise of permissions under this License.
-
-   8. Limitation of Liability. In no event and under no legal theory,
-      whether in tort (including negligence), contract, or otherwise,
-      unless required by applicable law (such as deliberate and grossly
-      negligent acts) or agreed to in writing, shall any Contributor be
-      liable to You for damages, including any direct, indirect, special,
-      incidental, or consequential damages of any character arising as a
-      result of this License or out of the use or inability to use the
-      Work (including but not limited to damages for loss of goodwill,
-      work stoppage, computer failure or malfunction, or any and all
-      other commercial damages or losses), even if such Contributor
-      has been advised of the possibility of such damages.
-
-   9. Accepting Warranty or Additional Liability. While redistributing
-      the Work or Derivative Works thereof, You may choose to offer,
-      and charge a fee for, acceptance of support, warranty, indemnity,
-      or other liability obligations and/or rights consistent with this
-      License. However, in accepting such obligations, You may act only
-      on Your own behalf and on Your sole responsibility, not on behalf
-      of any other Contributor, and only if You agree to indemnify,
-      defend, and hold each Contributor harmless for any liability
-      incurred by, or claims asserted against, such Contributor by reason
-      of your accepting any such warranty or additional liability.
-
-   END OF TERMS AND CONDITIONS
-
-   APPENDIX: How to apply the Apache License to your work.
-
-      To apply the Apache License to your work, attach the following
-      boilerplate notice, with the fields enclosed by brackets "[]"
-      replaced with your own identifying information. (Don't include
-      the brackets!)  The text should be enclosed in the appropriate
-      comment syntax for the file format. We also recommend that a
-      file or class name and description of purpose be included on the
-      same "printed page" as the copyright notice for easier
-      identification within third-party archives.
-
-   Copyright [yyyy] [name of copyright owner]
-
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
-
-       https://www.apache.org/licenses/LICENSE-2.0
-
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
-
-
-=======================================================================
-
-SPRING FRAMEWORK 6.2.19 SUBCOMPONENTS:
-
-Spring Framework 6.2.19 includes a number of subcomponents
-with separate copyright notices and license terms. The product that
-includes this file does not necessarily use all the open source
-subcomponents referred to below. Your use of the source
-code for these subcomponents is subject to the terms and
-conditions of the following licenses.
-
-
->>> ASM 9.9.1 (org.ow2.asm:asm:9.9.1):
-
-Copyright (c) 2000-2011 INRIA, France Telecom
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions
-are met:
-
-1. Redistributions of source code must retain the above copyright
-   notice, this list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright
-   notice, this list of conditions and the following disclaimer in the
-   documentation and/or other materials provided with the distribution.
-
-3. Neither the name of the copyright holders nor the names of its
-   contributors may be used to endorse or promote products derived from
-   this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
-LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
-THE POSSIBILITY OF SUCH DAMAGE.
-
-Copyright (c) 1999-2009, OW2 Consortium <https://www.ow2.org/>
-
-
->>> CGLIB 3.3 (cglib:cglib:3.3):
-
-Per the LICENSE file in the CGLIB distribution, CGLIB 3.3 is licensed
-under the Apache License, version 2.0, the text of which is included above.
-
-
->>> JavaPoet 1.13.0 (com.squareup:javapoet:1.13.0):
-
-Per the LICENSE file in the JavaPoet JAR distribution downloaded from
-https://github.com/square/javapoet/archive/refs/tags/javapoet-1.13.0.zip,
-JavaPoet 1.13.0 is licensed under the Apache License, version 2.0, the text of
-which is included above.
-
-
->>> Objenesis 3.5 (org.objenesis:objenesis:3.5):
-
-Per the LICENSE file in the Objenesis distribution downloaded from
-http://objenesis.org/download.html, Objenesis 3.5 is licensed under the
-Apache License, version 2.0, the text of which is included above.
-
-Per the NOTICE file in the Objenesis distribution downloaded from
-http://objenesis.org/download.html and corresponding to section 4d of the
-Apache License, Version 2.0, in this case for Objenesis:
-
-Objenesis
-Copyright 2006-2026 Joe Walnes, Henri Tremblay, Leonardo Mesquita
-
-
-===============================================================================
-
-To the extent any open source components are licensed under the EPL and/or
-other similar licenses that require the source code and/or modifications to
-source code to be made available (as would be noted above), you may obtain a
-copy of the source code corresponding to the binaries for such open source
-components and modifications thereto, if any, (the "Source Files"), by
-downloading the Source Files from https://spring.io/projects, Pivotal's website
-at https://network.pivotal.io/open-source, or by sending a request, with your
-name and address to: Pivotal Software, Inc., 875 Howard Street, 5th floor, San
-Francisco, CA 94103, Attention: General Counsel. All such requests should
-clearly specify: OPEN SOURCE FILES REQUEST, Attention General Counsel. Pivotal
-can mail a copy of the Source Files to you on a CD or equivalent physical
-medium.
-
-This offer to obtain a copy of the Source Files is valid for three years from
-the date you acquired this Software product. Alternatively, the Source Files
-may accompany the Software.
-
-========================================================================
-Bundled resources:
-  spring-data-commons-3.5.13.jar / license.txt
-  spring-data-ldap-3.5.13.jar / license.txt
-========================================================================
-
-Apache License
-                           Version 2.0, January 2004
-                        https://www.apache.org/licenses/
-
-   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
-
-   1. Definitions.
-
-      "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 9 of this document.
-
-      "Licensor" shall mean the copyright owner or entity authorized by
-      the copyright owner that is granting the License.
-
-      "Legal Entity" shall mean the union of the acting entity and all
-      other entities that control, are controlled by, or are under common
-      control with that entity. For the purposes of this definition,
-      "control" means (i) the power, direct or indirect, to cause the
-      direction or management of such entity, whether by contract or
-      otherwise, or (ii) ownership of fifty percent (50%) or more of the
-      outstanding shares, or (iii) beneficial ownership of such entity.
-
-      "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License.
-
-      "Source" form shall mean the preferred form for making modifications,
-      including but not limited to software source code, documentation
-      source, and configuration files.
-
-      "Object" form shall mean any form resulting from mechanical
-      transformation or translation of a Source form, including but
-      not limited to compiled object code, generated documentation,
-      and conversions to other media types.
-
-      "Work" shall mean the work of authorship, whether in Source or
-      Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work
-      (an example is provided in the Appendix below).
-
-      "Derivative Works" shall mean any work, whether in Source or Object
-      form, that is based on (or derived from) the Work and for which the
-      editorial revisions, annotations, elaborations, or other modifications
-      represent, as a whole, an original work of authorship. For the purposes
-      of this License, Derivative Works shall not include works that remain
-      separable from, or merely link (or bind by name) to the interfaces of,
-      the Work and Derivative Works thereof.
-
-      "Contribution" shall mean any work of authorship, including
-      the original version of the Work and any modifications or additions
-      to that Work or Derivative Works thereof, that is intentionally
-      submitted to Licensor for inclusion in the Work by the copyright owner
-      or by an individual or Legal Entity authorized to submit on behalf of
-      the copyright owner. For the purposes of this definition, "submitted"
-      means any form of electronic, verbal, or written communication sent
-      to the Licensor or its representatives, including but not limited to
-      communication on electronic mailing lists, source code control systems,
-      and issue tracking systems that are managed by, or on behalf of, the
-      Licensor for the purpose of discussing and improving the Work, but
-      excluding communication that is conspicuously marked or otherwise
-      designated in writing by the copyright owner as "Not a Contribution."
-
-      "Contributor" shall mean Licensor and any individual or Legal Entity
-      on behalf of whom a Contribution has been received by Licensor and
-      subsequently incorporated within the Work.
-
-   2. Grant of Copyright License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      copyright license to reproduce, prepare Derivative Works of,
-      publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form.
-
-   3. Grant of Patent License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
-      where such license applies only to those patent claims licensable
-      by such Contributor that are necessarily infringed by their
-      Contribution(s) alone or by combination of their Contribution(s)
-      with the Work to which such Contribution(s) was submitted. If You
-      institute patent litigation against any entity (including a
-      cross-claim or counterclaim in a lawsuit) alleging that the Work
-      or a Contribution incorporated within the Work constitutes direct
-      or contributory patent infringement, then any patent licenses
-      granted to You under this License for that Work shall terminate
-      as of the date such litigation is filed.
-
-   4. Redistribution. You may reproduce and distribute copies of the
-      Work or Derivative Works thereof in any medium, with or without
-      modifications, and in Source or Object form, provided that You
-      meet the following conditions:
-
-      (a) You must give any other recipients of the Work or
-          Derivative Works a copy of this License; and
-
-      (b) You must cause any modified files to carry prominent notices
-          stating that You changed the files; and
-
-      (c) You must retain, in the Source form of any Derivative Works
-          that You distribute, all copyright, patent, trademark, and
-          attribution notices from the Source form of the Work,
-          excluding those notices that do not pertain to any part of
-          the Derivative Works; and
-
-      (d) If the Work includes a "NOTICE" text file as part of its
-          distribution, then any Derivative Works that You distribute must
-          include a readable copy of the attribution notices contained
-          within such NOTICE file, excluding those notices that do not
-          pertain to any part of the Derivative Works, in at least one
-          of the following places: within a NOTICE text file distributed
-          as part of the Derivative Works; within the Source form or
-          documentation, if provided along with the Derivative Works; or,
-          within a display generated by the Derivative Works, if and
-          wherever such third-party notices normally appear. The contents
-          of the NOTICE file are for informational purposes only and
-          do not modify the License. You may add Your own attribution
-          notices within Derivative Works that You distribute, alongside
-          or as an addendum to the NOTICE text from the Work, provided
-          that such additional attribution notices cannot be construed
-          as modifying the License.
-
-      You may add Your own copyright statement to Your modifications and
-      may provide additional or different license terms and conditions
-      for use, reproduction, or distribution of Your modifications, or
-      for any such Derivative Works as a whole, provided Your use,
-      reproduction, and distribution of the Work otherwise complies with
-      the conditions stated in this License.
-
-   5. Submission of Contributions. Unless You explicitly state otherwise,
-      any Contribution intentionally submitted for inclusion in the Work
-      by You to the Licensor shall be under the terms and conditions of
-      this License, without any additional terms or conditions.
-      Notwithstanding the above, nothing herein shall supersede or modify
-      the terms of any separate license agreement you may have executed
-      with Licensor regarding such Contributions.
-
-   6. Trademarks. This License does not grant permission to use the trade
-      names, trademarks, service marks, or product names of the Licensor,
-      except as required for reasonable and customary use in describing the
-      origin of the Work and reproducing the content of the NOTICE file.
-
-   7. Disclaimer of Warranty. Unless required by applicable law or
-      agreed to in writing, Licensor provides the Work (and each
-      Contributor provides its Contributions) on an "AS IS" BASIS,
-      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-      implied, including, without limitation, any warranties or conditions
-      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-      PARTICULAR PURPOSE. You are solely responsible for determining the
-      appropriateness of using or redistributing the Work and assume any
-      risks associated with Your exercise of permissions under this License.
-
-   8. Limitation of Liability. In no event and under no legal theory,
-      whether in tort (including negligence), contract, or otherwise,
-      unless required by applicable law (such as deliberate and grossly
-      negligent acts) or agreed to in writing, shall any Contributor be
-      liable to You for damages, including any direct, indirect, special,
-      incidental, or consequential damages of any character arising as a
-      result of this License or out of the use or inability to use the
-      Work (including but not limited to damages for loss of goodwill,
-      work stoppage, computer failure or malfunction, or any and all
-      other commercial damages or losses), even if such Contributor
-      has been advised of the possibility of such damages.
-
-   9. Accepting Warranty or Additional Liability. While redistributing
-      the Work or Derivative Works thereof, You may choose to offer,
-      and charge a fee for, acceptance of support, warranty, indemnity,
-      or other liability obligations and/or rights consistent with this
-      License. However, in accepting such obligations, You may act only
-      on Your own behalf and on Your sole responsibility, not on behalf
-      of any other Contributor, and only if You agree to indemnify,
-      defend, and hold each Contributor harmless for any liability
-      incurred by, or claims asserted against, such Contributor by reason
-      of your accepting any such warranty or additional liability.
-
-   END OF TERMS AND CONDITIONS
-
-   APPENDIX: How to apply the Apache License to your work.
-
-      To apply the Apache License to your work, attach the following
-      boilerplate notice, with the fields enclosed by brackets "[]"
-      replaced with your own identifying information. (Don't include
-      the brackets!)  The text should be enclosed in the appropriate
-      comment syntax for the file format. We also recommend that a
-      file or class name and description of purpose be included on the
-      same "printed page" as the copyright notice for easier
-      identification within third-party archives.
-
-   Copyright [yyyy] [name of copyright owner]
-
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
-
-       https://www.apache.org/licenses/LICENSE-2.0
-
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
-
-=======================================================================   
-
-To the extent any open source subcomponents are licensed under the EPL and/or other 
-similar licenses that require the source code and/or modifications to 
-source code to be made available (as would be noted above), you may obtain a 
-copy of the source code corresponding to the binaries for such open source 
-components and modifications thereto, if any, (the "Source Files"), by 
-downloading the Source Files from https://www.springsource.org/download, 
-or by sending a request, with your name and address to: VMware, Inc., 3401 Hillview 
-Avenue, Palo Alto, CA 94304, United States of America or email info@vmware.com.  All 
-such requests should clearly specify:  OPEN SOURCE FILES REQUEST, Attention General 
-Counsel.  VMware shall mail a copy of the Source Files to you on a CD or equivalent 
-physical medium.  This offer to obtain a copy of the Source Files is valid for three 
-years from the date you acquired this Software product.
-
-========================================================================
-Bundled resources:
-  spring-ldap-core-3.3.8.jar / META-INF/LICENSE.txt
+  spring-ldap-core-4.2.1.jar / META-INF/LICENSE.txt
 ========================================================================
 
 Apache License
@@ -7383,9 +6542,9 @@ Apache License
 
 ========================================================================
 Bundled resources:
-  springdoc-openapi-starter-common-2.8.17.jar / META-INF/COPYRIGHT
-  springdoc-openapi-starter-webmvc-api-2.8.17.jar / META-INF/COPYRIGHT
-  springdoc-openapi-starter-webmvc-ui-2.8.17.jar / META-INF/COPYRIGHT
+  springdoc-openapi-starter-common-3.0.3.jar / META-INF/COPYRIGHT
+  springdoc-openapi-starter-webmvc-api-3.0.3.jar / META-INF/COPYRIGHT
+  springdoc-openapi-starter-webmvc-ui-3.0.3.jar / META-INF/COPYRIGHT
 ========================================================================
 
 Copyright 2019-2026 the original author or authors.
@@ -7404,11 +6563,8 @@ limitations under the License.
 
 ========================================================================
 Bundled resources:
-  swagger-annotations-2.2.34.jar / META-INF/LICENSE
   swagger-annotations-jakarta-2.2.47.jar / META-INF/LICENSE
-  swagger-core-2.2.34.jar / META-INF/LICENSE
   swagger-core-jakarta-2.2.47.jar / META-INF/LICENSE
-  swagger-models-2.2.47.jar / META-INF/LICENSE
   swagger-models-jakarta-2.2.47.jar / META-INF/LICENSE
 ========================================================================
 
@@ -7616,7 +6772,7 @@ Apache License
 
 ========================================================================
 Bundled resources:
-  tomcat-embed-core-10.1.61.jar / META-INF/LICENSE
+  tomcat-embed-core-11.0.30.jar / META-INF/LICENSE
 ========================================================================
 
 Apache License
@@ -8186,18 +7342,24 @@ COMMON DEVELOPMENT AND DISTRIBUTION LICENSE (CDDL) Version 1.0
 For the following Jakarta EE Schemas:
 - jakartaee_9.xsd
 - jakartaee_10.xsd
+- jakartaee_11.xsd
 - jakarta_web-services_2_0.xsd
 - jakarta_web-services_client_2_0.xsd
 - jsp_3_0.xsd
 - jsp_3_1.xsd
+- jsp_4_0.xsd
 - web-app_5_0.xsd
 - web-app_6_0.xsd
+- web-app_6_1.xsd
 - web-commonn_5_0.xsd
 - web-commonn_6_0.xsd
+- web-commonn_6_1.xsd
 - web-fragment_5_0.xsd
 - web-fragment_6_0.xsd
+- web-fragment_6_1.xsd
 - web-jsptaglibrary_3_0.xsd
 - web-jsptaglibrary_3_1.xsd
+- web-jsptaglibrary_4_0.xsd
 
 Eclipse Public License - v 2.0
 

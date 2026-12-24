@@ -81,8 +81,8 @@ public class SandboxServiceImpl implements SandboxService {
         Map<String, String> header = this.buildReqHeaders(proxyGatewayDTO);
 
         String appKey = proxyGatewayDTO.getAppKey();
-        UriComponents uriComponents = UriComponentsBuilder.fromHttpUrl(proxyGatewayDTO.getRequestUrl()).build();
-        String proxyHostPort = getHostPort(proxyGatewayDTO.getRequestUrl());
+        UriComponents uriComponents = parseHttpUrl(proxyGatewayDTO.getRequestUrl());
+        String proxyHostPort = getHostPort(uriComponents);
 
         Set<String> permitHostPorts = getPermitHostPorts();
         if (!permitHostPorts.contains(proxyHostPort)) {
@@ -129,13 +129,20 @@ public class SandboxServiceImpl implements SandboxService {
         List<ShenyuDictVO> dictVOList = shenyuDictService.list(AdminConstants.DICT_TYPE_API_DOC_ENV);
         Set<String> hostPorts = dictVOList.stream()
             .filter(ShenyuDictVO::getEnabled)
-            .map(dictVO -> getHostPort(dictVO.getDictValue()))
+            .map(dictVO -> getHostPort(parseHttpUrl(dictVO.getDictValue())))
             .collect(Collectors.toSet());
         return hostPorts;
     }
 
-    private String getHostPort(final String httpUrl) {
-        UriComponents uriComponent = UriComponentsBuilder.fromHttpUrl(httpUrl).build();
+    private UriComponents parseHttpUrl(final String httpUrl) {
+        UriComponents uri = UriComponentsBuilder.fromUriString(httpUrl).build();
+        if (Objects.isNull(uri.getHost()) || !("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))) {
+            throw new IllegalArgumentException("Invalid HTTP URL");
+        }
+        return uri;
+    }
+
+    private String getHostPort(final UriComponents uriComponent) {
         return uriComponent.getHost() + ":" + org.apache.shenyu.common.utils.UriUtils.getActualPort(uriComponent.getScheme(), uriComponent.getPort());
     }
 

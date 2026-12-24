@@ -130,7 +130,7 @@ public final class HttpRouteRequestHeaderModifierRoutingTest {
             DeferredRequestHeader.applyDeferred(routed, upstream);
             Assertions.assertEquals("rewritten", upstream.getFirst("X-Mode"));
             Assertions.assertEquals("added", upstream.getFirst("X-Added"));
-            Assertions.assertFalse(upstream.containsKey("X-Remove"));
+            Assertions.assertFalse(upstream.containsHeader("X-Remove"));
             Assertions.assertEquals("original", routed.getRequest().getHeaders().getFirst("X-Mode"));
 
             // A request whose header does not match the original condition still misses the route selector.

@@ -18,7 +18,7 @@
 package org.apache.shenyu.web.configuration;
 
 import org.apache.shenyu.web.handler.GlobalErrorHandler;
-import org.springframework.boot.web.reactive.error.ErrorWebExceptionHandler;
+import org.springframework.boot.webflux.error.ErrorWebExceptionHandler;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;

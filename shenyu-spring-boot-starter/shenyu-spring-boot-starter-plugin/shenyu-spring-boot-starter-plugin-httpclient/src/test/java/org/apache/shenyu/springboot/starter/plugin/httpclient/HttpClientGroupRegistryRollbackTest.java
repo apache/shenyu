@@ -19,7 +19,7 @@ package org.apache.shenyu.springboot.starter.plugin.httpclient;
 
 import org.apache.shenyu.plugin.httpclient.config.HttpClientProperties;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.autoconfigure.web.ServerProperties;
+import org.springframework.boot.web.server.autoconfigure.ServerProperties;
 import reactor.netty.resources.ConnectionProvider;
 
 import java.util.List;

@@ -32,7 +32,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
-import org.springframework.boot.web.embedded.tomcat.TomcatServletWebServerFactory;
+import org.springframework.boot.tomcat.servlet.TomcatServletWebServerFactory;
 import org.springframework.boot.web.server.WebServer;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -248,16 +248,16 @@ public final class ClusterForwardFilterTest {
         ClusterForwardFilter filter = new ClusterForwardFilter(mock(RestTemplate.class));
         filter.copyHeaders(request, headers);
 
-        assertFalse(headers.containsKey(HttpHeaders.CONNECTION));
-        assertFalse(headers.containsKey(HttpHeaders.HOST));
-        assertFalse(headers.containsKey(HttpHeaders.CONTENT_LENGTH));
-        assertFalse(headers.containsKey(HttpHeaders.TRANSFER_ENCODING));
-        assertFalse(headers.containsKey(HttpHeaders.UPGRADE));
-        assertFalse(headers.containsKey("X-Custom-Hop"));
+        assertFalse(headers.containsHeader(HttpHeaders.CONNECTION));
+        assertFalse(headers.containsHeader(HttpHeaders.HOST));
+        assertFalse(headers.containsHeader(HttpHeaders.CONTENT_LENGTH));
+        assertFalse(headers.containsHeader(HttpHeaders.TRANSFER_ENCODING));
+        assertFalse(headers.containsHeader(HttpHeaders.UPGRADE));
+        assertFalse(headers.containsHeader("X-Custom-Hop"));
 
-        assertTrue(headers.containsKey(HttpHeaders.AUTHORIZATION));
+        assertTrue(headers.containsHeader(HttpHeaders.AUTHORIZATION));
         assertEquals("Bearer test-token", headers.getFirst(HttpHeaders.AUTHORIZATION));
-        assertTrue(headers.containsKey("X-Forwarded-For"));
+        assertTrue(headers.containsHeader("X-Forwarded-For"));
         assertEquals("192.168.1.1", headers.getFirst("X-Forwarded-For"));
     }
 

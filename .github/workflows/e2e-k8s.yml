@@ -115,6 +115,7 @@ jobs:
       - name: Build with Maven
         shell: bash
         run: |
+          bash .github/scripts/install-apollo.sh
           exec bash .github/scripts/maven-with-retry.sh ./mvnw -B clean install -Prelease,docker -Dmaven.javadoc.skip=true -Drat.skip=true -Dmaven.test.skip=true -Djacoco.skip=true -DskipITs -DskipTests -T1C
 
       - name: Prepare selected example and E2E Maven inputs

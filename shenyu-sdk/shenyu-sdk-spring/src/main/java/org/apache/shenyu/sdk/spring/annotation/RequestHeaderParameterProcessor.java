@@ -30,6 +30,7 @@ import org.apache.shenyu.sdk.core.ShenyuRequest;
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
 import static org.apache.shenyu.sdk.core.util.Util.checkState;
 import org.apache.shenyu.sdk.spring.factory.AnnotatedParameterProcessor;
+import org.springframework.http.HttpHeaders;
 import org.springframework.util.CollectionUtils;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.ValueConstants;
@@ -46,7 +47,7 @@ import org.springframework.web.bind.annotation.ValueConstants;
  * converted to a single string, and an {@link Optional} is not unwrapped. Pass
  * their scalar values explicitly when that string representation is unsuitable.
  *
- * <p>A top-level map argument such as Spring
+ * <p>A top-level map or Spring
  * {@link org.springframework.http.HttpHeaders} uses its string keys as header
  * names and supports string values or collections of strings.
  */
@@ -67,7 +68,10 @@ public class RequestHeaderParameterProcessor implements AnnotatedParameterProces
         checkState(arg instanceof Map<?, ?> || Objects.nonNull(emptyToNull(name)),
                 "RequestHeader.value() was empty on parameter %s", requestTemplate.getMethod().getName());
         Map<String, Collection<String>> headers = shenyuRequest.getHeaders();
-        if (arg instanceof Map) {
+        if (arg instanceof HttpHeaders httpHeaders) {
+            httpHeaders.forEach((key, values) -> headers.put(key, new ArrayList<>(values)));
+            shenyuRequest.setHeaders(headers);
+        } else if (arg instanceof Map) {
             ((Map<?, ?>) arg).forEach((key, value) -> {
                 if (key instanceof String && value instanceof Collection) {
                     headers.put((String) key, (Collection) value);

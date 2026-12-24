@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -113,10 +114,23 @@ class ShenyuStreamableHttpServerTransportProviderTest {
     }
 
     @Test
+    void rejectsUntrustedOriginBeforeDispatch() {
+        ShenyuStreamableHttpServerTransportProvider provider =
+                new ShenyuStreamableHttpServerTransportProvider(new ObjectMapper(), "/mcp/streamablehttp");
+        ServerRequest request = createRequest(MockServerHttpRequest.post("/mcp/streamablehttp")
+                .header("Origin", "http://localhost:6274").build());
+        StepVerifier.create(provider.handleUnifiedEndpoint(request)).assertNext(response -> {
+            assertEquals(HttpStatus.FORBIDDEN, response.statusCode());
+            assertNull(response.headers().getAccessControlAllowOrigin());
+        }).verifyComplete();
+    }
+
+    @Test
     void testPreflightUsesConfiguredHeadersAndMethods() {
         ShenyuStreamableHttpServerTransportProvider provider =
-                new ShenyuStreamableHttpServerTransportProvider(new ObjectMapper(),
-                        "/mcp/streamablehttp", "Content-Type, XRequest");
+                ShenyuStreamableHttpServerTransportProvider.builder().objectMapper(new ObjectMapper())
+                        .endpoint("/mcp/streamablehttp").allowedHeaders("Content-Type, XRequest")
+                        .originPolicy(new McpOriginPolicy(Set.of("http://localhost:6274"))).build();
         ServerRequest request = createRequest(MockServerHttpRequest.options("/mcp/streamablehttp")
                 .header("Origin", "http://localhost:6274")
                 .header("Access-Control-Request-Headers", "xrequest, authorization")
@@ -138,8 +152,9 @@ class ShenyuStreamableHttpServerTransportProviderTest {
     @Test
     void testPreflightUsesFallbackHeaders() {
         ShenyuStreamableHttpServerTransportProvider provider =
-                new ShenyuStreamableHttpServerTransportProvider(new ObjectMapper(),
-                        "/mcp/streamablehttp");
+                ShenyuStreamableHttpServerTransportProvider.builder().objectMapper(new ObjectMapper())
+                        .endpoint("/mcp/streamablehttp")
+                        .originPolicy(new McpOriginPolicy(Set.of("http://localhost:6274"))).build();
         ServerRequest request = createRequest(MockServerHttpRequest.options("/mcp/streamablehttp")
                 .header("Origin", "http://localhost:6274")
                 .header("Access-Control-Request-Headers", "xrequest")
