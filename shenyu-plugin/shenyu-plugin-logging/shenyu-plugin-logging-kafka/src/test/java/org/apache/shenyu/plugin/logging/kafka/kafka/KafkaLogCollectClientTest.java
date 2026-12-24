@@ -44,6 +44,7 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
@@ -54,6 +55,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -123,6 +125,25 @@ public class KafkaLogCollectClientTest {
         String messages = appender.list.stream().map(ILoggingEvent::getFormattedMessage).collect(Collectors.joining("\n"));
         Assertions.assertTrue(messages.contains("shenyu-access-logging"), messages);
         Assertions.assertFalse(messages.contains("test-password"), messages);
+    }
+
+    @Test
+    public void testCloseWhileABatchIsSent() {
+        try (MockedConstruction<KafkaProducer> producers = mockConstruction(KafkaProducer.class,
+                (producer, context) -> when(producer.send(any(), any())).thenAnswer(invocation -> {
+                    kafkaLogCollectClient.close0();
+                    return null;
+                }))) {
+            kafkaLogCollectClient.initClient0(globalLogConfig);
+            KafkaProducer<?, ?> producer = producers.constructed().get(0);
+
+            kafkaLogCollectClient.consume0(Arrays.asList(shenyuRequestLog, shenyuRequestLog));
+            verify(producer, times(2)).send(any(), any());
+            verify(producer).close();
+
+            kafkaLogCollectClient.consume0(Collections.singletonList(shenyuRequestLog));
+            verify(producer, times(2)).send(any(), any());
+        }
     }
 
     @Test

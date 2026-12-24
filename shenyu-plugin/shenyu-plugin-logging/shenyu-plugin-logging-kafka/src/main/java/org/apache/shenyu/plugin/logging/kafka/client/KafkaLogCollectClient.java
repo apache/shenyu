@@ -210,7 +210,9 @@ public class KafkaLogCollectClient extends AbstractLogConsumeClient<KafkaLogColl
      */
     @Override
     public void consume0(@NonNull final List<ShenyuRequestLog> logs) {
-        if (Objects.isNull(producer)) {
+        // close0 clears the field, possibly while this batch is being sent
+        KafkaProducer<String, String> currentProducer = producer;
+        if (Objects.isNull(currentProducer)) {
             LOG.warn("Kafka producer is not initialized.");
             return;
         }
@@ -220,7 +222,7 @@ public class KafkaLogCollectClient extends AbstractLogConsumeClient<KafkaLogColl
                     ).orElse(topic);
             try {
                 LOG.info("logTopic:{}, log:{}", logTopic, log);
-                producer.send(toProducerRecord(logTopic, log), (metadata, exception) -> {
+                currentProducer.send(toProducerRecord(logTopic, log), (metadata, exception) -> {
                     LOG.info("kafka push logs metadata:{}", GsonUtils.getInstance().toJson(metadata));
                     if (Objects.nonNull(exception)) {
                         LOG.error("kafka push logs error", exception);
@@ -231,7 +233,7 @@ public class KafkaLogCollectClient extends AbstractLogConsumeClient<KafkaLogColl
             }
         });
         try {
-            producer.flush();
+            currentProducer.flush();
         } catch (Exception e) {
             LOG.error("kafka flush logs error", e);
         }
@@ -273,7 +275,11 @@ public class KafkaLogCollectClient extends AbstractLogConsumeClient<KafkaLogColl
     @Override
     public void close0() {
         if (Objects.nonNull(producer)) {
-            producer.close();
+            try {
+                producer.close();
+            } finally {
+                producer = null;
+            }
         }
     }
 }
