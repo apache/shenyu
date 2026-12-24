@@ -20,6 +20,7 @@ package org.apache.shenyu.plugin.sync.data.websocket.handler;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 
 import java.util.Collections;
@@ -62,7 +63,7 @@ public class PluginDataHandler extends AbstractDataHandler<PluginData> {
     @Override
     protected void doSnapshot(final List<PluginData> dataList, final String namespaceId) {
         if (dataList.stream().anyMatch(data -> !namespaceId.equals(data.getNamespaceId()))) {
-            throw new IllegalArgumentException("Snapshot row namespace does not match the connection");
+            throw new SnapshotRejection(Signal.NAMESPACE_MISMATCH, "Snapshot row namespace does not match the connection");
         }
         pluginDataSubscriber.applyPluginDataSnapshot(namespaceId, dataList);
     }

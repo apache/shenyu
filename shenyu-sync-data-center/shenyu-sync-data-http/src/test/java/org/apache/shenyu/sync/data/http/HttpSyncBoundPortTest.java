@@ -106,7 +106,11 @@ class HttpSyncBoundPortTest {
 
     private HttpSyncDataService service() throws Exception {
         OkHttpClient client = mock(OkHttpClient.class);
-        when(client.newCall(any(Request.class))).thenAnswer(invocation -> fetchCall());
+        // The background listener can start before close() and must see an array or null, not the fetch object.
+        when(client.newCall(any(Request.class))).thenAnswer(invocation -> {
+            Request request = invocation.getArgument(0);
+            return "POST".equals(request.method()) ? listenerCall() : fetchCall();
+        });
         HttpConfig httpConfig = new HttpConfig();
         httpConfig.setUrl("http://127.0.0.1:1");
         ShenyuConfig shenyuConfig = new ShenyuConfig();
@@ -119,7 +123,7 @@ class HttpSyncBoundPortTest {
         ExecutorService executor = (ExecutorService) ReflectionTestUtils.getField(service, "executor");
         service.close();
         if (Objects.nonNull(executor)) {
-            executor.awaitTermination(2, TimeUnit.SECONDS);
+            assertTrue(executor.awaitTermination(2, TimeUnit.SECONDS));
         }
         return service;
     }

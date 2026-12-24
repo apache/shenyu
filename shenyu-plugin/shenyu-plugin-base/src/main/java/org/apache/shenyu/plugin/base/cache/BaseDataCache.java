@@ -24,6 +24,7 @@ import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -34,6 +35,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -108,7 +110,11 @@ public final class BaseDataCache {
      * @param pluginData the plugin data
      */
     public void removePluginData(final PluginData pluginData) {
-        Optional.ofNullable(pluginData).ifPresent(data -> pluginMap.remove(data.getName()));
+        removePluginIfPresent(pluginData);
+    }
+
+    boolean removePluginIfPresent(final PluginData data) {
+        return Objects.nonNull(data) && Objects.nonNull(pluginMap.remove(data.getName()));
     }
     
     /**
@@ -161,34 +167,26 @@ public final class BaseDataCache {
      * @param selectorData the selector data
      */
     public void removeSelectData(final SelectorData selectorData) {
-        Optional.ofNullable(selectorData).ifPresent(data -> {
-            if (StringUtils.isBlank(data.getPluginName())) {
-                // a dangling selector carries no plugin name, so its entry may live under any plugin bucket
-                synchronized (SELECTOR_WRITE_LOCK) {
-                    selectorState.getSelectors().keySet()
-                            .forEach(pluginName -> removeSelectData(pluginName, data.getId()));
-                }
-            } else {
-                removeSelectData(data.getPluginName(), data.getId());
-            }
-        });
+        removeSelectorIfPresent(selectorData);
     }
 
-    private void removeSelectData(final String pluginName, final String selectorId) {
+    boolean removeSelectorIfPresent(final SelectorData data) {
+        if (Objects.isNull(data)) {
+            return false;
+        }
+        Set<String> ids = Collections.singleton(data.getId());
+        return StringUtils.isBlank(data.getPluginName()) ? removeDanglingSelectors(ids) > 0
+                : removeSelectDataByIds(data.getPluginName(), ids) > 0;
+    }
+
+    private int removeDanglingSelectors(final Set<String> ids) {
+        // A dangling selector may be present in any plugin bucket.
         synchronized (SELECTOR_WRITE_LOCK) {
-            final SelectorCacheState current = selectorState;
-            final List<SelectorData> existing = current.getSelectors().get(pluginName);
-            final List<SelectorData> remaining = Objects.isNull(existing)
-                    ? null
-                    : existing.stream()
-                            .filter(selector -> !Objects.equals(selector.getId(), selectorId))
-                            .collect(Collectors.toList());
-            final List<SelectorData> published = Objects.isNull(remaining) || remaining.isEmpty() ? null : List.copyOf(remaining);
-            // The snapshot is built before the shared list is touched, so a failure here
-            // cannot leave a changed list paired with a snapshot of the old one.
-            final SelectorSnapshot snapshot = Objects.isNull(published) ? null : SelectorSnapshot.of(published);
-            current.getSelectors().compute(pluginName, (key, value) -> published);
-            publish(current.withSnapshot(pluginName, snapshot));
+            int removed = 0;
+            for (String pluginName : selectorState.getSelectors().keySet()) {
+                removed += removeSelectDataByIds(pluginName, ids);
+            }
+            return removed;
         }
     }
 
@@ -232,10 +230,11 @@ public final class BaseDataCache {
      * {@link #removeSelectData(SelectorData)}.
      *
      * @param selectorDataList the selectors to remove
+     * @return the number of cached rows actually removed
      */
-    void removeSelectDataBatch(final List<SelectorData> selectorDataList) {
+    int removeSelectDataBatch(final List<SelectorData> selectorDataList) {
         if (selectorDataList.isEmpty()) {
-            return;
+            return 0;
         }
         final Map<String, Set<String>> idsByPlugin = new HashMap<>();
         final Set<String> danglingIds = new HashSet<>();
@@ -249,16 +248,14 @@ public final class BaseDataCache {
                 idsByPlugin.computeIfAbsent(data.getPluginName(), key -> new HashSet<>()).add(data.getId());
             }
         }
-        if (!danglingIds.isEmpty()) {
-            synchronized (SELECTOR_WRITE_LOCK) {
-                selectorState.getSelectors().keySet()
-                        .forEach(pluginName -> removeSelectDataByIds(pluginName, danglingIds));
-            }
+        int removed = danglingIds.isEmpty() ? 0 : removeDanglingSelectors(danglingIds);
+        for (Map.Entry<String, Set<String>> entry : idsByPlugin.entrySet()) {
+            removed += removeSelectDataByIds(entry.getKey(), entry.getValue());
         }
-        idsByPlugin.forEach(this::removeSelectDataByIds);
+        return removed;
     }
 
-    private void removeSelectDataByIds(final String pluginName, final Set<String> selectorIds) {
+    private int removeSelectDataByIds(final String pluginName, final Set<String> selectorIds) {
         synchronized (SELECTOR_WRITE_LOCK) {
             final SelectorCacheState current = selectorState;
             final List<SelectorData> existing = current.getSelectors().get(pluginName);
@@ -273,9 +270,10 @@ public final class BaseDataCache {
             final SelectorSnapshot snapshot = Objects.isNull(published) ? null : SelectorSnapshot.of(published);
             current.getSelectors().compute(pluginName, (key, value) -> published);
             publish(current.withSnapshot(pluginName, snapshot));
+            return Objects.isNull(existing) ? 0 : existing.size() - remaining.size();
         }
     }
-    
+
     /**
      * Obtain selector data list list.
      *
@@ -316,26 +314,32 @@ public final class BaseDataCache {
      * @param ruleData the rule data
      */
     public void removeRuleData(final RuleData ruleData) {
-        Optional.ofNullable(ruleData).ifPresent(data -> {
-            ruleMap.computeIfPresent(data.getSelectorId(), (key, value) -> {
-                final List<RuleData> result = value.stream()
-                        .filter(rule -> !Objects.equals(rule.getId(), data.getId()))
-                        .collect(Collectors.toList());
-                return result.isEmpty() ? null : List.copyOf(result);
-            });
-        });
+        removeRuleIfPresent(ruleData);
     }
-    
+
+    boolean removeRuleIfPresent(final RuleData data) {
+        return Objects.nonNull(data) && removeRules(data.getSelectorId(), row -> Objects.equals(row.getId(), data.getId())) > 0;
+    }
+
     /**
      * A deferred removal owns only the original row, even if a replacement has the same id.
      *
      * @param removed the row whose cleanup completed
+     * @return the number of original rows actually removed
      */
-    void removeRuleDataIfCurrent(final RuleData removed) {
-        ruleMap.computeIfPresent(removed.getSelectorId(), (key, value) -> {
-            final List<RuleData> remaining = value.stream().filter(row -> row != removed).toList();
+    int removeRuleDataIfCurrent(final RuleData removed) {
+        return removeRules(removed.getSelectorId(), row -> row == removed);
+    }
+
+    private int removeRules(final String selectorId, final Predicate<RuleData> matches) {
+        // Count in the same update so a concurrent removal cannot be attributed to this operation.
+        int[] removed = {0};
+        ruleMap.computeIfPresent(selectorId, (key, value) -> {
+            final List<RuleData> remaining = value.stream().filter(matches.negate()).toList();
+            removed[0] = value.size() - remaining.size();
             return remaining.isEmpty() ? null : remaining;
         });
+        return removed[0];
     }
 
     /**
@@ -367,10 +371,11 @@ public final class BaseDataCache {
      * Remove a batch of rules with a single merge per affected selector bucket.
      *
      * @param ruleDataList the rules to remove
+     * @return the number of cached rows actually removed
      */
-    void removeRuleDataBatch(final List<RuleData> ruleDataList) {
+    int removeRuleDataBatch(final List<RuleData> ruleDataList) {
         if (ruleDataList.isEmpty()) {
-            return;
+            return 0;
         }
         final Map<String, Set<String>> idsBySelector = new HashMap<>();
         for (RuleData data : ruleDataList) {
@@ -379,14 +384,13 @@ public final class BaseDataCache {
             }
             idsBySelector.computeIfAbsent(data.getSelectorId(), key -> new HashSet<>()).add(data.getId());
         }
-        idsBySelector.forEach((selectorId, ruleIds) -> ruleMap.computeIfPresent(selectorId, (key, value) -> {
-            final List<RuleData> result = value.stream()
-                    .filter(rule -> !ruleIds.contains(rule.getId()))
-                    .collect(Collectors.toList());
-            return result.isEmpty() ? null : List.copyOf(result);
-        }));
+        int removed = 0;
+        for (Map.Entry<String, Set<String>> entry : idsBySelector.entrySet()) {
+            removed += removeRules(entry.getKey(), row -> entry.getValue().contains(row.getId()));
+        }
+        return removed;
     }
-    
+
     /**
      * Obtain rule data list list.
      *

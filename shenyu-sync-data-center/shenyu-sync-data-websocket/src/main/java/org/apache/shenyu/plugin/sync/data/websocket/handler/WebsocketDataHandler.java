@@ -28,6 +28,8 @@ import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.utils.DigestUtils;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Delivery;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
@@ -103,14 +105,21 @@ public class WebsocketDataHandler {
      * @param namespaceId namespace of the established connection
      */
     public void executor(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId) {
+        executor(type, json, eventType, namespaceId, Delivery.NONE);
+    }
+
+    public void executor(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId, final Delivery delivery) {
         final String fingerprint = fingerprintOf(json, eventType);
         PayloadApplication previous = lastApplications.get(type);
         if (Objects.nonNull(previous) && previous.matchesAppliedOrPending(fingerprint)) {
+            delivery.application(previous.applied() == APPLIED ? null : previous.applied(), true);
             LOG.info("skip {} event of group {} because the same payload is applied or pending", eventType, type);
             return;
         }
         try {
-            lastApplications.put(type, new PayloadApplication(fingerprint, apply(type, json, eventType, namespaceId)));
+            CompletableFuture<Boolean> result = apply(type, json, eventType, namespaceId);
+            lastApplications.put(type, new PayloadApplication(fingerprint, result));
+            delivery.application(result == APPLIED ? null : result, false);
         } catch (RuntimeException ex) {
             // The failed payload may have modified the cache before throwing.
             if (Objects.nonNull(previous)) {
@@ -155,7 +164,7 @@ public class WebsocketDataHandler {
                          final String snapshotNamespace, final String connectionNamespace) {
         if (Objects.isNull(snapshotNamespace) || snapshotNamespace.isEmpty()
                 || !snapshotNamespace.equals(connectionNamespace)) {
-            throw new IllegalArgumentException("Snapshot namespace does not match the connection");
+            throw new AbstractDataHandler.SnapshotRejection(Signal.NAMESPACE_MISMATCH, "Snapshot namespace does not match the connection");
         }
         // The snapshot may replace previously applied rows, even if its application fails partway through.
         lastApplications.remove(type);
