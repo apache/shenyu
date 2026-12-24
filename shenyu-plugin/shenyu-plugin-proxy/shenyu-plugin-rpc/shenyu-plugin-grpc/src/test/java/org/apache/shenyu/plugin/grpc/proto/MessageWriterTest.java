@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.grpc.proto;
 
 import com.google.protobuf.DynamicMessage;
 import io.grpc.ClientCall;
+import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.plugin.grpc.exception.ShenyuGrpcException;
 import org.apache.shenyu.protocol.grpc.message.JsonMessage;
 import org.junit.jupiter.api.Test;
@@ -61,6 +62,17 @@ public class MessageWriterTest {
         ShenyuGrpcResponse response = new ShenyuGrpcResponse();
         MessageWriter<DynamicMessage> messageWriter = MessageWriter.newInstance(response);
         messageWriter.onError(new Throwable());
+    }
+
+    @Test
+    public void numbersKeepTheirJsonForm() {
+        ShenyuGrpcResponse response = new ShenyuGrpcResponse();
+        MessageWriter<DynamicMessage> messageWriter = MessageWriter.newInstance(response);
+        String payload = "{\"id\":1,\"max\":2147483647,\"price\":1.5,\"items\":[{\"count\":-3}]}";
+
+        messageWriter.onNext(jsonMessage(payload));
+
+        assertEquals(JsonUtils.toJsonNode(payload), JsonUtils.toJsonNode(JsonUtils.toJson(response.getResults().get(0))));
     }
 
     @Test

@@ -17,9 +17,7 @@
 
 package org.apache.shenyu.plugin.grpc.proto;
 
-import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
@@ -27,14 +25,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.metrics.GrpcAggregationMetrics;
 import org.apache.shenyu.common.metrics.GrpcAggregationMetrics.Outcome;
+import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.plugin.grpc.exception.ShenyuGrpcException;
 import org.apache.shenyu.protocol.grpc.message.JsonMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.google.common.base.Utf8;
-import com.google.gson.Gson;
-import com.google.gson.reflect.TypeToken;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.Message;
 
@@ -61,11 +58,6 @@ import io.grpc.stub.StreamObserver;
 public final class MessageWriter<T extends Message> implements StreamObserver<T> {
 
     private static final Logger LOG = LoggerFactory.getLogger(MessageWriter.class);
-
-    private static final Gson GSON = new Gson();
-
-    private static final Type RESPONSE_OBJECT_TYPE = new TypeToken<HashMap<String, Object>>() {
-    }.getType();
 
     private final ShenyuGrpcResponse grpcResponse;
 
@@ -193,7 +185,9 @@ public final class MessageWriter<T extends Message> implements StreamObserver<T>
             triggerOverflow(payloadBytes);
             return;
         }
-        Object result = blank ? payload : GSON.fromJson(payload.substring(start, end), RESPONSE_OBJECT_TYPE);
+        // Parse with the shared Jackson-based helper so numeric fields keep their integer form:
+        // an untyped Gson map reads every JSON number as a double and turns 1 into 1.0.
+        Object result = blank ? payload : JsonUtils.jsonToMap(payload.substring(start, end));
         grpcResponse.getResults().add(result);
         currentCount++;
         currentBytes += payloadBytes;
