@@ -42,6 +42,7 @@ public final class DiagnosticsConfigurationTest {
                 .withBean(ShenyuWebHandler.class, () -> new ShenyuWebHandler(Collections.emptyList(), null, new ShenyuConfig()))
                 .run(context -> {
                     assertFalse(context.containsBean("diagnosticRedactor"));
+                    assertFalse(context.containsBean("configLifecycleEvidence"));
                     assertFalse(context.containsBean("diagnosticBundleWriter"));
                     assertFalse(context.containsBean("diagnosticBundleService"));
                 });
@@ -60,7 +61,7 @@ public final class DiagnosticsConfigurationTest {
                     List<String> names = service.collect().getSections().stream()
                             .map(DiagnosticSection::getName)
                             .toList();
-                    assertEquals(List.of("runtime", "plugins", "config-digest", "divide-upstream-eligibility", "tls-certificates"), names);
+                    assertEquals(List.of("runtime", "plugins", "config-digest", "divide-upstream-eligibility", "tls-certificates", "config-lifecycle"), names);
                 });
     }
 }

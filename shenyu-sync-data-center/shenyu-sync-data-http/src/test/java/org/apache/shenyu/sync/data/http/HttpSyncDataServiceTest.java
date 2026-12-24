@@ -20,6 +20,7 @@ package org.apache.shenyu.sync.data.http;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.extension.responsetemplating.ResponseTemplateTransformer;
 import com.github.tomakehurst.wiremock.stubbing.StubMapping;
+import com.google.gson.JsonParser;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.HttpConstants;
@@ -31,6 +32,8 @@ import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.exception.CommonErrorCode;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.sync.data.api.ProxySelectorDataSubscriber;
@@ -58,6 +61,7 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -75,11 +79,13 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
 
 @ExtendWith(MockitoExtension.class)
@@ -136,6 +142,10 @@ public final class HttpSyncDataServiceTest {
     }
 
     private void startService(final boolean compact) {
+        startService(compact, mock(PluginDataSubscriber.class));
+    }
+
+    private void startService(final boolean compact, final PluginDataSubscriber subscriber) {
         HttpConfig httpConfig = new HttpConfig();
         httpConfig.setCompactDiscoveryPayload(compact);
         httpConfig.setUrl(this.getMockServerUrl());
@@ -145,7 +155,7 @@ public final class HttpSyncDataServiceTest {
         httpConfig.setDelayTime(3);
         httpConfig.setPassword("123456");
         httpConfig.setUsername("admin");
-        this.pluginDataSubscriber = mock(PluginDataSubscriber.class);
+        this.pluginDataSubscriber = subscriber;
         this.metaDataSubscriber = mock(MetaDataSubscriber.class);
         this.authDataSubscriber = mock(AuthDataSubscriber.class);
         this.proxySelectorDataSubscriber = mock(ProxySelectorDataSubscriber.class);
@@ -194,6 +204,23 @@ public final class HttpSyncDataServiceTest {
     }
 
     @Test
+    void initialFetchUsesRecorderBeforeStartingLongPolling() {
+        ObservedSubscriber subscriber = mock(ObservedSubscriber.class);
+        ConfigLifecycleRecorder recorder = mock(ConfigLifecycleRecorder.class);
+        ConfigLifecycleRecorder.Channel channel = mock(ConfigLifecycleRecorder.Channel.class);
+        ConfigLifecycleRecorder.Delivery auth = mock(ConfigLifecycleRecorder.Delivery.class);
+        when(subscriber.recorder()).thenReturn(recorder);
+        when(recorder.channel(false)).thenReturn(channel);
+        when(channel.begin(ConfigGroupEnum.APP_AUTH, null, true)).thenReturn(auth);
+        startService(false, subscriber);
+        var order = org.mockito.Mockito.inOrder(auth, authDataSubscriber);
+        order.verify(auth).signal(Signal.ADVANCED, 0);
+        order.verify(authDataSubscriber).refresh();
+        order.verify(auth).signal(Signal.UPDATED, 0);
+        order.verify(auth).close();
+    }
+
+    @Test
     public void testNegotiatedDiscoverySnapshotReachesSubscriber() {
         String response = """
                 {"code":200,"data":{"DISCOVER_UPSTREAM":{"md5":"snapshot","lastModifyTime":41,"data":[
@@ -222,6 +249,20 @@ public final class HttpSyncDataServiceTest {
         assertEquals("http://", upstream.getProtocol());
         assertEquals("{\"zone\":\"east\"}", upstream.getProps());
         assertEquals(Timestamp.valueOf("2026-01-02 10:20:30"), upstream.getDateCreated());
+    }
+
+    @Test
+    void malformedFetchAndListenerGroupsReportParseFailuresBeforeRetry() {
+        startService(false);
+        httpSyncDataService.close();
+        ConfigLifecycleRecorder.Channel channel = mock(ConfigLifecycleRecorder.Channel.class);
+        assertThrows(NullPointerException.class, () -> ReflectionTestUtils.invokeMethod(httpSyncDataService, "updateCacheWithJson", "{}", channel));
+        for (String input : List.of("[\"FUTURE_GROUP\"]", "[null]")) {
+            assertThrows(NullPointerException.class, () -> ReflectionTestUtils.invokeMethod(httpSyncDataService, "fetchChanges",
+                    getMockServerUrl(), channel, JsonParser.parseString(input).getAsJsonArray()));
+        }
+        verify(channel, org.mockito.Mockito.times(3)).signal(Signal.PARSE_ERROR, 0);
+        org.mockito.Mockito.verifyNoMoreInteractions(channel);
     }
 
     @Test
@@ -299,5 +340,8 @@ public final class HttpSyncDataServiceTest {
         result.put("data", data);
         result.put("code", CommonErrorCode.SUCCESSFUL);
         return GsonUtils.getInstance().toJson(result);
+    }
+
+    private interface ObservedSubscriber extends PluginDataSubscriber, ConfigLifecycleRecorder.Provider {
     }
 }

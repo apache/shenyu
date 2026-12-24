@@ -24,6 +24,7 @@ import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -72,15 +73,20 @@ public class MetaDataRefresh extends AbstractDataRefresh<MetaData> {
     @Override
     protected synchronized boolean updateCacheIfNeed(final ConfigData<MetaData> result) {
         if (Objects.nonNull(appliedConfig) && appliedConfig.getLastModifyTime() >= result.getLastModifyTime()) {
+            DataRefreshFactory.observe(Signal.STALE, 0);
             return false;
         }
         if (!incomplete && Objects.nonNull(appliedConfig) && Objects.equals(appliedConfig.getMd5(), result.getMd5())) {
+            DataRefreshFactory.observe(Signal.UNCHANGED, 0);
             return false;
         }
         if (!reconcile(result.getData())) {
+            DataRefreshFactory.observe(Signal.INVALID_SNAPSHOT, 0);
             return false;
         }
         appliedConfig = result;
+        DataRefreshFactory.observe(Signal.ADVANCED, 0);
+        DataRefreshFactory.observe(Signal.UPDATED, 0);
         return true;
     }
 
@@ -92,7 +98,12 @@ public class MetaDataRefresh extends AbstractDataRefresh<MetaData> {
     @Override
     public Boolean refresh(final JsonObject data) {
         JsonObject metadata = convert(data);
-        return Objects.nonNull(metadata) && updateCacheIfNeed(fromJson(metadata));
+        if (Objects.isNull(metadata)) {
+            return false;
+        }
+        ConfigData<MetaData> result = fromJson(metadata);
+        DataRefreshFactory.decoded(metadata, result.getLastModifyTime());
+        return updateCacheIfNeed(result);
     }
 
     @Override

@@ -28,6 +28,7 @@ import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.common.utils.SystemInfoUtils;
 import org.apache.shenyu.common.utils.ThreadUtils;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Channel;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.sync.data.http.AccessTokenManager;
 import org.apache.shenyu.sync.data.http.HttpSyncDataService;
@@ -182,7 +183,7 @@ final class HttpRuleSnapshotRecoveryTest {
         try {
             final HttpSyncDataService service = new HttpSyncDataService(config, subscriber, client, List.of(), List.of(),
                     List.of(), List.of(), List.of(), tokens, new ShenyuConfig());
-            ReflectionTestUtils.invokeMethod(service, "doFetchGroupConfig", SERVER, ConfigGroupEnum.values());
+            ReflectionTestUtils.invokeMethod(service, "doFetchGroupConfig", SERVER, Channel.NONE, ConfigGroupEnum.values());
             return service;
         } finally {
             running.set(previous);

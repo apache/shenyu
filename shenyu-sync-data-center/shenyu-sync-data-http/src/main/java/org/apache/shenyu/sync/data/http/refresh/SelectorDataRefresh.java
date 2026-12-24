@@ -26,6 +26,7 @@ import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -87,15 +88,19 @@ public class SelectorDataRefresh extends AbstractDataRefresh<SelectorData> {
             return false;
         }
         final ConfigData<SelectorData> snapshot = fromJson(group);
+        DataRefreshFactory.decoded(group, snapshot.getLastModifyTime());
         if (!prepareSnapshot(snapshot)) {
             return false;
         }
         // A newer snapshot must not recreate a selector while its previous removal is still running.
         synchronized (snapshotLock) {
             if (!updateCacheIfNeed(snapshot)) {
+                DataRefreshFactory.observe(Signal.UNCHANGED, 0);
                 return false;
             }
+            DataRefreshFactory.observe(Signal.ADVANCED, 0);
             refresh(snapshot.getData());
+            DataRefreshFactory.observe(Signal.UPDATED, 0);
             return true;
         }
     }
@@ -112,6 +117,7 @@ public class SelectorDataRefresh extends AbstractDataRefresh<SelectorData> {
             // A response for a different namespace cannot establish which local selectors were removed.
             if (Objects.nonNull(row) && StringUtils.isNotBlank(row.getNamespaceId()) && !namespaceId.equals(row.getNamespaceId())) {
                 LOG.warn("Ignoring HTTP selector snapshot for a different namespace");
+                DataRefreshFactory.observe(Signal.NAMESPACE_MISMATCH, 0);
                 return false;
             }
             if (Objects.isNull(row) || StringUtils.isAnyBlank(row.getId(), row.getPluginName())) {
@@ -123,9 +129,11 @@ public class SelectorDataRefresh extends AbstractDataRefresh<SelectorData> {
             selectors.add(row);
         }
         if (selectors.size() != rows.size()) {
+            DataRefreshFactory.observe(Signal.FILTERED, rows.size() - selectors.size());
             LOG.warn("Skipping {} malformed HTTP selector rows", rows.size() - selectors.size());
             // An unusable payload must not be mistaken for an explicit clear.
             if (selectors.isEmpty()) {
+                DataRefreshFactory.observe(Signal.INVALID_SNAPSHOT, 0);
                 return false;
             }
         }

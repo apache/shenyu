@@ -41,6 +41,16 @@ import java.util.List;
 public class DiagnosticsConfiguration {
 
     /**
+     * Creates the optional recorder.
+     *
+     * @return diagnostics owned by this gateway context
+     */
+    @Bean
+    public ConfigLifecycleEvidence configLifecycleEvidence() {
+        return new ConfigLifecycleEvidence();
+    }
+
+    /**
      * The shared redaction policy.
      *
      * @return the redactor
@@ -97,7 +107,8 @@ public class DiagnosticsConfiguration {
                 pluginInventoryCollector,
                 new EffectiveConfigDigestCollector(redactor),
                 new DivideEligibilityCollector(evidence.getIfAvailable()),
-                new TlsCertificateCollector(certificateCatalog.getIfAvailable()));
+                new TlsCertificateCollector(certificateCatalog.getIfAvailable()),
+                new ConfigLifecycleCollector(configLifecycleEvidence(), redactor));
         return new DiagnosticBundleService(collectors, properties, diagnosticBundleWriter(properties));
     }
 }
