@@ -52,7 +52,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Reconciler for HTTPRoute resources. Every parentRef is evaluated and reported in
@@ -74,7 +73,7 @@ public class HTTPRouteReconciler implements Reconciler {
 
     private static final String GATEWAY_PREFIX = "Gateway ";
 
-    private final Map<String, Integer> statusPatchFailures = new ConcurrentHashMap<>();
+    private final StatusPatchFailureTracker statusPatchFailures = new StatusPatchFailureTracker();
 
     private final Lister<DynamicKubernetesObject> httpRouteLister;
 
@@ -137,7 +136,7 @@ public class HTTPRouteReconciler implements Reconciler {
         DynamicKubernetesObject httpRoute = httpRouteLister.namespace(namespace).get(routeName);
         if (Objects.isNull(httpRoute)) {
             deleteConfig(namespace, routeName);
-            statusPatchFailures.remove(routeKey(namespace, routeName));
+            statusPatchFailures.clear(routeKey(namespace, routeName));
             return new Result(false);
         }
 
@@ -186,10 +185,14 @@ public class HTTPRouteReconciler implements Reconciler {
     private Result statusPatchResult(final String namespace, final String routeName, final boolean statusPatched) {
         String key = routeKey(namespace, routeName);
         if (statusPatched) {
-            statusPatchFailures.remove(key);
+            statusPatchFailures.clear(key);
             return new Result(false);
         }
-        int failures = statusPatchFailures.merge(key, 1, Integer::sum);
+        int failures = statusPatchFailures.record(key, System.currentTimeMillis());
+        if (failures == 1 || (failures & (failures - 1)) == 0) {
+            LOG.warn("Status patch failed {} consecutive time(s) for HTTPRoute {}/{}; {} route(s) tracked for status-patch retry",
+                    failures, namespace, routeName, statusPatchFailures.size());
+        }
         long delayMillis = Math.min(STATUS_PATCH_RETRY_MAX_MILLIS,
                 STATUS_PATCH_RETRY_BASE_MILLIS << Math.min(failures - 1, STATUS_PATCH_RETRY_MAX_DOUBLINGS));
         return new Result(true, Duration.ofMillis(delayMillis));
