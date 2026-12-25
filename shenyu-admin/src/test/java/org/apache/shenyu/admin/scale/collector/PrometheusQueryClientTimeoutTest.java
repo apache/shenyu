@@ -76,16 +76,29 @@ class PrometheusQueryClientTimeoutTest {
     @Test
     void testTimeoutDefaultsAndBounds() {
         PrometheusProperties properties = new PrometheusProperties();
+        assertEquals(PrometheusProperties.DEFAULT_REQUEST_TIMEOUT_MS, properties.effectiveRequestTimeoutMs());
         assertEquals(PrometheusProperties.DEFAULT_CONNECT_TIMEOUT_MS, properties.effectiveConnectTimeoutMs());
         assertEquals(PrometheusProperties.DEFAULT_READ_TIMEOUT_MS, properties.effectiveReadTimeoutMs());
         assertEquals(PrometheusProperties.DEFAULT_CALL_TIMEOUT_MS, properties.effectiveCallTimeoutMs());
 
+        properties.setRequestTimeoutMs(0L);
+        assertEquals(PrometheusProperties.DEFAULT_REQUEST_TIMEOUT_MS, properties.effectiveRequestTimeoutMs());
+        properties.setRequestTimeoutMs(Long.MAX_VALUE);
+        assertEquals(PrometheusProperties.MAX_TIMEOUT_MS, properties.effectiveRequestTimeoutMs());
+
+        properties.setRequestTimeoutMs(PrometheusProperties.MAX_TIMEOUT_MS);
         properties.setConnectTimeoutMs(0L);
         properties.setReadTimeoutMs(-1L);
         properties.setCallTimeoutMs(Long.MAX_VALUE);
         assertEquals(PrometheusProperties.DEFAULT_CONNECT_TIMEOUT_MS, properties.effectiveConnectTimeoutMs());
         assertEquals(PrometheusProperties.DEFAULT_READ_TIMEOUT_MS, properties.effectiveReadTimeoutMs());
         assertEquals(PrometheusProperties.MAX_TIMEOUT_MS, properties.effectiveCallTimeoutMs());
+
+        // Per-phase timeouts are capped by the request ceiling.
+        properties.setRequestTimeoutMs(1_000L);
+        properties.setReadTimeoutMs(5_000L);
+        assertEquals(1_000L, properties.effectiveReadTimeoutMs());
+        assertEquals(1_000L, properties.effectiveConnectTimeoutMs());
     }
 
     @Test
