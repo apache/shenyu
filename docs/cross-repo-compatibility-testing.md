@@ -48,6 +48,54 @@ Use a distinct test namespace, application name and port per run. Poll observabl
 readiness with a deadline; do not use fixed sleep as success. On timeout retain
 redacted logs, current route/instance state and the last unsuccessful response.
 
+## In-tree mixed Spring MVC and gRPC smoke test
+
+[#8428](https://github.com/apache/shenyu/issues/8428) also has a source-candidate
+lane for the staged starters in this repository. Run it with a disposable H2
+Admin and a separate bootstrap process from the same checkout. Bind both
+processes to loopback.
+
+Build both distributions from the checkout root:
+
+```bash
+./mvnw -pl shenyu-dist/shenyu-admin-dist,shenyu-dist/shenyu-bootstrap-dist -am -Prelease package \
+  -DskipTests -Dmaven.javadoc.skip=true
+```
+
+Unpack the two binary archives. Configure `server.address=127.0.0.1` and the
+ports below in each distribution's `conf/application.yml`. In Admin, use the
+H2 profile, configure a local JWT secret, and start with a fresh database and
+the seeded dashboard credentials. Configure bootstrap's
+`shenyu.sync.websocket.urls` to point to this Admin and set the same
+`SHENYU_SYNC_WEBSOCKET_TOKEN` for both processes. Enable gRPC in the default
+namespace and keep the Divide plugin enabled. Leave the fixture selectors,
+rules and metadata to client registration.
+
+The test defaults to Admin on port 19095 and the gateway on port 19195. It
+starts one Spring application with Spring MVC on port 18180 and a unary gRPC
+service on port 18181. The registered HTTP prefix is configured on the starter,
+while the backend serves `/ping` at its servlet root. Both starters register
+with Admin over HTTP using local discovery. The test waits for the gateway to
+return the MVC marker at
+`GET /mixed-http/ping` and the gRPC echo at `POST /mixed-grpc/echo`.
+
+From the checkout root, run:
+
+```bash
+./mvnw -pl shenyu-spring-boot-starter/shenyu-spring-boot-starter-client/shenyu-spring-boot-starter-client-grpc -am test \
+  -Dtest=MixedStarterGatewayTest -Dsurefire.failIfNoSpecifiedTests=false -Dshenyu.test.mixed-gateway=true
+```
+
+Use `shenyu.test.admin-url` and `shenyu.test.gateway-url` to set the loopback
+URLs if the server ports differ. Set `shenyu.test.mixed-http-port` and
+`shenyu.test.mixed-grpc-port` if the fixture ports are occupied. Run in a
+separate Surefire process to let the gRPC starter's shutdown hook release the
+listener. Stop the disposable gateway and Admin after collecting the logs.
+
+This lane covers simultaneous registration and live forwarding with the
+in-tree artifacts, local discovery and a single namespace. It does not certify
+published client coordinates, external registries or protocol shutdown isolation.
+
 ## Matrix and scheduling
 
 Resolve immutable client coordinates plus source ref and Admin/bootstrap image digest
