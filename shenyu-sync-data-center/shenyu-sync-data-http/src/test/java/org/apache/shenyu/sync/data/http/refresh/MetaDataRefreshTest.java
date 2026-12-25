@@ -78,13 +78,21 @@ public final class MetaDataRefreshTest {
     }
 
     @Test
-    public void testRefreshCoverage() {
-        final MetaDataRefresh metaDataRefresh = mockMetaDataRefresh;
-        MetaData metaData = new MetaData();
-        List<MetaData> metaDataList = new ArrayList<>();
-        metaDataRefresh.refresh(metaDataList);
-        metaDataList.add(metaData);
-        metaDataRefresh.refresh(metaDataList);
+    public void testListRefreshAllowsPreviousAdminSnapshotToBeReapplied() {
+        MetaDataSubscriber subscriber = mock(MetaDataSubscriber.class);
+        MetaDataRefresh refresh = new MetaDataRefresh(List.of(subscriber));
+        JsonObject original = snapshot("original", 1, List.of(metadata("id", "/original")));
+        MetaData replacement = metadata("id", "/replacement");
+
+        assertTrue(refresh.refresh(original));
+        refresh.refresh(List.of(replacement));
+        assertThat(refresh.cacheConfigData().getData(), is(List.of(replacement)));
+        assertTrue(refresh.refresh(original));
+        verify(subscriber).unSubscribe(replacement);
+
+        refresh.refresh(List.of());
+        assertTrue(refresh.cacheConfigData().getData().isEmpty());
+        verify(subscriber).refresh();
     }
 
     @Test
@@ -96,7 +104,6 @@ public final class MetaDataRefreshTest {
 
         assertTrue(refresh.refresh(snapshot("first", 1, List.of(deleted, retained))));
         assertTrue(refresh.refresh(snapshot("second", 2, List.of(retained))));
-        assertFalse(refresh.refresh(snapshot("second", 3, List.of(retained))));
 
         InOrder calls = inOrder(subscriber);
         calls.verify(subscriber).onSubscribe(deleted);
@@ -105,6 +112,17 @@ public final class MetaDataRefreshTest {
         calls.verify(subscriber).onSubscribe(retained);
         calls.verifyNoMoreInteractions();
         verify(subscriber, never()).refresh();
+    }
+
+    @Test
+    public void testSameMd5SkipsRefreshEvenWithNewerAdminTimestamp() {
+        MetaDataSubscriber subscriber = mock(MetaDataSubscriber.class);
+        MetaDataRefresh refresh = new MetaDataRefresh(List.of(subscriber));
+        MetaData retained = metadata("retained-id", "/retained");
+
+        assertTrue(refresh.refresh(snapshot("same", 2, List.of(retained))));
+        assertFalse(refresh.refresh(snapshot("same", 3, List.of(retained))));
+        verify(subscriber).onSubscribe(retained);
     }
 
     @Test

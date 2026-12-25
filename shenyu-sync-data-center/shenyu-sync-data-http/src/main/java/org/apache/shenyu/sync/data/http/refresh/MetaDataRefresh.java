@@ -23,6 +23,7 @@ import org.apache.commons.collections4.ListUtils;
 import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
+import org.apache.shenyu.common.utils.DigestUtils;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.slf4j.Logger;
@@ -76,11 +77,7 @@ public class MetaDataRefresh extends AbstractDataRefresh<MetaData> {
         if (!incomplete && Objects.nonNull(appliedConfig) && Objects.equals(appliedConfig.getMd5(), result.getMd5())) {
             return false;
         }
-        if (!reconcile(result.getData())) {
-            return false;
-        }
-        appliedConfig = result;
-        return true;
+        return reconcile(result);
     }
 
     @Override
@@ -96,11 +93,14 @@ public class MetaDataRefresh extends AbstractDataRefresh<MetaData> {
 
     @Override
     protected synchronized void refresh(final List<MetaData> data) {
-        reconcile(data);
+        // A direct refresh has no Admin timestamp. Use the same JSON digest as Admin.
+        List<MetaData> rows = ListUtils.emptyIfNull(data).stream().toList();
+        String md5 = DigestUtils.md5Hex(GsonUtils.getInstance().toJson(rows));
+        reconcile(new ConfigData<>(md5, 0, rows));
     }
 
-    private boolean reconcile(final List<MetaData> data) {
-        List<MetaData> rows = ListUtils.emptyIfNull(data);
+    private boolean reconcile(final ConfigData<MetaData> config) {
+        List<MetaData> rows = ListUtils.emptyIfNull(config.getData());
         List<MetaData> snapshot = rows.stream().filter(Objects::nonNull).toList();
         if (!rows.isEmpty() && snapshot.isEmpty()) {
             LOG.warn("ignore HTTP metadata snapshot containing only null rows");
@@ -121,6 +121,7 @@ public class MetaDataRefresh extends AbstractDataRefresh<MetaData> {
             });
         }
         incomplete = false;
+        appliedConfig = config;
         return true;
     }
 
