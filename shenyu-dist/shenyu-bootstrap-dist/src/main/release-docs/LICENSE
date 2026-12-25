@@ -349,9 +349,9 @@ The text of each license is the standard Apache 2.0 license.
     proto-google-common-protos 2.29.0: https://github.com/googleapis/common-protos-java, Apache 2.0
     reactor-core 3.7.19: https://github.com/reactor/reactor-core, Apache 2.0
     reactor-extra 3.5.5: https://github.com/reactor/reactor-addons, Apache 2.0
-    reactor-netty 1.2.18: https://github.com/reactor/reactor-netty, Apache 2.0
-    reactor-netty-core 1.2.18: https://github.com/reactor/reactor-netty, Apache 2.0
-    reactor-netty-http 1.2.18: https://github.com/reactor/reactor-netty, Apache 2.0
+    reactor-netty 1.2.17: https://github.com/reactor/reactor-netty, Apache 2.0
+    reactor-netty-core 1.2.17: https://github.com/reactor/reactor-netty, Apache 2.0
+    reactor-netty-http 1.2.17: https://github.com/reactor/reactor-netty, Apache 2.0
     resilience4j-circuitbreaker 1.7.1: https://resilience4j.readme.io, Apache 2.0
     resilience4j-core 1.7.1: https://resilience4j.readme.io, Apache 2.0
     resilience4j-ratelimiter 1.7.1: https://resilience4j.readme.io, Apache 2.0
