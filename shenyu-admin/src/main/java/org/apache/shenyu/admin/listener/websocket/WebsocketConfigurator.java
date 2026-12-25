@@ -28,6 +28,7 @@ import org.apache.shenyu.admin.config.properties.WebsocketSyncProperties;
 import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.NamespaceConfigRevision;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -90,6 +91,12 @@ public class WebsocketConfigurator extends ServerEndpointConfig.Configurator imp
         putIfNotNull(sec.getUserProperties(), WebsocketListener.CLIENT_IP_NAME, clientIp);
         putIfNotNull(sec.getUserProperties(), Constants.CLIENT_PORT_NAME, clientPort);
         putIfNotNull(sec.getUserProperties(), Constants.SHENYU_NAMESPACE_ID, namespaceId);
+        String target = getHeader(request.getHeaders(), NamespaceConfigRevision.TARGET_HEADER);
+        if (NamespaceConfigRevision.validTarget(target)) {
+            sec.getUserProperties().put(NamespaceConfigRevision.TARGET_HEADER, target);
+        } else {
+            sec.getUserProperties().remove(NamespaceConfigRevision.TARGET_HEADER);
+        }
         sec.getUserProperties().put(Constants.X_SHENYU_DISCOVERY_PAYLOAD,
                 Constants.COMPACT_DISCOVERY_PAYLOAD_V1.equals(getHeader(request.getHeaders(), Constants.X_SHENYU_DISCOVERY_PAYLOAD)));
         super.modifyHandshake(sec, request, response);

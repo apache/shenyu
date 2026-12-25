@@ -303,7 +303,12 @@ shenyu:
       max-active-streams-for-scale-down: 0
     prometheus:
       url: http://localhost:9090
-      # Bounded connect/read/write/call timeout in milliseconds for Prometheus instant queries (defaults to 5000 when <= 0).
+      # Bounded OkHttp timeouts for synchronous Prometheus instant queries (milliseconds).
+      # Non-positive values fall back to the defaults; values above 120000 are capped at 120000.
+      connect-timeout-ms: 5000
+      read-timeout-ms: 5000
+      call-timeout-ms: 5000
+      # Overall ceiling: each per-phase timeout above is capped at this value (defaults to 5000 when <= 0).
       request-timeout-ms: 5000
       # Format arguments: %1$s = deployment.namespace, %2$s = raw deployment.name, %3$s = resolved Deployment Pod regex matcher.
       # Templates referencing %3$s must use explicit positional specifiers (%1$s, %2$s, %3$s); templates without %3$s use standard 2-argument formatting.

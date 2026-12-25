@@ -3140,6 +3140,29 @@ INSERT INTO "public"."permission" VALUES ('1960000000000001089', '13463585604272
 INSERT INTO "public"."permission" VALUES ('1960000000000001090', '1346358560427216896', '1960000000000001080', '2026-11-10 00:00:00', '2026-11-10 00:00:00');
 INSERT INTO "public"."permission" VALUES ('1960000000000001091', '1346358560427216896', '1960000000000001081', '2026-11-10 00:00:00', '2026-11-10 00:00:00');
 
+-- Explicit publication of namespace-scoped Rewrite configuration.
+CREATE TABLE IF NOT EXISTS "public"."rewrite_revision_scope" (
+    "namespace_id" VARCHAR(50) NOT NULL,
+    "latest_revision" BIGINT NOT NULL,
+    PRIMARY KEY ("namespace_id")
+);
+
+CREATE TABLE IF NOT EXISTS "public"."rewrite_revision" (
+    "namespace_id" VARCHAR(50) NOT NULL,
+    "revision" BIGINT NOT NULL,
+    "base_revision" BIGINT NOT NULL,
+    "digest" VARCHAR(64) NOT NULL,
+    "payload" TEXT NOT NULL,
+    PRIMARY KEY ("namespace_id", "revision")
+);
+
+CREATE TABLE IF NOT EXISTS "public"."rewrite_revision_target" (
+    "namespace_id" VARCHAR(50) NOT NULL,
+    "target_id" VARCHAR(128) NOT NULL,
+    "revision" BIGINT NOT NULL,
+    PRIMARY KEY ("namespace_id", "target_id")
+);
+
 -- Versioned AI prompt manifests, evaluation receipts and tenant release snapshots.
 CREATE TABLE IF NOT EXISTS "public"."ai_prompt_registry" (
     "record_key" VARCHAR(64) NOT NULL PRIMARY KEY,

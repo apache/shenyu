@@ -233,7 +233,8 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
                 DiscoveryDO discoveryDO = discoveryMapper.selectById(discoveryHandlerDO.getDiscoveryId());
                 DiscoveryProcessor discoveryProcessor = discoveryProcessorHolder.chooseProcessor(discoveryDO.getDiscoveryType());
                 discoveryProcessor.removeProxySelector(DiscoveryTransfer.INSTANCE.mapToDTO(discoveryHandlerDO), DiscoveryTransfer.INSTANCE.mapToDTO(proxySelectorDO));
-                if (DiscoveryLevel.SELECTOR.getCode().equals(discoveryDO.getDiscoveryLevel())) {
+                if (DiscoveryLevel.SELECTOR.getCode().equals(discoveryDO.getDiscoveryLevel())
+                        && !hasOtherDiscoveryHandler(discoveryDO.getId(), discoveryHandlerDO.getId())) {
                     discoveryProcessor.removeDiscovery(discoveryDO);
                     discoveryMapper.delete(discoveryDO.getId(), discoveryDO.getNamespaceId());
                 }
@@ -244,6 +245,13 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
         }
         proxySelectorMapper.deleteByIds(ids);
         return ShenyuResultMessage.DELETE_SUCCESS;
+    }
+
+    private boolean hasOtherDiscoveryHandler(final String discoveryId, final String discoveryHandlerId) {
+        List<DiscoveryHandlerDO> handlers = discoveryHandlerMapper.selectByDiscoveryId(discoveryId);
+        return Objects.nonNull(handlers) && handlers.stream()
+                .filter(Objects::nonNull)
+                .anyMatch(handler -> !Objects.equals(handler.getId(), discoveryHandlerId));
     }
 
     /**

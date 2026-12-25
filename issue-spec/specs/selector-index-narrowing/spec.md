@@ -241,9 +241,10 @@ write anything on a miss.
 
 The index stores no request-derived state at all: it is derived from the configuration
 snapshot and rebuilt with it, so it has no key cardinality to bound and no per-request
-key invalidation. A request allocates the lightweight view that carries the bucket and
-the general list, and nothing else: it stores no per-request state and allocates no
-merged collection.
+key invalidation. The candidate view of a bucket is built when the index is built and
+is immutable, so a request that carries the same keying value receives the same view
+instance. A request therefore allocates nothing to obtain its candidates: it stores no
+per-request state, allocates no merged collection, and allocates no view.
 
 #### Scenario: An unknown value reaches only the non-bucketed selectors
 
