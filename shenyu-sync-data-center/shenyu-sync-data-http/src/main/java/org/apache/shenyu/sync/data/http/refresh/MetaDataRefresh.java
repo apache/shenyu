@@ -28,12 +28,11 @@ import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * The type meta data refresh.
@@ -71,9 +70,9 @@ public class MetaDataRefresh extends AbstractDataRefresh<MetaData> {
 
     @Override
     protected synchronized boolean updateCacheIfNeed(final ConfigData<MetaData> result) {
-        if (Objects.nonNull(appliedConfig) && appliedConfig.getLastModifyTime() >= result.getLastModifyTime()) {
-            return false;
-        }
+        // Content equality is judged by md5 alone (see AbstractDataRefresh); admin clocks can differ
+        // across instances or produce two updates within the same millisecond, and incomplete snapshots
+        // must still be repaired even when a rollback carries an older or equal timestamp.
         if (!incomplete && Objects.nonNull(appliedConfig) && Objects.equals(appliedConfig.getMd5(), result.getMd5())) {
             return false;
         }
@@ -111,7 +110,7 @@ public class MetaDataRefresh extends AbstractDataRefresh<MetaData> {
             LOG.warn("ignore null item in HTTP metadata snapshot");
         }
         incomplete = true;
-        unsubscribeMissingMetadata(snapshot);
+        unsubscribeStaleMetadata(snapshot);
         if (snapshot.isEmpty()) {
             LOG.info("clear all metaData cache");
             metaDataSubscribers.forEach(MetaDataSubscriber::refresh);
@@ -125,13 +124,21 @@ public class MetaDataRefresh extends AbstractDataRefresh<MetaData> {
         return true;
     }
 
-    private void unsubscribeMissingMetadata(final List<MetaData> snapshot) {
-        Set<String> currentIds = snapshot.stream().map(MetaData::getId).collect(Collectors.toSet());
-        subscribedMetadata.values().removeIf(metaData -> {
-            if (currentIds.contains(metaData.getId())) {
+    private void unsubscribeStaleMetadata(final List<MetaData> snapshot) {
+        Map<String, MetaData> currentById = new HashMap<>(snapshot.size());
+        for (MetaData metaData : snapshot) {
+            currentById.put(metaData.getId(), metaData);
+        }
+        subscribedMetadata.values().removeIf(previous -> {
+            MetaData current = currentById.get(previous.getId());
+            // RPC handlers and CommonMetaDataSubscriber key registrations by path and dispatch by
+            // rpcType; unsubscribe the previous entry before subscribing the replacement when either changes.
+            if (Objects.nonNull(current)
+                    && Objects.equals(previous.getPath(), current.getPath())
+                    && Objects.equals(previous.getRpcType(), current.getRpcType())) {
                 return false;
             }
-            metaDataSubscribers.forEach(subscriber -> subscriber.unSubscribe(metaData));
+            metaDataSubscribers.forEach(subscriber -> subscriber.unSubscribe(previous));
             return true;
         });
     }
