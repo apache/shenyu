@@ -156,16 +156,17 @@ public class JsonMessage {
                                                                                                         final MethodDescriptor.MethodType methodType,
                                                                                                         final DynamicMessage request,
                                                                                                         final DynamicMessage response) {
-        MethodDescriptor<DynamicMessage, DynamicMessage> methodDescriptor = METHOD_DESCRIPTOR_CACHE.get(serviceName + GrpcConstants.GRPC_JSON_SERVICE + methodName);
         // the metadata of a method can get another type later
-        if (Objects.isNull(methodDescriptor) || methodDescriptor.getType() != getMethodType(methodType)) {
+        final String cacheKey = serviceName + GrpcConstants.GRPC_JSON_SERVICE + methodName + methodType;
+        MethodDescriptor<DynamicMessage, DynamicMessage> methodDescriptor = METHOD_DESCRIPTOR_CACHE.get(cacheKey);
+        if (Objects.isNull(methodDescriptor)) {
             methodDescriptor = MethodDescriptor.<DynamicMessage, DynamicMessage>newBuilder()
                     .setType(getMethodType(methodType))
                     .setFullMethodName(MethodDescriptor.generateFullMethodName(serviceName + GrpcConstants.GRPC_JSON_SERVICE, methodName))
                     .setRequestMarshaller(new DynamicMessageMarshaller(request.getDescriptorForType()))
                     .setResponseMarshaller(new DynamicMessageMarshaller(response.getDescriptorForType()))
                     .build();
-            METHOD_DESCRIPTOR_CACHE.put(serviceName + GrpcConstants.GRPC_JSON_SERVICE + methodName, methodDescriptor);
+            METHOD_DESCRIPTOR_CACHE.put(cacheKey, methodDescriptor);
 
         }
         return methodDescriptor;

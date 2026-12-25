@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -128,17 +129,18 @@ public class JsonMessageTest {
     @Test
     public void testMethodDescriptorFollowsChangedMethodType() {
         DynamicMessage message = JsonMessage.buildJsonMessage();
-        MethodDescriptor<DynamicMessage, DynamicMessage> unary = JsonMessage.createJsonMarshallerMethodDescriptor("changed.service", "list",
-                MethodDescriptor.MethodType.UNARY, message, message);
-        assertEquals(MethodDescriptor.MethodType.UNARY, unary.getType());
+        Map<MethodDescriptor.MethodType, MethodDescriptor<DynamicMessage, DynamicMessage>> descriptors = new EnumMap<>(MethodDescriptor.MethodType.class);
+        for (MethodDescriptor.MethodType type : List.of(MethodDescriptor.MethodType.UNARY, MethodDescriptor.MethodType.SERVER_STREAMING,
+                MethodDescriptor.MethodType.CLIENT_STREAMING, MethodDescriptor.MethodType.BIDI_STREAMING)) {
+            MethodDescriptor<DynamicMessage, DynamicMessage> descriptor = JsonMessage.createJsonMarshallerMethodDescriptor("changed.service", "list", type, message, message);
+            assertEquals(type, descriptor.getType());
+            assertEquals("changed.service" + GrpcConstants.GRPC_JSON_SERVICE + "/list", descriptor.getFullMethodName());
+            descriptors.put(type, descriptor);
+        }
 
-        MethodDescriptor<DynamicMessage, DynamicMessage> streaming = JsonMessage.createJsonMarshallerMethodDescriptor("changed.service", "list",
-                MethodDescriptor.MethodType.SERVER_STREAMING, message, message);
-
-        assertEquals(MethodDescriptor.MethodType.SERVER_STREAMING, streaming.getType());
-        assertEquals(unary.getFullMethodName(), streaming.getFullMethodName());
-        assertSame(streaming, JsonMessage.createJsonMarshallerMethodDescriptor("changed.service", "list",
-                MethodDescriptor.MethodType.SERVER_STREAMING, message, message));
+        // going back to an earlier type reuses its descriptor
+        descriptors.forEach((type, descriptor) -> assertSame(descriptor,
+                JsonMessage.createJsonMarshallerMethodDescriptor("changed.service", "list", type, message, message)));
     }
 
     @Test
