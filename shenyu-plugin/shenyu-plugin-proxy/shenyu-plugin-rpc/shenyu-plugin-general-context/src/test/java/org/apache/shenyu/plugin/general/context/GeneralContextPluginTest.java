@@ -110,17 +110,20 @@ public class GeneralContextPluginTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    public void testDoExecuteLeavesOutAHeaderTheRequestDoesNotHave() {
+    public void testDoExecuteLeavesOutEntriesWithoutAValue() {
         List<GeneralContextHandle> contextHandles = List.of(
+                new GeneralContextHandle(Constants.ADD_GENERAL_CONTEXT_TYPE, "keyWithoutValue", null),
                 new GeneralContextHandle(Constants.TRANSMIT_HEADER_TO_GENERAL_CONTEXT_TYPE, "absentHeader", "absentHeaderNewKey"),
                 new GeneralContextHandle(Constants.TRANSMIT_HEADER_TO_GENERAL_CONTEXT_TYPE, "shenyuTestHeaderKey", ""));
-        GeneralContextPluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(this.ruleData), Map.of(PluginEnum.GRPC.getName(), contextHandles));
+        GeneralContextPluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(this.ruleData),
+                Map.of(PluginEnum.GRPC.getName(), contextHandles, PluginEnum.DUBBO.getName(), contextHandles));
         when(this.chain.execute(any())).thenReturn(Mono.empty());
 
         StepVerifier.create(generalContextPlugin.doExecute(this.exchange, this.chain, mock(SelectorData.class), this.ruleData)).verifyComplete();
 
         Map<String, Map<String, String>> generalContext = (Map<String, Map<String, String>>) this.exchange.getAttributes().get(Constants.GENERAL_CONTEXT);
-        assertEquals(Map.of("shenyuTestHeaderKey", "shenyuTestHeaderValue"), generalContext.get(PluginEnum.GRPC.getName()));
+        Map<String, String> expected = Map.of("shenyuTestHeaderKey", "shenyuTestHeaderValue");
+        assertEquals(Map.of(PluginEnum.GRPC.getName(), expected, PluginEnum.DUBBO.getName(), expected), generalContext);
     }
 
     @Test

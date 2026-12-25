@@ -26,6 +26,7 @@ import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import org.apache.shenyu.plugin.grpc.GrpcPlugin;
 
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -37,7 +38,11 @@ public class ContextClientInterceptor implements ClientInterceptor {
         return new ForwardingClientCall.SimpleForwardingClientCall<>(channel.newCall(methodDescriptor, callOptions)) {
             @Override
             public void start(final Listener<P> responseListener, final Metadata headers) {
-                Optional.ofNullable(GrpcPlugin.RPC_CONTEXT_KEY.get()).ifPresent(map -> map.forEach((k, v) -> headers.put(Metadata.Key.of(k, Metadata.ASCII_STRING_MARSHALLER), v)));
+                Optional.ofNullable(GrpcPlugin.RPC_CONTEXT_KEY.get()).ifPresent(map -> map.forEach((k, v) -> {
+                    if (Objects.nonNull(v)) {
+                        headers.put(Metadata.Key.of(k, Metadata.ASCII_STRING_MARSHALLER), v);
+                    }
+                }));
                 super.start(responseListener, headers);
             }
         };
