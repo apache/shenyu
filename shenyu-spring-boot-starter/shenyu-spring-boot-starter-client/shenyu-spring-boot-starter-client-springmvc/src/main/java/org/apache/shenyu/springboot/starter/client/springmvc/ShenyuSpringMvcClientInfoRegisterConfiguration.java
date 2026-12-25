@@ -27,6 +27,7 @@ import org.apache.shenyu.client.core.register.registrar.HttpApiDocRegistrar;
 import org.apache.shenyu.client.springmvc.proceeor.register.ShenyuSpringMvcClientProcessorImpl;
 import org.apache.shenyu.client.springmvc.register.SpringMvcApiBeansExtractor;
 import org.apache.shenyu.client.springmvc.register.SpringMvcApiMetaRegister;
+import org.springframework.boot.autoconfigure.AutoConfigureAfter;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
@@ -35,8 +36,11 @@ import org.springframework.context.annotation.Configuration;
 import java.util.List;
 
 @Configuration(proxyBeanMethods = false)
-@ConditionalOnBean(ClientRegisterConfiguration.class)
+@AutoConfigureAfter(ShenyuSpringMvcClientConfiguration.class)
+@ConditionalOnBean(value = ClientRegisterConfiguration.class, name = ShenyuSpringMvcClientInfoRegisterConfiguration.SPRING_MVC_CLIENT_REGISTER_CONFIG)
 public class ShenyuSpringMvcClientInfoRegisterConfiguration {
+
+    static final String SPRING_MVC_CLIENT_REGISTER_CONFIG = "springMvcClientRegisterConfig";
 
     public ShenyuSpringMvcClientInfoRegisterConfiguration() {
     }

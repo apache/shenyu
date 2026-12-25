@@ -37,7 +37,7 @@ final class ProtocolClientConfigurations {
 
     ClientRegisterConfig forApi(final String rpcType) {
         // A standalone registrar historically accepts endpoints supplied by custom extractors.
-        if (configurations.size() == 1 && configurations.get(0) == primary) {
+        if (Objects.nonNull(primary) && configurations.size() == 1 && configurations.get(0) == primary) {
             return primary;
         }
         return resolve(rpcType, "API registration");
@@ -48,7 +48,7 @@ final class ProtocolClientConfigurations {
     }
 
     private ClientRegisterConfig resolve(final String rpcType, final String operation) {
-        if (configurations.isEmpty() || matchesProtocol(primary, rpcType)) {
+        if (Objects.nonNull(primary) && (configurations.isEmpty() || matchesProtocol(primary, rpcType))) {
             return primary;
         }
         List<ClientRegisterConfig> matching = configurations.stream().filter(configuration -> matchesProtocol(configuration, rpcType)).toList();
@@ -59,6 +59,9 @@ final class ProtocolClientConfigurations {
     }
 
     private static boolean matchesProtocol(final ClientRegisterConfig configuration, final String rpcType) {
+        if (Objects.isNull(configuration)) {
+            return false;
+        }
         RpcTypeEnum protocol = configuration.getRpcTypeEnum();
         return Objects.nonNull(protocol) && protocol.getName().equals(rpcType);
     }

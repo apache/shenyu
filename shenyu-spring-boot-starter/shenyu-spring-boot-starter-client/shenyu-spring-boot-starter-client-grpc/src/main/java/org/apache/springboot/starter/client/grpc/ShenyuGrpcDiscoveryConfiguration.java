@@ -30,7 +30,7 @@ import org.apache.shenyu.register.common.config.ShenyuClientConfig;
 import org.apache.shenyu.register.common.config.ShenyuDiscoveryConfig;
 import org.apache.shenyu.springboot.starter.client.common.config.ShenyuClientCommonBeanConfiguration;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
+import org.springframework.boot.autoconfigure.AutoConfigureAfter;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -41,8 +41,11 @@ import java.util.Objects;
 import java.util.Optional;
 
 @Configuration
-@ImportAutoConfiguration(ShenyuClientCommonBeanConfiguration.class)
+@AutoConfigureAfter({ShenyuGrpcClientConfiguration.class, ShenyuClientCommonBeanConfiguration.class})
+@ConditionalOnBean(name = ShenyuGrpcDiscoveryConfiguration.GRPC_CLIENT_REGISTER_CONFIG)
 public class ShenyuGrpcDiscoveryConfiguration {
+
+    static final String GRPC_CLIENT_REGISTER_CONFIG = "grpcClientRegisterConfig";
 
     @Resource
     private Environment environment;
@@ -58,7 +61,7 @@ public class ShenyuGrpcDiscoveryConfiguration {
     @Bean("grpcInstanceRegisterListener")
     @ConditionalOnProperty(prefix = "shenyu.discovery", name = "register", matchIfMissing = false)
     @ConditionalOnBean(ShenyuDiscoveryConfig.class)
-    public InstanceRegisterListener instanceRegisterListener(@Qualifier("grpcClientRegisterConfig") final ClientRegisterConfig clientRegisterConfig,
+    public InstanceRegisterListener instanceRegisterListener(@Qualifier(GRPC_CLIENT_REGISTER_CONFIG) final ClientRegisterConfig clientRegisterConfig,
                                                              final ShenyuDiscoveryConfig shenyuDiscoveryConfig,
                                                              final ShenyuClientConfig shenyuClientConfig) {
         DiscoveryUpstreamData discoveryUpstreamData = new DiscoveryUpstreamData();
@@ -88,7 +91,7 @@ public class ShenyuGrpcDiscoveryConfiguration {
     @ConditionalOnBean(ShenyuDiscoveryConfig.class)
     public ClientDiscoveryConfigRefreshedEventListener clientDiscoveryConfigRefreshedEventListener(final ShenyuDiscoveryConfig shenyuDiscoveryConfig,
                                                                                                    final HttpClientRegisterRepository httpClientRegisterRepository,
-                                                                                                   @Qualifier("grpcClientRegisterConfig") final ClientRegisterConfig clientRegisterConfig,
+                                                                                                   @Qualifier(GRPC_CLIENT_REGISTER_CONFIG) final ClientRegisterConfig clientRegisterConfig,
                                                                                                    final ShenyuClientConfig shenyuClientConfig) {
         return new ClientDiscoveryConfigRefreshedEventListener(shenyuDiscoveryConfig, httpClientRegisterRepository, clientRegisterConfig, PluginEnum.GRPC, shenyuClientConfig);
     }

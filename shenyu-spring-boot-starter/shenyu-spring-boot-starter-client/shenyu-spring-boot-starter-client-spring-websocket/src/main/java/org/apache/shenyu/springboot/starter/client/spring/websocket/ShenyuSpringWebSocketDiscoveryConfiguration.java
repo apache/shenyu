@@ -31,7 +31,7 @@ import org.apache.shenyu.register.common.config.ShenyuClientConfig;
 import org.apache.shenyu.register.common.config.ShenyuDiscoveryConfig;
 import org.apache.shenyu.springboot.starter.client.common.config.ShenyuClientCommonBeanConfiguration;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
+import org.springframework.boot.autoconfigure.AutoConfigureAfter;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -41,8 +41,11 @@ import org.springframework.core.env.Environment;
 import java.util.Objects;
 
 @Configuration
-@ImportAutoConfiguration(ShenyuClientCommonBeanConfiguration.class)
+@AutoConfigureAfter({ShenyuSpringWebSocketClientConfiguration.class, ShenyuClientCommonBeanConfiguration.class})
+@ConditionalOnBean(name = ShenyuSpringWebSocketDiscoveryConfiguration.WEBSOCKET_CLIENT_REGISTER_CONFIG)
 public class ShenyuSpringWebSocketDiscoveryConfiguration {
+
+    static final String WEBSOCKET_CLIENT_REGISTER_CONFIG = "webSocketClientRegisterConfig";
 
     @Resource
     private Environment environment;
@@ -61,7 +64,7 @@ public class ShenyuSpringWebSocketDiscoveryConfiguration {
     @ConditionalOnBean(ShenyuDiscoveryConfig.class)
     public ClientDiscoveryConfigRefreshedEventListener clientDiscoveryConfigRefreshedEventListener(final ShenyuDiscoveryConfig shenyuDiscoveryConfig,
                                                                                                    final HttpClientRegisterRepository httpClientRegisterRepository,
-                                                                                                   @Qualifier("webSocketClientRegisterConfig") final ClientRegisterConfig clientRegisterConfig,
+                                                                                                   @Qualifier(WEBSOCKET_CLIENT_REGISTER_CONFIG) final ClientRegisterConfig clientRegisterConfig,
                                                                                                    final ShenyuClientConfig shenyuClientConfig) {
         return new ClientDiscoveryConfigRefreshedEventListener(shenyuDiscoveryConfig, httpClientRegisterRepository, clientRegisterConfig, PluginEnum.WEB_SOCKET, shenyuClientConfig);
     }
@@ -75,7 +78,7 @@ public class ShenyuSpringWebSocketDiscoveryConfiguration {
      * @return InstanceRegisterListener
      */
     @Bean("websocketInstanceRegisterListener")
-    @ConditionalOnBean(ShenyuDiscoveryConfig.class)
+    @ConditionalOnBean({ShenyuDiscoveryConfig.class, SpringWebSocketClientEventListener.class})
     @ConditionalOnProperty(prefix = "shenyu.discovery", name = "register", matchIfMissing = false)
     public InstanceRegisterListener instanceRegisterListener(final SpringWebSocketClientEventListener eventListener,
                                                              final ShenyuDiscoveryConfig shenyuDiscoveryConfig,
