@@ -22,6 +22,7 @@ import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
+import org.apache.shenyu.plugin.base.revision.NamespaceRevisionRegistry;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -87,6 +88,27 @@ public final class ShenyuWebHandlerMetricsTest {
         assertEquals(0L, GatewayRuntimeMetrics.getInFlightRequests());
         assertEquals(0L, GatewayRuntimeMetrics.getActiveSseStreams());
         org.mockito.Mockito.verify(response, org.mockito.Mockito.never()).beforeCommit(any());
+    }
+
+    @Test
+    public void testTrackedRequestWaitingForFirstRevisionReleasesInFlightCount() {
+        NamespaceRevisionRegistry revisions = new NamespaceRevisionRegistry();
+        revisions.expectNamespaceRevision("pending");
+        ShenyuWebHandler handler = new ShenyuWebHandler(
+                List.of(plugin((exchange, chain) -> Mono.error(new AssertionError("A pending revision must prevent plugin execution")))),
+                mock(ShenyuLoaderService.class),
+                new ShenyuConfig());
+        handler.setNamespaceRevisionRegistry(revisions);
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/pending"));
+        exchange.getResponse().beforeCommit(() -> {
+            assertEquals(1L, GatewayRuntimeMetrics.getInFlightRequests());
+            return Mono.empty();
+        });
+
+        handler.handle(exchange).block();
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, exchange.getResponse().getStatusCode());
+        assertEquals(0L, GatewayRuntimeMetrics.getInFlightRequests());
+        assertEquals(0L, GatewayRuntimeMetrics.getActiveSseStreams());
     }
 
     @Test
