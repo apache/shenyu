@@ -119,7 +119,10 @@ Prometheus instant queries (`/api/v1/query`) stamp response `value[0]` with the 
 | Property | Default | Effect |
 | --- | --- | --- |
 | `shenyu.k8s.scale.source-freshness-mode` | `off` | Opt-in policy for rule-metric probes on dynamic `SCALE_DOWN`: `off` skips all rule-metric source-age probes (preserving pre-PR upgrade behavior); `best-effort` checks configured probes and warns/allows unconfigured rules; `strict` vetoes when any enabled rule (including `NEUTRAL` rules with blank `minimum`) lacks a configured probe. |
-| `shenyu.k8s.prometheus.request-timeout-ms` | `5000` | Connect/read/write/call timeout in milliseconds for Prometheus instant queries (falls back to `5000` when `<= 0`). |
+| `shenyu.k8s.prometheus.request-timeout-ms` | `5000` | Overall ceiling in milliseconds for Prometheus instant queries; each per-phase timeout is capped at this value (falls back to `5000` when `<= 0`, capped at `120000`). |
+| `shenyu.k8s.prometheus.connect-timeout-ms` | `5000` | OkHttp connect timeout in milliseconds for Prometheus instant queries (falls back to `5000` when `<= 0`, capped at the request ceiling). |
+| `shenyu.k8s.prometheus.read-timeout-ms` | `5000` | OkHttp read timeout in milliseconds for Prometheus instant queries (falls back to `5000` when `<= 0`, capped at the request ceiling). |
+| `shenyu.k8s.prometheus.call-timeout-ms` | `5000` | OkHttp whole-call timeout in milliseconds for Prometheus instant queries (falls back to `5000` when `<= 0`, capped at the request ceiling). |
 | `shenyu.k8s.prometheus.freshness-queries.<metric>` | Built-in probes for `cpu_usage`, `memory_usage`, `request_count` | Companion PromQL returning the oldest source sample age in seconds, reusing `%1$s`/`%2$s`/`%3$s` formatting, Pod discovery, and GET/POST handling. |
 
 Key operational contracts and boundaries:

@@ -75,12 +75,11 @@ public final class PrometheusQueryClient {
      */
     public PrometheusQueryClient(final PrometheusProperties prometheusProperties) {
         this.prometheusProperties = Objects.requireNonNull(prometheusProperties, "prometheusProperties must not be null");
-        long timeoutMs = prometheusProperties.effectiveRequestTimeoutMs();
         this.httpClient = new OkHttpClient.Builder()
-                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .connectTimeout(prometheusProperties.effectiveConnectTimeoutMs(), TimeUnit.MILLISECONDS)
+                .readTimeout(prometheusProperties.effectiveReadTimeoutMs(), TimeUnit.MILLISECONDS)
+                .writeTimeout(prometheusProperties.effectiveRequestTimeoutMs(), TimeUnit.MILLISECONDS)
+                .callTimeout(prometheusProperties.effectiveCallTimeoutMs(), TimeUnit.MILLISECONDS)
                 .build();
         this.objectMapper = new ObjectMapper();
     }
