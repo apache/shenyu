@@ -24,6 +24,7 @@ import org.apache.shenyu.common.enums.ResultEnum;
 import org.apache.shenyu.common.enums.UniqueHeaderEnum;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
+import org.apache.shenyu.plugin.base.utils.DeferredRequestHeader;
 import org.apache.shenyu.plugin.base.utils.MediaTypeUtils;
 import org.apache.shenyu.plugin.httpclient.config.UpstreamPoolGroupRegistry;
 import org.apache.shenyu.plugin.httpclient.exception.ShenyuUpstreamStatusException;
@@ -113,6 +114,11 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
     }
     
     @Override
+    protected String upstreamContentType(final ResponseEntity<Flux<DataBuffer>> response) {
+        return response.getHeaders().getFirst(HttpHeaders.CONTENT_TYPE);
+    }
+
+    @Override
     protected Mono<ResponseEntity<Flux<DataBuffer>>> doRequest(final ServerWebExchange exchange, final String httpMethod,
                                              final URI uri, final Flux<DataBuffer> body) {
         // springWebflux5.3 mark #exchange() deprecated. because #echange maybe make memory leak.
@@ -129,11 +135,13 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
         WebClient.RequestBodySpec requestBodySpec = client.method(method).uri(uri)
                 .headers(headers -> {
                     headers.addAll(exchange.getRequest().getHeaders());
+                    DeferredRequestHeader.applyDeferred(exchange, headers);
                     this.duplicateHeaders(exchange, headers, UniqueHeaderEnum.REQ_UNIQUE_HEADER);
+                    String host = headers.getFirst(HttpHeaders.HOST);
                     headers.remove(HttpHeaders.HOST);
                     Boolean preserveHost = exchange.getAttributeOrDefault(Constants.PRESERVE_HOST, Boolean.FALSE);
                     if (preserveHost) {
-                        headers.add(HttpHeaders.HOST, request.getHeaders().getFirst(HttpHeaders.HOST));
+                        headers.add(HttpHeaders.HOST, host);
                     }
                     // the headers of the client have been copied by now, so the trace context of the
                     // gateway wins and the upstream continues the trace of the gateway span

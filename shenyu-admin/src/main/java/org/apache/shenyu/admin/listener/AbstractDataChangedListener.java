@@ -197,9 +197,19 @@ public abstract class AbstractDataChangedListener implements DataChangedListener
             return;
         }
         groupByNamespace(changed, PluginData::getNamespaceId, ConfigGroupEnum.PLUGIN).forEach((namespaceId, namespaceChanged) -> {
-            this.refreshCache(ConfigGroupEnum.PLUGIN, namespaceId, () -> this.updatePluginCache(namespaceId));
+            this.refreshPluginCache(namespaceChanged, namespaceId);
             this.afterPluginChanged(namespaceChanged, eventType, namespaceId);
         });
+    }
+
+    /**
+     * Refresh plugin cache for a namespace.
+     *
+     * @param changed     the changed plugins in the namespace
+     * @param namespaceId the namespaceId
+     */
+    protected void refreshPluginCache(final List<PluginData> changed, final String namespaceId) {
+        this.refreshCache(ConfigGroupEnum.PLUGIN, namespaceId, () -> this.updatePluginCache(namespaceId));
     }
 
     /**
@@ -210,15 +220,24 @@ public abstract class AbstractDataChangedListener implements DataChangedListener
      */
     protected void afterPluginChanged(final List<PluginData> changed, final DataEventTypeEnum eventType, final String namespaceId) {
         // When AI Proxy plugin is synchronized, also refresh proxy apikey cache so it is included in the same sync cycle
-        if (CollectionUtils.isEmpty(changed)) {
-            return;
+        if (containsAiProxyPlugin(changed)) {
+            this.refreshCache(ConfigGroupEnum.AI_PROXY_API_KEY, namespaceId, () -> this.updateAiProxyApiKeyCache(namespaceId));
         }
-        boolean containsAiProxy = changed.stream()
+    }
+
+    /**
+     * Whether the changed plugins contain AI Proxy.
+     *
+     * @param changed the changed plugins
+     * @return true when AI Proxy is present
+     */
+    protected boolean containsAiProxyPlugin(final List<PluginData> changed) {
+        if (CollectionUtils.isEmpty(changed)) {
+            return false;
+        }
+        return changed.stream()
                 .filter(Objects::nonNull)
                 .anyMatch(p -> StringUtils.equalsIgnoreCase(p.getName(), PluginEnum.AI_PROXY.getName()));
-        if (containsAiProxy) {
-            this.updateAiProxyApiKeyCache(namespaceId);
-        }
     }
 
     @Override
@@ -276,6 +295,27 @@ public abstract class AbstractDataChangedListener implements DataChangedListener
      * @param eventType the event type
      */
     protected void afterProxySelectorChanged(final List<ProxySelectorData> changed, final DataEventTypeEnum eventType, final String namespaceId) {
+    }
+
+    @Override
+    public void onAiProxyApiKeyChanged(final List<ProxyApiKeyData> changed, final DataEventTypeEnum eventType) {
+        if (CollectionUtils.isEmpty(changed)) {
+            return;
+        }
+        groupByNamespace(changed, ProxyApiKeyData::getNamespaceId, ConfigGroupEnum.AI_PROXY_API_KEY).forEach((namespaceId, namespaceChanged) -> {
+            this.refreshCache(ConfigGroupEnum.AI_PROXY_API_KEY, namespaceId, () -> this.updateAiProxyApiKeyCache(namespaceId));
+            this.afterAiProxyApiKeyChanged(namespaceChanged, eventType, namespaceId);
+        });
+    }
+
+    /**
+     * After AI proxy API key changed.
+     *
+     * @param changed   the changed
+     * @param eventType the event type
+     * @param namespaceId the namespaceId
+     */
+    protected void afterAiProxyApiKeyChanged(final List<ProxyApiKeyData> changed, final DataEventTypeEnum eventType, final String namespaceId) {
     }
 
     /**
@@ -535,7 +575,15 @@ public abstract class AbstractDataChangedListener implements DataChangedListener
         }
     }
 
-    private <T> ConfigData<T> buildConfigData(final ConfigDataCache config, final Class<T> dataType) {
+    /**
+     * Read the requested wire type and its version from one published cache entry.
+     *
+     * @param config authoritative cached snapshot
+     * @param dataType element type to deserialize
+     * @param <T> response element
+     * @return configuration and source version
+     */
+    protected <T> ConfigData<T> buildConfigData(final ConfigDataCache config, final Class<T> dataType) {
         return new ConfigData<>(config.getMd5(), config.getLastModifyTime(), GsonUtils.getInstance().fromList(config.getJson(), dataType));
     }
 

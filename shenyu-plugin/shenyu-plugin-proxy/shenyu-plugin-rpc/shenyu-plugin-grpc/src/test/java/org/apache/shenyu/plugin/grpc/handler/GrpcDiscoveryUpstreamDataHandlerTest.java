@@ -23,29 +23,46 @@ import org.apache.shenyu.common.dto.convert.selector.GrpcUpstream;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamKey;
 import org.apache.shenyu.plugin.grpc.cache.ApplicationConfigCache;
 import org.apache.shenyu.plugin.grpc.cache.GrpcClientCache;
+import org.apache.shenyu.plugin.grpc.client.GrpcClientBuilder;
+import org.apache.shenyu.plugin.grpc.client.ShenyuGrpcClient;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
+import java.sql.Timestamp;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 
 public final class GrpcDiscoveryUpstreamDataHandlerTest {
 
-    private static final String SELECTOR_ID = "selector-id";
+    private String selectorId;
+
+    @BeforeEach
+    public void setUp() {
+        selectorId = UUID.randomUUID().toString();
+    }
 
     @AfterEach
     public void tearDown() {
-        ApplicationConfigCache.getInstance().invalidate(SELECTOR_ID);
+        ApplicationConfigCache.getInstance().invalidate(selectorId);
     }
 
     @Test
     public void testHandlerDiscoveryUpstreamData() {
+        Timestamp created = Timestamp.valueOf("2025-01-02 03:04:05");
         DiscoveryUpstreamData discoveryUpstreamData = DiscoveryUpstreamData.builder()
+                .dateCreated(created)
                 .protocol("grpc://")
                 .url("127.0.0.1:9090")
                 .weight(100)
@@ -53,24 +70,70 @@ public final class GrpcDiscoveryUpstreamDataHandlerTest {
                 .props("{\"healthCheckEnabled\":\"false\"}")
                 .build();
         DiscoverySyncData discoverySyncData = new DiscoverySyncData();
-        discoverySyncData.setSelectorId(SELECTOR_ID);
+        discoverySyncData.setSelectorId(selectorId);
         discoverySyncData.setUpstreamDataList(Collections.singletonList(discoveryUpstreamData));
 
         new GrpcDiscoveryUpstreamDataHandler().handlerDiscoveryUpstreamData(discoverySyncData);
 
-        List<GrpcUpstream> upstreamList = ApplicationConfigCache.getInstance().getGrpcUpstreamListCache(SELECTOR_ID);
+        List<GrpcUpstream> upstreamList = ApplicationConfigCache.getInstance().getGrpcUpstreamListCache(selectorId);
         assertEquals(1, upstreamList.size());
         assertEquals("grpc://", upstreamList.get(0).getProtocol());
+        assertEquals(created.getTime(), upstreamList.get(0).getTimestamp());
         assertFalse(upstreamList.get(0).isHealthCheckEnabled());
-        assertNotNull(GrpcClientCache.getGrpcClient(SELECTOR_ID));
+        assertNotNull(GrpcClientCache.getGrpcClient(selectorId));
+    }
+
+    @Test
+    public void testCachedClientReceivesAddedUpstreamAfterRefresh() {
+        ApplicationConfigCache cache = ApplicationConfigCache.getInstance();
+        ShenyuGrpcClient client = mock(ShenyuGrpcClient.class);
+        ShenyuGrpcClient duplicate = mock(ShenyuGrpcClient.class);
+        AtomicReference<List<String>> received = new AtomicReference<>();
+        try (MockedStatic<GrpcClientBuilder> builder = mockStatic(GrpcClientBuilder.class)) {
+            builder.when(() -> GrpcClientBuilder.buildClient(selectorId)).thenAnswer(invocation -> {
+                cache.watch(selectorId, ignored -> received.set(cache.getGrpcUpstreamListCache(selectorId)
+                        .stream().map(GrpcUpstream::getUpstreamUrl).toList()));
+                return client;
+            }).thenAnswer(invocation -> {
+                cache.watch(selectorId, ignored -> { });
+                return duplicate;
+            });
+
+            DiscoveryUpstreamData first = DiscoveryUpstreamData.builder().url("127.0.0.1:50051").build();
+            DiscoverySyncData update = new DiscoverySyncData();
+            update.setSelectorId(selectorId);
+            update.setUpstreamDataList(List.of(first));
+            GrpcDiscoveryUpstreamDataHandler handler = new GrpcDiscoveryUpstreamDataHandler();
+            handler.handlerDiscoveryUpstreamData(update);
+            handler.handlerDiscoveryUpstreamData(update);
+            DiscoveryUpstreamData second = DiscoveryUpstreamData.builder().url("127.0.0.1:50052").build();
+            update.setUpstreamDataList(List.of(first, second));
+            handler.handlerDiscoveryUpstreamData(update);
+
+            assertSame(client, GrpcClientCache.getGrpcClient(selectorId));
+            assertEquals(List.of("127.0.0.1:50051", "127.0.0.1:50052"), received.get());
+        }
     }
 
     @Test
     public void testRemoveDiscoveryUpstreamData() {
-        GrpcClientCache.initGrpcClient(SELECTOR_ID);
-        assertNotNull(GrpcClientCache.getGrpcClient(SELECTOR_ID));
-        new GrpcDiscoveryUpstreamDataHandler().removeDiscoveryUpstreamData(new DiscoveryUpstreamKey("grpc", SELECTOR_ID, null));
+        GrpcClientCache.initGrpcClient(selectorId);
+        assertNotNull(GrpcClientCache.getGrpcClient(selectorId));
+        new GrpcDiscoveryUpstreamDataHandler().removeDiscoveryUpstreamData(new DiscoveryUpstreamKey("grpc", selectorId, null));
 
-        assertNull(GrpcClientCache.getGrpcClient(SELECTOR_ID));
+        assertNull(GrpcClientCache.getGrpcClient(selectorId));
+    }
+
+    @Test
+    public void testEmptyDiscoveryDoesNotImmediatelyRecreateClient() {
+        GrpcClientCache.initGrpcClient(selectorId);
+        assertNotNull(GrpcClientCache.getGrpcClient(selectorId));
+        DiscoverySyncData discovery = new DiscoverySyncData();
+        discovery.setSelectorId(selectorId);
+        discovery.setUpstreamDataList(Collections.emptyList());
+
+        new GrpcDiscoveryUpstreamDataHandler().handlerDiscoveryUpstreamData(discovery);
+
+        assertNull(GrpcClientCache.getGrpcClient(selectorId));
     }
 }

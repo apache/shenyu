@@ -30,7 +30,7 @@ spec:
   gatewayClassName: shenyu
   listeners:
     - name: http
-      port: 9195
+      port: 80
       protocol: HTTP
       allowedRoutes:
         namespaces:

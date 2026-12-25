@@ -25,6 +25,7 @@ import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 
@@ -53,6 +54,42 @@ final class SseEventFormatterTest {
         DataBuffer buffer = SseEventFormatter.formatComment("保持连接", exchange);
 
         assertArrayEquals(": 保持连接\n\n".getBytes(StandardCharsets.UTF_8), readAndRelease(buffer));
+    }
+
+    @Test
+    void testFormatEventFormatsRetryInMilliseconds() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/mcp/sse").build());
+        ServerSentEvent<String> event = ServerSentEvent.builder("ping")
+                .id("evt-1")
+                .retry(Duration.ofSeconds(5))
+                .build();
+
+        DataBuffer buffer = SseEventFormatter.formatEvent(event, exchange);
+
+        assertArrayEquals("data: ping\nid: evt-1\nretry: 5000\n\n".getBytes(StandardCharsets.UTF_8),
+                readAndRelease(buffer));
+    }
+
+    @Test
+    void testFormatEventPrefixesMultilineData() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/mcp/sse").build());
+        ServerSentEvent<String> event = ServerSentEvent.builder("line1\nline2\r\n\nline4")
+                .event("message")
+                .build();
+
+        DataBuffer buffer = SseEventFormatter.formatEvent(event, exchange);
+
+        assertArrayEquals("event: message\ndata: line1\ndata: line2\ndata: \ndata: line4\n\n".getBytes(StandardCharsets.UTF_8),
+                readAndRelease(buffer));
+    }
+
+    @Test
+    void testFormatCommentPrefixesMultilineComment() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/mcp/sse").build());
+
+        DataBuffer buffer = SseEventFormatter.formatComment("keep-alive\r\nsecond-line", exchange);
+
+        assertArrayEquals(": keep-alive\n: second-line\n\n".getBytes(StandardCharsets.UTF_8), readAndRelease(buffer));
     }
 
     private static byte[] readAndRelease(final DataBuffer buffer) {

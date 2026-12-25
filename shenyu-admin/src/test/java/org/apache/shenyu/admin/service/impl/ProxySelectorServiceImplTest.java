@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.service.impl;
 
+import org.apache.shenyu.admin.discovery.DiscoveryLevel;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessorHolder;
 import org.apache.shenyu.admin.exception.ValidFailException;
@@ -26,10 +27,19 @@ import org.apache.shenyu.admin.mapper.DiscoveryMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryRelMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryUpstreamMapper;
 import org.apache.shenyu.admin.mapper.ProxySelectorMapper;
+import org.apache.shenyu.admin.mapper.SelectorMapper;
+import org.apache.shenyu.admin.model.dto.DiscoveryDTO;
+import org.apache.shenyu.admin.model.dto.DiscoveryHandlerDTO;
 import org.apache.shenyu.admin.model.dto.ProxySelectorAddDTO;
+import org.apache.shenyu.admin.model.dto.ProxySelectorDTO;
 import org.apache.shenyu.admin.model.entity.DiscoveryDO;
 import org.apache.shenyu.admin.model.entity.DiscoveryHandlerDO;
 import org.apache.shenyu.admin.model.entity.DiscoveryRelDO;
+import org.apache.shenyu.admin.model.entity.ProxySelectorDO;
+import org.apache.shenyu.admin.model.page.CommonPager;
+import org.apache.shenyu.admin.model.page.PageParameter;
+import org.apache.shenyu.admin.model.query.ProxySelectorQuery;
+import org.apache.shenyu.admin.model.vo.ProxySelectorVO;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -38,13 +48,22 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 
+import java.util.Arrays;
+import java.util.Collections;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -78,6 +97,9 @@ public final class ProxySelectorServiceImplTest {
 
     @Mock
     private ApplicationEventPublisher eventPublisher;
+
+    @Mock
+    private SelectorMapper selectorMapper;
 
     @InjectMocks
     private ProxySelectorServiceImpl proxySelectorService;
@@ -185,5 +207,142 @@ public final class ProxySelectorServiceImplTest {
         assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, proxySelectorService.update(dto));
         // Without transaction synchronization, a successful update publishes immediately.
         verify(eventPublisher).publishEvent(any(DataChangedEvent.class));
+    }
+
+    @Test
+    public void listByPageMasksDiscoveryCredentials() {
+        final ProxySelectorDO proxySelectorDO = new ProxySelectorDO();
+        proxySelectorDO.setId("ps-1");
+        proxySelectorDO.setName("tcp-selector");
+        proxySelectorDO.setNamespaceId("default");
+        final DiscoveryRelDO relDO = new DiscoveryRelDO();
+        relDO.setProxySelectorId("ps-1");
+        relDO.setDiscoveryHandlerId("handler-1");
+        final DiscoveryHandlerDO handlerDO = new DiscoveryHandlerDO();
+        handlerDO.setId("handler-1");
+        handlerDO.setDiscoveryId("discovery-1");
+        final DiscoveryDO discoveryDO = new DiscoveryDO();
+        discoveryDO.setId("discovery-1");
+        discoveryDO.setDiscoveryName("nacos-discovery");
+        discoveryDO.setDiscoveryType("nacos");
+        discoveryDO.setNamespaceId("default");
+        discoveryDO.setProps("{\"username\":\"nacos\",\"password\":\"secret\"}");
+        when(proxySelectorMapper.selectByQuery(any())).thenReturn(Collections.singletonList(proxySelectorDO));
+        when(discoveryRelMapper.selectByProxySelectorIds(any())).thenReturn(Collections.singletonList(relDO));
+        when(discoveryHandlerMapper.selectByIds(any())).thenReturn(Collections.singletonList(handlerDO));
+        when(discoveryMapper.selectByIds(any())).thenReturn(Collections.singletonList(discoveryDO));
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerIds(any())).thenReturn(Collections.emptyList());
+
+        final CommonPager<ProxySelectorVO> page = proxySelectorService.listByPage(
+                new ProxySelectorQuery(null, new PageParameter(1, 10), "default"));
+
+        assertEquals(1, page.getDataList().size());
+        final DiscoveryDTO discovery = page.getDataList().get(0).getDiscovery();
+        assertNotNull(discovery);
+        assertTrue(discovery.getProps().contains("******"));
+        assertFalse(discovery.getProps().contains("secret"));
+    }
+
+    @Test
+    public void deleteKeepsDiscoverySharedWithAnotherProxySelector() {
+        final DiscoveryHandlerDO handlerDO = buildHandler("handler-1", "discovery-1");
+        final DiscoveryHandlerDO otherHandlerDO = buildHandler("handler-2", "discovery-1");
+        final ProxySelectorDO proxySelectorDO = buildProxySelector("ps-1");
+        final DiscoveryDO discoveryDO = buildSelectorDiscovery("discovery-1");
+        when(discoveryHandlerMapper.selectByProxySelectorId("ps-1")).thenReturn(handlerDO);
+        when(proxySelectorMapper.selectById("ps-1")).thenReturn(proxySelectorDO);
+        when(discoveryMapper.selectById("discovery-1")).thenReturn(discoveryDO);
+        when(discoveryProcessorHolder.chooseProcessor("zookeeper")).thenReturn(discoveryProcessor);
+        when(discoveryHandlerMapper.selectByDiscoveryId("discovery-1")).thenReturn(Arrays.asList(handlerDO, otherHandlerDO));
+        when(discoveryHandlerMapper.delete("handler-1")).thenReturn(1);
+        when(proxySelectorMapper.deleteByIds(Collections.singletonList("ps-1"))).thenReturn(1);
+
+        assertEquals(ShenyuResultMessage.DELETE_SUCCESS, proxySelectorService.delete(Collections.singletonList("ps-1")));
+
+        verify(discoveryProcessor, never()).removeDiscovery(any());
+        verify(discoveryMapper, never()).delete(anyString(), anyString());
+        final ArgumentCaptor<DiscoveryHandlerDTO> handlerCaptor = ArgumentCaptor.forClass(DiscoveryHandlerDTO.class);
+        final ArgumentCaptor<ProxySelectorDTO> selectorCaptor = ArgumentCaptor.forClass(ProxySelectorDTO.class);
+        verify(discoveryProcessor).removeProxySelector(handlerCaptor.capture(), selectorCaptor.capture());
+        assertEquals("handler-1", handlerCaptor.getValue().getId());
+        assertEquals("discovery-1", handlerCaptor.getValue().getDiscoveryId());
+        assertEquals("ps-1", selectorCaptor.getValue().getId());
+        verify(discoveryHandlerMapper).delete("handler-1");
+        verify(discoveryUpstreamMapper).deleteByDiscoveryHandlerId("handler-1");
+        verify(discoveryRelMapper).deleteByDiscoveryHandlerId("handler-1");
+    }
+
+    @Test
+    public void deleteRemovesDiscoveryWhenLastProxySelectorIsDeleted() {
+        final DiscoveryHandlerDO handlerDO = buildHandler("handler-1", "discovery-1");
+        final ProxySelectorDO proxySelectorDO = buildProxySelector("ps-1");
+        final DiscoveryDO discoveryDO = buildSelectorDiscovery("discovery-1");
+        when(discoveryHandlerMapper.selectByProxySelectorId("ps-1")).thenReturn(handlerDO);
+        when(proxySelectorMapper.selectById("ps-1")).thenReturn(proxySelectorDO);
+        when(discoveryMapper.selectById("discovery-1")).thenReturn(discoveryDO);
+        when(discoveryProcessorHolder.chooseProcessor("zookeeper")).thenReturn(discoveryProcessor);
+        when(discoveryHandlerMapper.selectByDiscoveryId("discovery-1")).thenReturn(Collections.singletonList(handlerDO));
+        when(discoveryHandlerMapper.delete("handler-1")).thenReturn(1);
+        when(proxySelectorMapper.deleteByIds(Collections.singletonList("ps-1"))).thenReturn(1);
+
+        assertEquals(ShenyuResultMessage.DELETE_SUCCESS, proxySelectorService.delete(Collections.singletonList("ps-1")));
+
+        verify(discoveryProcessor).removeDiscovery(discoveryDO);
+        verify(discoveryMapper).delete("discovery-1", "default");
+    }
+
+    @Test
+    public void deleteKeepsSharedDiscoveryUntilLastProxySelectorInBatch() {
+        final DiscoveryHandlerDO handlerDO = buildHandler("handler-1", "discovery-1");
+        final DiscoveryHandlerDO otherHandlerDO = buildHandler("handler-2", "discovery-1");
+        final DiscoveryDO discoveryDO = buildSelectorDiscovery("discovery-1");
+        when(discoveryHandlerMapper.selectByProxySelectorId("ps-1")).thenReturn(handlerDO);
+        when(discoveryHandlerMapper.selectByProxySelectorId("ps-2")).thenReturn(otherHandlerDO);
+        when(proxySelectorMapper.selectById("ps-1")).thenReturn(buildProxySelector("ps-1"));
+        when(proxySelectorMapper.selectById("ps-2")).thenReturn(buildProxySelector("ps-2"));
+        when(discoveryMapper.selectById("discovery-1")).thenReturn(discoveryDO);
+        when(discoveryProcessorHolder.chooseProcessor("zookeeper")).thenReturn(discoveryProcessor);
+        when(discoveryHandlerMapper.selectByDiscoveryId("discovery-1"))
+                .thenReturn(Arrays.asList(handlerDO, otherHandlerDO), Collections.singletonList(otherHandlerDO));
+        when(discoveryHandlerMapper.delete("handler-1")).thenReturn(1);
+        when(discoveryHandlerMapper.delete("handler-2")).thenReturn(1);
+        when(proxySelectorMapper.deleteByIds(Arrays.asList("ps-1", "ps-2"))).thenReturn(2);
+
+        assertEquals(ShenyuResultMessage.DELETE_SUCCESS, proxySelectorService.delete(Arrays.asList("ps-1", "ps-2")));
+
+        final InOrder inOrder = inOrder(discoveryProcessor);
+        inOrder.verify(discoveryProcessor, times(2)).removeProxySelector(any(DiscoveryHandlerDTO.class), any(ProxySelectorDTO.class));
+        inOrder.verify(discoveryProcessor).removeDiscovery(discoveryDO);
+        verify(discoveryProcessor).removeDiscovery(discoveryDO);
+        verify(discoveryMapper).delete("discovery-1", "default");
+        verify(discoveryHandlerMapper).delete("handler-1");
+        verify(discoveryHandlerMapper).delete("handler-2");
+        verify(discoveryUpstreamMapper).deleteByDiscoveryHandlerId("handler-1");
+        verify(discoveryUpstreamMapper).deleteByDiscoveryHandlerId("handler-2");
+        verify(discoveryRelMapper).deleteByDiscoveryHandlerId("handler-1");
+        verify(discoveryRelMapper).deleteByDiscoveryHandlerId("handler-2");
+    }
+
+    private DiscoveryHandlerDO buildHandler(final String id, final String discoveryId) {
+        final DiscoveryHandlerDO handlerDO = new DiscoveryHandlerDO();
+        handlerDO.setId(id);
+        handlerDO.setDiscoveryId(discoveryId);
+        return handlerDO;
+    }
+
+    private ProxySelectorDO buildProxySelector(final String id) {
+        final ProxySelectorDO proxySelectorDO = new ProxySelectorDO();
+        proxySelectorDO.setId(id);
+        proxySelectorDO.setNamespaceId("default");
+        return proxySelectorDO;
+    }
+
+    private DiscoveryDO buildSelectorDiscovery(final String id) {
+        final DiscoveryDO discoveryDO = new DiscoveryDO();
+        discoveryDO.setId(id);
+        discoveryDO.setDiscoveryType("zookeeper");
+        discoveryDO.setDiscoveryLevel(DiscoveryLevel.SELECTOR.getCode());
+        discoveryDO.setNamespaceId("default");
+        return discoveryDO;
     }
 }

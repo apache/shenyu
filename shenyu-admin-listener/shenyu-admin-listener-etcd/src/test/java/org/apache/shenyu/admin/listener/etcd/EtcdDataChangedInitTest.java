@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.listener.etcd;
 
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.DefaultPathConstants;
 import org.apache.shenyu.infra.etcd.client.EtcdClient;
 import org.junit.jupiter.api.Test;
@@ -43,21 +44,25 @@ public class EtcdDataChangedInitTest {
         EtcdDataChangedInit etcdDataChangedInit = new EtcdDataChangedInit(etcdClient);
         assertNotNull(etcdDataChangedInit);
 
-        when(etcdClient.exists(DefaultPathConstants.PLUGIN_PARENT)).thenReturn(true);
+        when(etcdClient.exists(inDefaultNamespace(DefaultPathConstants.PLUGIN_PARENT))).thenReturn(true);
         boolean pluginExist = etcdDataChangedInit.notExist();
         assertFalse(pluginExist, "plugin exist.");
-        when(etcdClient.exists(DefaultPathConstants.PLUGIN_PARENT)).thenReturn(false);
+        when(etcdClient.exists(inDefaultNamespace(DefaultPathConstants.PLUGIN_PARENT))).thenReturn(false);
 
-        when(etcdClient.exists(DefaultPathConstants.APP_AUTH_PARENT)).thenReturn(true);
+        when(etcdClient.exists(inDefaultNamespace(DefaultPathConstants.APP_AUTH_PARENT))).thenReturn(true);
         boolean appAuthExist = etcdDataChangedInit.notExist();
         assertFalse(appAuthExist, "app auth exist.");
-        when(etcdClient.exists(DefaultPathConstants.APP_AUTH_PARENT)).thenReturn(false);
+        when(etcdClient.exists(inDefaultNamespace(DefaultPathConstants.APP_AUTH_PARENT))).thenReturn(false);
 
-        when(etcdClient.exists(DefaultPathConstants.META_DATA)).thenReturn(true);
+        when(etcdClient.exists(inDefaultNamespace(DefaultPathConstants.META_DATA))).thenReturn(true);
         boolean metaDataExist = etcdDataChangedInit.notExist();
         assertFalse(metaDataExist, "metadata exist.");
-        when(etcdClient.exists(DefaultPathConstants.META_DATA)).thenReturn(false);
+        when(etcdClient.exists(inDefaultNamespace(DefaultPathConstants.META_DATA))).thenReturn(false);
         boolean metaDataNotExist = etcdDataChangedInit.notExist();
         assertTrue(metaDataNotExist, "metadata not exist.");
+    }
+
+    private static String inDefaultNamespace(final String path) {
+        return Constants.PATH_SEPARATOR + Constants.SYS_DEFAULT_NAMESPACE_ID + path;
     }
 }

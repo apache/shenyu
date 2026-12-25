@@ -158,10 +158,10 @@ test('E2E protocol shards retain every sync channel and leave other scenarios in
     rmSync(temporary, { recursive: true, force: true });
   }
   const shards = JSON.parse(output.slice('matrix='.length)).include;
-  assert.equal(shards.length, 10);
+  assert.equal(shards.length, 13);
   for (const entry of original.include) {
     const selected = shards.filter(shard => shard.script === entry.script);
-    assert.deepEqual(selected.map(shard => shard.sync), entry.case === 'cluster' ? [''] : ['websocket', 'http', 'zookeeper']);
+    assert.deepEqual(selected.map(shard => shard.sync), entry.case === 'cluster' ? [''] : ['websocket', 'http', 'zookeeper', 'etcd']);
     for (const shard of selected) {
       assert.equal(shard.case, entry.case);
       assert.equal(shard.example_projects, entry.example_projects);
@@ -217,11 +217,11 @@ for (const [workflow, name, fixtureName, inputs, error] of exampleSelections) {
 
 test('manual E2E runs keep all sync channels and invalid selections fail', () => {
   const command = 'source .github/scripts/select-e2e-sync.sh; printf "%s\\n" "${SYNC_ARRAY[@]}"';
-  for (const channel of ['', 'websocket', 'http', 'zookeeper']) {
+  for (const channel of ['', 'websocket', 'http', 'zookeeper', 'etcd']) {
     const actual = execFileSync('bash', ['-c', command], {
       cwd: root, env: { ...process.env, SHENYU_E2E_SYNC: channel }, encoding: 'utf8',
     }).trim().split('\n');
-    assert.deepEqual(actual, channel ? [channel] : ['websocket', 'http', 'zookeeper']);
+    assert.deepEqual(actual, channel ? [channel] : ['websocket', 'http', 'zookeeper', 'etcd']);
   }
   assert.throws(() => execFileSync('bash', ['-c', command], {
     cwd: root, env: { ...process.env, SHENYU_E2E_SYNC: 'unsupported' }, stdio: 'pipe',
@@ -296,12 +296,12 @@ for (const [index, stage] of webSocketStartup.entries()) {
   });
 }
 
-for (const channel of ['', 'websocket', 'http', 'zookeeper']) {
+for (const channel of ['', 'websocket', 'http', 'zookeeper', 'etcd']) {
   test(`WebSocket Compose retains successful setup, tests and cleanup for ${channel || 'all channels'}`, () => {
     const result = runWebSocketCompose('', channel);
     assert.equal(result.status, 0, result.stderr);
     const iteration = [...webSocketStartup.slice(2), 'ps', 'maven', 'sync:down', 'fixture:down'];
-    const iterations = channel ? iteration : [iteration, iteration, iteration].flat();
+    const iterations = channel ? iteration : [iteration, iteration, iteration, iteration].flat();
     assert.deepEqual(result.calls, [...webSocketStartup.slice(0, 2), ...iterations]);
   });
 }
@@ -465,5 +465,32 @@ test('Maven wrapper preflight handles cached, downloaded and failed artifacts', 
       assert.equal(requests, fixture.requests);
       assert.ok(readdirSync(wrapper).every(name => !name.startsWith('maven-wrapper.jar.')), 'Temporary downloads must be removed');
     });
+  }
+});
+
+test('pull requests restore the Maven cache without saving pull-request scoped caches', () => {
+  const action = yaml.load(readFileSync(resolve(root, 'actions/setup-java-with-retry/action.yml'), 'utf8'));
+  const steps = action.runs.steps;
+  const restore = steps.find(step => step.uses?.startsWith('actions/cache/restore@'));
+  assert.ok(restore, 'Pull requests must restore the Maven cache through actions/cache/restore');
+  assert.equal(restore.if, "github.event_name == 'pull_request' && inputs.cache == 'maven'");
+  assert.equal(restore.with.path, '${{ steps.pr-maven-cache.outputs.path }}');
+  const keyStep = steps.find(step => step.id === 'pr-maven-cache');
+  assert.ok(keyStep.run.includes('echo "path=${HOME}/.m2/repository"'), 'The cache path must match setup-java\'s absolute repository path');
+  assert.ok(restore.with.key.includes("hashFiles(inputs.cache-dependency-path || '**/pom.xml')"), 'The restored key must match the key setup-java saves');
+  assert.ok(restore.with['restore-keys'].includes('setup-java-${{ runner.os }}-'), 'Restore from the base branch cache prefix');
+  const setupSteps = steps.filter(step => step.uses?.startsWith('actions/setup-java@'));
+  assert.ok(setupSteps.length > 0);
+  for (const step of setupSteps) {
+    assert.equal(step.with.cache, "${{ github.event_name != 'pull_request' && inputs.cache || '' }}");
+  }
+  for (const [name, workflow] of workflows) {
+    for (const job of Object.values(workflow.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (step.uses === 'actions/setup-java@v4' && step.with?.cache) {
+          assert.fail(`${name} must use ./actions/setup-java-with-retry to avoid saving pull request caches`);
+        }
+      }
+    }
   }
 });

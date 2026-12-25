@@ -111,6 +111,56 @@ public final class MockPluginTest {
         verify(chain, never()).execute(any());
     }
 
+    @Test
+    public void testRequestBodyOverLimitRejected() {
+        RuleData ruleData = buildRuleData();
+        MockHandle mockHandle = new MockHandle();
+        mockHandle.setResponseContent("{\"user\":\"test\"}");
+        MockPluginHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), mockHandle);
+        MockServerWebExchange oversized = MockServerWebExchange.from(MockServerHttpRequest.post("localhost")
+                .body("x".repeat(1024 * 1024 + 1)));
+
+        StepVerifier.create(mockPlugin.doExecute(oversized, chain, mock(SelectorData.class), ruleData))
+                .expectSubscription()
+                .verifyComplete();
+
+        assertThat(oversized.getResponse().getStatusCode(), is(HttpStatus.PAYLOAD_TOO_LARGE));
+        verify(chain, never()).execute(any());
+    }
+
+    @Test
+    public void testRequestBodyOverCustomLimitRejected() {
+        RuleData ruleData = buildRuleData();
+        MockHandle mockHandle = new MockHandle();
+        mockHandle.setResponseContent("{\"user\":\"test\"}");
+        MockPluginHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), mockHandle);
+        MockServerWebExchange oversized = MockServerWebExchange.from(MockServerHttpRequest.post("localhost").body("12345"));
+
+        StepVerifier.create(new MockPlugin(4).doExecute(oversized, chain, mock(SelectorData.class), ruleData))
+                .expectSubscription()
+                .verifyComplete();
+
+        assertThat(oversized.getResponse().getStatusCode(), is(HttpStatus.PAYLOAD_TOO_LARGE));
+        verify(chain, never()).execute(any());
+    }
+
+    @Test
+    public void testRequestBodyWithinCustomLimitAccepted() {
+        RuleData ruleData = buildRuleData();
+        MockHandle mockHandle = new MockHandle();
+        mockHandle.setResponseContent("{\"user\":\"test\"}");
+        MockPluginHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), mockHandle);
+        MockServerWebExchange request = MockServerWebExchange.from(MockServerHttpRequest.post("localhost").body("1234"));
+
+        StepVerifier.create(new MockPlugin(4).doExecute(request, chain, mock(SelectorData.class), ruleData))
+                .expectSubscription()
+                .verifyComplete();
+
+        assertThat(request.getResponse().getStatusCode(), is(HttpStatus.OK));
+        assertThat(request.getResponse().getBodyAsString().block(), is("{\"user\":\"test\"}"));
+        verify(chain, never()).execute(any());
+    }
+
     @ParameterizedTest
     @EnumSource(value = HttpStatus.class, names = {"PROCESSING", "NOT_FOUND"})
     public void testDoExecuteWithRecognizedHttpStatusCode(final HttpStatus status) {
@@ -235,6 +285,18 @@ public final class MockPluginTest {
         verify(chain, never()).execute(any());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"\"%.2f\"", "C:\\%.2f", "first%n%.2f"})
+    public void testFormattedDoubleEscapesJson(final String format) throws Exception {
+        assertFormattedResponse("double|10.5-10.5|" + format, String.format(format, 10.5));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"quoted\"", "C:\\temp"})
+    public void testFormattedCurrentTimeEscapesJson(final String literal) throws Exception {
+        assertFormattedResponse("current|'" + literal + "'", literal);
+    }
+
     @Test
     public void testGetOrder() {
         final int result = mockPlugin.getOrder();
@@ -245,6 +307,22 @@ public final class MockPluginTest {
     public void testNamed() {
         final String result = mockPlugin.named();
         assertThat(PluginEnum.MOCK.getName(), Matchers.is(result));
+    }
+
+    private void assertFormattedResponse(final String rule, final String expected) throws Exception {
+        RuleData ruleData = buildRuleData();
+        MockHandle handle = new MockHandle();
+        handle.setResponseContent("{\"value\":${" + rule + "}}");
+        ruleData.setHandle(JsonUtils.toJson(handle));
+        new MockPluginHandler().handlerRule(ruleData);
+
+        StepVerifier.create(mockPlugin.doExecute(exchange, chain, mock(SelectorData.class), ruleData))
+                .expectComplete().verify(Duration.ofSeconds(5));
+
+        String body = exchange.getResponse().getBodyAsString().block(Duration.ofSeconds(5));
+        assertEquals(expected, new ObjectMapper().readTree(body).get("value").textValue());
+        assertEquals(HttpStatus.OK, exchange.getResponse().getStatusCode());
+        verify(chain, never()).execute(any());
     }
 
     private RuleData buildRuleData() {

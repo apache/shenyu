@@ -37,6 +37,7 @@ import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.BoundServerPort;
+import org.apache.shenyu.common.utils.DigestUtils;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.SystemInfoUtils;
 import org.apache.shenyu.common.utils.ThreadUtils;
@@ -81,9 +82,17 @@ public class HttpSyncDataService implements SyncDataService {
 
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
 
+    private static final int UNCHANGED_POLL_DELAY_SECONDS = 5;
+
+    // Older Admin versions already compare digest,timestamp. "0" cannot match an MD5 and
+    // timestamp zero allows redelivery even if Admin rolled back to an older snapshot.
+    private static final String UNAPPLIED_RULE_VERSION = "0,0";
+
     private ExecutorService executor;
 
     private final List<String> serverList;
+
+    private final boolean compactDiscoveryPayload;
 
     private final DataRefreshFactory factory;
 
@@ -108,6 +117,7 @@ public class HttpSyncDataService implements SyncDataService {
                                final List<AiProxyApiKeyDataSubscriber> aiProxyApiKeyDataSubscribers,
                                final AccessTokenManager accessTokenManager,
                                final ShenyuConfig shenyuConfig) {
+        this.compactDiscoveryPayload = httpConfig.isCompactDiscoveryPayload();
         this.accessTokenManager = accessTokenManager;
         this.factory = new DataRefreshFactory(
                 pluginDataSubscriber,
@@ -151,6 +161,10 @@ public class HttpSyncDataService implements SyncDataService {
     private void start() {
         // It could be initialized multiple times, so you need to control that.
         if (RUNNING.compareAndSet(false, true)) {
+            // The admin checks the access token, so the token has to be there before the first
+            // fetch. The login is bounded by its own budget and does not block the construction
+            // of the token manager.
+            this.accessTokenManager.login();
             // fetch all group configs.
             this.fetchGroupConfig(ConfigGroupEnum.values());
             int threadSize = serverList.size();
@@ -189,10 +203,12 @@ public class HttpSyncDataService implements SyncDataService {
         String url = server + Constants.SHENYU_ADMIN_PATH_CONFIGS_FETCH + "?" + StringUtils.removeEnd(params.toString(), "&");
         LOG.info("request configs: [{}]", url);
         String json;
-        Request request = new Request.Builder().url(url)
-                .addHeader(Constants.X_ACCESS_TOKEN, this.accessTokenManager.getAccessToken())
-                .get()
-                .build();
+        Request.Builder builder = new Request.Builder().url(url)
+                .addHeader(Constants.X_ACCESS_TOKEN, this.accessTokenManager.getAccessToken());
+        if (compactDiscoveryPayload) {
+            builder.header(Constants.X_SHENYU_DISCOVERY_PAYLOAD, Constants.COMPACT_DISCOVERY_PAYLOAD_V1);
+        }
+        Request request = builder.get().build();
         try (Response response = okHttpClient.newCall(request).execute()) {
             if (!response.isSuccessful()) {
                 String message = String.format("fetch config fail from server[%s], http status code[%s]", url, response.code());
@@ -209,13 +225,16 @@ public class HttpSyncDataService implements SyncDataService {
         }
         // update local cache
         boolean updated = this.updateCacheWithJson(json);
-        if (updated) {
-            LOG.debug("get latest configs: [{}]", json);
+        // A successful update to another group must not bypass the retry delay for failed rules.
+        final int retryDelay = Arrays.asList(groups).contains(ConfigGroupEnum.RULE) ? factory.ruleRecoveryDelaySeconds() : 0;
+        if (updated && retryDelay == 0) {
+            if (LOG.isDebugEnabled()) {
+                LOG.debug("get latest configs, server: [{}], size: {}, md5: {}", server, json.length(), DigestUtils.md5Hex(json));
+            }
             return;
         }
-        // not updated. it is likely that the current config server has not been updated yet. wait a moment.
-        LOG.info("The config of the server[{}] has not been updated or is out of date. Wait for listening for changes again.", server);
-        ThreadUtils.sleep(TimeUnit.SECONDS, 5);
+        LOG.info("Configuration from [{}] was unchanged or not fully applied, delaying the next poll", server);
+        ThreadUtils.sleep(TimeUnit.SECONDS, retryDelay > 0 ? retryDelay : UNCHANGED_POLL_DELAY_SECONDS);
     }
 
 
@@ -228,12 +247,17 @@ public class HttpSyncDataService implements SyncDataService {
     private boolean updateCacheWithJson(final String json) {
         JsonObject jsonObject = GsonUtils.getGson().fromJson(json, JsonObject.class);
         // if the config cache will be updated?
-        return factory.executor(jsonObject.getAsJsonObject("data"));
+        return factory.executor(jsonObject.getAsJsonObject("data"), shenyuConfig.getNamespace());
     }
 
     private void doLongPolling(final String server) {
         MultiValueMap<String, String> params = new LinkedMultiValueMap<>(8);
         for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
+            // The server may already have rolled back to the last good digest.
+            if (group == ConfigGroupEnum.RULE && factory.ruleRecoveryDelaySeconds() > 0) {
+                params.put(group.name(), Lists.newArrayList(UNAPPLIED_RULE_VERSION));
+                continue;
+            }
             ConfigData<?> cacheConfig = factory.cacheConfigData(group);
             if (Objects.nonNull(cacheConfig)) {
                 String value = String.join(",", cacheConfig.getMd5(), String.valueOf(cacheConfig.getLastModifyTime()));
@@ -268,7 +292,7 @@ public class HttpSyncDataService implements SyncDataService {
             ResponseBody responseBody = response.body();
             Assert.notNull(responseBody, "Resolve response body failed.");
             String json = responseBody.string();
-            LOG.info("listener result: [{}]", json);
+            LOG.info("listener result, server: [{}], size: {} chars", server, json.length());
             JsonElement responseFromServer = GsonUtils.getGson().fromJson(json, JsonElement.class);
             if (Objects.isNull(responseFromServer) || responseFromServer.isJsonNull()) {
                 return;

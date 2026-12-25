@@ -21,10 +21,15 @@ import org.apache.shenyu.loadbalancer.entity.Upstream;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * A lightweight built-in circuit breaker for divide/http proxy upstreams.
@@ -43,9 +48,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class UpstreamCircuitBreaker {
 
     /**
+     * Exchange attribute carrying the Divide breaker's instance into HTTP failover.
+     */
+    public static final String ATTRIBUTE = "shenyu.upstreamCircuitBreaker";
+
+    /**
      * Exchange attribute marking an exclusive, single-attempt recovery probe.
      */
     public static final String HALF_OPEN_PROBE = "shenyu.upstreamCircuitBreaker.halfOpenProbe";
+
+    /**
+     * Whether the primary failure was a local rejection, present only after a primary error during failover.
+     */
+    public static final String INITIAL_FAILOVER_LOCAL_REJECTION = "shenyu.upstreamCircuitBreaker.initialFailoverLocalRejection";
 
     /**
      * The default number of consecutive failures before the breaker opens.
@@ -73,7 +88,7 @@ public final class UpstreamCircuitBreaker {
     }
 
     /**
-     * Get the singleton instance used by the gateway plugins.
+     * Get the default breaker used when no gateway-scoped instance is supplied.
      *
      * @return the shared {@link UpstreamCircuitBreaker} instance
      */
@@ -82,7 +97,7 @@ public final class UpstreamCircuitBreaker {
     }
 
     /**
-     * Create a standalone breaker with custom thresholds, mainly for testing.
+     * Create a breaker with custom thresholds.
      *
      * @param failureThreshold consecutive failures required to open the breaker
      * @param halfOpenWaitMillis wait time in milliseconds before a half-open probe is allowed
@@ -219,11 +234,95 @@ public final class UpstreamCircuitBreaker {
         this.breakers.remove(key);
     }
 
-    private static boolean isLocalReject(final Throwable error) {
-        // classified by the explicit marker type, not by status: a 408 mapped by the
-        // retry strategy from an exhausted upstream timeout is an upstream failure and
-        // must keep counting toward the breaker
-        return error instanceof ShenyuLocalRejectException;
+    /**
+     * Remove every breaker state owned by the given selector.
+     *
+     * <p>The selector id is the first segment of {@link #buildKey(String, Upstream)}, so
+     * a selector deletion retires only its own state. Selector ids are generated
+     * identifiers and are not expected to contain the {@code ':'} separator.
+     *
+     * @param selectorId the selector whose upstream state should be retired
+     */
+    public void resetSelector(final String selectorId) {
+        if (Objects.isNull(selectorId)) {
+            return;
+        }
+        String prefix = selectorId + ":";
+        this.breakers.keySet().removeIf(key -> key.startsWith(prefix));
+    }
+
+    /**
+     * Evict breaker state for upstreams of {@code selectorId} that are absent from {@code activeUpstreams}.
+     *
+     * @param selectorId selector identifier
+     * @param activeUpstreams current active upstreams for the selector (empty or null evicts all for the selector)
+     */
+    public void evictRemoved(final String selectorId, final List<Upstream> activeUpstreams) {
+        if (Objects.isNull(selectorId) || selectorId.isEmpty() || this.breakers.isEmpty()) {
+            return;
+        }
+        String prefix = selectorId + ":";
+        Set<String> activeKeys = Objects.isNull(activeUpstreams) || activeUpstreams.isEmpty()
+                ? Collections.emptySet()
+                : activeUpstreams.stream()
+                        .filter(Objects::nonNull)
+                        .map(upstream -> buildKey(selectorId, upstream))
+                        .collect(Collectors.toSet());
+        this.breakers.keySet().removeIf(key -> key.startsWith(prefix) && !activeKeys.contains(key));
+    }
+
+    /**
+     * Whether an attempt was rejected by the gateway before contacting the upstream.
+     * @param error the attempt failure
+     * @return true for explicitly marked gateway rejections
+     */
+    public static boolean isLocalReject(final Throwable error) {
+        // A 408 from an exhausted upstream timeout still counts as a failure.
+        return error instanceof ShenyuLocalRejectException || LocalPoolRejectionException.isLocalRejection(error);
+    }
+
+    /**
+     * Record the ordinary request outcome against this breaker's state.
+     *
+     * @param <T> source element type
+     * @param source the upstream call
+     * @param key the breaker key
+     * @return the wrapped call
+     */
+    public <T> Mono<T> trackOutcome(final Mono<T> source, final String key) {
+        return trackOutcome(source, key, () -> null);
+    }
+
+    /**
+     * Track an outcome using the primary attempt's rejection status when failover ran.
+     *
+     * @param <T> source element type
+     * @param source the upstream call, including any failover
+     * @param key the primary breaker key
+     * @param initialLocalRejection whether the primary was rejected locally, or null when it did not fail over
+     * @return the wrapped call
+     */
+    public <T> Mono<T> trackOutcome(final Mono<T> source, final String key, final Supplier<Boolean> initialLocalRejection) {
+        return Mono.defer(() -> {
+            CircuitBreakerState initial = breakers.get(key);
+            long generation = Objects.isNull(initial) ? 0 : initial.getGeneration();
+            // a client-caused 4xx (e.g. the gateway's own request-body limit) is not an
+            // upstream failure; counting it would open the breaker for a healthy backend,
+            // so classify the terminal error before the outcome reaches the state machine
+            final AtomicBoolean localReject = new AtomicBoolean(false);
+            return source.doOnError(error -> localReject.set(isLocalReject(error)))
+                    .doFinally(signal -> {
+                        if (signal != SignalType.ON_COMPLETE && signal != SignalType.ON_ERROR) {
+                            return;
+                        }
+                        final Boolean primaryRejected = initialLocalRejection.get();
+                        // The standby may end differently from the primary attempt.
+                        if (Objects.isNull(primaryRejected) ? localReject.get() : primaryRejected) {
+                            return;
+                        }
+                        recordOrdinaryOutcome(key, initial, generation, signal);
+                    });
+        });
     }
 
     /**
@@ -236,35 +335,7 @@ public final class UpstreamCircuitBreaker {
      * @return the wrapped mono with outcome recording attached
      */
     public static <T> Mono<T> recordOutcome(final Mono<T> source, final String key) {
-        return Mono.defer(() -> {
-            CircuitBreakerState initial = INSTANCE.breakers.get(key);
-            long generation = Objects.isNull(initial) ? 0 : initial.getGeneration();
-            // a client-caused 4xx (e.g. the gateway's own request-body limit) is not an
-            // upstream failure; counting it would open the breaker for a healthy backend,
-            // so classify the terminal error before the outcome reaches the state machine
-            final AtomicBoolean clientError = new AtomicBoolean(false);
-            return source.doOnError(error -> clientError.set(isLocalReject(error)))
-                    .doFinally(signal -> {
-                        if (signal != SignalType.ON_COMPLETE && signal != SignalType.ON_ERROR) {
-                            return;
-                        }
-                        if (clientError.get()) {
-                            return;
-                        }
-                        CircuitBreakerState current = INSTANCE.breakers.get(key);
-                        if (Objects.isNull(initial)) {
-                            if (Objects.isNull(current) && signal == SignalType.ON_ERROR) {
-                                current = INSTANCE.breakers.computeIfAbsent(key,
-                                        ignored -> new CircuitBreakerState(INSTANCE.failureThreshold, INSTANCE.halfOpenWaitMillis));
-                            }
-                        } else if (current != initial) {
-                            return;
-                        }
-                        if (Objects.nonNull(current)) {
-                            current.recordOrdinaryOutcome(generation, signal);
-                        }
-                    });
-        });
+        return INSTANCE.trackOutcome(source, key);
     }
 
     /**
@@ -286,6 +357,21 @@ public final class UpstreamCircuitBreaker {
         }
         synchronized (state) {
             return INSTANCE.new HalfOpenProbe(key, state, state.generation).recordOutcome(source);
+        }
+    }
+
+    private void recordOrdinaryOutcome(final String key, final CircuitBreakerState initial, final long generation, final SignalType signal) {
+        CircuitBreakerState current = breakers.get(key);
+        if (Objects.isNull(initial)) {
+            if (Objects.isNull(current) && signal == SignalType.ON_ERROR) {
+                current = breakers.computeIfAbsent(key,
+                        ignored -> new CircuitBreakerState(failureThreshold, halfOpenWaitMillis));
+            }
+        } else if (current != initial) {
+            return;
+        }
+        if (Objects.nonNull(current)) {
+            current.recordOrdinaryOutcome(generation, signal);
         }
     }
 
@@ -472,6 +558,7 @@ public final class UpstreamCircuitBreaker {
                 if (signal == SignalType.ON_COMPLETE) {
                     recordSuccess();
                 } else if (signal == SignalType.ON_ERROR || signal == SignalType.CANCEL) {
+                    // A failed or cancelled upstream attempt leaves recovery unconfirmed.
                     open();
                 }
             }

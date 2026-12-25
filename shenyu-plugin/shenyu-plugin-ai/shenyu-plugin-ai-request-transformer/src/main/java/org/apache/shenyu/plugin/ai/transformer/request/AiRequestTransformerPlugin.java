@@ -60,6 +60,7 @@ import java.io.UnsupportedEncodingException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -101,9 +102,16 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
 
     @Override
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
-        AiRequestTransformerConfig aiRequestTransformerConfig = Singleton.INST.get(AiRequestTransformerConfig.class);
-        if (Objects.isNull(aiRequestTransformerConfig)) {
-            aiRequestTransformerConfig = new AiRequestTransformerConfig();
+        // Start from a copy of the global configuration so that a rule handle which overrides only
+        // some fields inherits the others, and so that the shared global configuration is not mutated.
+        AiRequestTransformerConfig globalConfig = Singleton.INST.get(AiRequestTransformerConfig.class);
+        AiRequestTransformerConfig aiRequestTransformerConfig = new AiRequestTransformerConfig();
+        if (Objects.nonNull(globalConfig)) {
+            aiRequestTransformerConfig.setProvider(globalConfig.getProvider());
+            aiRequestTransformerConfig.setBaseUrl(globalConfig.getBaseUrl());
+            aiRequestTransformerConfig.setApiKey(globalConfig.getApiKey());
+            aiRequestTransformerConfig.setModel(globalConfig.getModel());
+            aiRequestTransformerConfig.setContent(globalConfig.getContent());
         }
 
         AiRequestTransformerHandle aiRequestTransformerHandle = AiRequestTransformerPluginHandler.CACHED_HANDLE.get()
@@ -111,7 +119,6 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
         ChatClient client = ChatClientCache.getInstance().getClient("default");
         // Create final config with rule handle taking precedence
         if (Objects.nonNull(aiRequestTransformerHandle)) {
-            aiRequestTransformerConfig = new AiRequestTransformerConfig();
             Optional.ofNullable(aiRequestTransformerHandle.getProvider()).ifPresent(aiRequestTransformerConfig::setProvider);
             Optional.ofNullable(aiRequestTransformerHandle.getBaseUrl()).ifPresent(aiRequestTransformerConfig::setBaseUrl);
             Optional.ofNullable(aiRequestTransformerHandle.getApiKey()).ifPresent(aiRequestTransformerConfig::setApiKey);
@@ -217,15 +224,15 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
      * @return an exchange whose request replays the original body
      */
     private static ServerWebExchange replayBody(final ServerWebExchange exchange, final byte[] body) {
-        return exchange.mutate().request(bodyRequest(exchange, body, false)).build();
+        return exchange.mutate().request(bodyRequest(exchange, body, exchange.getRequest().getHeaders())).build();
     }
 
     private static Mono<ServerWebExchange> convertBody(final ServerWebExchange exchange, final String aiResponse) {
         MediaType mediaType = exchange.getRequest().getHeaders().getContentType();
         if (MediaType.APPLICATION_JSON.isCompatibleWith(mediaType)) {
-            return replaceBody(exchange, convertBodyJson(aiResponse));
+            return replaceBody(exchange, convertBodyJson(aiResponse), mediaType);
         } else if (MediaType.APPLICATION_FORM_URLENCODED.isCompatibleWith(mediaType)) {
-            return replaceBody(exchange, convertBodyFormData(aiResponse));
+            return replaceBody(exchange, convertBodyFormData(aiResponse), mediaType);
         } else {
             return Mono.just(exchange);
         }
@@ -237,18 +244,23 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
      *
      * @param exchange  the exchange to rewrite
      * @param body      the generated body, or null when the model answer has no usable body
+     * @param mediaType the type used to convert the generated body
      * @return an exchange carrying the generated body
      */
-    private static Mono<ServerWebExchange> replaceBody(final ServerWebExchange exchange, final String body) {
+    private static Mono<ServerWebExchange> replaceBody(final ServerWebExchange exchange, final String body, final MediaType mediaType) {
         if (Objects.isNull(body)) {
             return Mono.error(new IllegalStateException("The model answer does not contain a transformable body"));
         }
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        // The generated body has a different length, so the original content length no longer applies.
-        return Mono.just(exchange.mutate().request(bodyRequest(exchange, bytes, true)).build());
+        HttpHeaders headers = ResponseUtils.chunkedHeader(exchange.getRequest().getHeaders());
+        if (Objects.nonNull(mediaType.getCharset()) && !StandardCharsets.UTF_8.equals(mediaType.getCharset())) {
+            headers.setContentType(new MediaType(mediaType, StandardCharsets.UTF_8));
+        }
+        ServerHttpRequest request = bodyRequest(exchange, bytes, HttpHeaders.readOnlyHttpHeaders(headers));
+        return Mono.just(exchange.mutate().request(request).build());
     }
 
-    private static ServerHttpRequest bodyRequest(final ServerWebExchange exchange, final byte[] body, final boolean chunked) {
+    private static ServerHttpRequest bodyRequest(final ServerWebExchange exchange, final byte[] body, final HttpHeaders headers) {
         ServerHttpRequest request = exchange.getRequest();
         DataBufferFactory bufferFactory = exchange.getResponse().bufferFactory();
         return new ServerHttpRequestDecorator(request) {
@@ -259,7 +271,7 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
 
             @Override
             public HttpHeaders getHeaders() {
-                return chunked ? ResponseUtils.chunkedHeader(request.getHeaders()) : request.getHeaders();
+                return headers;
             }
         };
     }
@@ -333,11 +345,26 @@ public class AiRequestTransformerPlugin extends AbstractShenyuPlugin {
 
     private static Mono<ServerWebExchange> convertHeader(final ServerWebExchange exchange, final String aiResponse) {
         HttpHeaders newHeaders = extractHeadersFromAiResponse(aiResponse);
-        exchange.getRequest().mutate().headers(httpHeaders -> {
+        if (newHeaders.isEmpty()) {
+            return Mono.just(exchange);
+        }
+        HttpHeaders originalHeaders = exchange.getRequest().getHeaders();
+        if (Objects.isNull(newHeaders.getContentType()) && originalHeaders.containsKey(HttpHeaders.CONTENT_TYPE)) {
+            newHeaders.put(HttpHeaders.CONTENT_TYPE, originalHeaders.get(HttpHeaders.CONTENT_TYPE));
+        }
+        // Keep the replayed body's framing until replaceBody supplies the framing for a rewritten body.
+        for (String name : List.of(HttpHeaders.CONTENT_LENGTH, HttpHeaders.TRANSFER_ENCODING)) {
+            if (originalHeaders.containsKey(name)) {
+                newHeaders.put(name, originalHeaders.get(name));
+            } else {
+                newHeaders.remove(name);
+            }
+        }
+        ServerHttpRequest mutatedRequest = exchange.getRequest().mutate().headers(httpHeaders -> {
             httpHeaders.clear();
             httpHeaders.putAll(newHeaders);
         }).build();
-        return Mono.just(exchange);
+        return Mono.just(exchange.mutate().request(mutatedRequest).build());
     }
 
     private static Mono<ServerWebExchange> rewriteRequestPath(final ServerWebExchange exchange, final String aiResponse) {

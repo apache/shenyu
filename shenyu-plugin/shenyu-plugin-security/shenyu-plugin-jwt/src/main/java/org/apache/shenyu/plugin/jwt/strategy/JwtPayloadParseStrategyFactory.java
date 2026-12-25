@@ -23,6 +23,11 @@ import org.apache.shenyu.spi.ExtensionLoader;
 public class JwtPayloadParseStrategyFactory {
 
     /**
+     * The handle type of the default strategy, also used when the handle type is blank.
+     */
+    public static final String DEFAULT_HANDLE_TYPE = "default";
+
+    /**
      * new instance JwtPayloadParserStrategy.
      *
      * @param handleType handleType
@@ -31,7 +36,7 @@ public class JwtPayloadParseStrategyFactory {
     public static JwtPayloadParseStrategy newInstance(final String handleType) {
         String type = handleType;
         if (StringUtils.isBlank(type)) {
-            type = "default";
+            type = DEFAULT_HANDLE_TYPE;
         }
         return ExtensionLoader.getExtensionLoader(JwtPayloadParseStrategy.class).getJoin(type);
     }

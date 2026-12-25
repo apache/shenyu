@@ -18,20 +18,18 @@
 package org.apache.shenyu.integrated.test.http.combination;
 
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.integrated.test.http.helper.Await;
 import org.apache.shenyu.integratedtest.common.AbstractPluginDataInit;
 import org.apache.shenyu.plugin.mqtt.handler.MqttPluginDataHandler;
 import org.junit.jupiter.api.Test;
 
-import java.io.IOException;
 import java.net.InetAddress;
 import java.net.Socket;
-
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public final class MqttPluginTest extends AbstractPluginDataInit {
 
     @Test
-    public void setup() throws IOException, InterruptedException {
+    public void setup() {
         MqttPluginDataHandler mqttPluginDataHandler = new MqttPluginDataHandler();
         final PluginData enablePluginData = new PluginData("pluginId", "pluginName", "{\n"
                 + "  \"port\": 9500,"
@@ -45,21 +43,17 @@ public final class MqttPluginTest extends AbstractPluginDataInit {
                 + "  \"leakDetectorLevel\": \"DISABLED\""
                 + "}", "0", true, null);
         mqttPluginDataHandler.handlerPlugin(enablePluginData);
-        Thread.sleep(3000);
-        assertTrue(isPortUsing());
+        // The MQTT server starts asynchronously. A fixed sleep assumes a machine that is fast
+        // enough, and fails on a loaded one.
+        Await.untilTrue(this::isPortUsing);
     }
 
     private boolean isPortUsing() {
-        boolean flag = false;
-        try {
-            InetAddress address = InetAddress.getByName("127.0.0.1");
-            Socket socket = new Socket(address, 9500);
-            flag = true;
-        } catch (Exception ignored) {
-
+        try (Socket socket = new Socket(InetAddress.getByName("127.0.0.1"), 9500)) {
+            return socket.isConnected();
+        } catch (Exception ignore) {
+            return false;
         }
-        return flag;
-
     }
 
 }

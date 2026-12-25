@@ -87,8 +87,11 @@ public final class ProxySelectorRefreshTest {
         assertEquals(List.of("alpha"), subscriber.removed);
         assertFalse(subscriber.refreshed, "the retained selector must not be torn down by a full clear");
 
-        assertFalse(proxySelectorRefresh.refresh(snapshot(1, "alpha", "beta")));
+        assertFalse(proxySelectorRefresh.refresh(snapshot(2, "beta")));
         assertEquals(Set.of("beta"), subscriber.names);
+        assertTrue(proxySelectorRefresh.refresh(snapshot(1, "alpha", "beta")), "a different digest wins even with an earlier Admin timestamp");
+        assertEquals(Set.of("alpha", "beta"), subscriber.names);
+        assertEquals(List.of("alpha"), subscriber.removed);
         assertTrue(proxySelectorRefresh.refresh(snapshot(3)));
         assertTrue(subscriber.names.isEmpty());
         assertTrue(subscriber.refreshed);

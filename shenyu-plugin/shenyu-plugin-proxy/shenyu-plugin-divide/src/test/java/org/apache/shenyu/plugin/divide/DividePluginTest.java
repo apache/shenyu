@@ -26,6 +26,7 @@ import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.impl.DivideRuleHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.HttpRetryBackoffSpecEnum;
+import org.apache.shenyu.common.enums.RetryEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.UpstreamCheckUtils;
@@ -37,19 +38,28 @@ import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
+import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
+import org.apache.shenyu.plugin.base.circuitbreaker.LocalPoolRejectionException;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.base.utils.LoadbalancerUtils;
+import org.apache.shenyu.plugin.divide.canary.DefaultCanaryDecisionService;
 import org.apache.shenyu.plugin.divide.handler.DividePluginDataHandler;
 import org.apache.shenyu.plugin.divide.handler.DivideUpstreamDataHandler;
+import org.apache.shenyu.plugin.httpclient.DefaultRetryStrategy;
+import org.apache.shenyu.plugin.httpclient.NettyHttpClientPlugin;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.core.io.buffer.NettyDataBuffer;
 import org.springframework.core.io.buffer.NettyDataBufferFactory;
@@ -63,14 +73,22 @@ import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
 import reactor.core.publisher.Mono;
+import reactor.netty.http.client.HttpClient;
+import reactor.netty.http.client.HttpClientResponse;
 import reactor.test.StepVerifier;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -79,7 +97,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -224,6 +244,60 @@ public final class DividePluginTest {
         when(chain.execute(postExchange)).thenReturn(Mono.empty());
         Mono<Void> result = dividePlugin.doExecute(postExchange, chain, selectorData, ruleData);
         StepVerifier.create(result).expectSubscription().verifyComplete();
+    }
+
+    @Test
+    void forwardsAndRecordsAnUpstreamFailureWithTheConfiguredBreaker() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, UpstreamCircuitBreaker.DEFAULT_HALF_OPEN_WAIT_MILLIS);
+        DividePlugin configured = new DividePlugin(new DefaultCanaryDecisionService(), breaker);
+        Upstream upstream = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(selectorData.getId()).get(0);
+        IllegalStateException failure = new IllegalStateException("upstream failed");
+        when(chain.execute(exchange)).thenAnswer(invocation -> {
+            assertSame(breaker, exchange.getAttribute(UpstreamCircuitBreaker.ATTRIBUTE));
+            return Mono.error(failure);
+        });
+
+        StepVerifier.create(configured.doExecute(exchange, chain, selectorData, ruleData)).expectErrorMatches(error -> error == failure).verify();
+
+        assertTrue(breaker.isBlocking(UpstreamCircuitBreaker.buildKey(selectorData.getId(), upstream)));
+    }
+
+    @Test
+    public void removedSelectorsShouldReleaseTheirBreakerStates() throws Exception {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, 60_000);
+        DivideEligibilityEvidence evidence = new DivideEligibilityEvidence("test", breaker);
+        DividePluginDataHandler dataHandler = new DividePluginDataHandler(evidence);
+        DividePlugin configured = new DividePlugin(new DefaultCanaryDecisionService(), breaker);
+        List<String> breakerKeys = new ArrayList<>();
+        Field stateField = UpstreamCircuitBreaker.class.getDeclaredField("breakers");
+        stateField.setAccessible(true);
+        Map<?, ?> states = (Map<?, ?>) stateField.get(breaker);
+        try {
+            for (int index = 0; index < 32; index++) {
+                String selectorId = "breaker-scan-" + index;
+                Upstream upstream = Upstream.builder()
+                        .protocol("http://").url("127.0.0.1:8700").status(true).weight(50).healthCheckEnabled(false).build();
+                UpstreamCacheManager.getInstance().submit(selectorId, List.of(upstream));
+                assertFalse(UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(selectorId).isEmpty());
+                String breakerKey = UpstreamCircuitBreaker.buildKey(selectorId, upstream);
+                breakerKeys.add(breakerKey);
+                when(selectorData.getId()).thenReturn(selectorId);
+                IllegalStateException failure = new IllegalStateException("simulated upstream failure");
+                StepVerifier.create(configured.doExecute(freshExchange(), current -> Mono.error(failure), selectorData, ruleData))
+                        .expectErrorMatches(error -> error == failure).verify();
+                assertTrue(breaker.isBlocking(breakerKey));
+
+                dataHandler.removeSelector(selectorData);
+
+                assertNull(UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(selectorId));
+            }
+            long retainedOpen = breakerKeys.stream().filter(breaker::isBlocking).count();
+            assertEquals(0, states.size());
+            assertEquals(0, retainedOpen);
+        } finally {
+            breakerKeys.forEach(breaker::reset);
+            when(selectorData.getId()).thenReturn("mock");
+        }
     }
 
 
@@ -484,6 +558,100 @@ public final class DividePluginTest {
             subscription.dispose();
 
             assertEquals(1, upstream.getInflight().get());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"p2c", "leastActive", "shortestResponse", "adaptive"})
+    void inflightReservationsStayWithTheSelectedUpstreamAcrossDiscoveryUpdates(final String algorithm) {
+        final UpstreamCacheManager cache = UpstreamCacheManager.getInstance();
+        final String selectorId = selectorData.getId();
+        final Upstream original = cache.findUpstreamListBySelectorId(selectorId).get(0);
+        final long baseline = original.getInflight().get();
+        final DivideRuleHandle handle = DividePluginDataHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(ruleData));
+        final String previousAlgorithm = handle.getLoadBalance();
+        handle.setLoadBalance(algorithm);
+        final Disposable firstRequest = dividePlugin.doExecute(exchange, current -> Mono.never(), selectorData, ruleData).subscribe();
+        try {
+            assertEquals(baseline + 1, original.getInflight().get());
+            divideUpstreamList.get(0).setWeight(50);
+            divideUpstreamDataHandler.handlerDiscoveryUpstreamData(discoverySyncData);
+            assertSame(original, cache.findUpstreamListBySelectorId(selectorId).get(0));
+            assertEquals(50, original.getWeight());
+            assertEquals(baseline + 1, original.getInflight().get());
+
+            when(discoverySyncData.getUpstreamDataList()).thenReturn(List.of());
+            divideUpstreamDataHandler.handlerDiscoveryUpstreamData(discoverySyncData);
+            assertNull(cache.findUpstreamListBySelectorId(selectorId));
+            when(discoverySyncData.getUpstreamDataList()).thenReturn(divideUpstreamList);
+            divideUpstreamDataHandler.handlerDiscoveryUpstreamData(discoverySyncData);
+            final Upstream replacement = cache.findUpstreamListBySelectorId(selectorId).get(0);
+            assertEquals(original.identity(), replacement.identity());
+            assertNotSame(original, replacement);
+            assertEquals(baseline, replacement.getInflight().get());
+
+            // A late cancellation belongs to the old request even though both targets have the same address.
+            StepVerifier.create(dividePlugin.doExecute(postExchange, current -> Mono.never(), selectorData, ruleData))
+                    .then(() -> {
+                        assertEquals(baseline + 1, original.getInflight().get());
+                        assertEquals(baseline + 1, replacement.getInflight().get());
+                        firstRequest.dispose();
+                        assertEquals(baseline, original.getInflight().get());
+                        assertEquals(baseline + 1, replacement.getInflight().get());
+                    })
+                    .thenCancel().verify();
+            assertEquals(baseline, replacement.getInflight().get());
+        } finally {
+            firstRequest.dispose();
+            handle.setLoadBalance(previousAlgorithm);
+            cache.removeByKey(selectorId);
+        }
+    }
+
+    @Test
+    public void poolRejectionBeforeFailoverDoesNotChargeStandbyFailureToPrimary() {
+        String selectorId = "pool-rejection-failover";
+        Upstream primary = Upstream.builder().url("primary:8080").protocol("http://").status(true).build();
+        Upstream standby = Upstream.builder().url("standby:8080").protocol("http://").status(true).build();
+        when(selectorData.getId()).thenReturn(selectorId);
+        DivideRuleHandle ruleHandle = DividePluginDataHandler.CACHED_HANDLE.get()
+                .obtainHandle(CacheKeyUtils.INST.getKey(ruleData));
+        ruleHandle.setRetryStrategy(RetryEnum.FAILOVER.getName());
+        UpstreamCacheManager cache = UpstreamCacheManager.getInstance();
+        cache.submit(selectorId, List.of(primary, standby));
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        String primaryKey = UpstreamCircuitBreaker.buildKey(selectorId, primary);
+        String standbyKey = UpstreamCircuitBreaker.buildKey(selectorId, standby);
+        AtomicInteger standbyCalls = new AtomicInteger();
+        DefaultRetryStrategy<HttpClientResponse> strategy = new DefaultRetryStrategy<>(new NettyHttpClientPlugin(HttpClient.create(), 1024) {
+            @Override
+            protected Mono<HttpClientResponse> doRequest(final ServerWebExchange request, final String method,
+                                                          final URI uri, final Flux<DataBuffer> body) {
+                standbyCalls.incrementAndGet();
+                assertEquals("standby", uri.getHost());
+                return Mono.error(new IllegalStateException("standby disconnected"));
+            }
+        });
+        ShenyuPluginChain failover = current -> {
+            current.getAttributes().put(Constants.HTTP_URI, URI.create(primary.buildDomain() + "/test"));
+            LocalPoolRejectionException rejection = new LocalPoolRejectionException(new IllegalStateException("pool full"));
+            return strategy.execute(Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "overloaded", rejection)),
+                    current, Duration.ofSeconds(1), 1).then();
+        };
+        try (MockedStatic<LoadbalancerUtils> loadbalancer = mockStatic(LoadbalancerUtils.class)) {
+            loadbalancer.when(() -> LoadbalancerUtils.getForExchange(any(), anyString(), any()))
+                    .thenAnswer(invocation -> invocation.<List<Upstream>>getArgument(0).get(0));
+            for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD; i++) {
+                StepVerifier.create(dividePlugin.doExecute(freshExchange(), failover, selectorData, ruleData))
+                        .verifyErrorMessage("standby disconnected");
+            }
+            assertEquals(UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD, standbyCalls.get());
+            assertTrue(breaker.isBlocking(standbyKey));
+            assertFalse(breaker.isBlocking(primaryKey));
+        } finally {
+            breaker.reset(primaryKey);
+            breaker.reset(standbyKey);
+            cache.removeByKey(selectorId);
         }
     }
 

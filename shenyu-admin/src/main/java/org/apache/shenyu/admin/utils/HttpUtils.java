@@ -42,6 +42,7 @@ import org.apache.http.HttpStatus;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Serializable;
@@ -385,7 +386,7 @@ public class HttpUtils {
      * @param url    request url
      * @param form   request data
      * @param header header
-     * @return InputStream
+     * @return InputStream backed by the response, or null when the response is not successful or has no body
      * @throws IOException IOException
      */
     public InputStream downloadFile(final String url, final Map<String, ?> form,
@@ -394,15 +395,35 @@ public class HttpUtils {
         addHeader(requestBuilder, header);
 
         Request request = requestBuilder.build();
-        try (Response response = httpClient
+        Response response = httpClient
                 .newCall(request)
-                .execute()) {
-            if (response.isSuccessful()) {
-                ResponseBody body = response.body();
-                return Objects.isNull(body) ? null : body.byteStream();
-            }
+                .execute();
+        if (!response.isSuccessful()) {
+            response.close();
             return null;
         }
+        ResponseBody body = response.body();
+        if (Objects.isNull(body)) {
+            response.close();
+            return null;
+        }
+        InputStream bodyStream;
+        try {
+            bodyStream = body.byteStream();
+        } catch (RuntimeException ex) {
+            response.close();
+            throw ex;
+        }
+        return new FilterInputStream(bodyStream) {
+            @Override
+            public void close() throws IOException {
+                try {
+                    super.close();
+                } finally {
+                    response.close();
+                }
+            }
+        };
     }
 
     /**
@@ -432,11 +453,20 @@ public class HttpUtils {
         }
     }
 
-    private boolean isJsonRequest(final Map<String, String> headers) {
+    /**
+     * Whether the headers select the JSON branch of {@link #requestCall}: okhttp then sends
+     * the url as-is with the form serialized as the JSON body, so the form map never reaches
+     * the query string. Static and public so callers that must mirror the dispatch (the
+     * sandbox sign target) share this single source of truth.
+     *
+     * @param headers request headers
+     * @return true when Content-Type is application/json
+     */
+    public static boolean isJsonRequest(final Map<String, String> headers) {
         try {
             return Objects.compare(
-                MEDIA_TYPE_JSON, 
-                MediaType.parse(headers.get("Content-Type")), 
+                MEDIA_TYPE_JSON,
+                MediaType.parse(headers.get("Content-Type")),
                 Comparator.comparing(o -> String.format("%s/%s", o.type(), o.subtype()))
             ) == 0;
         } catch (Exception e) {
