@@ -35,6 +35,10 @@ public final class AiTransformerQueryUtilsTest {
         assertEquals("api_key=***&X-Amz-Signature=***",
                 AiTransformerQueryUtils.redactSensitiveQuery("api_key=hidden&X-Amz-Signature=abc"));
         assertEquals("", AiTransformerQueryUtils.redactSensitiveQuery(""));
+        // Valueless parameters carry no secret and must not be replaced by the placeholder.
+        assertEquals("debug&access_token=***&page=2&api_key",
+                AiTransformerQueryUtils.redactSensitiveQuery("debug&access_token=secret&page=2&api_key"));
+        assertEquals("debug", AiTransformerQueryUtils.redactSensitiveQuery("debug"));
     }
 
     @Test
@@ -46,6 +50,12 @@ public final class AiTransformerQueryUtilsTest {
         // A masked parameter absent from the original query has nothing to restore.
         assertEquals("missing=***", AiTransformerQueryUtils.restoreRedactedQueryValues("missing=***", "page=2"));
         assertEquals("page=2", AiTransformerQueryUtils.restoreRedactedQueryValues("page=2", null));
+        // Valueless parameters are forwarded unchanged when the model echoes them.
+        assertEquals("debug&access_token=secret&page=2",
+                AiTransformerQueryUtils.restoreRedactedQueryValues("debug&access_token=***&page=2",
+                        "debug&access_token=secret&page=2"));
+        assertEquals("debug&api_key",
+                AiTransformerQueryUtils.restoreRedactedQueryValues("debug&api_key", "debug&api_key"));
     }
 
     @Test

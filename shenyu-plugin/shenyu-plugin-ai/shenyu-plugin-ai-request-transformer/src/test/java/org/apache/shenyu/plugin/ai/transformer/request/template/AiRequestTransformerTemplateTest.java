@@ -174,6 +174,21 @@ class AiRequestTransformerTemplateTest {
         assertEquals("/orders?page=2&keyword=redshoes&api_key=***", root.get("request").get("path").asText());
     }
 
+    @Test
+    void testAssembleMessageKeepsValuelessQueryParameters() throws Exception {
+        ServerHttpRequest request = MockServerHttpRequest.post("/search?debug&access_token=query-secret&flag")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("");
+        AiRequestTransformerTemplate template = new AiRequestTransformerTemplate("Test user content", request);
+
+        String message = template.assembleMessage("").block();
+
+        assertNotNull(message);
+        assertFalse(message.contains("query-secret"), "Credential-like query values must not reach the model");
+        JsonNode root = new ObjectMapper().readTree(message);
+        assertEquals("/search?debug&access_token=***&flag", root.get("request").get("path").asText());
+    }
+
     private JsonNode readHeaders(final String message, final String section) {
         try {
             JsonNode headers = new ObjectMapper().readTree(message).path(section).path("headers");

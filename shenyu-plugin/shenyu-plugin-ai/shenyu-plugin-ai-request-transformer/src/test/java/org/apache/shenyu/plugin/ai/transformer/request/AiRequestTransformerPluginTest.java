@@ -525,6 +525,17 @@ class AiRequestTransformerPluginTest {
     }
 
     @Test
+    void testEchoedValuelessQueryParametersAreForwardedUnchanged() {
+        // The model echoes valueless parameters as written in the prompt; they must not turn into "***".
+        String aiResponse = "POST /search?debug&access_token=***&flag HTTP/1.1\nContent-Type: application/json\n\n{}";
+
+        URI forwardedUri = forwardAndCaptureRequestUri(aiResponse, "/search?debug&access_token=query-secret&flag");
+
+        assertEquals("/search", forwardedUri.getPath());
+        assertEquals("debug&access_token=query-secret&flag", forwardedUri.getRawQuery());
+    }
+
+    @Test
     void testNonCredentialQueryValueEchoedByTheModelIsForwardedUnchanged() {
         String aiResponse = "POST /orders?page=***&sort=desc HTTP/1.1\nContent-Type: application/json\n\n{}";
 

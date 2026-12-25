@@ -63,7 +63,7 @@ public final class AiTransformerQueryUtils {
                 .map(parameter -> {
                     int separator = parameter.indexOf('=');
                     if (separator < 0) {
-                        return REDACTED_VALUE;
+                        return parameter;
                     }
                     String name = parameter.substring(0, separator);
                     return isSensitiveParameter(name) ? name + "=" + REDACTED_VALUE : parameter;
