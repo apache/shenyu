@@ -20,17 +20,20 @@ package org.apache.shenyu.alert.strategy;
 import org.apache.shenyu.alert.config.ThymeleafConfig;
 import org.apache.shenyu.common.dto.AlarmContent;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.context.support.StaticApplicationContext;
 import org.thymeleaf.spring6.SpringTemplateEngine;
 import org.thymeleaf.spring6.templateresolver.SpringResourceTemplateResolver;
 
 import java.lang.reflect.Field;
+import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
 import java.util.List;
+import java.util.TimeZone;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -41,17 +44,29 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 class AbstractAlertNotifyHandlerTest {
 
     @Test
+    @ResourceLock(Resources.TIME_ZONE)
     void testRenderLocalTimeAndRemoveBlankLines() throws ReflectiveOperationException {
-        LocalDateTime created = LocalDateTime.of(2026, 8, 21, 10, 15, 30);
         AlarmContent alert = new AlarmContent.Builder()
                 .title("Gateway <east> & west")
-                .dateCreated(Date.from(created.atZone(ZoneId.systemDefault()).toInstant()))
+                .dateCreated(Date.from(Instant.parse("2026-08-21T02:15:30Z")))
                 .content("Timed out\n \t\nRetrying\r\n  \r\nRecovered")
                 .build();
 
+        TimeZone original = TimeZone.getDefault();
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+            assertRenderedAlert(alert, "2026-08-21 02:15:30");
+            TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"));
+            assertRenderedAlert(alert, "2026-08-21 10:15:30");
+        } finally {
+            TimeZone.setDefault(original);
+        }
+    }
+
+    private void assertRenderedAlert(final AlarmContent alert, final String expectedTime) throws ReflectiveOperationException {
         assertEquals(List.of("#### [ShenYu Alarm]",
                 "   ##### **Alarm Title** : Gateway <east> & west",
-                "   ##### **Alarm Time** : 2026-08-21 10:15:30",
+                "   ##### **Alarm Time** : " + expectedTime,
                 "   ##### **Alarm Content** : Timed out",
                 "Retrying", "Recovered"), render(alert).lines().toList());
     }
