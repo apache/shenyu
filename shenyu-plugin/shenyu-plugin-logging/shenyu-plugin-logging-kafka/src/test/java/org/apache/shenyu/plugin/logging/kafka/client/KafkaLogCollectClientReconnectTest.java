@@ -30,14 +30,19 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -63,12 +68,29 @@ class KafkaLogCollectClientReconnectTest {
 
     private final List<String> attempts = new CopyOnWriteArrayList<>();
 
+    private final CountDownLatch connecting = new CountDownLatch(1);
+
+    private final CountDownLatch connectionFails = new CountDownLatch(1);
+
+    private final AtomicInteger starts = new AtomicInteger();
+
+    private volatile RuntimeException startFailure;
+
     private final KafkaLogCollectClient client = new KafkaLogCollectClient(20L) {
         @Override
         KafkaProducer<String, String> createProducer(final Properties props) {
             String server = props.getProperty(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG);
             attempts.add(server);
             return BROKER.equals(server) && !producers.isEmpty() ? producers.remove().get() : unreachable();
+        }
+
+        @Override
+        protected void markStarted() {
+            starts.incrementAndGet();
+            super.markStarted();
+            if (Objects.nonNull(startFailure)) {
+                throw startFailure;
+            }
         }
     };
 
@@ -132,6 +154,94 @@ class KafkaLogCollectClientReconnectTest {
 
         assertFalse(attempts.contains(REMOVED_BROKER));
         assertSendsTo(up, "payments");
+    }
+
+    @Test
+    void closeDuringTheFirstAttemptStopsReconnecting() throws Exception {
+        KafkaProducer<String, String> up = mock(KafkaProducer.class);
+        producers.add(this::unreachableOnceReleased);
+        producers.add(() -> up);
+
+        duringTheFirstAttempt(client::close);
+        Thread.sleep(200L);
+
+        assertEquals(1, attempts.size());
+        assertEquals(0, starts.get());
+        client.consume(Collections.singletonList(log()));
+        verify(up, never()).send(any(), any());
+    }
+
+    @Test
+    void newConfigurationDuringTheFirstAttemptIsKept() throws Exception {
+        KafkaProducer<String, String> up = mock(KafkaProducer.class);
+        KafkaProducer<String, String> stale = mock(KafkaProducer.class);
+        producers.add(this::unreachableOnceReleased);
+        producers.add(() -> up);
+        producers.add(() -> stale);
+
+        duringTheFirstAttempt(() -> client.initClient(config(BROKER, "payments")));
+        Thread.sleep(200L);
+
+        assertEquals(2, attempts.size());
+        assertEquals(1, starts.get());
+        assertSendsTo(up, "payments");
+        verify(up, never()).close();
+    }
+
+    @Test
+    void unexpectedConnectionErrorStopsReconnecting() throws Exception {
+        KafkaProducer<String, String> broken = mock(KafkaProducer.class);
+        when(broken.partitionsFor(anyString())).thenThrow(new IllegalStateException("unexpected"));
+        producers.add(KafkaLogCollectClientReconnectTest::unreachable);
+        producers.add(() -> broken);
+
+        client.initClient(config(BROKER, "orders"));
+
+        verify(broken, timeout(WAIT_MILLIS)).close();
+        Thread.sleep(200L);
+        assertEquals(2, attempts.size());
+        assertEquals(0, starts.get());
+    }
+
+    @Test
+    void errorWhileStartingAfterAReconnectClosesTheClient() throws Exception {
+        KafkaProducer<String, String> up = mock(KafkaProducer.class);
+        startFailure = new IllegalStateException("Shutdown in progress");
+        producers.add(KafkaLogCollectClientReconnectTest::unreachable);
+        producers.add(() -> up);
+
+        client.initClient(config(BROKER, "orders"));
+
+        verify(up, timeout(WAIT_MILLIS)).close();
+        client.consume(Collections.singletonList(log()));
+        verify(up, never()).send(any(), any());
+    }
+
+    /** Calls the client while another thread is still in its first attempt, which then fails. */
+    private void duringTheFirstAttempt(final Runnable call) throws InterruptedException {
+        Thread first = new Thread(() -> client.initClient(config(BROKER, "orders")));
+        first.start();
+        assertTrue(connecting.await(WAIT_MILLIS, TimeUnit.MILLISECONDS));
+        Thread second = new Thread(call);
+        second.start();
+        long deadline = System.currentTimeMillis() + WAIT_MILLIS;
+        while (second.getState() != Thread.State.BLOCKED && System.currentTimeMillis() < deadline) {
+            Thread.sleep(1L);
+        }
+        assertEquals(Thread.State.BLOCKED, second.getState());
+        connectionFails.countDown();
+        first.join(WAIT_MILLIS);
+        second.join(WAIT_MILLIS);
+    }
+
+    private KafkaProducer<String, String> unreachableOnceReleased() {
+        KafkaProducer<String, String> producer = mock(KafkaProducer.class);
+        when(producer.partitionsFor(anyString())).thenAnswer(call -> {
+            connecting.countDown();
+            connectionFails.await(WAIT_MILLIS, TimeUnit.MILLISECONDS);
+            throw new TimeoutException("Topic not present in metadata after 60000 ms.");
+        });
+        return producer;
     }
 
     private void assertSendsTo(final KafkaProducer<String, String> producer, final String topic) throws Exception {

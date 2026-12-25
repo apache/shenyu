@@ -77,6 +77,8 @@ public class KafkaLogCollectClient extends AbstractLogConsumeClient<KafkaLogColl
         // a running attempt holds the lock and can block for max.block.ms, so interrupt it first
         stopReconnect();
         synchronized (this) {
+            // the call this one waited for may have started another retry
+            stopReconnect();
             super.initClient(config);
         }
     }
@@ -85,6 +87,7 @@ public class KafkaLogCollectClient extends AbstractLogConsumeClient<KafkaLogColl
     public void close() {
         stopReconnect();
         synchronized (this) {
+            stopReconnect();
             super.close();
         }
     }
@@ -103,7 +106,7 @@ public class KafkaLogCollectClient extends AbstractLogConsumeClient<KafkaLogColl
         }
 
         LOG.info("init kafka log client, topic: {}, bootstrapServer: {}", config.getTopic(), config.getBootstrapServer());
-        
+
         String topic = config.getTopic();
         String nameserverAddress = config.getBootstrapServer();
 
@@ -141,7 +144,7 @@ public class KafkaLogCollectClient extends AbstractLogConsumeClient<KafkaLogColl
             producer = createProducer(props);
             producer.partitionsFor(this.topic);
             LOG.info("kafka topic metadata fetched successfully");
-        } catch (KafkaException e) {
+        } catch (RuntimeException e) {
             closeFailedProducer();
             throw e;
         }
@@ -166,8 +169,10 @@ public class KafkaLogCollectClient extends AbstractLogConsumeClient<KafkaLogColl
     }
 
     private void startReconnect(final Properties props) {
-        reconnectThread = ShenyuThreadFactory.create("kafka-log-reconnect", true).newThread(() -> reconnect(props));
-        reconnectThread.start();
+        Thread thread = ShenyuThreadFactory.create("kafka-log-reconnect", true).newThread(() -> reconnect(props));
+        // stopReconnect can clear the field at any time
+        reconnectThread = thread;
+        thread.start();
     }
 
     private void stopReconnect() {
@@ -194,13 +199,18 @@ public class KafkaLogCollectClient extends AbstractLogConsumeClient<KafkaLogColl
         }
         try {
             connect(props);
+            reconnectThread = null;
+            markStarted();
+            return true;
         } catch (KafkaException e) {
             LOG.warn("kafka is still unavailable, access logs are dropped: {}", e.getMessage());
             return false;
+        } catch (RuntimeException e) {
+            LOG.error("Failed to reconnect kafka, access logs are dropped until the configuration changes", e);
+            reconnectThread = null;
+            super.close();
+            return true;
         }
-        reconnectThread = null;
-        markStarted();
-        return true;
     }
 
     /**
