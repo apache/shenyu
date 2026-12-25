@@ -48,10 +48,9 @@ import java.util.function.Supplier;
  * Non-committing MCP response decorator for MCP server tool call execution.
  * Intercepts response body, headers, status code, cookies, and commit callbacks without
  * mutating or committing the original response, avoiding premature response commitment
- * for both SSE and Streamable HTTP transports. Used for capturing response data for
- * processing and transformation before delivering the tool call result.
+ * for both SSE and Streamable HTTP transports while preserving each transport's
+ * {@code responseTemplate} behavior.
  *
- * @see org.apache.shenyu.plugin.mcp.server.response.ShenyuMcpResponseDecorator
  * @since 2.7.0.2
  */
 public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorator {
@@ -83,8 +82,7 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
      * Upper bound, in bytes, of the captured backend response for a single MCP tool result.
      * The captured result must be retained in full because the response future and the
      * template contract both require a complete result, so the budget keeps memory bounded
-     * instead of growing with the upstream body. Mirrors the SSE variant
-     * {@link ShenyuMcpResponseDecorator} so both protocols share the same protection.
+     * instead of growing with the upstream body.
      */
     private static final int MAX_CAPTURE_BYTES = 1024 * 1024;
 
@@ -93,6 +91,8 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
     private final CompletableFuture<String> responseFuture;
 
     private final JsonObject responseTemplate;
+
+    private final ResponseTemplateMode responseTemplateMode;
 
     /**
      * Accumulates the raw response bytes instead of per-chunk strings, so multi-byte UTF-8
@@ -115,7 +115,8 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
     private volatile boolean captureLimitExceeded;
 
     /**
-     * Constructs a new non-committing MCP response decorator.
+     * Constructs a new non-committing MCP response decorator using the Streamable HTTP
+     * {@link ResponseTemplateMode#CONTENT} template contract.
      *
      * @param delegate         the underlying HTTP response delegate
      * @param sessionId        the MCP session identifier for correlation
@@ -126,11 +127,32 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
                                              final String sessionId,
                                              final CompletableFuture<String> responseFuture,
                                              final JsonObject responseTemplate) {
+        this(delegate, sessionId, responseFuture, responseTemplate, ResponseTemplateMode.CONTENT);
+    }
+
+    /**
+     * Constructs a new non-committing MCP response decorator with an explicit template mode.
+     *
+     * @param delegate             the underlying HTTP response delegate
+     * @param sessionId            the MCP session identifier for correlation
+     * @param responseFuture       the future to complete with processed response data
+     * @param responseTemplate     the JSON template for response transformation (nullable)
+     * @param responseTemplateMode the template evaluation mode for this transport
+     */
+    public NonCommittingMcpResponseDecorator(final ServerHttpResponse delegate,
+                                             final String sessionId,
+                                             final CompletableFuture<String> responseFuture,
+                                             final JsonObject responseTemplate,
+                                             final ResponseTemplateMode responseTemplateMode) {
         super(delegate);
         this.sessionId = sessionId;
         this.responseFuture = responseFuture;
         this.responseTemplate = responseTemplate;
-        LOG.debug("Created non-committing MCP response decorator for session: {}", sessionId);
+        this.responseTemplateMode = Objects.nonNull(responseTemplateMode)
+                ? responseTemplateMode
+                : ResponseTemplateMode.CONTENT;
+        LOG.debug("Created non-committing MCP response decorator for session: {}, mode: {}",
+                sessionId, this.responseTemplateMode);
     }
 
     @Override
@@ -160,16 +182,31 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
                 .doOnError(error -> handleProcessingError("writeAndFlushWith", error));
     }
 
+    /**
+     * Returns an isolated header map so downstream writers never mutate the caller response.
+     *
+     * @return the isolated response headers
+     */
     @Override
     public HttpHeaders getHeaders() {
         return isolatedHeaders;
     }
 
+    /**
+     * Returns an isolated cookie map so downstream writers never mutate the caller response.
+     *
+     * @return the isolated response cookies
+     */
     @Override
     public MultiValueMap<String, ResponseCookie> getCookies() {
         return isolatedCookies;
     }
 
+    /**
+     * Records a cookie in the isolated cookie map while capture is still open.
+     *
+     * @param cookie the cookie to add
+     */
     @Override
     public void addCookie(final ResponseCookie cookie) {
         if (Objects.nonNull(cookie) && !committed.get()) {
@@ -177,9 +214,16 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
         }
     }
 
+    /**
+     * Records a status code on this isolated decorator while capture is still open.
+     * Null status values are rejected to preserve {@link ServerHttpResponse} semantics.
+     *
+     * @param status the status code to set
+     * @return true if accepted, false if null or capture has already finished
+     */
     @Override
     public boolean setStatusCode(final HttpStatusCode status) {
-        if (committed.get()) {
+        if (Objects.isNull(status) || committed.get()) {
             return false;
         }
         this.statusCode = status;
@@ -191,17 +235,31 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
         return statusCode;
     }
 
+    /**
+     * Records a raw status code on this isolated decorator while capture is still open.
+     * Null values are rejected to preserve {@link ServerHttpResponse} semantics.
+     *
+     * @param value the HTTP status code integer
+     * @return true if accepted, false if null or capture has already finished
+     * @deprecated in favor of {@link #setStatusCode(HttpStatusCode)}
+     */
     @Override
     @Deprecated
     @SuppressWarnings("deprecation")
     public boolean setRawStatusCode(final Integer value) {
-        if (committed.get()) {
+        if (Objects.isNull(value) || committed.get()) {
             return false;
         }
-        this.statusCode = Objects.nonNull(value) ? HttpStatusCode.valueOf(value) : null;
+        this.statusCode = HttpStatusCode.valueOf(value);
         return true;
     }
 
+    /**
+     * Returns the isolated HTTP status code value if set.
+     *
+     * @return the HTTP status code value or null
+     * @deprecated in favor of {@link #getStatusCode()}
+     */
     @Override
     @Deprecated
     @SuppressWarnings("deprecation")
@@ -209,11 +267,25 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
         return Objects.nonNull(statusCode) ? statusCode.value() : null;
     }
 
+    /**
+     * Ignores downstream commit hooks so the underlying HTTP response remains uncommitted
+     * for {@code McpServerPlugin} to finalize independently.
+     *
+     * @param action the ignored commit hook
+     */
     @Override
     public void beforeCommit(final Supplier<? extends Mono<Void>> action) {
         // Non-committing: ignore commit hooks so the caller response stays untouched.
     }
 
+    /**
+     * Reports whether this decorator has completed capturing the tool response body
+     * (after {@code writeWith}, {@code writeAndFlushWith}, or {@code setComplete}).
+     * Once true, further status and cookie updates on this decorator are ignored while
+     * the underlying delegate response remains uncommitted.
+     *
+     * @return true once response capture has completed on this decorator
+     */
     @Override
     public boolean isCommitted() {
         return committed.get();
@@ -328,8 +400,10 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
             if (Objects.isNull(responseTemplate) || responseTemplate.size() == 0) {
                 return responseBody;
             }
-            if (responseTemplate.has(BODY_TEMPLATE_KEY) && !responseTemplate.has(CONTENT_TEMPLATE_KEY)) {
-                return applyBodyTemplate(responseBody);
+            if (ResponseTemplateMode.BODY == responseTemplateMode) {
+                return responseTemplate.has(BODY_TEMPLATE_KEY)
+                        ? applyBodyTemplate(responseBody)
+                        : responseBody;
             }
 
             // Attempt to parse response as JSON for template processing
@@ -463,5 +537,21 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
         }
 
         return result;
+    }
+
+    /**
+     * Template evaluation mode selecting the legacy per-transport {@code responseTemplate} contract.
+     */
+    public enum ResponseTemplateMode {
+
+        /**
+         * Streamable HTTP contract: applies {@code content} templates only.
+         */
+        CONTENT,
+
+        /**
+         * SSE contract: applies {@code body} templates only.
+         */
+        BODY
     }
 } 

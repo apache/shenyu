@@ -501,7 +501,8 @@ class ShenyuToolCallbackTest {
         final MockServerWebExchange originExchange = MockServerWebExchange.from(
                 MockServerHttpRequest.post("http://gateway.example:9195/mcp/message?sessionId=s1").build());
         final CompletableFuture<String> responseFuture = new CompletableFuture<>();
-        final String config = "{\"requestTemplate\":{\"url\":\"/echo\",\"method\":\"GET\"}}";
+        final String config = "{\"requestTemplate\":{\"url\":\"/echo\",\"method\":\"GET\"},"
+                + "\"responseTemplate\":{\"body\":\"{{.ok}}\"}}";
 
         final ServerWebExchange decoratedExchange = ReflectionTestUtils.invokeMethod(
                 callback, "buildDecoratedExchange", originExchange,
@@ -519,6 +520,27 @@ class ShenyuToolCallbackTest {
         assertFalse(originExchange.getResponse().isCommitted());
         assertNull(originExchange.getResponse().getStatusCode());
         assertTrue(originExchange.getResponse().getHeaders().isEmpty());
-        assertEquals("{\"ok\":true}", responseFuture.get(5, TimeUnit.SECONDS));
+        assertEquals("true", responseFuture.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void testBuildDecoratedExchangePreservesContentModeForStreamableHttp() throws Exception {
+        final ShenyuToolCallback callback = new ShenyuToolCallback(toolDefinition);
+        final MockServerWebExchange originExchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("http://gateway.example:9195/mcp/streamablehttp").build());
+        final CompletableFuture<String> responseFuture = new CompletableFuture<>();
+        final String config = "{\"requestTemplate\":{\"url\":\"/echo\",\"method\":\"GET\"},"
+                + "\"responseTemplate\":{\"body\":\"{{.ok}}\"}}";
+
+        final ServerWebExchange decoratedExchange = ReflectionTestUtils.invokeMethod(
+                callback, "buildDecoratedExchange", originExchange,
+                responseFuture, "s1", config, "{}");
+
+        assertNotNull(decoratedExchange);
+        assertInstanceOf(NonCommittingMcpResponseDecorator.class, decoratedExchange.getResponse());
+        decoratedExchange.getResponse().writeWith(Mono.just(decoratedExchange.getResponse().bufferFactory()
+                .wrap("{\"ok\":true,\"extra\":1}".getBytes(StandardCharsets.UTF_8)))).block();
+
+        assertEquals("{\"ok\":true,\"extra\":1}", responseFuture.get(5, TimeUnit.SECONDS));
     }
 }

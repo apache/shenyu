@@ -223,6 +223,9 @@ public final class NonCommittingMcpResponseDecoratorTest {
                 new NonCommittingMcpResponseDecorator(realDelegate, "session-iso", future, null);
 
         assertTrue(decorator.setStatusCode(HttpStatus.I_AM_A_TEAPOT));
+        assertFalse(decorator.setStatusCode(null));
+        assertFalse(decorator.setRawStatusCode(null));
+        assertEquals(HttpStatus.I_AM_A_TEAPOT, decorator.getStatusCode());
         decorator.getHeaders().add("X-Backend-Header", "backend-val");
         decorator.getHeaders().setContentLength(999L);
         decorator.addCookie(ResponseCookie.from("sid", "abc").build());
@@ -231,6 +234,9 @@ public final class NonCommittingMcpResponseDecoratorTest {
         decorator.writeWith(Mono.just(buffer("{\"ok\":true}"))).block();
 
         assertTrue(decorator.isCommitted());
+        assertFalse(decorator.setStatusCode(HttpStatus.OK));
+        decorator.addCookie(ResponseCookie.from("late", "ignored").build());
+        assertNull(decorator.getCookies().getFirst("late"));
         assertFalse(realDelegate.isCommitted());
         assertNull(realDelegate.getStatusCode());
         assertTrue(realDelegate.getHeaders().isEmpty());
@@ -242,12 +248,38 @@ public final class NonCommittingMcpResponseDecoratorTest {
     }
 
     @Test
+    void testWriteAndFlushWithIsolatedMetadataAndReleasesBuffers() throws Exception {
+        final MockServerHttpResponse realDelegate = new MockServerHttpResponse();
+        final NettyDataBufferFactory factory = new NettyDataBufferFactory(PooledByteBufAllocator.DEFAULT);
+        final NettyDataBuffer first = factory.allocateBuffer(8);
+        first.write("{\"a\":1".getBytes(StandardCharsets.UTF_8));
+        final NettyDataBuffer second = factory.allocateBuffer(8);
+        second.write(",\"b\":2}".getBytes(StandardCharsets.UTF_8));
+
+        final CompletableFuture<String> future = new CompletableFuture<>();
+        final NonCommittingMcpResponseDecorator decorator = new NonCommittingMcpResponseDecorator(
+                realDelegate, "session-stream", future, null, NonCommittingMcpResponseDecorator.ResponseTemplateMode.BODY);
+        decorator.getHeaders().setContentLength(512L);
+        decorator.addCookie(ResponseCookie.from("stream-sid", "xyz").build());
+
+        decorator.writeAndFlushWith(Flux.just(Flux.just(first), Flux.just(second))).block();
+
+        assertEquals(0, first.getNativeBuffer().refCnt());
+        assertEquals(0, second.getNativeBuffer().refCnt());
+        assertFalse(realDelegate.isCommitted());
+        assertTrue(realDelegate.getHeaders().isEmpty());
+        assertTrue(realDelegate.getCookies().isEmpty());
+        assertEquals("{\"a\":1,\"b\":2}", future.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
     void testWriteWithAppliesBodyAllTemplate() throws Exception {
         final JsonObject template = new JsonObject();
         template.addProperty("body", "{{.}}");
         final CompletableFuture<String> future = new CompletableFuture<>();
-        final NonCommittingMcpResponseDecorator decorator =
-                new NonCommittingMcpResponseDecorator(delegate, "session-body-all", future, template);
+        final NonCommittingMcpResponseDecorator decorator = new NonCommittingMcpResponseDecorator(
+                delegate, "session-body-all", future, template,
+                NonCommittingMcpResponseDecorator.ResponseTemplateMode.BODY);
 
         decorator.writeWith(Mono.just(buffer("plain text payload"))).block();
 
@@ -259,12 +291,66 @@ public final class NonCommittingMcpResponseDecoratorTest {
         final JsonObject template = new JsonObject();
         template.addProperty("body", "{{.message}}");
         final CompletableFuture<String> future = new CompletableFuture<>();
-        final NonCommittingMcpResponseDecorator decorator =
-                new NonCommittingMcpResponseDecorator(delegate, "session-body-field", future, template);
+        final NonCommittingMcpResponseDecorator decorator = new NonCommittingMcpResponseDecorator(
+                delegate, "session-body-field", future, template,
+                NonCommittingMcpResponseDecorator.ResponseTemplateMode.BODY);
 
         decorator.writeWith(Mono.just(buffer("{\"message\":\"hello\",\"ignored\":1}"))).block();
 
         assertEquals("\"hello\"", future.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void testBodyModeIgnoresContentTemplateAndPrefersBodyKey() throws Exception {
+        final JsonObject contentTemplate = new JsonObject();
+        contentTemplate.addProperty("type", "text");
+        contentTemplate.addProperty("text", "Hello ${message}");
+        final JsonObject contentOnly = new JsonObject();
+        contentOnly.add("content", contentTemplate);
+
+        final CompletableFuture<String> contentOnlyFuture = new CompletableFuture<>();
+        final NonCommittingMcpResponseDecorator sseContentOnly = new NonCommittingMcpResponseDecorator(
+                delegate, "sse-content-ignored", contentOnlyFuture, contentOnly,
+                NonCommittingMcpResponseDecorator.ResponseTemplateMode.BODY);
+        sseContentOnly.writeWith(Mono.just(buffer("{\"message\":\"world\"}"))).block();
+        assertEquals("{\"message\":\"world\"}", contentOnlyFuture.get(5, TimeUnit.SECONDS));
+
+        final JsonObject bothTemplates = new JsonObject();
+        bothTemplates.add("content", contentTemplate);
+        bothTemplates.addProperty("body", "{{.message}}");
+        final CompletableFuture<String> bothFuture = new CompletableFuture<>();
+        final NonCommittingMcpResponseDecorator sseBoth = new NonCommittingMcpResponseDecorator(
+                delegate, "sse-both", bothFuture, bothTemplates,
+                NonCommittingMcpResponseDecorator.ResponseTemplateMode.BODY);
+        sseBoth.writeWith(Mono.just(buffer("{\"message\":\"world\"}"))).block();
+        assertEquals("\"world\"", bothFuture.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void testContentModeIgnoresBodyTemplateAndPrefersContentKey() throws Exception {
+        final JsonObject bodyOnly = new JsonObject();
+        bodyOnly.addProperty("body", "{{.message}}");
+
+        final CompletableFuture<String> bodyOnlyFuture = new CompletableFuture<>();
+        final NonCommittingMcpResponseDecorator streamableBodyOnly = new NonCommittingMcpResponseDecorator(
+                delegate, "streamable-body-ignored", bodyOnlyFuture, bodyOnly,
+                NonCommittingMcpResponseDecorator.ResponseTemplateMode.CONTENT);
+        streamableBodyOnly.writeWith(Mono.just(buffer("{\"message\":\"world\",\"extra\":2}"))).block();
+        assertEquals("{\"message\":\"world\",\"extra\":2}", bodyOnlyFuture.get(5, TimeUnit.SECONDS));
+
+        final JsonObject contentTemplate = new JsonObject();
+        contentTemplate.addProperty("type", "text");
+        contentTemplate.addProperty("text", "Hello ${message}");
+        final JsonObject bothTemplates = new JsonObject();
+        bothTemplates.add("content", contentTemplate);
+        bothTemplates.addProperty("body", "{{.message}}");
+        final CompletableFuture<String> bothFuture = new CompletableFuture<>();
+        final NonCommittingMcpResponseDecorator streamableBoth = new NonCommittingMcpResponseDecorator(
+                delegate, "streamable-both", bothFuture, bothTemplates,
+                NonCommittingMcpResponseDecorator.ResponseTemplateMode.CONTENT);
+        streamableBoth.writeWith(Mono.just(buffer("{\"message\":\"world\"}"))).block();
+        assertEquals("{\"content\":{\"type\":\"text\",\"text\":\"Hello world\"}}",
+                bothFuture.get(5, TimeUnit.SECONDS));
     }
 
     private DataBuffer buffer(final String content) {

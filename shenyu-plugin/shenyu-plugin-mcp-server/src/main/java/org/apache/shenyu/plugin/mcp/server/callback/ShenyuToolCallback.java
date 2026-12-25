@@ -95,6 +95,11 @@ public class ShenyuToolCallback implements ToolCallback {
     private static final String MCP_SESSION_ID_ATTR = "MCP_TOOL_SESSION_ID";
 
     /**
+     * Streamable HTTP protocol path indicator.
+     */
+    private static final String STREAMABLE_HTTP_PATH = "/streamablehttp";
+
+    /**
      * Prefix used by McpSessionHelper for SDK compatibility failures.
      */
     private static final String SDK_COMPATIBILITY_ERROR_PREFIX = "SDK COMPATIBILITY ERROR";
@@ -619,7 +624,8 @@ public class ShenyuToolCallback implements ToolCallback {
     }
 
     /**
-     * Creates a non-committing response decorator for capturing MCP tool call results.
+     * Creates a non-committing response decorator for capturing MCP tool call results while
+     * preserving the existing transport-specific {@code responseTemplate} contract.
      *
      * @param originExchange the original exchange
      * @param sessionId      the session identifier
@@ -634,9 +640,14 @@ public class ShenyuToolCallback implements ToolCallback {
 
         final RequestConfigHelper configHelper = new RequestConfigHelper(configStr);
         final JsonObject responseTemplate = configHelper.getResponseTemplate();
-        LOG.debug("Using non-committing MCP response decorator for session: {}", sessionId);
+        final NonCommittingMcpResponseDecorator.ResponseTemplateMode templateMode =
+                isStreamableHttpProtocol(originExchange)
+                        ? NonCommittingMcpResponseDecorator.ResponseTemplateMode.CONTENT
+                        : NonCommittingMcpResponseDecorator.ResponseTemplateMode.BODY;
+        LOG.debug("Using non-committing MCP response decorator for session: {}, mode: {}",
+                sessionId, templateMode);
         return new NonCommittingMcpResponseDecorator(
-                originExchange.getResponse(), sessionId, responseFuture, responseTemplate);
+                originExchange.getResponse(), sessionId, responseFuture, responseTemplate, templateMode);
     }
 
     /**
@@ -739,6 +750,19 @@ public class ShenyuToolCallback implements ToolCallback {
             shenyuContext.setRpcType(metaData.getRpcType());
             LOG.debug("Applied metadata for path: {}", decoratedPath);
         }
+    }
+
+    /**
+     * Checks if the protocol is Streamable HTTP based on URI path.
+     *
+     * @param exchange the server web exchange
+     * @return true if Streamable HTTP protocol is detected
+     */
+    private boolean isStreamableHttpProtocol(final ServerWebExchange exchange) {
+        final String uri = exchange.getRequest().getURI().getRawPath();
+        final boolean isStreamable = uri.contains(STREAMABLE_HTTP_PATH) || uri.endsWith(STREAMABLE_HTTP_PATH);
+        LOG.debug("Protocol detection - URI: {}, isStreamableHttp: {}", uri, isStreamable);
+        return isStreamable;
     }
 
     /**
