@@ -72,4 +72,72 @@ public final class MqttServerConfigurationTest {
         assertTrue(first.hasSameRuntimeSettings(second),
                 "hasSameRuntimeSettings reported inequality for equal bossGroupThreadCount values");
     }
+
+    @Test
+    public void testApplyEffectiveSettingsToContext() {
+        MqttServerConfiguration configuration = new MqttServerConfiguration();
+        configuration.setPort(1883);
+        configuration.setMaxPayloadSize(4096);
+        configuration.setWorkerGroupThreadCount(3);
+        configuration.setUserName("client");
+        configuration.setPassword("secret");
+        configuration.setEncryptPassword(true);
+        configuration.setEncryptMode("MD5");
+        configuration.setLeakDetectorLevel("ADVANCED");
+
+        configuration.afterPropertiesSet();
+
+        MqttContext context = new MqttContext();
+        assertEquals(1883, context.getPort());
+        assertEquals(4096, context.getMaxPayloadSize());
+        assertEquals(3, context.getWorkerGroupThreadCount());
+        assertEquals("client", context.getUserName());
+        assertEquals("5ebe2294ecd0e0f08eab7690d2a6ee69", context.getPassword());
+        assertEquals("ADVANCED", context.getLeakDetectorLevel());
+    }
+
+    @Test
+    public void testEncryptionChangesEffectivePasswordOnlyWhenEnabledAndSupported() {
+        MqttServerConfiguration current = new MqttServerConfiguration();
+        MqttServerConfiguration update = new MqttServerConfiguration();
+        update.setEncryptMode("MD5");
+        assertTrue(current.hasSameRuntimeSettings(update));
+
+        update.setEncryptPassword(true);
+        assertFalse(current.hasSameRuntimeSettings(update));
+        assertFalse(update.hasSameRuntimeSettings(current));
+
+        update.setEncryptMode("unknown");
+        assertTrue(current.hasSameRuntimeSettings(update));
+    }
+
+    @Test
+    public void testCompareMissingLeakDetectorLevels() {
+        MqttServerConfiguration current = new MqttServerConfiguration();
+        MqttServerConfiguration update = new MqttServerConfiguration();
+        assertFalse(current.hasSameRuntimeSettings(null));
+
+        update.setLeakDetectorLevel(null);
+        assertFalse(current.hasSameRuntimeSettings(update));
+        assertFalse(update.hasSameRuntimeSettings(current));
+
+        current.setLeakDetectorLevel(null);
+        assertTrue(current.hasSameRuntimeSettings(update));
+    }
+
+    @Test
+    public void testCompareUnsetCredentials() {
+        MqttServerConfiguration current = new MqttServerConfiguration();
+        MqttServerConfiguration update = new MqttServerConfiguration();
+        current.setUserName(null);
+        current.setPassword(null);
+        update.setUserName(null);
+        assertFalse(current.hasSameRuntimeSettings(update));
+
+        update.setPassword(null);
+        assertTrue(current.hasSameRuntimeSettings(update));
+
+        update.setUserName("");
+        assertFalse(current.hasSameRuntimeSettings(update));
+    }
 }
