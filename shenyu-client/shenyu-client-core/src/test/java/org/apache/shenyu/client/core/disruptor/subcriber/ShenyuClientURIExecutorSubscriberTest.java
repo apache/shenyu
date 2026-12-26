@@ -37,7 +37,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -48,8 +47,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
-import java.util.concurrent.RunnableScheduledFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -122,16 +119,13 @@ public class ShenyuClientURIExecutorSubscriberTest {
     }
 
     @Test
-    public void testOfflineFailureStillShutsDownHeartbeatExecutor() throws Exception {
+    public void testOfflineFailureStillShutsDownHeartbeatExecutor() {
         URIRegisterDTO uriRegisterDTO = URIRegisterDTO.builder().host("localhost").port(9527).build();
         doThrow(new RuntimeException("offline failed")).when(shenyuClientRegisterRepository).offline(any());
 
         assertThrows(RuntimeException.class, () -> executorSubscriber.offlineAndShutdown(uriRegisterDTO));
 
-        Field executorField = ShenyuClientURIExecutorSubscriber.class.getDeclaredField("executor");
-        executorField.setAccessible(true);
-        ScheduledThreadPoolExecutor executor = (ScheduledThreadPoolExecutor) executorField.get(executorSubscriber);
-        assertTrue(executor.isShutdown());
+        assertTrue(HeartbeatTestSupport.executor(executorSubscriber).isShutdown());
     }
 
     @Test
@@ -195,15 +189,11 @@ public class ShenyuClientURIExecutorSubscriberTest {
             final HttpClientRegisterRepository repository = spy(new HttpClientRegisterRepository(registerCenterConfig()));
             doNothing().when(repository).offline(any());
             final ShenyuClientURIExecutorSubscriber subscriber = new ShenyuClientURIExecutorSubscriber(repository);
-            final ScheduledThreadPoolExecutor heartbeatExecutor = (ScheduledThreadPoolExecutor) ReflectionTestUtils.getField(subscriber, "executor");
             final URIRegisterDTO uri = buildUriRegisterDTO(socket.getLocalPort());
             try {
                 subscriber.executor(Collections.singletonList(uri));
                 subscriber.start();
-                // start() schedules exactly one task, the heartbeat, like in HeartbeatFailureIsolationTest
-                final RunnableScheduledFuture<?> heartbeat = (RunnableScheduledFuture<?>) heartbeatExecutor.getQueue().iterator().next();
-                heartbeatExecutor.getQueue().remove(heartbeat);
-                heartbeat.run();
+                HeartbeatTestSupport.runHeartbeat(subscriber);
 
                 assertEquals(EventType.REGISTER, uri.getEventType(), "a heartbeat must not change the URI the subscriber keeps");
                 assertNull(uri.getInstanceInfo(), "the instance info belongs to the heartbeat copy, not to the URI the subscriber keeps");
@@ -216,7 +206,7 @@ public class ShenyuClientURIExecutorSubscriberTest {
                 registerUtils.verify(() -> RegisterUtils.doRegister(registrations.capture(), anyString(), anyString(), anyString()), times(2));
                 assertEquals(EventType.REGISTER, GsonUtils.getInstance().fromJson(registrations.getValue(), URIRegisterDTO.class).getEventType());
             } finally {
-                heartbeatExecutor.shutdownNow();
+                HeartbeatTestSupport.executor(subscriber).shutdownNow();
             }
         }
     }
