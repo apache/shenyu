@@ -104,6 +104,8 @@ class KafkaLogCollectClientReconnectTest {
         KafkaProducer<String, String> down = unreachable();
         KafkaProducer<String, String> up = mock(KafkaProducer.class);
         producers.add(() -> down);
+        // the first retry fails as well
+        producers.add(KafkaLogCollectClientReconnectTest::unreachable);
         producers.add(() -> up);
 
         client.initClient(config(BROKER, "orders"));
