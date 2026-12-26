@@ -35,13 +35,18 @@ import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.modify.response.handler.ModifyResponsePluginDataHandler;
 import org.reactivestreams.Publisher;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpResponseDecorator;
 import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.util.annotation.NonNull;
 
@@ -53,11 +58,22 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * ModifyResponse plugin.
  */
 public class ModifyResponsePlugin extends AbstractShenyuPlugin {
+
+    /**
+     * A rejected oversized response is logged at most once per interval, so a rule that
+     * matches every request cannot flood the log.
+     */
+    private static final long REJECT_LOG_INTERVAL_MS = 60_000L;
+
+    private static final AtomicLong LAST_REJECT_LOG_MS = new AtomicLong();
+
+    private static final Logger LOG = LoggerFactory.getLogger(ModifyResponsePlugin.class);
 
     @Override
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
@@ -68,7 +84,7 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
             return chain.execute(exchange);
         }
         return chain.execute(exchange.mutate()
-                .response(new ModifyResponseDecorator(exchange, ruleHandle)).build());
+                .response(new ModifyResponseDecorator(exchange, ruleHandle, CacheKeyUtils.INST.getKey(rule))).build());
     }
 
     @Override
@@ -87,11 +103,20 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
 
         private final ModifyResponseRuleHandle ruleHandle;
 
+        private final String ruleKey;
+
         ModifyResponseDecorator(final ServerWebExchange exchange,
                                 final ModifyResponseRuleHandle ruleHandle) {
+            this(exchange, ruleHandle, null);
+        }
+
+        ModifyResponseDecorator(final ServerWebExchange exchange,
+                                final ModifyResponseRuleHandle ruleHandle,
+                                final String ruleKey) {
             super(exchange.getResponse());
             this.exchange = exchange;
             this.ruleHandle = ruleHandle;
+            this.ruleKey = ruleKey;
         }
 
         @Override
@@ -103,7 +128,17 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
             if (!hasBodyModifications()) {
                 return super.writeWith(body);
             }
-            return DataBufferUtils.join(body).flatMap(buffer -> {
+            // Server-sent events stream forever, so buffering them would prevent the client from ever seeing a frame.
+            if (isEventStream(upstreamType)) {
+                LOG.debug("Bypassing body rewriting for an event-stream response");
+                return super.writeWith(body);
+            }
+            // Flux.from forces the bounded collect path; DataBufferUtils.join skips the limit for a Mono body.
+            final long maxBodySize = this.ruleHandle.getMaxBodySize();
+            final Mono<DataBuffer> joined = maxBodySize > 0
+                    ? DataBufferUtils.join(Flux.from(body), (int) Math.min(maxBodySize, Integer.MAX_VALUE))
+                    : DataBufferUtils.join(body);
+            return joined.flatMap(buffer -> {
                 byte[] bytes = new byte[buffer.readableByteCount()];
                 try {
                     buffer.read(bytes);
@@ -111,7 +146,36 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
                     DataBufferUtils.release(buffer);
                 }
                 return rewriteBody(bytes, upstreamType);
-            });
+            }).onErrorResume(DataBufferLimitException.class, error -> rejectOversizedBody());
+        }
+
+        private Mono<Void> rejectOversizedBody() {
+            final long now = System.currentTimeMillis();
+            final long previous = LAST_REJECT_LOG_MS.get();
+            if (now - previous >= REJECT_LOG_INTERVAL_MS && LAST_REJECT_LOG_MS.compareAndSet(previous, now)) {
+                LOG.warn("Response body exceeds the {} byte rewrite limit, rejecting it (rule {})",
+                        this.ruleHandle.getMaxBodySize(), this.ruleKey);
+            }
+            // The upstream entity headers describe the body that is no longer written.
+            final HttpHeaders responseHeaders = this.getDelegate().getHeaders();
+            responseHeaders.remove(HttpHeaders.CONTENT_LENGTH);
+            responseHeaders.remove(HttpHeaders.TRANSFER_ENCODING);
+            responseHeaders.remove(HttpHeaders.CONTENT_ENCODING);
+            if (!setStatusCode(HttpStatus.PAYLOAD_TOO_LARGE)) {
+                LOG.debug("Response is already committed, keeping its status for an oversized rewrite");
+            }
+            return super.writeWith(Flux.empty());
+        }
+
+        private static boolean isEventStream(final String contentType) {
+            if (Objects.isNull(contentType)) {
+                return false;
+            }
+            try {
+                return MediaType.TEXT_EVENT_STREAM.isCompatibleWith(MediaType.parseMediaType(contentType));
+            } catch (IllegalArgumentException ex) {
+                return false;
+            }
         }
 
         private Mono<Void> rewriteBody(final byte[] bytes, final String upstreamType) {

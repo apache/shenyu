@@ -79,6 +79,8 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 public final class ModifyResponsePluginTest {
 
+    private static final int DEFAULT_LIMIT_BYTES = (int) ModifyResponseRuleHandle.DEFAULT_MAX_BODY_SIZE;
+
     private ModifyResponsePlugin modifyResponsePlugin;
 
     private ServerWebExchange exchange;
@@ -153,6 +155,100 @@ public final class ModifyResponsePluginTest {
         StepVerifier.create(response.getBodyAsString())
                 .expectNext("data: hello\n\n")
                 .verifyComplete();
+    }
+
+    @Test
+    void rejectOversizedResponseInsteadOfBufferingIt() {
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        handle.setRemoveBodyKeys(Collections.singleton("$.remove"));
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
+                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, handle, "selector_rule");
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        response.getHeaders().setContentLength(DEFAULT_LIMIT_BYTES + 1);
+        response.getHeaders().set(HttpHeaders.TRANSFER_ENCODING, "chunked");
+        response.getHeaders().set(HttpHeaders.CONTENT_ENCODING, "gzip");
+        final byte[] oversized = jsonBodyOfSize(DEFAULT_LIMIT_BYTES + 1);
+
+        StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(oversized)))).verifyComplete();
+
+        assertEquals(HttpStatus.PAYLOAD_TOO_LARGE, response.getStatusCode());
+        // The upstream entity headers describe the body that is not written, so they must be gone.
+        assertFalse(response.getHeaders().containsKey(HttpHeaders.CONTENT_LENGTH));
+        assertFalse(response.getHeaders().containsKey(HttpHeaders.TRANSFER_ENCODING));
+        assertFalse(response.getHeaders().containsKey(HttpHeaders.CONTENT_ENCODING));
+        StepVerifier.create(response.getBodyAsString()).expectNext("").verifyComplete();
+    }
+
+    @Test
+    void rewriteBodyAtTheConfiguredLimit() {
+        mockShenyuResult();
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        handle.setRemoveBodyKeys(Collections.singleton("$.v"));
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
+                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, handle);
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        final byte[] atLimit = jsonBodyOfSize(DEFAULT_LIMIT_BYTES);
+        response.getHeaders().setContentLength(atLimit.length);
+
+        StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(atLimit)))).verifyComplete();
+
+        verifyBytes(response, "{}".getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void applyARuleSpecificBodyLimit() {
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        handle.setMaxBodySize(16);
+        handle.setRemoveBodyKeys(Collections.singleton("$.v"));
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
+                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, handle);
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        final byte[] body = jsonBodyOfSize(17);
+
+        StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(body)))).verifyComplete();
+
+        assertEquals(HttpStatus.PAYLOAD_TOO_LARGE, response.getStatusCode());
+    }
+
+    @Test
+    void noBoundWhenTheRuleSetsZero() {
+        mockShenyuResult();
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        // Zero restores the unbounded pass-through of previous releases.
+        handle.setMaxBodySize(0);
+        handle.setRemoveBodyKeys(Collections.singleton("$.v"));
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
+                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, handle);
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        final byte[] overTheDefault = jsonBodyOfSize(DEFAULT_LIMIT_BYTES + 4096);
+
+        StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(overTheDefault)))).verifyComplete();
+
+        verifyBytes(response, "{}".getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void bypassBodyRewritingForEventStream() {
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        handle.setRemoveBodyKeys(Collections.singleton("$.remove"));
+        handle.setSetHeaders(Collections.singletonMap("X-Rule", "sse"));
+        handle.setStatusCode(HttpStatus.CREATED.value());
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
+                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, handle);
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(MediaType.TEXT_EVENT_STREAM);
+        final byte[] event = "data: {\"remove\":true}\n\n".getBytes(StandardCharsets.UTF_8);
+
+        StepVerifier.create(decorator.writeWith(Flux.just(response.bufferFactory().wrap(event)))).verifyComplete();
+
+        // Header and status rules still apply when body rewriting is bypassed.
+        assertEquals("sse", response.getHeaders().getFirst("X-Rule"));
+        assertEquals(HttpStatus.CREATED, response.getStatusCode());
+        verifyBytes(response, event);
     }
 
     @Test
@@ -526,6 +622,17 @@ public final class ModifyResponsePluginTest {
         ApplicationContext applicationContext = mock(ApplicationContext.class);
         when(applicationContext.getBean(ShenyuResult.class)).thenReturn(new DefaultShenyuResult());
         SpringBeanUtils.getInstance().setApplicationContext(applicationContext);
+    }
+
+    private static byte[] jsonBodyOfSize(final int size) {
+        StringBuilder builder = new StringBuilder(size);
+        builder.append("{\"v\":\"");
+        final int padding = size - builder.length() - 2;
+        for (int index = 0; index < padding; index++) {
+            builder.append('a');
+        }
+        builder.append("\"}");
+        return builder.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     @Test
