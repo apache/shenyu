@@ -217,12 +217,10 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
                 UpstreamCircuitBreaker.ATTRIBUTE, UpstreamCircuitBreaker.getInstance());
         final List<Upstream> upstreamList = retryCandidates(exchange, selectorId, exclude, circuitBreaker);
         if (upstreamList.isEmpty()) {
-            // no need to retry anymore
             return Mono.error(new ShenyuException("CANNOT_FIND_HEALTHY_UPSTREAM_URL_AFTER_FAILOVER"));
         }
         final Upstream upstream = LoadbalancerUtils.getForExchange(upstreamList, loadBalance, exchange);
         if (Objects.isNull(upstream)) {
-            // no need to retry anymore
             return Mono.error(new ShenyuException("CANNOT_FIND_HEALTHY_UPSTREAM_URL_AFTER_FAILOVER"));
         }
         final boolean ownerPresent = Objects.nonNull(owner);
@@ -250,8 +248,10 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             // in order not to affect the next retry call, newUri needs to be excluded
             exclude.add(newUri);
             final String breakerKey = UpstreamCircuitBreaker.buildKey(selectorId, upstream);
+            // the client creates the observation when the transport is subscribed, and a
+            // succeeded resend is finished by the terminal callback with the body (#8209)
             Mono<R> retryResponse = AbstractHttpClientPlugin.withAttemptTimeout(exchange, duration,
-                    () -> AbstractHttpClientPlugin.checkedAttempt(exchange, newUri,
+                        () -> AbstractHttpClientPlugin.checkedAttempt(exchange, newUri,
                             () -> httpClientPlugin.doRequest(exchange, exchange.getRequest().getMethod().name(), newUri, httpClientPlugin.getCachedRequestBody(exchange))))
                     .doOnError(e -> LocalPoolRejectionReporter.INSTANCE.logAttemptError(LOG, e));
             if (ownerPresent) {

@@ -64,6 +64,10 @@ import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
+import org.apache.shenyu.plugin.base.utils.UpstreamAttemptObservation;
+import org.apache.shenyu.plugin.base.utils.UpstreamAttemptObserver;
+import org.apache.shenyu.plugin.base.utils.UpstreamAttemptObserverHolder;
+import org.apache.shenyu.plugin.base.utils.UpstreamAttemptRecorder;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.InvalidMediaTypeException;
 import org.springframework.http.MediaType;
@@ -145,6 +149,11 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         final Mono<R> response = withAttemptTimeout(exchange, duration,
                 () -> checkedAttempt(exchange, uri, () -> doRequest(exchange, httpMethod, uri, requestBody)))
                 .doOnError(error -> logRequestFailure(guard, error));
+        // every transport subscription is one observed attempt: the observation is created
+        // inside the client once the client is resolved and the attempt deadline is
+        // admitted, so CURRENT resubscriptions and failover attempts each get their own
+        // identity, and the serving attempt's terminal outcome is recorded when the
+        // downstream chain (response body included) terminates (#8209)
         final Mono<R> retriedResponse = retryTimes <= 0
                 ? response
                 : executeWithRetry(response, exchange, duration, retryTimes);
@@ -156,7 +165,8 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
                 .onErrorMap(AbstractHttpClientPlugin::mapUpstreamTimeout)
                 .onErrorMap(DataBufferLimitException.class, th -> new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE,
                         "Request body exceeds the maxInMemorySize limit and cannot be cached for retry", th))
-                .flatMap(responseValue -> writeAcceptedResponse(exchange, chain, responseValue));
+                .flatMap(responseValue -> writeAcceptedResponse(exchange, chain, responseValue))
+                .doFinally(signalType -> finishObservedAttempt(exchange, signalType));
         Mono<Void> watched = watchIdle(exchange, result, idleTimeout);
         return releaseRequestResources(exchange, watched, idleTimeout, cacheRequestBody);
     }
@@ -266,7 +276,9 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         HttpRouteDeadline request = exchange.getAttribute(HttpRouteDeadline.REQUEST);
         SharedHttpRequestDeadline shared = exchange.getAttribute(SharedHttpRequestDeadline.ATTRIBUTE);
         if (Objects.isNull(request) && Objects.isNull(shared) && !exchange.getAttributes().containsKey(Constants.STREAM_IDLE_TIMEOUT)) {
-            return limitHeaders(markLocalPoolRejection(send.get()), duration);
+            return limitHeaders(markLocalPoolRejection(send.get()), duration)
+                    .doOnError(error -> finishCurrentObservation(exchange, reactor.core.publisher.SignalType.ON_ERROR))
+                    .doOnCancel(() -> finishCurrentObservation(exchange, reactor.core.publisher.SignalType.CANCEL));
         }
         return Mono.deferContextual(context -> {
             if (Objects.nonNull(shared) && shared.expired()) {
@@ -282,7 +294,19 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
             Mono<T> timedAttempt = markLocalPoolRejection(send.get());
             Mono<T> sendAttempt = Objects.isNull(idle) ? timedAttempt : idle.bindAttempt(timedAttempt);
             Mono<T> response = Objects.isNull(request) ? limitHeaders(sendAttempt, duration) : attempt.limit(sendAttempt);
-            return response.doOnError(error -> attempt.abandon()).doOnCancel(attempt::abandon);
+            // the timeout and deadline operators sit outside the transport attempt, so a
+            // gateway deadline cancels the attempt subscription and only this boundary sees
+            // the TimeoutException: record the attempt as ERROR here instead of letting the
+            // inner cancellation classify it as a downstream CANCEL (#8209)
+            return response
+                    .doOnError(error -> {
+                        attempt.abandon();
+                        finishCurrentObservation(exchange, reactor.core.publisher.SignalType.ON_ERROR);
+                    })
+                    .doOnCancel(() -> {
+                        attempt.abandon();
+                        finishCurrentObservation(exchange, reactor.core.publisher.SignalType.CANCEL);
+                    });
         });
     }
 
@@ -294,6 +318,125 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
 
     private static <T> Mono<T> limitHeaders(final Mono<T> response, final Duration duration) {
         return response.timeout(duration, Mono.error(() -> new TimeoutException("Response took longer than timeout: " + duration)));
+    }
+
+
+    protected Mono<R> observeAttempt(final ServerWebExchange exchange, final URI uri,
+                                   final String httpMethod, final Mono<R> attempt) {
+        final UpstreamAttemptObserver observer = UpstreamAttemptObserverHolder.get();
+        if (!UpstreamAttemptObserverHolder.isInstrumented()) {
+            return attempt;
+        }
+        return Mono.defer(() -> {
+            final UpstreamAttemptRecorder recorder = UpstreamAttemptRecorder.started(
+                    exchange.getAttribute(Constants.DIVIDE_SELECTOR_ID),
+                    uri.getScheme() + "://",
+                    uri.getHost() + (uri.getPort() > 0 ? ":" + uri.getPort() : ""),
+                    httpMethod,
+                    // reuse the trace id of the gateway span; this adapter creates no span (#8209)
+                    exchange.getAttribute(Constants.SHENYU_AGENT_TRACE_ID));
+            exchange.getAttributes().put(UpstreamAttemptRecorder.CURRENT_ATTRIBUTE, recorder);
+            final UpstreamAttemptObservation observation = recorder.observation();
+            try {
+                observer.onAttemptStarted(observation);
+            } catch (RuntimeException e) {
+                LOG.warn("upstream attempt observer failed on start", e);
+            }
+            // the terminal outcome of a failed or cancelled attempt is recorded by the
+            // timeout boundary outside this transport subscription (withAttemptTimeout), so a
+            // gateway deadline keeps its ERROR classification while a downstream cancellation
+            // stays CANCELLED (#8209)
+            return attempt.doOnNext(r -> {
+                try {
+                    // the transport records the headers at its response-header boundary
+                    // (Netty responseConnection / WebClient onRawStatus), before a retryable
+                    // status is turned into an error; this emission only covers transports
+                    // without such a hook, and the first record wins
+                    if (recorder.headersReady(extractStatusCode(r))) {
+                        observer.onHeadersReady(observation);
+                    }
+                } catch (RuntimeException e) {
+                    LOG.warn("upstream attempt observer failed on headers ready", e);
+                }
+            });
+        });
+    }
+
+    /**
+     * Records the response headers of the current transport attempt at the transport's
+     * response-header boundary, before a retryable status is turned into an error. Both
+     * HTTP clients convert a retryable response such as a 503 into an error after its
+     * headers arrived; recording here keeps the failed attempt's status and its time to
+     * headers instead of losing them with the error (#8209).
+     *
+     * @param exchange the current exchange
+     * @param statusCode the status code received with the headers
+     */
+    protected void recordUpstreamHeaders(final ServerWebExchange exchange, final int statusCode) {
+        if (!UpstreamAttemptObserverHolder.isInstrumented()) {
+            return;
+        }
+        final UpstreamAttemptRecorder recorder = exchange.getAttribute(UpstreamAttemptRecorder.CURRENT_ATTRIBUTE);
+        if (Objects.isNull(recorder)) {
+            return;
+        }
+        try {
+            final UpstreamAttemptObservation observation = recorder.observation();
+            if (recorder.headersReady(statusCode)) {
+                UpstreamAttemptObserverHolder.get().onHeadersReady(observation);
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("upstream attempt observer failed on headers ready", e);
+        }
+    }
+
+    private void finishObservedAttempt(final ServerWebExchange exchange, final reactor.core.publisher.SignalType signalType) {
+        finishCurrentObservation(exchange, signalType);
+    }
+
+    private static void finishCurrentObservation(final ServerWebExchange exchange,
+                                                 final reactor.core.publisher.SignalType signalType) {
+        final UpstreamAttemptRecorder recorder = exchange.getAttribute(UpstreamAttemptRecorder.CURRENT_ATTRIBUTE);
+        if (Objects.nonNull(recorder)) {
+            finishObservation(recorder, signalType);
+        }
+    }
+
+    private static void finishObservation(final UpstreamAttemptRecorder recorder,
+                                          final reactor.core.publisher.SignalType signalType) {
+        final UpstreamAttemptObservation.Outcome outcome;
+        if (signalType == reactor.core.publisher.SignalType.ON_ERROR) {
+            outcome = UpstreamAttemptObservation.Outcome.ERROR;
+        } else if (signalType == reactor.core.publisher.SignalType.CANCEL) {
+            outcome = UpstreamAttemptObservation.Outcome.CANCELLED;
+        } else {
+            // a rejected status reaching the terminal callback (e.g. drained after a 5xx
+            // with no retries) is a failed attempt, not a successful one (#8209)
+            final Integer status = recorder.observation().getHeadersStatus();
+            outcome = Objects.nonNull(status) && (status < 200 || status >= 300)
+                    ? UpstreamAttemptObservation.Outcome.ERROR
+                    : UpstreamAttemptObservation.Outcome.COMPLETED;
+        }
+        if (recorder.finish(outcome)) {
+            try {
+                UpstreamAttemptObserverHolder.get().onAttemptFinished(recorder.observation());
+            } catch (RuntimeException e) {
+                LOG.warn("upstream attempt observer failed on finish", e);
+            }
+        }
+    }
+
+    /**
+     * The response status observed in the attempt's response object, or null when this
+     * client does not expose one. The default keeps the observation hook optional and
+     * source-compatible for clients outside this repository: a subclass that does not
+     * override it still records headers-ready timing, only without a status (#8209).
+     *
+     * @param response the attempt's response object
+     * @return the status code, or null
+     */
+    protected Integer extractStatusCode(final R response) {
+        return null;
     }
 
     private static Throwable mapUpstreamTimeout(final Throwable throwable) {
