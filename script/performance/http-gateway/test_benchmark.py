@@ -22,7 +22,7 @@ import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import benchmark
 import shadow
@@ -154,6 +154,29 @@ class VisibilityTest(unittest.TestCase):
         self.assertEqual((-107,), sync._miss_codes(dict(kind="isolation", ns=1, group="rule"), "multi"))
         self.assertEqual((-102,), sync._miss_codes(dict(kind="probe", ns=1, key="empty", group="rule"), "rule"))
 
+    def test_multi_delete_needs_selector_absence(self):
+        event = dict(kind="probe", ns=1, key="empty", group="rule", path="/bench/s0/v7")
+        codes = sync._miss_codes(event, "multi")
+        for code in (-119, -102):
+            with self.subTest(code=code), patch("sync.request", return_value=(200, json.dumps({"code": code}), None)):
+                self.assertEqual("pending", sync.observe(1, event["path"], miss_codes=codes))
+        with patch("sync.request", return_value=(200, '{"code":-107}', None)):
+            self.assertEqual("miss", sync.observe(1, event["path"], miss_codes=codes))
+
+    def test_empty_latency_excludes_transient_misses_and_tracks_probe_group(self):
+        def sample(start, actual):
+            return dict(kind="probe", key="empty", group="rule", path="/bench/s0/v7", start=start,
+                        end=start + 0.125, actual=actual, success=actual == "miss")
+
+        delete = dict(kind="delete", key="empty", group="selector", start=1, end=1.125, success=True)
+        rows = [sample(0, "hit"), delete, sample(1, "pending"), sample(1.25, "miss")]
+        transition, = sync.convergence(rows)
+        self.assertEqual(375, transition["start_ms"])
+        self.assertEqual("rule", transition["group"])
+        for invalid in (rows[:-1], [sample(0, "pending")] + rows[1:], rows + [sample(2, "pending")]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                sync.convergence(invalid)
+
     def test_writes_require_all_audit_entries(self):
         counts = [dict(calls=64, query="update rule set name = $1"),
                   dict(calls=1, query="delete from rule where id in ($1)"),
@@ -224,6 +247,17 @@ class VisibilityTest(unittest.TestCase):
             sync.trace(100, groups="unknown")
         with self.assertRaises(ValueError):
             sync.check_writes([], groups="unknown")
+
+    def test_refreshes_seeded_namespaces_before_starting_gateways(self):
+        lab = Mock()
+        lab.gateways.side_effect = TimeoutError("stop before warmup")
+        with patch("sync.seed", lab.seed), self.assertRaisesRegex(TimeoutError, "stop before warmup"):
+            sync.run(lab, Mock(pattern="sustained", groups="multi"))
+        self.assertEqual([
+            call.seed(lab, "multi"),
+            *(call.api("POST", "/namespace-plugin/syncPluginAll", {"namespaceId": ns}) for ns in sync.NAMESPACES),
+            call.gateways(),
+        ], lab.mock_calls)
 
     def test_register_matches_exact_selector_name(self):
         with tempfile.TemporaryDirectory() as directory:

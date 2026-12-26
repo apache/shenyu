@@ -111,7 +111,10 @@ cost of large response comparisons.
 
 The two cases change only `shenyu.sync.http.cache-rebuild-window`, from
 0 ms to 10 ms. Two gateways subscribe to separate namespaces. Admin uses
-the same logical routes in each fresh database. After registration the
+the same logical routes in each fresh database. After registration, the
+driver refreshes both namespaces via `/namespace-plugin/syncPluginAll`
+before starting either gateway so the initial snapshots include the
+registered upstreams. This setup runs outside the measured interval. The
 driver warms both gateways and three rounds of writes. It replays a
 fixed 24-second trace without adapting to response speed, selectable with
 `--pattern {burst,sustained}` (default `burst`) and
@@ -136,6 +139,11 @@ fixed 24-second trace without adapting to response speed, selectable with
   write and reaches the backend afterward. It also checks retirement of
   the old path. After the second-19 batch delete, all eight second-namespace
   paths must disappear while all eight first-namespace paths keep routing.
+  In the multi-group delete, only a missing selector (`-107`) confirms
+  removal. A missing rule (`-102`) or unavailable upstream (`-119`) is
+  recorded as `pending` while the delete propagates. Either response before
+  the delete or after confirmed removal invalidates the run. Visibility
+  rows retain the probed path's group even for the shared batch delete.
 - The first successful post-write probe measures observed visibility,
   including HTTP and scheduling time. Probes start at 5 ms, repeat at
   20 ms intervals and continue more sparsely through 1.5 s. The driver

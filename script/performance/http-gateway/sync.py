@@ -207,6 +207,7 @@ def trace(rps, pattern="burst", groups="rule"):
 
 
 def _miss_codes(event, groups):
+    """The first code confirms the miss. Other codes only indicate deletion in progress."""
     if groups == "multi":
         if event.get("key") == "empty":
             return (-107, -102, -119)
@@ -224,7 +225,7 @@ def observe(port, url, miss_codes=(-102,)):
     if status == 200 and route is None:
         result = json.loads(body)
         if isinstance(result, dict) and result.get("code") in miss_codes:
-            return "miss"
+            return "miss" if result["code"] == miss_codes[0] else "pending"
     raise ValueError(f"Unexpected response on {url}: HTTP {status}, route {route}, body {body[:120]!r}")
 
 
@@ -247,12 +248,12 @@ def convergence(rows):
         write = writes[key]
         prior = [s for s in samples if s["end"] < write["start"]]
         after = [s for s in samples if s["start"] >= write["start"] and s["success"]]
-        if not prior or any(s["success"] for s in prior) or not after:
+        if not prior or any(s["success"] or s.get("actual") == "pending" for s in prior) or not after:
             raise ValueError(f"Missing transition: {key} {url}")
         first = min(s["end"] for s in after)
         if any(not s["success"] for s in samples if s["start"] >= first):
             raise ValueError(f"Routing state regressed: {key} {url}")
-        result.append(dict(key=key, group=write.get("group", "rule"), path=url,
+        result.append(dict(key=key, group=samples[0].get("group", "rule"), path=url,
                            start_ms=(first - write["start"]) * 1000, ack_ms=(first - write["end"]) * 1000))
     return result
 
@@ -262,6 +263,9 @@ def run(lab, args):
     groups = getattr(args, "groups", None) or "rule"
     targets = _targets(groups)
     entities = seed(lab, groups)
+    # Publish the complete discovery state before either gateway subscribes.
+    for namespace in NAMESPACES:
+        lab.api("POST", "/namespace-plugin/syncPluginAll", {"namespaceId": namespace})
     ports = lab.gateways()
     if groups == "rule":
         delete_ids = lab.sql("SELECT id FROM rule WHERE namespace_id = :'ns' ORDER BY id;",
