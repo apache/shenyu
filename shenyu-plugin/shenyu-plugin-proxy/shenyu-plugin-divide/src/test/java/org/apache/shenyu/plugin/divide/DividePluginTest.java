@@ -35,8 +35,10 @@ import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.loadbalancer.factory.LoadBalancerFactory;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.api.result.DefaultShenyuEntity;
 import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
+import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
 import org.apache.shenyu.plugin.base.circuitbreaker.LocalPoolRejectionException;
@@ -174,6 +176,22 @@ public final class DividePluginTest {
     @AfterEach
     public void tearDown() {
         mockCheckUtils.close();
+    }
+
+    @Test
+    void returnsRuleNotFoundWhenRuleIsRemovedBeforeSubscription() {
+        RuleData rule = RuleData.builder().pluginName(dividePlugin.named()).selectorId(selectorData.getId()).id("removed").handle("{}").build();
+        DividePluginDataHandler handler = new DividePluginDataHandler();
+        handler.handlerRule(rule);
+        assertNotNull(DividePluginDataHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(rule)));
+        MockServerWebExchange request = MockServerWebExchange.from(MockServerHttpRequest.get("/removed"));
+        Mono<Void> result = dividePlugin.doExecute(request, chain, selectorData, rule);
+        handler.removeRule(rule);
+
+        StepVerifier.create(result).verifyComplete();
+        DefaultShenyuEntity response = GsonUtils.getGson().fromJson(request.getResponse().getBodyAsString().block(), DefaultShenyuEntity.class);
+        assertEquals(ShenyuResultEnum.RULE_NOT_FOUND.getCode(), response.getCode());
+        verify(chain, never()).execute(any());
     }
 
     /**
