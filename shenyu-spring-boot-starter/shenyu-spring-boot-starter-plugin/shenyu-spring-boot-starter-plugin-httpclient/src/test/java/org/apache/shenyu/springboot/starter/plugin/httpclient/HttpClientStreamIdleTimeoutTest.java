@@ -405,6 +405,41 @@ class HttpClientStreamIdleTimeoutTest {
         assertEquals("survived", survivor.get(5, TimeUnit.SECONDS));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void ordinaryHttp2StreamsKeepTheParentAlive(final boolean withSibling) throws Exception {
+        start(HttpProtocol.H2C, (request, response) -> sendPeriodicChunks(response));
+        defaultClient = http2Client(900, 3000);
+        CompletableFuture<Channel> headers = new CompletableFuture<>();
+        CompletableFuture<String> first = streamRequest("/first", null, headers);
+        Channel parent = headers.get(5, TimeUnit.SECONDS).parent();
+        if (withSibling) {
+            CompletableFuture<Channel> siblingHeaders = new CompletableFuture<>();
+            CompletableFuture<String> sibling = streamRequest("/second", null, siblingHeaders);
+            assertSame(parent, siblingHeaders.get(5, TimeUnit.SECONDS).parent());
+            assertEquals("xxxxxxxxxxxx", sibling.get(5, TimeUnit.SECONDS));
+        }
+        assertEquals("xxxxxxxxxxxx", first.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void silentHttp2ConnectionStillExpires() throws Exception {
+        start(HttpProtocol.H2C, (request, response) -> stream(response, Mono.never()));
+        defaultClient = http2Client(900, 0);
+        CompletableFuture<Channel> headers = new CompletableFuture<>();
+        CompletableFuture<String> stalled = streamRequest("/silent", null, headers);
+        Channel parent = headers.get(5, TimeUnit.SECONDS).parent();
+
+        assertThrows(ExecutionException.class, () -> stalled.get(5, TimeUnit.SECONDS));
+        assertTrue(parent.closeFuture().await(5, TimeUnit.SECONDS));
+    }
+
+    private static Mono<Void> sendPeriodicChunks(final HttpServerResponse response) {
+        // The complete stream spans two parent read intervals, but every gap is much shorter.
+        return response.sendGroups(Flux.interval(Duration.ofMillis(150)).take(12)
+                .map(tick -> Mono.fromSupplier(() -> response.alloc().buffer(1).writeByte('x')))).then();
+    }
+
     @Test
     void dataOnProtectedStreamKeepsAQuietSiblingAliveDuringParentReadInterval() throws Exception {
         Sinks.One<String> finishQuietBody = Sinks.one();
@@ -412,8 +447,7 @@ class HttpClientStreamIdleTimeoutTest {
             if ("/quiet".equals(request.uri())) {
                 return stream(response, finishQuietBody.asMono());
             }
-            return response.sendGroups(Flux.interval(Duration.ofMillis(150)).take(12)
-                    .map(tick -> Mono.fromSupplier(() -> response.alloc().buffer(1).writeByte('x'))));
+            return sendPeriodicChunks(response);
         });
         defaultClient = http2Client(900, 0);
         CompletableFuture<Channel> activeHeaders = new CompletableFuture<>();
