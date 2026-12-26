@@ -218,7 +218,6 @@
         <caffeine.version>2.9.3</caffeine.version>
         <httpasyncclient.version>4.1.5</httpasyncclient.version>
         <asm.version>9.2</asm.version>
-        <apollo.version>2.1.0</apollo.version>
         <resilience.version>1.7.1</resilience.version>
         <sentinel.version>1.8.3</sentinel.version>
         <lettuce.version>6.6.0.RELEASE</lettuce.version>
@@ -649,18 +648,6 @@
             </dependency>
 
             <dependency>
-                <groupId>com.ctrip.framework.apollo</groupId>
-                <artifactId>apollo-client</artifactId>
-                <version>${apollo.version}</version>
-            </dependency>
-
-            <dependency>
-                <groupId>com.ctrip.framework.apollo</groupId>
-                <artifactId>apollo-openapi</artifactId>
-                <version>${apollo.version}</version>
-            </dependency>
-
-            <dependency>
                 <groupId>com.github.pagehelper</groupId>
                 <artifactId>pagehelper</artifactId>
                 <version>${pagehelper.version}</version>
@@ -964,14 +951,6 @@
                             </transformer>
                             <transformer implementation="org.apache.maven.plugins.shade.resource.AppendingTransformer">
                                 <resource>META-INF/thirdparty-LICENSE</resource>
-                            </transformer>
-                            <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
-                                <resource>META-INF/LICENSE-shaded-dependencies.txt</resource>
-                                <file>${maven.multiModuleProjectDirectory}/licenses/LICENSE-apollo-shaded.txt</file>
-                            </transformer>
-                            <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
-                                <resource>META-INF/NOTICE-shaded-dependencies.txt</resource>
-                                <file>${maven.multiModuleProjectDirectory}/licenses/NOTICE-apollo-shaded.txt</file>
                             </transformer>
                         </transformers>
                     </configuration>

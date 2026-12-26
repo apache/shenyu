@@ -18,12 +18,13 @@ limitations under the License.
 
 ## Status and deprecation cycle
 
-Apollo is currently an optional, supported in-tree integration. Issue [#7599](https://github.com/apache/shenyu/issues/7599)
+This source branch prepares the later removal of Apollo from the core reactor.
+The published deprecation release must retain its in-tree integration. Issue [#7599](https://github.com/apache/shenyu/issues/7599)
 proposes transferring its registry, data-sync, Admin listener and gateway starter to
 [plugin-store](https://github.com/apache/shenyu-plugin-store), extending [#7306](https://github.com/apache/shenyu/issues/7306).
-This guide is the advance deprecation notice: the in-tree modules remain available
-for the release carrying this notice. No removal release has been selected.
-The separate removal PR is a draft and must not be merged in that deprecation release.
+The separate deprecation PR publishes the advance notice and this guide while
+retaining all four modules for that release. No removal release has been selected.
+This removal PR can be reviewed in advance and must not be merged in that deprecation release.
 
 | Stage | Required action |
 | --- | --- |
@@ -31,11 +32,24 @@ The separate removal PR is a draft and must not be merged in that deprecation re
 | Deprecation release | Ship this notice and migration guide in a core release while retaining all four in-tree modules. Record that released version publicly. |
 | Receiving parity | Build/test all four modules together in plugin-store, verify external SPI loading and unchanged sync/registry configuration. |
 | Publication | Announce compatible core/store versions, publish external artifacts before cutover, and reserve one publisher per Maven group/artifact/version. |
-| Later core release | After the deprecation release has shipped, merge the separate removal, update the release inventory, and announce the rollback window. |
+| Later core release | After the deprecation release has shipped, merge this removal PR, update the release inventory, and announce the rollback window. |
 
 Do not treat creating PRs, merging documentation, or producing local snapshot JARs
 as completing the dev-list decision, a released deprecation cycle, or artifact publication.
 Keep the issue open until all stages and their release evidence are complete.
+
+## Check the receiving artifacts before publication
+
+Run the store's `script/plugin-store/check-apollo-packaging.py` on all four
+built JARs to verify implementation ownership, SPI and auto-configuration.
+Separately, inspect the final listener, registry and sync starter JARs.
+These three bundle third-party classes. Compare their actual shaded dependency
+versions with the packaged license and notice files. Core no longer shades these
+artifacts, so the retired in-tree JARs' `META-INF/LICENSE-shaded-dependencies.txt`
+and `META-INF/NOTICE-shaded-dependencies.txt` coverage must come from the
+receiving release instead. Record where it provides equivalent coverage,
+including any dependency changes. The standalone `shenyu-sync-data-apollo`
+module does not shade its dependencies.
 
 ## Artifact ownership and installation
 
@@ -46,7 +60,9 @@ The receiving `shenyu-extension-apollo` reactor owns these artifacts together:
 - `shenyu-registry-apollo`
 - `shenyu-spring-boot-starter-sync-data-apollo`
 
-The preparation branch uses store `2.7.1-SNAPSHOT` against core `2.7.2-SNAPSHOT`.
+The store preparation branch defaults to store `2.7.2-SNAPSHOT` against core
+`2.7.3-SNAPSHOT`. For a local compatibility check, set `-Dshenyu.version` to
+the exact core version installed for the test.
 These are development coordinates, not an announced release compatibility matrix.
 For deployment, select the published store release declared compatible with your core release.
 Use the core version for retained APIs and the store version for **all four** Apollo artifacts.
