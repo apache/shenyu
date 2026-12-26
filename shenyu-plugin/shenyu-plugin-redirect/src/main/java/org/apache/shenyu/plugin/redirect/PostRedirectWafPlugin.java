@@ -45,22 +45,31 @@ public class PostRedirectWafPlugin extends AbstractWafPlugin {
      */
     @Override
     protected String getRawPath(final ServerWebExchange exchange) {
-        RedirectHandle redirectHandle = (RedirectHandle) exchange.getAttributes().get(Constants.REDIRECT_HANDLE);
-        if (Objects.isNull(redirectHandle)) {
+        if (!hasRootRedirectUri(exchange)) {
             return super.getRawPath(exchange);
         }
-        String redirectUri = redirectHandle.getRedirectURI();
-        if (StringUtils.isBlank(redirectUri) || !redirectUri.startsWith(Constants.URI_ROOT_PATH_PREFIX)) {
-            return super.getRawPath(exchange);
-        }
-        return redirectUri;
+        return ((RedirectHandle) exchange.getAttributes().get(Constants.REDIRECT_HANDLE)).getRedirectURI();
     }
 
     @Override
     public Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
         // re-check WAF only when a root-path redirect awaits redispatch.
-        return !Objects.isNull(exchange.getAttribute(Constants.REDIRECT_HANDLE))
-                ? super.execute(exchange, chain) : chain.execute(exchange);
+        return hasRootRedirectUri(exchange) ? super.execute(exchange, chain) : chain.execute(exchange);
+    }
+
+    /**
+     * Whether the redirect plugin stashed a handle that redispatches a root path.
+     *
+     * @param exchange the current server exchange
+     * @return true when a root-path redirect awaits redispatch
+     */
+    private boolean hasRootRedirectUri(final ServerWebExchange exchange) {
+        RedirectHandle redirectHandle = (RedirectHandle) exchange.getAttributes().get(Constants.REDIRECT_HANDLE);
+        if (Objects.isNull(redirectHandle)) {
+            return false;
+        }
+        String redirectUri = redirectHandle.getRedirectURI();
+        return StringUtils.isNotBlank(redirectUri) && redirectUri.startsWith(Constants.URI_ROOT_PATH_PREFIX);
     }
 
     @Override

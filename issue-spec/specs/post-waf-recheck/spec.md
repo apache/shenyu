@@ -27,12 +27,14 @@ semantics MUST remain unchanged.
 When no rewritten raw path is available, the post-rewrite WAF check MUST invoke the next
 plugin directly without additional WAF matching.
 
-When the exchange has a stashed `RedirectHandle` under `Constants.REDIRECT_HANDLE`, the
-gateway MUST run the post-redirect WAF check (`PostRedirectWafPlugin`, named
-`postRedirectWaf`) after `redirect` and before `redirectDispatcher`, using the same WAF
-configuration, selectors and rules. Its `getRawPath()` MUST read (without removing) the
-stashed handle so `redirectDispatcher` can still consume it, returning the root-path
-`redirectURI` when present and falling back to the inherited rewritten raw path otherwise.
+When the exchange has a stashed `RedirectHandle` under `Constants.REDIRECT_HANDLE` whose
+`redirectURI` starts with `/`, the gateway MUST run the post-redirect WAF check
+(`PostRedirectWafPlugin`, named `postRedirectWaf`) after `redirect` and before
+`redirectDispatcher`, using the same WAF configuration, selectors and rules. A handle with a blank
+or non-root `redirectURI` MUST be passed through without a WAF check. The check MUST read the
+stashed handle without removing it, so `redirectDispatcher` can still consume it, and
+`getRawPath()` MUST return the root-path `redirectURI` when present and fall back to the
+inherited rewritten raw path otherwise.
 
 #### Scenario: Rewritten URI is rejected by WAF
 
@@ -48,6 +50,11 @@ stashed handle so `redirectDispatcher` can still consume it, returning the root-
 
 - **WHEN** rewrite did not run or no rewritten raw path is available
 - **THEN** the post-rewrite WAF check is a pass-through and does not remove or rewrite request state
+
+#### Scenario: The stashed handle is not a root-path redirect
+
+- **WHEN** the stashed handle holds a blank or non-root `redirectURI`
+- **THEN** the post-redirect WAF check passes the request through without matching the WAF rules
 
 ### Requirement: Internal plugins share existing lifecycle and stay hidden from Admin
 

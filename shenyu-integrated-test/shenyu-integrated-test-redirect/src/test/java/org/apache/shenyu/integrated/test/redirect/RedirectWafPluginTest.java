@@ -47,7 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * The integrated test for post-WAF rechecking the effective URI before a Redirect dispatcher redispatches.
  * The context-path plugin rewrites the effective path with {@code addPrefix}, so the request URI that the
- * first WAF pass allows differs from the path that postWaf rechecks after Redirect stashes a root-path handle.
+ * first WAF pass allows differs from the path that postRedirectWaf rechecks after Redirect stashes a root-path handle.
  */
 public final class RedirectWafPluginTest extends AbstractPluginDataInit {
 
@@ -90,7 +90,7 @@ public final class RedirectWafPluginTest extends AbstractPluginDataInit {
     public void testRedirectToWafRejectedPath() throws IOException {
         // The source URI passes the normal WAF allow rule and the context-path addPrefix turns the
         // effective URI into the WAF rejected path. Redirect matches the effective URI and stashes a
-        // root-path handle, but postWaf rejects the effective URI before redirectDispatcher can
+        // root-path handle, but postRedirectWaf rejects the effective URI before redirectDispatcher can
         // redispatch the target, so the gateway answers 403 instead of 200.
         try (Response response = HttpHelper.INSTANCE.getResponseFromGateway(REDIRECT_SOURCE, null)) {
             assertEquals(403, response.code());

@@ -54,6 +54,7 @@ import java.util.Objects;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.ArgumentMatchers.any;
@@ -146,6 +147,30 @@ public final class PostRedirectWafPluginTest {
         ServerWebExchange exchange = exchange();
         exchange.getAttributes().put(Constants.CONTEXT, new ShenyuContext());
         exchange.getAttributes().put(Constants.REWRITE_URI, REWRITE_URI);
+
+        StepVerifier.create(postRedirectWafPlugin.execute(exchange, chain)).verifyComplete();
+
+        verify(chain).execute(exchange);
+        assertNull(exchange.getResponse().getRawStatusCode());
+    }
+
+    @Test
+    public void testSkipsWhenRedirectUriIsNotRootPath() {
+        // a reject rule is cached, so a WAF match would answer 451, the check must not run at all
+        cacheWafRule(REJECT_HANDLE);
+        ServerWebExchange exchange = exchangeWithEffectivePathAndRedirectHandle(EXTERNAL_REDIRECT_URI);
+
+        StepVerifier.create(postRedirectWafPlugin.execute(exchange, chain)).verifyComplete();
+
+        verify(chain).execute(exchange);
+        assertNotNull(exchange.getAttribute(Constants.REDIRECT_HANDLE));
+        assertNull(exchange.getResponse().getRawStatusCode());
+    }
+
+    @Test
+    public void testSkipsWhenRedirectUriIsBlank() {
+        cacheWafRule(REJECT_HANDLE);
+        ServerWebExchange exchange = exchangeWithEffectivePathAndRedirectHandle(null);
 
         StepVerifier.create(postRedirectWafPlugin.execute(exchange, chain)).verifyComplete();
 
