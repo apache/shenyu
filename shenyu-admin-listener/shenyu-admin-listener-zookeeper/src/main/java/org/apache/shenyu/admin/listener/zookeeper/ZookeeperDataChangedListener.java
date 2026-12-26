@@ -40,7 +40,8 @@ public class ZookeeperDataChangedListener extends AbstractPathDataChangedListene
     @Override
     public void deleteNode(final String path) {
         if (zkClient.isExist(path)) {
-            zkClient.delete(path);
+            // The node of a metadata path is the parent of every metadata path below it, such as /order and /order/findById.
+            zkClient.deleteKeepingChildren(path);
         }
     }
 
