@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.springboot.starter.sync.data.websocket;
 
+import org.apache.shenyu.common.enums.ReadinessStatusEnum;
 import org.apache.shenyu.plugin.sync.data.websocket.WebsocketSyncDataService;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.actuate.health.HealthEndpointGroup;
@@ -53,6 +54,8 @@ class WebsocketSyncHealthConfigurationTest {
     void testIndicatorRechecksReadinessOnEachProbe() {
         WebsocketSyncDataService service = mock(WebsocketSyncDataService.class);
         when(service.isInitialSyncReady()).thenReturn(false, true, false);
+        when(service.getReadinessStatus()).thenReturn(ReadinessStatusEnum.INITIALIZING.getName(),
+                ReadinessStatusEnum.READY.getName(), ReadinessStatusEnum.READINESS_FAILED.getName());
         runner.withPropertyValues("shenyu.sync.websocket.initial-sync-readiness=true")
                 .withBean(WebsocketSyncDataService.class, () -> service)
                 .run(context -> {
