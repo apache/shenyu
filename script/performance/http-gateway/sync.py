@@ -43,15 +43,17 @@ def _strip_context(url):
     if url.startswith("/bench/"):
         return url.removeprefix("/bench")
     if url.startswith("/sel"):
-        parts = url.split("/", 2)
-        if len(parts) == 3 and parts[1].startswith("sel") and parts[1][3:].isdigit():
-            return "/" + parts[2]
+        slot, _, suffix = url.removeprefix("/sel").partition("/")
+        if not slot.isascii() or not slot.isdigit() or not suffix:
+            raise ValueError(f"Invalid selector context in {url}")
+        return "/" + suffix
     return url
 
 
 def route_hit(port, url):
+    expected_body = "echo:" + _strip_context(url)
     status, body, route = request(port, url)
-    return status == 200 and route == "primary" and body == "echo:" + _strip_context(url)
+    return status == 200 and route == "primary" and body == expected_body
 
 
 def _targets(groups):
@@ -141,7 +143,9 @@ def sql_delta(before, after, groups="rule"):
             result.append(dict(calls=calls, snapshot=group in wanted, group=group, query=query))
     for group in wanted:
         if not any(row["group"] == group for row in result):
-            raise ValueError(f"Could not identify the namespace {group} SELECT")
+            candidates = [row["query"] for row in result
+                          if row["query"].startswith("select ") and f" from {group} " in row["query"] + " "]
+            raise ValueError(f"Could not identify the namespace {group} SELECT. Candidates: {candidates}")
     return result
 
 
@@ -219,8 +223,9 @@ def _miss_codes(event, groups):
 
 
 def observe(port, url, miss_codes=(-102,)):
+    expected_body = "echo:" + _strip_context(url)
     status, body, route = request(port, url)
-    if status == 200 and route == "primary" and body == "echo:" + _strip_context(url):
+    if status == 200 and route == "primary" and body == expected_body:
         return "hit"
     if status == 200 and route is None:
         result = json.loads(body)

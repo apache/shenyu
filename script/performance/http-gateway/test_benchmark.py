@@ -133,6 +133,14 @@ class VisibilityTest(unittest.TestCase):
                         self.assertEqual({(0, "rule"), (0, "selector"), (1, "rule"), (1, "selector")},
                                          {(e["ns"], e["group"]) for _, e in puts})
 
+    def test_invalid_selector_context_fails_before_sending_traffic(self):
+        with patch("sync.request") as request:
+            for url in ("/sel/s0/v0", "/selX/s0/v0", "/sel2", "/sel2/"):
+                for probe in (sync.route_hit, sync.observe):
+                    with self.subTest(url=url, probe=probe.__name__), self.assertRaisesRegex(ValueError, url):
+                        probe(1, url)
+            request.assert_not_called()
+
     def test_http_200_alone_is_not_a_route_hit(self):
         with patch("sync.request", return_value=(200, '{"code":-102}', None)):
             self.assertEqual("miss", sync.observe(1, "/bench/live"))
@@ -199,6 +207,20 @@ class VisibilityTest(unittest.TestCase):
             broken[index]["calls"] -= 1
             with self.subTest(index=index), self.assertRaises(ValueError):
                 sync.check_writes(broken, groups="multi")
+
+    def test_missing_snapshot_reports_only_active_selects_for_the_affected_table(self):
+        after = {
+            "rule": dict(calls=1, query="SELECT selector_id FROM rule WHERE namespace_id = $1"),
+            "changed": dict(calls=2, query="SELECT id, name\nFROM selector WHERE namespace_id = $1"),
+            "idle": dict(calls=0, query="SELECT selector_name FROM selector WHERE namespace_id = $1"),
+            "update": dict(calls=1, query="UPDATE selector SET name = $1"),
+        }
+        with self.assertRaisesRegex(ValueError, "namespace selector SELECT") as error:
+            sync.sql_delta({}, after, groups="multi")
+        self.assertIn("select id, name from selector where namespace_id = $1", str(error.exception))
+        self.assertNotIn("selector_id", str(error.exception))
+        self.assertNotIn("selector_name", str(error.exception))
+        self.assertNotIn("update selector", str(error.exception))
 
     def test_sql_counts_exclude_transactions_and_previous_calls(self):
         rule_query = "SELECT id, selector_id\nFROM rule WHERE namespace_id = $1"
