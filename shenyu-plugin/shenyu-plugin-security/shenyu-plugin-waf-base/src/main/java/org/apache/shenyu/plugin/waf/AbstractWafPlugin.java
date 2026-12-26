@@ -45,9 +45,9 @@ import java.util.Objects;
 /**
  * use waf plugin we can control some access.
  */
-public class WafPlugin extends AbstractShenyuPlugin {
+public abstract class AbstractWafPlugin extends AbstractShenyuPlugin {
 
-    private static final Logger LOG = LoggerFactory.getLogger(WafPlugin.class);
+    private static final Logger LOG = LoggerFactory.getLogger(AbstractWafPlugin.class);
     
     @Override
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
@@ -85,15 +85,10 @@ public class WafPlugin extends AbstractShenyuPlugin {
     }
 
     @Override
-    public String named() {
+    protected final String matchPluginName() {
         return PluginEnum.WAF.getName();
     }
 
-    @Override
-    public int getOrder() {
-        return PluginEnum.WAF.getCode();
-    }
-    
     private WafHandle buildRuleHandle(final RuleData rule) {
         return WafPluginDataHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(rule));
     }
