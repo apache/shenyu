@@ -17,12 +17,16 @@
 
 package org.apache.shenyu.plugin.ai.pii;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.PluginEnum;
+import org.apache.shenyu.plugin.ai.protocol.AiProtocolDetector;
+import org.apache.shenyu.plugin.ai.protocol.AiRequestBody;
 import org.apache.shenyu.plugin.ai.pii.audit.PiiAuditSink;
 import org.apache.shenyu.plugin.ai.pii.audit.LoggingPiiAuditSink;
 import org.apache.shenyu.plugin.ai.pii.detector.PiiDetectorTimeoutException;
@@ -288,7 +292,8 @@ public class PiiDetectionPlugin extends AbstractShenyuPlugin {
                     byteLength);
             return body;
         }
-        JsonObject root = parse(body);
+        JsonNode payload = AiRequestBody.read(body);
+        JsonObject root = Objects.nonNull(payload) && payload.isObject() ? parse(body) : null;
         if (Objects.isNull(root)) {
             return unsupportedBody(exchange, body, rule, "the request body is not a JSON object");
         }
@@ -301,7 +306,8 @@ public class PiiDetectionPlugin extends AbstractShenyuPlugin {
             LOG.warn("pii detection: a streaming request under a response scope is not scanned on the response side");
             exchange.getAttributes().put(SKIP_RESPONSE_ATTRIBUTE, Boolean.TRUE);
         }
-        PiiProtocolProfile profile = PiiProtocolProfiles.select(root);
+        String protocolId = AiProtocolDetector.resolve(exchange, payload).orElse(null);
+        PiiProtocolProfile profile = PiiProtocolProfiles.select(root, protocolId);
         if (Objects.isNull(profile)) {
             return unsupportedBody(exchange, body, rule, "no supported protocol profile matches the payload");
         }
@@ -311,6 +317,9 @@ public class PiiDetectionPlugin extends AbstractShenyuPlugin {
         if (outcome.isBlocked()) {
             LOG.warn("pii detection: the request was rejected, ruleId {}", rule.getRuleId());
             throw rejectError(exchange);
+        }
+        if (rule.isFailClosed()) {
+            exchange.getAttributes().putIfAbsent(Constants.AI_REQUIRED_CLIENT_PROTOCOL, protocolId);
         }
         return outcome.isChanged() ? root.toString() : body;
     }

@@ -17,6 +17,10 @@
 
 package org.apache.shenyu.plugin.ai.prompt;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.convert.plugin.AiPromptConfig;
 import org.apache.shenyu.common.enums.PluginEnum;
@@ -28,6 +32,8 @@ import org.apache.shenyu.plugin.base.utils.AiPassthroughPolicy;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.HttpMessageReader;
 import org.springframework.http.codec.ServerCodecConfigurer;
@@ -246,6 +252,162 @@ class AiPromptPluginTest {
 
         List<Map<String, Object>> messages = (List<Map<String, Object>>) resultMap.get("messages");
         assertEquals(2, messages.size());
+    }
+
+    @Test
+    void testResponsesStringInputConvertedToItemsArray() throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        Map<String, Object> result = GsonUtils.getInstance().convertToMap(
+                forwardThroughPlugin(config, "/v1/responses", "{\"input\":\"hi\",\"stream\":false}"));
+        assertEquals(List.of(Map.of("role", "system", "content", "X"), Map.of("role", "user", "content", "hi")), result.get("input"));
+        assertEquals(Boolean.FALSE, result.get("stream"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"key\":1}"})
+    void testResponsesJsonTextRemainsUserContent(final String input) throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        JsonObject body = new JsonObject();
+        body.addProperty("input", input);
+
+        String forwarded = forwardThroughPlugin(config, "/v1/responses", body.toString());
+        JsonObject result = JsonParser.parseString(forwarded).getAsJsonObject();
+        assertTrue(result.get("input").isJsonArray());
+        JsonArray items = result.getAsJsonArray("input");
+        assertEquals(2, items.size());
+        assertEquals(JsonParser.parseString("{\"role\":\"system\",\"content\":\"X\"}"), items.get(0));
+        assertEquals("user", items.get(1).getAsJsonObject().get("role").getAsString());
+        assertEquals(new JsonPrimitive(input), items.get(1).getAsJsonObject().get("content"));
+    }
+
+    @Test
+    void testResponsesInjectionPreservesInputItemsAndOtherFields() throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setAppend("Y");
+        config.setPostRole("assistant");
+        String body = "{\"input\":[{\"type\":\"function_call\",\"arguments\":\"{}\"}],"
+                + "\"instructions\":\"{}\",\"stream\":false,\"metadata\":null,\"max_output_tokens\":42}";
+        JsonObject expected = JsonParser.parseString(body).getAsJsonObject();
+        expected.getAsJsonArray("input").add(JsonParser.parseString("{\"role\":\"assistant\",\"content\":\"Y\"}"));
+
+        assertEquals(expected, JsonParser.parseString(forwardThroughPlugin(config, "/v1/responses", body)));
+    }
+
+    @Test
+    void testResponsesArrayInputInjectedAtHeadAndTail() throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        config.setAppend("Y");
+        config.setPostRole("assistant");
+        Map<String, Object> result = GsonUtils.getInstance().convertToMap(
+                forwardThroughPlugin(config, "/generate", "{\"model\":\"gpt-5\",\"input\":[{\"role\":\"user\",\"content\":\"hi\"}]}"));
+        assertEquals(List.of(Map.of("role", "system", "content", "X"), Map.of("role", "user", "content", "hi"),
+                Map.of("role", "assistant", "content", "Y")), result.get("input"));
+        assertEquals("gpt-5", result.get("model"));
+    }
+
+    @Test
+    void testResponsesBodyWithoutInjectionIsForwardedUnchanged() throws Exception {
+        String body = "{\"input\":\"hi\"}";
+        assertEquals(body, forwardThroughPlugin(new AiPromptConfig(), "/v1/responses", body));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "false", "42", "null"})
+    void testResponsesUnsupportedInputIsForwardedUnchanged(final String input) throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        String body = "{\"input\": " + input + "}";
+        assertEquals(body, forwardThroughPlugin(config, "/v1/responses", body));
+    }
+
+    @Test
+    void testResponsesNonObjectBodyIsForwardedUnchanged() throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        assertEquals("[]", forwardThroughPlugin(config, "/v1/responses", "[]"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"input\":\"hi\",\"model\":\"a\",\"model\":\"b\"}",
+            "{\"input\":\"a\",\"input\":\"b\"}",
+            "{'input':'hi'}",
+            "{\"input\":\"hi\"} {}",
+            "{\"input\":\"hi\""
+    })
+    void testResponsesInvalidJsonIsForwardedVerbatim(final String body) throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        assertEquals(body, forwardThroughPlugin(config, "/v1/responses", body));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"messages\":[{\"role\":\"user\",\"content\":\"first\",\"content\":\"second\"}]}",
+            "{\"messages\":\"invalid\"}"
+    })
+    void testChatInvalidRequestsAreForwardedVerbatim(final String body) throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        assertEquals(body, forwardThroughPlugin(config, "/v1/chat/completions", body));
+    }
+
+    @Test
+    void testResponsesInjectionPreservesDecimalPrecision() throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        String body = "{\"input\":\"hi\",\"temperature\":0.1234567890123456789}";
+        JsonObject result = JsonParser.parseString(forwardThroughPlugin(config, "/v1/responses", body)).getAsJsonObject();
+        assertEquals(2, result.getAsJsonArray("input").size());
+        assertEquals("0.1234567890123456789", result.get("temperature").getAsString());
+    }
+
+    @Test
+    void testUnknownProtocolForwardsBodyUnchanged() throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        String body = "{\"prompt\":\"x\"}";
+        assertEquals(body, forwardThroughPlugin(config, "/generate", body));
+    }
+
+    private String forwardThroughPlugin(final AiPromptConfig config, final String path, final String body) throws Exception {
+        AiPromptConfig previousConfig = Singleton.INST.get(AiPromptConfig.class);
+        List<HttpMessageReader<?>> readers = ServerCodecConfigurer.create().getReaders();
+        AiPromptPlugin requestPlugin = new AiPromptPlugin(readers);
+        List<String> bodies = new ArrayList<>();
+        ShenyuPluginChain chain = exchange -> ServerRequest.create(exchange, readers).bodyToMono(String.class)
+                .doOnNext(bodies::add).then();
+        RuleData rule = RuleData.builder().selectorId("prompt-protocol").id("protocol-rule").build();
+        try {
+            Singleton.INST.single(AiPromptConfig.class, config);
+            MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post(path)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body));
+            StepVerifier.create(requestPlugin.doExecute(exchange, chain, null, rule)).verifyComplete();
+        } finally {
+            Field singlesField = Singleton.class.getDeclaredField("SINGLES");
+            singlesField.setAccessible(true);
+            Map<?, ?> singles = (Map<?, ?>) singlesField.get(null);
+            if (Objects.isNull(previousConfig)) {
+                singles.remove(AiPromptConfig.class.getName());
+            } else {
+                Singleton.INST.single(AiPromptConfig.class, previousConfig);
+            }
+        }
+        assertEquals(1, bodies.size());
+        return bodies.get(0);
     }
 
     private MockServerWebExchange promptExchange() {

@@ -298,8 +298,8 @@ public final class AiAttemptOrchestrator {
             AiCommonConfig fallbackConfig = Objects.isNull(plan.execution().lifecycle().routedCall())
                     ? plan.fallback().orElseThrow().config() : plan.execution().lifecycle().routedCall().beginFallback(plan.prepared().operation());
             plan.execution().request().activeUpstream().select(fallbackConfig);
-            AiPreparedExchange fallbackExchange = exchangePlanner.prepare(
-                    plan.execution().request().payload().body(), fallbackConfig);
+            AiExecutionState.RequestPayload payload = plan.execution().request().payload();
+            AiPreparedExchange fallbackExchange = exchangePlanner.prepare(payload.body(), payload.parsed(), fallbackConfig);
             return attempt(plan.forFallback(fallbackExchange, fallbackFacts(error, plan.prepared(), fallbackExchange)),
                     new AttemptPosition(currentAttempt, plan.phase()));
         });
