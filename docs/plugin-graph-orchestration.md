@@ -55,7 +55,20 @@ The contract is written against the code as it exists today:
 - `ShenyuPluginChain#fork()` returns an **independent cursor over the same snapshot** for internal
   dispatch.
 - Plugin ordering comes from `PluginData.sort` (else `ShenyuPlugin#getOrder()`), re-sorted on
-  `PluginHandlerEvent` (ENABLED / DISABLED / DELETE / SORTED).
+  `PluginHandlerEvent` (ENABLED / DISABLED / DELETE / SORTED). A plugin may additionally declare
+  `ShenyuPlugin#sortAfter()` / `ShenyuPlugin#sortBefore()` to follow or precede other plugins'
+  runtime positions. Each returns a set whose entries are combined with AND: unanchored plugins
+  are sorted first, then anchored plugins are inserted after all of their `sortAfter` targets or
+  before all of their `sortBefore` targets in `getOrder()` order. Anchored plugins targeting the
+  same plugin retain their relative `getOrder()`. An absent or blank single-sided anchor target
+  and unresolved/cyclic anchors must not fail sorting; the plugin falls back to the end of the
+  normal order. When a plugin declares both a non-empty `sortAfter()` and `sortBefore()`, runtime
+  sorting verifies that the plugin ends up after every `sortAfter` target and before every
+  `sortBefore` target, and fails with an error when those constraints cannot be satisfied. This is
+  how internal plugins such as the post-rewrite WAF check stay after both rewrite and redirect as
+  their unified fallback when their configured sorts change, and how the internal root-redirect
+  handler runs after `redirect` when `redirect` stores a matched root-path handle in the
+  exchange.
 - Selector/rule matching and condition evaluation already exist in `shenyu-plugin-base`
   (`AbstractShenyuPlugin`, `condition/judge/PredicateJudge`, `condition/strategy/MatchStrategy`,
   `condition/data/ParameterData`) over `org.apache.shenyu.common.dto.ConditionData`.

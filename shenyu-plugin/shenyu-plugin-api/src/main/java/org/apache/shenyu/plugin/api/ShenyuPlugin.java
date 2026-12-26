@@ -27,7 +27,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
+import java.util.Collections;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * the shenyu plugin interface.
@@ -53,6 +55,34 @@ public interface ShenyuPlugin {
      * @return int order
      */
     int getOrder();
+
+    /**
+     * Acquire the plugin names that this plugin should be inserted before at runtime.
+     * Targets present in the enabled plugin list are ordered normally first, then this plugin is
+     * inserted before all of them; targets absent from the enabled list are ignored. Anchored
+     * plugins targeting the same plugin keep their {@link #getOrder()} ordering. When both
+     * {@link #sortAfter()} and {@link #sortBefore()} have enabled targets, runtime sorting
+     * verifies that all positions are satisfied and fails otherwise. Defaults to an empty set,
+     * in which case the plugin has no before anchor.
+     *
+     * @return target plugin names to sort before, or an empty set for no anchor
+     */
+    default Set<String> sortBefore() {
+        return Collections.emptySet();
+    }
+
+    /**
+     * Acquire the plugin names that this plugin should be inserted after at runtime.
+     * Targets present in the enabled plugin list are ordered normally first, then this plugin is
+     * inserted after all of them; targets absent from the enabled list are ignored. Anchored
+     * plugins targeting the same plugin keep their {@link #getOrder()} ordering. Defaults to an
+     * empty set, in which case the plugin uses its own configured sort or {@link #getOrder()}.
+     *
+     * @return target plugin names to sort after, or an empty set for no anchor
+     */
+    default Set<String> sortAfter() {
+        return Collections.emptySet();
+    }
 
     /**
      * acquire plugin name.
