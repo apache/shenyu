@@ -23,6 +23,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.reflect.TypeToken;
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.shenyu.admin.model.bean.CustomCode;
 import org.apache.shenyu.admin.model.bean.DocInfo;
@@ -82,6 +83,8 @@ public class SwaggerDocParser implements DocParser {
     private static final String PARAMETER_PATH_SEPARATOR = ".";
 
     private static final Set<String> SCALAR_PARAMETER_TYPES = Set.of("boolean", "integer", "number", "string");
+
+    private static final Pattern SUCCESS_STATUS_CODE = Pattern.compile("2[0-9]{2}");
 
     // Schema names on the reference path currently being expanded, so mutually recursive $refs terminate.
     private final ThreadLocal<Set<String>> ancestorRefs = ThreadLocal.withInitial(HashSet::new);
@@ -440,7 +443,7 @@ public class SwaggerDocParser implements DocParser {
     protected List<DocParameter> buildResponseParameterList(final JsonObject docInfo, 
                                                           final JsonObject docRoot, 
                                                           final SwaggerVersion version) {
-        RefInfo refInfo = getResponseRefInfo(docInfo, version);
+        RefInfo refInfo = getResponseRefInfo(docInfo, docRoot, version);
         List<DocParameter> respParameterList = Collections.emptyList();
         
         if (Objects.nonNull(refInfo)) {
@@ -466,10 +469,11 @@ public class SwaggerDocParser implements DocParser {
             return Collections.emptyList();
         }
         
-        JsonObject responseObject = schemaDefinitions.getAsJsonObject(ref);
-        if (Objects.isNull(responseObject)) {
+        JsonElement responseObjectElement = schemaDefinitions.get(ref);
+        if (Objects.isNull(responseObjectElement) || !responseObjectElement.isJsonObject()) {
             return Collections.emptyList();
         }
+        JsonObject responseObject = responseObjectElement.getAsJsonObject();
         
         JsonObject properties = responseObject.getAsJsonObject(PROPERTIES);
         JsonArray requiredProperties = responseObject.getAsJsonArray(REQUIRED);
@@ -484,19 +488,34 @@ public class SwaggerDocParser implements DocParser {
         try {
             Set<String> fieldNames = properties.keySet();
             for (String fieldName : fieldNames) {
-                JsonObject fieldInfo = properties.getAsJsonObject(fieldName);
-                DocParameter docParameter = GsonUtils.getInstance().fromJson(fieldInfo, DocParameter.class);
+                JsonElement fieldElement = properties.get(fieldName);
+                // An OpenAPI 3.1 property may legally be a boolean schema with no model to expand.
+                if (Objects.isNull(fieldElement) || !fieldElement.isJsonObject()) {
+                    continue;
+                }
+                JsonObject fieldInfo = fieldElement.getAsJsonObject();
+                JsonObject convertibleInfo = fieldInfo.deepCopy();
+                JsonElement typeMember = convertibleInfo.get(SCHEMA_TYPE);
+                if (Objects.nonNull(typeMember) && !typeMember.isJsonPrimitive()) {
+                    convertibleInfo.remove(SCHEMA_TYPE);
+                }
+                JsonElement requiredMember = convertibleInfo.get(REQUIRED);
+                if (Objects.nonNull(requiredMember) && !requiredMember.isJsonPrimitive()) {
+                    convertibleInfo.remove(REQUIRED);
+                }
+                DocParameter docParameter = GsonUtils.getInstance().fromJson(convertibleInfo, DocParameter.class);
                 docParameter.setName(fieldName);
                 docParameter.setRequired(requiredFieldList.contains(fieldName));
 
-                JsonObject prop = properties.getAsJsonObject(fieldName);
-                if (Objects.nonNull(prop)) {
-                    docParameter.setMaxLength(Objects.isNull(prop.get(SCHEMA_MAX_LENGTH)) ? "-" : prop.get(SCHEMA_MAX_LENGTH).getAsString());
-                    if (Objects.nonNull(prop.get(REQUIRED))) {
-                        docParameter.setRequired(Boolean.parseBoolean(prop.get(REQUIRED).getAsString()));
-                    }
+                if (Objects.nonNull(fieldInfo.get(SCHEMA_MAX_LENGTH))) {
+                    docParameter.setMaxLength(fieldInfo.get(SCHEMA_MAX_LENGTH).getAsString());
+                } else {
+                    docParameter.setMaxLength("-");
                 }
-
+                JsonElement requiredElement = fieldInfo.get(REQUIRED);
+                if (Objects.nonNull(requiredElement) && requiredElement.isJsonPrimitive()) {
+                    docParameter.setRequired(Boolean.parseBoolean(requiredElement.getAsString()));
+                }
                 docParameterList.add(docParameter);
                 RefInfo refInfo = this.getRefInfo(fieldInfo, version);
                 if (Objects.nonNull(refInfo) && doSubRef) {
@@ -538,44 +557,62 @@ public class SwaggerDocParser implements DocParser {
      * Simple object return, pure array return.
      *
      * @param docInfo docInfo
+     * @param docRoot docRoot
      * @param version version
      * @return RefInfo
      */
-    protected RefInfo getResponseRefInfo(final JsonObject docInfo, final SwaggerVersion version) {
-        if (version == SwaggerVersion.V2) {
-            // v2: responses/200/schema
-            return Optional.ofNullable(docInfo.getAsJsonObject("responses"))
-                .flatMap(jsonObject -> Optional.ofNullable(jsonObject.getAsJsonObject("200")))
-                .flatMap(jsonObject -> Optional.ofNullable(jsonObject.getAsJsonObject(SCHEMA)))
-                .map(schema -> this.getRefInfo(schema, version))
-                .orElse(null);
-        } else {
-            // v3: responses/200/content/application/json/schema
-            return Optional.ofNullable(docInfo.getAsJsonObject("responses"))
-                .flatMap(jsonObject -> Optional.ofNullable(jsonObject.getAsJsonObject("200")))
-                .flatMap(jsonObject -> Optional.ofNullable(jsonObject.getAsJsonObject("content")))
-                .flatMap(jsonObject -> Optional.ofNullable(jsonObject.getAsJsonObject("application/json")))
-                .flatMap(jsonObject -> Optional.ofNullable(jsonObject.getAsJsonObject(SCHEMA)))
-                .map(schema -> this.getRefInfo(schema, version))
-                .orElse(null);
-        }
-    }
-
-    private RefInfo getRefInfo(final JsonObject jsonObject, final SwaggerVersion version) {
-        JsonElement refElement;
-        boolean isArray = Objects.nonNull(jsonObject.get(SCHEMA_TYPE)) && "array".equals(jsonObject.get(SCHEMA_TYPE).getAsString());
-        
-        if (isArray) {
-            refElement = jsonObject.getAsJsonObject("items").get(SCHEMA_REFERENCE);
-        } else {
-            refElement = jsonObject.get(SCHEMA_REFERENCE);
-        }
-        
-        if (Objects.isNull(refElement)) {
+    protected RefInfo getResponseRefInfo(final JsonObject docInfo, final JsonObject docRoot, final SwaggerVersion version) {
+        JsonObject responses = docInfo.getAsJsonObject("responses");
+        if (Objects.isNull(responses)) {
             return null;
         }
-        
-        String ref = refElement.getAsString();
+        return responses.entrySet().stream()
+                .filter(entry -> SUCCESS_STATUS_CODE.matcher(entry.getKey()).matches() && entry.getValue().isJsonObject())
+                .sorted(Map.Entry.comparingByKey())
+                .map(entry -> getResponseSchemaRef(entry.getValue().getAsJsonObject(), docRoot, version))
+                .filter(Objects::nonNull)
+                .findFirst()
+                .orElse(null);
+    }
+
+    private RefInfo getResponseSchemaRef(final JsonObject response, final JsonObject docRoot, final SwaggerVersion version) {
+        if (version == SwaggerVersion.V2) {
+            return getRefInfo(response.get(SCHEMA), docRoot, version);
+        }
+        return Optional.ofNullable(response.getAsJsonObject("content"))
+                .flatMap(jsonObject -> Optional.ofNullable(jsonObject.getAsJsonObject("application/json")))
+                .map(media -> getRefInfo(media.get(SCHEMA), docRoot, version))
+                .orElse(null);
+    }
+
+    private RefInfo getRefInfo(final JsonElement schema, final JsonObject docRoot, final SwaggerVersion version) {
+        RefInfo refInfo = getRefInfo(schema, version);
+        if (Objects.isNull(refInfo)) {
+            return null;
+        }
+        JsonObject schemaDefinitions = getSchemaDefinitions(docRoot, version);
+        if (Objects.isNull(schemaDefinitions)) {
+            return null;
+        }
+        // an OpenAPI 3.1 schema may legally be a boolean; a $ref to one is not
+        // a supported model, so treat it as unresolvable instead of casting
+        JsonElement target = schemaDefinitions.get(refInfo.ref);
+        if (Objects.isNull(target) || !target.isJsonObject()) {
+            return null;
+        }
+        return refInfo;
+    }
+
+    private RefInfo getRefInfo(final JsonElement schema, final SwaggerVersion version) {
+        if (Objects.isNull(schema) || !schema.isJsonObject()) {
+            return null;
+        }
+        JsonObject object = schema.getAsJsonObject();
+        boolean isArray = "array".equals(stringMember(object, "type"));
+        String ref = stringMember(isArray ? object.get("items") : schema, "$ref");
+        if (StringUtils.isBlank(ref)) {
+            return null;
+        }
         
         // Parse reference path
         if (version == SwaggerVersion.V2) {
@@ -600,6 +637,14 @@ public class SwaggerDocParser implements DocParser {
     private String getLocalOpenApiSchemaName(final String ref) {
         String prefix = "#/components/schemas/";
         return ref.startsWith(prefix) ? ref.substring(prefix.length()) : null;
+    }
+
+    private static String stringMember(final JsonElement object, final String name) {
+        if (Objects.isNull(object) || !object.isJsonObject()) {
+            return null;
+        }
+        JsonElement member = object.getAsJsonObject().get(name);
+        return Objects.nonNull(member) && member.isJsonPrimitive() && member.getAsJsonPrimitive().isString() ? member.getAsString() : null;
     }
 
     /**
