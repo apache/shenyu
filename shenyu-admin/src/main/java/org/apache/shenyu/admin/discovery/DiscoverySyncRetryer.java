@@ -95,7 +95,8 @@ public class DiscoverySyncRetryer {
     void retry() {
         try {
             Map.copyOf(pendingDiscoveries).forEach((discoveryId, failedAttempts) -> {
-                pendingDiscoveries.remove(discoveryId);
+                // keep the new count of a synchronization that failed since this round started
+                pendingDiscoveries.remove(discoveryId, failedAttempts);
                 if (!synchronize(discoveryId)) {
                     keepPending(discoveryId, failedAttempts + 1);
                 }
@@ -134,7 +135,7 @@ public class DiscoverySyncRetryer {
         if (failedAttempts < MAX_ATTEMPTS) {
             // a synchronization that failed in the meantime has started a new count
             pendingDiscoveries.putIfAbsent(discoveryId, failedAttempts);
-        } else {
+        } else if (!pendingDiscoveries.containsKey(discoveryId)) {
             LOG.error("shenyu discovery {} cannot be synchronized after {} attempts, stop retrying until another synchronization fails",
                     discoveryId, failedAttempts);
         }

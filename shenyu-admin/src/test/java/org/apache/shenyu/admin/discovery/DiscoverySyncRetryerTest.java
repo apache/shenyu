@@ -112,6 +112,25 @@ class DiscoverySyncRetryerTest {
     }
 
     @Test
+    void testRetryLaterDuringTheLastAttemptStartsANewCountForEveryDiscovery() {
+        List<String> unavailable = Arrays.asList("busy", "registry-down");
+        failures.put("registry-down", new ShenyuException("registry is down"));
+        retryer.retryLater(unavailable);
+        for (int i = 0; i < 29; i++) {
+            retry();
+        }
+        duringRetry = () -> {
+            duringRetry = () -> { };
+            retryer.retryLater(unavailable);
+        };
+        assertEquals(unavailable, retry());
+        for (int i = 0; i < 30; i++) {
+            assertEquals(unavailable, retry(), "The failure during the last attempt must start a new count");
+        }
+        assertEquals(Collections.emptyList(), retry());
+    }
+
+    @Test
     void testRetryLaterDuringARetryIsScheduledAfterIt() {
         retryer.retryLater(Collections.singletonList("healthy"));
         takeScheduledDelay();
