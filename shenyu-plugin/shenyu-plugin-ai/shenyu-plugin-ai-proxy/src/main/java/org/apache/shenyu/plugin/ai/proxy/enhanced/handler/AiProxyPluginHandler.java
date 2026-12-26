@@ -24,9 +24,11 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.convert.rule.AiEvaluationRouteConfig;
 import org.apache.shenyu.common.dto.convert.rule.AiModelRoutingPolicy;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
+import org.apache.shenyu.common.dto.convert.rule.AiProxyRuleOverrides;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
@@ -48,6 +50,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
 /**
  * this is ai proxy plugin handler.
@@ -72,6 +75,8 @@ public class AiProxyPluginHandler implements PluginDataHandler {
     private final Map<SelectorOwner, Boolean> routedSelectors = new ConcurrentHashMap<>();
 
     private volatile AiCommonConfig globalConfig;
+
+    private final ConcurrentMap<String, PublishedRule> rules = new ConcurrentHashMap<>();
 
     /**
      * Create a handler without registries for programmatic compatibility.
@@ -185,6 +190,7 @@ public class AiProxyPluginHandler implements PluginDataHandler {
         }
         removeCredentials(pluginData);
         globalConfig = null;
+        rules.clear();
         LOG.info("AI proxy defaults action=removed pluginId={} namespaceId={}",
                 Objects.isNull(pluginData) ? null : pluginData.getId(), Objects.isNull(pluginData) ? null : pluginData.getNamespaceId());
     }
@@ -357,6 +363,37 @@ public class AiProxyPluginHandler implements PluginDataHandler {
         warnedEvaluationRates.remove(selectorData.getId());
         selectorCachedHandle
                 .removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));
+        rules.entrySet().removeIf(entry -> Objects.equals(entry.getValue().selectorId(), selectorData.getId()));
+    }
+
+    @Override
+    public void handlerRule(final RuleData ruleData) {
+        try {
+            AiProxyRuleOverrides overrides = AiProxyRuleOverrides.parse(ruleData.getHandle());
+            if (Objects.nonNull(ruleData.getId())) {
+                rules.put(ruleData.getId(), new PublishedRule(ruleData.getSelectorId(), overrides));
+            }
+        } catch (IllegalArgumentException e) {
+            LOG.warn("AI proxy Rule configuration rejected; retaining previous value: ruleId={}", ruleData.getId());
+        }
+    }
+
+    @Override
+    public void removeRule(final RuleData ruleData) {
+        if (Objects.nonNull(ruleData.getId())) {
+            rules.remove(ruleData.getId());
+        }
+    }
+
+    /**
+     * Read an immutable published Rule value without parsing or copying on the request path.
+     * @param selectorId actual selected owner
+     * @param ruleId actual matched Rule
+     * @return matching generation defaults or no overrides
+     */
+    public AiProxyRuleOverrides getRuleOverrides(final String selectorId, final String ruleId) {
+        PublishedRule value = Objects.isNull(ruleId) ? null : rules.get(ruleId);
+        return Objects.nonNull(value) && Objects.equals(selectorId, value.selectorId()) ? value.overrides() : AiProxyRuleOverrides.NONE;
     }
 
     private void warnInvalidEvaluationRate(final SelectorData selectorData, final AiProxyHandle handle) {
@@ -388,6 +425,9 @@ public class AiProxyPluginHandler implements PluginDataHandler {
      */
     public CommonHandleCache<String, AiProxyHandle> getSelectorCachedHandle() {
         return selectorCachedHandle;
+    }
+
+    private record PublishedRule(String selectorId, AiProxyRuleOverrides overrides) {
     }
 
     private record SelectorOwner(String namespace, String selector) {
