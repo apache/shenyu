@@ -33,8 +33,6 @@ import org.apache.shenyu.common.enums.RetryEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
-import org.apache.shenyu.loadbalancer.spi.AdaptiveLoadBalancer;
-import org.apache.shenyu.loadbalancer.spi.AdaptiveOutcome;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.apache.shenyu.plugin.api.context.CanaryContext;
@@ -66,8 +64,6 @@ import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.HttpStatusCode;
-import reactor.core.publisher.SignalType;
 import org.springframework.http.server.reactive.ServerHttpRequestDecorator;
 import org.springframework.lang.NonNull;
 import org.apache.shenyu.plugin.base.circuitbreaker.ShenyuLocalRejectException;
@@ -80,6 +76,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -458,6 +455,11 @@ public class DividePlugin extends AbstractShenyuPlugin {
             // Selection, a half-open probe, or a binding hit already reserved this attempt.
             // Failover moves the owner; the terminal release runs once when the body is done (#7973, #8158).
             attemptOwner = new UpstreamAttemptOwner(this::releaseShortestResponseInflight);
+        } else if (ADAPTIVE.equals(ruleHandle.getLoadBalance())) {
+            // Each adaptive attempt measures its own start time and terminal outcome via the owner,
+            // so failover retries release the failed primary and attribute feedback to the node that served.
+            attemptOwner = new UpstreamAttemptOwner((serving, signalType, elapsedMillis, error) ->
+                    UpstreamAttemptOwner.releaseAdaptive(serving, exchange, elapsedMillis, signalType, error));
         } else {
             attemptOwner = null;
         }
@@ -480,54 +482,17 @@ public class DividePlugin extends AbstractShenyuPlugin {
         if (SHORTEST_RESPONSE.equals(ruleHandle.getLoadBalance())) {
             long beginTime = System.currentTimeMillis();
             response = response.doOnSuccess(e -> successResponseTrigger(upstream, beginTime));
-        } else if (ADAPTIVE.equals(ruleHandle.getLoadBalance())) {
-            // the attempt's own start time feeds the adaptive scoring, so overlapping
-            // attempts never share a timestamp the way the p2c lag attribution does
-            long beginTime = System.currentTimeMillis();
-            response = response.doFinally(signalType -> adaptiveFeedback(upstream, exchange, beginTime, signalType));
         }
         if (Objects.nonNull(attemptOwner)) {
             // the owner names whichever attempt is serving; failover moves it, and this terminal
-            // release runs when the response body is done, errors or is cancelled (#8158)
-            response = response.doFinally(signalType -> attemptOwner.releaseCurrent());
+            // release runs when the response body is done, errors or is cancelled (#8158).
+            // Capture the terminal error so adaptive releases skip feedback for local rejections.
+            final AtomicReference<Throwable> terminalError = new AtomicReference<>();
+            response = response.doOnError(terminalError::set)
+                    .doFinally(signalType -> attemptOwner.releaseCurrent(signalType, terminalError.get()));
         }
         return probe ? response : circuitBreaker.trackOutcome(response, breakerKey,
                 () -> exchange.getAttribute(UpstreamCircuitBreaker.INITIAL_FAILOVER_LOCAL_REJECTION));
-    }
-
-    /**
-     * Pair the adaptive selection's in-flight reservation with the attempt outcome and
-     * feed the classified result into the adaptive scoring: a downstream cancellation
-     * says nothing about the upstream, a 4xx is neutral, a 5xx or a transport failure
-     * penalizes through the synthetic failure latency floor.
-     *
-     * @param upstream the upstream that served the attempt
-     * @param exchange the current server exchange
-     * @param beginTime the attempt's own start time
-     * @param signalType the completion signal
-     */
-    private void adaptiveFeedback(final Upstream upstream, final ServerWebExchange exchange,
-                                  final long beginTime, final SignalType signalType) {
-        upstream.getInflight().decrementAndGet();
-        if (SignalType.CANCEL.equals(signalType)) {
-            return;
-        }
-        AdaptiveOutcome outcome;
-        if (SignalType.ON_ERROR.equals(signalType)) {
-            outcome = AdaptiveOutcome.TRANSPORT_ERROR;
-        } else {
-            HttpStatusCode status = exchange.getResponse().getStatusCode();
-            if (Objects.isNull(status)) {
-                outcome = AdaptiveOutcome.SUCCESS;
-            } else if (status.is5xxServerError()) {
-                outcome = AdaptiveOutcome.SERVER_ERROR;
-            } else if (status.is4xxClientError()) {
-                outcome = AdaptiveOutcome.CLIENT_ERROR;
-            } else {
-                outcome = AdaptiveOutcome.SUCCESS;
-            }
-        }
-        AdaptiveLoadBalancer.feedback(upstream, System.currentTimeMillis() - beginTime, outcome);
     }
 
     /**
