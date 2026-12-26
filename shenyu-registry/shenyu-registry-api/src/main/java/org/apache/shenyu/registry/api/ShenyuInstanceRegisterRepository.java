@@ -57,6 +57,19 @@ public interface ShenyuInstanceRegisterRepository {
     }
 
     /**
+     * Select the instances for a caller that takes a missing instance for a removed one.
+     *
+     * <p>A registry that can return a part of the instances from {@link #selectInstances(String)} overrides this method
+     * and throws a {@code ShenyuException} when it could not read all of them.
+     *
+     * @param selectKey selectKey
+     * @return every registered instance, empty when none is registered
+     */
+    default List<InstanceEntity> selectCompleteInstances(final String selectKey) {
+        return selectInstances(selectKey);
+    }
+
+    /**
      * serviceExists.
      *
      * @param key key

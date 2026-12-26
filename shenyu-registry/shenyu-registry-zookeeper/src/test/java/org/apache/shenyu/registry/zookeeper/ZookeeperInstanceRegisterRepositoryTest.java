@@ -54,6 +54,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -304,6 +305,58 @@ public final class ZookeeperInstanceRegisterRepositoryTest {
             assertEquals("http://10.0.0.1:8080", instances.get(0).getUri().toString());
             assertEquals("http://10.0.0.2:9091", instances.get(1).getUri().toString());
             repository.close();
+        }
+    }
+
+    @Test
+    public void testSelectInstancesReportsFailedRead() {
+        assertThrows(ShenyuException.class, () -> selectInstancesFailingWith(new KeeperException.ConnectionLossException()));
+    }
+
+    @Test
+    public void testSelectInstancesOfMissingPathIsEmpty() {
+        assertTrue(selectInstancesFailingWith(new KeeperException.NoNodeException()).isEmpty());
+    }
+
+    private List<InstanceEntity> selectInstancesFailingWith(final KeeperException failure) {
+        final Listenable listenable = mock(Listenable.class);
+        try (MockedConstruction<ZookeeperClient> construction = mockConstruction(ZookeeperClient.class, (mock, context) -> {
+            final CuratorFramework curatorFramework = mock(CuratorFramework.class);
+            when(mock.getClient()).thenReturn(curatorFramework);
+            when(curatorFramework.getConnectionStateListenable()).thenReturn(listenable);
+            when(mock.subscribeChildrenChanges(anyString(), any(CuratorWatcher.class))).thenThrow(new ShenyuException(failure));
+        })) {
+            final ZookeeperInstanceRegisterRepository repository = new ZookeeperInstanceRegisterRepository();
+            repository.init(new RegisterConfig());
+            assertEquals(1, construction.constructed().size());
+            return repository.selectInstances("app");
+        }
+    }
+
+    @Test
+    public void testSelectCompleteInstancesRejectsPartialSnapshot() {
+        final String healthy = GsonUtils.getInstance().toJson(InstanceEntity.builder().appName("app").host("10.0.0.1").port(8080).build());
+        final String recovered = GsonUtils.getInstance().toJson(InstanceEntity.builder().appName("app").host("10.0.0.2").port(8081).build());
+        final Listenable listenable = mock(Listenable.class);
+        try (MockedConstruction<ZookeeperClient> construction = mockConstruction(ZookeeperClient.class, (mock, context) -> {
+            final CuratorFramework curatorFramework = mock(CuratorFramework.class);
+            when(mock.getClient()).thenReturn(curatorFramework);
+            when(curatorFramework.getConnectionStateListenable()).thenReturn(listenable);
+            when(mock.subscribeChildrenChanges(anyString(), any(CuratorWatcher.class))).thenReturn(Arrays.asList("healthy", "transient"));
+            final String parent = InstancePathConstants.buildInstanceParentPath("app");
+            when(mock.get(parent + "/healthy")).thenReturn(healthy);
+            when(mock.get(parent + "/transient"))
+                    .thenThrow(new ShenyuException(new KeeperException.OperationTimeoutException()))
+                    .thenThrow(new ShenyuException(new KeeperException.OperationTimeoutException()))
+                    .thenReturn(recovered);
+        })) {
+            final ZookeeperInstanceRegisterRepository repository = new ZookeeperInstanceRegisterRepository();
+            repository.init(new RegisterConfig());
+            assertEquals(1, construction.constructed().size());
+
+            assertEquals(1, repository.selectInstances("app").size());
+            assertThrows(ShenyuException.class, () -> repository.selectCompleteInstances("app"));
+            assertEquals(2, repository.selectCompleteInstances("app").size());
         }
     }
 
