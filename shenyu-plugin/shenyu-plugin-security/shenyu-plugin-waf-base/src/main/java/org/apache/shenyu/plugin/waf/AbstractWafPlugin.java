@@ -43,7 +43,9 @@ import reactor.core.publisher.Mono;
 import java.util.Objects;
 
 /**
- * use waf plugin we can control some access.
+ * Base class of the WAF plugin and the post-WAF checks.
+ * A request that matches a WAF rule is rejected with the configured status code, a request
+ * without a matching rule is rejected in the mix model and passed through in the black model.
  */
 public abstract class AbstractWafPlugin extends AbstractShenyuPlugin {
 
@@ -84,6 +86,11 @@ public abstract class AbstractWafPlugin extends AbstractShenyuPlugin {
         return doExecute(exchange, chain, null, null);
     }
 
+    /**
+     * Match the {@code waf} plugin data, so the post-WAF checks share the WAF configuration.
+     *
+     * @return the plugin name used to look up plugin data, selectors and rules
+     */
     @Override
     protected final String matchPluginName() {
         return PluginEnum.WAF.getName();

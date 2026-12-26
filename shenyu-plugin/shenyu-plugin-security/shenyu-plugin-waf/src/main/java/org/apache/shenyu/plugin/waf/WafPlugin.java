@@ -20,7 +20,7 @@ package org.apache.shenyu.plugin.waf;
 import org.apache.shenyu.common.enums.PluginEnum;
 
 /**
- * use waf plugin we can control some access.
+ * The WAF plugin, which controls the access with the WAF selectors and rules.
  */
 public class WafPlugin extends AbstractWafPlugin {
 

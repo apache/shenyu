@@ -38,12 +38,13 @@ Plugins without any enabled anchor target MUST retain the existing ordering by e
 
 ### Requirement: Runtime sorting inserts anchored plugins by enabled targets
 
-When sorting enabled plugins, each plugin's non-blank target names MUST first be resolved against
-the enabled plugin list; targets that are not enabled MUST be ignored. Plugins with at least one
-enabled target MUST be separated from normally sorted plugins, sorted by `getOrder()`, and inserted
-after all of their enabled `sortAfter()` targets or before all of their enabled `sortBefore()`
-targets. Anchored plugins targeting the same plugin MUST keep their relative `getOrder()` order.
-Plugins with no enabled target MUST follow normal ordering by effective sort and `getOrder()`.
+The runtime sorting is done by `ShenyuPluginCatalog#sortPlugins`, when the enabled plugins are
+sorted. Each plugin's non-blank target names MUST first be resolved against the enabled plugin
+list; targets that are not enabled MUST be ignored. Plugins with at least one enabled target MUST
+be separated from normally sorted plugins, sorted by `getOrder()`, and inserted after all of their
+enabled `sortAfter()` targets or before all of their enabled `sortBefore()` targets. Anchored
+plugins targeting the same plugin MUST keep their relative `getOrder()` order. Plugins with no
+enabled target MUST follow normal ordering by effective sort and `getOrder()`.
 
 Missing targets MUST NOT cause sorting to fail. Sorting MUST also remain safe when a target is
 itself anchored or when anchors form a cycle.

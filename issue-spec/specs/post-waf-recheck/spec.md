@@ -13,7 +13,7 @@ redispatches the mutated request. Root-path redirect handling reuses the redirec
 
 ## Requirements
 
-### Requirement: Re-check rewritten requests with existing WAF configuration
+### Requirement: Re-check rewritten requests and root-path redirects with existing WAF configuration
 
 When the exchange has a context attribute and a rewritten raw path is available
 (`REWRITE_URI` or `REWRITE_CONTEXT_PATH` is present and non-blank), the gateway MUST run
@@ -165,21 +165,21 @@ chain unchanged.
 - **WHEN** `redirectDispatcher` runs without a stashed handle, or with a blank or non-root URI
 - **THEN** it does not dispatch a mutated request and invokes the successor plugin chain
 
-### Requirement: Response cache ordering recognizes the post-rewrite check
+### Requirement: Response cache ordering recognizes the post-WAF checks
 
-The post-rewrite WAF plugin MUST be recognized as a WAF/security plugin by response-cache
-ordering alongside the normal WAF plugin. It MUST participate in the same cache safety
-ordering and uncrossable-plugin safeguards as `waf`, so cache placement does not run ahead
-of the post-rewrite security check when cache reordering is permitted.
+The post-rewrite and post-redirect WAF plugins MUST be recognized as WAF/security plugins by
+response-cache ordering alongside the normal WAF plugin. They MUST participate in the same cache
+safety ordering and uncrossable-plugin safeguards as `waf`, so cache placement does not run ahead
+of a post-WAF security check when cache reordering is permitted.
 
-#### Scenario: Cache would run before the post-rewrite check
+#### Scenario: Cache would run before a post-WAF check
 
-- **WHEN** response cache and the post-rewrite WAF check are both enabled, cache appears before it, and no uncrossable plugin prevents reordering
+- **WHEN** response cache and a post-WAF check are both enabled, cache appears before it, and no uncrossable plugin prevents reordering
 - **THEN** the catalog moves cache after the last recognized security plugin, matching the existing handling of the normal WAF plugin
 
 #### Scenario: Uncrossable plugin prevents cache reordering
 
-- **WHEN** an uncrossable plugin lies between response cache and the post-rewrite WAF check
+- **WHEN** an uncrossable plugin lies between response cache and a post-WAF check
 - **THEN** existing cache safety rules leave the order unchanged and emit the existing bypass warning instead of crossing that plugin
 
 ## Out of scope

@@ -35,7 +35,8 @@ public final class ResponseCachePolicy {
     private static final Set<String> AUTHENTICATION_PLUGINS = Set.of(PluginEnum.SIGN.getName(), PluginEnum.JWT.getName(),
             PluginEnum.OAUTH2.getName(), PluginEnum.CASDOOR.getName(), PluginEnum.KEY_AUTH.getName(), PluginEnum.BASIC_AUTH.getName());
 
-    private static final Set<String> WAF_PLUGINS = Set.of(PluginEnum.WAF.getName(), PluginEnum.POST_REWRITE_WAF.getName());
+    // the WAF plugin and the post-WAF checks reject the request, so cache may not run ahead of them
+    private static final Set<String> WAF_PLUGINS = Set.of(PluginEnum.WAF.getName(), PluginEnum.POST_REWRITE_WAF.getName(), PluginEnum.POST_REDIRECT_WAF.getName());
 
     // redirect only responds for a matched rule and passes other requests through, so cache may cross it
     private static final Set<String> RESPONSE_PLUGINS = Set.of(PluginEnum.NETTY_HTTP_CLIENT.getName(), PluginEnum.WEB_CLIENT.getName(),

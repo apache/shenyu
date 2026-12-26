@@ -40,12 +40,18 @@ public class RedirectDispatcherPlugin implements ShenyuPlugin {
 
     private final DispatcherHandler dispatcherHandler;
 
+    /**
+     * Create the redirect dispatcher plugin.
+     *
+     * @param dispatcherHandler the handler that dispatches the mutated request
+     */
     public RedirectDispatcherPlugin(final DispatcherHandler dispatcherHandler) {
         this.dispatcherHandler = dispatcherHandler;
     }
 
     @Override
     public Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
+        // the handle is consumed here, the post-redirect WAF check only reads it.
         RedirectHandle redirectHandle = (RedirectHandle) exchange.getAttributes().remove(Constants.REDIRECT_HANDLE);
         if (Objects.isNull(redirectHandle)) {
             return chain.execute(exchange);

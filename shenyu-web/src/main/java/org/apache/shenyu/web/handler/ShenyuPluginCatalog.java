@@ -475,6 +475,13 @@ public final class ShenyuPluginCatalog {
         }
     }
 
+    /**
+     * Sort the enabled plugins, the plugins with an enabled anchor target are inserted next to
+     * their targets, the others keep their configured sort order.
+     *
+     * @param list the enabled plugins
+     * @return the sorted plugins
+     */
     private List<ShenyuPlugin> sortPlugins(final List<ShenyuPlugin> list) {
         Set<String> enabledNames = list.stream()
                 .map(ShenyuPlugin::named)
@@ -496,9 +503,12 @@ public final class ShenyuPluginCatalog {
         anchored.sort(Comparator.comparingInt(ShenyuPlugin::getOrder));
         List<ShenyuPlugin> pending = new ArrayList<>(anchored);
         boolean inserted = true;
+        // insert the anchored plugins whose targets are already sorted, and repeat for the targets
+        // that are anchored themselves
         while (!pending.isEmpty() && inserted) {
             inserted = insertAnchored(sorted, pending, enabledNames);
         }
+        // an anchor that cannot be resolved, for example a cycle, falls back to the end of the order
         sorted.addAll(pending);
         List<ShenyuPlugin> ordered = orderResponseCache(sorted);
         verifyAnchors(ordered, enabledNames);
@@ -555,6 +565,7 @@ public final class ShenyuPluginCatalog {
     private void insertAfterAnchors(final List<ShenyuPlugin> sorted, final ShenyuPlugin plugin,
                                     final Set<String> afterTargets, final Set<String> beforeTargets) {
         int insertIndex = maxTargetIndex(sorted, afterTargets) + 1;
+        // keep the plugins anchored to the same target in their getOrder() order
         while (insertIndex < sorted.size()) {
             ShenyuPlugin candidate = sorted.get(insertIndex);
             if (beforeTargets.contains(candidate.named())
@@ -609,6 +620,12 @@ public final class ShenyuPluginCatalog {
                 .collect(Collectors.toSet());
     }
 
+    /**
+     * A plugin that declares both anchors must satisfy all of them, otherwise the sort fails.
+     *
+     * @param sorted the sorted plugins
+     * @param enabledNames the enabled plugin names
+     */
     private void verifyAnchors(final List<ShenyuPlugin> sorted, final Set<String> enabledNames) {
         for (ShenyuPlugin plugin : sorted) {
             Set<String> afterTargets = enabledTargets(plugin.sortAfter(), enabledNames);

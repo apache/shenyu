@@ -121,14 +121,14 @@ public enum PluginEnum {
     REWRITE(90, 0, "rewrite"),
 
     /**
-     * Post WAF plugin enum.
-     * Re-checks the rewritten URI against WAF rules after {@link #REWRITE} and {@link #REDIRECT} as the
-     * unified fallback after both, and reuses the WAF plugin's data, selectors and rules.
+     * Post rewrite WAF plugin enum.
+     * Re-checks the rewritten URI against the WAF rules after {@link #REWRITE}, and reuses the WAF
+     * plugin's data, selectors and rules.
      * It is not configured or persisted separately and only executes when a rewritten raw path is
-     * available or the redirect plugin has stashed a root-path redirect handle.
-     * The code is only the default order; at runtime it follows the current sort of both
-     * {@link #REWRITE} and {@link #REDIRECT} through {@code ShenyuPlugin#sortAfter()}, and runs
-     * before {@link #REQUEST} through {@code ShenyuPlugin#sortBefore()}.
+     * available.
+     * The code is only the default order; at runtime it follows the current sort of
+     * {@link #REWRITE} through {@code ShenyuPlugin#sortAfter()}, and runs before
+     * {@link #REQUEST} through {@code ShenyuPlugin#sortBefore()}.
      */
     POST_REWRITE_WAF(REWRITE.code + 1, 0, "postRewriteWaf"),
 
@@ -147,6 +147,16 @@ public enum PluginEnum {
      */
     REDIRECT(110, 0, "redirect"),
 
+    /**
+     * Post redirect WAF plugin enum.
+     * Re-checks the root-path redirect target against the WAF rules after {@link #REDIRECT}, and
+     * reuses the WAF plugin's data, selectors and rules.
+     * It is not configured or persisted separately and only executes when the redirect plugin
+     * stashed a root-path redirect handle.
+     * The code is only the default order; at runtime it follows the current sort of
+     * {@link #REDIRECT} through {@code ShenyuPlugin#sortAfter()}, and runs before
+     * {@link #REDIRECT_DISPATCHER} through {@code ShenyuPlugin#sortBefore()}.
+     */
     POST_REDIRECT_WAF(REDIRECT.code + 1, 0, "postRedirectWaf"),
 
     /**

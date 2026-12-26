@@ -63,6 +63,7 @@ public class RedirectPlugin extends AbstractShenyuPlugin {
             return chain.execute(exchange);
         }
         if (redirectHandle.getRedirectURI().startsWith(Constants.URI_ROOT_PATH_PREFIX)) {
+            // a root-path redirect is redispatched later, so keep the handle in the exchange.
             exchange.getAttributes().put(Constants.REDIRECT_HANDLE, redirectHandle);
             return chain.execute(exchange);
         }

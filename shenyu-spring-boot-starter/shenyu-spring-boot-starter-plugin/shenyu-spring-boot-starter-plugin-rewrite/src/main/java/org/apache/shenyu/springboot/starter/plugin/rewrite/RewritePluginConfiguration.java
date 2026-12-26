@@ -43,6 +43,11 @@ public class RewritePluginConfiguration {
         return new RewritePlugin();
     }
 
+    /**
+     * Post rewrite waf plugin.
+     *
+     * @return the shenyu plugin
+     */
     @Bean
     public ShenyuPlugin postRewriteWafPlugin() {
         return new PostRewriteWafPlugin();

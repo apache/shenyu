@@ -45,6 +45,11 @@ public class RedirectPluginConfiguration {
         return new RedirectPlugin();
     }
 
+    /**
+     * Post redirect waf plugin.
+     *
+     * @return the shenyu plugin
+     */
     @Bean
     public ShenyuPlugin postRedirectWafPlugin() {
         return new PostRedirectWafPlugin();

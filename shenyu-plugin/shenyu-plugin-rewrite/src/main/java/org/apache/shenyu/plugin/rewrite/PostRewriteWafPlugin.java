@@ -27,17 +27,16 @@ import reactor.core.publisher.Mono;
 import java.util.Set;
 
 /**
- * Re-checks the effective request path with the WAF plugin's selectors and rules after both the
- * rewrite and redirect plugins run, acting as their unified fallback.
- * It executes when a rewritten raw path is available or the redirect plugin has stashed a
- * root-path redirect handle, is not configured separately, and follows the runtime sort of both
- * anchors via {@link #sortAfter()} while running before request via {@link #sortBefore()}.
+ * Re-checks the request with the WAF plugin's selectors and rules after the rewrite plugin
+ * changed the request path.
+ * It runs before the request plugin, is not configured separately, and reuses the WAF plugin's
+ * data, selectors and rules.
  */
 public class PostRewriteWafPlugin extends AbstractWafPlugin {
 
     @Override
     public Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
-        // re-check WAF only when the request was rewritten or a root-path redirect awaits redispatch.
+        // re-check WAF only when the request was rewritten.
         return RequestUrlUtils.hasRewrittenRawPath(exchange)
                 ? super.execute(exchange, chain) : chain.execute(exchange);
     }

@@ -65,10 +65,10 @@ The contract is written against the code as it exists today:
   normal order. When a plugin declares both a non-empty `sortAfter()` and `sortBefore()`, runtime
   sorting verifies that the plugin ends up after every `sortAfter` target and before every
   `sortBefore` target, and fails with an error when those constraints cannot be satisfied. This is
-  how internal plugins such as the post-rewrite WAF check stay after both rewrite and redirect as
-  their unified fallback when their configured sorts change, and how the internal root-redirect
-  handler runs after `redirect` when `redirect` stores a matched root-path handle in the
-  exchange.
+  how internal plugins such as the post-rewrite WAF check stay after `rewrite` and the
+  post-redirect WAF check stays after `redirect` when their configured sorts change, and how the
+  internal root-redirect handler runs after `redirect` when `redirect` stores a matched root-path
+  handle in the exchange.
 - Selector/rule matching and condition evaluation already exist in `shenyu-plugin-base`
   (`AbstractShenyuPlugin`, `condition/judge/PredicateJudge`, `condition/strategy/MatchStrategy`,
   `condition/data/ParameterData`) over `org.apache.shenyu.common.dto.ConditionData`.
