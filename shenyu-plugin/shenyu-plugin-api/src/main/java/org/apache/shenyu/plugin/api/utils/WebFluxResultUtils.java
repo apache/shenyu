@@ -18,6 +18,11 @@
 package org.apache.shenyu.plugin.api.utils;
 
 import org.apache.shenyu.common.utils.ObjectTypeUtils;
+import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.api.failure.GatewayFailure;
+import org.apache.shenyu.plugin.api.failure.GatewayFailureMapping;
+import org.apache.shenyu.plugin.api.failure.GatewayFailurePresentation;
 import org.apache.shenyu.plugin.api.exception.ResponsiveException;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
@@ -27,6 +32,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.InvalidMediaTypeException;
 import org.springframework.http.MediaType;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
@@ -43,6 +49,8 @@ import java.util.regex.Pattern;
  * The type Shenyu result utils.
  */
 public final class WebFluxResultUtils {
+
+    public static final String OUTPUT_STARTED_ATTRIBUTE = WebFluxResultUtils.class.getName() + ".outputStarted";
 
     /**
      * result utils log.
@@ -77,28 +85,33 @@ public final class WebFluxResultUtils {
         if (Objects.isNull(result)) {
             return Mono.empty();
         }
-        final ShenyuResult<?> shenyuResult = ShenyuResultWrap.shenyuResult();
-        Object resultData = shenyuResult.format(exchange, result);
-        if (inheritContentType && Objects.isNull(exchange.getResponse().getHeaders().getFirst(HttpHeaders.CONTENT_TYPE))) {
-            // basic data use text/plain
-            MediaType mediaType = MediaType.TEXT_PLAIN;
-            if (!ObjectTypeUtils.isBasicType(result)) {
-                mediaType = shenyuResult.contentType(exchange, resultData);
+        return Mono.defer(() -> {
+            if (exchange.getResponse().isCommitted() || !claim(exchange)) {
+                return Mono.error(new IllegalStateException("Response output already started"));
             }
-            exchange.getResponse().getHeaders().setContentType(mediaType);
+            return writeClaimedResult(exchange, () -> result, inheritContentType);
+        });
+    }
+
+    /**
+     * Writes a body rewritten by a response decorator that intercepted the claimed write.
+     * @param exchange the exchange whose write is already claimed
+     * @param result the rewritten result
+     * @return the response write
+     */
+    public static Mono<Void> rewrittenResult(final ServerWebExchange exchange, final Object result) {
+        if (Objects.isNull(result)) {
+            return Mono.empty();
         }
-        final Object responseData = shenyuResult.result(exchange, resultData);
-        Objects.requireNonNull(responseData);
-        final byte[] bytes;
-        try {
-            bytes = responseData instanceof byte[] ? (byte[]) responseData
-                    : encodeResponse(exchange.getResponse().getHeaders(), responseData.toString(), false);
-        } catch (CharacterCodingException ex) {
-            return Mono.error(ex);
-        }
-        return exchange.getResponse().writeWith(Mono.just(exchange.getResponse()
-                .bufferFactory().wrap(bytes))
-                .doOnNext(data -> exchange.getResponse().getHeaders().setContentLength(data.readableByteCount())));
+        return Mono.defer(() -> {
+            if (exchange.getResponse().isCommitted()) {
+                return Mono.error(new IllegalStateException("Response output already started"));
+            }
+            if (!exchange.getAttributes().containsKey(OUTPUT_STARTED_ATTRIBUTE) && !claim(exchange)) {
+                return Mono.error(new IllegalStateException("Response output already started"));
+            }
+            return writeClaimedResult(exchange, () -> result, true);
+        });
     }
 
     /**
@@ -111,12 +124,56 @@ public final class WebFluxResultUtils {
      * @return completion of the response write
      */
     public static Mono<Void> rewrittenResult(final ServerWebExchange exchange, final String body, final boolean inheritContentType) {
+        return Mono.defer(() -> {
+            if (exchange.getResponse().isCommitted()) {
+                return Mono.error(new IllegalStateException("Response output already started"));
+            }
+            if (!exchange.getAttributes().containsKey(OUTPUT_STARTED_ATTRIBUTE) && !claim(exchange)) {
+                return Mono.error(new IllegalStateException("Response output already started"));
+            }
+            return writeClaimedResult(exchange, () -> encodeResponse(exchange.getResponse().getHeaders(), body, true), inheritContentType);
+        });
+    }
+
+    private static Mono<Void> writeClaimedResult(final ServerWebExchange exchange, final BodySupplier factory, final boolean inheritContentType) {
+        final byte[] bytes;
         try {
-            byte[] bytes = encodeResponse(exchange.getResponse().getHeaders(), body, true);
-            return result(exchange, bytes, inheritContentType);
-        } catch (CharacterCodingException ex) {
-            return Mono.error(ex);
+            Object result = factory.get();
+            if (Objects.isNull(result)) {
+                return Mono.empty();
+            }
+            bytes = prepareBody(exchange, result, inheritContentType);
+        } catch (RuntimeException | CharacterCodingException exception) {
+            if (!exchange.getResponse().isCommitted()) {
+                exchange.getAttributes().remove(OUTPUT_STARTED_ATTRIBUTE, Boolean.TRUE);
+            }
+            return Mono.error(exception);
         }
+        // A write failure may follow partial output. Only preparation failures can release the claim.
+        return exchange.getResponse().writeWith(Mono.just(exchange.getResponse()
+                .bufferFactory().wrap(bytes))
+                .doOnNext(data -> exchange.getResponse().getHeaders().setContentLength(data.readableByteCount())));
+    }
+
+    private static boolean claim(final ServerWebExchange exchange) {
+        return Objects.isNull(exchange.getAttributes().putIfAbsent(OUTPUT_STARTED_ATTRIBUTE, Boolean.TRUE));
+    }
+
+    private static byte[] prepareBody(final ServerWebExchange exchange, final Object result, final boolean inheritContentType) throws CharacterCodingException {
+        final ShenyuResult<?> shenyuResult = ShenyuResultWrap.shenyuResult();
+        Object resultData = shenyuResult.format(exchange, result);
+        if (inheritContentType && Objects.isNull(exchange.getResponse().getHeaders().getFirst(HttpHeaders.CONTENT_TYPE))) {
+            // basic data use text/plain
+            MediaType mediaType = MediaType.TEXT_PLAIN;
+            if (!ObjectTypeUtils.isBasicType(result)) {
+                mediaType = shenyuResult.contentType(exchange, resultData);
+            }
+            exchange.getResponse().getHeaders().setContentType(mediaType);
+        }
+        final Object responseData = shenyuResult.result(exchange, resultData);
+        Objects.requireNonNull(responseData);
+        return responseData instanceof byte[] ? (byte[]) responseData
+                : encodeResponse(exchange.getResponse().getHeaders(), responseData.toString(), false);
     }
 
     private static byte[] encodeResponse(final HttpHeaders headers, final String body, final boolean rewritten) throws CharacterCodingException {
@@ -163,8 +220,8 @@ public final class WebFluxResultUtils {
      */
     public static Mono<Void> noSelectorResult(final String pluginName, final ServerWebExchange exchange) {
         LOG.error("can not match selector data: {} , path is {}", pluginName, exchange.getRequest().getURI().getRawPath());
-        Object error = ShenyuResultWrap.error(exchange, ShenyuResultEnum.SELECTOR_NOT_FOUND.getCode(), pluginName + ":" + ShenyuResultEnum.SELECTOR_NOT_FOUND.getMsg(), null);
-        return WebFluxResultUtils.result(exchange, error);
+        return failureResult(exchange, failure(exchange, GatewayFailure.Reason.SELECTOR_MISS, GatewayFailure.Stage.SELECTOR_MATCH, pluginName),
+                null, ShenyuResultEnum.SELECTOR_NOT_FOUND.getCode(), pluginName + ":" + ShenyuResultEnum.SELECTOR_NOT_FOUND.getMsg(), null);
     }
 
     /**
@@ -176,8 +233,56 @@ public final class WebFluxResultUtils {
      */
     public static Mono<Void> noRuleResult(final String pluginName, final ServerWebExchange exchange) {
         LOG.error("can not match rule data: {} , path is {}", pluginName, exchange.getRequest().getURI().getRawPath());
-        Object error = ShenyuResultWrap.error(exchange, ShenyuResultEnum.RULE_NOT_FOUND.getCode(), pluginName + ":" + ShenyuResultEnum.RULE_NOT_FOUND.getMsg(), null);
-        return WebFluxResultUtils.result(exchange, error);
+        return failureResult(exchange, failure(exchange, GatewayFailure.Reason.RULE_MISS, GatewayFailure.Stage.RULE_MATCH, pluginName),
+                null, ShenyuResultEnum.RULE_NOT_FOUND.getCode(), pluginName + ":" + ShenyuResultEnum.RULE_NOT_FOUND.getMsg(), null);
+    }
+
+    /**
+     * Construct HTTP-facing facts from an adopted local owner, never from request headers or payloads.
+     * @param exchange current response ownership
+     * @param reason explicit reason
+     * @param stage adopted owner
+     * @param plugin local plugin identity
+     * @return immutable classification
+     */
+    public static GatewayFailure failure(final ServerWebExchange exchange, final GatewayFailure.Reason reason,
+                                         final GatewayFailure.Stage stage, final String plugin) {
+        ShenyuContext context = exchange.getAttribute(Constants.CONTEXT);
+        GatewayFailure.Protocol protocol = Objects.isNull(context) ? GatewayFailure.Protocol.UNKNOWN
+                : "http".equals(context.getRpcType()) ? GatewayFailure.Protocol.HTTP : GatewayFailure.Protocol.HTTP_BRIDGE;
+        boolean started = exchange.getResponse().isCommitted() || exchange.getAttributes().containsKey(OUTPUT_STARTED_ATTRIBUTE);
+        return new GatewayFailure(reason, stage, protocol, started ? GatewayFailure.Output.STARTED_OR_COMMITTED : GatewayFailure.Output.BEFORE_ERROR_WRITE, plugin);
+    }
+
+    /**
+     * Claim the existing result writer once before applying a presentation. Internal causes never enter mapper facts.
+     * @param exchange error response
+     * @param facts body-free classification
+     * @param legacyStatus old status assignment, null preserves the historical unset status
+     * @param legacyCode old result code
+     * @param legacyMessage old public message, retained only for compatibility
+     * @param cause internal propagation when output already started, nullable for a direct rejection
+     * @return the existing error write, or original error after commitment/cancellation
+     */
+    public static Mono<Void> failureResult(final ServerWebExchange exchange, final GatewayFailure facts, final HttpStatusCode legacyStatus,
+                                           final int legacyCode, final String legacyMessage, final Throwable cause) {
+        return Mono.defer(() -> {
+            exchange.getAttributes().put(GatewayFailureMapping.FACTS_ATTRIBUTE, facts);
+            if (facts.reason() == GatewayFailure.Reason.CANCELLATION || exchange.getResponse().isCommitted() || !claim(exchange)) {
+                return Objects.isNull(cause) ? Mono.empty() : Mono.error(cause);
+            }
+            Optional<GatewayFailurePresentation> selected = GatewayFailureMapping.current().select(facts);
+            if (selected.isPresent()) {
+                var presentation = selected.get();
+                exchange.getResponse().setStatusCode(HttpStatusCode.valueOf(presentation.status()));
+                return presentation.emptyBody() ? exchange.getResponse().setComplete()
+                        : writeClaimedResult(exchange, () -> ShenyuResultWrap.error(exchange, presentation.code(), presentation.message(), null), true);
+            }
+            if (Objects.nonNull(legacyStatus)) {
+                exchange.getResponse().setStatusCode(legacyStatus);
+            }
+            return writeClaimedResult(exchange, () -> ShenyuResultWrap.error(exchange, legacyCode, legacyMessage, null), true);
+        });
     }
 
     /**
@@ -203,6 +308,12 @@ public final class WebFluxResultUtils {
     public static Mono<Void> failedResult(final int code, final String reason, final ServerWebExchange exchange) {
         Object error = ShenyuResultWrap.error(exchange, code, reason, null);
         return WebFluxResultUtils.result(exchange, error);
+    }
+
+    @FunctionalInterface
+    private interface BodySupplier {
+
+        Object get() throws CharacterCodingException;
     }
 
 }
