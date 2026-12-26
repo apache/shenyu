@@ -30,6 +30,7 @@ import org.apache.shenyu.client.core.register.registrar.ApiRegistrar;
 import org.apache.shenyu.client.core.register.registrar.MateDataApiRegistrarImpl;
 import org.apache.shenyu.client.core.register.registrar.UriApiRegistrarImplImpl;
 import org.apache.shenyu.register.client.api.ShenyuClientRegisterRepository;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -61,15 +62,15 @@ public class ClientRegisterConfiguration {
     /**
      * mate date register.
      *
-     * @param clientRegisterConfig primary client configuration
+     * @param clientRegisterConfig optional primary or unique client configuration
      * @param protocolConfigurations configurations supplied by the starters
      * @param processor            processor
      * @return register
      */
     @Bean
-    public MateDataApiRegistrarImpl mateDataApiRegistrarImpl(final ClientRegisterConfig clientRegisterConfig, final List<ClientRegisterConfig> protocolConfigurations,
+    public MateDataApiRegistrarImpl mateDataApiRegistrarImpl(final ObjectProvider<ClientRegisterConfig> clientRegisterConfig, final List<ClientRegisterConfig> protocolConfigurations,
                                                              final List<ApiRegisterProcessor> processor) {
-        final MateDataApiRegistrarImpl apiRegistrarImpl = new MateDataApiRegistrarImpl(clientRegisterConfig, protocolConfigurations);
+        final MateDataApiRegistrarImpl apiRegistrarImpl = new MateDataApiRegistrarImpl(clientRegisterConfig.getIfUnique(), protocolConfigurations);
         processor.forEach(apiRegistrarImpl::addApiProcessor);
         return apiRegistrarImpl;
     }
@@ -77,16 +78,16 @@ public class ClientRegisterConfiguration {
     /**
      * URI registrar for local instance membership.
      *
-     * @param clientRegisterConfig primary client registration configuration
+     * @param clientRegisterConfig optional primary or unique client registration configuration
      * @param protocolConfigurations available protocol configurations
      * @param processors registration processors
      * @return URI registrar
      */
     @Bean
     @Conditional(LocalDiscoveryCondition.class)
-    public UriApiRegistrarImplImpl uriApiRegistrar(final ClientRegisterConfig clientRegisterConfig, final List<ClientRegisterConfig> protocolConfigurations,
+    public UriApiRegistrarImplImpl uriApiRegistrar(final ObjectProvider<ClientRegisterConfig> clientRegisterConfig, final List<ClientRegisterConfig> protocolConfigurations,
                                                    final List<ApiRegisterProcessor> processors) {
-        UriApiRegistrarImplImpl registrar = new UriApiRegistrarImplImpl(clientRegisterConfig, protocolConfigurations);
+        UriApiRegistrarImplImpl registrar = new UriApiRegistrarImplImpl(clientRegisterConfig.getIfUnique(), protocolConfigurations);
         processors.forEach(registrar::addApiProcessor);
         return registrar;
     }
@@ -94,15 +95,15 @@ public class ClientRegisterConfiguration {
     /**
      * api doc register.
      *
-     * @param clientRegisterConfig primary client configuration
+     * @param clientRegisterConfig optional primary or unique client configuration
      * @param protocolConfigurations configurations supplied by the starters
      * @param processor            processor
      * @return register
      */
     @Bean
-    public ApiDocRegistrarImpl apiDocRegistrarImpl(final ClientRegisterConfig clientRegisterConfig, final List<ClientRegisterConfig> protocolConfigurations,
+    public ApiDocRegistrarImpl apiDocRegistrarImpl(final ObjectProvider<ClientRegisterConfig> clientRegisterConfig, final List<ClientRegisterConfig> protocolConfigurations,
                                                    final List<ApiRegisterProcessor> processor) {
-        final ApiDocRegistrarImpl apiRegistrarImpl = new ApiDocRegistrarImpl(clientRegisterConfig, protocolConfigurations);
+        final ApiDocRegistrarImpl apiRegistrarImpl = new ApiDocRegistrarImpl(clientRegisterConfig.getIfUnique(), protocolConfigurations);
         processor.forEach(apiRegistrarImpl::addApiProcessor);
         return apiRegistrarImpl;
     }

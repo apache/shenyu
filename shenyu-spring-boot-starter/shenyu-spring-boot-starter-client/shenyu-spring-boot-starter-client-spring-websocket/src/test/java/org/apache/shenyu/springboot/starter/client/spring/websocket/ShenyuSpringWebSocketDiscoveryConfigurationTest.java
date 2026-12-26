@@ -17,27 +17,34 @@
 
 package org.apache.shenyu.springboot.starter.client.spring.websocket;
 
+import org.apache.shenyu.client.core.disruptor.ShenyuClientRegisterEventPublisher;
 import org.apache.shenyu.client.core.register.ClientDiscoveryConfigRefreshedEventListener;
 import org.apache.shenyu.client.core.register.ClientRegisterConfig;
 import org.apache.shenyu.client.core.register.InstanceRegisterListener;
+import org.apache.shenyu.client.core.register.ShenyuClientRegisterRepositoryFactory;
 import org.apache.shenyu.client.spring.websocket.init.SpringWebSocketClientEventListener;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.register.client.http.HttpClientRegisterRepository;
 import org.apache.shenyu.register.common.config.ShenyuClientConfig;
 import org.apache.shenyu.register.common.config.ShenyuDiscoveryConfig;
 import org.apache.shenyu.register.common.dto.DiscoveryConfigRegisterDTO;
+import org.apache.shenyu.springboot.starter.client.common.config.ShenyuClientCommonBeanConfiguration;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedConstruction;
+import org.mockito.MockedStatic;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -50,6 +57,67 @@ class ShenyuSpringWebSocketDiscoveryConfigurationTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(ShenyuSpringWebSocketDiscoveryConfiguration.class))
             .withPropertyValues("shenyu.register.enabled=false");
+
+    @Test
+    void testMissingClientConfiguration() {
+        ShenyuClientConfig config = new ShenyuClientConfig();
+        config.setNamespace("tenant");
+        runner.withBean("springMvcClientRegisterConfig", ClientRegisterConfig.class, () -> client)
+                .withBean(ShenyuClientConfig.class, () -> config)
+                .withBean(ShenyuDiscoveryConfig.class, () -> discovery)
+                .withPropertyValues("shenyu.discovery.register=true", "shenyu.discovery.serverList=registry:8848")
+                .run(context -> assertThat(context).hasNotFailed()
+                        .doesNotHaveBean(ShenyuSpringWebSocketDiscoveryConfiguration.class)
+                        .doesNotHaveBean(InstanceRegisterListener.class)
+                        .doesNotHaveBean(ClientDiscoveryConfigRefreshedEventListener.class));
+    }
+
+    @Test
+    void testMissingEventListenerSkipsInstanceRegisterListener() {
+        final HttpClientRegisterRepository repository = mock(HttpClientRegisterRepository.class);
+        when(client.getContextPath()).thenReturn("/ws");
+        discovery.setType("nacos");
+        discovery.setServerList("registry:8848");
+        withDiscovery().withBean(HttpClientRegisterRepository.class, () -> repository)
+                .withPropertyValues("shenyu.discovery.serverList=registry:8848", "shenyu.discovery.register=true")
+                .run(context -> assertThat(context).hasNotFailed()
+                        .hasSingleBean(ClientDiscoveryConfigRefreshedEventListener.class)
+                        .doesNotHaveBean(InstanceRegisterListener.class));
+    }
+
+    @Test
+    void testActivatesWhenDiscoveryLoadedBeforeWebSocketClientAndCommonConfiguration() {
+        final HttpClientRegisterRepository repository = mock(HttpClientRegisterRepository.class);
+        try (MockedStatic<ShenyuClientRegisterRepositoryFactory> factory = mockStatic(ShenyuClientRegisterRepositoryFactory.class);
+                MockedStatic<ShenyuClientRegisterEventPublisher> publisher = mockStatic(ShenyuClientRegisterEventPublisher.class)) {
+            factory.when(() -> ShenyuClientRegisterRepositoryFactory.newInstance(any())).thenReturn(repository);
+            publisher.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(mock(ShenyuClientRegisterEventPublisher.class));
+            new ApplicationContextRunner()
+                    .withBean(HttpClientRegisterRepository.class, () -> repository, definition -> definition.setPrimary(true))
+                    .withConfiguration(AutoConfigurations.of(ConfigurationPropertiesAutoConfiguration.class,
+                            ShenyuSpringWebSocketDiscoveryConfiguration.class, ShenyuSpringWebSocketClientConfiguration.class,
+                            ShenyuClientCommonBeanConfiguration.class))
+                    .withPropertyValues(
+                            "shenyu.register.registerType=http",
+                            "shenyu.register.serverLists=http://localhost:9095",
+                            "shenyu.client.websocket.props[appName]=ws-app",
+                            "shenyu.client.websocket.props[contextPath]=/ws",
+                            "shenyu.client.websocket.props[host]=127.0.0.2",
+                            "shenyu.client.websocket.props[port]=8081",
+                            "shenyu.discovery.enable=true",
+                            "shenyu.discovery.type=nacos",
+                            "shenyu.discovery.serverList=registry:8848")
+                    .run(context -> {
+                        assertThat(context).hasNotFailed()
+                                .hasSingleBean(ShenyuSpringWebSocketDiscoveryConfiguration.class)
+                                .hasSingleBean(ClientDiscoveryConfigRefreshedEventListener.class);
+                        ArgumentCaptor<DiscoveryConfigRegisterDTO> captor = ArgumentCaptor.forClass(DiscoveryConfigRegisterDTO.class);
+                        verify(repository).doPersistDiscoveryConfig(captor.capture());
+                        assertThat(captor.getValue().getPluginName()).isEqualTo("websocket");
+                        assertThat(captor.getValue().getSelectorName()).isEqualTo("/ws");
+                    });
+        }
+    }
 
     @Test
     void testMissingDiscoveryConfiguration() {
