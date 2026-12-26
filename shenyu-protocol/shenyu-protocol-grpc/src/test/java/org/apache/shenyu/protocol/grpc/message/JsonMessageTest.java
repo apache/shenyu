@@ -32,10 +32,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -122,6 +124,23 @@ public class JsonMessageTest {
             descriptorMockedStatic.when(() -> Descriptors.FileDescriptor.buildFrom(any(), any(Descriptors.FileDescriptor[].class))).thenThrow(Descriptors.DescriptorValidationException.class);
             assertThrows(RuntimeException.class, JsonMessage::buildJsonMessage);
         }
+    }
+
+    @Test
+    public void testMethodDescriptorFollowsChangedMethodType() {
+        DynamicMessage message = JsonMessage.buildJsonMessage();
+        Map<MethodDescriptor.MethodType, MethodDescriptor<DynamicMessage, DynamicMessage>> descriptors = new EnumMap<>(MethodDescriptor.MethodType.class);
+        for (MethodDescriptor.MethodType type : List.of(MethodDescriptor.MethodType.UNARY, MethodDescriptor.MethodType.SERVER_STREAMING,
+                MethodDescriptor.MethodType.CLIENT_STREAMING, MethodDescriptor.MethodType.BIDI_STREAMING)) {
+            MethodDescriptor<DynamicMessage, DynamicMessage> descriptor = JsonMessage.createJsonMarshallerMethodDescriptor("changed.service", "list", type, message, message);
+            assertEquals(type, descriptor.getType());
+            assertEquals("changed.service" + GrpcConstants.GRPC_JSON_SERVICE + "/list", descriptor.getFullMethodName());
+            descriptors.put(type, descriptor);
+        }
+
+        // going back to an earlier type reuses its descriptor
+        descriptors.forEach((type, descriptor) -> assertSame(descriptor,
+                JsonMessage.createJsonMarshallerMethodDescriptor("changed.service", "list", type, message, message)));
     }
 
     @Test
