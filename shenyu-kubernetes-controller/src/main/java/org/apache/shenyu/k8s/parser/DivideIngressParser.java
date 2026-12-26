@@ -58,7 +58,6 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -105,19 +104,22 @@ public class DivideIngressParser implements K8sResourceParser<V1Ingress> {
 
             String namespace = Objects.requireNonNull(ingress.getMetadata()).getNamespace();
             List<DivideUpstream> defaultUpstreamList = parseDefaultService(defaultBackend, namespace, ingress.getMetadata().getAnnotations());
+            V1IngressServiceBackend defaultServiceBackend = IngressParserSupport.extractServiceBackend(defaultBackend);
 
             if (Objects.isNull(rules) || CollectionUtils.isEmpty(rules)) {
                 // if rules is null, defaultBackend become global default
-                if (Objects.nonNull(defaultBackend) && Objects.nonNull(defaultBackend.getService())) {
-                    IngressConfiguration defaultRouteConfig = getDefaultRouteConfig(defaultUpstreamList, ingress.getMetadata().getAnnotations());
-                    res.setGlobalDefaultBackend(Pair.of(Pair.of(namespace + "/" + ingress.getMetadata().getName(), defaultBackend.getService().getName()),
+                if (Objects.nonNull(defaultServiceBackend)) {
+                    IngressConfiguration defaultRouteConfig = getDefaultRouteConfig(
+                            defaultUpstreamList, ingress.getMetadata().getAnnotations(), defaultServiceBackend);
+                    res.setGlobalDefaultBackend(Pair.of(Pair.of(namespace + "/" + ingress.getMetadata().getName(), defaultServiceBackend.getName()),
                             defaultRouteConfig));
                 }
             } else {
                 // if rules is not null, defaultBackend is default in this ingress
+                DefaultBackend defaultTarget = new DefaultBackend(defaultUpstreamList, defaultServiceBackend);
                 List<IngressConfiguration> routeList = new ArrayList<>(rules.size());
                 for (V1IngressRule ingressRule : rules) {
-                    List<IngressConfiguration> routes = parseIngressRule(ingressRule, defaultUpstreamList,
+                    List<IngressConfiguration> routes = parseIngressRule(ingressRule, defaultTarget,
                             Objects.requireNonNull(ingress.getMetadata()).getNamespace(), ingress.getMetadata().getAnnotations());
                     routeList.addAll(routes);
                 }
@@ -191,87 +193,74 @@ public class DivideIngressParser implements K8sResourceParser<V1Ingress> {
     }
 
     private List<IngressConfiguration> parseIngressRule(final V1IngressRule ingressRule,
-                                                                final List<DivideUpstream> defaultUpstream,
-                                                                final String namespace,
-                                                                final Map<String, String> annotations) {
+                                                        final DefaultBackend defaultBackend,
+                                                        final String namespace,
+                                                        final Map<String, String> annotations) {
         List<IngressConfiguration> res = new ArrayList<>();
-
-        ConditionData hostCondition = null;
-        if (Objects.nonNull(ingressRule.getHost())) {
-            hostCondition = new ConditionData();
-            hostCondition.setParamType(ParamTypeEnum.DOMAIN.getName());
-            hostCondition.setOperator(OperatorEnum.EQ.getAlias());
-            hostCondition.setParamValue(ingressRule.getHost());
+        ConditionData hostCondition = IngressParserSupport.buildHostCondition(ingressRule.getHost());
+        if (Objects.isNull(ingressRule.getHttp()) || Objects.isNull(ingressRule.getHttp().getPaths())) {
+            return res;
         }
-        if (Objects.nonNull(ingressRule.getHttp())) {
-            List<V1HTTPIngressPath> paths = ingressRule.getHttp().getPaths();
-            if (Objects.nonNull(paths)) {
-                for (V1HTTPIngressPath path : paths) {
-                    String pathPath = path.getPath();
-                    if (Objects.isNull(pathPath)) {
-                        continue;
-                    }
-
-                    OperatorEnum operator;
-                    if ("ImplementationSpecific".equals(path.getPathType())) {
-                        operator = OperatorEnum.MATCH;
-                    } else if ("Prefix".equals(path.getPathType())) {
-                        operator = OperatorEnum.STARTS_WITH;
-                    } else if ("Exact".equals(path.getPathType())) {
-                        operator = OperatorEnum.EQ;
-                    } else {
-                        LOG.info("Invalid path type, set it with match operator");
-                        operator = OperatorEnum.MATCH;
-                    }
-
-                    ConditionData pathCondition = new ConditionData();
-                    pathCondition.setOperator(operator.getAlias());
-                    pathCondition.setParamType(ParamTypeEnum.URI.getName());
-                    pathCondition.setParamValue(pathPath);
-                    List<ConditionData> conditionList = new ArrayList<>(2);
-                    if (Objects.nonNull(hostCondition)) {
-                        conditionList.add(hostCondition);
-                    }
-                    conditionList.add(pathCondition);
-
-                    SelectorData selectorData = SelectorData.builder()
-                            .pluginId(String.valueOf(PluginEnum.DIVIDE.getCode()))
-                            .pluginName(PluginEnum.DIVIDE.getName())
-                            .name(pathPath)
-                            .matchMode(MatchModeEnum.AND.getCode())
-                            .type(SelectorTypeEnum.CUSTOM_FLOW.getCode())
-                            .enabled(true)
-                            .logged(false)
-                            .continued(true)
-                            .conditionList(conditionList).build();
-                    List<DivideUpstream> upstreamList = parseUpstream(path.getBackend(), namespace, annotations);
-                    if (upstreamList.isEmpty()) {
-                        upstreamList = defaultUpstream;
-                    }
-                    selectorData.setHandle(GsonUtils.getInstance().toJson(upstreamList));
-
-                    DivideRuleHandle divideRuleHandle = new DivideRuleHandle();
-                    if (Objects.nonNull(annotations)) {
-                        divideRuleHandle.setLoadBalance(annotations.getOrDefault(IngressConstants.LOADBALANCER_ANNOTATION_KEY, LoadBalanceEnum.RANDOM.getName()));
-                        divideRuleHandle.setRetry(Integer.parseInt(annotations.getOrDefault(IngressConstants.RETRY_ANNOTATION_KEY, "3")));
-                        divideRuleHandle.setTimeout(Long.parseLong(annotations.getOrDefault(IngressConstants.TIMEOUT_ANNOTATION_KEY, "3000")));
-                        divideRuleHandle.setHeaderMaxSize(Long.parseLong(annotations.getOrDefault(IngressConstants.HEADER_MAX_SIZE_ANNOTATION_KEY, "10240")));
-                        divideRuleHandle.setRequestMaxSize(Long.parseLong(annotations.getOrDefault(IngressConstants.REQUEST_MAX_SIZE_ANNOTATION_KEY, "102400")));
-                    }
-                    RuleData ruleData = RuleData.builder()
-                            .name(pathPath)
-                            .pluginName(PluginEnum.DIVIDE.getName())
-                            .matchMode(MatchModeEnum.AND.getCode())
-                            .conditionDataList(conditionList)
-                            .handle(GsonUtils.getInstance().toJson(divideRuleHandle))
-                            .logged(false)
-                            .enabled(true).build();
-
-                    res.add(new IngressConfiguration(selectorData, Arrays.asList(ruleData), null));
-                }
+        for (V1HTTPIngressPath path : ingressRule.getHttp().getPaths()) {
+            IngressConfiguration config = parseIngressPath(path, hostCondition, defaultBackend, namespace, annotations);
+            if (Objects.nonNull(config)) {
+                res.add(config);
             }
         }
         return res;
+    }
+
+    private IngressConfiguration parseIngressPath(final V1HTTPIngressPath path,
+                                                  final ConditionData hostCondition,
+                                                  final DefaultBackend defaultBackend,
+                                                  final String namespace,
+                                                  final Map<String, String> annotations) {
+        String pathPath = path.getPath();
+        if (Objects.isNull(pathPath)) {
+            return null;
+        }
+        List<ConditionData> conditionList = IngressParserSupport.buildPathConditions(hostCondition, pathPath, path.getPathType(), LOG);
+        SelectorData selectorData = SelectorData.builder()
+                .pluginId(String.valueOf(PluginEnum.DIVIDE.getCode()))
+                .pluginName(PluginEnum.DIVIDE.getName())
+                .name(pathPath)
+                .matchMode(MatchModeEnum.AND.getCode())
+                .type(SelectorTypeEnum.CUSTOM_FLOW.getCode())
+                .enabled(true)
+                .logged(false)
+                .continued(true)
+                .conditionList(conditionList).build();
+        List<DivideUpstream> upstreamList = parseUpstream(path.getBackend(), namespace, annotations);
+        if (upstreamList.isEmpty() && !defaultBackend.upstreams().isEmpty()) {
+            upstreamList = defaultBackend.upstreams();
+        }
+        selectorData.setHandle(GsonUtils.getInstance().toJson(upstreamList));
+        RuleData ruleData = buildDivideRuleData(pathPath, conditionList, annotations);
+        // Preserve the path's own Service as primary owner even when falling back to defaultBackend
+        // upstreams so subsequent primary Endpoints updates self-heal the selector.
+        return IngressParserSupport.buildIngressConfiguration(
+                selectorData, ruleData, path.getBackend(), defaultBackend.serviceBackend());
+    }
+
+    private RuleData buildDivideRuleData(final String pathPath,
+                                         final List<ConditionData> conditionList,
+                                         final Map<String, String> annotations) {
+        DivideRuleHandle divideRuleHandle = new DivideRuleHandle();
+        if (Objects.nonNull(annotations)) {
+            divideRuleHandle.setLoadBalance(annotations.getOrDefault(IngressConstants.LOADBALANCER_ANNOTATION_KEY, LoadBalanceEnum.RANDOM.getName()));
+            divideRuleHandle.setRetry(Integer.parseInt(annotations.getOrDefault(IngressConstants.RETRY_ANNOTATION_KEY, "3")));
+            divideRuleHandle.setTimeout(Long.parseLong(annotations.getOrDefault(IngressConstants.TIMEOUT_ANNOTATION_KEY, "3000")));
+            divideRuleHandle.setHeaderMaxSize(Long.parseLong(annotations.getOrDefault(IngressConstants.HEADER_MAX_SIZE_ANNOTATION_KEY, "10240")));
+            divideRuleHandle.setRequestMaxSize(Long.parseLong(annotations.getOrDefault(IngressConstants.REQUEST_MAX_SIZE_ANNOTATION_KEY, "102400")));
+        }
+        return RuleData.builder()
+                .name(pathPath)
+                .pluginName(PluginEnum.DIVIDE.getName())
+                .matchMode(MatchModeEnum.AND.getCode())
+                .conditionDataList(conditionList)
+                .handle(GsonUtils.getInstance().toJson(divideRuleHandle))
+                .logged(false)
+                .enabled(true).build();
     }
 
     private String parsePort(final V1IngressServiceBackend service) {
@@ -333,7 +322,9 @@ public class DivideIngressParser implements K8sResourceParser<V1Ingress> {
         return upstreamList;
     }
 
-    private IngressConfiguration getDefaultRouteConfig(final List<DivideUpstream> divideUpstream, final Map<String, String> annotations) {
+    private IngressConfiguration getDefaultRouteConfig(final List<DivideUpstream> divideUpstream,
+                                                       final Map<String, String> annotations,
+                                                       final V1IngressServiceBackend defaultServiceBackend) {
         final ConditionData conditionData = new ConditionData();
         conditionData.setParamName("default");
         conditionData.setParamType(ParamTypeEnum.URI.getName());
@@ -373,6 +364,10 @@ public class DivideIngressParser implements K8sResourceParser<V1Ingress> {
                 .enabled(true)
                 .sort(Integer.MAX_VALUE).build();
 
-        return new IngressConfiguration(selectorData, Arrays.asList(ruleData), null);
+        return IngressParserSupport.buildDefaultIngressConfiguration(
+                selectorData, ruleData, defaultServiceBackend);
+    }
+
+    private record DefaultBackend(List<DivideUpstream> upstreams, V1IngressServiceBackend serviceBackend) {
     }
 }

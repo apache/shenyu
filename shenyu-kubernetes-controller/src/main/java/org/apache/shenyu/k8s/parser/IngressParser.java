@@ -170,4 +170,12 @@ public class IngressParser implements K8sResourceListParser<V1Ingress> {
     public Lister<V1Endpoints> getEndpointsLister() {
         return endpointsLister;
     }
+
+    /**
+     * get serviceLister.
+     * @return serviceLister
+     */
+    public Lister<V1Service> getServiceLister() {
+        return serviceLister;
+    }
 }

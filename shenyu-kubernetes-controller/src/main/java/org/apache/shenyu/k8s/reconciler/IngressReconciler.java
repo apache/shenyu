@@ -24,7 +24,6 @@ import io.kubernetes.client.informer.SharedIndexInformer;
 import io.kubernetes.client.informer.cache.Lister;
 import io.kubernetes.client.openapi.ApiClient;
 import io.kubernetes.client.openapi.apis.CoreV1Api;
-import io.kubernetes.client.openapi.models.CoreV1EndpointPort;
 import io.kubernetes.client.openapi.models.V1EndpointAddress;
 import io.kubernetes.client.openapi.models.V1EndpointSubset;
 import io.kubernetes.client.openapi.models.V1Endpoints;
@@ -54,12 +53,9 @@ import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
-import org.apache.shenyu.common.dto.convert.selector.DivideUpstream;
-import org.apache.shenyu.common.dto.convert.selector.WebSocketUpstream;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.PluginRoleEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
-import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.k8s.cache.IngressCache;
 import org.apache.shenyu.k8s.cache.IngressSecretCache;
@@ -68,7 +64,6 @@ import org.apache.shenyu.k8s.cache.ServiceIngressCache;
 import org.apache.shenyu.k8s.common.IngressBackendPort;
 import org.apache.shenyu.k8s.common.IngressConfiguration;
 import org.apache.shenyu.k8s.common.IngressConstants;
-import org.apache.shenyu.k8s.common.IngressUtils;
 import org.apache.shenyu.k8s.common.ServiceIngressRelation;
 import org.apache.shenyu.k8s.common.ShenyuMemoryConfig;
 import org.apache.shenyu.k8s.parser.IngressPluginDefinition;
@@ -467,15 +462,14 @@ public class IngressReconciler implements Reconciler {
     }
 
     /**
-     * Parse the backend services referenced by the ingress, mapped to the service port selected by the ingress.
+     * Parse the backend services referenced by the ingress, mapped to a fallback service port.
      *
      * <p>The result is keyed by service name, so when an ingress routes several paths to the same service
-     * with different service ports, only the port of the first path that references the service is kept.
-     * The relation cached for the ingress is therefore per service rather than per path, and an endpoint
-     * update rebuilds the upstream handle of that single port for every selector of the ingress.
+     * with different service ports, only the first path's port is kept here as a fallback; per-selector
+     * endpoint updates resolve each selector's own port from {@link IngressSelectorCache}.
      *
      * @param ingress ingress resource
-     * @return the backend service names mapped to the service port selected by the ingress
+     * @return the backend service names mapped to a fallback service port
      */
     private Map<String, IngressBackendPort> parseServiceFromIngress(final V1Ingress ingress) {
         Map<String, IngressBackendPort> res = new HashMap<>(4);
@@ -503,13 +497,24 @@ public class IngressReconciler implements Reconciler {
         if (Objects.isNull(ingress.getSpec().getRules())) {
             return res;
         }
+        // Always register spec.defaultBackend.service whenever an Ingress has rules:
+        // (1) any path whose primary Service starts empty or later loses endpoints can dynamically
+        //     fall back to defaultBackend, and
+        // (2) doDeleteConfigByIngress calls parseServiceFromIngress(oldIngress) to remove
+        //     ServiceIngressCache entries, so registration must depend solely on the Ingress spec
+        //     rather than transient Endpoints emptiness.
+        if (Objects.nonNull(defaultBackendService) && Objects.nonNull(defaultBackendService.getName())) {
+            res.putIfAbsent(defaultBackendService.getName(), IngressBackendPort.from(defaultBackendService.getPort()));
+        }
         for (V1IngressRule rule : ingress.getSpec().getRules()) {
             if (Objects.nonNull(rule.getHttp()) && Objects.nonNull(rule.getHttp().getPaths())) {
                 for (V1HTTPIngressPath path : rule.getHttp().getPaths()) {
-                    if (Objects.nonNull(path.getBackend()) && Objects.nonNull(path.getBackend().getService())) {
+                    if (Objects.nonNull(path.getBackend())
+                            && Objects.nonNull(path.getBackend().getService())
+                            && Objects.nonNull(path.getBackend().getService().getName())) {
                         V1IngressServiceBackend backendService = path.getBackend().getService();
                         res.putIfAbsent(backendService.getName(), IngressBackendPort.from(backendService.getPort()));
-                    } else if (Objects.nonNull(defaultBackendService)) {
+                    } else if (Objects.nonNull(defaultBackendService) && Objects.nonNull(defaultBackendService.getName())) {
                         res.putIfAbsent(defaultBackendService.getName(), IngressBackendPort.from(defaultBackendService.getPort()));
                     }
                 }
@@ -581,7 +586,8 @@ public class IngressReconciler implements Reconciler {
                 Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace(),
                 v1Ingress.getMetadata().getName(),
                 pluginName,
-                selectorData.getId()
+                selectorData.getId(),
+                toSelectorBackend(routeConfig, null)
         );
     }
 
@@ -624,7 +630,8 @@ public class IngressReconciler implements Reconciler {
                             Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace(),
                             v1Ingress.getMetadata().getName(),
                             pluginName,
-                            selectorData.getId()
+                            selectorData.getId(),
+                            toSelectorBackend(ingressConfiguration, configurationPair.getLeft().getRight())
                     );
                 }
             }
@@ -871,115 +878,47 @@ public class IngressReconciler implements Reconciler {
         if (serviceList.isEmpty()) {
             return;
         }
-        String namespace = Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace();
-        String ingressName = v1Ingress.getMetadata().getName();
+        List<SelectorData> totalSelectors = shenyuCacheRepository.findSelectorDataList(pluginName);
+        if (CollectionUtils.isEmpty(totalSelectors)) {
+            return;
+        }
         Lister<V1Endpoints> endpointsLister = ingressParser.getEndpointsLister();
         for (Map.Entry<String, IngressBackendPort> service : serviceList.entrySet()) {
-            String serviceName = service.getKey();
-            V1Endpoints v1Endpoints = endpointsLister.namespace(namespace).get(serviceName);
-            if (Objects.isNull(v1Endpoints)) {
-                LOG.info("Cannot find endpoints for service {}/{} when updating upstream", namespace, serviceName);
-                continue;
-            }
-            List<Pair<V1EndpointAddress, String>> addresses = endpointAddresses(v1Endpoints, service.getValue());
-            if (CollectionUtils.isEmpty(addresses)) {
-                continue;
-            }
-            String handle;
-            if (PluginEnum.WEB_SOCKET.getName().equals(pluginName)) {
-                handle = buildWebSocketUpstreamHandle(addresses);
-            } else {
-                handle = buildDivideUpstreamHandle(addresses, v1Ingress.getMetadata().getAnnotations());
-            }
-            List<String> selectorIdList = IngressSelectorCache.getInstance().get(namespace, ingressName, pluginName);
-            if (CollectionUtils.isEmpty(selectorIdList)) {
-                continue;
-            }
-            List<SelectorData> totalSelectors = shenyuCacheRepository.findSelectorDataList(pluginName);
-            if (CollectionUtils.isEmpty(totalSelectors)) {
-                continue;
-            }
-            for (SelectorData selectorData : totalSelectors) {
-                if (selectorIdList.contains(selectorData.getId())) {
-                    SelectorData newSelectorData = SelectorData.builder()
-                            .id(selectorData.getId())
-                            .pluginId(selectorData.getPluginId())
-                            .pluginName(selectorData.getPluginName())
-                            .name(selectorData.getName())
-                            .matchMode(selectorData.getMatchMode())
-                            .type(selectorData.getType())
-                            .sort(selectorData.getSort())
-                            .enabled(selectorData.getEnabled())
-                            .logged(selectorData.getLogged())
-                            .continued(selectorData.getContinued())
-                            .handle(handle)
-                            .conditionList(selectorData.getConditionList())
-                            .matchRestful(selectorData.getMatchRestful()).build();
-                    shenyuCacheRepository.saveOrUpdateSelectorData(newSelectorData);
-                    LOG.info("Updated upstream handle for selector {} of plugin {} from endpoints {}/{}",
-                            selectorData.getId(), pluginName, namespace, serviceName);
-                }
-            }
+            updateServiceSelectors(v1Ingress, pluginName, endpointsLister, service, totalSelectors);
         }
     }
 
-    private String buildWebSocketUpstreamHandle(final List<Pair<V1EndpointAddress, String>> addresses) {
-        List<WebSocketUpstream> res = new ArrayList<>();
-        addresses.forEach(pair -> res.add(WebSocketUpstream.builder()
-                .upstreamUrl(pair.getLeft().getIp() + ":" + pair.getRight())
-                .weight(100)
-                .protocol("ws://")
-                .warmup(0)
-                .status(true)
-                .host("")
-                .build()));
-        return GsonUtils.getInstance().toJson(res);
+    private void updateServiceSelectors(final V1Ingress v1Ingress,
+                                        final String pluginName,
+                                        final Lister<V1Endpoints> endpointsLister,
+                                        final Map.Entry<String, IngressBackendPort> service,
+                                        final List<SelectorData> totalSelectors) {
+        String namespace = Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace();
+        String ingressName = v1Ingress.getMetadata().getName();
+        String serviceName = service.getKey();
+        V1Endpoints v1Endpoints = endpointsLister.namespace(namespace).get(serviceName);
+        if (Objects.isNull(v1Endpoints)) {
+            LOG.info("Cannot find endpoints for service {}/{} when updating upstream", namespace, serviceName);
+            return;
+        }
+        IngressUpstreamSupport.RefreshContext context = new IngressUpstreamSupport.RefreshContext(
+                namespace, ingressName, pluginName, serviceName, v1Endpoints, v1Ingress,
+                endpointsLister, ingressParser.getServiceLister(), shenyuCacheRepository, LOG);
+        IngressUpstreamSupport.refreshIngressSelectors(context, totalSelectors);
     }
 
-    private String buildDivideUpstreamHandle(final List<Pair<V1EndpointAddress, String>> addresses, final Map<String, String> annotations) {
-        List<DivideUpstream> res = new ArrayList<>();
-        for (int i = 0; i < addresses.size(); i++) {
-            Pair<V1EndpointAddress, String> pair = addresses.get(i);
-            DivideUpstream upstream = new DivideUpstream();
-            upstream.setUpstreamUrl(pair.getLeft().getIp() + ":" + pair.getRight());
-            upstream.setWeight(100);
-            upstream.setProtocol(IngressUtils.getUpstreamProtocol(annotations, i, "http://"));
-            upstream.setWarmup(0);
-            upstream.setStatus(true);
-            upstream.setUpstreamHost("");
-            res.add(upstream);
+    private IngressSelectorCache.SelectorBackend toSelectorBackend(final IngressConfiguration routeConfig,
+                                                                     final String fallbackServiceName) {
+        String serviceName = Objects.nonNull(routeConfig.getBackendServiceName())
+                ? routeConfig.getBackendServiceName() : fallbackServiceName;
+        if (Objects.isNull(serviceName)) {
+            return null;
         }
-        return GsonUtils.getInstance().toJson(res);
-    }
-
-    private List<Pair<V1EndpointAddress, String>> endpointAddresses(final V1Endpoints v1Endpoints, final IngressBackendPort backendPort) {
-        List<Pair<V1EndpointAddress, String>> res = new ArrayList<>();
-        List<V1EndpointSubset> subsets = v1Endpoints.getSubsets();
-        if (CollectionUtils.isNotEmpty(subsets)) {
-            for (V1EndpointSubset subset : subsets) {
-                List<CoreV1EndpointPort> ports = subset.getPorts();
-                List<V1EndpointAddress> addresses = subset.getAddresses();
-                if (CollectionUtils.isEmpty(ports) || CollectionUtils.isEmpty(addresses)) {
-                    continue;
-                }
-                CoreV1EndpointPort endpointPort = IngressBackendPort.selectEndpointPort(ports, backendPort);
-                if (Objects.isNull(endpointPort)) {
-                    continue;
-                }
-                String port = endpointPort.getPort() > 0
-                        ? String.valueOf(endpointPort.getPort())
-                        : endpointPort.getName();
-                if (Objects.isNull(port)) {
-                    continue;
-                }
-                for (V1EndpointAddress address : addresses) {
-                    if (Objects.nonNull(address.getIp())) {
-                        res.add(Pair.of(address, port));
-                    }
-                }
-            }
-        }
-        return res;
+        return new IngressSelectorCache.SelectorBackend(
+                serviceName,
+                routeConfig.getBackendPort(),
+                routeConfig.getFallbackServiceName(),
+                routeConfig.getFallbackPort());
     }
 
     /**

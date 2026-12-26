@@ -17,9 +17,15 @@
 
 package org.apache.shenyu.k8s.common;
 
+import io.kubernetes.client.custom.IntOrString;
 import io.kubernetes.client.openapi.models.CoreV1EndpointPort;
+import io.kubernetes.client.openapi.models.V1Service;
 import io.kubernetes.client.openapi.models.V1ServiceBackendPort;
+import io.kubernetes.client.openapi.models.V1ServicePort;
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Objects;
@@ -29,6 +35,8 @@ import java.util.stream.Collectors;
  * The service port selected by an ingress backend, either a port name or a port number.
  */
 public final class IngressBackendPort {
+
+    private static final Logger LOG = LoggerFactory.getLogger(IngressBackendPort.class);
 
     private static final String TCP_PROTOCOL = "TCP";
 
@@ -61,6 +69,61 @@ public final class IngressBackendPort {
     }
 
     /**
+     * Resolve an ingress backend port through the referenced Kubernetes {@link V1Service} so
+     * numeric or named Service ports map to their configured {@code targetPort} (number or name).
+     * Falls back to {@link #from(V1ServiceBackendPort)} when the Service or matching port is absent.
+     *
+     * @param servicePort service port selected by the ingress backend, may be null
+     * @param service Kubernetes Service object, may be null
+     * @return the resolved backend port, or null if the backend does not select one
+     */
+    public static IngressBackendPort resolve(final V1ServiceBackendPort servicePort, final V1Service service) {
+        IngressBackendPort raw = from(servicePort);
+        if (Objects.isNull(raw) || Objects.isNull(service) || Objects.isNull(service.getSpec())
+                || CollectionUtils.isEmpty(service.getSpec().getPorts())) {
+            return raw;
+        }
+        V1ServicePort matched = findMatchingServicePort(service.getSpec().getPorts(), raw);
+        if (Objects.isNull(matched)) {
+            return raw;
+        }
+        return fromServicePort(matched);
+    }
+
+    private static V1ServicePort findMatchingServicePort(final List<V1ServicePort> servicePorts,
+                                                         final IngressBackendPort raw) {
+        for (V1ServicePort servicePort : servicePorts) {
+            if (Objects.nonNull(raw.number)) {
+                boolean isTcp = Objects.isNull(servicePort.getProtocol()) || TCP_PROTOCOL.equals(servicePort.getProtocol());
+                if (isTcp && raw.number.equals(servicePort.getPort())) {
+                    return servicePort;
+                }
+            } else if (Objects.nonNull(raw.name) && raw.name.equals(servicePort.getName())) {
+                return servicePort;
+            }
+        }
+        return null;
+    }
+
+    private static IngressBackendPort fromServicePort(final V1ServicePort servicePort) {
+        String spName = StringUtils.isNotBlank(servicePort.getName()) ? servicePort.getName().trim() : null;
+        IntOrString targetPort = servicePort.getTargetPort();
+        if (Objects.nonNull(targetPort)) {
+            if (targetPort.isInteger() && targetPort.getIntValue() > 0) {
+                return new IngressBackendPort(spName, targetPort.getIntValue());
+            }
+            if (!targetPort.isInteger() && StringUtils.isNotBlank(targetPort.getStrValue())) {
+                // Kubernetes sets EndpointPort.name to Service.spec.ports[].name (not targetPort name),
+                // so never alias targetPort names when the Service port itself is named.
+                return Objects.nonNull(spName)
+                        ? new IngressBackendPort(spName, null)
+                        : new IngressBackendPort(targetPort.getStrValue().trim(), null);
+            }
+        }
+        return new IngressBackendPort(spName, servicePort.getPort());
+    }
+
+    /**
      * Select the endpoint port that serves the service port, the first TCP port is used when no
      * endpoint port matches because a service may map the selected port to a different target port.
      *
@@ -81,6 +144,8 @@ public final class IngressBackendPort {
                     return tcpPort;
                 }
             }
+            LOG.warn("No TCP endpoint port matched backend port {}; falling back to first TCP endpoint port {}",
+                    backendPort, tcpPorts.get(0).getPort());
         }
         return tcpPorts.get(0);
     }
