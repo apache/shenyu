@@ -108,7 +108,9 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
         }
         String type = discoveryDO.getDiscoveryType();
         String props = discoveryDO.getProps();
-        Properties properties = GsonUtils.getGson().fromJson(props, Properties.class);
+        Properties properties = Optional.ofNullable(GsonUtils.getGson().fromJson(props, Properties.class)).orElseGet(Properties::new);
+        // fetchAll deletes the upstreams of the instances that a read does not return
+        properties.setProperty(RegisterConfig.FAIL_ON_INCOMPLETE_READ, Boolean.TRUE.toString());
         RegisterConfig discoveryConfig = new RegisterConfig();
         discoveryConfig.setRegisterType(type);
         discoveryConfig.setProps(properties);
@@ -196,8 +198,7 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
             final String key = buildProxySelectorKey(discoveryHandlerDTO.getListenerNode());
             final List<InstanceEntity> instanceEntities;
             try {
-                // the upstreams that are not returned here are deleted below
-                instanceEntities = shenyuDiscoveryService.selectCompleteInstances(key);
+                instanceEntities = shenyuDiscoveryService.selectInstances(key);
             } catch (ShenyuException e) {
                 LOG.error("shenyu discovery {} failed to read the instances of selector {}, keep the persisted upstreams",
                         discoveryId, proxySelectorDTO.getId(), e);

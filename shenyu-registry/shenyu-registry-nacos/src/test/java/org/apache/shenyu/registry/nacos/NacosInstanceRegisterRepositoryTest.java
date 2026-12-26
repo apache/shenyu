@@ -127,7 +127,6 @@ public final class NacosInstanceRegisterRepositoryTest {
         when(namingService.selectInstances("app", "group", true)).thenThrow(new NacosException(NacosException.SERVER_ERROR, "server is down"));
 
         assertThrows(ShenyuException.class, () -> repository.selectInstances("app"));
-        assertThrows(ShenyuException.class, () -> repository.selectCompleteInstances("app"));
     }
 
     @Test
@@ -135,7 +134,6 @@ public final class NacosInstanceRegisterRepositoryTest {
         when(namingService.selectInstances("app", "group", true)).thenReturn(Arrays.asList(newInstance("instance-1", "127.0.0.1"), newInstance("instance-2", "bad host")));
 
         assertThrows(ShenyuException.class, () -> repository.selectInstances("app"));
-        assertThrows(ShenyuException.class, () -> repository.selectCompleteInstances("app"));
     }
 
     @ParameterizedTest

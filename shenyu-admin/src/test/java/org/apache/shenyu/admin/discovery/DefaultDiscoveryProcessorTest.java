@@ -165,8 +165,10 @@ public class DefaultDiscoveryProcessorTest {
         secondDiscovery.setServerList("second:2181");
         defaultDiscoveryProcessor.createDiscovery(firstDiscovery);
         defaultDiscoveryProcessor.createDiscovery(secondDiscovery);
-        verify(first).init(new RegisterConfig("zookeeper", "first:2181", new Properties()));
-        verify(second).init(new RegisterConfig("zookeeper", "second:2181", new Properties()));
+        final Properties properties = new Properties();
+        properties.setProperty(RegisterConfig.FAIL_ON_INCOMPLETE_READ, "true");
+        verify(first).init(new RegisterConfig("zookeeper", "first:2181", properties));
+        verify(second).init(new RegisterConfig("zookeeper", "second:2181", properties));
         defaultDiscoveryProcessor.removeDiscovery(firstDiscovery);
         verify(first).close();
         defaultDiscoveryProcessor.removeDiscovery(secondDiscovery);
@@ -199,7 +201,7 @@ public class DefaultDiscoveryProcessorTest {
     @Test
     public void testFetchAllPublishesEmptyListAfterRemovingMissingUpstreams() {
         final DiscoveryUpstreamDO removed = DiscoveryUpstreamDO.builder().id("removed").url("10.0.0.2:8080").build();
-        when(shenyuDiscoveryService.selectCompleteInstances(anyString())).thenReturn(Collections.emptyList());
+        when(shenyuDiscoveryService.selectInstances(anyString())).thenReturn(Collections.emptyList());
         when(discoveryUpstreamMapper.selectByDiscoveryHandlerId("handler-id"))
                 .thenReturn(Collections.singletonList(removed), Collections.emptyList());
         final DiscoveryHandlerDTO handler = new DiscoveryHandlerDTO();
@@ -352,7 +354,7 @@ public class DefaultDiscoveryProcessorTest {
     @Test
     public void testFetchAllRetainsWatchIpAddressAndConfiguration() {
         final InstanceEntity selected = InstanceEntity.builder().appName("SHENYU-INSTANCES").host("10.0.0.1").port(8080).build();
-        when(shenyuDiscoveryService.selectCompleteInstances(anyString())).thenReturn(Collections.singletonList(selected));
+        when(shenyuDiscoveryService.selectInstances(anyString())).thenReturn(Collections.singletonList(selected));
         final DiscoveryUpstreamDO watched = DiscoveryUpstreamDO.builder().id("watch-row").discoveryHandlerId("handler-id")
                 .url("10.0.0.1:8080").protocol("https://").weight(20).props("{\"warmup\":\"30\",\"az\":\"east\"}")
                 .namespaceId("namespace-id").dateCreated(new Timestamp(123)).dateUpdated(new Timestamp(456)).build();
@@ -385,7 +387,7 @@ public class DefaultDiscoveryProcessorTest {
         final InstanceEntity retained = InstanceEntity.builder().host("10.0.0.1").port(8080).build();
         final InstanceEntity added = InstanceEntity.builder().host("10.0.0.3").port(8080).build();
         added.setWeight(12);
-        when(shenyuDiscoveryService.selectCompleteInstances(anyString())).thenReturn(List.of(retained, added));
+        when(shenyuDiscoveryService.selectInstances(anyString())).thenReturn(List.of(retained, added));
         final DiscoveryUpstreamDO existing = DiscoveryUpstreamDO.builder().id("retained").url("10.0.0.1:8080").status(1).build();
         final DiscoveryUpstreamDO removed = DiscoveryUpstreamDO.builder().id("removed").url("10.0.0.2:8080").build();
         final List<DiscoveryUpstreamDO> reconciled = new ArrayList<>(List.of(existing));
