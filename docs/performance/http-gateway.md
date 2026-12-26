@@ -66,6 +66,9 @@ bench=script/performance/http-gateway
 python3 -B -m unittest discover -s "$bench"
 python3 -B "$bench/benchmark.py" shadow --output "$work/shadow"
 python3 -B "$bench/benchmark.py" sync --output "$work/sync"
+python3 -B "$bench/benchmark.py" sync --pattern sustained --output "$work/sync-sustained"
+python3 -B "$bench/benchmark.py" sync --groups multi --output "$work/sync-multi"
+python3 -B "$bench/benchmark.py" sync --pattern sustained --groups multi --output "$work/sync-sustained-multi"
 ```
 
 The defaults use three rounds, reverse order on alternate rounds, 100
@@ -109,16 +112,30 @@ cost of large response comparisons.
 The two cases change only `shenyu.sync.http.cache-rebuild-window`, from
 0 ms to 10 ms. Two gateways subscribe to separate namespaces. Admin uses
 the same logical routes in each fresh database. After registration the
-driver warms both gateways and three rounds of writes. It replays the
-following fixed 24-second trace without adapting to response speed.
+driver warms both gateways and three rounds of writes. It replays a
+fixed 24-second trace without adapting to response speed, selectable with
+`--pattern {burst,sustained}` (default `burst`) and
+`--groups {rule,multi}` (default `rule`).
 
 - Business traffic uses one stable route in the first namespace.
-- Eight bursts, two seconds apart, each submit eight independent rule
-  updates. Four bursts use one namespace and four span both.
+- `--pattern burst` submits eight bursts, two seconds apart, each with
+  eight independent updates spaced 0.25 ms apart. `--pattern sustained`
+  submits the same 64 independent updates steadily every 250 ms from
+  second 1.25 through second 17.00, acting as a continuous sparse control
+  wider than the 10 ms window. In both patterns, the first 32 updates
+  stay in the first namespace and the remaining 32 span both namespaces.
+- `--groups rule` mutates eight Divide rules under `/bench` per
+  namespace and deletes the entire second rule group in one batch at
+  second 19. `--groups multi` interleaves 32 Divide rule updates and
+  32 Divide selector updates (`PUT /selector/{id}` across four dedicated
+  `/sel0`–`/sel3` selectors per namespace, each with a fixed child rule),
+  then deletes all selectors in the second namespace at second 19
+  (cascading all child rules so both groups become empty in that
+  namespace).
 - Each update gets a new path. The driver checks that it misses before the
   write and reaches the backend afterward. It also checks retirement of
-  the old path. At second 19 one batch deletes the entire second rule group.
-  All eight paths must disappear while the first namespace keeps routing.
+  the old path. After the second-19 batch delete, all eight second-namespace
+  paths must disappear while all eight first-namespace paths keep routing.
 - The first successful post-write probe measures observed visibility,
   including HTTP and scheduling time. Probes start at 5 ms, repeat at
   20 ms intervals and continue more sparsely through 1.5 s. The driver
@@ -127,10 +144,14 @@ following fixed 24-second trace without adapting to response speed.
   The window alone cannot bound the observed propagation delay.
 - PostgreSQL statement deltas are scoped to the Admin role and database.
   Data SQL includes SELECT, WITH, INSERT, UPDATE and DELETE. Transaction
-  commands and the observer's own queries are excluded. The rule-group
-  SELECT count is a proxy for rebuild work. Inspect `sql.csv` if mapper SQL
-  changes. The driver also verifies 64 rule updates, one batch deletion,
-  65 audit entries and the same trace hash across all runs.
+  commands and the observer's own queries are excluded. The namespace
+  `rule` (and, in `--groups multi`, `selector`) SELECT counts are proxies
+  for rebuild work; `result.json` reports both totals and per-group
+  breakdown. Inspect `sql.csv` if mapper SQL changes. For `--groups rule`,
+  the driver verifies 64 rule updates, one batch rule deletion and 65 audit
+  entries. For `--groups multi`, it verifies 32 rule updates, 32 selector
+  updates, one batch selector deletion, one cascaded rule deletion and
+  66 audit entries. Every round must share the same trace hash.
 
 ## Read the evidence
 
@@ -141,6 +162,8 @@ percentiles, JVM samples and shadow receipts or SQL and visibility rows.
 A 100 ms JDK sampler reports process CPU in cores, allocated heap bytes,
 collection time and peak sampled heap use. Heap use excludes native memory.
 The driver opens a new local connection per call and uses up to 64 workers.
-If the direct control or client cannot sustain the requested rate, reduce
-load or isolate the driver before interpreting latency. Compare individual
+On hosts with a smaller ephemeral port range or longer `TIME_WAIT` (such as
+Windows), pass `--cooldown` (for example `--cooldown 85`) to pause between
+cases so loopback sockets drain. If the direct control or client cannot sustain
+the requested rate, reduce load or isolate the driver before interpreting latency. Compare individual
 rounds and report variation. Do not infer peak capacity from a fixed-rate run.

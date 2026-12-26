@@ -47,17 +47,17 @@ def primary(port, path):
 def schedule(events, execute):
     """Submit calls at fixed offsets even if preceding calls are still running."""
     def timed(offset, event):
-        start = time.monotonic()
+        start = time.perf_counter()
         result = execute(event)
-        end = time.monotonic()
+        end = time.perf_counter()
         return dict(offset=offset, start=start - zero, end=end - zero, ms=(end - start) * 1000, **result)
 
     with ThreadPoolExecutor(max_workers=64) as pool:
         tasks = []
-        zero = time.monotonic() + 0.1
-        epoch = time.time() + zero - time.monotonic()
+        zero = time.perf_counter() + 0.1
+        epoch = time.time() + zero - time.perf_counter()
         for offset, event in events:
-            time.sleep(max(0, zero + offset - time.monotonic()))
+            time.sleep(max(0, zero + offset - time.perf_counter()))
             tasks.append(pool.submit(timed, offset, event))
         rows = [task.result() for task in tasks]
     return epoch, rows
