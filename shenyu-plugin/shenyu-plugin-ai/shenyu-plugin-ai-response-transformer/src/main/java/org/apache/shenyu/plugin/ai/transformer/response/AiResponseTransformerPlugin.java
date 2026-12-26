@@ -209,7 +209,7 @@ public class AiResponseTransformerPlugin extends AbstractShenyuPlugin {
             }
             final int bodyStart = skipOpeningFenceInfoLine(aiResponse, contentStart, closingFence);
             final String cleanedResponse = aiResponse.substring(bodyStart, closingFence).trim();
-            LOG.debug("Removed code block markers, cleaned response: {}", cleanedResponse);
+            LOG.debug("Removed code block markers, cleaned response length: {}", cleanedResponse.length());
             return cleanedResponse;
         }
 
@@ -310,7 +310,7 @@ public class AiResponseTransformerPlugin extends AbstractShenyuPlugin {
                     MAPPER.readTree(body);
                     return body;
                 } catch (Exception e) {
-                    LOG.warn("Body is not valid JSON: {}", body);
+                    LOG.warn("Body is not valid JSON, length: {}", body.length());
                     return null;
                 }
             }
@@ -438,7 +438,7 @@ public class AiResponseTransformerPlugin extends AbstractShenyuPlugin {
                             bos.write(buffer, 0, len);
                         }
                         promptResponseBody = bos.toString(StandardCharsets.UTF_8.name());
-                        LOG.debug("Decompressed response body: {}", promptResponseBody);
+                        LOG.debug("Decompressed response body length: {}", promptResponseBody.length());
                     } catch (Exception e) {
                         LOG.error("Failed to decompress gzip response", e);
                     }
@@ -463,7 +463,8 @@ public class AiResponseTransformerPlugin extends AbstractShenyuPlugin {
                             } catch (Exception e) {
                                 LOG.error("Failed to update message with response body", e);
                                 messageWithResponseBody = message.replace("\"body\":\"\"", "\"body\":\"" + finalPromptResponseBody.replace("\"", "\\\"") + "\"");
-                                LOG.info("Fallback message with response body: {}", messageWithResponseBody);
+                                LOG.info("Fallback message used after parse failure, prompt length: {}, response body length: {}",
+                                        messageWithResponseBody.length(), finalPromptResponseBody.length());
                             }
 
                             final String finalMessage = messageWithResponseBody;
@@ -511,7 +512,7 @@ public class AiResponseTransformerPlugin extends AbstractShenyuPlugin {
                 if (Objects.nonNull(newStatus)) {
                     this.setStatusCode(HttpStatus.valueOf(newStatus));
                 }
-                LOG.debug("Returning transformed response body: {}", newBody);
+                LOG.debug("Returning transformed response body, length: {}", newBody.length());
                 return WebFluxResultUtils.result(this.exchange, newBody.getBytes(StandardCharsets.UTF_8));
             }
             // the generated response has no usable body, so the original response (and its status) is kept
@@ -541,7 +542,7 @@ public class AiResponseTransformerPlugin extends AbstractShenyuPlugin {
             if (Objects.isNull(result)) {
                 LOG.warn("Could not extract body from AI response");
             } else {
-                LOG.debug("Successfully extracted body from AI response: {}", result);
+                LOG.debug("Successfully extracted body from AI response, length: {}", result.length());
             }
             return result;
         }
