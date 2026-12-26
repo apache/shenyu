@@ -46,7 +46,9 @@ import java.sql.Timestamp;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 
@@ -64,6 +66,11 @@ public class DiscoveryDataChangedEventSyncListener implements DataChangedEventLi
     private final DiscoveryUpstreamMapper discoveryUpstreamMapper;
 
     private final List<DiscoverySyncData> discoverySyncDataList;
+
+    /**
+     * The values of the instances that the watch reports at the moment, by url.
+     */
+    private final Map<String, String> watchedValues = new ConcurrentHashMap<>();
 
     private final String discoveryId;
 
@@ -104,11 +111,12 @@ public class DiscoveryDataChangedEventSyncListener implements DataChangedEventLi
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public void onChange(final DiscoveryDataChangedEvent event) {
+    public synchronized void onChange(final DiscoveryDataChangedEvent event) {
         DiscoveryDataChangedEvent.Event currentEvent = event.getEvent();
         if (DiscoveryDataChangedEvent.Event.IGNORED.equals(currentEvent)) {
             return;
         }
+        rememberValue(event);
         discoverySyncDataList.forEach(discoverySyncData -> {
             LOG.info("DiscoveryDataChangedEventSyncListener watch discoveryId {} discoveryHandlerId {} selectorId {} event {}", discoveryId,
                     discoverySyncData.getDiscoveryHandlerId(),
@@ -117,17 +125,37 @@ public class DiscoveryDataChangedEventSyncListener implements DataChangedEventLi
         });
     }
 
+    private void rememberValue(final DiscoveryDataChangedEvent event) {
+        keyValueParser.parseValue(event.getValue()).stream().map(DiscoveryUpstreamData::getUrl).filter(Objects::nonNull).forEach(url -> {
+            if (DiscoveryDataChangedEvent.Event.DELETED.equals(event.getEvent())) {
+                watchedValues.remove(url);
+            } else {
+                watchedValues.put(url, event.getValue());
+            }
+        });
+    }
+
     private void syncData0(final DiscoveryDataChangedEvent event, final DiscoverySyncData discoverySyncData, final DiscoveryDataChangedEvent.Event currentEvent) {
         final DiscoverySyncData syncData = buildProxySelectorData(discoverySyncData, event.getValue());
-        if (Objects.nonNull(registrationFencingGuard)) {
-            registrationFencingGuard.assertSelectorWriteAllowed(syncData.getSelectorId());
-        }
+        assertWriteAllowed(syncData.getSelectorId());
         final List<DiscoveryUpstreamData> upstreamDataList = syncData.getUpstreamDataList();
         if (CollectionUtils.isEmpty(upstreamDataList)) {
             LOG.warn("Discover EventSync proxySelectorData discoveryUpstreamList is empty syncData {}", syncData);
             return;
         }
         final String discoveryHandlerId = discoverySyncData.getDiscoveryHandlerId();
+        storeUpstreams(currentEvent, upstreamDataList, discoveryHandlerId);
+        // Registry events contain individual instances, but gateways consume a complete snapshot.
+        publishSnapshot(syncData, discoveryHandlerId);
+    }
+
+    private void assertWriteAllowed(final String selectorId) {
+        if (Objects.nonNull(registrationFencingGuard)) {
+            registrationFencingGuard.assertSelectorWriteAllowed(selectorId);
+        }
+    }
+
+    private void storeUpstreams(final DiscoveryDataChangedEvent.Event currentEvent, final List<DiscoveryUpstreamData> upstreamDataList, final String discoveryHandlerId) {
         switch (currentEvent) {
             case ADDED:
                 upstreamDataList.forEach(d -> {
@@ -164,7 +192,9 @@ public class DiscoveryDataChangedEventSyncListener implements DataChangedEventLi
             default:
                 throw new IllegalStateException("DiscoveryDataChangedEventSyncListener find IllegalState");
         }
-        // Registry events contain individual instances, but gateways consume a complete snapshot.
+    }
+
+    private void publishSnapshot(final DiscoverySyncData syncData, final String discoveryHandlerId) {
         syncData.setUpstreamDataList(discoveryUpstreamMapper.selectByDiscoveryHandlerId(discoveryHandlerId).stream()
                 .map(DiscoveryTransfer.INSTANCE::mapToData).collect(Collectors.toList()));
         if (TransactionSynchronizationManager.isActualTransactionActive()
@@ -217,12 +247,50 @@ public class DiscoveryDataChangedEventSyncListener implements DataChangedEventLi
     }
 
     @Override
-    public void addListener(final DiscoverySyncData discoverySyncData) {
+    public boolean addListener(final DiscoverySyncData discoverySyncData) {
         if (discoverySyncDataList.stream().noneMatch(data -> data.getSelectorId().equals(discoverySyncData.getSelectorId())
                 && data.getDiscoveryHandlerId().equals(discoverySyncData.getDiscoveryHandlerId()))) {
             discoverySyncDataList.add(discoverySyncData);
             LOG.info("[DiscoveryDataChangedEventSyncListener] add discoverySyncData {}", discoverySyncData);
+            return true;
         }
+        return false;
+    }
+
+    @Override
+    public Map<String, String> syncJoinedSelector(final DiscoverySyncData joined) {
+        assertWriteAllowed(joined.getSelectorId());
+        // Parse the watched values for this selector, the default protocol depends on its plugin.
+        final Map<String, String> replayed = Map.copyOf(watchedValues);
+        replayed.values().forEach(value -> storeUpstreams(DiscoveryDataChangedEvent.Event.ADDED,
+                buildProxySelectorData(joined, value).getUpstreamDataList(), joined.getDiscoveryHandlerId()));
+        publishSnapshot(buildProxySelectorData(joined, null), joined.getDiscoveryHandlerId());
+        return replayed;
+    }
+
+    @Override
+    public synchronized void reconcileJoinedSelector(final DiscoverySyncData joined, final Map<String, String> replayed) {
+        if (watchedValues.equals(replayed)) {
+            return;
+        }
+        assertWriteAllowed(joined.getSelectorId());
+        replayed.forEach((url, value) -> {
+            final String current = watchedValues.get(url);
+            if (Objects.isNull(current)) {
+                storeUpstreams(DiscoveryDataChangedEvent.Event.DELETED, buildProxySelectorData(joined, value).getUpstreamDataList(), joined.getDiscoveryHandlerId());
+            } else if (!current.equals(value)) {
+                storeUpstreams(DiscoveryDataChangedEvent.Event.UPDATED, buildProxySelectorData(joined, current).getUpstreamDataList(), joined.getDiscoveryHandlerId());
+            }
+        });
+        // An instance that was added meanwhile is stored, but it was not published together with the others.
+        publishSnapshot(buildProxySelectorData(joined, null), joined.getDiscoveryHandlerId());
+    }
+
+    @Override
+    public boolean removeListener(final String selectorId, final String discoveryHandlerId) {
+        discoverySyncDataList.removeIf(data -> Objects.equals(data.getSelectorId(), selectorId)
+                && Objects.equals(data.getDiscoveryHandlerId(), discoveryHandlerId));
+        return !discoverySyncDataList.isEmpty();
     }
 
     private String discoverySupportProtocol(final String pluginName) {

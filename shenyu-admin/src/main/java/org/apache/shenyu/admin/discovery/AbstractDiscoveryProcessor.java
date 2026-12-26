@@ -43,6 +43,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.ApplicationEventPublisherAware;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Timestamp;
 import java.util.ArrayList;
@@ -76,13 +81,15 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
 
     private final RegistrationFencingGuard registrationFencingGuard;
 
+    private final PlatformTransactionManager transactionManager;
+
     /**
      * DefaultDiscoveryProcessor.
      *
      * @param discoveryUpstreamMapper discoveryUpstreamMapper
      */
     public AbstractDiscoveryProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper) {
-        this(discoveryUpstreamMapper, null);
+        this(discoveryUpstreamMapper, null, null);
     }
 
     /**
@@ -90,13 +97,16 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
      *
      * @param discoveryUpstreamMapper discovery upstream mapper
      * @param registrationFencingGuard selector write guard
+     * @param transactionManager transaction manager
      */
     public AbstractDiscoveryProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper,
-                                      final RegistrationFencingGuard registrationFencingGuard) {
+                                      final RegistrationFencingGuard registrationFencingGuard,
+                                      final PlatformTransactionManager transactionManager) {
         this.discoveryUpstreamMapper = discoveryUpstreamMapper;
         this.registrationFencingGuard = registrationFencingGuard;
         this.discoveryServiceCache = new ConcurrentHashMap<>();
         this.dataChangedEventListenerCache = new ConcurrentHashMap<>();
+        this.transactionManager = transactionManager;
     }
 
     @Override
@@ -146,14 +156,18 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
         ShenyuInstanceRegisterRepository shenyuDiscoveryService = discoveryServiceCache.get(discoveryHandlerDTO.getDiscoveryId());
         String key = buildProxySelectorKey(discoveryHandlerDTO.getListenerNode());
         Optional.ofNullable(dataChangedEventListenerCache.get(discoveryHandlerDTO.getDiscoveryId())).ifPresent(cacheKey -> {
-            cacheKey.remove(key);
-            if (cacheKey.isEmpty()) {
-                // converge the map instead of leaving an empty tombstone set behind forever
-                dataChangedEventListenerCache.remove(discoveryHandlerDTO.getDiscoveryId());
+            DataChangedEventListener listener = getChangedEventListener(discoveryHandlerDTO.getDiscoveryId(), key);
+            // selectors with the same listener node share one watch, which ends with the last of them
+            if (Objects.isNull(listener) || !listener.removeListener(proxySelectorDTO.getId(), discoveryHandlerDTO.getId())) {
+                cacheKey.remove(key);
+                if (cacheKey.isEmpty()) {
+                    // converge the map instead of leaving an empty tombstone set behind forever
+                    dataChangedEventListenerCache.remove(discoveryHandlerDTO.getDiscoveryId());
+                }
+                // removeDiscovery drops the service entry but leaves the listener-cache key behind;
+                // with the service already closed there is nothing to unwatch, but the delete event must still fire
+                Optional.ofNullable(shenyuDiscoveryService).ifPresent(service -> service.unWatchInstances(key));
             }
-            // removeDiscovery drops the service entry but leaves the listener-cache key behind;
-            // with the service already closed there is nothing to unwatch, but the delete event must still fire
-            Optional.ofNullable(shenyuDiscoveryService).ifPresent(service -> service.unWatchInstances(key));
             DataChangedEvent dataChangedEvent = new DataChangedEvent(ConfigGroupEnum.PROXY_SELECTOR, DataEventTypeEnum.DELETE,
                     Collections.singletonList(DiscoveryTransfer.INSTANCE.mapToData(proxySelectorDTO)));
             eventPublisher.publishEvent(dataChangedEvent);
@@ -291,8 +305,61 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
             discoverySyncData.setSelectorId(proxySelectorDTO.getId());
             discoverySyncData.setNamespaceId(proxySelectorDTO.getNamespaceId());
             discoverySyncData.setDiscoveryHandlerId(discoveryHandlerDTO.getId());
-            changedEventListener.addListener(discoverySyncData);
+            if (changedEventListener.addListener(discoverySyncData)) {
+                try {
+                    // the watch announced its instances before this selector joined it
+                    publishProxySelectorCreated(proxySelectorDTO);
+                    final Map<String, String> replayed = changedEventListener.syncJoinedSelector(discoverySyncData);
+                    completeJoin(() -> changedEventListener.reconcileJoinedSelector(discoverySyncData, replayed), () -> leave(changedEventListener, discoverySyncData));
+                } catch (RuntimeException ex) {
+                    leave(changedEventListener, discoverySyncData);
+                    throw ex;
+                }
+            }
         }
+    }
+
+    private void leave(final DataChangedEventListener changedEventListener, final DiscoverySyncData joined) {
+        // left on the listener, it would get the next events without its rows and could not join again
+        changedEventListener.removeListener(joined.getSelectorId(), joined.getDiscoveryHandlerId());
+    }
+
+    private void completeJoin(final Runnable action, final Runnable undo) {
+        if (Objects.isNull(transactionManager) || !TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.run();
+            return;
+        }
+        final TransactionTemplate withoutTransaction = new TransactionTemplate(transactionManager);
+        withoutTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_NOT_SUPPORTED);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    // the resources of the committed transaction are still bound to this thread
+                    withoutTransaction.executeWithoutResult(status -> action.run());
+                } catch (RuntimeException ex) {
+                    // the transaction is committed, a failure must not stop the events that are published after it
+                    LOG.error("Failed to reconcile the upstreams of a selector that joined a shared watch", ex);
+                }
+            }
+
+            @Override
+            public void afterCompletion(final int status) {
+                if (STATUS_ROLLED_BACK == status) {
+                    undo.run();
+                }
+            }
+        });
+    }
+
+    /**
+     * Tell the gateways about a new proxy selector.
+     *
+     * @param proxySelectorDTO proxySelectorDTO
+     */
+    protected void publishProxySelectorCreated(final ProxySelectorDTO proxySelectorDTO) {
+        publishEvent(new DataChangedEvent(ConfigGroupEnum.PROXY_SELECTOR, DataEventTypeEnum.CREATE,
+                Collections.singletonList(DiscoveryTransfer.INSTANCE.mapToData(proxySelectorDTO))));
     }
 
     @Override

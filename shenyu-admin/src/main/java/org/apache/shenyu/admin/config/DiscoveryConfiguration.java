@@ -27,6 +27,7 @@ import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.transaction.PlatformTransactionManager;
 
 /**
  * DiscoveryConfiguration.
@@ -39,12 +40,14 @@ public class DiscoveryConfiguration {
      *
      * @param discoveryUpstreamMapper discoveryUpstreamMapper
      * @param registrationFencingGuard selector write guard
+     * @param transactionManager transaction manager
      * @return DiscoveryProcessor
      */
     @Bean("DefaultDiscoveryProcessor")
     public DiscoveryProcessor discoveryDefaultProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper,
-                                                        final RegistrationFencingGuard registrationFencingGuard) {
-        return new DefaultDiscoveryProcessor(discoveryUpstreamMapper, registrationFencingGuard);
+                                                        final RegistrationFencingGuard registrationFencingGuard,
+                                                        final PlatformTransactionManager transactionManager) {
+        return new DefaultDiscoveryProcessor(discoveryUpstreamMapper, registrationFencingGuard, transactionManager);
     }
 
     /**
@@ -63,12 +66,14 @@ public class DiscoveryConfiguration {
      *
      * @param discoveryUpstreamMapper discoveryUpstreamMapper
      * @param registrationFencingGuard selector write guard
+     * @param transactionManager transaction manager
      * @return DiscoveryProcessor
      */
     @Bean("APDiscoveryProcessor")
     public DiscoveryProcessor discoveryAPProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper,
-                                                   final RegistrationFencingGuard registrationFencingGuard) {
-        return new APDiscoveryProcessor(discoveryUpstreamMapper, registrationFencingGuard);
+                                                   final RegistrationFencingGuard registrationFencingGuard,
+                                                   final PlatformTransactionManager transactionManager) {
+        return new APDiscoveryProcessor(discoveryUpstreamMapper, registrationFencingGuard, transactionManager);
     }
 
     /**

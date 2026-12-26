@@ -26,6 +26,7 @@ import org.apache.shenyu.admin.listener.DataChangedEventDispatcher;
 import org.apache.shenyu.admin.listener.DataChangedListener;
 import org.apache.shenyu.admin.mapper.DiscoveryUpstreamMapper;
 import org.apache.shenyu.admin.model.entity.DiscoveryUpstreamDO;
+import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.model.enums.EventTypeEnum;
 import org.apache.shenyu.admin.model.event.discovery.DiscoveryStreamUpdatedEvent;
 import org.apache.shenyu.admin.service.manager.LoadServiceDocEntry;
@@ -394,6 +395,29 @@ public class DiscoveryDataChangedEventSyncListenerTest {
     }
 
     @Test
+    public void testJoiningSelectorThatIsProtectedGetsNoUpstreams() {
+        prepareRegistryEvent();
+        final RegistrationFencingGuard guard = mock(RegistrationFencingGuard.class);
+        doThrow(new IllegalStateException("selector fenced")).when(guard).assertSelectorWriteAllowed("selector-2");
+        final DiscoveryDataChangedEventSyncListener listener = new DiscoveryDataChangedEventSyncListener(eventPublisher, discoveryUpstreamMapper,
+                keyValueParser, contextInfo, "discovery", guard);
+        listener.onChange(new DiscoveryDataChangedEvent("key", "value", DiscoveryDataChangedEvent.Event.ADDED));
+        verify(discoveryUpstreamMapper).insert(any(DiscoveryUpstreamDO.class));
+        final DiscoveryUpstreamDO stored = DiscoveryUpstreamDO.builder().discoveryHandlerId("handler").namespaceId(SYS_DEFAULT_NAMESPACE_ID).url("changed:8080").build();
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId("handler")).thenReturn(List.of(stored));
+        final DiscoverySyncData joined = new DiscoverySyncData();
+        joined.setSelectorId("selector-2");
+        joined.setPluginName("divide");
+        joined.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        joined.setDiscoveryHandlerId("handler-2");
+        listener.addListener(joined);
+
+        Assertions.assertThrows(IllegalStateException.class, () -> listener.syncJoinedSelector(joined));
+
+        verify(discoveryUpstreamMapper).insert(any(DiscoveryUpstreamDO.class));
+    }
+
+    @Test
     public void testOnChangeIsSafeWhenListenerIsAddedConcurrently() throws Exception {
         DiscoverySyncData additionalContext = org.mockito.Mockito.mock(DiscoverySyncData.class);
         when(contextInfo.getNamespaceId()).thenReturn(SYS_DEFAULT_NAMESPACE_ID);
@@ -411,8 +435,9 @@ public class DiscoveryDataChangedEventSyncListenerTest {
         org.mockito.Mockito.doAnswer(invocation -> {
             processingStarted.countDown();
             continueProcessing.await();
-            return Collections.singletonList(upstreamData);
-        }).when(keyValueParser).parseValue(anyString());
+            return 1;
+        }).when(discoveryUpstreamMapper).insert(any(DiscoveryUpstreamDO.class));
+        when(keyValueParser.parseValue(anyString())).thenReturn(Collections.singletonList(upstreamData));
 
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {

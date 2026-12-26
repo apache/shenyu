@@ -26,6 +26,8 @@ import org.apache.shenyu.admin.model.entity.DiscoveryDO;
 import org.apache.shenyu.admin.model.entity.DiscoveryUpstreamDO;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
+import org.apache.shenyu.common.dto.ProxySelectorData;
+import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
 import org.apache.shenyu.registry.api.config.RegisterConfig;
 import org.apache.shenyu.registry.api.entity.InstanceEntity;
@@ -39,10 +41,17 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.mockito.InjectMocks;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.context.ApplicationEvent;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionSynchronizationUtils;
 
 import java.lang.reflect.Field;
 import java.sql.Timestamp;
@@ -52,6 +61,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -63,6 +73,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -88,6 +99,9 @@ public class DefaultDiscoveryProcessorTest {
 
     @Mock
     private ApplicationEventPublisher eventPublisher;
+
+    @Mock
+    private PlatformTransactionManager transactionManager;
 
     @BeforeEach
     public void testCreateDiscovery() {
@@ -284,6 +298,258 @@ public class DefaultDiscoveryProcessorTest {
         doNothing().when(eventPublisher).publishEvent(any(Object.class));
         defaultDiscoveryProcessor.removeProxySelector(discoveryHandlerDTO, proxySelectorDTO);
         verify(eventPublisher).publishEvent(any(DataChangedEvent.class));
+    }
+
+    @Test
+    public void testSelectorJoiningSharedListenerNodeIsPublishedWithItsUpstreams() {
+        final Map<String, Map<String, DiscoveryUpstreamDO>> rows = storeUpstreamRows();
+        final ProxySelectorDTO second = proxySelector("selector-2");
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-1"), proxySelector("selector-1"));
+        sharedWatch().onEvent("order-service", instance("10.0.0.1:8080", "tcp"), ChangedEventListener.Event.ADDED);
+
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-2"), second);
+        // a data synchronization binds every selector again
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-2"), second);
+
+        verify(shenyuDiscoveryService).watchInstances(anyString(), any(ChangedEventListener.class));
+        assertEquals(List.of("selector-1", "selector-2"), publishedEvents(ConfigGroupEnum.PROXY_SELECTOR).stream()
+                .map(data -> ((ProxySelectorData) data).getId()).collect(Collectors.toList()));
+        assertEquals("tcp", rows.get("handler-2").get("10.0.0.1:8080").getProtocol());
+        assertEquals(List.of("selector-1", "selector-2"), publishedEvents(ConfigGroupEnum.DISCOVER_UPSTREAM).stream()
+                .map(data -> ((DiscoverySyncData) data).getSelectorId()).collect(Collectors.toList()));
+        assertEquals(List.of("tcp"), lastSnapshot().getUpstreamDataList().stream().map(DiscoveryUpstreamData::getProtocol).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void testJoiningSelectorGetsTheDefaultProtocolOfItsOwnPlugin() {
+        final Map<String, Map<String, DiscoveryUpstreamDO>> rows = storeUpstreamRows();
+        final ProxySelectorDTO divide = proxySelector("selector-1");
+        divide.setPluginName("divide");
+        final ProxySelectorDTO websocket = proxySelector("selector-2");
+        websocket.setPluginName("websocket");
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-1"), divide);
+        sharedWatch().onEvent("order-service", instance("10.0.0.1:8080", ""), ChangedEventListener.Event.ADDED);
+
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-2"), websocket);
+
+        assertEquals("http://", rows.get("handler-1").get("10.0.0.1:8080").getProtocol());
+        assertEquals("ws://", rows.get("handler-2").get("10.0.0.1:8080").getProtocol());
+        assertEquals(List.of("ws://"), lastSnapshot().getUpstreamDataList().stream().map(DiscoveryUpstreamData::getProtocol).collect(Collectors.toList()));
+    }
+
+    @Test
+    public void testInstanceRemovedWhileASelectorJoinsIsNotKept() {
+        final Map<String, Map<String, DiscoveryUpstreamDO>> rows = storeUpstreamRows();
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-1"), proxySelector("selector-1"));
+        final ChangedEventListener watch = sharedWatch();
+        watch.onEvent("order-service", instance("10.0.0.1:8080", "tcp"), ChangedEventListener.Event.ADDED);
+        when(discoveryUpstreamMapper.insert(any(DiscoveryUpstreamDO.class))).thenAnswer(invocation -> {
+            // the watch handles the removal before the row of the joining selector is there
+            watch.onEvent("order-service", instance("10.0.0.1:8080", "tcp"), ChangedEventListener.Event.DELETED);
+            return insertRow(rows, invocation.getArgument(0));
+        });
+
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-2"), proxySelector("selector-2"));
+
+        assertEquals(Collections.emptyMap(), rows.get("handler-2"));
+        assertEquals("selector-2", lastSnapshot().getSelectorId());
+        assertEquals(Collections.emptyList(), lastSnapshot().getUpstreamDataList());
+    }
+
+    @Test
+    public void testChangesDuringTheTransactionOfAJoiningSelectorAreAppliedAfterItsCommit() {
+        final Map<String, Map<String, DiscoveryUpstreamDO>> rows = storeUpstreamRows();
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-1"), proxySelector("selector-1"));
+        final ChangedEventListener watch = sharedWatch();
+        watch.onEvent("order-service", instance("10.0.0.1:8080", "tcp"), ChangedEventListener.Event.ADDED);
+        watch.onEvent("order-service", instance("10.0.0.2:8080", "tcp"), ChangedEventListener.Event.ADDED);
+        watch.onEvent("order-service", instance("10.0.0.3:8080", "tcp"), ChangedEventListener.Event.ADDED);
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-2"), proxySelector("selector-2"));
+            // the watch does not see the rows that are not committed yet
+            final Map<String, DiscoveryUpstreamDO> uncommitted = rows.remove("handler-2");
+            watch.onEvent("order-service", instance("10.0.0.1:8080", "tcp"), ChangedEventListener.Event.DELETED);
+            watch.onEvent("order-service", instance("10.0.0.2:8080", "ssl"), ChangedEventListener.Event.UPDATED);
+            rows.put("handler-2", uncommitted);
+            TransactionSynchronizationUtils.triggerAfterCommit();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        assertEquals(Map.of("10.0.0.2:8080", "ssl", "10.0.0.3:8080", "tcp"), rows.get("handler-2").values().stream()
+                .collect(Collectors.toMap(DiscoveryUpstreamDO::getUpstreamUrl, DiscoveryUpstreamDO::getProtocol)));
+        assertEquals("selector-2", lastSnapshot().getSelectorId());
+        assertEquals(Set.of("10.0.0.2:8080", "10.0.0.3:8080"), lastSnapshot().getUpstreamDataList().stream()
+                .map(DiscoveryUpstreamData::getUrl).collect(Collectors.toSet()));
+        final ArgumentCaptor<TransactionDefinition> definition = ArgumentCaptor.forClass(TransactionDefinition.class);
+        verify(transactionManager).getTransaction(definition.capture());
+        assertEquals(TransactionDefinition.PROPAGATION_NOT_SUPPORTED, definition.getValue().getPropagationBehavior());
+    }
+
+    @Test
+    public void testInstanceAddedDuringTheTransactionOfAJoiningSelectorIsPublishedWithTheOthers() {
+        final Map<String, Map<String, DiscoveryUpstreamDO>> rows = storeUpstreamRows();
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-1"), proxySelector("selector-1"));
+        final ChangedEventListener watch = sharedWatch();
+        watch.onEvent("order-service", instance("10.0.0.1:8080", "tcp"), ChangedEventListener.Event.ADDED);
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-2"), proxySelector("selector-2"));
+            // the watch does not see the rows that are not committed yet
+            final Map<String, DiscoveryUpstreamDO> uncommitted = rows.remove("handler-2");
+            watch.onEvent("order-service", instance("10.0.0.2:8080", "tcp"), ChangedEventListener.Event.ADDED);
+            rows.get("handler-2").putAll(uncommitted);
+            TransactionSynchronizationUtils.triggerAfterCommit();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        assertEquals("selector-2", lastSnapshot().getSelectorId());
+        assertEquals(Set.of("10.0.0.1:8080", "10.0.0.2:8080"), lastSnapshot().getUpstreamDataList().stream()
+                .map(DiscoveryUpstreamData::getUrl).collect(Collectors.toSet()));
+    }
+
+    @Test
+    public void testSelectorThatFailsToJoinCanJoinAgain() {
+        final Map<String, Map<String, DiscoveryUpstreamDO>> rows = storeUpstreamRows();
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-1"), proxySelector("selector-1"));
+        final ChangedEventListener watch = sharedWatch();
+        watch.onEvent("order-service", instance("10.0.0.1:8080", "tcp"), ChangedEventListener.Event.ADDED);
+        when(discoveryUpstreamMapper.insert(any(DiscoveryUpstreamDO.class))).thenThrow(new IllegalStateException("database is down"));
+
+        Assertions.assertThrows(IllegalStateException.class, () -> defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-2"), proxySelector("selector-2")));
+
+        Mockito.doAnswer(invocation -> insertRow(rows, invocation.getArgument(0))).when(discoveryUpstreamMapper).insert(any(DiscoveryUpstreamDO.class));
+        watch.onEvent("order-service", instance("10.0.0.2:8080", "tcp"), ChangedEventListener.Event.ADDED);
+        assertEquals(Set.of("handler-1"), rows.keySet());
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-2"), proxySelector("selector-2"));
+        assertEquals(Set.of("10.0.0.1:8080", "10.0.0.2:8080"), rows.get("handler-2").keySet());
+    }
+
+    @Test
+    public void testSelectorWhoseTransactionIsRolledBackCanJoinAgain() {
+        final Map<String, Map<String, DiscoveryUpstreamDO>> rows = storeUpstreamRows();
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-1"), proxySelector("selector-1"));
+        final ChangedEventListener watch = sharedWatch();
+        watch.onEvent("order-service", instance("10.0.0.1:8080", "tcp"), ChangedEventListener.Event.ADDED);
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-2"), proxySelector("selector-2"));
+            rows.remove("handler-2");
+            TransactionSynchronizationUtils.triggerAfterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        watch.onEvent("order-service", instance("10.0.0.2:8080", "tcp"), ChangedEventListener.Event.ADDED);
+        assertEquals(Set.of("handler-1"), rows.keySet());
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-2"), proxySelector("selector-2"));
+        assertEquals(Set.of("10.0.0.1:8080", "10.0.0.2:8080"), rows.get("handler-2").keySet());
+    }
+
+    @Test
+    public void testRemovingOneHandlerKeepsTheOtherHandlerOfTheSelector() {
+        final Map<String, Map<String, DiscoveryUpstreamDO>> rows = storeUpstreamRows();
+        final ProxySelectorDTO selector = proxySelector("selector-1");
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-1"), selector);
+        defaultDiscoveryProcessor.createProxySelector(sharedHandler("handler-2"), selector);
+
+        defaultDiscoveryProcessor.removeProxySelector(sharedHandler("handler-1"), selector);
+
+        verify(shenyuDiscoveryService, never()).unWatchInstances(anyString());
+        sharedWatch().onEvent("order-service", instance("10.0.0.1:8080", "tcp"), ChangedEventListener.Event.ADDED);
+        assertEquals(Set.of("handler-2"), rows.keySet());
+    }
+
+    @Test
+    public void testRemovingOneSelectorKeepsTheSharedWatchForTheOther() {
+        final DiscoveryHandlerDTO firstHandler = sharedHandler("handler-1");
+        final DiscoveryHandlerDTO secondHandler = sharedHandler("handler-2");
+        final ProxySelectorDTO first = proxySelector("selector-1");
+        final ProxySelectorDTO second = proxySelector("selector-2");
+        defaultDiscoveryProcessor.createProxySelector(firstHandler, first);
+        defaultDiscoveryProcessor.createProxySelector(secondHandler, second);
+        final ArgumentCaptor<ChangedEventListener> watch = ArgumentCaptor.forClass(ChangedEventListener.class);
+        verify(shenyuDiscoveryService).watchInstances(anyString(), watch.capture());
+
+        defaultDiscoveryProcessor.removeProxySelector(firstHandler, first);
+
+        verify(shenyuDiscoveryService, never()).unWatchInstances(anyString());
+        watch.getValue().onEvent("order-service", "{\"url\":\"10.0.0.1:8080\",\"status\":0,\"weight\":1}", ChangedEventListener.Event.ADDED);
+        final ArgumentCaptor<DiscoveryUpstreamDO> inserted = ArgumentCaptor.forClass(DiscoveryUpstreamDO.class);
+        verify(discoveryUpstreamMapper).insert(inserted.capture());
+        assertEquals("handler-2", inserted.getValue().getDiscoveryHandlerId());
+
+        defaultDiscoveryProcessor.removeProxySelector(secondHandler, second);
+
+        verify(shenyuDiscoveryService).unWatchInstances("order-service");
+    }
+
+    private ChangedEventListener sharedWatch() {
+        final ArgumentCaptor<ChangedEventListener> watch = ArgumentCaptor.forClass(ChangedEventListener.class);
+        verify(shenyuDiscoveryService).watchInstances(anyString(), watch.capture());
+        return watch.getValue();
+    }
+
+    private List<Object> publishedEvents(final ConfigGroupEnum group) {
+        final ArgumentCaptor<ApplicationEvent> events = ArgumentCaptor.forClass(ApplicationEvent.class);
+        verify(eventPublisher, atLeastOnce()).publishEvent(events.capture());
+        return events.getAllValues().stream().filter(DataChangedEvent.class::isInstance).map(DataChangedEvent.class::cast)
+                .filter(event -> group == event.getGroupKey())
+                .map(event -> ((List<?>) event.getSource()).get(0))
+                .collect(Collectors.toList());
+    }
+
+    private DiscoverySyncData lastSnapshot() {
+        final List<Object> snapshots = publishedEvents(ConfigGroupEnum.DISCOVER_UPSTREAM);
+        return (DiscoverySyncData) snapshots.get(snapshots.size() - 1);
+    }
+
+    /**
+     * Let the mapper keep its rows by handler id and url.
+     */
+    private Map<String, Map<String, DiscoveryUpstreamDO>> storeUpstreamRows() {
+        final Map<String, Map<String, DiscoveryUpstreamDO>> rows = new HashMap<>();
+        when(discoveryUpstreamMapper.insert(any(DiscoveryUpstreamDO.class))).thenAnswer(invocation -> insertRow(rows, invocation.getArgument(0)));
+        when(discoveryUpstreamMapper.updateDiscoveryHandlerIdAndUrl(any(DiscoveryUpstreamDO.class))).thenAnswer(invocation -> {
+            final DiscoveryUpstreamDO row = invocation.getArgument(0);
+            return Objects.isNull(rows.getOrDefault(row.getDiscoveryHandlerId(), new HashMap<>()).replace(row.getUpstreamUrl(), row)) ? 0 : 1;
+        });
+        when(discoveryUpstreamMapper.deleteByUrl(anyString(), anyString())).thenAnswer(invocation ->
+                Objects.isNull(rows.getOrDefault(invocation.<String>getArgument(0), new HashMap<>()).remove(invocation.<String>getArgument(1))) ? 0 : 1);
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerIdAndUrl(anyString(), anyString())).thenAnswer(invocation ->
+                rows.getOrDefault(invocation.<String>getArgument(0), new HashMap<>()).get(invocation.<String>getArgument(1)));
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId(anyString())).thenAnswer(invocation ->
+                new ArrayList<>(rows.getOrDefault(invocation.<String>getArgument(0), new HashMap<>()).values()));
+        return rows;
+    }
+
+    private static int insertRow(final Map<String, Map<String, DiscoveryUpstreamDO>> rows, final DiscoveryUpstreamDO row) {
+        rows.computeIfAbsent(row.getDiscoveryHandlerId(), id -> new HashMap<>()).put(row.getUpstreamUrl(), row);
+        return 1;
+    }
+
+    private static String instance(final String url, final String protocol) {
+        return String.format("{\"url\":\"%s\",\"protocol\":\"%s\",\"status\":0,\"weight\":1}", url, protocol);
+    }
+
+    private static DiscoveryHandlerDTO sharedHandler(final String id) {
+        final DiscoveryHandlerDTO handler = new DiscoveryHandlerDTO();
+        handler.setId(id);
+        handler.setDiscoveryId("id");
+        handler.setListenerNode("order-service");
+        handler.setHandler("{}");
+        return handler;
+    }
+
+    private static ProxySelectorDTO proxySelector(final String id) {
+        final ProxySelectorDTO selector = new ProxySelectorDTO();
+        selector.setId(id);
+        selector.setName(id);
+        selector.setPluginName("tcp");
+        selector.setNamespaceId("namespace-id");
+        return selector;
     }
 
     @Test

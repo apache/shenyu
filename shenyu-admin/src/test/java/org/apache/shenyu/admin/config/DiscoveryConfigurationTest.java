@@ -28,6 +28,7 @@ import org.apache.shenyu.admin.model.dto.ProxySelectorDTO;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -44,6 +45,7 @@ class DiscoveryConfigurationTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withBean(RegistrationFencingGuard.class, () -> guard)
             .withBean(DiscoveryUpstreamMapper.class, () -> mapper)
+            .withBean(PlatformTransactionManager.class, () -> mock(PlatformTransactionManager.class))
             .withUserConfiguration(DiscoveryConfiguration.class);
 
     @Test
