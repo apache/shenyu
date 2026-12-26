@@ -28,6 +28,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -61,6 +63,20 @@ public final class UpstreamCircuitBreaker {
      * Whether the primary failure was a local rejection, present only after a primary error during failover.
      */
     public static final String INITIAL_FAILOVER_LOCAL_REJECTION = "shenyu.upstreamCircuitBreaker.initialFailoverLocalRejection";
+
+    /**
+     * Exchange attribute carrying the breaker key of the initially selected upstream. The
+     * HTTP client records the initial attempt's outcome against this key as soon as the
+     * attempt terminates, instead of the whole downstream chain (retries included) being
+     * attributed to the initial upstream (#8156).
+     */
+    public static final String INITIAL_BREAKER_KEY = UpstreamCircuitBreaker.class.getName() + ".INITIAL_BREAKER_KEY";
+
+    /**
+     * Exchange attribute marked by the HTTP client once it owns per-attempt breaker accounting
+     * for retries, so the divide-level fallback recording stays inactive (#8156).
+     */
+    public static final String CLIENT_ACCOUNTING = UpstreamCircuitBreaker.class.getName() + ".CLIENT_ACCOUNTING";
 
     /**
      * The default number of consecutive failures before the breaker opens.
@@ -290,7 +306,7 @@ public final class UpstreamCircuitBreaker {
      * @return the wrapped call
      */
     public <T> Mono<T> trackOutcome(final Mono<T> source, final String key) {
-        return trackOutcome(source, key, () -> null);
+        return trackOutcome(source, key, null, null, () -> true);
     }
 
     /**
@@ -303,26 +319,140 @@ public final class UpstreamCircuitBreaker {
      * @return the wrapped call
      */
     public <T> Mono<T> trackOutcome(final Mono<T> source, final String key, final Supplier<Boolean> initialLocalRejection) {
+        return trackOutcome(source, key, null, initialLocalRejection, () -> true);
+    }
+
+    /**
+     * Record a header-phase attempt's outcome, optionally deferring the success credit (#8156).
+     *
+     * <p>A failure is recorded immediately, even when a failover follows, so a target that
+     * answers with a retryable status or refuses the connection keeps counting. A completed
+     * attempt (response headers arrived) must not credit the target yet: its response body
+     * has not been served. When {@code servingAttemptSink} is given, the completed attempt only
+     * publishes its ownership snapshot through the sink, and the success is credited by
+     * {@link #recordServingOutcome(Mono, Supplier)} once the serving body terminates — so a
+     * 200 followed by an upstream disconnect mid-body counts against the target instead of
+     * clearing its consecutive failures. With a null sink the terminal signal is recorded
+     * directly, which is the semantics callers whose wrapped mono already spans the body
+     * (the divide-side terminal recording) rely on.
+     *
+     * @param <T> the element type of the source mono
+     * @param source the mono executing the upstream call
+     * @param key the breaker key
+     * @param servingAttemptSink null, or the sink receiving this attempt's ownership snapshot when it wins the headers
+     * @return the wrapped mono with outcome recording attached
+     */
+    public <T> Mono<T> trackOutcome(final Mono<T> source, final String key, final Consumer<ServingAttempt> servingAttemptSink) {
+        return trackOutcome(source, key, servingAttemptSink, null, () -> true);
+    }
+
+    private <T> Mono<T> trackOutcome(final Mono<T> source, final String key,
+                                     final Consumer<ServingAttempt> servingAttemptSink,
+                                     final Supplier<Boolean> initialLocalRejection,
+                                     final BooleanSupplier condition) {
         return Mono.defer(() -> {
             CircuitBreakerState initial = breakers.get(key);
             long generation = Objects.isNull(initial) ? 0 : initial.getGeneration();
-            // a client-caused 4xx (e.g. the gateway's own request-body limit) is not an
-            // upstream failure; counting it would open the breaker for a healthy backend,
-            // so classify the terminal error before the outcome reaches the state machine
             final AtomicBoolean localReject = new AtomicBoolean(false);
-            return source.doOnError(error -> localReject.set(isLocalReject(error)))
+            return source
+                    .doOnError(error -> localReject.set(isLocalReject(error)))
+                    .doOnNext(ignored -> {
+                        // the serving attempt must be published during onNext, NOT at this mono's
+                        // completion: a downstream flatMap subscribes its inner chain (the body
+                        // write-back) before this mono's onComplete/doFinally runs, so a
+                        // synchronously failing chain would read the sink before it is set (#8156)
+                        if (Objects.nonNull(servingAttemptSink)) {
+                            servingAttemptSink.accept(new ServingAttempt(key, initial, generation));
+                        }
+                    })
+                    .doOnError(error -> {
+                        // The failure is charged here and not in doFinally: a retry strategy
+                        // cancels the failed attempt's subscription before the sequence
+                        // terminates, so doFinally observes that cancellation instead of the
+                        // error and the attempt's failure would never reach the breaker
+                        // (#8156). The error is delivered before the cancellation, so
+                        // charging it here keeps every attempt accounted for.
+                        final Boolean primaryRejected = Objects.isNull(initialLocalRejection)
+                                ? null : initialLocalRejection.get();
+                        // once the primary has failed over, the standby's terminal signal is
+                        // classified by the primary's local-rejection status: a primary local
+                        // reject charges nothing (the gateway caused it), and a non-local
+                        // primary failure keeps counting even when the standby rejects locally
+                        final boolean suppressed = !condition.getAsBoolean()
+                                || (Objects.nonNull(primaryRejected) ? primaryRejected : localReject.get());
+                        if (suppressed) {
+                            return;
+                        }
+                        recordAttemptOutcome(key, initial, generation, SignalType.ON_ERROR);
+                    })
                     .doFinally(signal -> {
-                        if (signal != SignalType.ON_COMPLETE && signal != SignalType.ON_ERROR) {
+                        if (signal != SignalType.ON_COMPLETE) {
                             return;
                         }
-                        final Boolean primaryRejected = initialLocalRejection.get();
+                        final Boolean primaryRejected = Objects.isNull(initialLocalRejection) ? null : initialLocalRejection.get();
                         // The standby may end differently from the primary attempt.
-                        if (Objects.isNull(primaryRejected) ? localReject.get() : primaryRejected) {
+                        if (!condition.getAsBoolean()
+                                || (Objects.nonNull(primaryRejected) ? primaryRejected : localReject.get())) {
                             return;
                         }
-                        recordOrdinaryOutcome(key, initial, generation, signal);
+                        if (Objects.nonNull(servingAttemptSink)) {
+                            // the success credit is deferred to the body-terminal recording
+                            return;
+                        }
+                        recordAttemptOutcome(key, initial, generation, SignalType.ON_COMPLETE);
                     });
         });
+    }
+
+    /**
+     * Record the ordinary request outcome only when {@code condition} is true at termination.
+     *
+     * <p>Used by callers that defer accounting to a downstream client plugin when it
+     * participates in the chain, while keeping the ordinary recording as a fallback when
+     * no such client handles the request (#8156).
+     *
+     * @param <T> source element type
+     * @param source the upstream call
+     * @param key the breaker key
+     * @param condition evaluated on terminal completion or error to decide whether to record
+     * @return the wrapped call
+     */
+    public <T> Mono<T> trackOutcomeIf(final Mono<T> source, final String key, final BooleanSupplier condition) {
+        return trackOutcome(source, key, null, null, condition);
+    }
+
+    /**
+     * Conditional tracking that also classifies the outcome by the primary attempt's
+     * local-rejection status: once the primary has failed over, the terminal signal of
+     * the chain is charged to the primary only when the primary itself did not fail
+     * through a gateway-local rejection (#8156, #8616).
+     *
+     * @param <T> source element type
+     * @param source the upstream call
+     * @param key the breaker key
+     * @param condition evaluated on terminal completion or error to decide whether to record
+     * @param initialLocalRejection whether the primary was rejected locally, or null when it did not fail over
+     * @return the wrapped call
+     */
+    public <T> Mono<T> trackOutcomeIf(final Mono<T> source, final String key, final BooleanSupplier condition,
+                                      final Supplier<Boolean> initialLocalRejection) {
+        return trackOutcome(source, key, null, initialLocalRejection, condition);
+    }
+
+    private void recordAttemptOutcome(final String key, final CircuitBreakerState initial,
+                                      final long generation, final SignalType signal) {
+        CircuitBreakerState current = breakers.get(key);
+        if (Objects.isNull(initial)) {
+            if (Objects.isNull(current) && signal == SignalType.ON_ERROR) {
+                current = breakers.computeIfAbsent(key,
+                        ignored -> new CircuitBreakerState(failureThreshold, halfOpenWaitMillis));
+            }
+        } else if (current != initial) {
+            return;
+        }
+        if (Objects.nonNull(current)) {
+            current.recordOrdinaryOutcome(generation, signal);
+        }
     }
 
     /**
@@ -376,6 +506,45 @@ public final class UpstreamCircuitBreaker {
     }
 
     /**
+     * Record the serving attempt's final outcome when the response body terminates (#8156).
+     *
+     * <p>The gateway's downstream chain (body write-back included) completing means the
+     * serving attempt's body was fully drained and credits the serving upstream; a
+     * body-phase error, such as an upstream disconnect mid-response, counts as its failure.
+     * The terminal signal is applied only while the attempt's captured ownership is still
+     * current, matching {@code recordOrdinaryOutcome}: a body that finishes after concurrent
+     * attempts opened the breaker cannot close it and bypass the half-open probe or wait
+     * interval, and a stale state instance cannot record against a replacement breaker.
+     * A cancelled chain records nothing, matching the ordinary outcome semantics. When no
+     * attempt ever won the response headers, every attempt's failure was already recorded
+     * at the header phase, so nothing is recorded here either.
+     *
+     * @param servingChain the downstream chain mono spanning the body write-back
+     * @param servingAttempt supplier of the serving attempt's ownership snapshot, null while no headers arrived
+     * @return the wrapped chain with the body-terminal outcome recording attached
+     */
+    public Mono<Void> recordServingOutcome(final Mono<Void> servingChain, final Supplier<ServingAttempt> servingAttempt) {
+        return Mono.defer(() -> {
+            final AtomicBoolean localReject = new AtomicBoolean(false);
+            return servingChain
+                    .doOnError(error -> localReject.set(isLocalReject(error)))
+                    .doFinally(signal -> {
+                        if (signal != SignalType.ON_COMPLETE && signal != SignalType.ON_ERROR) {
+                            return;
+                        }
+                        if (localReject.get()) {
+                            return;
+                        }
+                        final ServingAttempt attempt = servingAttempt.get();
+                        if (Objects.isNull(attempt)) {
+                            return;
+                        }
+                        attempt.recordOutcome(signal);
+                    });
+        });
+    }
+
+    /**
      * Read-only recovery observation. The remaining wait is meaningful only in WAITING.
      * @param phase ordinary admission or recovery phase
      * @param remainingWaitMillis remaining wait before a recovery probe may compete
@@ -386,6 +555,29 @@ public final class UpstreamCircuitBreaker {
         private static final Admission ELIGIBLE = new Admission("PROBE_ELIGIBLE", 0);
 
         private static final Admission PROBING = new Admission("PROBE_IN_FLIGHT", 0);
+    }
+
+    /**
+     * Ownership snapshot of the attempt that won the response headers, carried through the
+     * body phase so its terminal outcome is recorded only while that ownership is current (#8156).
+     */
+    public final class ServingAttempt {
+
+        private final String key;
+
+        private final CircuitBreakerState state;
+
+        private final long generation;
+
+        private ServingAttempt(final String key, final CircuitBreakerState state, final long generation) {
+            this.key = key;
+            this.state = state;
+            this.generation = generation;
+        }
+
+        private void recordOutcome(final SignalType signal) {
+            recordAttemptOutcome(key, state, generation, signal);
+        }
     }
 
     /**

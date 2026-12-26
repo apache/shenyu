@@ -78,6 +78,7 @@ import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -491,7 +492,28 @@ public class DividePlugin extends AbstractShenyuPlugin {
             // release runs when the response body is done, errors or is cancelled (#8158)
             response = response.doFinally(signalType -> attemptOwner.releaseCurrent());
         }
-        return probe ? response : circuitBreaker.trackOutcome(response, breakerKey,
+        if (probe) {
+            return response;
+        }
+        // when retries are possible, every attempt records its own outcome: the initial
+        // attempt through the initial breaker key published for the HTTP client, each
+        // failover target through the retry strategy. Attributing the whole downstream
+        // chain (retries and body write-back included) to the initial upstream would let
+        // a successful failover credit the failed upstream and never open its breaker
+        // (#8156). Without retries the chain has a single attempt, so the terminal
+        // recording stays here, keeping the local-rejection classification.
+        final int retryTimes = (int) Optional.ofNullable(exchange.getAttribute(Constants.HTTP_RETRY)).orElse(0);
+        if (retryTimes > 0) {
+            exchange.getAttributes().remove(UpstreamCircuitBreaker.CLIENT_ACCOUNTING);
+            exchange.getAttributes().put(UpstreamCircuitBreaker.INITIAL_BREAKER_KEY, breakerKey);
+            // the HTTP client marks CLIENT_ACCOUNTING and records each attempt's outcome itself;
+            // when no client handles the chain (or it never starts), keep the ordinary
+            // whole-chain recording as a fallback so the configured breaker still counts
+            return circuitBreaker.trackOutcomeIf(response, breakerKey,
+                    () -> !Boolean.TRUE.equals(exchange.getAttributes().get(UpstreamCircuitBreaker.CLIENT_ACCOUNTING)),
+                    () -> exchange.getAttribute(UpstreamCircuitBreaker.INITIAL_FAILOVER_LOCAL_REJECTION));
+        }
+        return circuitBreaker.trackOutcome(response, breakerKey,
                 () -> exchange.getAttribute(UpstreamCircuitBreaker.INITIAL_FAILOVER_LOCAL_REJECTION));
     }
 

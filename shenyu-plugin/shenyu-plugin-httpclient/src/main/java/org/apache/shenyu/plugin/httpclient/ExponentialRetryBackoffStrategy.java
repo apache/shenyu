@@ -21,6 +21,7 @@ import io.netty.channel.ConnectTimeoutException;
 import io.netty.handler.timeout.ReadTimeoutException;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.enums.RetryEnum;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.httpclient.exception.ShenyuUpstreamStatusException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,6 +36,7 @@ import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeoutException;
 
 /**
@@ -46,8 +48,20 @@ public class ExponentialRetryBackoffStrategy<R> implements RetryStrategy<R> {
 
     private final AbstractHttpClientPlugin<R> httpClientPlugin;
 
+    /**
+     * The serving-attempt sink handed to failover attempts, so a failover target's
+     * success is credited at its body phase and its body errors are recorded (#8156).
+     */
+    private final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt;
+
     public ExponentialRetryBackoffStrategy(final AbstractHttpClientPlugin<R> httpClientPlugin) {
+        this(httpClientPlugin, null);
+    }
+
+    public ExponentialRetryBackoffStrategy(final AbstractHttpClientPlugin<R> httpClientPlugin,
+                                           final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt) {
         this.httpClientPlugin = httpClientPlugin;
+        this.servingAttempt = servingAttempt;
     }
 
     /**
@@ -63,7 +77,7 @@ public class ExponentialRetryBackoffStrategy<R> implements RetryStrategy<R> {
         boolean failover = RetryEnum.FAILOVER.getName().equals(exchange.getAttribute(Constants.RETRY_STRATEGY));
         RetryBackoffSpec retrySpec = initDefaultBackoff(exchange, retryTimes, failover);
         Mono<R> retriedResponse = failover
-                ? new DefaultRetryStrategy<>(httpClientPlugin).executeFailover(response, exchange, duration, retrySpec)
+                ? new DefaultRetryStrategy<>(httpClientPlugin, servingAttempt).executeFailover(response, exchange, duration, retrySpec)
                 : response.retryWhen(retrySpec);
         return RetryTimeoutUtils.limitSequence(retriedResponse, exchange, duration, retryTimes, Duration.ofSeconds(5))
                 .doOnError(e -> LOG.error(e.getMessage(), e));
