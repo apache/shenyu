@@ -24,6 +24,7 @@ import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.apache.shenyu.common.dto.AgentGatewayAggregationConfig.ProtocolProfile;
 import org.apache.shenyu.common.tracing.AgentTraceContext;
+import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpProgress;
 import org.apache.shenyu.plugin.agent.gateway.tool.AgentToolDefinition;
 import reactor.core.publisher.Mono;
 
@@ -187,6 +188,12 @@ final class StatelessMcpClient implements RemoteMcpEndpoint {
             if (CALL.equals(method)) {
                 builder.header("Mcp-Name", RemoteMcpHttpSupport.encodeMirroredName(arguments.path("name").textValue()));
                 AgentTraceContext.headers(transport.get(AgentTraceContext.HEADERS_KEY)).forEach(builder::setHeader);
+            }
+            if (CALL.equals(method) && context.hasKey(AgentMcpProgress.class)) {
+                AgentMcpProgress progress = context.get(AgentMcpProgress.class);
+                meta.put("progressToken", id);
+                return http.post(builder, message, transport, StatelessMcpClient::singleUseBody, info -> new ProgressBody(info, id, progress))
+                        .map(response -> result(response, method, id));
             }
             return http.post(builder, message, transport, StatelessMcpClient::singleUseBody)
                     .map(response -> result(response, method, id));

@@ -26,6 +26,7 @@ import io.modelcontextprotocol.spec.McpSchema;
 import org.apache.http.HttpHost;
 import org.apache.http.HttpRequest;
 import org.apache.shenyu.common.tracing.AgentTraceContext;
+import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpProgress;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpRemoteCatalog;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
@@ -281,15 +282,16 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
     public Mono<ObjectNode> callRaw(final McpSchema.CallToolRequest request) {
         // Defensive JSON snapshot at assembly; each subscription gets its own outbound id.
         ObjectNode snapshot = JSON.valueToTree(request);
-        return ready().then(
-            Mono.defer(() -> {
-                RemoteTransportPolicy.callMetadata(snapshot);
-                return request("tools/call", snapshot.deepCopy(), false).map(result -> {
-                    RemoteTransportPolicy.resultMetadata(result);
-                    return result;
-                });
-            })
-        );
+        return Mono.deferContextual(context -> {
+            if (context.hasKey(AgentMcpProgress.class)) {
+                return Mono.error(new AgentMcpProgress.UnsupportedProfileException());
+            }
+            RemoteTransportPolicy.callMetadata(snapshot);
+            return ready().then(Mono.defer(() -> request("tools/call", snapshot.deepCopy(), false))).map(result -> {
+                RemoteTransportPolicy.resultMetadata(result);
+                return result;
+            });
+        });
     }
 
     private Mono<Void> ready() {

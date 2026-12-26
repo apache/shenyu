@@ -34,8 +34,10 @@ public final class AgentGatewayMcpConfig {
 
     private static final String ALLOWED_PROMPTS_FIELD = "allowedPrompts";
 
+    private static final String PROGRESS_TOOLS = "progressTools";
+
     private static final Set<String> FIELDS = Set.of("allowedTools", "allowedOrigins", "responseMode", "timeoutMs", "maxRequestBytes", "maxResponseBytes",
-            "structuredContentRemovals", "allowedResources", ALLOWED_PROMPTS_FIELD, "httpTools");
+            "structuredContentRemovals", "allowedResources", ALLOWED_PROMPTS_FIELD, "httpTools", PROGRESS_TOOLS);
 
     private final Set<String> allowedTools;
 
@@ -44,6 +46,8 @@ public final class AgentGatewayMcpConfig {
     private final Set<String> allowedPrompts;
 
     private final Set<String> allowedOrigins;
+
+    private final Set<String> progressTools;
 
     private final String responseMode;
 
@@ -68,6 +72,10 @@ public final class AgentGatewayMcpConfig {
         responseMode = text(object, "responseMode", "json");
         if (!Set.of("json", "sse").contains(responseMode)) {
             throw invalid("responseMode", "must be json or sse");
+        }
+        progressTools = strings(object, PROGRESS_TOOLS, false);
+        if (!progressTools.isEmpty() && (!"sse".equals(responseMode) || !allowedTools.containsAll(progressTools))) {
+            throw invalid(PROGRESS_TOOLS, "requires SSE and explicit allowed tools");
         }
         timeoutMs = integer(object, "timeoutMs", 30000, 100, 120000);
         maxRequestBytes = integer(object, "maxRequestBytes", 262144, 1024, 1048576);
@@ -116,6 +124,10 @@ public final class AgentGatewayMcpConfig {
 
     public String getResponseMode() {
         return responseMode;
+    }
+
+    public Set<String> getProgressTools() {
+        return progressTools;
     }
 
     public int getTimeoutMs() {

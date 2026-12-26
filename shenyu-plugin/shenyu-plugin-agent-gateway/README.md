@@ -335,7 +335,7 @@ uses per-request version metadata rather than an initialization handshake.
 | `tools/call` | One authorized local Provider or remote tool invocation per subscription, without retry |
 | `resources/list`, `resources/templates/list` | Complete permission-filtered local/remote lists; inbound cursors are rejected |
 | `resources/read` | One authorized registered resource; its URI is an identifier, never a caller-selected destination |
-| Successful response | JSON object, or one final `event: message` SSE frame; no progress stream |
+| Successful response | JSON or one final SSE frame by default; explicitly selected native tools can stream numeric progress before the final frame |
 | Inbound lifecycle | No `initialize`, protocol session, GET listener or session DELETE endpoint; outbound sessions are managed separately |
 | `prompts/list`, `prompts/get` | See [authorized prompts](../../docs/agent-gateway-prompts.md) |
 | Other methods | Rejected; no MRTR, Tasks or subscriptions |
@@ -439,6 +439,7 @@ policies have their own budgets.
 | --- | --- | --- |
 | `allowedTools` / `allowedOrigins` | Empty sets | Explicit unique names / exact HTTP(S) origins; no wildcard grant |
 | `responseMode` | `json` | `json` or `sse`; does not relax Accept validation |
+| `progressTools` | Empty set | Explicit subset of `allowedTools`. Requires SSE, a native remote tool and an authorized caller with a progress token. |
 | `timeoutMs` | 30000 | Integer 100–120000 |
 | `maxRequestBytes` | 262144 | Integer 1024–1048576, UTF-8 bytes |
 | `maxResponseBytes` | 1048576 | Integer 1024–4194304, includes SSE framing |
@@ -586,8 +587,15 @@ SHENYU_MCP_SDK_INTEROP=true ./mvnw -pl shenyu-plugin/shenyu-plugin-agent-gateway
   -Dtest=McpSdkInteropTest -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-The test starts local SDK processes and two independent gateways. The Surefire
-report for `McpSdkInteropTest` should show one executed test and zero skips.
+This opt-in Maven command runs two tests. One invokes
+`node --test src/test/interop/progress.test.mjs` to verify progress ordering
+with the published SDK alone. The other routes SDK calls through two independent
+gateways. The Surefire report for `McpSdkInteropTest` should show two executed
+tests and zero skips.
+Inspect `progress.events` in the module's `target/mcp-interop-8196.json` for
+monotonic timestamps. Both SDK callbacks must precede the upstream return
+and the final client result. A separate call checks upstream termination on
+disconnect. The previously recorded #8196 baseline predates this extension.
 
 Admin validates unknown/duplicate/missing fields, bounds and endpoint syntax
 before saving or importing; the gateway uses the same parser. Existing data-sync
@@ -665,7 +673,7 @@ local tools. The entry returns HTTP 503 / JSON-RPC `-32023` rather than a generi
 gateway-bug error. There is no implicit last-good-generation or local-only fallback.
 An explicit empty remote configuration can restore a complete local-only view.
 
-Both outbound profiles accept JSON or a single final SSE response. They bound tool
+By default both outbound profiles accept JSON or a single final SSE response. They bound tool
 pagination and calls and reject delegation of nonempty request `_meta`. Only the
 legacy profile supports opt-in resource pagination and reads, and prompt pagination and retrieval.
 The limits are 8 servers, 4 pages per server, 16 remote tools, 8 KiB per request
@@ -673,6 +681,26 @@ or response, 64 in-flight requests per client and a 5-second directory update.
 Legacy sessions have a 5-minute idle threshold and a 2-second DELETE timeout.
 The trusted request deadline bounds the individual HTTP future; cancellation does not promise
 remote business rollback, termination of arbitrary backend code or stopped billing.
+
+For `native-2026-07-28` calls, a rule such as
+`{"allowedTools":["reports.run"],"responseMode":"sse","progressTools":["reports.run"]}`
+allows a client to send `params._meta.progressToken`. Each update carries only
+the caller's token, numeric progress and optional total. The same authorization,
+admission, deadline and terminal audit apply to the whole call. Updates do not
+create extra attempts or expose upstream message text. The filtered final result
+is sent once. Without a token, the existing single-response behavior applies.
+A progress call requires HTTP 200 and `text/event-stream` from the upstream.
+A different status or content type (including JSON) returns HTTP 502 with
+JSON-RPC `-32028`, “Upstream did not return a progress stream”. The tool may
+already have run, so the gateway never retries the call.
+
+The queue holds eight updates per call, plus one item requested by the merge
+stage. If a slow reader fills the queue, the next update aborts the call and
+cancels the upstream exchange. The gateway does not combine or drop updates
+to keep the call running. After streaming starts, a failure closes the stream
+without a second response.
+
+Upgrade gateways before enabling the field in Admin. See the [MCP tool progress contract](../../issue-spec/specs/mcp-tool-progress/spec.md).
 
 ### Managed refresh timing and recovery
 
