@@ -32,7 +32,7 @@ public final class RewriteRuleContract implements ConfigurationContractProvider 
 
     private static final ConfigurationContract CONTRACT = new ConfigurationContract("rewrite", ConfigurationScope.RULE, "1", false,
             ConfigurationContract.UnknownFields.ALLOW,
-            Map.of("regex", field(ConfigurationContract.Type.STRING, null, "", true, "Java regex, or the existing brace-based placeholder expression"),
+            Map.of("regex", field(ConfigurationContract.Type.STRING, null, "", true, "RE2/J pattern or legacy path placeholder"),
                     "replace", field(ConfigurationContract.Type.STRING, null, "", true, "Replacement template; incomplete expressions are no-ops"),
                     "percentage", field(ConfigurationContract.Type.INTEGER, "100", "percent", false, "Legacy threshold; values are neither clamped nor range-rejected"),
                     "rewriteMetaData", field(ConfigurationContract.Type.BOOLEAN, "false", "", false, "Look up metadata for the rewritten URI when true")),
