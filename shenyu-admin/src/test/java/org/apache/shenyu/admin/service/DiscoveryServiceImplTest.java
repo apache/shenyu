@@ -698,10 +698,10 @@ public final class DiscoveryServiceImplTest {
         when(selectorMapper.selectByDiscoveryId("d")).thenReturn(Collections.singletonList(selector));
         when(discoveryHandlerMapper.selectBySelectorId("s")).thenReturn(DiscoveryHandlerDO.builder().id("h").discoveryId("d").build());
         DiscoveryDO discovery = DiscoveryDO.builder().id("d").pluginName("divide").discoveryType("local").namespaceId(SYS_DEFAULT_NAMESPACE_ID).build();
-        discoveryService.syncData(Collections.singletonList(discovery));
+        when(discoveryMapper.selectAll()).thenReturn(Collections.singletonList(discovery));
+        discoveryService.syncData();
         verify(discoveryProcessor).createDiscovery(discovery);
         verify(discoveryProcessor).fetchAll(any(), any());
-        when(discoveryMapper.selectAll()).thenReturn(Collections.singletonList(discovery));
         when(discoveryHandlerMapper.selectAll()).thenReturn(Collections.emptyList());
         when(discoveryRelMapper.selectAll()).thenReturn(Collections.emptyList());
         assertEquals(1, discoveryService.listAllData().size());
@@ -720,7 +720,8 @@ public final class DiscoveryServiceImplTest {
         when(proxySelectorMapper.selectByDiscoveryId("d")).thenReturn(Collections.singletonList(proxySelector));
         when(discoveryHandlerMapper.selectByProxySelectorId("proxy")).thenReturn(handler);
         when(selectorMapper.selectByDiscoveryId("d")).thenReturn(Collections.emptyList());
-        discoveryService.syncData(Collections.singletonList(discovery));
+        when(discoveryMapper.selectAll()).thenReturn(Collections.singletonList(discovery));
+        discoveryService.syncData();
         ArgumentCaptor<DiscoveryHandlerDTO> handlerCaptor = ArgumentCaptor.forClass(DiscoveryHandlerDTO.class);
         ArgumentCaptor<ProxySelectorDTO> selectorCaptor = ArgumentCaptor.forClass(ProxySelectorDTO.class);
         verify(discoveryProcessor).createProxySelector(handlerCaptor.capture(), selectorCaptor.capture());

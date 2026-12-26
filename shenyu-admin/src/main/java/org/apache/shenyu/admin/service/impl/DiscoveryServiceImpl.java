@@ -19,12 +19,15 @@ package org.apache.shenyu.admin.service.impl;
 
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
+import com.google.common.util.concurrent.Striped;
+import jakarta.annotation.PreDestroy;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.discovery.DiscoveryLevel;
 import org.apache.shenyu.admin.discovery.DiscoveryMode;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessorHolder;
+import org.apache.shenyu.admin.discovery.DiscoverySyncRetryer;
 import org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException;
 import org.apache.shenyu.admin.exception.UnsupportedDiscoveryBindingException;
 import org.apache.shenyu.admin.exception.ValidFailException;
@@ -77,12 +80,17 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
 @Service
 public class DiscoveryServiceImpl implements DiscoveryService {
 
     private static final Logger LOG = LoggerFactory.getLogger(DiscoveryServiceImpl.class);
+
+    private static final int SYNC_LOCK_STRIPES = 64;
 
     private final DiscoveryMapper discoveryMapper;
 
@@ -103,6 +111,16 @@ public class DiscoveryServiceImpl implements DiscoveryService {
     private final PluginMapper pluginMapper;
 
     private final DiscoveryUpstreamMapper discoveryUpstreamMapper;
+
+    private final TransactionTemplate retryTransaction;
+
+    private final DiscoverySyncRetryer syncRetryer;
+
+    /**
+     * Synchronizations of a discovery share its read lock. A retry takes the write lock while it creates the registry client
+     * and starts the watches: if both did that at the same time, one of the clients or watches would never be closed.
+     */
+    private final Striped<ReadWriteLock> syncLocks = Striped.readWriteLock(SYNC_LOCK_STRIPES);
 
     public DiscoveryServiceImpl(final DiscoveryMapper discoveryMapper,
                                 final ProxySelectorMapper proxySelectorMapper,
@@ -125,6 +143,8 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         this.registrationFencingGuard = registrationFencingGuard;
         this.discoveryActivation = new TransactionTemplate(transactionManager);
         this.discoveryActivation.setPropagationBehavior(TransactionDefinition.PROPAGATION_NOT_SUPPORTED);
+        this.retryTransaction = new TransactionTemplate(transactionManager);
+        this.syncRetryer = new DiscoverySyncRetryer(this::retrySync);
     }
 
     @Override
@@ -478,27 +498,46 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         return Objects.isNull(value) ? fallback : value;
     }
 
-    public void syncData(final List<DiscoveryDO> discoveryDOS) {
-        discoveryDOS.forEach(d -> {
+    private void syncDiscovery(final DiscoveryDO d) {
+        Lock lock = syncLocks.get(d.getId()).readLock();
+        lock.lock();
+        try {
             DiscoveryProcessor discoveryProcessor = discoveryProcessorHolder.chooseProcessor(d.getDiscoveryType());
             discoveryProcessor.createDiscovery(d);
-            proxySelectorMapper.selectByDiscoveryId(d.getId()).stream().map(DiscoveryTransfer.INSTANCE::mapToDTO).forEach(ps -> {
-                DiscoveryHandlerDO discoveryHandlerDO = discoveryHandlerMapper.selectByProxySelectorId(ps.getId());
-                discoveryProcessor.createProxySelector(DiscoveryTransfer.INSTANCE.mapToDTO(discoveryHandlerDO), ps);
-                discoveryProcessor.fetchAll(DiscoveryTransfer.INSTANCE.mapToDTO(discoveryHandlerDO), ps);
+            forEachSelector(d, (discoveryHandlerDTO, proxySelectorDTO) -> {
+                discoveryProcessor.createProxySelector(discoveryHandlerDTO, proxySelectorDTO);
+                discoveryProcessor.fetchAll(discoveryHandlerDTO, proxySelectorDTO);
             });
-            List<SelectorDO> selectorDOS = selectorMapper.selectByDiscoveryId(d.getId());
-            for (SelectorDO selectorDO : selectorDOS) {
-                ProxySelectorDTO proxySelectorDTO = new ProxySelectorDTO();
-                proxySelectorDTO.setPluginName(d.getPluginName());
-                proxySelectorDTO.setName(selectorDO.getSelectorName());
-                proxySelectorDTO.setId(selectorDO.getId());
-                proxySelectorDTO.setNamespaceId(selectorDO.getNamespaceId());
-                DiscoveryHandlerDO discoveryHandlerDO = discoveryHandlerMapper.selectBySelectorId(selectorDO.getId());
-                discoveryProcessor.createProxySelector(DiscoveryTransfer.INSTANCE.mapToDTO(discoveryHandlerDO), proxySelectorDTO);
-                discoveryProcessor.fetchAll(DiscoveryTransfer.INSTANCE.mapToDTO(discoveryHandlerDO), proxySelectorDTO);
-            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void forEachSelector(final DiscoveryDO d, final BiConsumer<DiscoveryHandlerDTO, ProxySelectorDTO> action) {
+        proxySelectorMapper.selectByDiscoveryId(d.getId()).stream().map(DiscoveryTransfer.INSTANCE::mapToDTO).forEach(ps -> {
+            DiscoveryHandlerDO discoveryHandlerDO = discoveryHandlerMapper.selectByProxySelectorId(ps.getId());
+            action.accept(DiscoveryTransfer.INSTANCE.mapToDTO(discoveryHandlerDO), ps);
         });
+        List<SelectorDO> selectorDOS = selectorMapper.selectByDiscoveryId(d.getId());
+        for (SelectorDO selectorDO : selectorDOS) {
+            ProxySelectorDTO proxySelectorDTO = new ProxySelectorDTO();
+            proxySelectorDTO.setPluginName(d.getPluginName());
+            proxySelectorDTO.setName(selectorDO.getSelectorName());
+            proxySelectorDTO.setId(selectorDO.getId());
+            proxySelectorDTO.setNamespaceId(selectorDO.getNamespaceId());
+            DiscoveryHandlerDO discoveryHandlerDO = discoveryHandlerMapper.selectBySelectorId(selectorDO.getId());
+            action.accept(DiscoveryTransfer.INSTANCE.mapToDTO(discoveryHandlerDO), proxySelectorDTO);
+        }
+    }
+
+    private void syncData(final List<DiscoveryDO> discoveryDOS) {
+        try {
+            discoveryDOS.forEach(this::syncDiscovery);
+        } catch (ShenyuException e) {
+            // the transaction of the caller also rolls back the upstreams of the discoveries that were synchronized before
+            syncRetryer.retryLater(discoveryDOS.stream().map(DiscoveryDO::getId).collect(Collectors.toList()));
+            throw e;
+        }
     }
 
     @Override
@@ -515,6 +554,50 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         LOG.info("shenyu DiscoveryService sync db ");
         List<DiscoveryDO> discoveryDOS = discoveryMapper.selectAllByNamespaceId(namespaceId);
         syncData(discoveryDOS);
+    }
+
+    /**
+     * Stop retrying failed synchronizations.
+     */
+    @PreDestroy
+    public void close() {
+        syncRetryer.close();
+    }
+
+    private boolean retrySync(final String discoveryId) {
+        // read the configuration again, it may have been changed or deleted since the failure
+        DiscoveryDO discoveryDO = discoveryMapper.selectById(discoveryId);
+        if (Objects.isNull(discoveryDO)) {
+            return true;
+        }
+        DiscoveryProcessor discoveryProcessor = discoveryProcessorHolder.chooseProcessor(discoveryDO.getDiscoveryType());
+        Lock lock = syncLocks.get(discoveryId).writeLock();
+        if (!lock.tryLock()) {
+            return false;
+        }
+        try {
+            if (!createRegistryClient(discoveryProcessor, discoveryDO)) {
+                return true;
+            }
+            forEachSelector(discoveryDO, discoveryProcessor::createProxySelector);
+        } finally {
+            lock.unlock();
+        }
+        // every watch was started, so the registry can be read again
+        forEachSelector(discoveryDO, (discoveryHandlerDTO, proxySelectorDTO) ->
+                retryTransaction.executeWithoutResult(status -> discoveryProcessor.fetchAll(discoveryHandlerDTO, proxySelectorDTO)));
+        return true;
+    }
+
+    private boolean createRegistryClient(final DiscoveryProcessor discoveryProcessor, final DiscoveryDO discoveryDO) {
+        try {
+            discoveryProcessor.createDiscovery(discoveryDO);
+            return true;
+        } catch (ShenyuException e) {
+            // a failed attempt can leave a registry client open, so it is not repeated
+            LOG.error("shenyu discovery {} cannot create its registry client, stop retrying", discoveryDO.getId(), e);
+            return false;
+        }
     }
 
     @Override
