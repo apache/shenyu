@@ -1165,6 +1165,116 @@ public final class HttpLongPollingDataChangedListenerTest {
         clearAllGroupsInCache(namespaceId);
     }
 
+    @ParameterizedTest(name = "Servlet {0} while scheduling a heartbeat")
+    @ValueSource(strings = {"error", "timeout", "complete"})
+    void testTerminationDuringRegistration(final String callback) throws Exception {
+        String namespaceId = "terminatingPoll";
+        populateAllGroupsInCache(namespaceId, "sameMd5");
+        ScheduledExecutorService liveness = Mockito.mock(ScheduledExecutorService.class);
+        HttpLongPollingDataChangedListener polling = new HttpLongPollingDataChangedListener(httpSyncProperties, null, liveness);
+        try {
+            AsyncContext peerContext = pollingContext(namespaceId);
+            HttpLongPollingDataChangedListener.LongPollingClient peer =
+                    polling.new LongPollingClient(peerContext, "127.0.0.1", 60000L, namespaceId);
+            peer.run();
+            AsyncContext context = pollingContext(namespaceId);
+            HttpLongPollingDataChangedListener.LongPollingClient client =
+                    polling.new LongPollingClient(context, "127.0.0.1", "8080", "info", 60000L, namespaceId);
+            ScheduledFuture<?> heartbeat = Mockito.mock(ScheduledFuture.class);
+            Mockito.doAnswer(invocation -> {
+                AsyncEvent event = new AsyncEvent(context);
+                switch (callback) {
+                    case "error" -> client.onError(event);
+                    case "timeout" -> client.onTimeout(event);
+                    default -> client.onComplete(event);
+                }
+                return heartbeat;
+            }).when(liveness).scheduleWithFixedDelay(any(Runnable.class), Mockito.anyLong(), Mockito.anyLong(), any(TimeUnit.class));
+
+            client.run();
+
+            assertEquals(List.of(peer), List.copyOf(polling.getClientsMap().get(namespaceId)));
+            assertTrue(client.isCompleted());
+            assertTrue(client.getAsyncTimeoutFuture().isCancelled());
+            Mockito.verify(heartbeat).cancel(false);
+            assertFalse(peer.getAsyncTimeoutFuture().isCancelled());
+            populateAllGroupsInCache(namespaceId, "updatedMd5");
+            polling.new DataChangeTask(ConfigGroupEnum.PLUGIN, namespaceId).run();
+            Mockito.verify(peerContext).complete();
+            Mockito.verify(context, Mockito.never()).getResponse();
+            Mockito.verify(context, Mockito.never()).complete();
+        } finally {
+            polling.destroy();
+            clearAllGroupsInCache(namespaceId);
+        }
+    }
+
+    @Test
+    void testDisconnectWhileSchedulingTimeoutWithoutHeartbeat() throws Exception {
+        String namespaceId = "terminatingPollWithoutPort";
+        populateAllGroupsInCache(namespaceId, "sameMd5");
+        ScheduledExecutorService scheduler = Mockito.mock(ScheduledExecutorService.class);
+        HttpLongPollingDataChangedListener polling = new HttpLongPollingDataChangedListener(httpSyncProperties, scheduler, null);
+        try {
+            AsyncContext context = pollingContext(namespaceId);
+            HttpLongPollingDataChangedListener.LongPollingClient client =
+                    polling.new LongPollingClient(context, "127.0.0.1", 60000L, namespaceId);
+            ScheduledFuture<?> timeout = Mockito.mock(ScheduledFuture.class);
+            Mockito.doAnswer(invocation -> {
+                client.onError(new AsyncEvent(context));
+                return timeout;
+            }).when(scheduler).schedule(any(Runnable.class), Mockito.anyLong(), any(TimeUnit.class));
+
+            client.run();
+
+            assertTrue(polling.getClientsMap().get(namespaceId).isEmpty());
+            Mockito.verify(timeout).cancel(false);
+            assertNull(client.getHeartbeatFuture());
+            Mockito.verify(context, Mockito.never()).complete();
+        } finally {
+            polling.destroy();
+            clearAllGroupsInCache(namespaceId);
+        }
+    }
+
+    @Test
+    void testFirstHeartbeatCanRunBeforeSchedulingReturns() throws Exception {
+        String namespaceId = "earlyHeartbeat";
+        populateAllGroupsInCache(namespaceId, "sameMd5");
+        ScheduledExecutorService liveness = Mockito.mock(ScheduledExecutorService.class);
+        HttpLongPollingDataChangedListener polling = new HttpLongPollingDataChangedListener(httpSyncProperties, null, liveness);
+        try {
+            AsyncContext context = pollingContext(namespaceId);
+            HttpLongPollingDataChangedListener.LongPollingClient client =
+                    polling.new LongPollingClient(context, "127.0.0.1", "8080", "info", 60000L, namespaceId);
+            ScheduledFuture<?> heartbeat = Mockito.mock(ScheduledFuture.class);
+            Mockito.doAnswer(invocation -> {
+                invocation.<Runnable>getArgument(0).run();
+                return heartbeat;
+            }).when(liveness).scheduleWithFixedDelay(any(Runnable.class), Mockito.anyLong(), Mockito.anyLong(), any(TimeUnit.class));
+
+            client.run();
+
+            assertFalse(client.getAsyncTimeoutFuture().isCancelled());
+            Mockito.verify(instanceInfoReportEventPublisher).publish(any(InstanceInfoReportEvent.class));
+            client.sendResponse(List.of());
+            Mockito.verify(context).complete();
+            Mockito.verify(heartbeat).cancel(false);
+        } finally {
+            polling.destroy();
+            clearAllGroupsInCache(namespaceId);
+        }
+    }
+
+    private AsyncContext pollingContext(final String namespaceId) {
+        AsyncContext context = Mockito.mock(AsyncContext.class);
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        setAllGroupParamsForNamespace(request, namespaceId);
+        Mockito.when(context.getRequest()).thenReturn(request);
+        Mockito.when(context.getResponse()).thenReturn(new MockHttpServletResponse());
+        return context;
+    }
+
     /**
      * Verifies that when client port is '0', no heartbeat future is scheduled.
      */
