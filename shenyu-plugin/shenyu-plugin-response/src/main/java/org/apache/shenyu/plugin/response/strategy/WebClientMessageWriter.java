@@ -29,6 +29,7 @@ import org.apache.shenyu.plugin.api.result.ShenyuResultWrap;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
+import org.apache.shenyu.plugin.base.utils.GatewayResponseCookies;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
@@ -41,8 +42,8 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
-import java.util.HashSet;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -91,10 +92,7 @@ public class WebClientMessageWriter implements MessageWriter {
                 return WebFluxResultUtils.result(exchange, error);
             }
 
-            HttpRouteResponseHeaders.apply(exchange, () -> {
-                this.redrawResponseHeaders(response, fluxResponseEntity);
-                deduplicateResponseHeaders(exchange);
-            });
+            HttpRouteResponseHeaders.apply(exchange, () -> this.redrawResponseHeaders(exchange, response, fluxResponseEntity));
 
             Mono<Void> responseMono;
             if (Objects.nonNull(fluxResponseEntity.getBody())) {
@@ -118,35 +116,38 @@ public class WebClientMessageWriter implements MessageWriter {
         return Lists.newArrayList(RpcTypeEnum.HTTP.getName(), RpcTypeEnum.SPRING_CLOUD.getName(), RpcTypeEnum.WEB_SOCKET.getName(), RpcTypeEnum.AI.getName());
     }
 
-    private void redrawResponseHeaders(final ServerHttpResponse response,
+    private void redrawResponseHeaders(final ServerWebExchange exchange,
+                                       final ServerHttpResponse response,
                                        final ResponseEntity<Flux<DataBuffer>> fluxResponseEntity) {
         // cookies are also headers, and adding them will result in duplicate headers
-        HttpHeaders httpHeaders = fluxResponseEntity.getHeaders();
+        HttpHeaders sourceHeaders = fluxResponseEntity.getHeaders();
         // if the client response has cors header remove cors header from response that crossfilter put
-        if (CORS_HEADERS.stream().anyMatch(httpHeaders::containsKey)) {
+        if (CORS_HEADERS.stream().anyMatch(sourceHeaders::containsKey)) {
             CORS_HEADERS.forEach(header -> response.getHeaders().remove(header));
         }
         // shenyu transfer the cookies so the withCredentials from request is the true,
         // the Access-Control-Allow-Origin cannot use "*", so use the shenyu crossFilter pushed data
         // and the ACCESS_CONTROL_ALLOW_CREDENTIALS must set true
         // https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Access-Control-Allow-Credentials
-        if (httpHeaders.containsKey(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN)) {
-            HttpHeaders temp = new HttpHeaders();
-            temp.putAll(httpHeaders);
-            temp.remove(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN);
-            httpHeaders = temp;
-        }
-        response.getHeaders().putAll(httpHeaders);
+        HttpHeaders upstreamHeaders = new HttpHeaders();
+        upstreamHeaders.putAll(sourceHeaders);
+        upstreamHeaders.remove(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN);
+        deduplicateResponseHeaders(exchange, upstreamHeaders, true);
+        GatewayResponseCookies.copyResponseHeaders(exchange, response, upstreamHeaders);
+        deduplicateResponseHeaders(exchange, response.getHeaders(), false);
     }
 
-    private void deduplicateResponseHeaders(final ServerWebExchange exchange) {
+    private void deduplicateResponseHeaders(final ServerWebExchange exchange, final HttpHeaders headers,
+                                            final boolean cookiesOnly) {
         String names = exchange.getAttribute(UniqueHeaderEnum.RESP_UNIQUE_HEADER.getName());
         if (StringUtils.isEmpty(names)) {
             return;
         }
-        HttpHeaders headers = exchange.getResponse().getHeaders();
         HeaderUniqueStrategyEnum strategy = exchange.getAttributeOrDefault(UniqueHeaderEnum.RESP_UNIQUE_HEADER.getStrategy(), HeaderUniqueStrategyEnum.RETAIN_FIRST);
         for (String name : StringUtils.split(names, Constants.SEPARATOR_CHARS)) {
+            if (HttpHeaders.SET_COOKIE.equalsIgnoreCase(name) != cookiesOnly) {
+                continue;
+            }
             List<String> values = headers.get(name);
             if (Objects.isNull(values) || values.size() <= 1) {
                 continue;
