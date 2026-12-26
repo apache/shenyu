@@ -22,6 +22,18 @@
   client plugin and every proxied request failed without a startup hint. Deployments that
   currently run with an unsupported value have to correct it before upgrading. (#8321)
 
+- Modify Response rules that rewrite response bodies now default to a 1 MiB
+  (1,048,576 bytes) buffering limit when `maxBodySize` is omitted. A body at
+  the limit can still be rewritten; a larger body is rejected with an empty
+  HTTP 413 response if the response has not been committed. Before upgrading,
+  inventory existing body-rewrite rules and configure a suitable positive byte
+  limit for routes that legitimately return larger bodies. Set `maxBodySize`
+  to `0` only when explicitly accepting the previous unbounded buffering
+  behavior and its memory risk. SSE responses bypass body rewriting, while
+  header and status rules remain effective. Rules without body modifications
+  are unaffected. Validate representative large responses and streaming routes
+  before rolling out across gateway replicas. (#9323)
+
 ## 2.7.2
 
 ### Dependency Upgrade Notes
