@@ -31,6 +31,7 @@ import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
 import java.sql.Timestamp;
 import java.util.Collections;
 import java.util.Properties;
@@ -48,11 +49,15 @@ public final class TcpProxyCloseTest {
 
     private static final String SELECTOR = "tcp-proxy-close";
 
+    private static final String HOST = "127.0.0.1";
+
     private static final int PAYLOAD_SIZE = 512 * 1024;
 
     private static final long SLOW_READER_DELAY_MILLIS = 500L;
 
     private static final long SEND_INTERVAL_MILLIS = 20L;
+
+    private static final int SOCKET_TIMEOUT_MILLIS = 10_000;
 
     private static final long WAIT_SECONDS = 20L;
 
@@ -64,10 +69,11 @@ public final class TcpProxyCloseTest {
 
     @BeforeEach
     public void setUp() throws IOException {
-        upstream = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+        upstream = new ServerSocket(0, 50, InetAddress.getByName(HOST));
+        upstream.setSoTimeout(SOCKET_TIMEOUT_MILLIS);
         DiscoveryUpstreamData upstreamData = new DiscoveryUpstreamData();
         upstreamData.setProtocol("tcp");
-        upstreamData.setUrl("127.0.0.1:" + upstream.getLocalPort());
+        upstreamData.setUrl(HOST + ":" + upstream.getLocalPort());
         upstreamData.setStatus(0);
         upstreamData.setWeight(1);
         upstreamData.setProps("{}");
@@ -138,7 +144,9 @@ public final class TcpProxyCloseTest {
     }
 
     private Socket connect() throws IOException {
-        return new Socket(InetAddress.getLoopbackAddress(), proxyPort);
+        Socket client = new Socket(HOST, proxyPort);
+        client.setSoTimeout(SOCKET_TIMEOUT_MILLIS);
+        return client;
     }
 
     private boolean acceptAndSendUntilDisconnected() {
@@ -175,14 +183,14 @@ public final class TcpProxyCloseTest {
         }
     }
 
-    private static long count(final InputStream input) {
+    private static long count(final InputStream input) throws IOException {
         long total = 0;
         byte[] buffer = new byte[64 * 1024];
         try {
             for (int read = input.read(buffer); read >= 0; read = input.read(buffer)) {
                 total += read;
             }
-        } catch (IOException ex) {
+        } catch (SocketException ex) {
             // A reset also ends the stream; the caller compares the bytes that arrived.
             return total;
         }
