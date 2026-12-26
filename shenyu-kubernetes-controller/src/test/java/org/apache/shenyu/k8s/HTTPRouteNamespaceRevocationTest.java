@@ -226,8 +226,7 @@ public final class HTTPRouteNamespaceRevocationTest {
             V1Endpoints endpoints = new V1Endpoints().metadata(new V1ObjectMeta().namespace("routes").name("service"))
                     .subsets(List.of(new V1EndpointSubset().addresses(List.of(new V1EndpointAddress().ip("127.0.0.1")))));
             when(endpointsIndexer.getByKey("routes/service")).thenReturn(endpoints);
-            HttpRouteParser parser = new HttpRouteParser(new Lister<>(endpointsIndexer),
-                    new Lister<>(mock(Indexer.class)), new Lister<>(mock(Indexer.class)));
+            HttpRouteParser parser = new HttpRouteParser(new Lister<>(endpointsIndexer), new Lister<>(mock(Indexer.class)), new Lister<>(mock(Indexer.class)), new Lister<>(mock(Indexer.class)));
             ApiClient client = mock(ApiClient.class);
             when(client.getAuthentications()).thenReturn(Map.of());
             when(client.buildCall(any(), any(), any(), any(), patches.capture(), any(), any(), any(), any(), any()))
