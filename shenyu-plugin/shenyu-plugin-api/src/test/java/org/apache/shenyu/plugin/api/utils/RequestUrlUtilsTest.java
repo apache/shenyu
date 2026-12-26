@@ -135,7 +135,7 @@ class RequestUrlUtilsTest {
 
     @ParameterizedTest
     @MethodSource("rewriteAttributes")
-    void testUsesRewrittenContextPathBeforeOriginalContextPath(final Map<String, String> attributes, final String expected) {
+    void testResolvesRewrittenRawPath(final Map<String, String> attributes, final String expected) {
         MockServerWebExchange exchange = exchange("/gateway/a%2Fb?ignored=1");
         addContext(exchange, "/real%2Fpath");
         exchange.getAttributes().putAll(attributes);
@@ -152,6 +152,15 @@ class RequestUrlUtilsTest {
         assertEquals("/gateway/a%2Fb", RequestUrlUtils.getRewrittenRawPath(exchange));
     }
 
+    @Test
+    void testPrefixesRealUrlEvenWhenItSharesTheContextPathPrefix() {
+        MockServerWebExchange exchange = exchange("/gateway/http/nested");
+        addContext(exchange, "/http/nested");
+        exchange.getAttributes().put(Constants.CONTEXT_PATH, "/http");
+
+        assertEquals("/http/http/nested", RequestUrlUtils.getRewrittenRawPath(exchange));
+    }
+
     private static Stream<Arguments> rewriteAttributes() {
         return Stream.of(
                 Arguments.of(Map.of(Constants.REWRITE_CONTEXT_PATH, "/new", Constants.REWRITE_URI, "/rewritten",
@@ -159,7 +168,10 @@ class RequestUrlUtilsTest {
                 Arguments.of(Map.of(Constants.REWRITE_CONTEXT_PATH, "/new", Constants.REWRITE_URI, " ",
                         Constants.CONTEXT_PATH, "/old"), "/new/real%2Fpath"),
                 Arguments.of(Map.of(Constants.REWRITE_CONTEXT_PATH, " ", Constants.CONTEXT_PATH, "/old"), "/old/real%2Fpath"),
-                Arguments.of(Map.of(Constants.REWRITE_URI, "/no-context-rewrite"), "/gateway/a%2Fb"));
+                Arguments.of(Map.of(Constants.REWRITE_URI, "/no-context-rewrite"), "/no-context-rewrite"),
+                Arguments.of(Map.of(Constants.REWRITE_CONTEXT_PATH, "/new", Constants.REWRITE_URI, "/new/rewritten",
+                        Constants.CONTEXT_PATH, "/old"), "/new/rewritten"),
+                Arguments.of(Map.of(Constants.CONTEXT_PATH, "/old", Constants.REWRITE_URI, "/old/rewritten"), "/old/rewritten"));
     }
 
     private static MockServerWebExchange exchange(final String uri) {

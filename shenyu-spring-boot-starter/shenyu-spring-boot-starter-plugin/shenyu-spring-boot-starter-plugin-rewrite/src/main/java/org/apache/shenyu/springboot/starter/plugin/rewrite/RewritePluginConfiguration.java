@@ -19,6 +19,7 @@ package org.apache.shenyu.springboot.starter.plugin.rewrite;
 
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
+import org.apache.shenyu.plugin.rewrite.PostRewriteWafPlugin;
 import org.apache.shenyu.plugin.rewrite.RewritePlugin;
 import org.apache.shenyu.plugin.rewrite.handler.RewritePluginDataHandler;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -40,6 +41,16 @@ public class RewritePluginConfiguration {
     @Bean
     public ShenyuPlugin rewritePlugin() {
         return new RewritePlugin();
+    }
+
+    /**
+     * Post rewrite waf plugin.
+     *
+     * @return the shenyu plugin
+     */
+    @Bean
+    public ShenyuPlugin postRewriteWafPlugin() {
+        return new PostRewriteWafPlugin();
     }
 
     /**

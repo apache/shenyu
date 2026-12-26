@@ -87,6 +87,8 @@ shenyu:
       messageMaxSize: 10240
       # Opt in only after checking built-in and external gateway consumers. See shenyu-admin/README.md.
       compact-discovery-payload: false
+      # use token: shenyu-sync-token for test
+      # token: shenyu-sync-token
       token: ${SHENYU_SYNC_WEBSOCKET_TOKEN:}
       allowOrigins: ws://localhost:9095;ws://localhost:9195;
       # Reconciles gateway sessions connected to this admin node with the shared

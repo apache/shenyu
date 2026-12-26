@@ -41,7 +41,7 @@ public class WafPluginConfiguration {
     public ShenyuPlugin wafPlugin() {
         return new WafPlugin();
     }
-    
+
     /**
      * Waf plugin data handler.
      *

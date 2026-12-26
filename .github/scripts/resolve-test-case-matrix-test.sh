@@ -231,6 +231,15 @@ assert_file_output "integration" "${IT_GRPC}" "integration_matrix" \
 assert_file_output "e2e" "${IT_GRPC}" "run_e2e" "false"
 assert_file_output "k8s-ingress" "${IT_GRPC}" "run_k8s_ingress" "false"
 
+readonly IT_REDIRECT="shenyu-integrated-test/shenyu-integrated-test-redirect/src/test/java/org/apache/shenyu/integrated/test/redirect/RedirectPluginTest.java"
+assert_file_output "integration" "${IT_REDIRECT}" "integration_matrix" \
+  '{"include":[{"case":"shenyu-integrated-test-redirect"}]}'
+assert_file_output "e2e" "${IT_REDIRECT}" "run_e2e" "false"
+assert_file_output "k8s-ingress" "${IT_REDIRECT}" "run_k8s_ingress" "false"
+assert_file_output "integration" \
+  "shenyu-plugin/shenyu-plugin-redirect/src/main/java/org/apache/shenyu/plugin/redirect/PostRedirectWafPlugin.java" \
+  "integration_matrix" '{"include":[{"case":"shenyu-integrated-test-redirect"}]}'
+
 assert_ci_ignored "${IT_K8S_GRPC}"
 assert_file_output "k8s-ingress" "${IT_K8S_GRPC}" "run_k8s_ingress" "true"
 assert_file_output "integration" "${IT_K8S_GRPC}" "run_integration" "false"

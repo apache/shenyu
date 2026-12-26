@@ -84,7 +84,7 @@ public final class RequestUrlUtils {
         }
         return URI.create(targetUri.substring(0, fragment) + "?" + rawQuery + targetUri.substring(fragment));
     }
-    
+
     /**
      * Get the rewritten raw path.
      *
@@ -95,18 +95,45 @@ public final class RequestUrlUtils {
         // match the new selector/rule of RewritePlugin
         ShenyuContext shenyuContext = exchange.getAttribute(Constants.CONTEXT);
         if (Objects.nonNull(shenyuContext)) {
-            final String rewriteContextPath = exchange.getAttribute(Constants.REWRITE_CONTEXT_PATH);
             final String rewriteUri = exchange.getAttribute(Constants.REWRITE_URI);
-            if (StringUtils.isNotBlank(rewriteContextPath) && StringUtils.isNotBlank(rewriteUri)) {
-                return rewriteContextPath + rewriteUri;
-            } else if (StringUtils.isNotBlank(rewriteContextPath)) {
-                return rewriteContextPath + shenyuContext.getRealUrl();
+            final String rewriteContextPath = exchange.getAttribute(Constants.REWRITE_CONTEXT_PATH);
+            if (StringUtils.isNotBlank(rewriteContextPath)) {
+                return resolveContextPath(rewriteContextPath, rewriteUri, shenyuContext.getRealUrl());
             }
             final String contextPath = exchange.getAttribute(Constants.CONTEXT_PATH);
             if (StringUtils.isNotBlank(contextPath)) {
-                return contextPath + shenyuContext.getRealUrl();
+                return resolveContextPath(contextPath, rewriteUri, shenyuContext.getRealUrl());
+            }
+            if (StringUtils.isNotBlank(rewriteUri)) {
+                return rewriteUri;
             }
         }
         return exchange.getRequest().getURI().getRawPath();
+    }
+
+    private static String resolveContextPath(final String contextPath, final String rewriteUri, final String realUrl) {
+        if (StringUtils.isBlank(rewriteUri)) {
+            return contextPath + realUrl;
+        }
+        // RewritePlugin runs its regex over the prefixed path, so the replacement may already
+        // carry the context path; prefixing it again would duplicate the context path.
+        return rewriteUri.equals(contextPath) || rewriteUri.startsWith(contextPath + Constants.PATH_SEPARATOR)
+                ? rewriteUri : contextPath + rewriteUri;
+    }
+
+    /**
+     * Checks whether the exchange has a rewritten raw path as resolved by
+     * {@link #getRewrittenRawPath(ServerWebExchange)}. Returns {@code true} when the exchange context exists
+     * and {@code REWRITE_URI} or {@code REWRITE_CONTEXT_PATH} is non-blank.
+     *
+     * @param exchange the exchange
+     * @return {@code true} when a rewritten raw path is available
+     */
+    public static boolean hasRewrittenRawPath(final ServerWebExchange exchange) {
+        if (Objects.isNull(exchange.getAttribute(Constants.CONTEXT))) {
+            return false;
+        }
+        return StringUtils.isNotBlank(exchange.getAttribute(Constants.REWRITE_URI))
+                || StringUtils.isNotBlank(exchange.getAttribute(Constants.REWRITE_CONTEXT_PATH));
     }
 }

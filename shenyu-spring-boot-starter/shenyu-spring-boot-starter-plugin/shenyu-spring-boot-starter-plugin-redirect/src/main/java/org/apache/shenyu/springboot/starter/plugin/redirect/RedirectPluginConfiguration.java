@@ -19,6 +19,8 @@ package org.apache.shenyu.springboot.starter.plugin.redirect;
 
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
+import org.apache.shenyu.plugin.redirect.PostRedirectWafPlugin;
+import org.apache.shenyu.plugin.redirect.RedirectDispatcherPlugin;
 import org.apache.shenyu.plugin.redirect.RedirectPlugin;
 import org.apache.shenyu.plugin.redirect.handler.RedirectPluginDataHandler;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -36,12 +38,32 @@ public class RedirectPluginConfiguration {
     /**
      * Redirect plugin.
      *
+     * @return the shenyu plugin
+     */
+    @Bean
+    public ShenyuPlugin redirectPlugin() {
+        return new RedirectPlugin();
+    }
+
+    /**
+     * Post redirect waf plugin.
+     *
+     * @return the shenyu plugin
+     */
+    @Bean
+    public ShenyuPlugin postRedirectWafPlugin() {
+        return new PostRedirectWafPlugin();
+    }
+
+    /**
+     * Redirect dispatch plugin.
+     *
      * @param dispatcherHandler {@link DispatcherHandler}
      * @return the shenyu plugin
      */
     @Bean
-    public ShenyuPlugin redirectPlugin(final DispatcherHandler dispatcherHandler) {
-        return new RedirectPlugin(dispatcherHandler);
+    public ShenyuPlugin redirectDispatchPlugin(final DispatcherHandler dispatcherHandler) {
+        return new RedirectDispatcherPlugin(dispatcherHandler);
     }
 
     /**

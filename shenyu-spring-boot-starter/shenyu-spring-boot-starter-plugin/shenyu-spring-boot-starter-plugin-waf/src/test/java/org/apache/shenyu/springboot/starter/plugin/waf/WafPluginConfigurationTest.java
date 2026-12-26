@@ -27,6 +27,7 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
@@ -46,6 +47,7 @@ public class WafPluginConfigurationTest {
                 ShenyuPlugin plugin = context.getBean("wafPlugin", ShenyuPlugin.class);
                 assertNotNull(plugin);
                 assertThat(plugin.named()).isEqualTo(PluginEnum.WAF.getName());
+                assertFalse(context.containsBean("postWafPlugin"));
             });
     }
 

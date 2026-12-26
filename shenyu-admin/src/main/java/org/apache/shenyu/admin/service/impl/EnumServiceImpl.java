@@ -37,6 +37,7 @@ import org.springframework.stereotype.Service;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -44,6 +45,13 @@ import java.util.stream.Collectors;
  */
 @Service
 public class EnumServiceImpl implements EnumService {
+
+    /**
+     * The plugins that Admin does not expose as configurable, the post-WAF checks and the redirect
+     * dispatcher are internal plugins and the other two are not configurable either.
+     */
+    private static final Set<PluginEnum> HIDDEN_PLUGINS = Set.of(PluginEnum.HYSTRIX, PluginEnum.CASDOOR,
+            PluginEnum.POST_REWRITE_WAF, PluginEnum.POST_REDIRECT_WAF, PluginEnum.REDIRECT_DISPATCHER);
 
     /**
      * find list of enum.
@@ -74,7 +82,7 @@ public class EnumServiceImpl implements EnumService {
                 .map(paramTypeEnum -> new EnumVO(null, paramTypeEnum.getName(), paramTypeEnum.getSupport())).collect(Collectors.toList());
 
         List<EnumVO> pluginEnums = Arrays.stream(PluginEnum.values())
-                .filter(pluginEnum -> pluginEnum != PluginEnum.HYSTRIX && pluginEnum != PluginEnum.CASDOOR)
+                .filter(pluginEnum -> !HIDDEN_PLUGINS.contains(pluginEnum))
                 .map(pluginEnum -> new EnumVO(pluginEnum.getCode(), pluginEnum.getName(), true))
                 .collect(Collectors.toList());
 

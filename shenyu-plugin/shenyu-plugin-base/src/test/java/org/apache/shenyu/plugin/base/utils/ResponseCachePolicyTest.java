@@ -153,10 +153,9 @@ class ResponseCachePolicyTest {
         assertFalse(ResponseCachePolicy.isCustomAuthenticationPlugin(pluginName));
     }
 
-    @Test
-    void testWafIsSecurityPluginButNotAuthenticationPlugin() {
-        String pluginName = PluginEnum.WAF.getName();
-
+    @ParameterizedTest
+    @MethodSource("wafPluginNames")
+    void testWafIsSecurityPluginButNotAuthenticationPlugin(final String pluginName) {
         assertFalse(ResponseCachePolicy.isAuthenticationPlugin(pluginName));
         assertFalse(ResponseCachePolicy.isCustomAuthenticationPlugin(pluginName));
         assertTrue(ResponseCachePolicy.isRecognizedSecurityPlugin(pluginName));
@@ -221,6 +220,10 @@ class ResponseCachePolicyTest {
     private static Stream<String> authenticationPluginNames() {
         return Stream.of(PluginEnum.SIGN.getName(), PluginEnum.JWT.getName(), PluginEnum.OAUTH2.getName(),
                 PluginEnum.CASDOOR.getName(), PluginEnum.KEY_AUTH.getName(), PluginEnum.BASIC_AUTH.getName());
+    }
+
+    private static Stream<String> wafPluginNames() {
+        return Stream.of(PluginEnum.WAF.getName(), PluginEnum.POST_REWRITE_WAF.getName(), PluginEnum.POST_REDIRECT_WAF.getName());
     }
 
     private static void cachePlugin(final String pluginName, final String role) {

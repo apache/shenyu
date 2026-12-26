@@ -304,6 +304,17 @@ public interface Constants {
      */
     String URI = "uri";
 
+    /**
+     * The constant URI_ROOT_PATH_PREFIX.
+     * A redirect URI starting with it is a local path and is redispatched by the gateway.
+     */
+    String URI_ROOT_PATH_PREFIX = "/";
+
+    /**
+     * The constant REDIRECT_HANDLE.
+     * The exchange attribute key of the redirect handle stashed by the redirect plugin.
+     */
+    String REDIRECT_HANDLE = "redirectHandle";
 
     /**
      * The constant HEARTBEAT.
