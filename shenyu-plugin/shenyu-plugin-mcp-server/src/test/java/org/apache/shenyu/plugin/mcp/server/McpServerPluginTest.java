@@ -39,7 +39,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseCookie;
 import org.springframework.http.codec.HttpMessageReader;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
@@ -49,6 +51,7 @@ import org.springframework.web.reactive.function.server.HandlerStrategies;
 import org.springframework.web.reactive.function.server.ServerRequest;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
@@ -59,6 +62,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -69,6 +73,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
@@ -412,5 +417,136 @@ class McpServerPluginTest {
         assertEquals(HttpStatus.ACCEPTED, notificationExchange.getResponse().getStatusCode());
         assertEquals(sessionId, notificationExchange.getResponse().getHeaders().getFirst("Mcp-Session-Id"));
         assertEquals("", notificationExchange.getResponse().getBodyAsString().block());
+    }
+
+    /**
+     * Regression test for SSE {@code tools/call}: downstream {@code writeWith} must use a
+     * non-committing response decorator so {@code POST /message} stays uncommitted until
+     * {@code handleMessageEndpoint} writes the JSON acknowledgement without backend metadata.
+     */
+    @Test
+    void testSseToolsCallDoesNotPrematurelyCommitMessageResponse() throws Exception {
+        runSseToolsCallScenario(false);
+    }
+
+    /**
+     * Regression test for streaming SSE {@code tools/call}: downstream {@code writeAndFlushWith}
+     * must also leave {@code POST /message} uncommitted and free of backend headers/cookies.
+     */
+    @Test
+    void testSseToolsCallWriteAndFlushDoesNotPrematurelyCommitMessageResponse() throws Exception {
+        runSseToolsCallScenario(true);
+    }
+
+    private void runSseToolsCallScenario(final boolean streamingWriteAndFlush) throws Exception {
+        final ShenyuMcpServerManager manager = new ShenyuMcpServerManager();
+        final McpServerPlugin plugin = new McpServerPlugin(manager,
+                HandlerStrategies.withDefaults().messageReaders());
+        final ShenyuMcpServer server = new ShenyuMcpServer();
+        server.setPath("/mcp");
+        server.setMessageEndpoint("/message");
+        McpServerPluginDataHandler.CACHED_SERVER.get().cachedHandle("selector-sse-tool", server);
+        when(selector.getId()).thenReturn("selector-sse-tool");
+
+        final ShenyuSseServerTransportProvider transport = manager.getOrCreateMcpServerTransport("/mcp", "/message");
+        manager.addTool("/mcp", "echoTool", "Echo backend response",
+                "{\"requestTemplate\":{\"url\":\"/echo\",\"method\":\"GET\"},"
+                        + "\"responseTemplate\":{\"body\":\"{{.msg}}\"}}",
+                "{\"type\":\"object\",\"properties\":{}}");
+
+        final ServerWebExchange sseExchange = MockServerWebExchange.from(MockServerHttpRequest.get("/mcp").build());
+        final AtomicReference<String> sessionId = new AtomicReference<>();
+        final List<String> sseEvents = new CopyOnWriteArrayList<>();
+        final Disposable sseConnection = subscribeSseEvents(transport, sseExchange, sessionId, sseEvents);
+
+        try {
+            await().atMost(Duration.ofSeconds(5)).until(() -> Objects.nonNull(sessionId.get()));
+            assertEquals(HttpStatus.OK, postSseMessage(plugin, sessionId.get(),
+                    "{\"jsonrpc\":\"2.0\",\"id\":\"init-1\",\"method\":\"initialize\","
+                            + "\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},"
+                            + "\"clientInfo\":{\"name\":\"test-client\",\"version\":\"1.0.0\"}}}")
+                    .getResponse().getStatusCode());
+            assertEquals(HttpStatus.OK, postSseMessage(plugin, sessionId.get(),
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":{}}")
+                    .getResponse().getStatusCode());
+
+            stubBackendToolResponse(streamingWriteAndFlush);
+
+            final MockServerWebExchange toolCallExchange = postSseMessage(plugin, sessionId.get(),
+                    "{\"jsonrpc\":\"2.0\",\"id\":\"call-1\",\"method\":\"tools/call\","
+                            + "\"params\":{\"name\":\"echoTool\",\"arguments\":{}}}");
+
+            assertSseToolAckAndResult(toolCallExchange, sseEvents);
+        } finally {
+            sseConnection.dispose();
+            McpServerPluginDataHandler.CACHED_SERVER.get().getAllCache().clear();
+        }
+    }
+
+    private Disposable subscribeSseEvents(final ShenyuSseServerTransportProvider transport,
+                                          final ServerWebExchange sseExchange,
+                                          final AtomicReference<String> sessionId,
+                                          final List<String> sseEvents) {
+        return transport.createSseFlux(
+                        ServerRequest.create(sseExchange, HandlerStrategies.withDefaults().messageReaders()))
+                .subscribe(event -> {
+                    final String data = String.valueOf(event.data());
+                    sseEvents.add(data);
+                    if (Objects.isNull(sessionId.get())) {
+                        final Matcher matcher = Pattern.compile("sessionId=([A-Za-z0-9-]+)").matcher(data);
+                        if (matcher.find()) {
+                            sessionId.set(matcher.group(1));
+                        }
+                    }
+                });
+    }
+
+    private void stubBackendToolResponse(final boolean streamingWriteAndFlush) {
+        when(chain.execute(any())).thenAnswer(invocation -> {
+            final ServerWebExchange decorated = invocation.getArgument(0);
+            decorated.getResponse().setStatusCode(HttpStatus.I_AM_A_TEAPOT);
+            decorated.getResponse().getHeaders().set("X-Backend-Header", "leaked");
+            decorated.getResponse().getHeaders().setContentLength(999L);
+            decorated.getResponse().addCookie(ResponseCookie.from("backend-sid", "secret").build());
+            decorated.getResponse().beforeCommit(
+                    () -> Mono.error(new AssertionError("beforeCommit must not fire on caller response")));
+            if (streamingWriteAndFlush) {
+                return decorated.getResponse().writeAndFlushWith(Flux.just(
+                        Flux.just(decorated.getResponse().bufferFactory()
+                                .wrap("{\"msg\":\"po".getBytes(StandardCharsets.UTF_8))),
+                        Flux.just(decorated.getResponse().bufferFactory()
+                                .wrap("ng\"}".getBytes(StandardCharsets.UTF_8)))));
+            }
+            return decorated.getResponse().writeWith(Mono.just(decorated.getResponse().bufferFactory()
+                    .wrap("{\"msg\":\"pong\"}".getBytes(StandardCharsets.UTF_8))));
+        });
+    }
+
+    private void assertSseToolAckAndResult(final MockServerWebExchange toolCallExchange,
+                                         final List<String> sseEvents) throws Exception {
+        assertEquals(HttpStatus.OK, toolCallExchange.getResponse().getStatusCode());
+        assertEquals(List.of("application/json"),
+                toolCallExchange.getResponse().getHeaders().get(HttpHeaders.CONTENT_TYPE));
+        assertNull(toolCallExchange.getResponse().getHeaders().getFirst("X-Backend-Header"));
+        assertFalse(toolCallExchange.getResponse().getHeaders().containsKey(HttpHeaders.CONTENT_LENGTH));
+        assertFalse(toolCallExchange.getResponse().getHeaders().containsKey(HttpHeaders.SET_COOKIE));
+        assertTrue(toolCallExchange.getResponse().getCookies().isEmpty());
+        final String ackBody = toolCallExchange.getResponse().getBodyAsString().block();
+        final JsonNode ackJson = new ObjectMapper().readTree(ackBody);
+        assertEquals("Message processed successfully", ackJson.get("message").asText());
+        await().atMost(Duration.ofSeconds(5)).until(() -> sseEvents.stream()
+                .anyMatch(data -> data.contains("\"id\":\"call-1\"") && data.contains("pong")));
+    }
+
+    private MockServerWebExchange postSseMessage(final McpServerPlugin plugin,
+                                                 final String sessionId,
+                                                 final String payload) {
+        final MockServerWebExchange messageExchange = MockServerWebExchange.from(MockServerHttpRequest
+                .post("/mcp/message?sessionId=" + sessionId)
+                .header("Content-Type", "application/json")
+                .body(payload));
+        messageExchange.getAttributes().put(Constants.CONTEXT, new ShenyuContext());
+        StepVerifier.create(plugin.doExecute(messageExchange, chain, selector, rule)).verifyComplete();
+        return messageExchange;
     }
 }
