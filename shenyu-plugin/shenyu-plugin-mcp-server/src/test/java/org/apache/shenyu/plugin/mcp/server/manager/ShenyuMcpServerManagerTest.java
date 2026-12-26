@@ -23,12 +23,15 @@ import org.apache.shenyu.plugin.mcp.server.transport.ShenyuStreamableHttpServerT
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Mono;
 import reactor.test.scheduler.VirtualTimeScheduler;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -42,6 +45,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -231,6 +235,64 @@ class ShenyuMcpServerManagerTest {
         
         shenyuMcpServerManager.removeMcpServer(uri);
         assertFalse(shenyuMcpServerManager.hasMcpServer(uri));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/mcp/api-v2", "/mcp/api/v2"})
+    void testRemoveMcpServerPreservesOtherServersWithSamePrefix(final String otherPath) {
+        String path = "/mcp/api";
+        shenyuMcpServerManager.getOrCreateMcpServerTransport(path, "/rpc");
+        shenyuMcpServerManager.getOrCreateStreamableHttpTransport(path + "/streamablehttp");
+        shenyuMcpServerManager.getOrCreateMcpServerTransport(otherPath, "/message");
+        shenyuMcpServerManager.getOrCreateStreamableHttpTransport(otherPath + "/streamablehttp");
+        assertServerRoutes(path, "/rpc", true);
+        assertServerRoutes(otherPath, "/message", true);
+
+        shenyuMcpServerManager.removeMcpServer(path);
+
+        assertFalse(shenyuMcpServerManager.hasMcpServer(path));
+        assertServerRoutes(path, "/rpc", false);
+        assertTrue(shenyuMcpServerManager.hasMcpServer(otherPath));
+        assertServerRoutes(otherPath, "/message", true);
+    }
+
+    @Test
+    void testRemoveMcpServerPreservesStreamableHttpRoutesWithoutSse() {
+        String endpoint = "/mcp/api/streamablehttp";
+        String sibling = "/mcp/api-v2/streamablehttp";
+        shenyuMcpServerManager.getOrCreateStreamableHttpTransport("http://localhost:9195" + endpoint + "?debug=true");
+        shenyuMcpServerManager.getOrCreateStreamableHttpTransport(sibling);
+        assertTrue(shenyuMcpServerManager.canRoute(endpoint));
+        assertTrue(shenyuMcpServerManager.canRoute(sibling));
+
+        shenyuMcpServerManager.removeMcpServer(endpoint);
+
+        assertFalse(shenyuMcpServerManager.canRoute(endpoint));
+        assertFalse(shenyuMcpServerManager.canRoute(endpoint + "/anything"));
+        assertTrue(shenyuMcpServerManager.canRoute(sibling));
+        assertTrue(shenyuMcpServerManager.canRoute(sibling + "/anything"));
+    }
+
+    @Test
+    void testRemoveMcpServerPreservesAnotherServerAtItsMessageEndpoint() {
+        String nested = "/mcp/api/rpc";
+        shenyuMcpServerManager.getOrCreateMcpServerTransport(nested, "/message");
+        shenyuMcpServerManager.getOrCreateMcpServerTransport("/mcp/api", "/rpc");
+
+        shenyuMcpServerManager.removeMcpServer("/mcp/api");
+
+        assertFalse(shenyuMcpServerManager.canRoute("/mcp/api/sse"));
+        assertTrue(shenyuMcpServerManager.canRoute(nested));
+        assertTrue(shenyuMcpServerManager.canRoute(nested + "/sse"));
+        shenyuMcpServerManager.removeMcpServer(nested);
+        assertFalse(shenyuMcpServerManager.canRoute(nested));
+        assertFalse(shenyuMcpServerManager.canRoute(nested + "/sse"));
+    }
+
+    private void assertServerRoutes(final String path, final String messageEndpoint, final boolean expected) {
+        for (String suffix : List.of("", "/sse", messageEndpoint, messageEndpoint + "/anything", "/streamablehttp", "/streamablehttp/anything")) {
+            assertEquals(expected, shenyuMcpServerManager.canRoute(path + suffix), path + suffix);
+        }
     }
 
     @Test
