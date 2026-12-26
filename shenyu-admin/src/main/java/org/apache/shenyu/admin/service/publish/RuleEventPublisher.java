@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.service.publish;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.RuleConditionMapper;
 import org.apache.shenyu.admin.mapper.RuleMapper;
@@ -41,14 +42,17 @@ import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Collections;
 import java.util.stream.Collectors;
 
+import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.apache.shenyu.common.utils.ListUtil.groupBy;
 import static org.apache.shenyu.common.utils.ListUtil.map;
 
@@ -178,6 +182,24 @@ public class RuleEventPublisher implements AdminDataModelChangedEventPublisher<R
      */
     public void onRegister(final RuleDO rule, final List<RuleConditionDTO> condition) {
         publishEvent(rule, condition, Collections.emptyList());
+    }
+
+    /**
+     * on rules imported.
+     *
+     * @param rules imported rules
+     */
+    public void onImported(final List<RuleData> rules) {
+        if (Objects.isNull(rules) || rules.isEmpty()) {
+            return;
+        }
+        Map<String, List<RuleData>> rulesByNamespace = new LinkedHashMap<>();
+        for (RuleData rule : rules) {
+            rule.setNamespaceId(StringUtils.defaultIfEmpty(rule.getNamespaceId(), SYS_DEFAULT_NAMESPACE_ID));
+            rulesByNamespace.computeIfAbsent(rule.getNamespaceId(), key -> new ArrayList<>()).add(rule);
+        }
+        rulesByNamespace.values().forEach(namespaceRules ->
+                publisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.RULE, DataEventTypeEnum.UPDATE, namespaceRules)));
     }
     
     /**
