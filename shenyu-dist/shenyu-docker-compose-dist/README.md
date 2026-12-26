@@ -1,19 +1,24 @@
-### Run ShenYu By docker-compose
+### Run ShenYu with Docker Compose
 
-1. Execute the install-script.
+Run the installer with Bash. For `latest`, the script downloads configuration
+from `master` and creates the `shenyu-master` directory.
 
-```shell
-$ curl -O https://raw.githubusercontent.com/apache/shenyu/master/shenyu-dist/shenyu-docker-compose-dist/src/main/resources/install.sh
-
-$ sh ./install.sh ${version} #please replace the ${version}, such as v2.4.2 or latest
+```bash
+curl -fsSLO https://raw.githubusercontent.com/apache/shenyu/master/shenyu-dist/shenyu-docker-compose-dist/src/main/resources/install.sh
+bash ./install.sh latest
+cd shenyu-master
 ```
 
-2. Modify the configuration file.
+For a tagged release, replace `latest` with the tag including its `v` prefix
+and enter `shenyu-<tag>` instead.
 
-3. Start docker-compose
+Review the files in `shenyu-admin/conf` and `shenyu-bootstrap/conf`. The
+Compose file requires `SHENYU_JWT_SECRETKEY` in the environment before it can
+start Admin. For a new local installation, generate a key once and keep it
+for subsequent starts. All Admin instances in a cluster must share the key.
 
-```shell
-docker-compose -f ./docker-compose.yaml up -d
-# if docker version > 1.25.5 ，use docker compose command
-docker compose -f ./docker-compose.yaml up -d
+```bash
+export SHENYU_JWT_SECRETKEY="$(openssl rand -base64 48)"
+docker compose -f docker-compose.yaml config --quiet
+docker compose -f docker-compose.yaml up -d
 ```
