@@ -18,6 +18,7 @@
 package org.apache.shenyu.web.handler;
 
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
@@ -31,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -473,14 +475,204 @@ public final class ShenyuPluginCatalog {
         }
     }
 
+    /**
+     * Sort the enabled plugins, the plugins with an enabled anchor target are inserted next to
+     * their targets, the others keep their configured sort order.
+     *
+     * @param list the enabled plugins
+     * @return the sorted plugins
+     */
     private List<ShenyuPlugin> sortPlugins(final List<ShenyuPlugin> list) {
-        Map<String, Integer> pluginSortMap = list.stream().collect(Collectors.toMap(ShenyuPlugin::named, plugin -> {
+        Set<String> enabledNames = list.stream()
+                .map(ShenyuPlugin::named)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        List<ShenyuPlugin> sorted = new ArrayList<>(list.size());
+        List<ShenyuPlugin> anchored = new ArrayList<>();
+        for (ShenyuPlugin plugin : list) {
+            if (isAnchored(plugin, enabledNames)) {
+                anchored.add(plugin);
+            } else {
+                sorted.add(plugin);
+            }
+        }
+        sorted.sort(Comparator.comparingLong((ShenyuPlugin plugin) -> {
             PluginData pluginData = BaseDataCache.getInstance().obtainPluginData(plugin.named());
             return Optional.ofNullable(pluginData).map(PluginData::getSort).orElse(plugin.getOrder());
-        }));
-        list.sort(Comparator.comparingLong((ShenyuPlugin plugin) -> pluginSortMap.get(plugin.named()))
-                .thenComparingInt(ShenyuPlugin::getOrder));
-        return orderResponseCache(list);
+        }).thenComparingInt(ShenyuPlugin::getOrder));
+        anchored.sort(Comparator.comparingInt(ShenyuPlugin::getOrder));
+        List<ShenyuPlugin> pending = new ArrayList<>(anchored);
+        boolean inserted = true;
+        // insert the anchored plugins whose targets are already sorted, and repeat for the targets
+        // that are anchored themselves
+        while (!pending.isEmpty() && inserted) {
+            inserted = insertAnchored(sorted, pending, enabledNames);
+        }
+        // an anchor that cannot be resolved, for example a cycle, falls back to the end of the order
+        sorted.addAll(pending);
+        List<ShenyuPlugin> ordered = orderResponseCache(sorted);
+        verifyAnchors(ordered, enabledNames);
+        return ordered;
+    }
+
+    private boolean isAnchored(final ShenyuPlugin plugin, final Set<String> enabledNames) {
+        return !enabledTargets(plugin.sortAfter(), enabledNames).isEmpty()
+                || !enabledTargets(plugin.sortBefore(), enabledNames).isEmpty();
+    }
+
+    private boolean insertAnchored(final List<ShenyuPlugin> sorted, final List<ShenyuPlugin> pending,
+                                   final Set<String> enabledNames) {
+        boolean inserted = false;
+        Iterator<ShenyuPlugin> iterator = pending.iterator();
+        while (iterator.hasNext()) {
+            ShenyuPlugin plugin = iterator.next();
+            if (!canInsert(sorted, plugin, enabledNames)) {
+                continue;
+            }
+            insertAnchoredPlugin(sorted, plugin, enabledNames);
+            iterator.remove();
+            inserted = true;
+        }
+        return inserted;
+    }
+
+    private boolean canInsert(final List<ShenyuPlugin> sorted, final ShenyuPlugin plugin,
+                              final Set<String> enabledNames) {
+        return allTargetsPresent(sorted, enabledTargets(plugin.sortAfter(), enabledNames))
+                && allTargetsPresent(sorted, enabledTargets(plugin.sortBefore(), enabledNames));
+    }
+
+    private boolean allTargetsPresent(final List<ShenyuPlugin> sorted, final Set<String> targets) {
+        for (String target : targets) {
+            if (indexOfPlugin(sorted, target) < 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void insertAnchoredPlugin(final List<ShenyuPlugin> sorted, final ShenyuPlugin plugin,
+                                      final Set<String> enabledNames) {
+        Set<String> afterTargets = enabledTargets(plugin.sortAfter(), enabledNames);
+        Set<String> beforeTargets = enabledTargets(plugin.sortBefore(), enabledNames);
+        if (!afterTargets.isEmpty()) {
+            insertAfterAnchors(sorted, plugin, afterTargets, beforeTargets);
+            return;
+        }
+        sorted.add(minTargetIndex(sorted, beforeTargets), plugin);
+    }
+
+    private void insertAfterAnchors(final List<ShenyuPlugin> sorted, final ShenyuPlugin plugin,
+                                    final Set<String> afterTargets, final Set<String> beforeTargets) {
+        int insertIndex = maxTargetIndex(sorted, afterTargets) + 1;
+        // keep the plugins anchored to the same target in their getOrder() order
+        while (insertIndex < sorted.size()) {
+            ShenyuPlugin candidate = sorted.get(insertIndex);
+            if (beforeTargets.contains(candidate.named())
+                    || !hasCommonTarget(afterTargets, candidate.sortAfter())
+                    || candidate.getOrder() > plugin.getOrder()) {
+                break;
+            }
+            insertIndex++;
+        }
+        sorted.add(insertIndex, plugin);
+    }
+
+    private boolean hasCommonTarget(final Set<String> targets, final Set<String> candidateTargets) {
+        for (String target : anchorTargets(candidateTargets)) {
+            if (targets.contains(target)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int minTargetIndex(final List<ShenyuPlugin> sorted, final Set<String> targets) {
+        for (int i = 0; i < sorted.size(); i++) {
+            if (targets.contains(sorted.get(i).named())) {
+                return i;
+            }
+        }
+        return sorted.size();
+    }
+
+    private int maxTargetIndex(final List<ShenyuPlugin> sorted, final Set<String> targets) {
+        for (int i = sorted.size() - 1; i >= 0; i--) {
+            if (targets.contains(sorted.get(i).named())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private Set<String> anchorTargets(final Set<String> targets) {
+        if (CollectionUtils.isEmpty(targets)) {
+            return Collections.emptySet();
+        }
+        return targets.stream()
+                .filter(StringUtils::isNotBlank)
+                .collect(Collectors.toSet());
+    }
+
+    private Set<String> enabledTargets(final Set<String> targets, final Set<String> enabledNames) {
+        return anchorTargets(targets).stream()
+                .filter(enabledNames::contains)
+                .collect(Collectors.toSet());
+    }
+
+    /**
+     * A plugin that declares both anchors must satisfy all of them, otherwise the sort fails.
+     *
+     * @param sorted the sorted plugins
+     * @param enabledNames the enabled plugin names
+     */
+    private void verifyAnchors(final List<ShenyuPlugin> sorted, final Set<String> enabledNames) {
+        for (ShenyuPlugin plugin : sorted) {
+            Set<String> afterTargets = enabledTargets(plugin.sortAfter(), enabledNames);
+            Set<String> beforeTargets = enabledTargets(plugin.sortBefore(), enabledNames);
+            if (afterTargets.isEmpty() || beforeTargets.isEmpty()) {
+                continue;
+            }
+            int pluginIndex = indexOfPlugin(sorted, plugin.named());
+            if (!satisfiesAfter(sorted, pluginIndex, afterTargets)
+                    || !satisfiesBefore(sorted, pluginIndex, beforeTargets)) {
+                throw new IllegalStateException("Plugin " + plugin.named()
+                        + " declares sortAfter=" + afterTargets
+                        + " and sortBefore=" + beforeTargets
+                        + " but cannot satisfy all constraints");
+            }
+        }
+    }
+
+    private boolean satisfiesAfter(final List<ShenyuPlugin> sorted, final int pluginIndex,
+                                   final Set<String> targets) {
+        for (String target : targets) {
+            int targetIndex = indexOfPlugin(sorted, target);
+            if (targetIndex < 0 || pluginIndex <= targetIndex) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean satisfiesBefore(final List<ShenyuPlugin> sorted, final int pluginIndex,
+                                    final Set<String> targets) {
+        for (String target : targets) {
+            int targetIndex = indexOfPlugin(sorted, target);
+            if (targetIndex < 0 || pluginIndex >= targetIndex) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private int indexOfPlugin(final List<ShenyuPlugin> plugins, final String pluginName) {
+        for (int i = 0; i < plugins.size(); i++) {
+            if (pluginName.equals(plugins.get(i).named())) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private List<ShenyuPlugin> orderResponseCache(final List<ShenyuPlugin> list) {

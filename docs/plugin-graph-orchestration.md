@@ -55,7 +55,17 @@ The contract is written against the code as it exists today:
 - `ShenyuPluginChain#fork()` returns an **independent cursor over the same snapshot** for internal
   dispatch.
 - Plugin ordering comes from `PluginData.sort` (else `ShenyuPlugin#getOrder()`), re-sorted on
-  `PluginHandlerEvent` (ENABLED / DISABLED / DELETE / SORTED).
+  `PluginHandlerEvent` (ENABLED / DISABLED / DELETE / SORTED). A plugin may additionally declare
+  `ShenyuPlugin#sortAfter()` / `ShenyuPlugin#sortBefore()` to follow or precede other plugins'
+  runtime positions. Each returns a set whose entries are combined with AND: unanchored plugins
+  are sorted first, then anchored plugins are inserted after all of their `sortAfter` targets or
+  before all of their `sortBefore` targets in `getOrder()` order. Anchored plugins targeting the
+  same plugin retain their relative `getOrder()`. An absent or blank single-sided anchor target
+  and unresolved/cyclic anchors must not fail sorting; the plugin falls back to the end of the
+  normal order. When a plugin declares both a non-empty `sortAfter()` and `sortBefore()`, runtime
+  sorting verifies that the plugin ends up after every `sortAfter` target and before every
+  `sortBefore` target, and fails with an error when those constraints cannot be satisfied. This is
+  how an internal plugin stays next to its target plugin when the configured sorts change.
 - Selector/rule matching and condition evaluation already exist in `shenyu-plugin-base`
   (`AbstractShenyuPlugin`, `condition/judge/PredicateJudge`, `condition/strategy/MatchStrategy`,
   `condition/data/ParameterData`) over `org.apache.shenyu.common.dto.ConditionData`.
