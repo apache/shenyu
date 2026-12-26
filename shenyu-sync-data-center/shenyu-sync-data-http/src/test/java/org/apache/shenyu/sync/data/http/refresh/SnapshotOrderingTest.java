@@ -28,6 +28,7 @@ import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -117,6 +118,35 @@ public final class SnapshotOrderingTest {
             assertFalse(blockedRefresh.refresh(newer));
             assertFalse(blockedRefresh.refresh(snapshot(group, "v3", 1, List.of(row(group, "newer")))));
             assertThat(applied, is(List.of("older", "newer")));
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void scopedPluginRefreshDoesNotBlockAnUnrelatedGroupOrPublishAnUnappliedDigest() throws Exception {
+        final PluginDataSubscriber subscriber = new PluginDataSubscriber() {
+            @Override
+            public void onSubscribe(final PluginData data) {
+                recordApplication(data.getName());
+            }
+        };
+        final DataRefreshFactory factory = new DataRefreshFactory(subscriber, List.of(), List.of(), List.of(), List.of(), List.of(), Constants.SYS_DEFAULT_NAMESPACE_ID);
+        final JsonObject plugin = snapshot(ConfigGroupEnum.PLUGIN, "v2", 2, List.of(row(ConfigGroupEnum.PLUGIN, "older")));
+        final JsonObject unrelated = snapshot(ConfigGroupEnum.SELECTOR, "selectors", 1, List.of());
+        final ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            final Future<Boolean> first = executor.submit(() -> factory.executor(plugin));
+            assertTrue(applying.await(5, TimeUnit.SECONDS));
+            assertTrue(executor.submit(() -> factory.executor(unrelated)).get(2, TimeUnit.SECONDS));
+            assertNull(factory.cacheConfigData(ConfigGroupEnum.PLUGIN));
+            release.countDown();
+            assertTrue(first.get(5, TimeUnit.SECONDS));
+            assertThat(factory.cacheConfigData(ConfigGroupEnum.PLUGIN).getMd5(), is("v2"));
+            assertFalse(factory.executor(plugin));
+            assertThat(applied, is(List.of("older")));
         } finally {
             release.countDown();
             executor.shutdownNow();

@@ -58,11 +58,15 @@ class AgentInvocationAuditCollectorTest {
         logger.addAppender(appender);
         try (AgentInvocationAuditCollector collector = new AgentInvocationAuditCollector(8, AgentInvocationAuditConsumer.LOGGING)) {
             collector.start();
-            collector.record(AgentInvocationAuditEvent.logical().requestId("audit-request").apiKeyId("internal-id").outcome("SUCCESS").build());
+            collector.record(AgentInvocationAuditEvent.logical().requestId("audit-request").apiKeyId("internal-id")
+                    .promptRevision("summary", "r7").retryCount(1).outcome("SUCCESS").build());
             await().atMost(Duration.ofSeconds(5)).until(() -> !messages.isEmpty());
             assertTrue(messages.get(0).contains("request=audit-request"));
             assertTrue(messages.get(0).contains("apiKeyId=internal-id"));
             assertTrue(messages.get(0).contains("schema=2"));
+            assertTrue(messages.get(0).contains("promptId=summary promptVersion=r7"));
+            assertTrue(messages.get(0).contains("retryCount=1 timestamp="));
+            assertTrue(messages.get(0).contains("usageTotals="));
             assertFalse(messages.get(0).contains("logicalModel="));
             AgentRequestContext routed = new AgentRequestContext("routed", "llm", "selector", "rule")
                     .withIdentity("tenant", "subject").withTarget("vendor-model", "chat", null).withModelRoute("assistant", "target-b", 3);

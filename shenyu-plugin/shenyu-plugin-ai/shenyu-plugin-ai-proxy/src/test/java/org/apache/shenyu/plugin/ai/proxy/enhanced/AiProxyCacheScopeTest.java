@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced;
 
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
+import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
+import org.apache.shenyu.common.audit.AgentInvocationAuditEvent;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -43,8 +46,10 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyTestUtils.protocolRouteResolver;
@@ -141,6 +146,50 @@ class AiProxyCacheScopeTest {
             plugin.doExecute(noCache, ignored -> Mono.empty(), selector, rule).block();
         }
         assertEquals(3, calls.get());
+    }
+
+    @Test
+    void registryRevisionIsPartOfAnAuthorizedCacheKeyAndEveryAuditRecord() {
+        List<AgentInvocationAuditEvent> audits = new ArrayList<>();
+        AtomicInteger resolutions = new AtomicInteger();
+        AiProxyPlugin plugin = new AiProxyPlugin(new AiProxyConfigService(handler), engine, handler,
+                AgentInvocationAuditBridge.ai(null, audits::add), (exchange, selectorId, ruleId) -> {
+                    resolutions.incrementAndGet();
+                    return Mono.just(SCOPE);
+                });
+        invoke(plugin, release("tenant", "summary", "v1", "digest1", "model"));
+        invoke(plugin, release("tenant", "summary", "v1", "digest1", "model"));
+        assertEquals(1, calls.get());
+        assertEquals(List.of("v1", "v1", "v1"), audits.stream().map(event -> event.getPromptVersion().orElseThrow()).toList());
+        assertEquals(List.of("summary", "summary", "summary"), audits.stream().map(event -> event.getPromptId().orElseThrow()).toList());
+        invoke(plugin, release("tenant", "summary", "v2", "digest2", "model"));
+        invoke(plugin, release("tenant", "other", "v2", "digest2", "model"));
+        invoke(plugin, release("tenant", "other", "v2", "changed", "model"));
+        invoke(plugin, release("another-tenant", "other", "v2", "changed", "model"));
+        invoke(plugin, release("another-tenant", "other", "v2", "changed", "model"));
+        assertEquals(6, calls.get());
+        assertEquals(7, resolutions.get());
+    }
+
+    @Test
+    void incompatibleProviderModelCannotUseAnExistingCacheEntry() {
+        AiProxyPlugin plugin = plugin((exchange, selectorId, ruleId) -> Mono.just(SCOPE));
+        invoke(plugin, release("tenant", "summary", "v1", "digest1", "model"));
+        MockServerWebExchange refused = invoke(plugin, release("tenant", "summary", "v1", "digest1", "other"));
+        assertEquals(400, refused.getResponse().getStatusCode().value());
+        assertEquals(1, calls.get());
+    }
+
+    private MockServerWebExchange invoke(final AiProxyPlugin plugin, final AiPromptRequestFacts prompt) {
+        MockServerWebExchange exchange = exchange();
+        exchange.getAttributes().put(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE, prompt);
+        plugin.doExecute(exchange, ignored -> Mono.empty(), selector, rule).block();
+        return exchange;
+    }
+
+    private static AiPromptRequestFacts release(final String tenant, final String prompt, final String version, final String digest, final String model) {
+        return new AiPromptRequestFacts("namespace", tenant, new AiPromptRequestFacts.Revision(prompt, version, digest, "family", Map.of()),
+                Set.of(model), 1);
     }
 
     private AiProxyPlugin plugin(final AiResponseCacheScopeResolver resolver) {

@@ -103,6 +103,19 @@ public class WebsocketDataHandler {
      * @param namespaceId namespace of the established connection
      */
     public void executor(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId) {
+        executor(type, json, eventType, namespaceId, false);
+    }
+
+    /**
+     * Apply a frame using the registry capability negotiated for this connection.
+     * @param type group
+     * @param json payload
+     * @param eventType event from Admin
+     * @param namespaceId namespace of the established connection
+     * @param promptRegistryCapable whether plugin refreshes carry the authoritative prompt registry
+     */
+    public void executor(final ConfigGroupEnum type, final String json, final String eventType,
+                         final String namespaceId, final boolean promptRegistryCapable) {
         final String fingerprint = fingerprintOf(json, eventType);
         PayloadApplication previous = lastApplications.get(type);
         if (Objects.nonNull(previous) && previous.matchesAppliedOrPending(fingerprint)) {
@@ -110,7 +123,7 @@ public class WebsocketDataHandler {
             return;
         }
         try {
-            lastApplications.put(type, new PayloadApplication(fingerprint, apply(type, json, eventType, namespaceId)));
+            lastApplications.put(type, new PayloadApplication(fingerprint, apply(type, json, eventType, namespaceId, promptRegistryCapable)));
         } catch (RuntimeException ex) {
             // The failed payload may have modified the cache before throwing.
             if (Objects.nonNull(previous)) {
@@ -120,7 +133,8 @@ public class WebsocketDataHandler {
         }
     }
 
-    private CompletableFuture<Boolean> apply(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId) {
+    private CompletableFuture<Boolean> apply(final ConfigGroupEnum type, final String json, final String eventType,
+                                             final String namespaceId, final boolean promptRegistryCapable) {
         DataHandler handler = handlers.get(type);
         final boolean ruleOrSelector = ConfigGroupEnum.RULE == type || ConfigGroupEnum.SELECTOR == type;
         if (ruleOrSelector && (DataEventTypeEnum.UPDATE.name().equals(eventType) || DataEventTypeEnum.DELETE.name().equals(eventType))) {
@@ -133,7 +147,11 @@ public class WebsocketDataHandler {
             return completion.handle((ignored, failure) -> Objects.isNull(failure));
         }
         if (handler instanceof PluginDataHandler plugin && Objects.nonNull(namespaceId)) {
-            plugin.handleNamespace(json, eventType, namespaceId);
+            if (promptRegistryCapable) {
+                plugin.handleScoped(json, eventType, namespaceId);
+            } else {
+                plugin.handleNamespace(json, eventType, namespaceId);
+            }
         } else {
             handler.handle(json, eventType);
         }

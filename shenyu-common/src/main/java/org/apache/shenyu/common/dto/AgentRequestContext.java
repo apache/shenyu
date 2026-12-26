@@ -143,7 +143,7 @@ public final class AgentRequestContext {
 
     public AgentRequestContext withApiKeyId(final String internalId) {
         return new AgentRequestContext(requestId, trafficType, selectorId, ruleId, configurationVersion, tenant, subject,
-                target, operation, protocolVersion, sessionId, new Attribution(internalId, attribution.modelRoute()));
+                target, operation, protocolVersion, sessionId, new Attribution(internalId, attribution.modelRoute(), attribution.promptId(), attribution.promptVersion()));
     }
 
     /**
@@ -155,7 +155,8 @@ public final class AgentRequestContext {
      */
     public AgentRequestContext withModelRoute(final String alias, final String targetId, final long revision) {
         return new AgentRequestContext(requestId, trafficType, selectorId, ruleId, configurationVersion, tenant, subject,
-                target, operation, protocolVersion, sessionId, new Attribution(attribution.apiKeyId(), new ModelRoute(alias, targetId, revision)));
+                target, operation, protocolVersion, sessionId, new Attribution(attribution.apiKeyId(),
+                        new ModelRoute(alias, targetId, revision), attribution.promptId(), attribution.promptVersion()));
     }
 
     /**
@@ -164,6 +165,25 @@ public final class AgentRequestContext {
      */
     public ModelRoute getModelRoute() {
         return attribution.modelRoute();
+    }
+
+    /**
+     * Attach the selected prompt release without changing the model route or API key.
+     * @param id prompt identifier
+     * @param version prompt version
+     * @return context with the selected release
+     */
+    public AgentRequestContext withPromptRevision(final String id, final String version) {
+        return new AgentRequestContext(requestId, trafficType, selectorId, ruleId, configurationVersion, tenant, subject,
+                target, operation, protocolVersion, sessionId, new Attribution(attribution.apiKeyId(), attribution.modelRoute(), id, version));
+    }
+
+    public String getPromptId() {
+        return attribution.promptId();
+    }
+
+    public String getPromptVersion() {
+        return attribution.promptVersion();
     }
 
     public String getApiKeyId() {
@@ -222,7 +242,7 @@ public final class AgentRequestContext {
      */
     public record ModelRoute(String alias, String targetId, long revision) { }
 
-    private record Attribution(String apiKeyId, ModelRoute modelRoute) {
-        private static final Attribution EMPTY = new Attribution(null, null);
+    private record Attribution(String apiKeyId, ModelRoute modelRoute, String promptId, String promptVersion) {
+        private static final Attribution EMPTY = new Attribution(null, null, null, null);
     }
 }

@@ -55,7 +55,7 @@ class AgentInvocationAuditBridgeTest {
     @Test
     void reusesTerminalIdempotenceAndKeepsAttemptIdentity() {
         List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
-        AgentRequestContext initial = context("one");
+        AgentRequestContext initial = context("one").withPromptRevision("summary", "r7");
         AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, records::add), initial);
         AiRequestObservation.Attempt primary = observation.startAttempt(observation.getContext().withTarget("primary", "chat", null),
                 AiAttemptEvent.Kind.PRIMARY, new AiAttemptRoute("openai", "openai-responses", "openai-chat", "client-model", "upstream-model"), false);
@@ -76,6 +76,8 @@ class AgentInvocationAuditBridgeTest {
         assertEquals(1, records.stream().filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL).count());
         assertTrue(records.stream().allMatch(event -> event.getApiKeyId().orElseThrow().equals("key-id-one")));
         assertTrue(records.stream().allMatch(event -> event.getModelRoute().isEmpty()));
+        assertTrue(records.stream().allMatch(event -> event.getPromptId().orElseThrow().equals("summary")));
+        assertTrue(records.stream().allMatch(event -> event.getPromptVersion().orElseThrow().equals("r7")));
         assertNull(initial.getTarget());
         assertEquals("primary", records.get(0).getTarget().orElseThrow());
         assertEquals("fallback", records.get(1).getTarget().orElseThrow());
@@ -105,7 +107,8 @@ class AgentInvocationAuditBridgeTest {
     @Test
     void routedAttemptsKeepOptionalMetadataOutsideTheSerializedSchema() {
         List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
-        AgentRequestContext context = context("routed").withTarget("actual-model", "chat", null).withModelRoute("assistant", "target-b", 3);
+        AgentRequestContext context = context("routed").withPromptRevision("summary", "r7")
+                .withTarget("actual-model", "chat", null).withModelRoute("assistant", "target-b", 3);
         AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, records::add), context);
         AiRequestObservation.Attempt attempt = observation.startAttempt(context, AiAttemptEvent.Kind.PRIMARY, "openai", "chat", false);
         attempt.finish(SignalType.ON_COMPLETE, null);
@@ -113,6 +116,8 @@ class AgentInvocationAuditBridgeTest {
         assertEquals(2, records.size());
         for (AgentInvocationAuditEvent event : records) {
             assertEquals(context.getModelRoute(), event.getModelRoute().orElseThrow());
+            assertEquals("summary", event.getPromptId().orElseThrow());
+            assertEquals("r7", event.getPromptVersion().orElseThrow());
             assertEquals(AgentInvocationAuditEvent.SCHEMA_VERSION, event.getSchemaVersion());
             assertEquals("actual-model", event.getTarget().orElseThrow());
         }
@@ -292,7 +297,7 @@ class AgentInvocationAuditBridgeTest {
             List<AgentInvocationAuditEvent> records = new CopyOnWriteArrayList<>();
             final long omittedBefore = AgentInvocationAuditBridge.omittedMetadataCount();
             AgentRequestContext context = new AgentRequestContext("preserved", "llm", invalid, invalid)
-                    .withIdentity(invalid, invalid).withApiKeyId(invalid);
+                    .withIdentity(invalid, invalid).withApiKeyId(invalid).withPromptRevision(invalid, invalid);
             final AiCallObserver observer = AgentInvocationAuditBridge.ai(null, records::add);
             AiAttemptEvent attempt = mock(AiAttemptEvent.class);
             when(attempt.context()).thenReturn(context);
@@ -308,12 +313,13 @@ class AgentInvocationAuditBridgeTest {
             assertEquals(2, records.size());
             assertTrue(records.stream().allMatch(event -> event.getTenant().isEmpty() && event.getSubject().isEmpty()
                     && event.getApiKeyId().isEmpty() && event.getSelectorId().isEmpty() && event.getRuleId().isEmpty()));
+            assertTrue(records.stream().allMatch(event -> event.getPromptId().isEmpty() && event.getPromptVersion().isEmpty()));
             assertTrue(records.get(0).getProvider().isEmpty());
             assertTrue(records.get(0).getClientProtocol().isEmpty());
             assertTrue(records.get(0).getTargetProtocol().isEmpty());
             assertTrue(records.get(0).getRequestedModel().isEmpty());
             assertTrue(records.get(0).getResolvedModel().isEmpty());
-            assertTrue(AgentInvocationAuditBridge.omittedMetadataCount() >= omittedBefore + 15);
+            assertTrue(AgentInvocationAuditBridge.omittedMetadataCount() >= omittedBefore + 19);
         }
     }
 

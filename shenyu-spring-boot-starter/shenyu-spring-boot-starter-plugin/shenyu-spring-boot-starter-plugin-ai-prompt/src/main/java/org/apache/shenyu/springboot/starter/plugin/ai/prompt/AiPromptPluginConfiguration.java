@@ -17,7 +17,11 @@
 
 package org.apache.shenyu.springboot.starter.plugin.ai.prompt;
 
+import java.util.Objects;
+import java.util.Map;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.apache.shenyu.plugin.ai.prompt.AiPromptPlugin;
+import org.apache.shenyu.plugin.ai.prompt.PromptGatewayRegistry;
 import org.apache.shenyu.plugin.ai.prompt.handler.AiPromptPluginDataHandler;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
@@ -30,28 +34,42 @@ import org.springframework.http.codec.ServerCodecConfigurer;
  * The type ai prompt plugin configuration.
  */
 @Configuration
+@EnableConfigurationProperties(PromptPrincipalProperties.class)
 @ConditionalOnProperty(value = {"shenyu.plugins.ai.prompt.enabled"}, havingValue = "true", matchIfMissing = true)
 public class AiPromptPluginConfiguration {
     
     /**
+     * Registry shared by the sync handler and request path.
+     *
+     * @param properties gateway principal assignments
+     * @return the scoped registry
+     */
+    @Bean
+    public PromptGatewayRegistry promptGatewayRegistry(final PromptPrincipalProperties properties) {
+        return new PromptGatewayRegistry(Objects.requireNonNullElse(properties.principals(), Map.of()));
+    }
+
+    /**
      * Ai proxy plugin.
      *
      * @param configurer the configurer
+     * @param registry gateway registry shared with the sync handler
      * @return the shenyu plugin
      */
     @Bean
-    public ShenyuPlugin aiPromptPlugin(final ServerCodecConfigurer configurer) {
-        return new AiPromptPlugin(configurer.getReaders());
+    public ShenyuPlugin aiPromptPlugin(final ServerCodecConfigurer configurer, final PromptGatewayRegistry registry) {
+        return new AiPromptPlugin(configurer.getReaders(), registry);
     }
     
     /**
      * Ai prompt plugin handler.
      *
+     * @param registry gateway registry shared with the sync handler
      * @return the shenyu plugin handler
      */
     @Bean
-    public PluginDataHandler aiPromptPluginDataHandler() {
-        return new AiPromptPluginDataHandler();
+    public PluginDataHandler aiPromptPluginDataHandler(final PromptGatewayRegistry registry) {
+        return new AiPromptPluginDataHandler(registry);
     }
     
 }

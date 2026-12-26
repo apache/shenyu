@@ -70,6 +70,11 @@ public final class LogCapture implements AutoCloseable {
                 .collect(Collectors.toList());
     }
 
+    String capturedText() {
+        return appender.list.stream().map(event -> event.getFormattedMessage() + (java.util.Objects.isNull(event.getThrowableProxy())
+                ? "" : ch.qos.logback.classic.spi.ThrowableProxyUtil.asString(event.getThrowableProxy()))).collect(Collectors.joining("\n"));
+    }
+
     /**
      * All formatted messages captured at any level.
      *

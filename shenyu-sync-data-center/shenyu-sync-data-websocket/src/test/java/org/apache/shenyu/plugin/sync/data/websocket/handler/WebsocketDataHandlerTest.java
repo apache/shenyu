@@ -88,6 +88,33 @@ public final class WebsocketDataHandlerTest {
     }
 
     @Test
+    public void testRejectedScopedPluginDeliveryAllowsThePreviousPayloadToReplay() {
+        final String valid = "[{\"name\":\"aiPrompt\",\"namespaceId\":\"alpha\",\"promptRegistry\":\"release\"}]";
+        final String foreign = valid.replace("alpha", "beta");
+        final String update = DataEventTypeEnum.UPDATE.name();
+        websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, valid, update, "alpha");
+        assertThrows(IllegalArgumentException.class, () -> websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, foreign, update, "alpha"));
+        websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, valid, update, "alpha");
+        websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, valid, update, "alpha");
+        verify(pluginDataSubscriber, Mockito.times(2)).onSubscribe(Mockito.any(PluginData.class));
+        Mockito.verifyNoMoreInteractions(pluginDataSubscriber);
+    }
+
+    @Test
+    void registryConnectionRejectsMixedRowsAndAppliesAnEmptyPluginSnapshotOnce() {
+        String mixed = """
+                [{"name":"aiPrompt","namespaceId":"ns","promptRegistry":"release"},{"name":"cache","namespaceId":"other"}]
+                """;
+        assertThrows(IllegalArgumentException.class,
+                () -> websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, mixed, DataEventTypeEnum.UPDATE.name(), "ns", true));
+        Mockito.verifyNoInteractions(pluginDataSubscriber);
+        websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, "[]", DataEventTypeEnum.MYSELF.name(), "ns", true);
+        websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, "[]", DataEventTypeEnum.MYSELF.name(), "ns", true);
+        verify(pluginDataSubscriber).applyPluginDataSnapshot("ns", List.of());
+        Mockito.verifyNoMoreInteractions(pluginDataSubscriber);
+    }
+
+    @Test
     public void testSnapshotUsesTheConnectionSubscriber() {
         PluginDataSubscriber otherSubscriber = mock(PluginDataSubscriber.class);
         final WebsocketDataHandler other = new WebsocketDataHandler(otherSubscriber, Collections.emptyList(), Collections.emptyList(),

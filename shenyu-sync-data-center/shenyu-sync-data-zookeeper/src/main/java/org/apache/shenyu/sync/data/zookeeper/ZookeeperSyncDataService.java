@@ -102,7 +102,7 @@ public class ZookeeperSyncDataService extends AbstractPathDataSyncService {
             case NODE_CREATED:
             case NODE_CHANGED:
                 eventData = data;
-                eventType = EventType.PUT;
+                eventType = type == CuratorCacheListener.Type.NODE_CREATED ? EventType.INITIAL : EventType.PUT;
                 if (Objects.isNull(eventData) || Objects.isNull(eventData.getData())) {
                     return;
                 }

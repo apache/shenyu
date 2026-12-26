@@ -17,8 +17,10 @@
 
 package org.apache.shenyu.admin.listener;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.apache.shenyu.admin.service.prompt.PromptRegistrySync;
 import org.apache.shenyu.admin.config.properties.ClusterProperties;
 import org.apache.shenyu.admin.mode.cluster.service.ClusterSelectMasterService;
 import org.apache.shenyu.admin.service.manager.LoadServiceDocEntry;
@@ -30,6 +32,7 @@ import org.apache.shenyu.common.dto.ProxySelectorData;
 import org.apache.shenyu.common.dto.ProxyApiKeyData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -68,8 +71,21 @@ public class DataChangedEventDispatcher implements ApplicationListener<DataChang
     @Nullable
     private ClusterSelectMasterService shenyuClusterSelectMasterService;
 
+    private PromptRegistrySync promptRegistrySync;
+
     public DataChangedEventDispatcher(final ApplicationContext applicationContext) {
         this.applicationContext = applicationContext;
+    }
+
+
+    /**
+     * Connect the optional registry projection to configuration sync.
+     *
+     * @param promptRegistrySync server-owned release projection
+     */
+    @Autowired
+    public void setPromptRegistrySync(final PromptRegistrySync promptRegistrySync) {
+        this.promptRegistrySync = promptRegistrySync;
     }
 
     @Override
@@ -91,6 +107,9 @@ public class DataChangedEventDispatcher implements ApplicationListener<DataChang
 
     @SuppressWarnings("unchecked")
     private void dispatch(final DataChangedEvent event) {
+        if (Objects.nonNull(promptRegistrySync) && ConfigGroupEnum.PLUGIN == event.getGroupKey()) {
+            event.getSource().stream().map(PluginData.class::cast).forEach(promptRegistrySync::project);
+        }
         final boolean master = isMasterOrStandalone();
         if (!master) {
             forwardEventToMaster(event);

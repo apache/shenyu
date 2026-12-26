@@ -42,6 +42,29 @@ public class PluginDataHandler extends AbstractDataHandler<PluginData> {
         return GsonUtils.getInstance().fromList(json, PluginData.class);
     }
 
+    void handleScoped(final String json, final String eventType, final String namespace) {
+        List<PluginData> rows = convert(json);
+        if (Objects.isNull(rows)) {
+            throw new IllegalArgumentException("Missing WebSocket plugin rows");
+        }
+        PluginDataSubscriber.verifyPluginNamespaces(namespace, rows);
+        for (PluginData row : rows) {
+            if (Objects.nonNull(row.getPromptRegistry()) && !namespace.equals(row.getNamespaceId())) {
+                throw new IllegalArgumentException("Prompt registry row does not match the connection");
+            }
+        }
+        if (DataEventTypeEnum.REFRESH.name().equals(eventType) || DataEventTypeEnum.MYSELF.name().equals(eventType)) {
+            rows.forEach(row -> {
+                if (Objects.isNull(row.getNamespaceId())) {
+                    row.setNamespaceId(namespace);
+                }
+            });
+            doSnapshot(rows, namespace);
+            return;
+        }
+        handleRows(rows, eventType);
+    }
+
     @Override
     protected void doRefresh(final List<PluginData> dataList) {
         pluginDataSubscriber.refreshPluginDataAll();

@@ -137,6 +137,7 @@ public final class AgentInvocationAuditBridge {
         sink.record(builder.requestId(context.getRequestId()).tenant(optionalMetadata(context.getTenant())).subject(optionalMetadata(context.getSubject()))
                 .apiKeyId(optionalMetadata(context.getApiKeyId())).selectorId(optionalMetadata(context.getSelectorId()))
                 .ruleId(optionalMetadata(context.getRuleId())).target(auditTarget(context.getTarget()))
+                .promptRevision(optionalMetadata(context.getPromptId()), optionalMetadata(context.getPromptVersion()))
                 .modelRoute(auditRoute(context.getModelRoute()))
                 .configurationVersion(configurationVersion(context)).policyVersion(policyVersion(context))
                 .decision(decision(outcome))
