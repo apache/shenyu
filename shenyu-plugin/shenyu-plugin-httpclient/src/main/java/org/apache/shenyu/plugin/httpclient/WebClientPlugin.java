@@ -190,9 +190,10 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
                         exchange.getAttributes().put(Constants.CLIENT_RESPONSE_RESULT_TYPE, ResultEnum.ERROR.getName());
                     }
                     HttpRouteResponseHeaders.apply(exchange, () -> {
-                        HttpHeaders headers = exchange.getResponse().getHeaders();
+                        HttpHeaders headers = new HttpHeaders();
                         headers.putAll(fluxResponseEntity.getHeaders());
                         this.duplicateHeaders(exchange, headers, UniqueHeaderEnum.RESP_UNIQUE_HEADER);
+                        this.copyResponseHeaders(exchange.getResponse(), headers);
                         exchange.getResponse().setStatusCode(fluxResponseEntity.getStatusCode());
                     });
                     exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, fluxResponseEntity);

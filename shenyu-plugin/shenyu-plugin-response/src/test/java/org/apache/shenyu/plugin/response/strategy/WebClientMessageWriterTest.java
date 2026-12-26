@@ -146,6 +146,59 @@ public class WebClientMessageWriterTest {
     }
 
     @Test
+    public void testRedrawKeepsGatewayCookieWhenUpstreamSetsCookies() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/sticky").build());
+        exchange.getResponse().getHeaders().add(HttpHeaders.SET_COOKIE, "gateway=1");
+        exchange.getResponse().getHeaders().set("X-Gateway", "keep");
+        HttpHeaders upstream = new HttpHeaders();
+        upstream.add(HttpHeaders.SET_COOKIE, "upstream=1");
+        upstream.add(HttpHeaders.SET_COOKIE, "upstream=2");
+        upstream.add("X-Multi", "upstream");
+        ResponseEntity<Flux<DataBuffer>> response = new ResponseEntity<>(Flux.empty(), upstream, HttpStatus.OK);
+        exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, response);
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        StepVerifier.create(webClientMessageWriter.writeWith(exchange, chain)).verifyComplete();
+        assertEquals(List.of("gateway=1", "upstream=1", "upstream=2"),
+                exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE));
+        assertEquals("keep", exchange.getResponse().getHeaders().getFirst("X-Gateway"));
+        assertEquals(List.of("upstream"), exchange.getResponse().getHeaders().get("X-Multi"));
+    }
+
+    @Test
+    public void testRedrawDoesNotDuplicateCookiesAlreadyMergedByHttpClientPlugin() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/sticky").build());
+        // Simulates WebClientPlugin having already merged the gateway and upstream cookies.
+        exchange.getResponse().getHeaders().put(HttpHeaders.SET_COOKIE,
+                List.of("gateway=1", "upstream=1", "upstream=2"));
+        HttpHeaders upstream = new HttpHeaders();
+        upstream.add(HttpHeaders.SET_COOKIE, "upstream=1");
+        upstream.add(HttpHeaders.SET_COOKIE, "upstream=2");
+        ResponseEntity<Flux<DataBuffer>> response = new ResponseEntity<>(Flux.empty(), upstream, HttpStatus.OK);
+        exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, response);
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        StepVerifier.create(webClientMessageWriter.writeWith(exchange, chain)).verifyComplete();
+        assertEquals(List.of("gateway=1", "upstream=1", "upstream=2"),
+                exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE));
+    }
+
+    @Test
+    public void testRedrawDeduplicatesUpstreamCookiesBeforeMergingGatewayCookie() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/sticky").build());
+        exchange.getAttributes().put(UniqueHeaderEnum.RESP_UNIQUE_HEADER.getName(), "Set-Cookie");
+        exchange.getAttributes().put(UniqueHeaderEnum.RESP_UNIQUE_HEADER.getStrategy(), HeaderUniqueStrategyEnum.RETAIN_LAST);
+        exchange.getResponse().getHeaders().put(HttpHeaders.SET_COOKIE, List.of("gateway=1", "upstream=2"));
+        HttpHeaders upstream = new HttpHeaders();
+        upstream.add(HttpHeaders.SET_COOKIE, "upstream=1");
+        upstream.add(HttpHeaders.SET_COOKIE, "upstream=2");
+        ResponseEntity<Flux<DataBuffer>> response = new ResponseEntity<>(Flux.empty(), upstream, HttpStatus.OK);
+        exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, response);
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        StepVerifier.create(webClientMessageWriter.writeWith(exchange, chain)).verifyComplete();
+        assertEquals(List.of("gateway=1", "upstream=2"),
+                exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE));
+    }
+
+    @Test
     public void testWriteErrorDoesNotResubscribeResponseBody() {
         RuntimeException expected = new RuntimeException("write failed");
         AtomicInteger subscriptions = new AtomicInteger();

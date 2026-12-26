@@ -278,6 +278,74 @@ public final class NettyHttpClientPluginTest {
     }
 
     @Test
+    void testUpstreamSetCookieMergesWithGatewayCookie() {
+        DisposableServer server = headerServer();
+        try {
+            ServerWebExchange exchange = generateServerWebExchange();
+            exchange.getResponse().getHeaders().add(HttpHeaders.SET_COOKIE, "gateway=1");
+            exchange.getResponse().getHeaders().set("X-Gateway", "keep");
+            StepVerifier.create(nettyHttpClientPlugin.doRequest(exchange, "GET", URI.create("http://127.0.0.1:" + server.port() + "/test"), Flux.empty()))
+                    .assertNext(response -> {
+                        assertEquals(List.of("gateway=1", "a=1", "b=2", "a=1", "c=3"),
+                                exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE));
+                        assertEquals(List.of("one", "two", "one", "three"), exchange.getResponse().getHeaders().get("X-Multi"));
+                        assertEquals("keep", exchange.getResponse().getHeaders().getFirst("X-Gateway"));
+                    }).verifyComplete();
+        } finally {
+            server.disposeNow();
+        }
+    }
+
+    @Test
+    void testResponseHeaderPolicyRunsOnUpstreamCookiesBeforeGatewayCookieMerge() {
+        DisposableServer server = headerServer();
+        try {
+            ServerWebExchange exchange = generateServerWebExchange();
+            exchange.getResponse().getHeaders().add(HttpHeaders.SET_COOKIE, "gateway=1");
+            exchange.getAttributes().put(UniqueHeaderEnum.RESP_UNIQUE_HEADER.getName(), "Set-Cookie");
+            exchange.getAttributes().put(UniqueHeaderEnum.RESP_UNIQUE_HEADER.getStrategy(), HeaderUniqueStrategyEnum.RETAIN_LAST);
+            StepVerifier.create(nettyHttpClientPlugin.doRequest(exchange, "GET", URI.create("http://127.0.0.1:" + server.port() + "/test"), Flux.empty()))
+                    .assertNext(response -> assertEquals(List.of("gateway=1", "c=3"),
+                            exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE)))
+                    .verifyComplete();
+        } finally {
+            server.disposeNow();
+        }
+    }
+
+    @Test
+    void testNativeResponseKeepsGatewaySetCookieAlongsideUpstreamCookies() {
+        DisposableServer upstream = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((request, response) -> response.addHeader("set-cookie", "upstream=1")
+                        .addHeader("Set-Cookie", "upstream=2")
+                        .header(HttpHeaders.CONTENT_TYPE, "text/plain")
+                        .send())
+                .bindNow();
+        AtomicReference<Throwable> handlerFailure = new AtomicReference<>();
+        DisposableServer gateway = HttpServer.create().host("127.0.0.1").port(0)
+                .handle(new ReactorHttpHandlerAdapter((request, response) -> {
+                    response.getHeaders().add(HttpHeaders.SET_COOKIE, "gateway=1");
+                    ServerWebExchange exchange = generateServerWebExchange().mutate().response(response).build();
+                    return nettyHttpClientPlugin.doRequest(exchange, "GET", URI.create("http://127.0.0.1:" + upstream.port() + "/test"), Flux.empty())
+                            .then(Mono.defer(response::setComplete))
+                            .doOnError(handlerFailure::set);
+                })).bindNow();
+        try {
+            HttpClient.create().get().uri("http://127.0.0.1:" + gateway.port() + "/test")
+                    .responseSingle((response, body) -> {
+                        assertEquals(200, response.status().code(), String.valueOf(handlerFailure.get()));
+                        List<String> cookies = response.responseHeaders().getAll(HttpHeaders.SET_COOKIE);
+                        assertEquals(List.of("gateway=1", "upstream=1", "upstream=2"), cookies);
+                        return body.then();
+                    }).block(java.time.Duration.ofSeconds(5));
+            assertNull(handlerFailure.get());
+        } finally {
+            gateway.disposeNow();
+            upstream.disposeNow();
+        }
+    }
+
+    @Test
     void testCustomResponseHeaderHookKeepsMutableIndependentHeaders() {
         NettyHttpClientPlugin custom = new NettyHttpClientPlugin(HttpClient.create(), Constants.BYTES_PER_MB) {
             @Override

@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.httpclient;
 
+import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpMethod;
 
 import org.apache.commons.lang3.StringUtils;
@@ -196,7 +197,7 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
                     HttpRouteResponseHeaders.apply(exchange, () -> {
                         response.setStatusCode(HttpStatusCode.valueOf(res.status().code()));
                         try {
-                            response.getHeaders().putAll(headers);
+                            this.copyResponseHeaders(response, headers);
                         } catch (UnsupportedOperationException ex) {
                             LOG.warn("Failed to set response headers because they are read-only. "
                                     + "This may indicate unexpected response decorator usage. "
@@ -238,7 +239,11 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
         if (!targetHeaders.isEmpty()) {
             Iterator<Map.Entry<CharSequence, CharSequence>> entries = res.responseHeaders().iteratorCharSequence();
             while (entries.hasNext()) {
-                targetHeaders.remove(entries.next().getKey());
+                CharSequence name = entries.next().getKey();
+                if (HttpHeaderNames.SET_COOKIE.contentEqualsIgnoreCase(name)) {
+                    continue;
+                }
+                targetHeaders.remove(name);
             }
         }
         targetHeaders.add(res.responseHeaders());
