@@ -1,0 +1,70 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Optional KEDA alternative to prometheus-adapter + standalone HPA.
+# Prerequisites:
+#   - Verified pair: KEDA 2.21.2 on Kubernetes v1.35.8 (keda.sh/v1alpha1). For other versions, check KEDA's
+#     Kubernetes compatibility matrix (https://keda.sh/docs/2.21/operate/cluster/#kubernetes-compatibility).
+#     KEDA creates and manages its own HPA internally.
+#   - Prometheus (verified on v3.13.7) reachable at http://prometheus.monitoring.svc:9090 (update to match your Service)
+#     scraping shenyu-bootstrap :8090 with namespace and pod labels.
+#   - shenyu-admin configured with shenyu.k8s.scale.controller=EXTERNAL
+#   - Mutually exclusive with shenyu-gateway-hpa.yml and Admin ADMIN mode (only one writer per Deployment).
+#   - Note: targets and replica bounds below are illustrative starting values (Kind DOC-01 tested
+#     the candidate manifest shape with maxReplicaCount=4 and inflight threshold="10").
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: shenyu-bootstrap-keda
+  namespace: shenyu
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: shenyu-bootstrap
+  pollingInterval: 15
+  minReplicaCount: 2
+  maxReplicaCount: 10
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        # When minReplicaCount > 0, KEDA delegates scale-down stabilization to HPA behavior.scaleDown (not cooldownPeriod).
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 60
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        query: sum(shenyu_gateway_requests_inflight{namespace="shenyu", pod=~"shenyu-bootstrap-[a-z0-9]{1,10}-[a-z0-9]{5}"})
+        threshold: "100"
+        # Turns an empty query result into a scaler error (KEDA defaults to "true", treating empty results as zero load).
+        # Does NOT detect partial Pod series loss.
+        ignoreNullValues: "false"
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        query: sum(shenyu_gateway_streams_active{namespace="shenyu", pod=~"shenyu-bootstrap-[a-z0-9]{1,10}-[a-z0-9]{5}"})
+        threshold: "200"
+        ignoreNullValues: "false"
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        query: sum(shenyu_httpclient_pool_pending_acquires{namespace="shenyu", pod=~"shenyu-bootstrap-[a-z0-9]{1,10}-[a-z0-9]{5}"})
+        threshold: "10"
+        ignoreNullValues: "false"
