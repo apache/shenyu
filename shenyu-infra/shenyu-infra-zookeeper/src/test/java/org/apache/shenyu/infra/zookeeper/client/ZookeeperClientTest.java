@@ -162,6 +162,44 @@ class ZookeeperClientTest {
     }
 
     @Test
+    void testDeleteKeepingChildrenKeepsAConcurrentlyReplacedChild() throws Exception {
+        String key = createOrder("/test/replaced");
+
+        deleteDuring(key, 1, curator -> replace(curator, key + "/findById", "new"));
+
+        assertEquals("", client.getDirectly(key));
+        assertEquals("new", client.getDirectly(key + "/findById"));
+        assertEquals("save", client.getDirectly(key + "/save"));
+    }
+
+    @Test
+    void testDeleteKeepingChildrenKeepsAConcurrentlyReplacedNestedChild() throws Exception {
+        String key = createOrder("/test/replacedNested");
+        client.createOrUpdate(key + "/findById/v2", "v2", CreateMode.PERSISTENT);
+
+        deleteDuring(key, 1, curator -> replace(curator, key + "/findById/v2", "new"));
+
+        assertEquals("", client.getDirectly(key));
+        assertEquals("findById", client.getDirectly(key + "/findById"));
+        assertEquals("new", client.getDirectly(key + "/findById/v2"));
+    }
+
+    @Test
+    void testDeleteKeepingChildrenKeepsTheChildOfAConcurrentlyReplacedNode() throws Exception {
+        String key = createOrder("/test/replacedParent");
+
+        deleteDuring(key, 1, curator -> {
+            replace(curator, key, "order");
+            curator.create().forPath(key + "/findById", "new".getBytes(StandardCharsets.UTF_8));
+            curator.create().forPath(key + "/save", "new".getBytes(StandardCharsets.UTF_8));
+        });
+
+        assertEquals("", client.getDirectly(key));
+        assertEquals("new", client.getDirectly(key + "/findById"));
+        assertEquals("new", client.getDirectly(key + "/save"));
+    }
+
+    @Test
     void testDeleteKeepingChildrenKeepsAConcurrentlyAddedChild() throws Exception {
         String key = createOrder("/test/added");
 
@@ -240,6 +278,11 @@ class ZookeeperClientTest {
         client.createOrUpdate(key + "/findById", "findById", CreateMode.PERSISTENT);
         client.createOrUpdate(key + "/save", "save", CreateMode.PERSISTENT);
         return key;
+    }
+
+    private static void replace(final CuratorFramework curator, final String path, final String data) throws Exception {
+        curator.delete().deletingChildrenIfNeeded().forPath(path);
+        curator.create().forPath(path, data.getBytes(StandardCharsets.UTF_8));
     }
 
     /**

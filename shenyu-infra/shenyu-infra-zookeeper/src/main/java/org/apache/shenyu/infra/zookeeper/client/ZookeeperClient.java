@@ -32,6 +32,7 @@ import org.apache.curator.framework.recipes.cache.TreeCache;
 import org.apache.curator.framework.recipes.cache.TreeCacheListener;
 import org.apache.curator.retry.ExponentialBackoffRetry;
 import org.apache.curator.utils.CloseableUtils;
+import org.apache.curator.utils.ZKPaths;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.infra.zookeeper.config.ZookeeperConfig;
@@ -46,6 +47,7 @@ import org.slf4j.LoggerFactory;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
@@ -64,6 +66,8 @@ public class ZookeeperClient implements AutoCloseable {
     private static final String DIGEST_SCHEME = "digest";
 
     private static final String MASKED_DIGEST_SUFFIX = ":x";
+
+    private static final String GUARD_NODE_PREFIX = "shenyu-guard-";
 
     private final ZookeeperConfig config;
 
@@ -280,9 +284,10 @@ public class ZookeeperClient implements AutoCloseable {
      * is deleted later, so the presence of a node does not mean that it holds a record.
      *
      * <p>The nodes keep their data and ACL. They are read recursively, as deep as the paths go, and read again when
-     * another process changed them before the transaction. The deletion fails, and changes nothing, when that happens
-     * {@value #MAX_DELETE_ATTEMPTS} times, when the transaction is larger than ZooKeeper accepts, when a node below is
-     * not persistent, or when this client is not allowed to read a complete ACL.
+     * another process changed or replaced them, or created a node next to the deleted one, before the transaction. The
+     * deletion fails, and changes nothing, when that happens {@value #MAX_DELETE_ATTEMPTS} times, when the transaction
+     * is larger than ZooKeeper accepts, when a node below is not persistent, or when this client is not allowed to read
+     * a complete ACL.
      *
      * @param key zookeeper path key.
      */
@@ -310,6 +315,10 @@ public class ZookeeperClient implements AutoCloseable {
         try {
             List<CuratorOp> operations = new ArrayList<>();
             List<CuratorOp> creates = new ArrayList<>();
+            String parent = ZKPaths.getPathAndNode(key).getPath();
+            Stat parentStat = new Stat();
+            client.getData().storingStatIn(parentStat).forPath(parent);
+            operations.addAll(failOnCreatedChild(parent, parentStat));
             creates.add(recreate(key, new byte[0]));
             collectRewriteOfChildren(key, operations, creates);
             operations.add(client.transactionOp().delete().forPath(key));
@@ -317,7 +326,7 @@ public class ZookeeperClient implements AutoCloseable {
             client.transaction().forOperations(operations);
             return true;
         } catch (KeeperException.BadVersionException | KeeperException.NoNodeException | KeeperException.NotEmptyException e) {
-            // a node below was changed, removed or added after it was read
+            // a node was changed, removed, added or replaced after it was read
             if (lastAttempt) {
                 throw e;
             }
@@ -339,7 +348,12 @@ public class ZookeeperClient implements AutoCloseable {
     }
 
     private void collectRewriteOfChildren(final String parent, final List<CuratorOp> deletes, final List<CuratorOp> creates) throws Exception {
-        for (String child : client.getChildren().forPath(parent)) {
+        Stat parentStat = new Stat();
+        List<String> children = client.getChildren().storingStatIn(parentStat).forPath(parent);
+        if (!children.isEmpty()) {
+            deletes.addAll(failOnCreatedChild(parent, parentStat));
+        }
+        for (String child : children) {
             String path = parent + "/" + child;
             Stat stat = new Stat();
             byte[] data = client.getData().storingStatIn(stat).forPath(path);
@@ -351,6 +365,21 @@ public class ZookeeperClient implements AutoCloseable {
             // children go first, and a data change since the read fails the transaction instead of being overwritten
             deletes.add(client.transactionOp().delete().withVersion(stat.getVersion()).forPath(path));
         }
+    }
+
+    /**
+     * Let a transaction fail when a child of the parent was created since the stat was read.
+     *
+     * <p>A node that is deleted and created again starts with version 0, so its version does not tell that it is another
+     * node. The number of children that were ever created does. ZooKeeper appends it to the name of a sequential node,
+     * so the delete only finds the node that the same transaction creates when that number has not changed.
+     */
+    private List<CuratorOp> failOnCreatedChild(final String parent, final Stat stat) throws Exception {
+        // cversion = created + deleted, numChildren = created - deleted
+        int createdChildren = (stat.getCversion() + stat.getNumChildren()) / 2;
+        String guard = ZKPaths.makePath(parent, GUARD_NODE_PREFIX);
+        return List.of(client.transactionOp().create().withMode(CreateMode.PERSISTENT_SEQUENTIAL).forPath(guard, new byte[0]),
+                client.transactionOp().delete().forPath(guard + String.format(Locale.ENGLISH, "%010d", createdChildren)));
     }
 
     /**
