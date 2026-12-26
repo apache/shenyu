@@ -304,6 +304,15 @@ public interface Constants {
      */
     String URI = "uri";
 
+    /**
+     * The constant URI_ROOT_PATH_PREFIX.
+     */
+    String URI_ROOT_PATH_PREFIX = "/";
+
+    /**
+     * The constant REDIRECT_HANDLE.
+     */
+    String REDIRECT_HANDLE = "redirectHandle";
 
     /**
      * The constant HEARTBEAT.

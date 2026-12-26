@@ -74,7 +74,8 @@ public class EnumServiceImpl implements EnumService {
                 .map(paramTypeEnum -> new EnumVO(null, paramTypeEnum.getName(), paramTypeEnum.getSupport())).collect(Collectors.toList());
 
         List<EnumVO> pluginEnums = Arrays.stream(PluginEnum.values())
-                .filter(pluginEnum -> pluginEnum != PluginEnum.HYSTRIX && pluginEnum != PluginEnum.CASDOOR)
+                .filter(pluginEnum -> pluginEnum != PluginEnum.HYSTRIX && pluginEnum != PluginEnum.CASDOOR
+                        && pluginEnum != PluginEnum.POST_REWRITE_WAF && pluginEnum != PluginEnum.POST_REDIRECT_WAF && pluginEnum != PluginEnum.REDIRECT_DISPATCHER)
                 .map(pluginEnum -> new EnumVO(pluginEnum.getCode(), pluginEnum.getName(), true))
                 .collect(Collectors.toList());
 

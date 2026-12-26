@@ -26,6 +26,8 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
 
+import java.util.Set;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
@@ -46,6 +48,20 @@ public class RewritePluginConfigurationTest {
                 ShenyuPlugin plugin = context.getBean("rewritePlugin", ShenyuPlugin.class);
                 assertNotNull(plugin);
                 assertThat(plugin.named()).isEqualTo(PluginEnum.REWRITE.getName());
+            });
+    }
+
+    @Test
+    public void testPostRewriteWafPlugin() {
+        new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(RewritePluginConfiguration.class))
+            .withBean(RewritePluginConfigurationTest.class)
+            .withPropertyValues("debug=true")
+            .run(context -> {
+                ShenyuPlugin plugin = context.getBean("postRewriteWafPlugin", ShenyuPlugin.class);
+                assertNotNull(plugin);
+                assertThat(plugin.named()).isEqualTo(PluginEnum.POST_REWRITE_WAF.getName());
+                assertThat(plugin.sortAfter()).isEqualTo(Set.of(PluginEnum.REWRITE.getName()));
             });
     }
 

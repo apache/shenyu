@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.service;
 
 import org.apache.shenyu.admin.service.impl.EnumServiceImpl;
 import org.apache.shenyu.admin.model.vo.EnumVO;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -27,12 +28,16 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.hasKey;
-import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.comparesEqualTo;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasItems;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.number.OrderingComparison.greaterThan;
 
 /**
@@ -47,6 +52,16 @@ public final class EnumServiceTest {
     public void testListSize() {
         Map<String, List<EnumVO>> list = enumService.list();
         assertThat(list.size(), greaterThan(0));
+    }
+
+    @Test
+    public void testInternalPluginsAreHiddenFromAdminEnums() {
+        List<String> pluginNames = enumService.list().get("pluginEnums").stream()
+                .map(EnumVO::getName)
+                .collect(Collectors.toList());
+        assertThat(pluginNames, hasItem(PluginEnum.REDIRECT.getName()));
+        assertThat(pluginNames, not(hasItems(PluginEnum.POST_REWRITE_WAF.getName(), PluginEnum.POST_REDIRECT_WAF.getName(),
+                PluginEnum.REDIRECT_DISPATCHER.getName(), PluginEnum.HYSTRIX.getName(), PluginEnum.CASDOOR.getName())));
     }
 
     /**

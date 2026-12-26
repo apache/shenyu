@@ -35,6 +35,8 @@ public final class ResponseCachePolicy {
     private static final Set<String> AUTHENTICATION_PLUGINS = Set.of(PluginEnum.SIGN.getName(), PluginEnum.JWT.getName(),
             PluginEnum.OAUTH2.getName(), PluginEnum.CASDOOR.getName(), PluginEnum.KEY_AUTH.getName(), PluginEnum.BASIC_AUTH.getName());
 
+    private static final Set<String> WAF_PLUGINS = Set.of(PluginEnum.WAF.getName(), PluginEnum.POST_REWRITE_WAF.getName());
+
     // redirect only responds for a matched rule and passes other requests through, so cache may cross it
     private static final Set<String> RESPONSE_PLUGINS = Set.of(PluginEnum.NETTY_HTTP_CLIENT.getName(), PluginEnum.WEB_CLIENT.getName(),
             PluginEnum.URI.getName(), PluginEnum.WEB_SOCKET.getName(), PluginEnum.MQTT.getName(), PluginEnum.TCP.getName(),
@@ -76,7 +78,7 @@ public final class ResponseCachePolicy {
     }
 
     public static boolean isRecognizedSecurityPlugin(final String name) {
-        return PluginEnum.WAF.getName().equals(name) || isAuthenticationPlugin(name);
+        return Objects.nonNull(name) && (WAF_PLUGINS.contains(name) || isAuthenticationPlugin(name));
     }
 
     public static boolean isSecurityPlugin(final String name) {
@@ -84,7 +86,7 @@ public final class ResponseCachePolicy {
     }
 
     public static boolean isCustomAuthenticationPlugin(final String name) {
-        if (Objects.isNull(name) || AUTHENTICATION_PLUGINS.contains(name) || PluginEnum.WAF.getName().equals(name)) {
+        if (Objects.isNull(name) || AUTHENTICATION_PLUGINS.contains(name) || WAF_PLUGINS.contains(name)) {
             return false;
         }
         PluginData plugin = BaseDataCache.getInstance().obtainPluginData(name);

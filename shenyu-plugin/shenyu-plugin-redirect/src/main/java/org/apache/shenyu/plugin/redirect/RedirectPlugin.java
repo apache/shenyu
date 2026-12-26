@@ -18,11 +18,11 @@
 package org.apache.shenyu.plugin.redirect;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.RedirectHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
-import org.apache.shenyu.common.utils.UriUtils;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
@@ -30,9 +30,7 @@ import org.apache.shenyu.plugin.redirect.handler.RedirectPluginDataHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.http.server.reactive.ServerHttpResponse;
-import org.springframework.web.reactive.DispatcherHandler;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
@@ -43,15 +41,7 @@ import java.util.Objects;
  */
 public class RedirectPlugin extends AbstractShenyuPlugin {
 
-    public static final String ROOT_PATH_PREFIX = "/";
-
     private static final Logger LOG = LoggerFactory.getLogger(RedirectPlugin.class);
-
-    private final DispatcherHandler dispatcherHandler;
-
-    public RedirectPlugin(final DispatcherHandler dispatcherHandler) {
-        this.dispatcherHandler = dispatcherHandler;
-    }
 
     @Override
     public int getOrder() {
@@ -72,16 +62,13 @@ public class RedirectPlugin extends AbstractShenyuPlugin {
             LOG.error("uri redirect rule can not configuration: {}", handle);
             return chain.execute(exchange);
         }
-        if (redirectHandle.getRedirectURI().startsWith(ROOT_PATH_PREFIX)) {
-            ServerHttpRequest request = exchange.getRequest().mutate()
-                    .uri(Objects.requireNonNull(UriUtils.createUri(redirectHandle.getRedirectURI()))).build();
-            ServerWebExchange mutated = exchange.mutate().request(request).build();
-            return dispatcherHandler.handle(mutated);
-        } else {
-            ServerHttpResponse response = exchange.getResponse();
-            response.setRawStatusCode(redirectHandle.getHttpStatusCode());
-            response.getHeaders().add(HttpHeaders.LOCATION, redirectHandle.getRedirectURI());
-            return response.setComplete();
+        if (redirectHandle.getRedirectURI().startsWith(Constants.URI_ROOT_PATH_PREFIX)) {
+            exchange.getAttributes().put(Constants.REDIRECT_HANDLE, redirectHandle);
+            return chain.execute(exchange);
         }
+        ServerHttpResponse response = exchange.getResponse();
+        response.setRawStatusCode(redirectHandle.getHttpStatusCode());
+        response.getHeaders().add(HttpHeaders.LOCATION, redirectHandle.getRedirectURI());
+        return response.setComplete();
     }
 }
