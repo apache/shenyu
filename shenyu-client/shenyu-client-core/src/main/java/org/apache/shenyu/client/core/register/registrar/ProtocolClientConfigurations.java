@@ -53,9 +53,22 @@ final class ProtocolClientConfigurations {
         }
         List<ClientRegisterConfig> matching = configurations.stream().filter(configuration -> matchesProtocol(configuration, rpcType)).toList();
         if (matching.size() != 1) {
-            throw new IllegalStateException(operation + " requires one client configuration for RPC type " + rpcType);
+            String message = operation + " requires one client configuration for RPC type " + rpcType;
+            if (Objects.isNull(primary)) {
+                message += "; wired RPC types: " + wiredRpcTypes();
+            }
+            throw new IllegalStateException(message);
         }
         return matching.get(0);
+    }
+
+    private List<String> wiredRpcTypes() {
+        return configurations.stream()
+                .filter(Objects::nonNull)
+                .map(ClientRegisterConfig::getRpcTypeEnum)
+                .filter(Objects::nonNull)
+                .map(RpcTypeEnum::getName)
+                .toList();
     }
 
     private static boolean matchesProtocol(final ClientRegisterConfig configuration, final String rpcType) {

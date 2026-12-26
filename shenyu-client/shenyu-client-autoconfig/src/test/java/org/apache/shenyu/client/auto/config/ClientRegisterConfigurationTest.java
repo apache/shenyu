@@ -27,6 +27,7 @@ import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.register.client.api.ShenyuClientRegisterRepository;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 import org.apache.shenyu.register.common.dto.URIRegisterDTO;
+import org.apache.shenyu.register.common.type.DataTypeParent;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
@@ -39,6 +40,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.times;
@@ -66,19 +68,28 @@ class ClientRegisterConfigurationTest {
             uriRegistrar.register(registrableBean(RpcTypeEnum.GRPC));
             uriRegistrar.register(registrableBean(RpcTypeEnum.WEB_SOCKET));
 
-            ArgumentCaptor<MetaDataRegisterDTO> metadata = ArgumentCaptor.forClass(MetaDataRegisterDTO.class);
-            verify(publisher, times(2)).publishEvent(metadata.capture());
-            assertEquals("/grpc", metadata.getAllValues().get(0).getContextPath());
-            assertEquals(50051, metadata.getAllValues().get(0).getPort());
-            assertEquals("/ws", metadata.getAllValues().get(1).getContextPath());
-            assertEquals(8001, metadata.getAllValues().get(1).getPort());
+            final ArgumentCaptor<DataTypeParent> events = ArgumentCaptor.forClass(DataTypeParent.class);
+            verify(publisher, times(4)).publishEvent(events.capture());
 
-            ArgumentCaptor<URIRegisterDTO> uris = ArgumentCaptor.forClass(URIRegisterDTO.class);
-            verify(publisher, times(2)).publishEvent(uris.capture());
-            assertEquals("/grpc", uris.getAllValues().get(0).getContextPath());
-            assertEquals(50051, uris.getAllValues().get(0).getPort());
-            assertEquals("/ws", uris.getAllValues().get(1).getContextPath());
-            assertEquals(8001, uris.getAllValues().get(1).getPort());
+            final List<MetaDataRegisterDTO> metadata = events.getAllValues().stream()
+                    .filter(MetaDataRegisterDTO.class::isInstance)
+                    .map(MetaDataRegisterDTO.class::cast)
+                    .toList();
+            assertEquals(2, metadata.size());
+            assertEquals("/grpc", metadata.get(0).getContextPath());
+            assertEquals(50051, metadata.get(0).getPort());
+            assertEquals("/ws", metadata.get(1).getContextPath());
+            assertEquals(8001, metadata.get(1).getPort());
+
+            final List<URIRegisterDTO> uris = events.getAllValues().stream()
+                    .filter(URIRegisterDTO.class::isInstance)
+                    .map(URIRegisterDTO.class::cast)
+                    .toList();
+            assertEquals(2, uris.size());
+            assertEquals("/grpc", uris.get(0).getContextPath());
+            assertEquals(50051, uris.get(0).getPort());
+            assertEquals("/ws", uris.get(1).getContextPath());
+            assertEquals(8001, uris.get(1).getPort());
         }
     }
 
@@ -92,7 +103,8 @@ class ClientRegisterConfigurationTest {
             context.refresh();
 
             MateDataApiRegistrarImpl metadataRegistrar = context.getBean(MateDataApiRegistrarImpl.class);
-            assertThrows(IllegalStateException.class, () -> metadataRegistrar.register(registrableBean(RpcTypeEnum.HTTP)));
+            IllegalStateException error = assertThrows(IllegalStateException.class, () -> metadataRegistrar.register(registrableBean(RpcTypeEnum.HTTP)));
+            assertTrue(error.getMessage().contains("wired RPC types: []"));
         }
     }
 

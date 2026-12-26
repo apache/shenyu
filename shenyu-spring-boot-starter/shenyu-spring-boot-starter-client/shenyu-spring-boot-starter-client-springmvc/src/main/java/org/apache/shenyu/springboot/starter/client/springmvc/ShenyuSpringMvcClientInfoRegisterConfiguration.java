@@ -37,10 +37,8 @@ import java.util.List;
 
 @Configuration(proxyBeanMethods = false)
 @AutoConfigureAfter(ShenyuSpringMvcClientConfiguration.class)
-@ConditionalOnBean(value = ClientRegisterConfiguration.class, name = ShenyuSpringMvcClientInfoRegisterConfiguration.SPRING_MVC_CLIENT_REGISTER_CONFIG)
+@ConditionalOnBean(value = ClientRegisterConfiguration.class, name = ShenyuSpringMvcDiscoveryConfiguration.SPRING_MVC_CLIENT_REGISTER_CONFIG)
 public class ShenyuSpringMvcClientInfoRegisterConfiguration {
-
-    static final String SPRING_MVC_CLIENT_REGISTER_CONFIG = "springMvcClientRegisterConfig";
 
     public ShenyuSpringMvcClientInfoRegisterConfiguration() {
     }

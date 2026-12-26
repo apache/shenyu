@@ -45,21 +45,30 @@ class ProtocolClientConfigurationsTest {
 
     @Test
     void testMissingConfigurationThrowsIllegalStateWhenPrimaryIsNull() {
-        ClientRegisterConfig grpc = protocolConfig(RpcTypeEnum.GRPC);
+        final ClientRegisterConfig grpc = protocolConfig(RpcTypeEnum.GRPC);
         ProtocolClientConfigurations empty = new ProtocolClientConfigurations(null, List.of());
-        ProtocolClientConfigurations grpcOnly = new ProtocolClientConfigurations(null, List.of(grpc));
 
         IllegalStateException emptyApiError = assertThrows(IllegalStateException.class, () -> empty.forApi(RpcTypeEnum.HTTP.getName()));
         assertTrue(emptyApiError.getMessage().contains(RpcTypeEnum.HTTP.getName()));
+        assertTrue(emptyApiError.getMessage().contains("wired RPC types: []"));
 
         IllegalStateException emptyUriError = assertThrows(IllegalStateException.class, () -> empty.forLocalUri(RpcTypeEnum.HTTP.getName()));
         assertTrue(emptyUriError.getMessage().contains(RpcTypeEnum.HTTP.getName()));
+        assertTrue(emptyUriError.getMessage().contains("wired RPC types: []"));
 
+        ProtocolClientConfigurations grpcOnly = new ProtocolClientConfigurations(null, List.of(grpc));
         IllegalStateException unmatchedApiError = assertThrows(IllegalStateException.class, () -> grpcOnly.forApi(RpcTypeEnum.HTTP.getName()));
         assertTrue(unmatchedApiError.getMessage().contains(RpcTypeEnum.HTTP.getName()));
+        assertTrue(unmatchedApiError.getMessage().contains("wired RPC types: [grpc]"));
 
         IllegalStateException unmatchedUriError = assertThrows(IllegalStateException.class, () -> grpcOnly.forLocalUri(RpcTypeEnum.HTTP.getName()));
         assertTrue(unmatchedUriError.getMessage().contains(RpcTypeEnum.HTTP.getName()));
+        assertTrue(unmatchedUriError.getMessage().contains("wired RPC types: [grpc]"));
+
+        ProtocolClientConfigurations duplicateGrpc = new ProtocolClientConfigurations(null, List.of(grpc, protocolConfig(RpcTypeEnum.GRPC)));
+        IllegalStateException duplicateError = assertThrows(IllegalStateException.class, () -> duplicateGrpc.forApi(RpcTypeEnum.GRPC.getName()));
+        assertTrue(duplicateError.getMessage().contains(RpcTypeEnum.GRPC.getName()));
+        assertTrue(duplicateError.getMessage().contains("wired RPC types: [grpc, grpc]"));
     }
 
     @Test
