@@ -84,8 +84,9 @@ Consequences that the rest of this document depends on:
   pod. `Gateway.status.addresses` is published from `shenyu.k8s.gateway-api.addresses`; `spec.addresses`
   remains ignored — see [§7.1](#71-listener-ports-require-explicit-configuration) and §7.9.
 - **Only plain HTTP listeners are served.** `HTTPS`, `TLS` and every other protocol are rejected
-  with `UnsupportedProtocol`; TLS termination is expected to happen in front of the gateway. See
-  [§7.2](#72-https-listeners-are-not-supported-blocks-conformance).
+  with `UnsupportedProtocol`; TLS termination is an external responsibility. Because the
+  controller rejects such listeners, it does not claim the core `GATEWAY-HTTP` profile on its
+  own. See [§7.2](#72-https-listeners-are-terminated-externally-decision).
 - **Routes from all accepted Gateways share one selector space.** Isolation between Gateways is
   therefore only as strong as the hostname/path conditions themselves.
 - **Filter translation uses the existing `request` and `redirect` plugins.** The gateway-api
@@ -119,12 +120,12 @@ Consequences that the rest of this document depends on:
 
 | Field / behaviour | Support |
 | --- | --- |
-| `spec.listeners[].protocol` | `HTTP` only. Everything else → listener `Accepted=False`, `UnsupportedProtocol`. |
+| `spec.listeners[].protocol` | `HTTP` only. `HTTPS`, `TLS` and everything else → listener `Accepted=False`, `UnsupportedProtocol`; TLS is terminated in front of the gateway (§7.2). |
 | `spec.listeners[].port` | Must equal the data-plane port or be listed in `shenyu.k8s.gateway-api.listener-ports` (mapped to the data-plane port). Otherwise → listener `Accepted=False`, `PortUnavailable`. Mapped ports rely on the fronting Service/NodePort to reach the pod. |
 | `spec.listeners[].hostname` | Honoured; intersected with `HTTPRoute.spec.hostnames`. Exact names and `*.` suffix wildcards, which match one or more leading labels (`*.example.com` matches `a.example.com` and `a.b.example.com`). |
 | `spec.listeners[].allowedRoutes.namespaces.from` | `Same` (default), `All` and `Selector`. Selector evaluates the **route Namespace's labels**, with conjunctive `matchLabels` and `matchExpressions` (`In`, `NotIn`, `Exists`, `DoesNotExist`). An empty selector matches any present Namespace; a missing Namespace or malformed/missing selector denies attachment with `Accepted=False`, `NotAllowedByListeners`. |
 | `spec.listeners[].allowedRoutes.kinds` | Honoured; absent means "all protocol-matching kinds", i.e. HTTPRoute. |
-| `spec.listeners[].tls` | Not supported (no TLS listener). Ignored for HTTP listeners. |
+| `spec.listeners[].tls` | Ignored for HTTP listeners. `certificateRefs` are not watched or resolved; an HTTPS listener is still rejected by protocol (§7.2). |
 | `spec.addresses` | **Ignored** — the controller does not bind the requested address (see §5.2). |
 | `spec.infrastructure` | **Ignored** — no labels/annotations are propagated to generated resources, and `parametersRef` is not read. |
 | `status.addresses` | Written from `shenyu.k8s.gateway-api.addresses`: IP literals use type `IPAddress`, other values `Hostname`; empty when unconfigured. `spec.addresses` is not honoured (see §7.9). |
@@ -278,6 +279,14 @@ discretion. They are listed so that nobody "fixes" them or re-reports them:
 **No official conformance run has been recorded. This controller is not certified for any
 profile and must not be described as such.**
 
+Under the external TLS termination decision in §7.2, the controller alone does not claim the
+`GATEWAY-HTTP` profile either. The core test `HTTPRouteHTTPSListener` declares a Gateway whose
+only listener is HTTPS on 443 and first requires `GatewayAndHTTPRoutesMustBeAccepted`; this
+controller rejects that listener with `UnsupportedProtocol`, so the test remains blocked by the
+controller's HTTPS listener rejection regardless of any external TLS terminator and of any §7.1
+port mapping. The `supportedFeatures` list in §6.1 names the resource kinds the controller
+implements; it is not a claim that the profile passes unaided.
+
 ### 6.1 What is declared
 
 The controller advertises the three v1.5.1 core features and the two Extended HTTPRoute
@@ -300,7 +309,7 @@ gap in §7:
 | Core test | Blocked by |
 | --- | --- |
 | every test (suite dials the Gateway's declared port) | §7.1 mapped ports must be configured and forwarded by the fronting Service |
-| `HTTPRouteHTTPSListener` | §7.2 no HTTPS listener |
+| `HTTPRouteHTTPSListener` | §7.2 HTTPS listener rejected by the controller (the §7.1 port mapping does not accept it); not claimed by the controller alone |
 | `HTTPRouteInvalidParentRefNotMatchingSectionName`, `HTTPRouteInvalidParentRefNotMatchingListenerPort`, `HTTPRouteInvalidParentRefSectionNameNotMatchingPort` | §7.4 wrong `Accepted` reason (`NoMatchingParent` expected) |
 | `HTTPRouteInvalidCrossNamespaceParentRef` | §7.4 wrong `Accepted` reason (`NotAllowedByListeners` expected) |
 | `HTTPRouteServiceTypes` | §7.5 `Endpoints`-only backend resolution |
@@ -318,9 +327,11 @@ green job with silently skipped features is worse than a red job.
 ## 7. Known limitations / open gaps
 
 Ordered by what blocks what. §7.1, §7.2, §7.4 and §7.5 each block the core `GATEWAY-HTTP` run;
-§7.3 records the filter mapping that clears the two filter tests; the rest are correctness or
-completeness gaps to be scheduled. Everything here was verified against the source of this
-repository and, where it concerns the specification, against Gateway API v1.5.1.
+§7.2 also records the external-termination decision that keeps the profile out of the
+controller-alone claim, and §7.3 records the filter mapping that clears the two filter tests; the
+rest are correctness or completeness gaps to be scheduled. Everything here was verified against
+the source of this repository and, where it concerns the specification, against Gateway API
+v1.5.1.
 
 ### 7.1 Listener ports require explicit configuration
 
@@ -333,13 +344,35 @@ integration case declares listener port 80, exposes it through the NodePort Serv
 published `localhost` address. The conformance suite's base manifests use 80 (HTTP) and 443
 (HTTPS); 80 can now be served with a configured mapping, while 443 still needs §7.2.
 
-### 7.2 HTTPS listeners are not supported *(blocks conformance)*
+### 7.2 HTTPS listeners are terminated externally *(decision)*
 
-Only `HTTP` listeners are accepted; `HTTPS`/`TLS` are rejected with `UnsupportedProtocol`. The
-core test `HTTPRouteHTTPSListener` declares a Gateway with an HTTPS listener on 443, a
-`tls.certificateRefs` entry, and then asserts routing over HTTPS. Supporting it means terminating
-TLS in the data plane (or documenting a hard dependency on an external terminator and declaring
-the profile as not achievable), which is a product decision, not a bug fix.
+**Decision:** keep plain `HTTP` listeners only and treat TLS termination as an external
+responsibility. `HTTPS`/`TLS` listeners are rejected with `UnsupportedProtocol`, and
+`tls.certificateRefs` are not watched or resolved. Section 6 therefore stops claiming
+`GATEWAY-HTTP` for the controller alone.
+
+The core test `HTTPRouteHTTPSListener` creates a Gateway whose only listener is HTTPS on 443 and
+first requires `GatewayAndHTTPRoutesMustBeAccepted`. Because this controller rejects that
+listener with `UnsupportedProtocol`, the `Accepted` condition is never satisfied, so the test
+remains blocked by the controller's HTTPS listener rejection regardless of any external TLS
+terminator in front of the Gateway and of any §7.1 port mapping.
+
+**Reasoning:** terminating TLS in the data plane is feasible — ShenYu already has per-host SNI
+certificates (`ShenyuSniAsyncMapping`) from the Ingress path — but it depends on unsettled work:
+
+- The listener port mapping (§7.1) maps an external listener port onto the single served data-plane
+  port; it does not terminate TLS, and an `HTTPS`/`TLS` listener is rejected by protocol before any
+  port mapping applies.
+- `certificateRefs` need a Secret informer with `get`/`list`/`watch` RBAC, cross-namespace
+  `ReferenceGrant` checks and `ResolvedRefs=False` conditions (`InvalidCertificateRef`,
+  `RefNotPermitted`) on listeners, plus reconciliation on certificate rotation. None of this
+  exists for Gateway API today.
+- `ShenyuSniAsyncMapping` matches a wildcard against a single label, while Gateway API listener
+  hostnames treat `*.example.com` as matching multiple labels, so SNI certificate selection
+  would need alignment before it could be called conformant.
+
+Native HTTPS listeners remain a possible follow-up once certificate ownership is settled; this
+decision only records that the profile is not claimed without them.
 
 ### 7.3 HTTPRoute core filters map to request and redirect plugins *(resolved)*
 
