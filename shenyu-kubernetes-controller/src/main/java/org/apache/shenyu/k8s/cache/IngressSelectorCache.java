@@ -18,20 +18,27 @@
 package org.apache.shenyu.k8s.cache;
 
 import com.google.common.collect.Maps;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * The cache mapping Ingress to Selector id list.
+ * Maps each Ingress and its routing plugin to selector IDs and their owning plugins.
  */
 public final class IngressSelectorCache implements SelectorCache {
 
+    private static final Logger LOG = LoggerFactory.getLogger(IngressSelectorCache.class);
+
     private static final IngressSelectorCache INSTANCE = new IngressSelectorCache();
 
-    private static final Map<String, List<String>> SELECTOR_MAP = Maps.newConcurrentMap();
+    private static final Map<String, Map<String, String>> SELECTOR_MAP = Maps.newConcurrentMap();
 
     private static final AtomicLong GROWING_ID = new AtomicLong(10);
 
@@ -48,7 +55,9 @@ public final class IngressSelectorCache implements SelectorCache {
     }
 
     /**
-     * Put selector id list by ingress.
+     * Replace the IDs for a single-owner Ingress. The routing plugin owns every ID in this list.
+     * For mixed owners, register each selector with its actual plugin using
+     * {@link #put(String, String, String, String, String)}.
      *
      * @param namespace ingress namespace
      * @param name ingress name
@@ -61,7 +70,9 @@ public final class IngressSelectorCache implements SelectorCache {
                             final String name,
                             final String pluginName,
                             final List<String> selectorIdList) {
-        return SELECTOR_MAP.put(getKey(namespace, name, pluginName), selectorIdList);
+        Map<String, String> selectors = new LinkedHashMap<>();
+        selectorIdList.forEach(id -> selectors.put(id, pluginName));
+        return selectorIds(SELECTOR_MAP.put(getKey(namespace, name, pluginName), Collections.synchronizedMap(selectors)));
     }
 
     /**
@@ -71,15 +82,52 @@ public final class IngressSelectorCache implements SelectorCache {
      * @param name name
      * @param pluginName plugin name
      * @param selectorId selector id
-     * @return the previous selector id list
+     * @return the updated selector id list
      */
     public List<String> put(final String namespace,
                             final String name,
                             final String pluginName,
                             final String selectorId) {
-        List<String> selectorIdList = SELECTOR_MAP.computeIfAbsent(getKey(namespace, name, pluginName), k -> new ArrayList<>());
-        selectorIdList.add(selectorId);
-        return SELECTOR_MAP.put(getKey(namespace, name, pluginName), selectorIdList);
+        put(namespace, name, pluginName, selectorId, pluginName);
+        return get(namespace, name, pluginName);
+    }
+
+    /**
+     * Keep the routing plugin as the lookup key even for selectors owned by another plugin.
+     *
+     * @param namespace ingress namespace
+     * @param name ingress name
+     * @param pluginName ingress routing plugin
+     * @param selectorId selector id
+     * @param selectorPlugin plugin owning the selector
+     */
+    public void put(final String namespace, final String name, final String pluginName, final String selectorId, final String selectorPlugin) {
+        if (Objects.isNull(selectorPlugin)) {
+            LOG.warn("Missing owner for selector {} on Ingress {}/{}. Falling back to routing plugin {}", selectorId, namespace, name, pluginName);
+        }
+        SELECTOR_MAP.compute(getKey(namespace, name, pluginName), (key, current) -> {
+            Map<String, String> selectors = Objects.isNull(current) ? Collections.synchronizedMap(new LinkedHashMap<>()) : current;
+            selectors.put(selectorId, Objects.requireNonNullElse(selectorPlugin, pluginName));
+            return selectors;
+        });
+    }
+
+    /**
+     * Get a snapshot for cleanup, including selectors that no longer have rules.
+     *
+     * @param namespace ingress namespace
+     * @param name ingress name
+     * @param pluginName ingress routing plugin
+     * @return selector ids mapped to their owning plugins
+     */
+    public Map<String, String> getSelectorPlugins(final String namespace, final String name, final String pluginName) {
+        Map<String, String> selectors = SELECTOR_MAP.get(getKey(namespace, name, pluginName));
+        if (Objects.isNull(selectors)) {
+            return Collections.emptyMap();
+        }
+        synchronized (selectors) {
+            return new LinkedHashMap<>(selectors);
+        }
     }
 
     /**
@@ -92,7 +140,7 @@ public final class IngressSelectorCache implements SelectorCache {
      */
     @Override
     public List<String> get(final String namespace, final String name, final String pluginName) {
-        return SELECTOR_MAP.get(getKey(namespace, name, pluginName));
+        return selectorIds(SELECTOR_MAP.get(getKey(namespace, name, pluginName)));
     }
 
     /**
@@ -105,7 +153,32 @@ public final class IngressSelectorCache implements SelectorCache {
      */
     @Override
     public List<String> remove(final String namespace, final String name, final String pluginName) {
-        return SELECTOR_MAP.remove(getKey(namespace, name, pluginName));
+        return selectorIds(SELECTOR_MAP.remove(getKey(namespace, name, pluginName)));
+    }
+
+    /**
+     * Forget only the ID and owner pairs that were successfully cleaned up. Registrations
+     * made during repository calls must survive for the next reconciliation.
+     *
+     * @param namespace ingress namespace
+     * @param name ingress name
+     * @param pluginName ingress routing plugin
+     * @param cleaned selector ownership snapshot used for cleanup
+     */
+    public void removeCleanedSelectors(final String namespace, final String name, final String pluginName, final Map<String, String> cleaned) {
+        SELECTOR_MAP.computeIfPresent(getKey(namespace, name, pluginName), (key, current) -> {
+            current.entrySet().removeAll(cleaned.entrySet());
+            return current.isEmpty() ? null : current;
+        });
+    }
+
+    private List<String> selectorIds(final Map<String, String> selectors) {
+        if (Objects.isNull(selectors)) {
+            return null;
+        }
+        synchronized (selectors) {
+            return new ArrayList<>(selectors.keySet());
+        }
     }
 
     /**
