@@ -44,7 +44,6 @@ import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -168,9 +167,12 @@ public final class RewritePluginTest {
         data.setHandle("{\"regex\":\"^/orders/(?<id>[0-9]{4})$\",\"replace\":\"/items/${id}\"}");
         new RewritePluginDataHandler().handlerRule(data);
         ServerWebExchange order = MockServerWebExchange.from(MockServerHttpRequest.get("/orders/123").build());
-        when(chain.execute(order)).thenThrow(new IllegalArgumentException("downstream"));
+        IllegalArgumentException failure = new IllegalArgumentException("downstream");
+        when(chain.execute(order)).thenThrow(failure);
 
-        assertThrows(IllegalArgumentException.class, () -> rewritePlugin.doExecute(order, chain, new SelectorData(), data));
+        StepVerifier.create(rewritePlugin.doExecute(order, chain, new SelectorData(), data))
+                .expectErrorMatches(error -> error == failure)
+                .verify();
 
         verify(chain).execute(order);
     }

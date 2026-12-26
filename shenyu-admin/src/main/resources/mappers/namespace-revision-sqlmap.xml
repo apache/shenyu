@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  ~ Licensed to the Apache Software Foundation (ASF) under one or more
+  ~ contributor license agreements.  See the NOTICE file distributed with
+  ~ this work for additional information regarding copyright ownership.
+  ~ The ASF licenses this file to You under the Apache License, Version 2.0
+  ~ (the "License"); you may not use this file except in compliance with
+  ~ the License.  You may obtain a copy of the License at
+  ~
+  ~     http://www.apache.org/licenses/LICENSE-2.0
+  ~
+  ~ Unless required by applicable law or agreed to in writing, software
+  ~ distributed under the License is distributed on an "AS IS" BASIS,
+  ~ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  ~ See the License for the specific language governing permissions and
+  ~ limitations under the License.
+  -->
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="org.apache.shenyu.admin.mapper.NamespaceRevisionMapper">
+    <resultMap id="snapshot" type="org.apache.shenyu.common.dto.NamespaceConfigRevision">
+        <constructor>
+            <arg column="namespace_id" javaType="string"/>
+            <arg column="revision" javaType="_long"/>
+            <arg column="base_revision" javaType="_long"/>
+            <arg column="digest" javaType="string"/>
+            <arg column="payload" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <select id="lockNamespace" resultType="string">
+        SELECT namespace_id FROM namespace WHERE namespace_id = #{namespaceId} FOR UPDATE
+    </select>
+
+    <select id="scopeCount" resultType="int">
+        SELECT COUNT(*) FROM rewrite_revision_scope
+    </select>
+
+    <sql id="scopePredicate">s.namespace_id = #{namespaceId} AND s.plugin_id = #{pluginId}</sql>
+
+    <select id="draftRowCount" resultType="long">
+        SELECT SUM(row_count) FROM (
+            SELECT COUNT(*) AS row_count FROM selector s WHERE <include refid="scopePredicate"/>
+            UNION ALL SELECT COUNT(*) AS row_count FROM selector_condition c JOIN selector s ON c.selector_id = s.id WHERE <include refid="scopePredicate"/>
+            UNION ALL SELECT COUNT(*) AS row_count FROM rule r JOIN selector s ON r.selector_id = s.id WHERE <include refid="scopePredicate"/>
+            UNION ALL SELECT COUNT(*) AS row_count FROM rule_condition c JOIN rule r ON c.rule_id = r.id JOIN selector s ON r.selector_id = s.id
+                WHERE <include refid="scopePredicate"/>
+        ) counts
+    </select>
+
+    <select id="draftHandleLength" resultType="long">
+        SELECT COALESCE(SUM(LENGTH(r.handle)), 0) FROM rule r JOIN selector s ON r.selector_id = s.id
+        WHERE <include refid="scopePredicate"/>
+    </select>
+
+    <select id="draftSelectors" resultMap="org.apache.shenyu.admin.mapper.SelectorMapper.BaseResultMap">
+        SELECT s.* FROM selector s
+        WHERE <include refid="scopePredicate"/> ORDER BY s.id
+    </select>
+
+    <select id="draftSelectorConditions" resultMap="org.apache.shenyu.admin.mapper.SelectorConditionMapper.BaseResultMap">
+        SELECT c.* FROM selector_condition c JOIN selector s ON c.selector_id = s.id
+        WHERE <include refid="scopePredicate"/> ORDER BY c.id
+    </select>
+
+    <select id="draftRules" resultMap="org.apache.shenyu.admin.mapper.RuleMapper.BaseResultMap">
+        SELECT r.* FROM rule r JOIN selector s ON r.selector_id = s.id
+        WHERE <include refid="scopePredicate"/> ORDER BY r.id
+    </select>
+
+    <select id="draftRuleConditions" resultMap="org.apache.shenyu.admin.mapper.RuleConditionMapper.BaseResultMap">
+        SELECT c.* FROM rule_condition c JOIN rule r ON c.rule_id = r.id JOIN selector s ON r.selector_id = s.id
+        WHERE <include refid="scopePredicate"/> ORDER BY c.id
+    </select>
+
+    <select id="latest" resultType="long">
+        SELECT latest_revision FROM rewrite_revision_scope WHERE namespace_id = #{namespaceId}
+    </select>
+
+    <select id="lockScope" resultType="long">
+        SELECT latest_revision FROM rewrite_revision_scope WHERE namespace_id = #{namespaceId} FOR UPDATE
+    </select>
+
+    <insert id="enroll">
+        INSERT INTO rewrite_revision_scope (namespace_id, latest_revision) VALUES (#{namespaceId}, 0)
+    </insert>
+
+    <update id="advance">
+        UPDATE rewrite_revision_scope SET latest_revision = #{revision}
+        WHERE namespace_id = #{namespaceId} AND latest_revision = #{baseRevision}
+    </update>
+
+    <insert id="insertRevision">
+        INSERT INTO rewrite_revision (namespace_id, revision, base_revision, digest, payload)
+        VALUES (#{snapshot.namespaceId}, #{snapshot.revision}, #{snapshot.baseRevision}, #{snapshot.digest},
+        <choose>
+            <when test="_databaseId == 'oracle'">
+                #{snapshot.payload, jdbcType=CLOB, typeHandler=org.apache.shenyu.admin.mybatis.oracle.OracleClobStringTypeHandler}
+            </when>
+            <otherwise>#{snapshot.payload, jdbcType=LONGVARCHAR}</otherwise>
+        </choose>)
+    </insert>
+
+    <select id="getRevision" resultMap="snapshot">
+        SELECT namespace_id, revision, base_revision, digest, payload FROM rewrite_revision
+        WHERE namespace_id = #{namespaceId} AND revision = #{revision}
+    </select>
+
+    <select id="getAssigned" resultMap="snapshot">
+        SELECT r.namespace_id, r.revision, r.base_revision, r.digest, r.payload FROM rewrite_revision r
+        JOIN rewrite_revision_target t ON r.namespace_id = t.namespace_id AND r.revision = t.revision
+        WHERE t.namespace_id = #{namespaceId} AND t.target_id = #{targetId}
+    </select>
+
+    <select id="targetRevision" resultType="long">
+        SELECT revision FROM rewrite_revision_target WHERE namespace_id = #{namespaceId} AND target_id = #{targetId}
+    </select>
+
+    <select id="targetCount" resultType="int">
+        SELECT COUNT(*) FROM rewrite_revision_target WHERE namespace_id = #{namespaceId}
+    </select>
+
+    <insert id="insertTarget">
+        INSERT INTO rewrite_revision_target (namespace_id, target_id, revision) VALUES (#{namespaceId}, #{targetId}, #{revision})
+    </insert>
+
+    <update id="updateTarget">
+        UPDATE rewrite_revision_target SET revision = #{revision}
+        WHERE namespace_id = #{namespaceId} AND target_id = #{targetId} AND revision = #{baseRevision}
+    </update>
+
+    <delete id="pruneHistory">
+        DELETE FROM rewrite_revision WHERE namespace_id = #{namespaceId} AND revision &lt; #{oldestRetained}
+        AND revision NOT IN (SELECT revision FROM rewrite_revision_target WHERE namespace_id = #{namespaceId})
+    </delete>
+
+    <delete id="deleteTargets">
+        DELETE FROM rewrite_revision_target WHERE namespace_id = #{namespaceId}
+    </delete>
+
+    <delete id="deleteHistory">
+        DELETE FROM rewrite_revision WHERE namespace_id = #{namespaceId}
+    </delete>
+
+    <delete id="deleteScope">
+        DELETE FROM rewrite_revision_scope WHERE namespace_id = #{namespaceId}
+    </delete>
+</mapper>

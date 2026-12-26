@@ -106,6 +106,34 @@ class McpToolsRegisterDTOGeneratorTest {
     }
 
     @Test
+    void generatesToolForParameterlessOperation() {
+        JsonObject openApi = JsonParser.parseString("""
+            {"paths":{"/catalog/items":{"get":{"summary":"List items"}}}}
+            """).getAsJsonObject();
+
+        JsonObject generated = generate(openApi, "listItems", ITEMS_PATH, "get");
+
+        assertEquals("listItems", generated.get("name").getAsString());
+        assertEquals(0, generated.getAsJsonArray("parameters").size());
+        JsonObject template = JsonParser.parseString(generated.get("requestConfig").getAsString())
+                .getAsJsonObject().getAsJsonObject("requestTemplate");
+        assertEquals(ITEMS_PATH, template.get("url").getAsString());
+        assertEquals("get", template.get("method").getAsString());
+    }
+
+    @Test
+    void generatesToolForExplicitlyNullParameters() {
+        JsonObject openApi = JsonParser.parseString("""
+            {"paths":{"/catalog/items":{"get":{"summary":"List items","parameters":null}}}}
+            """).getAsJsonObject();
+
+        JsonObject generated = generate(openApi, "listItems", ITEMS_PATH, "get");
+
+        assertEquals("listItems", generated.get("name").getAsString());
+        assertEquals(0, generated.getAsJsonArray("parameters").size());
+    }
+
+    @Test
     void preservesLegacySingleOperationRequestConfig() {
         JsonObject openApi = JsonParser.parseString(OPEN_API).getAsJsonObject();
         JsonObject paths = openApi.getAsJsonObject("paths");

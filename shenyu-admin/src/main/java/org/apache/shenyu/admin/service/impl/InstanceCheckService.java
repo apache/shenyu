@@ -71,6 +71,8 @@ public class InstanceCheckService {
 
     private static final int MAX_HISTORY_SIZE = 20;
 
+    private static final int MAX_RETIRED_BOOT_IDS = 4;
+
     private static final long DB_CLEANUP_INTERVAL_MS = TimeUnit.HOURS.toMillis(1);
 
     private static final Logger LOG = LoggerFactory.getLogger(InstanceCheckService.class);
@@ -96,6 +98,8 @@ public class InstanceCheckService {
     private final InstanceRetentionProperties instanceRetentionProperties;
 
     private final Map<Integer, Deque<Long>> stateHistoryMap;
+
+    private final Map<String, Deque<String>> retiredBootIds;
 
     private final ReentrantLock syncLock = new ReentrantLock();
 
@@ -125,6 +129,7 @@ public class InstanceCheckService {
         this.registrationFencingGuard = registrationFencingGuard;
         this.instanceRetentionProperties = instanceRetentionProperties;
         this.stateHistoryMap = new ConcurrentHashMap<>();
+        this.retiredBootIds = new ConcurrentHashMap<>();
         this.namespaceStateHistoryMap = new HashMap<>();
     }
 
@@ -222,6 +227,14 @@ public class InstanceCheckService {
         instanceHealthBeatInfo.compute(instanceKey, (key, existing) -> {
             long heartbeatTime = clock.millis();
             if (Objects.nonNull(existing)) {
+                if (isRetiredBootSession(existing, instanceBeatInfoDTO, key)
+                        && heartbeatTime - existing.getLastHeartBeatTime() <= instanceHeartBeatTimeOut) {
+                    // A delayed heartbeat of a replaced process must not keep the active session
+                    // alive or overwrite its instance data while the active session is healthy.
+                    LOG.warn("ignored heartbeat from retired boot session for instance: {}, bootId: {}, active bootId: {}",
+                            key, instanceBeatInfoDTO.getBootId(), existing.getBootId());
+                    return existing;
+                }
                 existing.setLastHeartBeatTime(heartbeatTime);
                 if (!isStaleOrOutOfOrder(existing, instanceBeatInfoDTO, key)) {
                     updateInstanceReadinessTelemetry(existing, instanceBeatInfoDTO, heartbeatTime);
@@ -234,6 +247,17 @@ public class InstanceCheckService {
             return createNewInstanceInfoVO(instanceBeatInfoDTO, heartbeatTime);
         });
         return true;
+    }
+
+    private boolean isRetiredBootSession(final InstanceInfoVO current, final InstanceBeatInfoDTO incoming, final String instanceKey) {
+        String currentBootId = current.getBootId();
+        String incomingBootId = incoming.getBootId();
+        if (StringUtils.isBlank(currentBootId) || StringUtils.isBlank(incomingBootId)
+                || Objects.equals(currentBootId, incomingBootId)) {
+            return false;
+        }
+        Deque<String> retired = retiredBootIds.get(instanceKey);
+        return Objects.nonNull(retired) && retired.contains(incomingBootId);
     }
 
     private boolean isStaleOrOutOfOrder(final InstanceInfoVO current, final InstanceBeatInfoDTO incoming, final String instanceKey) {
@@ -250,8 +274,21 @@ public class InstanceCheckService {
         }
 
         if (!Objects.equals(incomingBootId, currentBootId)) {
-            LOG.info("detected process restart for instance: {}, old bootId: {}, new bootId: {}",
-                    instanceKey, currentBootId, incomingBootId);
+            Deque<String> retired = retiredBootIds.computeIfAbsent(instanceKey, key -> new ArrayDeque<>());
+            if (retired.remove(incomingBootId)) {
+                // The active session has missed the heartbeat timeout, so the retired session may
+                // take over again; for example after an Admin restart saw a late older boot first.
+                LOG.info("reactivated retired boot session for instance: {}, old bootId: {}, new bootId: {}",
+                        instanceKey, currentBootId, incomingBootId);
+            } else {
+                LOG.info("detected process restart for instance: {}, old bootId: {}, new bootId: {}",
+                        instanceKey, currentBootId, incomingBootId);
+            }
+            retired.remove(currentBootId);
+            retired.addFirst(currentBootId);
+            while (retired.size() > MAX_RETIRED_BOOT_IDS) {
+                retired.removeLast();
+            }
             current.setBootId(incomingBootId);
             current.setInstanceState(InstanceStatusEnum.ONLINE.getCode());
             return false;
@@ -378,6 +415,7 @@ public class InstanceCheckService {
             });
             if (purged.get()) {
                 purgedCount++;
+                retiredBootIds.remove(instanceKey);
                 LOG.info("[instanceHealthInfo]namespace:{},type:{},Ip:{},Port:{} purged after retention ttl!",
                         instance.getNamespaceId(), instance.getInstanceType(), instance.getInstanceIp(), instance.getInstancePort());
             }

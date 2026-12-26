@@ -27,6 +27,7 @@ import java.util.Objects;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -58,6 +59,9 @@ public class WebsocketConfigTest {
         assertEquals(URLS, websocketConfig.getUrls());
         assertEquals(ALLOW_ORIGIN, websocketConfig.getAllowOrigin());
         assertEquals(TOKEN, websocketConfig.getToken());
+        assertNull(websocketConfig.getRevisionTarget());
+        websocketConfig.setRevisionTarget("blue");
+        assertEquals("blue", websocketConfig.getRevisionTarget());
         assertFalse(websocketConfig.isCompactDiscoveryPayload());
         websocketConfig.setCompactDiscoveryPayload(true);
         assertTrue(websocketConfig.isCompactDiscoveryPayload());
@@ -79,6 +83,11 @@ public class WebsocketConfigTest {
         that.setTrustedMasterHosts(TRUSTED_MASTER_HOSTS);
         assertEquals(websocketConfig, websocketConfig);
         assertEquals(websocketConfig, that);
+        that.setRevisionTarget("blue");
+        assertNotEquals(websocketConfig, that);
+        websocketConfig.setRevisionTarget("blue");
+        assertEquals(websocketConfig, that);
+        assertEquals(websocketConfig.hashCode(), that.hashCode());
         that.setInitialSyncReadiness(true);
         assertNotEquals(websocketConfig, that);
         that.setInitialSyncReadiness(false);
@@ -99,8 +108,9 @@ public class WebsocketConfigTest {
 
     @Test
     public void testHashCode() {
+        websocketConfig.setRevisionTarget("blue");
         assertEquals(Objects.hash(websocketConfig.getUrls(), websocketConfig.getAllowOrigin(),
-                websocketConfig.getToken(), websocketConfig.isInitialSyncReadiness(), websocketConfig.isCompactDiscoveryPayload(),
+                websocketConfig.getToken(), websocketConfig.getRevisionTarget(), websocketConfig.isInitialSyncReadiness(), websocketConfig.isCompactDiscoveryPayload(),
                 websocketConfig.getMasterCheckInterval(), websocketConfig.getTrustedMasterHosts(),
                 websocketConfig.isAllowInsecureMasterRedirect()), websocketConfig.hashCode());
     }

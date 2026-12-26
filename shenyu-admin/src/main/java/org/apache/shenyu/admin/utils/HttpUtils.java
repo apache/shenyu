@@ -453,11 +453,20 @@ public class HttpUtils {
         }
     }
 
-    private boolean isJsonRequest(final Map<String, String> headers) {
+    /**
+     * Whether the headers select the JSON branch of {@link #requestCall}: okhttp then sends
+     * the url as-is with the form serialized as the JSON body, so the form map never reaches
+     * the query string. Static and public so callers that must mirror the dispatch (the
+     * sandbox sign target) share this single source of truth.
+     *
+     * @param headers request headers
+     * @return true when Content-Type is application/json
+     */
+    public static boolean isJsonRequest(final Map<String, String> headers) {
         try {
             return Objects.compare(
-                MEDIA_TYPE_JSON, 
-                MediaType.parse(headers.get("Content-Type")), 
+                MEDIA_TYPE_JSON,
+                MediaType.parse(headers.get("Content-Type")),
                 Comparator.comparing(o -> String.format("%s/%s", o.type(), o.subtype()))
             ) == 0;
         } catch (Exception e) {

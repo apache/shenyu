@@ -36,6 +36,7 @@ import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.apache.shenyu.plugin.api.utils.TraceIdUtils;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.cache.PluginHandlerEvent;
+import org.apache.shenyu.plugin.base.revision.NamespaceRevisionRegistry;
 import org.apache.shenyu.plugin.base.utils.ResponseCachePolicy;
 import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
@@ -88,6 +89,8 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
     private final PluginObservationManager observations;
 
     private Scheduler scheduler;
+
+    private NamespaceRevisionRegistry revisions = new NamespaceRevisionRegistry();
     
     /**
      * Instantiates a new shenyu web handler.
@@ -166,6 +169,14 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
     }
 
     /**
+     * Attach the revision store shared with the configuration subscriber.
+     * @param revisions registry owned by this gateway application
+     */
+    public void setNamespaceRevisionRegistry(final NamespaceRevisionRegistry revisions) {
+        this.revisions = Objects.requireNonNull(revisions);
+    }
+
+    /**
      * Start monotonic chain timing for a subscription, before any scheduler queueing.
      *
      * @param exchange context
@@ -230,7 +241,7 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
         }
         List<ShenyuPlugin> snapshot = plugins;
         PluginExecutionLease lease = pluginCatalog.acquireExecutionLease(snapshot);
-        Mono<Void> execute = new DefaultShenyuPluginChain(snapshot, this::warnCacheBypassOnce, observations.start(), null).execute(exchange);
+        Mono<Void> execute = revisions.execute(exchange, () -> new DefaultShenyuPluginChain(snapshot, this::warnCacheBypassOnce, observations.start(), null).execute(exchange));
         if (scheduled) {
             execute = execute.subscribeOn(scheduler);
         }

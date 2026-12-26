@@ -23,6 +23,7 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.NamespaceConfigRevision;
 import org.apache.shenyu.common.utils.BoundServerPort;
 import org.apache.shenyu.common.enums.ReadinessStatusEnum;
 import org.apache.shenyu.common.enums.RunningModeEnum;
@@ -38,6 +39,7 @@ import org.apache.shenyu.plugin.sync.data.websocket.config.WebsocketConfig;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
+import org.apache.shenyu.sync.data.api.NamespaceRevisionSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.sync.data.api.ProxySelectorDataSubscriber;
 import org.apache.shenyu.sync.data.api.SyncDataService;
@@ -137,6 +139,12 @@ public class WebsocketSyncDataService implements SyncDataService, ReadinessTelem
         this.discoveryUpstreamDataSubscribers = discoveryUpstreamDataSubscribers;
         this.aiProxyApiKeyDataSubscribers = aiProxyApiKeyDataSubscribers;
         this.namespaceId = shenyuConfig.getNamespace();
+        if (StringUtils.isNotBlank(websocketConfig.getRevisionTarget())) {
+            if (!(pluginDataSubscriber instanceof NamespaceRevisionSubscriber) || !NamespaceConfigRevision.validTarget(websocketConfig.getRevisionTarget())) {
+                throw new IllegalArgumentException("Invalid namespace revision target or unsupported gateway subscriber");
+            }
+            ((NamespaceRevisionSubscriber) pluginDataSubscriber).expectNamespaceRevision(namespaceId);
+        }
         LOG.info("start check task...");
         long intervalSeconds = websocketConfig.getMasterCheckInterval() <= 0 ? 60 : websocketConfig.getMasterCheckInterval();
         this.timer.add(timerTask = new AbstractRoundTask(null, TimeUnit.SECONDS.toMillis(intervalSeconds)) {
@@ -345,6 +353,9 @@ public class WebsocketSyncDataService implements SyncDataService, ReadinessTelem
         if (StringUtils.isNotBlank(websocketConfig.getToken())) {
             headers.put(Constants.X_SHENYU_SYNC_TOKEN, websocketConfig.getToken());
         }
+        if (StringUtils.isNotBlank(websocketConfig.getRevisionTarget())) {
+            headers.put(NamespaceConfigRevision.TARGET_HEADER, websocketConfig.getRevisionTarget());
+        }
         if (websocketConfig.isCompactDiscoveryPayload()) {
             headers.put(Constants.X_SHENYU_DISCOVERY_PAYLOAD, Constants.COMPACT_DISCOVERY_PAYLOAD_V1);
         }
@@ -377,7 +388,8 @@ public class WebsocketSyncDataService implements SyncDataService, ReadinessTelem
      * @return startup readiness
      */
     public boolean isInitialSyncReady() {
-        return initialSyncReady.get();
+        return initialSyncReady.get() && (StringUtils.isBlank(websocketConfig.getRevisionTarget())
+                || ((NamespaceRevisionSubscriber) pluginDataSubscriber).hasActiveNamespaceRevision());
     }
 
     /**
