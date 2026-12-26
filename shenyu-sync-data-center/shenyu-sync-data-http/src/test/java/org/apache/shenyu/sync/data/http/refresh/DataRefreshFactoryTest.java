@@ -135,7 +135,7 @@ public final class DataRefreshFactoryTest {
 
         assertTrue(dataRefreshFactory.executor(data));
 
-        verify(pluginDataSubscriber).refreshPluginDataAll();
+        verify(pluginDataSubscriber).refreshPluginDataAll(List.of(pluginData));
         verify(pluginDataSubscriber).onSubscribe(pluginData);
         assertEquals("md5-new", dataRefreshFactory.cacheConfigData(ConfigGroupEnum.PLUGIN).getMd5());
     }
@@ -152,7 +152,7 @@ public final class DataRefreshFactoryTest {
 
         assertTrue(dataRefreshFactory.executor(data));
         assertFalse(dataRefreshFactory.executor(data));
-        verify(pluginDataSubscriber).refreshPluginDataAll();
+        verify(pluginDataSubscriber).refreshPluginDataAll(List.of(pluginData));
         verify(pluginDataSubscriber).onSubscribe(pluginData);
         verify(pluginDataSubscriber, never()).unSubscribe(any());
     }

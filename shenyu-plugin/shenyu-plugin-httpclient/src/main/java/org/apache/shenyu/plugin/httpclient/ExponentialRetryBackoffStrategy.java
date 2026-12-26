@@ -64,7 +64,7 @@ public class ExponentialRetryBackoffStrategy<R> implements RetryStrategy<R> {
         RetryBackoffSpec retrySpec = initDefaultBackoff(exchange, retryTimes, failover);
         Mono<R> retriedResponse = failover
                 ? new DefaultRetryStrategy<>(httpClientPlugin).executeFailover(response, exchange, duration, retrySpec)
-                : response.retryWhen(retrySpec);
+                : RetryTimeoutUtils.checkCurrentReadiness(response, exchange).retryWhen(retrySpec);
         return RetryTimeoutUtils.limitSequence(retriedResponse, exchange, duration, retryTimes, Duration.ofSeconds(5))
                 .doOnError(e -> LOG.error(e.getMessage(), e));
     }

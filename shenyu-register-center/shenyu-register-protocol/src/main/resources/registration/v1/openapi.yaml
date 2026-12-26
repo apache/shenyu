@@ -536,6 +536,25 @@ components:
         instanceInfo:
           type: ["string", "null"]
           description: "JSON encoded inside a string."
+        readinessProbe:
+          description: >-
+            Optional capability for REGISTER at the registered host and port. No probe runs
+            without a matching namespace policy. A fresh registration may omit it to withdraw it.
+          oneOf:
+            - type: "null"
+            - type: "object"
+              additionalProperties: false
+              required: ["type"]
+              properties:
+                type: {"const": "TCP"}
+            - type: "object"
+              additionalProperties: false
+              required: ["type", "method", "path", "expectedStatus"]
+              properties:
+                type: {"const": "HTTP"}
+                method: {"enum": ["GET", "HEAD"]}
+                path: {"type": "string", "maxLength": 200, "pattern": "^/(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?$"}
+                expectedStatus: {"type": "string", "pattern": "^2[0-9]{2}$"}
       anyOf:
         - {"required": ["contextPath"], "properties": {"contextPath": {"type": "string", "minLength": 1}}}
         - {"required": ["appName"], "properties": {"appName": {"type": "string", "minLength": 1}}}

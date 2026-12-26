@@ -20,6 +20,7 @@ package org.apache.shenyu.plugin.httpclient;
 import io.netty.channel.ConnectTimeoutException;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.enums.RetryEnum;
+import org.apache.shenyu.common.dto.convert.rule.impl.ReadinessProbePolicy;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
@@ -55,6 +56,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -83,6 +85,39 @@ import static org.mockito.Mockito.when;
  * @Date 2025/3/16 22:46
  */
 public class RetryStrategyTest {
+
+    @ParameterizedTest
+    @ValueSource(strings = {"default", "fixed", "exponential"})
+    void requiredReadinessIsCheckedBeforeEachSameTargetRetry(final String name) {
+        String selector = "readiness-retry-" + name;
+        ServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/orders"));
+        exchange.getAttributes().put(Constants.DIVIDE_SELECTOR_ID, selector);
+        exchange.getAttributes().put(Constants.HTTP_DOMAIN, "http://127.0.0.1:10001");
+        exchange.getAttributes().put(Constants.RETRY_STRATEGY, RetryEnum.CURRENT.getName());
+        UpstreamCacheManager cache = UpstreamCacheManager.getInstance();
+        String config = "{\"readinessProbes\":[{\"selectorId\":\"" + selector + "\",\"targets\":[\"127.0.0.1:10001\"],\"probe\":{\"type\":\"TCP\"}}]}";
+        AtomicInteger sent = new AtomicInteger();
+        Mono<String> send = Mono.defer(() -> {
+            sent.incrementAndGet();
+            cache.configureReadiness("ns", ReadinessProbePolicy.parse(config));
+            return Mono.error(new TimeoutException("first attempt timed out"));
+        });
+        RetryStrategy<String> strategy = switch (name) {
+            case "fixed" -> new FixedRetryStrategy<>(null);
+            case "exponential" -> new ExponentialRetryBackoffStrategy<>(null);
+            default -> new DefaultRetryStrategy<>(null);
+        };
+        try {
+            StepVerifier.withVirtualTime(() -> strategy.execute(send, exchange, Duration.ofSeconds(2), 1))
+                    .thenAwait(Duration.ofSeconds(6))
+                    .expectErrorMatches(error -> error instanceof ResponseStatusException status
+                            && status.getStatusCode() == HttpStatus.SERVICE_UNAVAILABLE)
+                    .verify(Duration.ofSeconds(10));
+            assertEquals(1, sent.get());
+        } finally {
+            cache.configureReadiness(null, Map.of());
+        }
+    }
 
     @Test
     void testDefaultRetryBackoffExecute() {

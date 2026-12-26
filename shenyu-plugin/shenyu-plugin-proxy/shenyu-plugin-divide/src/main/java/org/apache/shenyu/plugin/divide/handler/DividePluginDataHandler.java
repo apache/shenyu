@@ -29,6 +29,7 @@ import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.canary.CanaryConfig;
 import org.apache.shenyu.common.dto.convert.rule.canary.CanaryConfigValidator;
 import org.apache.shenyu.common.dto.convert.rule.impl.DivideRuleHandle;
+import org.apache.shenyu.common.dto.convert.rule.impl.ReadinessProbePolicy;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
@@ -55,7 +56,7 @@ import java.util.function.Supplier;
 /**
  * The type Divide plugin data handler.
  */
-public class DividePluginDataHandler implements PluginDataHandler {
+public class DividePluginDataHandler implements PluginDataHandler, AutoCloseable {
     
     public static final Supplier<CommonHandleCache<String, DivideRuleHandle>> CACHED_HANDLE = new BeanHolder<>(CommonHandleCache::new);
     
@@ -64,6 +65,8 @@ public class DividePluginDataHandler implements PluginDataHandler {
     private final DivideProfileRoutes profileRoutes;
 
     private final UpstreamCircuitBreaker circuitBreaker;
+
+    private volatile String readinessNamespace;
 
     public DividePluginDataHandler() {
         this(null, UpstreamCircuitBreaker.getInstance());
@@ -99,12 +102,35 @@ public class DividePluginDataHandler implements PluginDataHandler {
 
     @Override
     public void handlerPlugin(final PluginData pluginData) {
+        Map<String, ReadinessProbePolicy> policies = Boolean.TRUE.equals(pluginData.getEnabled())
+                ? ReadinessProbePolicy.parse(pluginData.getConfig()) : Map.of();
         profileRoutes.update(pluginData);
+        UpstreamCacheManager.getInstance().configureReadiness(pluginData.getNamespaceId(), policies);
+        readinessNamespace = policies.isEmpty() ? null : pluginData.getNamespaceId();
     }
 
     @Override
     public void removePlugin(final PluginData pluginData) {
         profileRoutes.remove(pluginData);
+        close();
+    }
+
+    @Override
+    public boolean retainsPluginDuringRefresh(final PluginData pluginData) {
+        return Objects.nonNull(pluginData.getNamespaceId()) && pluginData.getNamespaceId().equals(readinessNamespace);
+    }
+
+    @Override
+    public void onPluginSnapshotAbsent(final String namespaceId) {
+        if (Objects.nonNull(namespaceId) && namespaceId.equals(readinessNamespace)) {
+            removePlugin(PluginData.builder().name(pluginNamed()).namespaceId(namespaceId).build());
+        }
+    }
+
+    @Override
+    public void close() {
+        readinessNamespace = null;
+        UpstreamCacheManager.getInstance().configureReadiness(null, Map.of());
     }
 
     /**

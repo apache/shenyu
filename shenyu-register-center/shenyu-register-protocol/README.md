@@ -105,6 +105,14 @@ No fields are designated deprecated in this initial contract.
   on supported services. Do not reinterpret `UPDATED`, `DELETED`, or `IGNORED` as
   removal events during extraction. In particular legacy shutdown's `DELETED`
   payload is not evidence of an `OFFLINE` transition.
+- A `REGISTER` may advertise a `readinessProbe`. For TCP send `{"type":"TCP"}`. For HTTP send
+  `{"type":"HTTP","method":"GET","path":"/readyz","expectedStatus":"200"}`. A new registration
+  replaces the prior declaration or withdraws it when absent. `HEARTBEAT`, `READY`, `NOT_READY`
+  and `DRAINING` update their existing signals independently of this declaration.
+- Divide sends no readiness traffic until a matching namespace policy authorizes both the declaration
+  and the registered endpoint. Supported probes use the registered address. Inline credentials,
+  credential references, request headers and alternate destinations are rejected. Fenced registrations
+  carry the same field inside the mutation payload. Other legacy event names retain their existing behavior.
 
 ### API documentation
 
