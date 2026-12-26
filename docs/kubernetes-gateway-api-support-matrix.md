@@ -146,14 +146,14 @@ where they exist, because that is what decides whether a gap can block core conf
 | `spec.parentRefs[].namespace` | Cross-namespace attachment allowed only by the listener's `allowedRoutes`; `ReferenceGrant` never applies to parentRefs. |
 | `spec.parentRefs[].sectionName` | Honoured — but a non-matching value reports the wrong reason (§7.4). |
 | `spec.parentRefs[].port` | Honoured — same reason problem. |
-| `spec.hostnames` | Exact names and `*.` suffix wildcards (`*.example.com` matches one or more leading labels, so both `a.example.com` and `a.b.example.com` qualify, while the bare domain `example.com` does not). Empty means "any host". Response precedence across routes deviates for wildcard/wildcard ties (§7.7). |
+| `spec.hostnames` | Exact names and `*.` suffix wildcards (`*.example.com` matches one or more leading labels, so both `a.example.com` and `a.b.example.com` qualify, while the bare domain `example.com` does not). Empty means "any host". Wildcard hostnames are ranked by characters in the matching suffix (longer suffixes win), with no label-count clamp. |
 | `spec.rules[].matches[].path` | `Exact`, `PathPrefix` (default), `RegularExpression`. `PathPrefix` matches on path element boundaries (`/foo` does not match `/foobar`). `RegularExpression` values are compiled with RE2 during parsing; an invalid pattern rejects the route with `Accepted=False`, `UnsupportedValue` (§7.12). API level: Core for Exact/PathPrefix, implementation-specific for RegularExpression. |
 | `spec.rules[].matches[].method` | Honoured. API level: Extended, but exercised by a core test. |
 | `spec.rules[].matches[].headers` | `Exact` and `RegularExpression`, name + value; header **names** are matched case-insensitively (Spring's header map), values case-sensitively. |
 | `spec.rules[].matches[].queryParams` | `Exact` and `RegularExpression`, name + value. API level: Extended. |
 | Match combination | Conditions inside one `matches` entry are AND-ed; multiple `matches` in a rule are OR-ed. CRD caps: 16 rules, 64 matches per rule, <128 matches per route, 16 headers and 16 query params per match. |
-| Rule precedence | Spec order: hostname (exact > wildcard, more labels > fewer up to the six-label clamp in §7.7, none lowest), path (exact > longest prefix > regex), method present, header count, query count, then rule order. Rules are capped at 16 by the CRD, which fits the 4-bit rule-order field exactly. |
-| Cross-route precedence | **Not implemented**: the spec's "oldest Route, then `namespace/name`" tie-break is missing (§7.6). |
+| Rule precedence | Spec order: hostname (exact > wildcard, more characters in the wildcard suffix > fewer, none lowest), path (exact > longest prefix > regex), method present, header count, query count, then rule order. Rules are capped at 16 by the CRD, which fits the 4-bit rule-order field exactly. Every selector's condition list is padded to 36 conditions (above the CRD maximum of 35, including the hostname condition) so the data plane's condition-count-first selection cannot override the sort. |
+| Cross-route precedence | Honoured: when match precedence ties across Routes, the oldest creation timestamp wins, then alphabetical `{namespace}/{name}`, before the first matching rule of the selected Route. The parser's packed precedence sort is replaced by a dense cluster-wide sort rank across all accepted HTTPRoutes (`GatewayApiRouteOrder`), so the ordering fits the existing int sort contract. |
 | `spec.rules[].backendRefs[].kind` | **`Service` (core group) only.** Any other kind → `ResolvedRefs=False`, `InvalidKind`. |
 | `spec.rules[].backendRefs[].port` | Required when the Service has more than one port; omitted with a single-port Service is resolved from it. |
 | `spec.rules[].backendRefs[].weight` | Honoured, default `1`, `0` removes the backend from rotation. Weights are spread proportionally across endpoints, so replica count does not distort the split. |
@@ -409,32 +409,6 @@ whose endpoints exist **only as manually created `EndpointSlice` objects** (no `
 object), so ShenYu reports `ResolvedRefs=False`/`BackendNotFound` and the test fails. Separately,
 `Endpoints` is deprecated upstream, so this is both a conformance blocker and a migration to
 schedule.
-
-### 7.6 No cross-Route tie-break
-
-The spec requires that when precedence ties remain across Routes, the winner is the Route with the
-oldest creation timestamp, then the first in `namespace/name` order. The selector sort encodes
-hostname/path/method/header/query/rule order only, so cross-route ties fall through to data-cache
-insertion order — i.e. the winner is effectively arbitrary and can change after a restart.
-
-### 7.7 Wildcard hostname precedence loses specificity beyond six labels
-
-For two intersecting wildcard hostnames the spec ranks by "characters in a matching hostname";
-`HttpRouteParser#hostnameScore` ranks by wildcard label count and clamps it with
-`Math.min(suffixLabelCount, 6)`. Below the clamp the two orderings agree, because two wildcards
-that both match one hostname must have suffixes where one contains the other, and the longer
-suffix then has both more labels and more characters. At or above the clamp they diverge:
-`*.a.b.c.d.e.com` and `*.x.a.b.c.d.e.com` both score 6, both match `h.x.a.b.c.d.e.com`, and the
-remaining path/method/header/query/rule-order fields — not the hostname — then decide the winner,
-so the less specific `*.a.b.c.d.e.com` can win. Exact-versus-wildcard ordering is correct.
-
-### 7.8 A `matches` entry with more than 16 conditions escapes the padding
-
-The data plane picks a selector by **condition count first**, then sort
-(`AbstractShenyuPlugin#matchSelector`). The parser neutralises that by padding every selector to
-16 conditions so the packed sort alone decides. The CRD allows up to 34 conditions in one match
-(path + method + 16 headers + 16 query params), and any match above 16 then wins by condition
-count, overriding hostname/path precedence.
 
 ### 7.9 `Gateway.status.addresses` comes from configuration
 
