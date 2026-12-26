@@ -325,6 +325,30 @@ public final class WebClientPluginTest {
     }
 
     @Test
+    public void testRepeatedDoRequestIsIdempotentForGatewayAndUpstreamCookies() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/test").build());
+        exchange.getResponse().getHeaders().add(HttpHeaders.SET_COOKIE, "gateway=1");
+        ClientResponse first = ClientResponse.create(HttpStatus.OK)
+                .header(HttpHeaders.SET_COOKIE, "attempt=1")
+                .build();
+        ClientResponse second = ClientResponse.create(HttpStatus.OK)
+                .header(HttpHeaders.SET_COOKIE, "attempt=2")
+                .build();
+        when(exchangeFunction.exchange(captor.capture())).thenReturn(Mono.just(first), Mono.just(second));
+        WebClientPlugin plugin = new WebClientPlugin(WebClient.builder().exchangeFunction(exchangeFunction).build(), Constants.BYTES_PER_MB);
+
+        StepVerifier.create(plugin.doRequest(exchange, "GET", URI.create("http://upstream.example/test"), Flux.empty()))
+                .expectNextCount(1).verifyComplete();
+        assertEquals(List.of("gateway=1", "attempt=1"),
+                exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE));
+
+        StepVerifier.create(plugin.doRequest(exchange, "GET", URI.create("http://upstream.example/test"), Flux.empty()))
+                .expectNextCount(1).verifyComplete();
+        assertEquals(List.of("gateway=1", "attempt=2"),
+                exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE));
+    }
+
+    @Test
     public void testDeferredRequestHeaderModificationAppliedToUpstream() {
         final MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/test")
                 .header("X-Mode", "original").header("X-Remove", "value").build());

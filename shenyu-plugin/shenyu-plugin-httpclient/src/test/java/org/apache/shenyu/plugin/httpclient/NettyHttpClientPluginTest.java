@@ -346,6 +346,73 @@ public final class NettyHttpClientPluginTest {
     }
 
     @Test
+    void testRepeatedDoRequestIsIdempotentForGatewayAndUpstreamCookies() {
+        AtomicInteger call = new AtomicInteger();
+        DisposableServer server = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((request, response) -> {
+                    int attempt = call.incrementAndGet();
+                    return response.addHeader(HttpHeaders.SET_COOKIE, "attempt=" + attempt)
+                            .header(HttpHeaders.CONTENT_TYPE, "text/plain")
+                            .send();
+                })
+                .bindNow();
+        try {
+            ServerWebExchange exchange = generateServerWebExchange();
+            exchange.getResponse().getHeaders().add(HttpHeaders.SET_COOKIE, "gateway=1");
+            URI uri = URI.create("http://127.0.0.1:" + server.port() + "/test");
+            StepVerifier.create(nettyHttpClientPlugin.doRequest(exchange, "GET", uri, Flux.empty()))
+                    .expectNextCount(1).verifyComplete();
+            assertEquals(List.of("gateway=1", "attempt=1"),
+                    exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE));
+
+            StepVerifier.create(nettyHttpClientPlugin.doRequest(exchange, "GET", uri, Flux.empty()))
+                    .expectNextCount(1).verifyComplete();
+            assertEquals(List.of("gateway=1", "attempt=2"),
+                    exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE));
+        } finally {
+            server.disposeNow();
+        }
+    }
+
+    @Test
+    void testNativeRepeatedDoRequestIsIdempotentForGatewayAndUpstreamCookies() {
+        AtomicInteger call = new AtomicInteger();
+        DisposableServer upstream = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((request, response) -> {
+                    int attempt = call.incrementAndGet();
+                    String headerName = attempt == 1 ? "set-cookie" : HttpHeaders.SET_COOKIE;
+                    return response.addHeader(headerName, "attempt=" + attempt)
+                            .header(HttpHeaders.CONTENT_TYPE, "text/plain")
+                            .send();
+                })
+                .bindNow();
+        AtomicReference<Throwable> handlerFailure = new AtomicReference<>();
+        DisposableServer gateway = HttpServer.create().host("127.0.0.1").port(0)
+                .handle(new ReactorHttpHandlerAdapter((request, response) -> {
+                    response.getHeaders().add(HttpHeaders.SET_COOKIE, "gateway=1");
+                    ServerWebExchange exchange = generateServerWebExchange().mutate().response(response).build();
+                    URI uri = URI.create("http://127.0.0.1:" + upstream.port() + "/test");
+                    return nettyHttpClientPlugin.doRequest(exchange, "GET", uri, Flux.empty())
+                            .then(Mono.defer(() -> nettyHttpClientPlugin.doRequest(exchange, "GET", uri, Flux.empty())))
+                            .then(Mono.defer(response::setComplete))
+                            .doOnError(handlerFailure::set);
+                })).bindNow();
+        try {
+            HttpClient.create().get().uri("http://127.0.0.1:" + gateway.port() + "/test")
+                    .responseSingle((response, body) -> {
+                        assertEquals(200, response.status().code(), String.valueOf(handlerFailure.get()));
+                        assertEquals(List.of("gateway=1", "attempt=2"),
+                                response.responseHeaders().getAll(HttpHeaders.SET_COOKIE));
+                        return body.then();
+                    }).block(java.time.Duration.ofSeconds(5));
+            assertNull(handlerFailure.get());
+        } finally {
+            gateway.disposeNow();
+            upstream.disposeNow();
+        }
+    }
+
+    @Test
     void testCustomResponseHeaderHookKeepsMutableIndependentHeaders() {
         NettyHttpClientPlugin custom = new NettyHttpClientPlugin(HttpClient.create(), Constants.BYTES_PER_MB) {
             @Override

@@ -29,6 +29,7 @@ import org.apache.shenyu.plugin.api.result.ShenyuResultWrap;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
+import org.apache.shenyu.plugin.base.utils.GatewayResponseCookies;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
@@ -131,43 +132,22 @@ public class WebClientMessageWriter implements MessageWriter {
         HttpHeaders upstreamHeaders = new HttpHeaders();
         upstreamHeaders.putAll(sourceHeaders);
         upstreamHeaders.remove(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN);
-        deduplicateResponseHeaders(exchange, upstreamHeaders);
-        HttpHeaders responseHeaders = response.getHeaders();
-        List<String> upstreamCookies = upstreamHeaders.get(HttpHeaders.SET_COOKIE);
-        List<String> mergedCookies = mergeGatewayCookies(responseHeaders.get(HttpHeaders.SET_COOKIE), upstreamCookies);
-        responseHeaders.putAll(upstreamHeaders);
-        if (Objects.nonNull(mergedCookies)) {
-            responseHeaders.put(HttpHeaders.SET_COOKIE, mergedCookies);
-        }
+        deduplicateResponseHeaders(exchange, upstreamHeaders, true);
+        GatewayResponseCookies.copyResponseHeaders(exchange, response, upstreamHeaders);
+        deduplicateResponseHeaders(exchange, response.getHeaders(), false);
     }
 
-    private List<String> mergeGatewayCookies(final List<String> existingCookies, final List<String> upstreamCookies) {
-        if (Objects.isNull(existingCookies) || existingCookies.isEmpty()) {
-            return null;
-        }
-        if (Objects.isNull(upstreamCookies) || upstreamCookies.isEmpty()) {
-            return null;
-        }
-        List<String> mergedCookies = new ArrayList<>(existingCookies.size() + upstreamCookies.size());
-        for (String cookie : existingCookies) {
-            if (!upstreamCookies.contains(cookie)) {
-                mergedCookies.add(cookie);
-            }
-        }
-        if (mergedCookies.isEmpty()) {
-            return null;
-        }
-        mergedCookies.addAll(upstreamCookies);
-        return mergedCookies;
-    }
-
-    private void deduplicateResponseHeaders(final ServerWebExchange exchange, final HttpHeaders headers) {
+    private void deduplicateResponseHeaders(final ServerWebExchange exchange, final HttpHeaders headers,
+                                            final boolean cookiesOnly) {
         String names = exchange.getAttribute(UniqueHeaderEnum.RESP_UNIQUE_HEADER.getName());
         if (StringUtils.isEmpty(names)) {
             return;
         }
         HeaderUniqueStrategyEnum strategy = exchange.getAttributeOrDefault(UniqueHeaderEnum.RESP_UNIQUE_HEADER.getStrategy(), HeaderUniqueStrategyEnum.RETAIN_FIRST);
         for (String name : StringUtils.split(names, Constants.SEPARATOR_CHARS)) {
+            if (HttpHeaders.SET_COOKIE.equalsIgnoreCase(name) != cookiesOnly) {
+                continue;
+            }
             List<String> values = headers.get(name);
             if (Objects.isNull(values) || values.size() <= 1) {
                 continue;

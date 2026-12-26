@@ -67,7 +67,6 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.InvalidMediaTypeException;
 import org.springframework.http.MediaType;
-import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.Disposable;
@@ -448,33 +447,6 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
     protected boolean shouldFailover(final ServerWebExchange exchange, final int statusCode) {
         String retryStrategy = exchange.getAttribute(Constants.RETRY_STRATEGY);
         return RetryEnum.FAILOVER.getName().equals(retryStrategy) && statusCode >= 500 && statusCode < 600;
-    }
-
-    /**
-     * Copies upstream response headers onto the gateway response. Existing headers are replaced,
-     * except for {@code Set-Cookie}, which is appended so response cookies written by gateway
-     * plugins, such as sticky session affinity, survive an upstream response that sets its own cookies.
-     *
-     * @param response the gateway response
-     * @param upstreamHeaders the upstream response headers
-     */
-    protected void copyResponseHeaders(final ServerHttpResponse response, final HttpHeaders upstreamHeaders) {
-        final HttpHeaders responseHeaders = response.getHeaders();
-        final List<String> upstreamCookies = upstreamHeaders.get(HttpHeaders.SET_COOKIE);
-        if (CollectionUtils.isEmpty(upstreamCookies)) {
-            responseHeaders.putAll(upstreamHeaders);
-            return;
-        }
-        final List<String> existingCookies = responseHeaders.get(HttpHeaders.SET_COOKIE);
-        if (CollectionUtils.isEmpty(existingCookies)) {
-            responseHeaders.putAll(upstreamHeaders);
-            return;
-        }
-        final List<String> mergedCookies = new ArrayList<>(existingCookies.size() + upstreamCookies.size());
-        mergedCookies.addAll(existingCookies);
-        mergedCookies.addAll(upstreamCookies);
-        responseHeaders.putAll(upstreamHeaders);
-        responseHeaders.put(HttpHeaders.SET_COOKIE, mergedCookies);
     }
 
     protected void duplicateHeaders(final ServerWebExchange exchange, final HttpHeaders headers, final UniqueHeaderEnum uniqueHeaderEnum) {

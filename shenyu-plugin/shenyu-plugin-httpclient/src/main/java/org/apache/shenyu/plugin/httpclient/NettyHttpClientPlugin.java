@@ -28,6 +28,7 @@ import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.base.utils.DeferredRequestHeader;
+import org.apache.shenyu.plugin.base.utils.GatewayResponseCookies;
 import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.apache.shenyu.plugin.httpclient.config.UpstreamPoolGroupRegistry;
 import org.apache.shenyu.plugin.httpclient.exception.ShenyuUpstreamStatusException;
@@ -52,6 +53,7 @@ import reactor.netty.http.server.HttpServerResponse;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
@@ -197,7 +199,7 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
                     HttpRouteResponseHeaders.apply(exchange, () -> {
                         response.setStatusCode(HttpStatusCode.valueOf(res.status().code()));
                         try {
-                            this.copyResponseHeaders(response, headers);
+                            GatewayResponseCookies.copyResponseHeaders(exchange, response, headers);
                         } catch (UnsupportedOperationException ex) {
                             LOG.warn("Failed to set response headers because they are read-only. "
                                     + "This may indicate unexpected response decorator usage. "
@@ -233,21 +235,33 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
         if (StringUtils.isNotBlank(contentTypeValue)) {
             exchange.getAttributes().put(Constants.ORIGINAL_RESPONSE_CONTENT_TYPE_ATTR, contentTypeValue);
         }
+        List<String> gatewayCookies = GatewayResponseCookies.snapshot(exchange, response);
         response.setStatusCode(HttpStatusCode.valueOf(res.status().code()));
         HttpServerResponse nativeResponse = ((AbstractServerHttpResponse) response).getNativeResponse();
         io.netty.handler.codec.http.HttpHeaders targetHeaders = nativeResponse.responseHeaders();
         if (!targetHeaders.isEmpty()) {
             Iterator<Map.Entry<CharSequence, CharSequence>> entries = res.responseHeaders().iteratorCharSequence();
             while (entries.hasNext()) {
-                CharSequence name = entries.next().getKey();
-                if (HttpHeaderNames.SET_COOKIE.contentEqualsIgnoreCase(name)) {
-                    continue;
-                }
-                targetHeaders.remove(name);
+                targetHeaders.remove(entries.next().getKey());
             }
+            targetHeaders.remove(HttpHeaderNames.SET_COOKIE);
         }
-        targetHeaders.add(res.responseHeaders());
+        copyNativeHeaders(targetHeaders, gatewayCookies, res.responseHeaders());
         return true;
+    }
+
+    private static void copyNativeHeaders(final io.netty.handler.codec.http.HttpHeaders targetHeaders,
+                                          final List<String> gatewayCookies,
+                                          final io.netty.handler.codec.http.HttpHeaders upstreamHeaders) {
+        if (gatewayCookies.isEmpty()) {
+            targetHeaders.add(upstreamHeaders);
+            return;
+        }
+        targetHeaders.add(upstreamHeaders);
+        targetHeaders.remove(HttpHeaderNames.SET_COOKIE);
+        gatewayCookies.forEach(cookie -> targetHeaders.add(HttpHeaderNames.SET_COOKIE, cookie));
+        upstreamHeaders.getAll(HttpHeaderNames.SET_COOKIE)
+                .forEach(cookie -> targetHeaders.add(HttpHeaderNames.SET_COOKIE, cookie));
     }
 
     @Override
