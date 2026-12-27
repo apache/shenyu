@@ -111,6 +111,37 @@ public class ShortestResponseLoadBalancerTest {
     }
 
     @Test
+    public void newUpstreamSharesTheBurstWithSampledOnes() {
+        Upstream sampled = Upstream.builder().url("sampled").weight(1).build();
+        sampled.getSucceeded().set(10);
+        sampled.getSucceededElapsed().set(500);
+        Upstream added = Upstream.builder().url("added").weight(1).build();
+        List<Upstream> upstreams = List.of(sampled, added);
+        ShortestResponseLoadBalancer balancer = new ShortestResponseLoadBalancer();
+        for (int i = 0; i < 100; i++) {
+            balancer.select(upstreams, new LoadBalanceData());
+        }
+        // the new upstream counts as twice as fast, so it holds twice as many requests
+        Assertions.assertEquals(34, sampled.getInflight().get(), 1);
+        Assertions.assertEquals(68, added.getInflight().get(), 1);
+    }
+
+    @Test
+    public void newUpstreamSharesTheBurstWithSubMillisecondOnes() {
+        Upstream sampled = Upstream.builder().url("sampled").weight(1).build();
+        sampled.getSucceeded().set(10);
+        sampled.getSucceededElapsed().set(5);
+        Upstream added = Upstream.builder().url("added").weight(1).build();
+        List<Upstream> upstreams = List.of(sampled, added);
+        ShortestResponseLoadBalancer balancer = new ShortestResponseLoadBalancer();
+        for (int i = 0; i < 100; i++) {
+            balancer.select(upstreams, new LoadBalanceData());
+        }
+        Assertions.assertEquals(51, sampled.getInflight().get());
+        Assertions.assertEquals(51, added.getInflight().get());
+    }
+
+    @Test
     public void singletonSelectionIncrementsInflightOnce() {
         Upstream upstream = Upstream.builder().url("only").weight(1).build();
         long before = upstream.getInflight().get();
