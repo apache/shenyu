@@ -109,10 +109,18 @@ public class HttpUtils {
                 return new Request.Builder()
                     .url(buildHttpUrl(url, form))
                     .head();
+            case OPTIONS:
+                return new Request.Builder()
+                    .url(buildHttpUrl(url, form))
+                    .method(method.value(), null);
             case PUT:
                 return new Request.Builder()
                     .url(buildHttpUrl(url))
                     .put(buildFormBody(form));
+            case PATCH:
+                return new Request.Builder()
+                    .url(buildHttpUrl(url))
+                    .patch(buildFormBody(form));
             case DELETE:
                 return new Request.Builder()
                     .url(buildHttpUrl(url))
@@ -508,7 +516,9 @@ public class HttpUtils {
         POST,
         PUT,
         HEAD,
-        DELETE;
+        DELETE,
+        PATCH,
+        OPTIONS;
 
         HTTPMethod() {
         }
