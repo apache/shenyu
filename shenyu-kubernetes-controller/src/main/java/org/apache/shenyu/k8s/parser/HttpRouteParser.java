@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.k8s.parser;
 
+import com.google.common.math.LongMath;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -944,25 +945,28 @@ public class HttpRouteParser {
         return new BackendResolveResult(buildUpstreams(backends), unresolvedCount, unresolvedReason);
     }
 
-    /** Spread declared weights over endpoints with one common scale factor, so aggregate weights stay proportional regardless of replica counts. */
+    /** Spread each backend's scaled weight over its endpoints without independently rounding their shares. */
     private List<DivideUpstream> buildUpstreams(final List<ResolvedBackend> backends) {
-        long scale = 1;
-        for (ResolvedBackend backend : backends) {
-            if (!backend.urls.isEmpty()) {
-                scale = Math.max(scale, divideRoundingUp(backend.urls.size(), backend.declaredWeight));
-            }
-        }
+        // Reduce the whole ratio, including the fail target, before the per-endpoint int limit caps the scale.
+        long divisor = backends.stream()
+                .filter(backend -> !backend.urls.isEmpty() && backend.declaredWeight > 0)
+                .mapToLong(backend -> backend.declaredWeight)
+                .reduce(LongMath::gcd).orElse(1L);
+        long scale = weightScale(backends, divisor);
         List<DivideUpstream> upstreams = new ArrayList<>();
         for (ResolvedBackend backend : backends) {
-            if (backend.urls.isEmpty()) {
+            int count = backend.urls.size();
+            if (count == 0) {
                 continue;
             }
-            int perEndpointWeight = Math.max(1, (int) Math.min(Integer.MAX_VALUE,
-                    Math.round(backend.declaredWeight * (double) scale / backend.urls.size())));
-            for (String url : backend.urls) {
+            long total = Math.max(count, scale * (backend.declaredWeight / divisor));
+            int perEndpointWeight = (int) (total / count);
+            // If the scale was capped, distribute the remainder without losing any of the backend's weight.
+            int remainder = (int) (total % count);
+            for (int i = 0; i < count; i++) {
                 DivideUpstream upstream = new DivideUpstream();
-                upstream.setUpstreamUrl(url);
-                upstream.setWeight(perEndpointWeight);
+                upstream.setUpstreamUrl(backend.urls.get(i));
+                upstream.setWeight(perEndpointWeight + (i < remainder ? 1 : 0));
                 upstream.setProtocol("http://");
                 upstream.setWarmup(0);
                 upstream.setStatus(true);
@@ -975,8 +979,22 @@ public class HttpRouteParser {
         return upstreams;
     }
 
-    private long divideRoundingUp(final long dividend, final long divisor) {
-        return (dividend + divisor - 1) / divisor;
+    /** Take the LCM of the reduced weight/count denominators, bounded by the largest safe int weight per endpoint. */
+    private static long weightScale(final List<ResolvedBackend> backends, final long divisor) {
+        long scale = 1;
+        long maxScale = Long.MAX_VALUE;
+        for (ResolvedBackend backend : backends) {
+            int count = backend.urls.size();
+            if (count == 0 || backend.declaredWeight <= 0) {
+                continue;
+            }
+            long weight = backend.declaredWeight / divisor;
+            long denominator = count / LongMath.gcd(count, weight);
+            long factor = denominator / LongMath.gcd(denominator, scale);
+            maxScale = Math.min(maxScale, (long) Integer.MAX_VALUE * count / weight);
+            scale = Math.min(maxScale, LongMath.saturatedMultiply(scale, factor));
+        }
+        return scale;
     }
 
     /** Resolve one backendRef into upstream URLs or the Gateway API reason of its failure. */

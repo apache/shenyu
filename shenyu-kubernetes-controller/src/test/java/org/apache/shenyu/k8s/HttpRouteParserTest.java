@@ -55,10 +55,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
+import java.util.IntSummaryStatistics;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -503,6 +506,83 @@ public final class HttpRouteParserTest {
         Assertions.assertEquals(9, upstreams.get(1).getWeight());
         Assertions.assertEquals(1, upstreams.get(2).getWeight());
         Assertions.assertEquals(1, upstreams.get(3).getWeight());
+    }
+
+    /** A Service's share must not change as either backend scales. */
+    @ParameterizedTest
+    @CsvSource({"2, 2, 1, 1", "2, 3, 1, 1", "3, 2, 1, 1", "2, 3, 9, 1", "4, 6, 2, 3", "2, 3, 0, 1",
+        // 4295 * 499950 fits in an int, but rounding the unreduced scale up to 2148 would overflow.
+        "4295, 1, 2, 999900"})
+    public void testBackendWeightsAcrossReplicaCounts(final int firstCount, final int secondCount,
+                                                      final int firstWeight, final int secondWeight) {
+        List<DivideUpstream> upstreams = weightedUpstreams(firstCount, secondCount, firstWeight, secondWeight, 0);
+        long firstTotal = backendWeight(upstreams, "10.0.", firstWeight == 0 ? 0 : firstCount, 0);
+        long secondTotal = backendWeight(upstreams, "10.1.", secondCount, 0);
+        Assertions.assertEquals(firstTotal * secondWeight, secondTotal * firstWeight);
+    }
+
+    /** The fail target can limit the scale unless all three weights share a common factor. */
+    @ParameterizedTest
+    @CsvSource({"1, 1000000, 1", "2, 999999, 1", "2, 1000000, 0"})
+    public void testLargeInvalidShareKeepsBackendProportions(final int weight, final int missingWeight, final int maxSpread) {
+        List<DivideUpstream> upstreams = weightedUpstreams(47, 53, weight, weight, missingWeight);
+        long firstTotal = backendWeight(upstreams, "10.0.", 47, maxSpread);
+        long secondTotal = backendWeight(upstreams, "10.1.", 53, maxSpread);
+        List<DivideUpstream> failed = upstreams.stream().filter(u -> "127.0.0.1:1".equals(u.getUpstreamUrl())).toList();
+        Assertions.assertEquals(1, failed.size());
+        Assertions.assertEquals(firstTotal, secondTotal);
+        Assertions.assertEquals(firstTotal * missingWeight, (long) failed.get(0).getWeight() * weight);
+    }
+
+    private List<DivideUpstream> weightedUpstreams(final int firstCount, final int secondCount,
+                                                  final int firstWeight, final int secondWeight, final int missingWeight) {
+        DynamicKubernetesObject route = buildHTTPRoute(NAMESPACE, "test-route", NAMESPACE, "shenyu-gateway",
+                SERVICE_NAME, SERVICE_PORT, "/test", "Exact", null, null);
+        JsonArray refs = route.getRaw().getAsJsonObject("spec")
+                .getAsJsonArray("rules").get(0).getAsJsonObject().getAsJsonArray("backendRefs");
+        JsonObject first = refs.get(0).getAsJsonObject();
+        first.addProperty("weight", firstWeight);
+        JsonObject second = first.deepCopy();
+        second.addProperty("name", "canary");
+        second.addProperty("weight", secondWeight);
+        refs.add(second);
+        if (missingWeight > 0) {
+            JsonObject missing = first.deepCopy();
+            missing.addProperty("name", "missing-service");
+            missing.addProperty("weight", missingWeight);
+            refs.add(missing);
+        }
+
+        List<V1EndpointSlice> slices = new ArrayList<>();
+        addBackendSlices(slices, SERVICE_NAME, "10.0.", firstCount);
+        addBackendSlices(slices, "canary", "10.1.", secondCount);
+        HttpRouteParser parser = sliceParser(slices, NAMESPACE, mockEndpointsLister(), mockServiceLister());
+        ShenyuMemoryConfig config = parser.parse(route, List.of());
+        Assertions.assertEquals(missingWeight == 0, config.isAllBackendsResolved());
+        List<DivideUpstream> upstreams = GsonUtils.getInstance().fromList(extractSelectors(config).get(0).getHandle(), DivideUpstream.class);
+        Assertions.assertEquals((firstWeight == 0 ? 0 : firstCount) + secondCount + (missingWeight == 0 ? 0 : 1), upstreams.size());
+        return upstreams;
+    }
+
+    private void addBackendSlices(final List<V1EndpointSlice> slices, final String service, final String prefix, final int count) {
+        for (int start = 0; start < count; start += 100) {
+            String subnet = prefix + start / 100 + ".";
+            List<V1Endpoint> endpoints = IntStream.rangeClosed(1, Math.min(100, count - start))
+                    .mapToObj(i -> new V1Endpoint().addresses(List.of(subnet + i)).conditions(new V1EndpointConditions().ready(true)))
+                    .toList();
+            slices.add(buildEndpointSlice(service + "-" + start, service, "http", SERVICE_PORT, "IPv4", endpoints));
+        }
+    }
+
+    private long backendWeight(final List<DivideUpstream> upstreams, final String prefix, final int expectedCount, final int maxSpread) {
+        IntSummaryStatistics weights = upstreams.stream().filter(u -> u.getUpstreamUrl().startsWith(prefix))
+                .mapToInt(DivideUpstream::getWeight).summaryStatistics();
+        Assertions.assertEquals(expectedCount, weights.getCount());
+        if (expectedCount > 0) {
+            Assertions.assertTrue(weights.getMin() > 0);
+            Assertions.assertTrue(weights.getMax() - weights.getMin() <= maxSpread, weights::toString);
+        }
+        return weights.getSum();
     }
 
     /** The root prefix {@code /} is the spec's catch-all and must match every absolute path. */
@@ -1042,6 +1122,15 @@ public final class HttpRouteParserTest {
     private V1EndpointSlice buildEndpointSlice(final String name, final String serviceLabel, final String portName,
                                                final int port, final List<String> addresses, final Boolean ready,
                                                final String addressType) {
+        V1Endpoint endpoint = new V1Endpoint().addresses(addresses);
+        if (Objects.nonNull(ready)) {
+            endpoint.setConditions(new V1EndpointConditions().ready(ready));
+        }
+        return buildEndpointSlice(name, serviceLabel, portName, port, addressType, List.of(endpoint));
+    }
+
+    private V1EndpointSlice buildEndpointSlice(final String name, final String serviceLabel, final String portName,
+                                               final int port, final String addressType, final List<V1Endpoint> endpoints) {
         V1ObjectMeta metadata = new V1ObjectMeta();
         metadata.setNamespace(NAMESPACE);
         metadata.setName(name);
@@ -1050,18 +1139,11 @@ public final class HttpRouteParserTest {
         endpointPort.setName(portName);
         endpointPort.setPort(port);
         endpointPort.setProtocol("TCP");
-        V1Endpoint endpoint = new V1Endpoint();
-        endpoint.setAddresses(addresses);
-        if (Objects.nonNull(ready)) {
-            V1EndpointConditions conditions = new V1EndpointConditions();
-            conditions.setReady(ready);
-            endpoint.setConditions(conditions);
-        }
         V1EndpointSlice slice = new V1EndpointSlice();
         slice.setMetadata(metadata);
         slice.setAddressType(addressType);
         slice.setPorts(List.of(endpointPort));
-        slice.setEndpoints(List.of(endpoint));
+        slice.setEndpoints(endpoints);
         return slice;
     }
 
