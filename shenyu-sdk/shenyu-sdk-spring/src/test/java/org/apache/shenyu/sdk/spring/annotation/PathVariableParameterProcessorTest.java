@@ -19,7 +19,11 @@ package org.apache.shenyu.sdk.spring.annotation;
 
 import com.google.common.collect.Maps;
 import java.lang.reflect.Method;
+import java.math.BigDecimal;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
@@ -30,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import static org.mockito.Mockito.mock;
@@ -147,6 +152,28 @@ public class PathVariableParameterProcessorTest {
         assertPathVariableEncodedAs(value, expected);
     }
 
+    @ParameterizedTest
+    @MethodSource("scalars")
+    public void processArgumentConvertsScalarsTest(final Object value, final String expected) {
+        assertPathVariableEncodedAs(value, expected);
+    }
+
+    private static Stream<Arguments> scalars() {
+        return Stream.of(Arguments.of(42L, "42"), Arguments.of(7, "7"), Arguments.of(new BigDecimal("1.50"), "1.50"),
+                Arguments.of(true, "true"), Arguments.of('/', "/"), Arguments.of(TimeUnit.DAYS, "DAYS"),
+                Arguments.of(new UUID(1, 2), "00000000-0000-0001-0000-000000000002"));
+    }
+
+    @Test
+    public void processArgumentRejectsOtherTypesTest() {
+        final PathVariable path = spy(PathVariable.class);
+        when(path.value()).thenReturn("id");
+        this.request = newIdRequest();
+
+        assertThrows(IllegalStateException.class, () -> processor.processArgument(request, path, null));
+        assertThrows(IllegalStateException.class, () -> processor.processArgument(request, path, List.of(1, 2)));
+    }
+
     /**
      * Pins the documented contract: a valid escape is sent as written, so literal percent data before two hex digits
      * is read as an escape by the server ({@code 50%20off} arrives as {@code 50 off}); {@code %25} sends it literally.
@@ -161,17 +188,17 @@ public class PathVariableParameterProcessorTest {
         assertPathVariableEncodedAs(value, expected);
     }
 
-    private void assertPathVariableEncodedAs(final String value, final String expected) {
+    private void assertPathVariableEncodedAs(final Object value, final String expected) {
         final PathVariable path = spy(PathVariable.class);
         when(path.value()).thenReturn("id");
 
         this.request = newIdRequest();
         processor.processArgument(request, path, value);
-        assertEquals("/url/a/b/id/" + expected, request.getUrl(), "String form");
+        assertEquals("/url/a/b/id/" + expected, request.getUrl(), "scalar form");
 
         when(path.value()).thenReturn("");
         this.request = newIdRequest();
-        Map<String, String> pathParam = Maps.newHashMap();
+        Map<String, Object> pathParam = Maps.newHashMap();
         pathParam.put("id", value);
         processor.processArgument(request, path, pathParam);
         assertEquals("/url/a/b/id/" + expected, request.getUrl(), "Map form");
