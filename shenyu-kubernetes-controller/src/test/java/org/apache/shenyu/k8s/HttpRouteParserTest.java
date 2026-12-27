@@ -907,19 +907,27 @@ public final class HttpRouteParserTest {
     /** A Service with a single port may leave its name out, and then the endpoint port has no name either. */
     @Test
     public void testNamedTargetPortOfAnUnnamedServicePort() {
+        Assertions.assertEquals(List.of("10.0.0.5:8080"), resolvedUpstreamUrls(endpointsParser(null)));
+    }
+
+    /** The Endpoints of a Service carry the name of its port, as the slices do. */
+    @Test
+    public void testNamedTargetPortIsResolvedByTheServicePortNameOfEndpoints() {
+        Assertions.assertEquals(List.of("10.0.0.5:8080"), resolvedUpstreamUrls(endpointsParser("http")));
+    }
+
+    private HttpRouteParser endpointsParser(final String servicePortName) {
         Indexer<V1Endpoints> endpointsIndexer = mock(Indexer.class);
         V1Endpoints endpoints = new V1EndpointsBuilder()
                 .withNewMetadata().withNamespace(NAMESPACE).withName(SERVICE_NAME).endMetadata()
                 .withSubsets(new V1EndpointSubsetBuilder()
                         .withAddresses(new V1EndpointAddress().ip("10.0.0.5"))
-                        .addNewPort().withPort(8080).and()
+                        .addNewPort().withName(servicePortName).withPort(8080).and()
                         .build())
                 .build();
         when(endpointsIndexer.getByKey(NAMESPACE + "/" + SERVICE_NAME)).thenReturn(endpoints);
-        HttpRouteParser parser = new HttpRouteParser(new Lister<>(endpointsIndexer), mockEndpointSliceLister(),
-                serviceListerWithTargetPort(null, 80, "web"), mockReferenceGrantLister());
-
-        Assertions.assertEquals(List.of("10.0.0.5:8080"), resolvedUpstreamUrls(parser));
+        return new HttpRouteParser(new Lister<>(endpointsIndexer), mockEndpointSliceLister(),
+                serviceListerWithTargetPort(servicePortName, 80, "web"), mockReferenceGrantLister());
     }
 
     /** Multiple slices are merged; unready endpoints are skipped while ready addresses from other slices are kept. */

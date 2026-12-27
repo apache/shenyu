@@ -1143,6 +1143,7 @@ public class HttpRouteParser {
         }
     }
 
+    /** Records a port under the name of its Service port, which is what Kubernetes puts there; a port without a name has the key "". */
     private void recordEndpointPort(final ResolvedEndpoints result, final Integer port, final String name, final String protocol) {
         if (Objects.isNull(port) || (Objects.nonNull(protocol) && !"TCP".equalsIgnoreCase(protocol))) {
             return;
