@@ -31,6 +31,7 @@ import org.apache.shenyu.admin.mapper.MetaDataMapper;
 import org.apache.shenyu.admin.mapper.NamespaceMapper;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
 import org.apache.shenyu.admin.mapper.NamespaceUserRelMapper;
+import org.apache.shenyu.admin.mapper.NamespaceRevisionMapper;
 import org.apache.shenyu.admin.mapper.NamespaceUserRoleMapper;
 import org.apache.shenyu.admin.mapper.RuleMapper;
 import org.apache.shenyu.admin.mapper.SelectorMapper;
@@ -55,6 +56,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 import java.io.InputStream;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -62,6 +64,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -135,6 +138,65 @@ public final class NamespaceMutationPersistenceTest {
         assertNotNull(namespaceService.createOrUpdate(updateDTO("fresh-ns")));
     }
 
+    @Test
+    public void testDeleteRemovesMembershipsSoRecreatedNamespaceStartsClean() {
+        final NamespaceUserRelMapper relMapper = session.getMapper(NamespaceUserRelMapper.class);
+        final NamespaceServiceImpl namespaceService = newService(session.getMapper(NamespaceMapper.class), relMapper);
+
+        final NamespaceVO created = namespaceService.createOrUpdate(createDTO("reborn-ns"));
+        assertNotNull(created);
+        jdbc.update("INSERT INTO namespace_user_rel (id, namespace_id, user_id) VALUES (?, ?, ?)",
+                "former-member-rel", "reborn-ns", "user-2");
+
+        namespaceService.delete(List.of(created.getId()));
+
+        assertTrue(relMapper.selectListByNamespaceId("reborn-ns").isEmpty());
+        final NamespaceVO recreated = namespaceService.createOrUpdate(createDTO("reborn-ns"));
+        assertNotNull(recreated);
+        final var memberships = relMapper.selectListByNamespaceId("reborn-ns");
+        assertEquals(1, memberships.size());
+        assertEquals("user-1", memberships.get(0).getUserId());
+    }
+
+    @Test
+    public void testBatchDeleteRemovesMembershipsOfEveryDeletedNamespaceOnly() {
+        final NamespaceUserRelMapper relMapper = session.getMapper(NamespaceUserRelMapper.class);
+        final NamespaceServiceImpl namespaceService = newService(session.getMapper(NamespaceMapper.class), relMapper);
+
+        final NamespaceVO first = namespaceService.createOrUpdate(createDTO("batch-ns-1"));
+        final NamespaceVO second = namespaceService.createOrUpdate(createDTO("batch-ns-2"));
+        assertNotNull(namespaceService.createOrUpdate(createDTO("kept-ns")));
+        jdbc.update("INSERT INTO namespace_user_rel (id, namespace_id, user_id) VALUES (?, ?, ?)",
+                "batch-member-rel-1", "batch-ns-1", "user-2");
+        jdbc.update("INSERT INTO namespace_user_rel (id, namespace_id, user_id) VALUES (?, ?, ?)",
+                "batch-member-rel-2", "batch-ns-2", "user-2");
+        jdbc.update("INSERT INTO namespace_user_rel (id, namespace_id, user_id) VALUES (?, ?, ?)",
+                "kept-member-rel", "kept-ns", "user-2");
+
+        namespaceService.delete(List.of(first.getId(), second.getId()));
+
+        assertTrue(relMapper.selectListByNamespaceId("batch-ns-1").isEmpty());
+        assertTrue(relMapper.selectListByNamespaceId("batch-ns-2").isEmpty());
+        assertEquals(2, relMapper.selectListByNamespaceId("kept-ns").size());
+    }
+
+    @Test
+    public void testCreateDropsMembershipsLeftByADeletionThatDidNotRemoveThem() {
+        // no namespace row: the state left by a deletion made before memberships were cleaned up
+        jdbc.update("INSERT INTO namespace_user_rel (id, namespace_id, user_id) VALUES (?, ?, ?)",
+                "orphan-creator-rel", "orphan-ns", "user-1");
+        jdbc.update("INSERT INTO namespace_user_rel (id, namespace_id, user_id) VALUES (?, ?, ?)",
+                "orphan-member-rel", "orphan-ns", "user-2");
+        final NamespaceUserRelMapper relMapper = session.getMapper(NamespaceUserRelMapper.class);
+        final NamespaceServiceImpl namespaceService = newService(session.getMapper(NamespaceMapper.class), relMapper);
+
+        assertNotNull(namespaceService.createOrUpdate(createDTO("orphan-ns")));
+
+        final var memberships = relMapper.selectListByNamespaceId("orphan-ns");
+        assertEquals(1, memberships.size());
+        assertEquals("user-1", memberships.get(0).getUserId());
+    }
+
     private NamespaceServiceImpl newService(final NamespaceMapper namespaceMapper,
                                             final NamespaceUserRelMapper relMapper) {
         final NamespaceUserServiceImpl namespaceUserService = new NamespaceUserServiceImpl(relMapper, mock(MachineMembershipCache.class));
@@ -146,7 +208,7 @@ public final class NamespaceMutationPersistenceTest {
         return new NamespaceServiceImpl(namespaceMapper, namespaceUserService, publisher,
                 mock(NamespacePluginRelMapper.class), mock(SelectorMapper.class), mock(RuleMapper.class),
                 mock(AuthPathMapper.class), mock(MetaDataMapper.class), mock(DiscoveryMapper.class),
-                mock(AppAuthMapper.class), mock(NamespaceUserRoleMapper.class));
+                mock(AppAuthMapper.class), mock(NamespaceUserRoleMapper.class), mock(NamespaceRevisionMapper.class));
     }
 
     private SqlSession openSession(final DriverManagerDataSource dataSource) throws Exception {

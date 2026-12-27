@@ -255,3 +255,67 @@ The saved correctness JSON lists each passed assertion. All requests considered
 successful must have HTTP status 200 and the exact expected response body.
 All-blocked success throughput is zero for both variants; it must not be
 compared as successful work against the healthy cases.
+
+## Discovery refresh under HTTP load
+
+The separate `run-discovery.py` experiment reuses the proxy above and the
+[Discovery payload fixtures](../../discovery-payload-benchmark.md). It measures
+how long a WebSocket refresh takes to become observable through HTTP and
+records the latency of concurrent requests. It runs only when invoked.
+
+### Reproduce
+
+Set `JAVA_HOME` to JDK 17 and use Python 3.11 from the repository root. The
+Maven goal writes the reactor classpaths for the Java driver. Regenerate
+them after changing the checkout or moving the project.
+
+```powershell
+./mvnw.cmd -B -ntp -T 5 -Pdivide-gateway-benchmark -pl ':shenyu-plugin-divide,:shenyu-sync-data-websocket,:shenyu-admin' -am test-compile '-Djacoco.skip=true' '-Dmaven.javadoc.skip=true' org.apache.maven.plugins:maven-dependency-plugin:3.6.1:build-classpath '-Dmdep.outputFile=target/discovery-cp.txt'
+python docs/benchmarks/divide-gateway/run-discovery.py --smoke
+python docs/benchmarks/divide-gateway/run-discovery.py
+python docs/benchmarks/divide-gateway/run-discovery.py --reverse
+```
+
+Smoke uses ten upstreams and two rounds per representation. A full run
+uses 1,000 and 10,000 upstreams with 0 or 768 bytes of seeded metadata
+before Base64 encoding. Each case starts a fresh JVM per representation
+(1 GiB heap, eight active processors). The first format alternates across
+cases. Repeat with `--reverse` to swap that order. Each invocation prints a
+new directory under the Divide module's `target` containing one CSV per case
+and representation. Discard incomplete runs.
+
+### What the clock covers
+
+- The driver publishes a Discovery `REFRESH` through the Admin listener and
+  collector with compact output enabled. A loopback WebSocket server adapts
+  the handshake headers and the Jakarta async send interface. The real
+  `ShenyuWebsocketClient` advertises `compact-v1` only in the compact case.
+  The driver checks the received capability and the presence or absence of
+  `discoveryHandlerId` in the first outgoing message.
+- The gateway applies the bulk Divide selector first. Half its addresses
+  are online. Health checks are disabled and no requests target this pool.
+  A second, single-address selector in the same message switches between
+  two loopback backends returning A and B. The driver checks both the bulk
+  cache count and a revision in the first upstream's props, then verifies
+  the marker route. Unexpected HTTP status, body, stale state or timeout
+  fails the run.
+- After two warmup switches, six rounds pair a no-refresh control with a
+  refresh. Four closed-loop HTTP/1.1 workers each wait for a response before
+  sending their next request. The window lasts at least one second and
+  extends through slower refreshes. `observed_ns` runs from immediately
+  before calling the listener to the first observed response from the new
+  backend. This includes encoding, socket transfer, decoding, application
+  and the time to observe the change via HTTP.
+- `requests` and `p99_ns` cover requests started within the window.
+  `overlap_requests` and `overlap_p99_ns` select those started between
+  publication and observation, including requests completing later.
+  Percentiles use nearest rank and are blank below 100 samples. Controls
+  have no observation or overlap percentile. Compare corresponding rounds
+  and report variation across runs.
+
+All components share a JVM, including the load generator. Scheduling, JIT,
+GC and loopback overhead affect the results. This measures a marker route
+during a bulk refresh. It excludes database reads, authentication, the full
+Admin container, multi-host network costs and balancing traffic across the
+bulk pool. Closed-loop load can fall during stalls. Avoid inferring production
+capacity or a universal latency improvement from these samples.

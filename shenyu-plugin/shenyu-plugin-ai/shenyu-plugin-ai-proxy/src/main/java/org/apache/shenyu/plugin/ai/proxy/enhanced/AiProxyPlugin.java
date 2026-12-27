@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.dto.ProxyApiKeyData;
@@ -30,12 +32,16 @@ import org.apache.shenyu.common.metrics.AgentRuntimeMetrics;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.common.view.AiRequestViewOperations;
+import org.apache.shenyu.plugin.ai.protocol.AiProtocolDetector;
+import org.apache.shenyu.plugin.ai.protocol.AiProtocols;
+import org.apache.shenyu.plugin.ai.protocol.AiRequestBody;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiProxyApiKeyCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScope;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScopeResolver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiObservationSupport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
@@ -165,21 +171,24 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
                 }
             }
             Supplier<Mono<Void>> forward = () -> DataBufferUtils.join(exchange.getRequest().getBody(), MAX_REQUEST_BODY_SIZE_BYTES)
-                    .switchIfEmpty(Mono.error(new ShenyuException("AI request body must not be empty")))
-                    .flatMap(buffer -> {
-                        final String body;
+                    .map(buffer -> {
                         try {
-                            body = buffer.toString(StandardCharsets.UTF_8);
+                            return buffer.toString(StandardCharsets.UTF_8);
                         } finally {
                             DataBufferUtils.release(buffer);
                         }
-                        // the body about to be decoded is authoritative; publishing it keeps the
-                        // view generation current and makes stale consumer inspections observable
-                        AiRequestViewOperations.ensurePublished(exchange, body, PluginEnum.AI_PROXY.getName());
-                        Optional<AiCommonConfig> fallback = aiProxyConfigService.resolveDynamicFallbackConfig(config, handle, body)
+                    })
+                    .defaultIfEmpty("")
+                    .flatMap(body -> {
+                        final JsonNode payload = inspectRequest(exchange, body, config);
+                        if (Objects.nonNull(handle) && Objects.nonNull(handle.getModelRouting())) {
+                            return aiProxyEngine.executeRouted(body, config, aiProxyPluginHandler.routing(selector, handle), promptFor(exchange, selector),
+                                    response -> writeResponse(exchange.getResponse(), response, observation));
+                        }
+                        Optional<AiCommonConfig> fallback = aiProxyConfigService.resolveDynamicFallbackFromPayload(config, handle, payload)
                                 .or(() -> aiProxyConfigService.resolveAdminFallbackConfig(config, handle));
                         return cacheScope(exchange, selector, rule).flatMap(scope ->
-                                aiProxyEngine.execute(body, config, fallback, response -> writeResponse(exchange.getResponse(), response, observation))
+                                aiProxyEngine.execute(body, payload, config, fallback, response -> writeResponse(exchange.getResponse(), response, observation))
                                         .contextWrite(context -> scope.map(value -> context.put(AiResponseCacheScope.REACTOR_KEY, value))
                                                 .orElseGet(() -> context.delete(AiResponseCacheScope.REACTOR_KEY))));
                     });
@@ -194,6 +203,39 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
         });
     }
 
+    private JsonNode inspectRequest(final ServerWebExchange exchange, final String body, final AiCommonConfig config) {
+        JsonNode payload = AiRequestBody.read(body);
+        String protocol = config.getProtocol();
+        if (Objects.isNull(protocol) || protocol.isBlank()) {
+            Optional<String> resolved = AiProtocolDetector.resolve(exchange, payload);
+            resolved.ifPresent(config::setProtocol);
+            protocol = resolved.orElse(AiProtocols.UNKNOWN);
+        } else {
+            warnOnDetectionMismatch(exchange, protocol);
+        }
+        // A rejected body must also supersede earlier inspections.
+        AiRequestViewOperations.ensurePublished(exchange, body, payload, PluginEnum.AI_PROXY.getName(), protocol);
+        if (Objects.isNull(payload) || !payload.isObject()) {
+            throw new ShenyuException("AI request body must be a valid JSON object");
+        }
+        String requiredProtocol = exchange.getAttribute(Constants.AI_REQUIRED_CLIENT_PROTOCOL);
+        if (Objects.nonNull(requiredProtocol) && !requiredProtocol.equals(protocol)) {
+            throw new AiProxyException(AiProxyException.Kind.ACCESS_DENIED, "AI protocol conflicts with the request policy", null);
+        }
+        return payload;
+    }
+
+    private AiPromptRequestFacts promptFor(final ServerWebExchange exchange, final SelectorData selector) {
+        Object attribute = exchange.getAttribute(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE);
+        if (Objects.isNull(attribute)) {
+            return null;
+        }
+        if (attribute instanceof AiPromptRequestFacts facts && facts.namespaceId().equals(selector.getNamespaceId())) {
+            return facts;
+        }
+        throw new AiProxyException(AiProxyException.Kind.ACCESS_DENIED, "AI model access denied", null);
+    }
+
     private Mono<Void> forwardNative(final ServerWebExchange exchange, final AiProxyHandle handle, final AiRequestObservation observation) {
         if (AiPassthroughPolicy.isIncompatible(exchange)) {
             exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
@@ -202,6 +244,17 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
         AiPassthroughRequest request = AiPassthroughRequest.from(exchange.getRequest(), handle);
         return aiProxyEngine.forwardNative(request.upstream(), exchange.getRequest().getBody(), request.protocol(), observation,
                 upstream -> writeResponse(exchange.getResponse(), upstream, observation));
+    }
+
+    private void warnOnDetectionMismatch(final ServerWebExchange exchange, final String configuredProtocol) {
+        // Detection never overrides the configured client protocol.
+        if (!AiProtocolDetector.isDetectable(configuredProtocol)) {
+            return;
+        }
+        AiProtocolDetector.resolved(exchange)
+                .filter(detected -> !detected.equals(configuredProtocol))
+                .ifPresent(detected -> LOG.warn("configured AI protocol {} contradicts the detected protocol {} of path {}",
+                        configuredProtocol, detected, exchange.getRequest().getPath().value()));
     }
 
     private Mono<Optional<AiResponseCacheScope>> cacheScope(final ServerWebExchange exchange, final SelectorData selector, final RuleData rule) {

@@ -148,6 +148,10 @@ public class IngressParser implements K8sResourceListParser<V1Ingress> {
         // an ingress without rules routes every request to its defaultBackend, so it has no path to strip
         List<V1IngressRule> rules = ingress.getSpec().getRules();
         for (V1IngressRule rule : CollectionUtils.emptyIfNull(rules)) {
+            // a rule may name a host without an http block; that rule has no path to strip
+            if (Objects.isNull(rule.getHttp())) {
+                continue;
+            }
             List<V1HTTPIngressPath> paths = rule.getHttp().getPaths();
             for (V1HTTPIngressPath path : paths) {
                 if ("Prefix".equals(path.getPathType())) {

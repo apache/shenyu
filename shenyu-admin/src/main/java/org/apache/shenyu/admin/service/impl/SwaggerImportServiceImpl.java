@@ -36,6 +36,7 @@ import org.apache.shenyu.admin.service.SwaggerImportService;
 import org.apache.shenyu.admin.service.manager.DocManager;
 import org.apache.shenyu.admin.service.register.ShenyuClientRegisterMcpServiceImpl;
 import org.apache.shenyu.admin.utils.HttpUtils;
+import org.apache.shenyu.admin.utils.SwaggerImportLogSanitizer;
 import org.apache.shenyu.admin.utils.UrlSecurityUtils;
 import org.apache.shenyu.register.mcp.common.dto.ShenyuMcpRequestConfig;
 import org.apache.shenyu.register.mcp.common.dto.ShenyuMcpTool;
@@ -59,6 +60,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -98,7 +100,7 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
     
     @Override
     public String importSwagger(final SwaggerImportRequest request) {
-        LOG.info("Start importing Swagger document: {}", request);
+        LOG.info("Start importing Swagger document: {}", SwaggerImportLogSanitizer.describe(request.getProjectName(), request.getNamespaceId(), request.getSwaggerUrl()));
         
         try {
             // 1. Validate URL
@@ -133,7 +135,7 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
 
     @Override
     public String importMcpConfig(final SwaggerImportRequest request) {
-        LOG.info("Start importing Mcp config: {}", request);
+        LOG.info("Start importing Mcp config: {}", SwaggerImportLogSanitizer.describe(request.getProjectName(), request.getNamespaceId(), request.getSwaggerUrl()));
 
         try {
             Dns validatedDns = validateSwaggerUrl(request.getSwaggerUrl());
@@ -141,7 +143,7 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
             String swaggerJson = fetchSwaggerDoc(request.getSwaggerUrl(), validatedDns);
 
             String namespaceId = StringUtils.defaultIfEmpty(request.getNamespaceId(), SYS_DEFAULT_NAMESPACE_ID);
-            List<McpToolsRegisterDTO> mcpToolsRegisterDTOList = buildMcpToolRegisterDTO(swaggerJson, namespaceId);
+            List<McpToolsRegisterDTO> mcpToolsRegisterDTOList = buildMcpToolRegisterDTO(swaggerJson, namespaceId, request.getSwaggerUrl());
 
             mcpToolsRegisterDTOList.forEach(mcpToolsRegisterDTO -> {
                 shenyuClientRegisterMcpService.registerMcpTools(mcpToolsRegisterDTO);
@@ -159,22 +161,33 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
 
     }
 
-    private List<McpToolsRegisterDTO> buildMcpToolRegisterDTO(final String swaggerJson, final String namespaceId) {
+    private List<McpToolsRegisterDTO> buildMcpToolRegisterDTO(final String swaggerJson, final String namespaceId, final String swaggerUrl) {
         ArrayList<McpToolsRegisterDTO> mcpToolsRegisterDTOList = new ArrayList<>();
         OpenAPI openapi = new OpenAPIV3Parser().readContents(swaggerJson, null, null).getOpenAPI();
         Map<String, List<Map<String, ShenyuMcpTool>>> mcpToolMap = buildShenyuMcpTool(openapi);
         JsonObject openApiJsonObject = JsonParser.parseString(swaggerJson).getAsJsonObject();
+        // the document was fetched from this URL, so it parses; do it once instead of per operation
+        URL baseUrl = parseBaseUrl(swaggerUrl);
         mcpToolMap.forEach((selectorName, mcpToolList) -> {
             mcpToolList.forEach(shenyuMcpToolMap -> {
                 shenyuMcpToolMap.forEach((url, shenyuMcpTool) -> {
                     McpToolsRegisterDTO mcpToolsRegisterDTO = McpToolsRegisterDTOGenerator.generateRegisterDTO(shenyuMcpTool, openApiJsonObject, url, namespaceId);
 
-                    mcpToolsRegisterDTO.setMetaDataRegisterDTO(buildMetaDataRegisterDTO(openapi, selectorName, shenyuMcpTool, url, namespaceId));
+                    mcpToolsRegisterDTO.setMetaDataRegisterDTO(buildMetaDataRegisterDTO(openapi, selectorName, shenyuMcpTool, url, namespaceId, baseUrl));
                     mcpToolsRegisterDTOList.add(mcpToolsRegisterDTO);
                 });
             });
         });
         return mcpToolsRegisterDTOList;
+    }
+
+    private URL parseBaseUrl(final String swaggerUrl) {
+        try {
+            return new URL(swaggerUrl);
+        } catch (MalformedURLException e) {
+            LOG.error("invalid swagger url: {}", swaggerUrl);
+            throw new IllegalArgumentException("Invalid swagger url: " + swaggerUrl);
+        }
     }
 
     private Map<String, List<Map<String, ShenyuMcpTool>>> buildShenyuMcpTool(final OpenAPI openapi) {
@@ -209,7 +222,8 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
                 tool.setToolName(operation.getOperationId());
                 tool.setEnable(true);
                 PathItem.HttpMethod httpMethod = opEntry.getKey();
-                tool.setMethod(httpMethod.name().toLowerCase());
+                // The gateway reads the method back with HttpMethod.valueOf, which knows ASCII names only
+                tool.setMethod(httpMethod.name().toLowerCase(Locale.ROOT));
 
                 // one entry per operation: a shared path-keyed map would keep only the last HTTP method
                 Map<String, ShenyuMcpTool> toolMap = new HashMap<>();
@@ -222,21 +236,30 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
 
     private MetaDataRegisterDTO buildMetaDataRegisterDTO(final OpenAPI openapi, final String selectorName,
                                                          final ShenyuMcpTool shenyuMcpTool, final String contentPath,
-                                                         final String namespaceId) {
+                                                         final String namespaceId, final URL baseUrl) {
         if (Objects.isNull(openapi.getServers()) || openapi.getServers().isEmpty()) {
             throw new IllegalArgumentException("OpenAPI document is missing the top-level 'servers' field, which is required for MCP import. "
                 + "Please add a servers section, e.g.: servers: [{ url: 'http://localhost:8080' }]");
         }
         String urlString = openapi.getServers().get(0).getUrl();
+        // a server entry without a url (or with an explicit null) is spec-legal but leaves
+        // nothing to resolve; new URL(base, null) would throw NPE and escape as a 500
+        if (StringUtils.isBlank(urlString)) {
+            throw new IllegalArgumentException("OpenAPI 'servers' entry is missing its url: entry 0 of the document fetched from " + baseUrl);
+        }
         URL url;
         try {
-            url = new URL(urlString);
+            // Relative server URLs (e.g. petstore3's "/api/v3") mean "same origin as the
+            // served document": resolve them against the swagger URL instead of failing.
+            url = new URL(baseUrl, urlString);
         } catch (MalformedURLException e) {
-            LOG.error("url error");
-            throw new RuntimeException(e);
+            LOG.error("url error: {}", urlString);
+            throw new IllegalArgumentException("Invalid OpenAPI 'servers' url: " + urlString + " (resolved against " + baseUrl + ")");
         }
         String host = url.getHost();
-        int port = url.getPort();
+        // keep createVirtualInstance's normalization: a URL without an explicit port must not
+        // register metadata with port -1 (the motivating petstore3 case resolves exactly there)
+        int port = url.getPort() == -1 ? ("https".equals(url.getProtocol()) ? 443 : 80) : url.getPort();
         Operation operation = shenyuMcpTool.getOperation();
         String parameterTypes = Objects.isNull(operation.getParameters())
                 ? ""
@@ -269,7 +292,7 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
                 return response.code() == 200;
             }
         } catch (Exception e) {
-            LOG.warn("Failed to test Swagger URL connection: {}", swaggerUrl, e);
+            LOG.warn("Failed to test Swagger URL connection: {}", SwaggerImportLogSanitizer.redactUrl(swaggerUrl), e);
             return false;
         }
     }

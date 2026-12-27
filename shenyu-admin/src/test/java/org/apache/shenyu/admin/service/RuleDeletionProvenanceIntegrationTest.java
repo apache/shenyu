@@ -30,6 +30,7 @@ import org.apache.shenyu.admin.model.event.selector.BatchSelectorDeletedEvent;
 import org.apache.shenyu.admin.service.impl.RuleServiceImpl;
 import org.apache.shenyu.admin.service.permission.PluginDataPermissionChecker;
 import org.apache.shenyu.admin.service.publish.RuleEventPublisher;
+import org.apache.shenyu.admin.validation.validator.DivideProfileValidator;
 import org.junit.jupiter.api.Test;
 import org.mybatis.spring.SqlSessionFactoryBean;
 import org.mybatis.spring.SqlSessionTemplate;
@@ -194,7 +195,7 @@ class RuleDeletionProvenanceIntegrationTest {
             }
             RuleServiceImpl target = new RuleServiceImpl(ruleMapper, sessions.getMapper(RuleConditionMapper.class),
                     mock(SelectorMapper.class), mock(PluginMapper.class), eventPublisher, mock(ShenyuDictMapper.class), serviceImportMapper,
-                    mock(DataPermissionChecker.class), mock(PluginDataPermissionChecker.class));
+                    mock(DataPermissionChecker.class), mock(PluginDataPermissionChecker.class), mock(DivideProfileValidator.class));
             ProxyFactory proxy = new ProxyFactory(target);
             proxy.setProxyTargetClass(true);
             proxy.addAdvice(new TransactionInterceptor(new DataSourceTransactionManager(dataSource), new AnnotationTransactionAttributeSource()));

@@ -184,45 +184,43 @@ test('documentation and fork PRs receive a successful head-bound check without C
     assert.match(f.summaries[0], /not a test result/);
 });
 
-test('a completed fork PR signal resolves its current head without run artifacts or PR numbers', async t => {
-    const f = fixture(t);
-    const source = {id: 17, owner: {login: 'contributor'}};
-    f.pr.head = {...f.pr.head, repo: source, ref: 'feature'};
-    const run = {event: 'pull_request', path: '.github/workflows/issue-spec-pr-update.yml',
-        head_repository: source, head_branch: 'feature', head_sha: f.pr.head.sha, pull_requests: []};
-    f.context = {repo, eventName: 'workflow_run', payload: {workflow_run: run}};
-    f.pulls = [f.pr, {...f.pr, number: 43, head: {...f.pr.head, repo: {id: 18}}}];
-    assert.deepEqual(await policy.discover(f), [42]);
-    const query = f.calls.find(call => call.name === 'pulls').args;
-    assert.equal(query.base, 'master');
-    assert.equal(query.head, 'contributor:feature');
-    run.head_sha = 'c'.repeat(40);
-    assert.deepEqual(await policy.discover(f), []);
-    run.head_sha = f.pr.head.sha;
-    run.event = 'push';
-    assert.deepEqual(await policy.discover(f), []);
-    run.event = 'pull_request';
-    run.path = '.github/workflows/other.yml';
-    assert.deepEqual(await policy.discover(f), []);
+test('read-only PR advisories report full plans and findings without Check Runs writes', async t => {
+    for (const [body, conclusion] of [[full, 'success'], ['', 'neutral']]) {
+        const f = fixture(t, {body});
+        f.context = {repo, eventName: 'pull_request', payload: {pull_request: {number: 42, head: {sha: f.pr.head.sha}}}};
+        delete f.github.rest.checks;
+        await policy.prepareAdvisory({...f, number: 42});
+        assert.equal((await f.finish()).conclusion, conclusion);
+        assert.ok(f.summaries[0].includes(f.pr.head.sha));
+        assert.equal(f.calls.some(call => call.name === 'warning'), conclusion === 'neutral');
+        assert.match(f.summaries[0], body ? /metadata passed/ : /Set IssueSpec-Mode/);
+    }
 });
 
-test('missing metadata fails the named head check by default', async t => {
+test('a read-only run for an obsolete head cannot report a newer revision', async t => {
+    const f = fixture(t);
+    f.context = {repo, eventName: 'pull_request', payload: {pull_request: {head: {sha: 'c'.repeat(40)}}}};
+    delete f.github.rest.checks;
+    await assert.rejects(() => policy.prepareAdvisory({...f, number: 42}), /head has changed/);
+    assert.equal(f.outputs.prepared, undefined);
+});
+
+test('missing metadata is advisory and does not masquerade as a passed policy', async t => {
     const f = fixture(t, {body: 'Fixes #8390'});
-    assert.equal((await f.run()).conclusion, 'failure');
-    assert.equal(f.calls.find(call => call.name === 'update-check').args.conclusion, 'failure');
+    assert.equal((await f.run()).conclusion, 'neutral');
     assert.match(f.summaries[0], /Set IssueSpec-Mode/);
 });
 
-test('observe mode can still be selected for rollback', async t => {
-    assert.equal(policy.POLICY_MODE, 'enforce');
+test('enforcement is explicit and failures become blocking only in enforce mode', async t => {
+    assert.equal(policy.POLICY_MODE, 'observe');
     const f = fixture(t, {body: ''});
-    assert.equal((await f.run('observe')).conclusion, 'neutral');
+    assert.equal((await f.run('enforce')).conclusion, 'failure');
     await assert.rejects(() => f.prepare('anything'), /Unknown policy mode/);
 });
 
 test('a contributor cannot self-exempt production changes through PR text', async t => {
     const f = fixture(t, {files: [{filename: 'shenyu-common/src/main/java/Example.java'}]});
-    assert.equal((await f.run()).conclusion, 'failure');
+    assert.equal((await f.run()).conclusion, 'neutral');
     assert.match(f.summaries[0], /maintainer classification/);
 });
 
@@ -237,21 +235,21 @@ for (const permission of ['write', 'maintain', 'admin']) {
 for (const permission of ['read', 'triage', 'none']) {
     test('a ' + permission + ' actor cannot grant lightweight classification', async t => {
         const f = fixture(t, {files: [{filename: 'pom.xml'}], classification: true, permission});
-        assert.equal((await f.run()).conclusion, 'failure');
+        assert.equal((await f.run()).conclusion, 'neutral');
     });
 }
 
 test('latest authorized current-head classification wins; missing history grants nothing', async t => {
     const f = fixture(t, {files: [{filename: 'pom.xml'}], classification: true});
     f.comments[42].push({id: 11, user: {login: 'maintainer'}, body: 'IssueSpec-Classification: full ' + f.pr.head.sha});
-    assert.equal((await f.run()).conclusion, 'failure');
+    assert.equal((await f.run()).conclusion, 'neutral');
     f.comments[42] = [];
-    assert.equal((await f.run()).conclusion, 'failure');
+    assert.equal((await f.run()).conclusion, 'neutral');
 });
 
 test('required classification wins even for docs and a maintainer exception', async t => {
     const f = fixture(t, {labels: ['issuespec:required'], classification: true});
-    assert.equal((await f.run()).conclusion, 'failure');
+    assert.equal((await f.run()).conclusion, 'neutral');
     assert.equal(f.calls.filter(call => call.name === 'permission').length, 0);
 });
 
@@ -262,7 +260,7 @@ test('classification cannot survive a new head, removal, or an untrusted author'
         if (variant === 'head') f.pr.head.sha = 'c'.repeat(40);
         if (variant === 'deleted') f.comments[42] = [];
         if (variant === 'untrusted') f.permission = 'read';
-        assert.equal((await f.finish()).conclusion, 'failure', variant);
+        assert.equal((await f.finish()).conclusion, 'neutral', variant);
     }
 });
 
@@ -270,7 +268,7 @@ test('file pagination and rename classification do not inspect only the first pa
     const files = Array.from({length: 100}, (_, i) => ({filename: 'docs/' + i + '.md'}));
     files.push({filename: 'docs/moved.md', previous_filename: 'pom.xml'});
     const f = fixture(t, {files});
-    assert.equal((await f.run()).conclusion, 'failure');
+    assert.equal((await f.run()).conclusion, 'neutral');
     assert.equal(f.calls.filter(call => call.name === 'files').length, 2);
 });
 
@@ -301,7 +299,7 @@ test('a green optional planning gate cannot replace missing selected SPECs or TA
     f.artifacts = {101: [], 102: [], 103: []};
     f.status.relationships.edges = [];
     const result = await f.run();
-    assert.equal(result.conclusion, 'failure');
+    assert.equal(result.conclusion, 'neutral');
     assert.match(result.findings.join(' '), /not an active confirmed SPEC/);
     assert.match(result.findings.join(' '), /not covered by a selected TASK/);
 });
@@ -314,7 +312,7 @@ for (const problem of ['draft-spec', 'blocked-task', 'uncovered-spec', 'blocking
         if (problem === 'uncovered-spec') f.status.relationships.edges = [];
         if (problem === 'blocking-question') f.status.ok = false;
         if (problem === 'duplicate-id') f.artifacts[103].push(f.artifacts[101][0]);
-        assert.equal((await f.run()).conclusion, 'failure');
+        assert.equal((await f.run()).conclusion, 'neutral');
     });
 }
 
@@ -333,7 +331,7 @@ test('tool and remote lookup failures cannot produce a passing policy', async t 
     assert.equal((await f.run()).incomplete, true);
     const g = fixture(t, {body: full});
     g.fail = 'comments';
-    assert.equal((await g.run()).conclusion, 'failure');
+    assert.equal((await g.run()).conclusion, 'neutral');
 });
 
 test('head and body changes during validation invalidate the observed candidate', async t => {
@@ -422,7 +420,7 @@ test('classification comment creation, editing and deletion rerun only the affec
 
 test('repository rollout retains required checks and tests the checker in unprivileged CI', () => {
     const workflow = readFileSync(new URL('.github/workflows/issue-spec-policy.yml', root), 'utf8');
-    assert.match(workflow, /^  workflow_run:$/m);
+    assert.match(workflow, /^  pull_request:$/m);
     assert.doesNotMatch(workflow, /pull_request_target:/);
     assert.match(workflow, /types: \[created, edited, deleted\]/);
     assert.match(workflow, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);

@@ -34,6 +34,6 @@ public class OrMatchStrategy extends AbstractMatchStrategy implements MatchStrat
     public Boolean match(final List<ConditionData> conditionDataList, final ServerWebExchange exchange) {
         return conditionDataList
                 .stream()
-                .anyMatch(condition -> PredicateJudgeFactory.judge(condition, buildRealData(condition, exchange)));
+                .anyMatch(condition -> PredicateJudgeFactory.judge(condition, buildRealData(condition, exchange), exchange));
     }
 }

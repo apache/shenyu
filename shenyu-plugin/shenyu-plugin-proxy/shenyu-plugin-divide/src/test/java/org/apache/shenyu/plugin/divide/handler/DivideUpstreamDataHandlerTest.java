@@ -26,6 +26,7 @@ import org.apache.shenyu.common.utils.UpstreamCheckUtils;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCheckTask;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
+import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -127,12 +128,13 @@ public class DivideUpstreamDataHandlerTest {
         properties.setProperty("healthCheckEnabled", "false");
         properties.setProperty("az", "az1");
         properties.setProperty("version", "v2");
+        Timestamp created = Timestamp.valueOf("2025-01-02 03:04:05");
         DiscoveryUpstreamData discoveryUpstreamData = DiscoveryUpstreamData.builder()
                 .url("mock-props")
                 .status(0)
                 .weight(10)
                 .props(GsonUtils.getInstance().toJson(properties))
-                .dateCreated(new Timestamp(System.currentTimeMillis()))
+                .dateCreated(created)
                 .build();
         when(discoverySyncData.getUpstreamDataList()).thenReturn(List.of(discoveryUpstreamData));
 
@@ -143,6 +145,7 @@ public class DivideUpstreamDataHandlerTest {
         assertEquals("v2", upstream.getMetadata().get("version"));
         assertEquals("20", upstream.getMetadata().get("warmup"));
         assertEquals(20, upstream.getWarmup());
+        assertEquals(created.getTime(), upstream.getTimestamp());
         assertEquals(false, upstream.isHealthCheckEnabled());
     }
 
@@ -350,6 +353,25 @@ public class DivideUpstreamDataHandlerTest {
         // readiness travels through props into the loadbalancer entity, not through status
         publish(List.of(instance("sibling:8080", "{}"), instance("starting:8080", "{}")));
         assertEquals(2, UpstreamCacheManager.getInstance().findUpstreamListBySelectorId("handler").size());
+    }
+
+    @Test
+    public void removalUsesTheEvidenceBreakerWithoutClearingTheSharedBreaker() {
+        UpstreamCircuitBreaker gateway = UpstreamCircuitBreaker.create(1, UpstreamCircuitBreaker.DEFAULT_HALF_OPEN_WAIT_MILLIS);
+        UpstreamCircuitBreaker shared = UpstreamCircuitBreaker.getInstance();
+        DivideUpstreamDataHandler handler = new DivideUpstreamDataHandler(new DivideEligibilityEvidence("test", gateway));
+        String key = UpstreamCircuitBreaker.buildKey("handler", Upstream.builder().url("isolated:8080").build());
+        try {
+            gateway.recordFailure(key);
+            for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD; i++) {
+                shared.recordFailure(key);
+            }
+            handler.removeDiscoveryUpstreamData(DiscoveryUpstreamKey.from(discoverySyncData));
+            assertTrue(gateway.isRequestAllowed(key));
+            assertFalse(shared.isRequestAllowed(key));
+        } finally {
+            shared.reset(key);
+        }
     }
 
     @Test

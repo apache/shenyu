@@ -61,6 +61,8 @@ public final class PrometheusMetricsServiceLifecycleTest {
 
     private static final String JVM_ENABLED = "jvm_enabled";
 
+    private static final String GRPC_CALLS = "shenyu_grpc_aggregate_calls_total";
+
     private static final String JVM_CLASSES_LOADED = "jvm_classes_currently_loaded";
 
     private static final String JVM_THREADS_CURRENT = "jvm_threads_current";
@@ -70,6 +72,8 @@ public final class PrometheusMetricsServiceLifecycleTest {
         CollectorRegistry registry = CollectorRegistry.defaultRegistry;
         String externalName = "external_prometheus_exporter_lifecycle_test";
         String requestName = "shenyu_prometheus_exporter_lifecycle_test";
+        String[] grpcLabels = {"outcome"};
+        String[] grpcValues = {"success"};
         String[] queueLabels = {"collector", "mode"};
         String[] queueLabelValues = {getClass().getName(), "single"};
         PrometheusMetricsService service = new PrometheusMetricsService();
@@ -85,11 +89,13 @@ public final class PrometheusMetricsServiceLifecycleTest {
             assertNotNull(service.getServer());
             metricsRegister.counterIncrement(requestName, null, 1);
             assertEquals(2.0, registry.getSampleValue(LabelNames.LOGGING_QUEUE_SIZE, queueLabels, queueLabelValues));
+            assertNotNull(registry.getSampleValue(GRPC_CALLS, grpcLabels, grpcValues));
 
             service.stop();
             service.stop();
             assertEquals(7.0, registry.getSampleValue(externalName));
             assertNull(registry.getSampleValue(LabelNames.LOGGING_QUEUE_SIZE, queueLabels, queueLabelValues));
+            assertNull(registry.getSampleValue(GRPC_CALLS, grpcLabels, grpcValues));
 
             service.start(config, metricsRegister);
             assertNotNull(service.getServer());
@@ -97,6 +103,7 @@ public final class PrometheusMetricsServiceLifecycleTest {
             metricsRegister.counterIncrement(requestName, null, 1);
             assertEquals(2.0, registry.getSampleValue(requestName + "_total"));
             assertEquals(2.0, registry.getSampleValue(LabelNames.LOGGING_QUEUE_SIZE, queueLabels, queueLabelValues));
+            assertNotNull(registry.getSampleValue(GRPC_CALLS, grpcLabels, grpcValues));
         } finally {
             service.stop();
             queue.unregister();

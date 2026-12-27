@@ -17,7 +17,12 @@
 
 package org.apache.shenyu.plugin.ai.transformer.response;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.apache.shenyu.common.dto.RuleData;
+import org.slf4j.LoggerFactory;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.AiModelProviderEnum;
@@ -291,6 +296,30 @@ class AiResponseTransformerPluginTest {
     }
 
     @Test
+    void testLanguageTaggedCodeBlockAppliesGeneratedStatusHeadersAndBody() {
+        MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.setStatusCode(HttpStatus.OK);
+        response.getHeaders().set("X-Original", "original");
+        AiResponseTransformerTemplate template = mock(AiResponseTransformerTemplate.class);
+        when(template.assembleMessage(exchange)).thenReturn(Mono.just("{\"response\":{\"body\":\"\"}}"));
+        ChatClient chatClient = mock(ChatClient.class, RETURNS_DEEP_STUBS);
+        when(chatClient.prompt().user(anyString()).stream().content())
+                .thenReturn(Flux.just("Here is the transformed response:\n```http\nHTTP/1.1 404 Not Found\n"
+                        + "Content-Type: application/json\nX-Transformed: yes\n\n{\"error\":\"missing\"}\n```\nDone"));
+        registerResultBean();
+        AiResponseTransformerPlugin.AiResponseTransformerDecorator decorator =
+                new AiResponseTransformerPlugin.AiResponseTransformerDecorator(exchange, template, chatClient);
+        DataBuffer responseBody = response.bufferFactory().wrap("original".getBytes(StandardCharsets.UTF_8));
+
+        StepVerifier.create(decorator.writeWith(Mono.just(responseBody))).verifyComplete();
+
+        assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
+        assertEquals("yes", response.getHeaders().getFirst("X-Transformed"));
+        assertNull(response.getHeaders().getFirst("X-Original"));
+        assertEquals("{\"error\":\"missing\"}", response.getBodyAsString().block());
+    }
+
+    @Test
     void testUpstreamStatusRetainedWhenGeneratedStatusIsInvalid() {
         MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
         response.setStatusCode(HttpStatus.ACCEPTED);
@@ -421,6 +450,42 @@ class AiResponseTransformerPluginTest {
     }
 
     @Test
+    void testResponseBodyIsNotLoggedOnFallbackOrTransformedPath() throws IOException {
+        Logger logger = (Logger) LoggerFactory.getLogger(AiResponseTransformerPlugin.class);
+        Level previousLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.setContext(logger.getLoggerContext());
+        appender.start();
+        logger.setLevel(Level.DEBUG);
+        logger.addAppender(appender);
+        try {
+            MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+            response.getHeaders().set(HttpHeaders.CONTENT_ENCODING, "gzip");
+            AiResponseTransformerTemplate template = mock(AiResponseTransformerTemplate.class);
+            // malformed JSON forces the plain-text fallback that embeds the upstream body in the prompt
+            when(template.assembleMessage(exchange)).thenReturn(Mono.just("{\"response\":{\"body\":\"\"}, broken"));
+            ChatClient chatClient = mock(ChatClient.class, RETURNS_DEEP_STUBS);
+            when(chatClient.prompt().user(anyString()).stream().content())
+                    .thenReturn(Flux.just("HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\"transformed\":\"SECRET-TRANSFORMED-BODY\"}"));
+            registerResultBean();
+            AiResponseTransformerPlugin.AiResponseTransformerDecorator decorator =
+                    new AiResponseTransformerPlugin.AiResponseTransformerDecorator(exchange, template, chatClient);
+            byte[] gzipBytes = gzip("{\"customer\":\"SECRET-UPSTREAM-BODY\"}");
+
+            StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(gzipBytes))))
+                    .verifyComplete();
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.stop();
+        }
+        assertTrue(appender.list.stream().noneMatch(event -> event.getFormattedMessage().contains("SECRET-UPSTREAM-BODY")),
+                "the upstream response body must not be logged");
+        assertTrue(appender.list.stream().noneMatch(event -> event.getFormattedMessage().contains("SECRET-TRANSFORMED-BODY")),
+                "the transformed response body must not be logged");
+    }
+
+    @Test
     void testUncompressedFallbackOnModelErrorKeepsOriginalBytes() {
         AiResponseTransformerTemplate template = mock(AiResponseTransformerTemplate.class);
         when(template.assembleMessage(exchange)).thenReturn(Mono.just("{\"response\":{\"body\":\"\"}}"));
@@ -533,6 +598,14 @@ class AiResponseTransformerPluginTest {
         assertEquals("{\"status\":\"success\",\"data\":{\"message\":\"test\"}}", body);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"json", "JSON", " json "})
+    void testExtractBodyFromAiResponseWithLanguageTaggedJsonCodeBlock(final String language) {
+        String aiResponse = "```" + language + "\n{\"status\":\"success\"}\n```";
+        String body = AiResponseTransformerPlugin.extractBodyFromAiResponse(aiResponse);
+        assertEquals("{\"status\":\"success\"}", body);
+    }
+
     @Test
     void testExtractHeadersFromAiResponse() {
         String aiResponse = "HTTP/1.1 200 OK\nContent-Type: application/json\nCache-Control: no-cache\n\n{\"status\":\"success\"}";
@@ -606,6 +679,19 @@ class AiResponseTransformerPluginTest {
     void testExtractStatusFromAiResponseWithCodeBlock() {
         assertEquals(HttpStatus.CREATED.value(), AiResponseTransformerPlugin
                 .extractStatusFromAiResponse("```\nHTTP/1.1 201 Created\nContent-Type: application/json\n\n{\"id\":1}\n```"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"http", "HTTP", " http ", "http-status"})
+    void testExtractStatusFromAiResponseWithLanguageTaggedCodeBlock(final String language) {
+        String aiResponse = "Here is the response:\r\n```" + language
+                + "\r\nHTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nX-Transformed: yes\r\n\r\n"
+                + "{\"error\":\"not found\"}\r\n```\r\nEnd of response";
+        assertEquals(HttpStatus.NOT_FOUND.value(), AiResponseTransformerPlugin.extractStatusFromAiResponse(aiResponse));
+        HttpHeaders headers = AiResponseTransformerPlugin.extractHeadersFromAiResponse(aiResponse);
+        assertEquals("application/json", headers.getFirst("Content-Type"));
+        assertEquals("yes", headers.getFirst("X-Transformed"));
+        assertEquals("{\"error\":\"not found\"}", AiResponseTransformerPlugin.extractBodyFromAiResponse(aiResponse));
     }
 
     @Test

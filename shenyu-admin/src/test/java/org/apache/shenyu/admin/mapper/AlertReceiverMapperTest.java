@@ -19,12 +19,16 @@ package org.apache.shenyu.admin.mapper;
 
 import org.apache.shenyu.admin.AbstractSpringIntegrationTest;
 import org.apache.shenyu.admin.model.entity.AlertReceiverDO;
+import org.apache.shenyu.alert.model.AlertReceiverDTO;
 import org.apache.shenyu.common.utils.UUIDUtils;
 import org.junit.jupiter.api.Test;
 
 import jakarta.annotation.Resource;
 import java.sql.Timestamp;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,21 +38,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 public final class AlertReceiverMapperTest extends AbstractSpringIntegrationTest {
 
+    private static final List<Byte> LEVELS = Arrays.asList((byte) 0, (byte) 1);
+
+    private static final Map<String, String> LABELS = Collections.singletonMap("service", "order");
+
     @Resource
     private AlertReceiverMapper alertReceiverMapper;
 
     @Test
     public void testUpdateAccessTokenSelective() {
-        AlertReceiverDO receiver = new AlertReceiverDO();
-        receiver.setId(UUIDUtils.getInstance().generateShortUuid());
-        receiver.setName("DingTalk receiver");
-        receiver.setEnable(true);
-        receiver.setType((byte) 5);
-        receiver.setMatchAll(false);
-        receiver.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
-        Timestamp now = new Timestamp(System.currentTimeMillis());
-        receiver.setDateCreated(now);
-        receiver.setDateUpdated(now);
+        AlertReceiverDO receiver = newReceiver();
         receiver.setAccessToken("original-token");
 
         try {
@@ -65,5 +64,42 @@ public final class AlertReceiverMapperTest extends AbstractSpringIntegrationTest
         } finally {
             alertReceiverMapper.deleteByIds(Collections.singletonList(receiver.getId()));
         }
+    }
+
+    @Test
+    public void testDispatchQueriesReadLevelsAndLabels() {
+        AlertReceiverDO receiver = newReceiver();
+        receiver.setLevels(LEVELS);
+        receiver.setLabels(LABELS);
+
+        try {
+            assertEquals(1, alertReceiverMapper.insert(receiver));
+
+            assertStoredFilters(receiver.getId(), alertReceiverMapper.selectByNamespaceId(SYS_DEFAULT_NAMESPACE_ID));
+            assertStoredFilters(receiver.getId(), alertReceiverMapper.selectAll());
+        } finally {
+            alertReceiverMapper.deleteByIds(Collections.singletonList(receiver.getId()));
+        }
+    }
+
+    private static AlertReceiverDO newReceiver() {
+        AlertReceiverDO receiver = new AlertReceiverDO();
+        receiver.setId(UUIDUtils.getInstance().generateShortUuid());
+        receiver.setName("DingTalk receiver");
+        receiver.setEnable(true);
+        receiver.setType((byte) 5);
+        receiver.setMatchAll(false);
+        receiver.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        Timestamp now = new Timestamp(System.currentTimeMillis());
+        receiver.setDateCreated(now);
+        receiver.setDateUpdated(now);
+        return receiver;
+    }
+
+    private static void assertStoredFilters(final String id, final List<AlertReceiverDTO> receivers) {
+        AlertReceiverDTO stored = receivers.stream().filter(receiver -> id.equals(receiver.getId())).findFirst().orElseThrow();
+        // List.equals compares Byte elements, so values read back as Double would not match
+        assertEquals(LEVELS, stored.getLevels());
+        assertEquals(LABELS, stored.getLabels());
     }
 }

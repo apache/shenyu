@@ -72,6 +72,12 @@ public class ScaleProperties {
 
     private long maxMetricStalenessMs = DEFAULT_MAX_METRIC_STALENESS_MS;
 
+    private SourceFreshnessMode sourceFreshnessMode = SourceFreshnessMode.OFF;
+
+    private boolean blockScaleDownWithActiveStreams;
+
+    private long maxActiveStreamsForScaleDown;
+
     /**
      * Resolve effective controller ownership mode using bound properties when present, or the
      * Spring environment directly before configuration properties binding runs.
@@ -174,6 +180,15 @@ public class ScaleProperties {
      */
     public int clampDynamicReplicas(final int replicaCount) {
         return Math.min(effectiveMaxReplicas(), Math.max(effectiveMinReplicas(), replicaCount));
+    }
+
+    /**
+     * Get the effective non-negative active-stream threshold for scale-down.
+     *
+     * @return non-negative active-stream ceiling
+     */
+    public long effectiveMaxActiveStreamsForScaleDown() {
+        return Math.max(0L, maxActiveStreamsForScaleDown);
     }
 
     /**
@@ -354,5 +369,59 @@ public class ScaleProperties {
      */
     public void setMaxMetricStalenessMs(final long maxMetricStalenessMs) {
         this.maxMetricStalenessMs = maxMetricStalenessMs;
+    }
+
+    /**
+     * getSourceFreshnessMode.
+     *
+     * @return rule-metric source freshness mode, defaulting to {@link SourceFreshnessMode#OFF}
+     */
+    public SourceFreshnessMode getSourceFreshnessMode() {
+        return Objects.nonNull(sourceFreshnessMode) ? sourceFreshnessMode : SourceFreshnessMode.OFF;
+    }
+
+    /**
+     * setSourceFreshnessMode.
+     *
+     * @param sourceFreshnessMode rule-metric source freshness mode
+     */
+    public void setSourceFreshnessMode(final SourceFreshnessMode sourceFreshnessMode) {
+        this.sourceFreshnessMode = sourceFreshnessMode;
+    }
+
+    /**
+     * isBlockScaleDownWithActiveStreams.
+     *
+     * @return whether active streams veto dynamic scale-down
+     */
+    public boolean isBlockScaleDownWithActiveStreams() {
+        return blockScaleDownWithActiveStreams;
+    }
+
+    /**
+     * setBlockScaleDownWithActiveStreams.
+     *
+     * @param blockScaleDownWithActiveStreams whether active streams veto dynamic scale-down
+     */
+    public void setBlockScaleDownWithActiveStreams(final boolean blockScaleDownWithActiveStreams) {
+        this.blockScaleDownWithActiveStreams = blockScaleDownWithActiveStreams;
+    }
+
+    /**
+     * getMaxActiveStreamsForScaleDown.
+     *
+     * @return configured active-stream ceiling for dynamic scale-down
+     */
+    public long getMaxActiveStreamsForScaleDown() {
+        return maxActiveStreamsForScaleDown;
+    }
+
+    /**
+     * setMaxActiveStreamsForScaleDown.
+     *
+     * @param maxActiveStreamsForScaleDown configured active-stream ceiling for dynamic scale-down
+     */
+    public void setMaxActiveStreamsForScaleDown(final long maxActiveStreamsForScaleDown) {
+        this.maxActiveStreamsForScaleDown = maxActiveStreamsForScaleDown;
     }
 }

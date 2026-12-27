@@ -27,7 +27,10 @@ import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.PluginHandlerEventEnum;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
+import org.apache.shenyu.plugin.base.LogCapture;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
+import org.apache.shenyu.plugin.base.lifecycle.ResourceIdentity;
+import org.apache.shenyu.plugin.base.lifecycle.SharedResourcePool;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -42,6 +45,9 @@ import org.mockito.quality.Strictness;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.ConfigurableApplicationContext;
 
+import reactor.core.publisher.Mono;
+
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -117,6 +123,48 @@ public final class CommonPluginDataSubscriberTest {
         commonPluginDataSubscriber.onSubscribe(pluginData);
         assertNotNull(baseDataCache.obtainPluginData(pluginData.getName()));
         assertEquals(pluginData, baseDataCache.obtainPluginData(pluginData.getName()));
+    }
+
+    @Test
+    public void testOnSubscribeDoesNotLogPluginConfigSecrets() {
+        PluginData pluginData = PluginData.builder().id("plugin-id").name("divide")
+                .config("{\"password\":\"fake-password\"}").enabled(true).namespaceId("namespace-id").build();
+
+        try (LogCapture capture = LogCapture.attach(CommonPluginDataSubscriber.class)) {
+            commonPluginDataSubscriber.onSubscribe(pluginData);
+            String logs = String.join("\n", capture.messages());
+            assertFalse(logs.contains("fake-password"), "plugin configuration credentials must not be logged");
+            assertTrue(logs.contains("divide"), "the bounded subscription log must keep the plugin name");
+            assertTrue(logs.contains("namespace-id"), "the bounded subscription log must keep the namespace");
+        }
+    }
+
+    @Test
+    public void testSubscribeLogDoesNotAccessPluginConfig() {
+        PluginData pluginData = mock(PluginData.class);
+        when(pluginData.getName()).thenReturn("unregistered-plugin");
+        when(pluginData.getId()).thenReturn("plugin-id");
+
+        try (LogCapture capture = LogCapture.attach(CommonPluginDataSubscriber.class)) {
+            commonPluginDataSubscriber.onSubscribe(pluginData);
+            assertFalse(capture.messages().isEmpty());
+        }
+        verify(pluginData, never()).getConfig();
+        clearCaches();
+    }
+
+    @Test
+    public void testSubscribeErrorDoesNotLogClassData() {
+        PluginData pluginData = PluginData.builder().id("plugin-id").name("divide")
+                .config("{\"password\":\"fake-password\"}").enabled(true).namespaceId("namespace-id").build();
+        doThrow(new IllegalStateException("boom")).when(handler).handlerPlugin(pluginData);
+
+        try (LogCapture capture = LogCapture.attach(CommonPluginDataSubscriber.class)) {
+            commonPluginDataSubscriber.onSubscribe(pluginData);
+            String logs = String.join("\n", capture.messages());
+            assertFalse(logs.contains("fake-password"), "the error fallback must not serialize the configuration DTO");
+            assertTrue(logs.contains("PluginData"), "the error fallback must keep the bounded data class");
+        }
     }
 
     @Test
@@ -277,6 +325,44 @@ public final class CommonPluginDataSubscriberTest {
     }
 
     @Test
+    void onlyCompleteNamespaceSnapshotsNotifyAbsentResourceOwners() {
+        PluginData present = PluginData.builder().namespaceId("ns").name("divide").build();
+        commonPluginDataSubscriber.reconcilePluginResources("ns", List.of(present));
+        commonPluginDataSubscriber.reconcilePluginResources("ns", null);
+        commonPluginDataSubscriber.reconcilePluginResources(null, List.of());
+        commonPluginDataSubscriber.reconcilePluginResources("ns", List.of(PluginData.builder().name("other").build()));
+        commonPluginDataSubscriber.reconcilePluginResources("ns", List.of(PluginData.builder().name("other").namespaceId("foreign").build()));
+        commonPluginDataSubscriber.reconcilePluginResources("ns", List.of(PluginData.builder().namespaceId("ns").build()));
+        verify(handler, never()).onPluginSnapshotAbsent(any());
+        commonPluginDataSubscriber.reconcilePluginResources("ns", List.of(PluginData.builder().name("other").namespaceId("ns").build()));
+        commonPluginDataSubscriber.applyPluginDataSnapshot("ns", List.of());
+        verify(handler, times(2)).onPluginSnapshotAbsent("ns");
+        verify(handler, never()).removePlugin(any());
+    }
+
+    @Test
+    void aRejectedResourceKeepsItsUsableRowUntilTheSameCandidateSucceeds() {
+        final PluginData previous = PluginData.builder().name("divide").namespaceId("ns").config("A").build();
+        final PluginData next = PluginData.builder().name("divide").namespaceId("ns").config("B").build();
+        baseDataCache.cachePluginData(previous);
+        when(handler.retainsPluginDuringRefresh(next)).thenReturn(true);
+        SharedResourcePool<Object> pool = new SharedResourcePool<>(1, Duration.ofSeconds(1), resource -> Mono.empty());
+        ResourceIdentity identity = new ResourceIdentity("ns", "builder", "server", new ResourceIdentity.Security("scope", "tls", "version"), "options");
+        doAnswer(invocation -> {
+            pool.replace("owner", identity, Object::new, value -> {
+                throw new IllegalStateException("validation failed");
+            });
+            return null;
+        }).doNothing().when(handler).handlerPlugin(next);
+        commonPluginDataSubscriber.preparePluginRefresh("ns", List.of(next));
+        assertSame(previous, baseDataCache.obtainPluginData("divide"));
+        assertFalse(commonPluginDataSubscriber.trySubscribePlugin(next));
+        assertSame(previous, baseDataCache.obtainPluginData("divide"));
+        assertTrue(commonPluginDataSubscriber.trySubscribePlugin(next));
+        assertSame(next, baseDataCache.obtainPluginData("divide"));
+    }
+
+    @Test
     void testSelectorSnapshotReplacesRowsAndRemovesOnlyStaleNamespaceRows() {
         final SelectorData oldSelector = SelectorData.builder().id("selector-a").pluginName("divide")
                 .namespaceId("namespace-a").sort(1).build();
@@ -333,6 +419,22 @@ public final class CommonPluginDataSubscriberTest {
         assertEquals(List.of(divideRow), baseDataCache.obtainSelectorData("divide"));
         assertNull(baseDataCache.obtainSelectorData("grpc"));
         verify(grpcHandler).removeSelector(grpcRow);
+    }
+
+    @Test
+    public void testRuleDeleteThenUpdateMovesRuleBetweenSelectors() {
+        // Admin publishes a DELETE for the previous selector and then an UPDATE for the new one when a rule is moved
+        final RuleData before = RuleData.builder().id("moved-rule").selectorId("selector-old").pluginName("divide")
+                .namespaceId("ns1").sort(1).build();
+        final RuleData after = RuleData.builder().id("moved-rule").selectorId("selector-new").pluginName("divide")
+                .namespaceId("ns1").sort(1).build();
+        commonPluginDataSubscriber.onRuleSubscribe(before);
+
+        commonPluginDataSubscriber.unRuleSubscribe(before);
+        commonPluginDataSubscriber.onRuleSubscribe(after);
+
+        assertNull(baseDataCache.obtainRuleData("selector-old"));
+        assertEquals(List.of(after), baseDataCache.obtainRuleData("selector-new"));
     }
 
     @Test
@@ -898,6 +1000,119 @@ public final class CommonPluginDataSubscriberTest {
     }
 
     @Test
+    public void testObservedRuleSnapshotReportsRejectedRowAndContinues() {
+        final RuleData first = RuleData.builder().id("r1").selectorId("s").pluginName("divide").namespaceId("ns").sort(1).build();
+        final RuleData second = RuleData.builder().id("r2").selectorId("s").pluginName("divide").namespaceId("ns").sort(2).build();
+        doThrow(new IllegalStateException("rule failed")).when(handler).handlerRule(first);
+
+        final CompletableFuture<Void> result = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applyRuleDataSnapshot("ns", List.of(first, second)));
+
+        assertTrue(result.isCompletedExceptionally());
+        verify(handler).handlerRule(second);
+        assertEquals(List.of(first, second), baseDataCache.obtainRuleData("s"));
+    }
+
+    @Test
+    public void testObservedRuleRemovalRetainsRowUntilDeferredCleanupSucceeds() {
+        final RuleData stale = RuleData.builder().id("old").selectorId("s").pluginName("divide").namespaceId("ns").sort(1).build();
+        baseDataCache.cacheRuleData(stale);
+        final CompletableFuture<Void> first = new CompletableFuture<>();
+        final CompletableFuture<Void> second = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            InitialSyncApplication.register(first);
+            return null;
+        }).doAnswer(invocation -> {
+            InitialSyncApplication.register(second);
+            return null;
+        }).when(handler).removeRule(stale);
+
+        final CompletableFuture<Void> rejected = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applyRuleDataSnapshot("ns", List.of()));
+        assertFalse(rejected.isDone());
+        first.completeExceptionally(new IllegalStateException("deferred removal rejected"));
+        assertTrue(rejected.isCompletedExceptionally());
+        assertEquals(List.of(stale), baseDataCache.obtainRuleData("s"));
+
+        final CompletableFuture<Void> retry = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applyRuleDataSnapshot("ns", List.of()));
+        assertFalse(retry.isDone());
+        second.complete(null);
+        assertTrue(retry.isDone());
+        assertFalse(retry.isCompletedExceptionally());
+        assertNull(baseDataCache.obtainRuleData("s"));
+        verify(handler, times(2)).removeRule(stale);
+    }
+
+    @Test
+    public void testDeferredRemovalSweepsMatchCacheWhenRuleLosesPluginName() {
+        final RuleMatchCache ruleConfig = new RuleMatchCache();
+        ruleConfig.getCache().setEnabled(true);
+        commonPluginDataSubscriber = new CommonPluginDataSubscriber(List.of(handler), eventPublisher, new SelectorMatchCache(), ruleConfig);
+        final RuleData stale = RuleData.builder().id("old").selectorId("s").pluginName("divide").namespaceId("ns").sort(1).build();
+        baseDataCache.cacheRuleData(stale);
+        final CompletableFuture<Void> removal = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            InitialSyncApplication.register(removal);
+            return null;
+        }).when(handler).removeRule(stale);
+
+        final CompletableFuture<Void> result = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applyRuleDataSnapshot("ns", List.of()));
+        assertFalse(result.isDone());
+        // A match can be cached again while the stale row is still visible.
+        final MatchDataCache matches = MatchDataCache.getInstance();
+        matches.cacheRuleData("/old", RuleData.builder().id("old").selectorId("s").pluginName("divide").build(), 100, 100);
+        assertNotNull(matches.obtainRuleData("divide", "/old"));
+        stale.setPluginName(null);
+        removal.complete(null);
+
+        assertTrue(result.isDone());
+        assertFalse(result.isCompletedExceptionally());
+        assertNull(baseDataCache.obtainRuleData("s"));
+        assertNull(matches.obtainRuleData("divide", "/old"));
+    }
+
+    @Test
+    public void testLateRemovalCannotEvictReplacementWithSameId() {
+        final RuleData old = RuleData.builder().id("r").selectorId("s").pluginName("divide").namespaceId("ns").sort(1).build();
+        final RuleData replacement = RuleData.builder().id("r").selectorId("s").pluginName("divide").namespaceId("ns").sort(2).build();
+        baseDataCache.cacheRuleData(old);
+        final CompletableFuture<Void> removal = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            InitialSyncApplication.register(removal);
+            return null;
+        }).when(handler).removeRule(old);
+
+        final CompletableFuture<Void> result = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applyRuleDataSnapshot("ns", List.of()));
+        baseDataCache.cacheRuleData(replacement);
+        removal.complete(null);
+        assertTrue(result.isDone());
+        assertFalse(result.isCompletedExceptionally());
+        assertEquals(List.of(replacement), baseDataCache.obtainRuleData("s"));
+    }
+
+    @Test
+    public void testObservedSnapshotRetriesOnlyFailedRuleRemovals() {
+        final RuleData failed = RuleData.builder().id("failed").selectorId("s").pluginName("divide").namespaceId("ns").sort(1).build();
+        final RuleData removed = RuleData.builder().id("removed").selectorId("s").pluginName("divide").namespaceId("ns").sort(2).build();
+        baseDataCache.cacheRuleData(failed);
+        baseDataCache.cacheRuleData(removed);
+        doThrow(new IllegalStateException("retry")).doNothing().when(handler).removeRule(failed);
+
+        final Runnable apply = () -> commonPluginDataSubscriber.applyRuleDataSnapshot("ns", List.of());
+        assertTrue(InitialSyncApplication.observe(apply).isCompletedExceptionally());
+        assertEquals(List.of(failed), baseDataCache.obtainRuleData("s"));
+        final CompletableFuture<Void> retry = InitialSyncApplication.observe(apply);
+        assertTrue(retry.isDone());
+        assertFalse(retry.isCompletedExceptionally());
+        assertNull(baseDataCache.obtainRuleData("s"));
+        verify(handler, times(2)).removeRule(failed);
+        verify(handler).removeRule(removed);
+    }
+
+    @Test
     public void testSnapshotKeepsFailedRuleRemovalRetryable() {
         final RuleData staleRow = RuleData.builder().id("r-old").selectorId("selector-1").pluginName("divide")
                 .namespaceId("ns1").sort(1).build();
@@ -1263,6 +1478,19 @@ public final class CommonPluginDataSubscriberTest {
         commonPluginDataSubscriber.applyRuleDataSnapshot("namespace-a", List.of());
 
         assertNull(matches.obtainRuleData("divide", "/dangle"));
+    }
+
+    @Test
+    public void testObservedRemovalAcceptsRuleWithoutPluginName() {
+        final RuleData stale = RuleData.builder().id("old").selectorId("s").namespaceId("ns").sort(1).build();
+        baseDataCache.cacheRuleData(stale);
+
+        final CompletableFuture<Void> result = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applyRuleDataSnapshot("ns", List.of()));
+
+        assertTrue(result.isDone());
+        assertFalse(result.isCompletedExceptionally());
+        assertNull(baseDataCache.obtainRuleData("s"));
     }
 
     @Test

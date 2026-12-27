@@ -26,6 +26,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.ShenyuAiRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiResponses;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiExecutionState;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiResponseConsumer;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptIdentity;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptTracer;
@@ -90,6 +91,9 @@ final class AiPassthroughExecutor {
             int maxRetries = nativeStatusRetries(protocol);
             AiUploadReplayBuffer copy = new AiUploadReplayBuffer();
             long deadline = nativeTimeNanos() + retryProperties.getRequestDeadline().toNanos();
+            // The budget belongs to the logical request, so it is published once here, where
+            // the deadline is established, and it is never reset for an attempt.
+            observation.requestBudget(retryProperties.getRequestDeadline().toMillis());
             NativeCall call = new NativeCall(request, copy, protocol, observation, writer, maxRetries, deadline);
             return sendNative(view, call, maxRetries == 0 ? upload : copy.capture(upload), 0, null);
         });
@@ -116,6 +120,10 @@ final class AiPassthroughExecutor {
             return Objects.nonNull(previousResponse) ? call.write(previousResponse) : Mono.error(nativeDeadlineExceeded());
         }
         Mono<AiUpstreamResponse> prepared = aiProxyTransport.prepareStreaming(call.request(), upload);
+        // The attempt is admitted against the shared request deadline, so the remaining
+        // budget at this moment belongs to this attempt and is published before the
+        // attempt starts.
+        call.observation().admissionRemaining(AiExecutionState.RequestDeadline.budgetMillis(remaining));
         AiRequestObservation.Attempt attempt = call.startAttempt(retries);
         // The span and the shared attempt end together, including response writer completion.
         AiAttemptTracer.Trace trace = tracer.start(new AiAttemptIdentity(call.observation().getContext(), attempt.number(),

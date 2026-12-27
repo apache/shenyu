@@ -368,6 +368,24 @@ public final class MatchDataCache {
     }
     
     /**
+     * Capacity and lifetime for a derived-match cache entry.
+     * @param initialCapacity initial capacity
+     * @param maximumSize maximum size
+     * @param ttl lifetime in milliseconds
+     */
+    public record MatchCacheSettings(int initialCapacity, long maximumSize, long ttl) {
+    }
+
+    /**
+     * Candidate lists captured before rule matching.
+     * @param selectorId selected selector id
+     * @param selectors selector candidates captured before matching
+     * @param rules rule candidates captured before matching
+     */
+    public record RuleMatchCandidates(String selectorId, List<SelectorData> selectors, List<RuleData> rules) {
+    }
+
+    /**
      * Isolated match cache for already-frozen values. This API never freezes on the request path.
      */
     public static final class ReadOnly {
@@ -418,15 +436,13 @@ public final class MatchDataCache {
          * @param path request path
          * @param data frozen result, including a negative sentinel
          * @param selectors candidate list captured before matching
-         * @param initialCapacity initial capacity
-         * @param maximumSize maximum size
-         * @param ttl lifetime in milliseconds
+         * @param settings capacity and lifetime for the entry
          */
         public void cacheSelectorData(final String path, final SelectorData data, final List<SelectorData> selectors,
-                                      final int initialCapacity, final long maximumSize, final long ttl) {
+                                      final MatchCacheSettings settings) {
             synchronized (BaseDataCache.publishedMonitor()) {
                 if (BaseDataCache.getInstance().readOnly().obtainSelectorData(data.getPluginName()) == selectors) {
-                    cacheSelectorData(path, data, initialCapacity, maximumSize, ttl);
+                    cacheSelectorData(path, data, settings.initialCapacity(), settings.maximumSize(), settings.ttl());
                 }
             }
         }
@@ -453,20 +469,16 @@ public final class MatchDataCache {
          * The selector id is required even for a negative rule sentinel.
          * @param path request path
          * @param data frozen result, including a negative sentinel
-         * @param selectors selector list captured before matching
-         * @param selectorId matched selector id
-         * @param rules rule list captured before matching
-         * @param initialCapacity initial capacity
-         * @param maximumSize maximum size
-         * @param ttl lifetime in milliseconds
+         * @param candidates candidate lists and selected selector id captured before matching
+         * @param settings capacity and lifetime for the entry
          */
-        public void cacheRuleData(final String path, final RuleData data, final List<SelectorData> selectors,
-                                  final String selectorId, final List<RuleData> rules,
-                                  final int initialCapacity, final long maximumSize, final long ttl) {
+        public void cacheRuleData(final String path, final RuleData data, final RuleMatchCandidates candidates,
+                                  final MatchCacheSettings settings) {
             synchronized (BaseDataCache.publishedMonitor()) {
                 BaseDataCache.ReadOnly base = BaseDataCache.getInstance().readOnly();
-                if (base.obtainSelectorData(data.getPluginName()) == selectors && base.obtainRuleData(selectorId) == rules) {
-                    cacheRuleData(path, data, initialCapacity, maximumSize, ttl);
+                if (base.obtainSelectorData(data.getPluginName()) == candidates.selectors()
+                        && base.obtainRuleData(candidates.selectorId()) == candidates.rules()) {
+                    cacheRuleData(path, data, settings.initialCapacity(), settings.maximumSize(), settings.ttl());
                 }
             }
         }

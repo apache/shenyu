@@ -462,6 +462,39 @@ public final class HttpClientRegisterRepositoryFencingTest {
     }
 
     @Test
+    public void fencedHeartbeatLeavesTheCallerDtoUnchanged() throws IOException {
+        final Timer timer = mock(Timer.class);
+        final OkHttpTools http = mock(OkHttpTools.class);
+        setupLogin(http);
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + RegistrationFencingProtocol.ACQUIRE_PATH), anyString(), any(Headers.class)))
+                .thenReturn(acquireJson());
+        when(http.postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), anyString(), any(Headers.class))).thenReturn(okJson());
+
+        try (MockedStatic<WheelTimerFactory> timers = mockStatic(WheelTimerFactory.class);
+             MockedStatic<OkHttpTools> clients = mockStatic(OkHttpTools.class);
+             MockedStatic<RuntimeUtils> runtime = mockStatic(RuntimeUtils.class)) {
+            timers.when(WheelTimerFactory::getSharedTimer).thenReturn(timer);
+            clients.when(OkHttpTools::getInstance).thenReturn(http);
+            runtime.when(() -> RuntimeUtils.listenByOther(anyInt())).thenReturn(false);
+            final HttpClientRegisterRepository repository = new HttpClientRegisterRepository(config(
+                    DOMAIN_A + "|target-a|" + SERVER_A + "|||127.0.0.1|18080|http|ns-1|demo"));
+            final URIRegisterDTO dto = uri();
+            dto.setEventType(EventType.REGISTER);
+
+            repository.sendHeartbeat(dto);
+
+            ArgumentCaptor<String> bodies = ArgumentCaptor.forClass(String.class);
+            verify(http).postWithUnauthorizedCheck(eq(SERVER_A + mutatePath()), bodies.capture(), any(Headers.class));
+            assertMutation(bodies.getValue(), RegistrationFencingProtocol.HEARTBEAT, "1");
+            Map<?, ?> payload = (Map<?, ?>) GsonUtils.getInstance().convertToMap(bodies.getValue()).get("payload");
+            assertTrue(payload.containsKey("instanceInfo"), "the heartbeat must still report the instance info");
+            // a registration retry of this DTO must still go out as a registration
+            assertEquals(EventType.REGISTER, dto.getEventType());
+            org.junit.jupiter.api.Assertions.assertNull(dto.getInstanceInfo());
+        }
+    }
+
+    @Test
     public void pendingOperationKeepsAnImmutablePayloadAcrossRetry() throws IOException {
         final Timer timer = mock(Timer.class);
         final OkHttpTools http = mock(OkHttpTools.class);

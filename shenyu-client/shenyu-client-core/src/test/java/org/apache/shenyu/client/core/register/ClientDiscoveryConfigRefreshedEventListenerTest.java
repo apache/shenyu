@@ -40,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -110,6 +111,22 @@ public final class ClientDiscoveryConfigRefreshedEventListenerTest {
         assertEquals("ns1", dtos.get(0).getNamespaceId());
         assertEquals("ns2", dtos.get(1).getNamespaceId());
         assertEquals("ns3", dtos.get(2).getNamespaceId());
+    }
+
+    @Test
+    public void testRefreshRetriesFailedNamespaceWithoutReplayingSuccessfulOnes() {
+        ClientDiscoveryConfigRefreshedEventListener listener = newListener("ns1;ns2;ns3");
+        ContextRefreshedEvent event = new ContextRefreshedEvent(applicationContext);
+        doNothing().doThrow(new ShenyuException("retry")).doNothing().when(httpClientRegisterRepository).doPersistDiscoveryConfig(any());
+
+        assertThrows(ShenyuException.class, () -> listener.onApplicationEvent(event));
+        listener.onApplicationEvent(event);
+        listener.onApplicationEvent(event);
+
+        ArgumentCaptor<DiscoveryConfigRegisterDTO> captor = ArgumentCaptor.forClass(DiscoveryConfigRegisterDTO.class);
+        verify(httpClientRegisterRepository, times(4)).doPersistDiscoveryConfig(captor.capture());
+        assertEquals(Arrays.asList("ns1", "ns2", "ns2", "ns3"),
+                captor.getAllValues().stream().map(DiscoveryConfigRegisterDTO::getNamespaceId).toList());
     }
 
     @Test

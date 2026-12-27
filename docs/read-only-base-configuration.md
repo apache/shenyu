@@ -46,9 +46,14 @@ symmetric equals/hashCode behavior. Every supported setter, including base and
 fluent RuleData overrides, rejects changes on a frozen snapshot. `frozen()` is a
 non-bean accessor; the internal transient flag is not a wire configuration field.
 Gson/Jackson round trips produce ordinary mutable build DTOs. Unknown subclasses
-are not silently projected or treated as immutable: snapshot creation rejects
-unsupported concrete classes. Extensions publishing custom DTO subclasses must
-explicitly map their configuration to the standard DTO contract.
+are not silently projected or treated as immutable: `DtoSnapshots.freeze(...)`
+rejects unsupported concrete classes. `BaseDataCache` treats a custom concrete
+`PluginData`, `SelectorData` or `RuleData` subclass as legacy-only: the existing
+legacy publication path accepts it unchanged, while the read-only channel does
+not publish the subclass instance. A standard DTO whose nested condition lists
+contain an unsupported subclass is rejected without changing either channel.
+Extensions that want the read-only contract must publish standard DTOs after
+mapping any subclass-specific state.
 
 Writers serialize the paired legacy/published updates so concurrent publication
 calls cannot leave the two channels in opposite update orders. This is a local

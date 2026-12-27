@@ -693,6 +693,22 @@ public final class HttpLongPollingDataChangedListenerTest {
         clearAllGroupsInCache(DEFAULT_NAMESPACE);
     }
 
+    @Test
+    public void testUnappliedRuleVersionRequestsOnlyRulesUntilAcknowledged() throws Exception {
+        final String namespace = "rule-recovery";
+        populateAllGroupsInCache(namespace, "sameMd5");
+        try {
+            setAllGroupParamsForNamespace(httpServletRequest, namespace);
+            httpServletRequest.setParameter(ConfigGroupEnum.RULE.name(), "0,0");
+            assertEquals(List.of(ConfigGroupEnum.RULE), invokeCompareChangedGroup(httpServletRequest));
+
+            httpServletRequest.setParameter(ConfigGroupEnum.RULE.name(), "sameMd5,1000");
+            assertTrue(invokeCompareChangedGroup(httpServletRequest).isEmpty());
+        } finally {
+            clearAllGroupsInCache(namespace);
+        }
+    }
+
     /**
      * test doLongPolling with custom namespaceId parameter.
      */

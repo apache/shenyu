@@ -213,4 +213,14 @@ public class FormDataOperatorTest {
         StepVerifier.create(formDataOperator.apply(formExchange, this.chain, rule)).verifyComplete();
         return body.get();
     }
+
+    @Test
+    public void testRenameOfMissingFormKeyLeavesBody() {
+        ServerWebExchange formExchange = MockServerWebExchange.from(MockServerHttpRequest.post("/form")
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED).body("age=18"));
+        ParamMappingRuleHandle rule = new ParamMappingRuleHandle();
+        rule.setReplaceParameterKeys(paramMappingRuleHandle.getReplaceParameterKeys());
+
+        assertEquals("age=18", applyAndReadBody(formExchange, rule));
+    }
 }

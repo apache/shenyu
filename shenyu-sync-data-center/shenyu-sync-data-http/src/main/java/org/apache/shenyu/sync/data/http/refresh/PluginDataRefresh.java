@@ -28,7 +28,10 @@ import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 
 /**
  * The type Plugin data refresh.
@@ -41,6 +44,8 @@ public class PluginDataRefresh extends AbstractDataRefresh<PluginData> {
     private static final Logger LOG = LoggerFactory.getLogger(PluginDataRefresh.class);
 
     private final PluginDataSubscriber pluginDataSubscriber;
+
+    private final Set<String> rejected = new HashSet<>();
 
     public PluginDataRefresh(final PluginDataSubscriber pluginDataSubscriber) {
         this.pluginDataSubscriber = pluginDataSubscriber;
@@ -67,6 +72,34 @@ public class PluginDataRefresh extends AbstractDataRefresh<PluginData> {
         return GROUP_CACHE.get(ConfigGroupEnum.PLUGIN);
     }
 
+    synchronized boolean refresh(final JsonObject groups, final String namespaceId) {
+        if (Objects.isNull(namespaceId)) {
+            return refresh(groups);
+        }
+        JsonObject group = convert(groups);
+        if (Objects.isNull(group)) {
+            return false;
+        }
+        ConfigData<PluginData> desired = fromJson(group);
+        PluginDataSubscriber.verifyPluginNamespaces(namespaceId, desired.getData());
+        boolean changed = updateCacheIfNeed(desired);
+        if (!changed && (rejected.isEmpty() || !Objects.equals(desired.getMd5(), cacheConfigData().getMd5()))) {
+            return false;
+        }
+        if (changed) {
+            rejected.clear();
+            pluginDataSubscriber.preparePluginRefresh(namespaceId, desired.getData());
+        }
+        if (Objects.nonNull(desired.getData())) {
+            desired.getData().forEach(row -> {
+                if (changed || rejected.contains(row.getName())) {
+                    apply(row);
+                }
+            });
+        }
+        return true;
+    }
+
     @Override
     protected void refresh(final List<PluginData> data) {
         pluginDataSubscriber.refreshPluginDataAll();
@@ -76,4 +109,14 @@ public class PluginDataRefresh extends AbstractDataRefresh<PluginData> {
         }
         data.forEach(pluginDataSubscriber::onSubscribe);
     }
+
+    private void apply(final PluginData row) {
+        if (pluginDataSubscriber.trySubscribePlugin(row)) {
+            rejected.remove(row.getName());
+        } else {
+            // Poll using the last received digest: only another PLUGIN delivery retries this row.
+            rejected.add(row.getName());
+        }
+    }
+
 }

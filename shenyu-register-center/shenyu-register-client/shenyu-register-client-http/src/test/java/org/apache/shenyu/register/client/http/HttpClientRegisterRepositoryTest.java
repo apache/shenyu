@@ -506,6 +506,47 @@ public final class HttpClientRegisterRepositoryTest {
     }
 
     @Test
+    public void heartbeatShouldNotTurnPendingRegistrationRetryIntoHeartbeat() throws IOException {
+        final Timer timer = mock(Timer.class);
+        final URIRegisterDTO uri = URIRegisterDTO.builder().appName("demo").rpcType("http")
+                .host("127.0.0.1").port(18080).eventType(EventType.REGISTER).build();
+        try (MockedStatic<WheelTimerFactory> timers = mockStatic(WheelTimerFactory.class);
+                MockedStatic<RegisterUtils> registerUtils = mockStatic(RegisterUtils.class);
+                MockedStatic<RuntimeUtils> runtimeUtils = mockStatic(RuntimeUtils.class)) {
+            timers.when(WheelTimerFactory::getSharedTimer).thenReturn(timer);
+            runtimeUtils.when(() -> RuntimeUtils.listenByOther(anyInt())).thenReturn(false);
+            registerUtils.when(() -> RegisterUtils.doLogin(anyString(), anyString(), anyString())).thenReturn(Optional.of(TOKEN));
+            // Admin is unreachable for the first registration and the first heartbeat, then reachable again
+            registerUtils.when(() -> RegisterUtils.doRegister(anyString(), anyString(), anyString(), anyString()))
+                    .thenThrow(new IOException("admin unavailable"))
+                    .thenAnswer(invocation -> null);
+            registerUtils.when(() -> RegisterUtils.doHeartBeat(anyString(), anyString(), anyString(), anyString()))
+                    .thenThrow(new IOException("admin unavailable"));
+            final HttpClientRegisterRepository actual = new HttpClientRegisterRepository(config(FIRST_SERVER));
+
+            actual.persistURI(uri);
+            assertThrows(RuntimeException.class, () -> actual.sendHeartbeat(uri));
+            final ArgumentCaptor<TimerTask> scheduled = ArgumentCaptor.forClass(TimerTask.class);
+            verify(timer).add(scheduled.capture());
+            final TaskEntity entity = mock(TaskEntity.class);
+            when(entity.getTimer()).thenReturn(timer);
+            when(entity.getTimerTask()).thenReturn(scheduled.getValue());
+            scheduled.getValue().run(entity);
+
+            final ArgumentCaptor<String> heartbeats = ArgumentCaptor.forClass(String.class);
+            registerUtils.verify(() -> RegisterUtils.doHeartBeat(heartbeats.capture(), eq(FIRST_SERVER + Constants.URI_PATH),
+                    eq(Constants.HEARTBEAT), eq(TOKEN)));
+            assertEquals(EventType.HEARTBEAT, GsonUtils.getInstance().fromJson(heartbeats.getValue(), URIRegisterDTO.class).getEventType());
+            final ArgumentCaptor<String> registrations = ArgumentCaptor.forClass(String.class);
+            registerUtils.verify(() -> RegisterUtils.doRegister(registrations.capture(), eq(FIRST_SERVER + Constants.URI_PATH),
+                    eq(Constants.URI), eq(TOKEN)), times(2));
+            final URIRegisterDTO retried = GsonUtils.getInstance().fromJson(registrations.getAllValues().get(1), URIRegisterDTO.class);
+            assertEquals(EventType.REGISTER, retried.getEventType(), "the failback retry must still be a registration");
+            assertTrue(failureMap(actual).isEmpty());
+        }
+    }
+
+    @Test
     public void responseUnregisterFailureShouldKeepAnyServerSuccessPolicy() throws IOException {
         final Timer timer = mock(Timer.class);
         final OkHttpTools http = mock(OkHttpTools.class);

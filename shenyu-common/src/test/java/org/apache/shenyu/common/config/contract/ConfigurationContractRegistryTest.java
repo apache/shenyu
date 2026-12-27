@@ -20,6 +20,7 @@ package org.apache.shenyu.common.config.contract;
 import org.apache.shenyu.common.dto.AgentGatewayAggregationConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -44,9 +45,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ConfigurationContractRegistryTest {
 
     @Test
-    void absentEnumerationIsOptional() {
+    void validationExceptionMessageStaysBoundedWithoutViolations() {
+        ConfigurationValidation absent = new ConfigurationValidation("divide", ConfigurationScope.RULE, "1",
+                ConfigurationValidation.Status.VALID, List.of());
+        ConfigurationValidationException error = new ConfigurationValidationException(absent);
+        assertEquals("Invalid configuration: divide RULE VALID without violations", error.getMessage());
+        assertEquals(absent, error.validation());
+        assertTrue(new ConfigurationValidationException(null).getMessage().startsWith("Invalid configuration:"));
+    }
+
+    @Test
+    void absentEnumerationIsOptionalInBothFieldConstructors() {
         ConfigurationContract.Field shortForm = new ConfigurationContract.Field(STRING, false, false, null, null, false, null, null, null);
+        ConfigurationContract.Field fullForm = new ConfigurationContract.Field(STRING, false, false, null, null, false, null, null, null, null);
         assertEquals(List.of(), shortForm.values());
+        assertEquals(List.of(), fullForm.values());
         assertThrows(UnsupportedOperationException.class, () -> shortForm.values().add("changed"));
     }
 
@@ -181,6 +194,14 @@ class ConfigurationContractRegistryTest {
         assertEquals(ConfigurationValidation.Status.INVALID, result.status());
         assertEquals(code, result.violations().get(0).code());
         assertFalse(result.toString().contains("SECRET"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"\"legacy-2025-06-18\",VALID", "\"native-2026-07-28\",VALID", "null,INVALID", "\" \",INVALID", "\"unknown\",INVALID", "1,INVALID"})
+    void validatesUpstreamProfileBeforePersistence(final String profile, final ConfigurationValidation.Status expected) {
+        String source = "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[{\"name\":\"orders\",\"endpoint\":\"http://127.0.0.1:9195/mcp\","
+                + "\"credentialRef\":\"orders\",\"credentialVersion\":\"v1\",\"protocolProfile\":" + profile + "}]}}";
+        assertEquals(expected, ConfigurationContractRegistry.shared().validate("agentGateway", ConfigurationScope.PLUGIN, "1", source).status());
     }
 
     private ConfigurationContractProvider provider(final ConfigurationScope scope) {

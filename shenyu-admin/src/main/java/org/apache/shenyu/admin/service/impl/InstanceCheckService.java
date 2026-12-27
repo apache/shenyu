@@ -31,6 +31,8 @@ import org.apache.shenyu.admin.utils.InstanceInfoUtils;
 import org.apache.shenyu.common.concurrent.ShenyuThreadFactory;
 import org.apache.shenyu.common.constant.InstanceTypeConstants;
 import org.apache.shenyu.common.enums.InstanceStatusEnum;
+import org.apache.shenyu.common.enums.ReadinessStatusEnum;
+import org.apache.shenyu.common.telemetry.ReadinessTelemetryProvider;
 import org.apache.shenyu.register.common.dto.InstanceBeatInfoDTO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -58,11 +60,18 @@ import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_
 
 /**
  * This is the client check service.
+ *
+ * <p>Readiness telemetry ({@code bootId}, {@code readinessStatus}, {@code reasonCode},
+ * {@code observationTime}, and {@code lastObservationAge}) is currently held per-Admin-node
+ * in memory (not persisted to the database) and defaults {@code readinessStatus} to
+ * {@link ReadinessStatusEnum#UNKNOWN} when omitted.
  */
 @Component
 public class InstanceCheckService {
 
     private static final int MAX_HISTORY_SIZE = 20;
+
+    private static final int MAX_RETIRED_BOOT_IDS = 4;
 
     private static final long DB_CLEANUP_INTERVAL_MS = TimeUnit.HOURS.toMillis(1);
 
@@ -89,6 +98,8 @@ public class InstanceCheckService {
     private final InstanceRetentionProperties instanceRetentionProperties;
 
     private final Map<Integer, Deque<Long>> stateHistoryMap;
+
+    private final Map<String, Deque<String>> retiredBootIds;
 
     private final ReentrantLock syncLock = new ReentrantLock();
 
@@ -118,6 +129,7 @@ public class InstanceCheckService {
         this.registrationFencingGuard = registrationFencingGuard;
         this.instanceRetentionProperties = instanceRetentionProperties;
         this.stateHistoryMap = new ConcurrentHashMap<>();
+        this.retiredBootIds = new ConcurrentHashMap<>();
         this.namespaceStateHistoryMap = new HashMap<>();
     }
 
@@ -215,23 +227,110 @@ public class InstanceCheckService {
         instanceHealthBeatInfo.compute(instanceKey, (key, existing) -> {
             long heartbeatTime = clock.millis();
             if (Objects.nonNull(existing)) {
+                if (isRetiredBootSession(existing, instanceBeatInfoDTO, key)
+                        && heartbeatTime - existing.getLastHeartBeatTime() <= instanceHeartBeatTimeOut) {
+                    // A delayed heartbeat of a replaced process must not keep the active session
+                    // alive or overwrite its instance data while the active session is healthy.
+                    LOG.warn("ignored heartbeat from retired boot session for instance: {}, bootId: {}, active bootId: {}",
+                            key, instanceBeatInfoDTO.getBootId(), existing.getBootId());
+                    return existing;
+                }
                 existing.setLastHeartBeatTime(heartbeatTime);
+                if (!isStaleOrOutOfOrder(existing, instanceBeatInfoDTO, key)) {
+                    updateInstanceReadinessTelemetry(existing, instanceBeatInfoDTO, heartbeatTime);
+                }
                 if (StringUtils.isNotBlank(instanceBeatInfoDTO.getInstanceInfo())) {
                     existing.setInstanceInfo(InstanceInfoUtils.normalize(instanceBeatInfoDTO.getInstanceInfo()));
                 }
                 return existing;
             }
-            InstanceInfoVO instance = new InstanceInfoVO();
-            instance.setInstanceIp(instanceBeatInfoDTO.getInstanceIp());
-            instance.setInstanceState(InstanceStatusEnum.ONLINE.getCode());
-            instance.setInstanceInfo(InstanceInfoUtils.normalize(instanceBeatInfoDTO.getInstanceInfo()));
-            instance.setInstanceType(instanceBeatInfoDTO.getInstanceType());
-            instance.setLastHeartBeatTime(heartbeatTime);
-            instance.setInstancePort(instanceBeatInfoDTO.getInstancePort());
-            instance.setNamespaceId(instanceBeatInfoDTO.getNamespaceId());
-            return instance;
+            return createNewInstanceInfoVO(instanceBeatInfoDTO, heartbeatTime);
         });
         return true;
+    }
+
+    private boolean isRetiredBootSession(final InstanceInfoVO current, final InstanceBeatInfoDTO incoming, final String instanceKey) {
+        String currentBootId = current.getBootId();
+        String incomingBootId = incoming.getBootId();
+        if (StringUtils.isBlank(currentBootId) || StringUtils.isBlank(incomingBootId)
+                || Objects.equals(currentBootId, incomingBootId)) {
+            return false;
+        }
+        Deque<String> retired = retiredBootIds.get(instanceKey);
+        return Objects.nonNull(retired) && retired.contains(incomingBootId);
+    }
+
+    private boolean isStaleOrOutOfOrder(final InstanceInfoVO current, final InstanceBeatInfoDTO incoming, final String instanceKey) {
+        String currentBootId = current.getBootId();
+        String incomingBootId = incoming.getBootId();
+        Long currentObsTime = current.getObservationTime();
+        Long incomingObsTime = incoming.getObservationTime();
+
+        if (StringUtils.isBlank(currentBootId) || StringUtils.isBlank(incomingBootId)) {
+            if (StringUtils.isNotBlank(incomingBootId)) {
+                current.setBootId(incomingBootId);
+            }
+            return false;
+        }
+
+        if (!Objects.equals(incomingBootId, currentBootId)) {
+            Deque<String> retired = retiredBootIds.computeIfAbsent(instanceKey, key -> new ArrayDeque<>());
+            if (retired.remove(incomingBootId)) {
+                // The active session has missed the heartbeat timeout, so the retired session may
+                // take over again; for example after an Admin restart saw a late older boot first.
+                LOG.info("reactivated retired boot session for instance: {}, old bootId: {}, new bootId: {}",
+                        instanceKey, currentBootId, incomingBootId);
+            } else {
+                LOG.info("detected process restart for instance: {}, old bootId: {}, new bootId: {}",
+                        instanceKey, currentBootId, incomingBootId);
+            }
+            retired.remove(currentBootId);
+            retired.addFirst(currentBootId);
+            while (retired.size() > MAX_RETIRED_BOOT_IDS) {
+                retired.removeLast();
+            }
+            current.setBootId(incomingBootId);
+            current.setInstanceState(InstanceStatusEnum.ONLINE.getCode());
+            return false;
+        }
+
+        if (Objects.nonNull(currentObsTime) && Objects.nonNull(incomingObsTime) && incomingObsTime < currentObsTime) {
+            LOG.warn("ignored out-of-order heartbeat for bootId: {}, observationTime: {}, latest recorded observationTime: {}",
+                    incomingBootId, incomingObsTime, currentObsTime);
+            return true;
+        }
+        return false;
+    }
+
+    private void updateInstanceReadinessTelemetry(final InstanceInfoVO vo, final InstanceBeatInfoDTO beatInfo, final long currentTime) {
+        Long incomingObsTime = beatInfo.getObservationTime();
+        vo.setObservationTime(incomingObsTime);
+        vo.setLastObservationAge(Objects.nonNull(incomingObsTime) ? Math.max(0L, currentTime - incomingObsTime) : null);
+        vo.setReadinessStatus(StringUtils.defaultIfBlank(beatInfo.getReadinessStatus(), ReadinessStatusEnum.UNKNOWN.getName()));
+        vo.setReasonCode(boundReasonCode(beatInfo.getReasonCode()));
+    }
+
+    private String boundReasonCode(final String reasonCode) {
+        if (Objects.isNull(reasonCode)) {
+            return null;
+        }
+        return reasonCode.length() > ReadinessTelemetryProvider.MAX_REASON_CODE_LENGTH
+                ? reasonCode.substring(0, ReadinessTelemetryProvider.MAX_REASON_CODE_LENGTH)
+                : reasonCode;
+    }
+
+    private InstanceInfoVO createNewInstanceInfoVO(final InstanceBeatInfoDTO beatInfo, final long currentTime) {
+        InstanceInfoVO instanceInfoVO = new InstanceInfoVO();
+        instanceInfoVO.setInstanceIp(beatInfo.getInstanceIp());
+        instanceInfoVO.setInstanceState(InstanceStatusEnum.ONLINE.getCode());
+        instanceInfoVO.setInstanceInfo(InstanceInfoUtils.normalize(beatInfo.getInstanceInfo()));
+        instanceInfoVO.setInstanceType(beatInfo.getInstanceType());
+        instanceInfoVO.setLastHeartBeatTime(currentTime);
+        instanceInfoVO.setInstancePort(beatInfo.getInstancePort());
+        instanceInfoVO.setNamespaceId(beatInfo.getNamespaceId());
+        instanceInfoVO.setBootId(beatInfo.getBootId());
+        updateInstanceReadinessTelemetry(instanceInfoVO, beatInfo, currentTime);
+        return instanceInfoVO;
     }
 
     private boolean isBlankIdentity(final InstanceBeatInfoDTO instanceBeatInfoDTO) {
@@ -274,6 +373,9 @@ public class InstanceCheckService {
                     instance.setInstanceState(InstanceStatusEnum.DELETED.getCode());
                 }
             }
+            if (Objects.nonNull(instance.getObservationTime())) {
+                instance.setLastObservationAge(Math.max(0L, currentTime - instance.getObservationTime()));
+            }
         });
         // sample the aggregated state once per scheduled cycle, after all instances are updated
         collectStateData();
@@ -313,6 +415,7 @@ public class InstanceCheckService {
             });
             if (purged.get()) {
                 purgedCount++;
+                retiredBootIds.remove(instanceKey);
                 LOG.info("[instanceHealthInfo]namespace:{},type:{},Ip:{},Port:{} purged after retention ttl!",
                         instance.getNamespaceId(), instance.getInstanceType(), instance.getInstanceIp(), instance.getInstancePort());
             }
@@ -394,6 +497,11 @@ public class InstanceCheckService {
         copy.setDateCreated(vo.getDateCreated());
         copy.setDateUpdated(vo.getDateUpdated());
         copy.setLastHeartBeatTime(vo.getLastHeartBeatTime());
+        copy.setBootId(vo.getBootId());
+        copy.setReadinessStatus(vo.getReadinessStatus());
+        copy.setReasonCode(vo.getReasonCode());
+        copy.setObservationTime(vo.getObservationTime());
+        copy.setLastObservationAge(vo.getLastObservationAge());
         return copy;
     }
 

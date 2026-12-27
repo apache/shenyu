@@ -24,19 +24,29 @@ import org.apache.shenyu.admin.model.entity.NamespaceUserRelDO;
 import org.apache.shenyu.admin.model.event.namespace.NamespaceCreatedEvent;
 import org.apache.shenyu.admin.service.impl.MachineMembershipCache;
 import org.apache.shenyu.admin.service.impl.NamespaceUserServiceImpl;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** Tests for {@link NamespaceUserServiceImpl}. */
@@ -51,6 +61,13 @@ public final class NamespaceUserServiceImplTest {
     @InjectMocks
     private NamespaceUserServiceImpl service;
 
+    @AfterEach
+    public void clearTransactionSynchronization() {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
     @Test
     public void testCreateAndList() {
         when(mapper.selectByNamespaceIdAndUserId("n", "u")).thenReturn(null);
@@ -61,6 +78,20 @@ public final class NamespaceUserServiceImplTest {
         when(mapper.selectListByUserId("empty")).thenReturn(null);
         assertEquals(Collections.emptyList(), service.listNamespaceIdByUserId("empty"));
         verify(mapper).insertSelective(any(NamespaceUserRelDO.class));
+        verify(machineMembershipCache).evict("u");
+    }
+
+    @Test
+    public void testCreateEvictsOnlyAfterCommit() {
+        when(mapper.selectByNamespaceIdAndUserId("n", "u")).thenReturn(null);
+        TransactionSynchronizationManager.initSynchronization();
+
+        service.create("n", "u");
+        verify(mapper).insertSelective(any(NamespaceUserRelDO.class));
+        verify(machineMembershipCache, never()).evict(anyString());
+
+        TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+        verify(machineMembershipCache, times(1)).evict("u");
     }
 
     @Test
@@ -71,5 +102,56 @@ public final class NamespaceUserServiceImplTest {
         when(mapper.selectByNamespaceIdAndUserId("n2", "u2")).thenReturn(null);
         service.onNamespaceCreated(new NamespaceCreatedEvent(namespace, "u2"));
         verify(mapper).selectByNamespaceIdAndUserId("n2", "u2");
+    }
+
+    @Test
+    public void testDeleteByNamespaceIdsDeletesAndEvictsAffectedUsersOnce() {
+        List<String> namespaceIds = Arrays.asList("ns-1", "ns-2");
+        when(mapper.selectListByNamespaceId("ns-1")).thenReturn(Arrays.asList(
+                NamespaceUserRelDO.builder().namespaceId("ns-1").userId("u1").build(),
+                NamespaceUserRelDO.builder().namespaceId("ns-1").userId("u2").build()));
+        when(mapper.selectListByNamespaceId("ns-2")).thenReturn(Collections.singletonList(
+                NamespaceUserRelDO.builder().namespaceId("ns-2").userId("u1").build()));
+
+        service.deleteByNamespaceIds(namespaceIds);
+
+        verify(mapper, times(1)).deleteByNamespaceIdList(namespaceIds);
+        verify(machineMembershipCache, times(1)).evict("u1");
+        verify(machineMembershipCache, times(1)).evict("u2");
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    public void testDeleteByNamespaceIdsIgnoresNullAndEmptyInput(final List<String> namespaceIds) {
+        service.deleteByNamespaceIds(namespaceIds);
+
+        verifyNoInteractions(mapper, machineMembershipCache);
+    }
+
+    @Test
+    public void testDeleteByNamespaceIdsEvictsOnlyAfterCommit() {
+        when(mapper.selectListByNamespaceId("ns-1")).thenReturn(Collections.singletonList(
+                NamespaceUserRelDO.builder().namespaceId("ns-1").userId("u1").build()));
+        TransactionSynchronizationManager.initSynchronization();
+
+        service.deleteByNamespaceIds(Collections.singletonList("ns-1"));
+        verify(mapper).deleteByNamespaceIdList(Collections.singletonList("ns-1"));
+        verify(machineMembershipCache, never()).evict(anyString());
+
+        TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+        verify(machineMembershipCache, times(1)).evict("u1");
+    }
+
+    @Test
+    public void testDeleteByNamespaceIdsDoesNotEvictOnRollback() {
+        when(mapper.selectListByNamespaceId("ns-1")).thenReturn(Collections.singletonList(
+                NamespaceUserRelDO.builder().namespaceId("ns-1").userId("u1").build()));
+        TransactionSynchronizationManager.initSynchronization();
+
+        service.deleteByNamespaceIds(Collections.singletonList("ns-1"));
+
+        TransactionSynchronizationManager.getSynchronizations()
+                .forEach(sync -> sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+        verify(machineMembershipCache, never()).evict(anyString());
     }
 }

@@ -29,6 +29,7 @@ import org.apache.shenyu.plugin.agent.gateway.AgentTrafficContext;
 import org.apache.shenyu.common.metrics.AgentMcpCallObserver.Outcome;
 import org.apache.shenyu.common.metrics.AgentMcpCallObserver;
 import org.apache.shenyu.common.tracing.AgentTraceContext;
+import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpProgress;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpRemoteCatalog;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpDispatcher;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpExecutionContext;
@@ -147,6 +148,21 @@ class RequestScopedMcpClientTest {
                         fixture.requests.stream().filter(request -> "notifications/initialized".equals(request.get("method"))).count());
                 assertEquals(0, fixture.requests.stream().filter(request -> "not-forwarded".equals(request.get("token"))).count());
                 assertEquals(1, fixture.requests.stream().filter(request -> "expired".equals(request.get("token"))).count());
+            } finally {
+                client.closeGracefully().block(WAIT);
+            }
+        }
+    }
+
+    @Test
+    void refusesProgressBeforeDispatchOnLegacyBindings() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            RequestScopedMcpClient client = fixture.client();
+            try {
+                StepVerifier.create(client.callRaw(new McpSchema.CallToolRequest("lookup", Map.of()))
+                                .contextWrite(context -> context.put(AgentMcpProgress.class, org.mockito.Mockito.mock(AgentMcpProgress.class))))
+                        .expectError(AgentMcpProgress.UnsupportedProfileException.class).verify(WAIT);
+                assertTrue(fixture.requests.isEmpty());
             } finally {
                 client.closeGracefully().block(WAIT);
             }
@@ -439,7 +455,7 @@ class RequestScopedMcpClientTest {
         };
         Hooks.onErrorDropped(dropped::add);
         try {
-            Disposable subscription = RequestScopedMcpClient.requestSignal(future).subscribe();
+            Disposable subscription = RequestScopedMcpClient.requestSignal(new ApacheRemoteMcpTransport.AsyncRequestHandle<>(future)).subscribe();
             subscription.dispose();
             assertTrue(cancelled.get());
             future.completeExceptionally(new CompletionException(new HttpConnectTimeoutException("Controlled late failure")));
@@ -452,7 +468,7 @@ class RequestScopedMcpClientTest {
     @Test
     void activeConnectFailureStillReachesSubscriber() {
         CompletableFuture<String> future = new CompletableFuture<>();
-        Mono<String> signal = RequestScopedMcpClient.requestSignal(future);
+        Mono<String> signal = RequestScopedMcpClient.requestSignal(new ApacheRemoteMcpTransport.AsyncRequestHandle<>(future));
         HttpConnectTimeoutException failure = new HttpConnectTimeoutException("Controlled active failure");
         future.completeExceptionally(new CompletionException(failure));
         StepVerifier.create(signal).expectErrorSatisfies(error -> assertSame(failure, error)).verify(WAIT);
@@ -1118,6 +1134,10 @@ class RequestScopedMcpClientTest {
                         exchange.sendResponseHeaders(deleteStatus, -1);
                         return;
                     }
+                    if (!"POST".equals(exchange.getRequestMethod())) {
+                        exchange.sendResponseHeaders(405, -1);
+                        return;
+                    }
                     ObjectNode request = (ObjectNode) json.readTree(exchange.getRequestBody());
                     String method = request.path("method").textValue();
                     String token = request.path("params").path("arguments").path("token").asText();
@@ -1225,14 +1245,14 @@ class RequestScopedMcpClientTest {
         private RequestScopedMcpClient client(final Consumer<Map<String, Object>> observer) {
             URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/mcp");
             RemoteServerBinding.Config target = new RemoteServerBinding.Config("orders", uri, "service/orders", "v1");
-            return new RequestScopedMcpClient(RemoteServerBinding.resolve(target, Set.of(uri),
+            return new RequestScopedMcpClient(RemoteServerBinding.resolve(target, RemoteTransportRouteSet.parse(Set.of(uri + "=")),
                     ignored -> new RemoteServerBinding.Credential(target, "fixed-test-token")), observer);
         }
 
         private RequestScopedMcpClient client(final Duration sessionIdleTtl) {
             URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/mcp");
             RemoteServerBinding.Config target = new RemoteServerBinding.Config("orders", uri, "service/orders", "v1");
-            return new RequestScopedMcpClient(RemoteServerBinding.resolve(target, Set.of(uri),
+            return new RequestScopedMcpClient(RemoteServerBinding.resolve(target, RemoteTransportRouteSet.parse(Set.of(uri + "=")),
                     ignored -> new RemoteServerBinding.Credential(target, "fixed-test-token")), ignored -> { }, null, sessionIdleTtl);
         }
 

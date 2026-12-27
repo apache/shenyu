@@ -20,6 +20,8 @@ package org.apache.shenyu.plugin.metrics.prometheus;
 import io.prometheus.client.Collector.MetricFamilySamples;
 import io.prometheus.client.CollectorRegistry;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
+import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics;
+import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics.Outcome;
 import org.apache.shenyu.plugin.metrics.constant.LabelNames;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,6 +29,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,9 +40,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public final class GatewayAutoscalingMetricsCollectorTest {
 
+    private static final String POOL_NAME = "shenyu-proxy";
+
     private CollectorRegistry registry;
 
     private GatewayAutoscalingMetricsCollector collector;
+
+    private HttpClientPoolAutoscalingMetrics httpPool;
 
     @BeforeEach
     public void setUp() {
@@ -50,6 +57,9 @@ public final class GatewayAutoscalingMetricsCollectorTest {
 
     @AfterEach
     public void tearDown() {
+        if (Objects.nonNull(httpPool)) {
+            httpPool.unregister();
+        }
         GatewayRuntimeMetrics.reset();
         registry.clear();
     }
@@ -65,7 +75,7 @@ public final class GatewayAutoscalingMetricsCollectorTest {
     }
 
     @Test
-    public void testExportsLiveRuntimeAndThreadPoolSamplesWithBoundedLabels() {
+    public void testExportsLiveRuntimeAndHttpPoolSamplesWithBoundedLabels() {
         GatewayRuntimeMetrics.incrementInFlightRequests();
         GatewayRuntimeMetrics.incrementSseStreams();
         GatewayRuntimeMetrics.incrementWebSocketStreams();
@@ -73,6 +83,11 @@ public final class GatewayAutoscalingMetricsCollectorTest {
         GatewayRuntimeMetrics.beginDraining();
         GatewayRuntimeMetrics.registerThreadPool(GatewayRuntimeMetrics.SHARED_POOL_NAME,
                 () -> 4L, () -> 32L, () -> 7L, () -> 2L);
+
+        httpPool = new HttpClientPoolAutoscalingMetrics(POOL_NAME, 128, 256);
+        httpPool.register();
+        httpPool.registerPoolMetrics("p1", () -> 1);
+        httpPool.recordOutcome(Outcome.REJECTED);
 
         assertEquals(1.0, registry.getSampleValue(LabelNames.GATEWAY_REQUESTS_INFLIGHT));
         assertEquals(1.0, registry.getSampleValue(LabelNames.GATEWAY_DRAINING));
@@ -90,10 +105,44 @@ public final class GatewayAutoscalingMetricsCollectorTest {
         assertEquals(2.0, registry.getSampleValue(LabelNames.GATEWAY_THREADPOOL_REJECTED_TOTAL,
                 new String[]{"pool"}, new String[]{"shared"}));
 
-        Set<List<String>> allowedLabels = Set.of(List.of(), List.of("protocol"), List.of("pool"));
+        assertEquals(1.0, registry.getSampleValue(LabelNames.HTTPCLIENT_POOL_PENDING_ACQUIRES,
+                new String[]{"pool"}, new String[]{POOL_NAME}));
+        assertEquals(128.0, registry.getSampleValue(LabelNames.HTTPCLIENT_POOL_MAX_CONNECTIONS,
+                new String[]{"pool"}, new String[]{POOL_NAME}));
+        assertEquals(256.0, registry.getSampleValue(LabelNames.HTTPCLIENT_POOL_MAX_PENDING_ACQUIRES,
+                new String[]{"pool"}, new String[]{POOL_NAME}));
+        assertEquals(1.0, registry.getSampleValue(LabelNames.HTTPCLIENT_POOL_ACQUIRE_TOTAL,
+                new String[]{"pool", "outcome"}, new String[]{POOL_NAME, "rejected"}));
+
+        Set<List<String>> allowedLabels = Set.of(
+                List.of(), List.of("protocol"), List.of("pool"), List.of("pool", "outcome"));
         registry.metricFamilySamples().asIterator().forEachRemaining(family ->
                 family.samples.forEach(sample -> assertTrue(allowedLabels.contains(sample.labelNames),
                         "Unexpected label set: " + sample.labelNames)));
+    }
+
+    @Test
+    public void testAggregatesSameNamedHttpPoolsIntoSingleSeries() {
+        HttpClientPoolAutoscalingMetrics first = new HttpClientPoolAutoscalingMetrics(POOL_NAME, 32, 64);
+        HttpClientPoolAutoscalingMetrics second = new HttpClientPoolAutoscalingMetrics(POOL_NAME, 16, 32);
+        first.register();
+        second.register();
+        try {
+            first.registerPoolMetrics("p1", () -> 2);
+            second.registerPoolMetrics("p2", () -> 3);
+            first.recordOutcome(Outcome.SUCCESS);
+            second.recordOutcome(Outcome.SUCCESS);
+
+            assertEquals(5.0, registry.getSampleValue(LabelNames.HTTPCLIENT_POOL_PENDING_ACQUIRES,
+                    new String[]{"pool"}, new String[]{POOL_NAME}));
+            assertEquals(48.0, registry.getSampleValue(LabelNames.HTTPCLIENT_POOL_MAX_CONNECTIONS,
+                    new String[]{"pool"}, new String[]{POOL_NAME}));
+            assertEquals(2.0, registry.getSampleValue(LabelNames.HTTPCLIENT_POOL_ACQUIRE_TOTAL,
+                    new String[]{"pool", "outcome"}, new String[]{POOL_NAME, "success"}));
+        } finally {
+            first.unregister();
+            second.unregister();
+        }
     }
 
     @Test
@@ -110,6 +159,10 @@ public final class GatewayAutoscalingMetricsCollectorTest {
                 LabelNames.GATEWAY_THREADPOOL_ACTIVE_THREADS,
                 LabelNames.GATEWAY_THREADPOOL_MAX_THREADS,
                 LabelNames.GATEWAY_THREADPOOL_QUEUE_SIZE,
-                "shenyu_gateway_threadpool_rejected"), familyNames);
+                "shenyu_gateway_threadpool_rejected",
+                LabelNames.HTTPCLIENT_POOL_PENDING_ACQUIRES,
+                LabelNames.HTTPCLIENT_POOL_MAX_CONNECTIONS,
+                LabelNames.HTTPCLIENT_POOL_MAX_PENDING_ACQUIRES,
+                "shenyu_httpclient_pool_acquire"), familyNames);
     }
 }

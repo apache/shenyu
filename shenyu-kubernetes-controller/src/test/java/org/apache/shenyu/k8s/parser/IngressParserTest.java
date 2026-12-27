@@ -200,6 +200,36 @@ public class IngressParserTest {
         assertEquals(SERVICE_NAME, defaultBackend.getLeft().getRight());
     }
 
+    @Test
+    public void testDispatchToDivideNextToARuleWhichNamesAHostOnly() {
+        // a rule may name a host without an http block. It has no path to strip, and the other rules are routed as before.
+        V1IngressRule hostOnlyRule = new V1IngressRuleBuilder().withHost("demo.example.com").build();
+        V1IngressRule prefixRule = new V1IngressRuleBuilder().withNewHttp().withPaths(new V1HTTPIngressPathBuilder()
+                        .withPath("/test")
+                        .withPathType("Prefix")
+                        .withNewBackend()
+                            .withNewService().withName(SERVICE_NAME).withNewPort().withNumber(9090).endPort().endService()
+                        .endBackend()
+                        .build())
+                .endHttp().build();
+        Map<String, String> annotations = new HashMap<>();
+        annotations.put(IngressConstants.K8S_INGRESS_CLASS_ANNOTATION_KEY, IngressConstants.SHENYU_INGRESS_CLASS);
+        annotations.put(IngressConstants.PLUGIN_CONTEXT_PATH_PATH, "/test");
+        V1Ingress ingress = new V1IngressBuilder()
+                .withNewMetadata().withName("host-only-ingress").withNamespace(NAMESPACE)
+                .withAnnotations(annotations).withLabels(new HashMap<>()).endMetadata()
+                .withNewSpec().withRules(hostOnlyRule, prefixRule).endSpec()
+                .withKind("Ingress")
+                .build();
+
+        List<ShenyuMemoryConfig> configs = ingressParser.parse(ingress, mock(CoreV1Api.class));
+
+        assertEquals(2, configs.size());
+        List<String> pluginNames = pluginNames(configs);
+        assertTrue(pluginNames.contains(PluginEnum.CONTEXT_PATH.getName()));
+        assertTrue(pluginNames.contains(PluginEnum.DIVIDE.getName()));
+    }
+
     private List<ShenyuMemoryConfig> parse(final Map<String, String> annotations, final String pathType) {
         Map<String, String> allAnnotations = new HashMap<>();
         allAnnotations.put(IngressConstants.K8S_INGRESS_CLASS_ANNOTATION_KEY, IngressConstants.SHENYU_INGRESS_CLASS);

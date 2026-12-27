@@ -38,6 +38,7 @@ import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.dto.ProxyApiKeyData;
 import org.apache.shenyu.common.dto.ProxySelectorData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -62,9 +63,12 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.EnumMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
@@ -115,9 +119,9 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
 
     private final HttpCacheRebuildCoordinator cacheRebuildCoordinator;
 
-    private long heartbeatIntervalMs;
+    private final Set<String> pendingAiProxyKeyWithPlugin = ConcurrentHashMap.newKeySet();
 
-    private final Map<String, String> lastNotifiedMd5 = new ConcurrentHashMap<>();
+    private long heartbeatIntervalMs;
 
     private final HttpSyncProperties httpSyncProperties;
 
@@ -185,6 +189,14 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
     }
 
     @Override
+    protected void refreshPluginCache(final List<PluginData> changed, final String namespaceId) {
+        if (Objects.nonNull(cacheRebuildCoordinator) && containsAiProxyPlugin(changed)) {
+            pendingAiProxyKeyWithPlugin.add(namespaceId);
+        }
+        super.refreshPluginCache(changed, namespaceId);
+    }
+
+    @Override
     protected void refreshCache(final ConfigGroupEnum group, final String namespaceId, final Runnable rebuild) {
         String cacheKey = buildCacheKey(namespaceId, group.name());
         if (Objects.isNull(cacheRebuildCoordinator)) {
@@ -192,22 +204,43 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
             return;
         }
         Runnable work = () -> {
-            synchronized (refreshLocks.computeIfAbsent(namespaceId, key -> new Object())) {
-                rebuild.run();
-            }
+            List<ConfigGroupEnum> groups = runCoalescedRebuild(group, namespaceId, rebuild);
             // The coalescing path owns its notification: wake long-poll clients only after publication.
             try {
-                scheduler.execute(new DataChangeTask(group, namespaceId));
+                scheduler.execute(new DataChangeTask(groups, namespaceId));
             } catch (RejectedExecutionException ex) {
                 if (!scheduler.isShutdown()) {
                     throw ex;
                 }
-                LOG.debug("skip long-polling notification for {} {}: listener is shutting down", namespaceId, group, ex);
+                LOG.debug("skip long-polling notification for {} {}: listener is shutting down", namespaceId, groups, ex);
             }
         };
         if (!cacheRebuildCoordinator.request(cacheKey, work)) {
             // Bounded memory under overload: new keys apply backpressure to their committing caller.
             work.run();
+        }
+    }
+
+    private List<ConfigGroupEnum> runCoalescedRebuild(final ConfigGroupEnum group,
+                                                      final String namespaceId,
+                                                      final Runnable rebuild) {
+        synchronized (refreshLocks.computeIfAbsent(namespaceId, key -> new Object())) {
+            boolean refreshAiProxyKeys = group == ConfigGroupEnum.PLUGIN
+                    && pendingAiProxyKeyWithPlugin.remove(namespaceId);
+            try {
+                rebuild.run();
+                if (refreshAiProxyKeys) {
+                    this.updateAiProxyApiKeyCache(namespaceId);
+                }
+            } catch (RuntimeException ex) {
+                if (refreshAiProxyKeys) {
+                    pendingAiProxyKeyWithPlugin.add(namespaceId);
+                }
+                throw ex;
+            }
+            return refreshAiProxyKeys
+                    ? Lists.newArrayList(ConfigGroupEnum.AI_PROXY_API_KEY, ConfigGroupEnum.PLUGIN)
+                    : Collections.singletonList(group);
         }
     }
 
@@ -235,11 +268,15 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
     }
 
     private void notifyChanged(final ConfigGroupEnum group, final String namespaceId) {
+        notifyChanged(Collections.singletonList(group), namespaceId);
+    }
+
+    private void notifyChanged(final Collection<ConfigGroupEnum> groups, final String namespaceId) {
         // Intentionally a no-op when coalescing is enabled: the coalesced rebuild in refreshCache issues
         // the DataChangeTask after it publishes the new snapshot, so notifying here would wake clients
         // before the cache they compare against has changed.
         if (Objects.isNull(cacheRebuildCoordinator)) {
-            scheduler.execute(new DataChangeTask(group, namespaceId));
+            scheduler.execute(new DataChangeTask(groups, namespaceId));
         }
     }
 
@@ -355,7 +392,22 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
 
     @Override
     protected void afterPluginChanged(final List<PluginData> changed, final DataEventTypeEnum eventType, final String namespaceId) {
+        if (Objects.nonNull(cacheRebuildCoordinator)) {
+            // In coalescing mode, refreshPluginCache pairs the AI Proxy API key rebuild with the
+            // PLUGIN drain so both caches are published before a single combined notification runs.
+            return;
+        }
+        super.afterPluginChanged(changed, eventType, namespaceId);
+        if (containsAiProxyPlugin(changed)) {
+            notifyChanged(Lists.newArrayList(ConfigGroupEnum.AI_PROXY_API_KEY, ConfigGroupEnum.PLUGIN), namespaceId);
+            return;
+        }
         notifyChanged(ConfigGroupEnum.PLUGIN, namespaceId);
+    }
+
+    @Override
+    protected void afterAiProxyApiKeyChanged(final List<ProxyApiKeyData> changed, final DataEventTypeEnum eventType, final String namespaceId) {
+        notifyChanged(ConfigGroupEnum.AI_PROXY_API_KEY, namespaceId);
     }
 
     @Override
@@ -386,11 +438,7 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
         List<ConfigGroupEnum> changedGroup = new ArrayList<>(ConfigGroupEnum.values().length);
         String namespaceId = getNamespaceId(request);
         for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
-            // md5,lastModifyTime
-            String[] params = StringUtils.split(request.getParameter(group.name()), ',');
-            if (Objects.isNull(params) || params.length != 2) {
-                throw new ShenyuException("group param invalid:" + request.getParameter(group.name()));
-            }
+            String[] params = groupVersion(request, group);
             String clientMd5 = params[0];
 
             ConfigDataCache serverCache = refreshStaleCache
@@ -403,6 +451,15 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
             }
         }
         return changedGroup;
+    }
+
+    private static String[] groupVersion(final HttpServletRequest request, final ConfigGroupEnum group) {
+        String version = request.getParameter(group.name());
+        String[] parts = StringUtils.split(version, ',');
+        if (Objects.isNull(parts) || parts.length != 2) {
+            throw new ShenyuException("group param invalid:" + version);
+        }
+        return parts;
     }
 
     private ConfigDataCache resolveServerCache(final ConfigGroupEnum group, final String namespaceId) {
@@ -521,9 +578,9 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
     class DataChangeTask implements Runnable {
 
         /**
-         * The Group where the data has changed.
+         * The groups where the data has changed.
          */
-        private final ConfigGroupEnum groupKey;
+        private final List<ConfigGroupEnum> groupKeys;
 
         /**
          * The Change time.
@@ -541,42 +598,84 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
          * @param groupKey the group key
          */
         DataChangeTask(final ConfigGroupEnum groupKey, final String namespaceId) {
-            this.groupKey = groupKey;
+            this(Collections.singletonList(groupKey), namespaceId);
+        }
+
+        /**
+         * Instantiates a new Data change task for several changed groups.
+         *
+         * @param groupKeys the group keys
+         * @param namespaceId the namespaceId
+         */
+        DataChangeTask(final Collection<ConfigGroupEnum> groupKeys, final String namespaceId) {
+            this.groupKeys = new ArrayList<>(new LinkedHashSet<>(groupKeys));
             this.namespaceId = namespaceId;
         }
 
         @Override
         public void run() {
-            String cacheKey = buildCacheKey(namespaceId, groupKey.name());
-            ConfigDataCache cache = CACHE.get(cacheKey);
-            if (Objects.nonNull(cache) && StringUtils.equals(cache.getMd5(), lastNotifiedMd5.get(cacheKey))) {
-                return;
-            }
             BlockingQueue<LongPollingClient> namespaceClients = clientsMap.get(namespaceId);
             if (CollectionUtils.isEmpty(namespaceClients)) {
                 return;
             }
-            List<LongPollingClient> targetClients = new ArrayList<>(namespaceClients.size());
-            namespaceClients.drainTo(targetClients);
+            Map<ConfigGroupEnum, ConfigDataCache> publishedByGroup = new EnumMap<>(ConfigGroupEnum.class);
+            for (ConfigGroupEnum groupKey : groupKeys) {
+                ConfigDataCache published = CACHE.get(buildCacheKey(namespaceId, groupKey.name()));
+                if (Objects.nonNull(published)) {
+                    publishedByGroup.put(groupKey, published);
+                }
+            }
+            List<ClientNotification> targetClients = new ArrayList<>(namespaceClients.size());
+            // The previously notified digest may differ from what each waiting gateway fetched.
+            namespaceClients.removeIf(client -> {
+                List<ConfigGroupEnum> changedGroups = changedGroupsFor(client, publishedByGroup);
+                if (changedGroups.isEmpty()) {
+                    return false;
+                }
+                targetClients.add(new ClientNotification(client, changedGroups));
+                return true;
+            });
             if (targetClients.isEmpty()) {
                 return;
             }
-            if (Objects.nonNull(cache)) {
-                lastNotifiedMd5.put(cacheKey, cache.getMd5());
-            }
             if (targetClients.size() > httpSyncProperties.getNotifyBatchSize()) {
-                List<List<LongPollingClient>> partitionClients = Lists.partition(targetClients, httpSyncProperties.getNotifyBatchSize());
+                List<List<ClientNotification>> partitionClients = Lists.partition(targetClients, httpSyncProperties.getNotifyBatchSize());
                 partitionClients.forEach(item -> scheduler.execute(() -> doRun(item)));
             } else {
                 doRun(targetClients);
             }
         }
 
-        private void doRun(final Collection<LongPollingClient> clients) {
-            for (LongPollingClient client : clients) {
-                client.sendResponse(Collections.singletonList(groupKey));
-                LOG.info("send response with the changed group,ip={}, group={}, changeTime={}", client.ip, groupKey, changeTime);
+        private List<ConfigGroupEnum> changedGroupsFor(final LongPollingClient client,
+                                                       final Map<ConfigGroupEnum, ConfigDataCache> publishedByGroup) {
+            List<ConfigGroupEnum> changedGroups = new ArrayList<>(groupKeys.size());
+            for (ConfigGroupEnum groupKey : groupKeys) {
+                ConfigDataCache published = publishedByGroup.get(groupKey);
+                if (Objects.isNull(published) || !StringUtils.equals(published.getMd5(), client.groupMd5s.get(groupKey))) {
+                    changedGroups.add(groupKey);
+                }
             }
+            return changedGroups;
+        }
+
+        private void doRun(final Collection<ClientNotification> notifications) {
+            for (ClientNotification notification : notifications) {
+                notification.client.sendResponse(notification.changedGroups);
+                LOG.info("send response with the changed groups,ip={}, groups={}, changeTime={}",
+                        notification.client.ip, notification.changedGroups, changeTime);
+            }
+        }
+    }
+
+    private static final class ClientNotification {
+
+        private final LongPollingClient client;
+
+        private final List<ConfigGroupEnum> changedGroups;
+
+        private ClientNotification(final LongPollingClient client, final List<ConfigGroupEnum> changedGroups) {
+            this.client = client;
+            this.changedGroups = changedGroups;
         }
     }
 
@@ -634,6 +733,8 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
          */
         private final AtomicBoolean isCompleted = new AtomicBoolean(false);
 
+        private final Map<ConfigGroupEnum, String> groupMd5s = new EnumMap<>(ConfigGroupEnum.class);
+
         /**
          * Instantiates a new Long polling client.
          *
@@ -686,6 +787,10 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
                 if (CollectionUtils.isNotEmpty(changedGroups)) {
                     sendResponse(changedGroups);
                     return;
+                }
+                HttpServletRequest request = (HttpServletRequest) asyncContext.getRequest();
+                for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
+                    groupMd5s.put(group, groupVersion(request, group)[0]);
                 }
                 BlockingQueue<LongPollingClient> namespaceClients = clientsMap.computeIfAbsent(
                         namespaceId, k -> new ArrayBlockingQueue<>(1024));

@@ -59,7 +59,7 @@ public final class BaseDataCache {
     /**
      * pluginName -> SelectorData.
      */
-    private volatile ConcurrentMap<String, List<SelectorData>> selectorMap = Maps.newConcurrentMap();
+    private volatile SelectorCacheState selectorState = SelectorCacheState.empty();
 
     /**
      * selectorId -> RuleData.
@@ -68,7 +68,7 @@ public final class BaseDataCache {
 
     private volatile Map<String, PluginData> pluginView = Collections.unmodifiableMap(pluginMap);
 
-    private volatile Map<String, List<SelectorData>> selectorView = Collections.unmodifiableMap(selectorMap);
+    private volatile Map<String, List<SelectorData>> selectorView = Collections.unmodifiableMap(selectorState.getSelectors());
 
     private volatile Map<String, List<RuleData>> ruleView = Collections.unmodifiableMap(ruleMap);
 
@@ -108,12 +108,12 @@ public final class BaseDataCache {
      * @param pluginData the plugin data
      */
     public synchronized void cachePluginData(final PluginData pluginData) {
-        if (!published) {
+        if (!published && isStandard(pluginData, PluginData.class)) {
             PUBLISHED.cachePluginData(pluginData);
         }
         Optional.ofNullable(pluginData).ifPresent(data -> pluginMap.put(data.getName(), published ? DtoSnapshots.freeze(data) : data));
     }
-    
+
     /**
      * Remove plugin data.
      *
@@ -121,7 +121,7 @@ public final class BaseDataCache {
      */
     public synchronized void removePluginData(final PluginData pluginData) {
         Optional.ofNullable(pluginData).ifPresent(data -> pluginMap.remove(data.getName()));
-        if (!published) {
+        if (!published && isStandard(pluginData, PluginData.class)) {
             PUBLISHED.removePluginData(pluginData);
         }
     }
@@ -173,7 +173,7 @@ public final class BaseDataCache {
      * @param selectorData the selector data
      */
     public synchronized void cacheSelectData(final SelectorData selectorData) {
-        if (!published) {
+        if (!published && isStandard(selectorData, SelectorData.class)) {
             PUBLISHED.cacheSelectData(selectorData);
         }
         Optional.ofNullable(selectorData).ifPresent(data -> selectorAccept(published ? DtoSnapshots.freeze(data) : data));
@@ -188,23 +188,28 @@ public final class BaseDataCache {
         Optional.ofNullable(selectorData).ifPresent(data -> {
             if (StringUtils.isBlank(data.getPluginName())) {
                 // a dangling selector carries no plugin name, so its entry may live under any plugin bucket
-                selectorMap.keySet().forEach(pluginName -> removeSelectData(pluginName, data.getId()));
+                selectorState.getSelectors().keySet().forEach(pluginName -> removeSelectData(pluginName, data.getId()));
             } else {
                 removeSelectData(data.getPluginName(), data.getId());
             }
         });
-        if (!published) {
+        if (!published && isStandard(selectorData, SelectorData.class)) {
             PUBLISHED.removeSelectData(selectorData);
         }
     }
 
     private void removeSelectData(final String pluginName, final String selectorId) {
-        selectorMap.computeIfPresent(pluginName, (key, value) -> {
-            final List<SelectorData> result = value.stream()
-                    .filter(selector -> !Objects.equals(selector.getId(), selectorId))
-                    .collect(Collectors.toList());
-            return result.isEmpty() ? null : List.copyOf(result);
-        });
+        final SelectorCacheState current = selectorState;
+        final List<SelectorData> existing = current.getSelectors().get(pluginName);
+        final List<SelectorData> remaining = Objects.isNull(existing)
+                ? null
+                : existing.stream()
+                        .filter(selector -> !Objects.equals(selector.getId(), selectorId))
+                        .collect(Collectors.toList());
+        final List<SelectorData> publishedList = Objects.isNull(remaining) || remaining.isEmpty() ? null : List.copyOf(remaining);
+        final SelectorSnapshot snapshot = Objects.isNull(publishedList) ? null : SelectorSnapshot.of(publishedList);
+        current.getSelectors().compute(pluginName, (key, value) -> publishedList);
+        publishSelectorState(current.withSnapshot(pluginName, snapshot));
     }
     
     /**
@@ -213,7 +218,9 @@ public final class BaseDataCache {
      * @param pluginName the plugin name
      */
     public synchronized void removeSelectDataByPluginName(final String pluginName) {
-        selectorMap.remove(pluginName);
+        final SelectorCacheState current = selectorState;
+        current.getSelectors().remove(pluginName);
+        publishSelectorState(current.withSnapshot(pluginName, null));
         if (!published) {
             PUBLISHED.removeSelectDataByPluginName(pluginName);
         }
@@ -223,7 +230,8 @@ public final class BaseDataCache {
      * Clean selector data.
      */
     public synchronized void cleanSelectorData() {
-        selectorMap.clear();
+        selectorState.getSelectors().clear();
+        publishSelectorState(SelectorCacheState.of(selectorState.getSelectors(), Map.of()));
         if (!published) {
             PUBLISHED.cleanSelectorData();
         }
@@ -262,21 +270,29 @@ public final class BaseDataCache {
             }
         }
         if (!danglingIds.isEmpty()) {
-            selectorMap.keySet().forEach(pluginName -> removeSelectDataByIds(pluginName, danglingIds));
+            selectorState.getSelectors().keySet().forEach(pluginName -> removeSelectDataByIds(pluginName, danglingIds));
         }
         idsByPlugin.forEach(this::removeSelectDataByIds);
         if (!published) {
-            PUBLISHED.removeSelectDataBatch(selectorDataList);
+            List<SelectorData> standard = standardOnly(selectorDataList, SelectorData.class);
+            if (!standard.isEmpty()) {
+                PUBLISHED.removeSelectDataBatch(standard);
+            }
         }
     }
 
     private void removeSelectDataByIds(final String pluginName, final Set<String> selectorIds) {
-        selectorMap.computeIfPresent(pluginName, (key, value) -> {
-            final List<SelectorData> result = value.stream()
-                    .filter(selector -> !selectorIds.contains(selector.getId()))
-                    .collect(Collectors.toList());
-            return result.isEmpty() ? null : List.copyOf(result);
-        });
+        final SelectorCacheState current = selectorState;
+        final List<SelectorData> existing = current.getSelectors().get(pluginName);
+        final List<SelectorData> remaining = Objects.isNull(existing)
+                ? null
+                : existing.stream()
+                        .filter(selector -> !selectorIds.contains(selector.getId()))
+                        .collect(Collectors.toList());
+        final List<SelectorData> publishedList = Objects.isNull(remaining) || remaining.isEmpty() ? null : List.copyOf(remaining);
+        final SelectorSnapshot snapshot = Objects.isNull(publishedList) ? null : SelectorSnapshot.of(publishedList);
+        current.getSelectors().compute(pluginName, (key, value) -> publishedList);
+        publishSelectorState(current.withSnapshot(pluginName, snapshot));
     }
     
     /**
@@ -286,7 +302,18 @@ public final class BaseDataCache {
      * @return the immutable snapshot, or {@code null} if no selector data exists
      */
     public List<SelectorData> obtainSelectorData(final String pluginName) {
-        return selectorMap.get(pluginName);
+        return selectorState.getSelectors().get(pluginName);
+    }
+
+    /**
+     * Obtain the selector snapshot of a plugin, carrying its selector list and the
+     * index built from it.
+     *
+     * @param pluginName the plugin name
+     * @return the snapshot, or {@code null} when no selector data exists
+     */
+    public SelectorSnapshot obtainSelectorSnapshot(final String pluginName) {
+        return selectorState.getSnapshot(pluginName);
     }
     
     /**
@@ -295,7 +322,7 @@ public final class BaseDataCache {
      * @param ruleData the rule data
      */
     public synchronized void cacheRuleData(final RuleData ruleData) {
-        if (!published) {
+        if (!published && isStandard(ruleData, RuleData.class)) {
             PUBLISHED.cacheRuleData(ruleData);
         }
         Optional.ofNullable(ruleData).ifPresent(data -> ruleAccept(published ? DtoSnapshots.freeze(data) : data));
@@ -315,8 +342,25 @@ public final class BaseDataCache {
                 return result.isEmpty() ? null : List.copyOf(result);
             });
         });
-        if (!published) {
+        if (!published && isStandard(ruleData, RuleData.class)) {
             PUBLISHED.removeRuleData(ruleData);
+        }
+    }
+
+    /**
+     * A deferred removal owns only the original row, even if a replacement has the same id.
+     *
+     * @param removed the row whose cleanup completed
+     */
+    synchronized void removeRuleDataIfCurrent(final RuleData removed) {
+        ruleMap.computeIfPresent(removed.getSelectorId(), (key, value) -> {
+            final List<RuleData> remaining = value.stream()
+                    .filter(row -> published ? !row.equals(removed) : row != removed)
+                    .toList();
+            return remaining.isEmpty() ? null : remaining;
+        });
+        if (!published && isStandard(removed, RuleData.class)) {
+            PUBLISHED.removeRuleDataIfCurrent(removed);
         }
     }
     
@@ -374,7 +418,10 @@ public final class BaseDataCache {
             return result.isEmpty() ? null : List.copyOf(result);
         }));
         if (!published) {
-            PUBLISHED.removeRuleDataBatch(ruleDataList);
+            List<RuleData> standard = standardOnly(ruleDataList, RuleData.class);
+            if (!standard.isEmpty()) {
+                PUBLISHED.removeRuleDataBatch(standard);
+            }
         }
     }
     
@@ -403,7 +450,7 @@ public final class BaseDataCache {
      * @return the selector map
      */
     public ConcurrentMap<String, List<SelectorData>> getSelectorMap() {
-        return selectorMap;
+        return selectorState.getSelectors();
     }
     
     /**
@@ -432,8 +479,32 @@ public final class BaseDataCache {
      * @param data the selector data
      */
     private void selectorAccept(final SelectorData data) {
-        selectorMap.compute(data.getPluginName(), (key, value) ->
-                upsertSorted(value, List.of(data), SelectorData::getId, SelectorData::getSort));
+        final SelectorCacheState current = selectorState;
+        final List<SelectorData> publishedList = upsertSorted(current.getSelectors().get(data.getPluginName()),
+                List.of(data), SelectorData::getId, SelectorData::getSort);
+        final SelectorSnapshot snapshot = SelectorSnapshot.of(publishedList);
+        current.getSelectors().compute(data.getPluginName(), (key, value) -> publishedList);
+        publishSelectorState(current.withSnapshot(data.getPluginName(), snapshot));
+    }
+
+    /**
+     * Publish a new selector state carrying its lists and snapshots.
+     *
+     * @param next the new state
+     */
+    private void publishSelectorState(final SelectorCacheState next) {
+        selectorView = Collections.unmodifiableMap(next.getSelectors());
+        selectorState = next;
+    }
+
+    private static boolean isStandard(final Object data, final Class<?> expectedClass) {
+        return Objects.nonNull(data) && data.getClass() == expectedClass;
+    }
+
+    private static <T> List<T> standardOnly(final List<T> dataList, final Class<T> expectedClass) {
+        return dataList.stream()
+                .filter(data -> isStandard(data, expectedClass))
+                .collect(Collectors.toList());
     }
 
     /**
@@ -473,7 +544,10 @@ public final class BaseDataCache {
         next.putAll(pluginMap);
         dataList.forEach(data -> next.put(data.getName(), published ? DtoSnapshots.freeze(data) : data));
         if (!published) {
-            PUBLISHED.refreshPluginData(dataList);
+            List<PluginData> standard = standardOnly(dataList, PluginData.class);
+            if (!standard.isEmpty()) {
+                PUBLISHED.refreshPluginData(standard);
+            }
         }
         pluginMap = next;
         pluginView = Collections.unmodifiableMap(next);
@@ -490,19 +564,27 @@ public final class BaseDataCache {
         if (dataList.isEmpty()) {
             return;
         }
+        final SelectorCacheState current = selectorState;
         ConcurrentMap<String, List<SelectorData>> next = Maps.newConcurrentMap();
-        next.putAll(selectorMap);
+        next.putAll(current.getSelectors());
+        Map<String, SelectorSnapshot> replacements = new HashMap<>();
         Map<String, List<SelectorData>> grouped = dataList.stream()
                 .filter(Objects::nonNull)
                 .map(data -> published ? DtoSnapshots.freeze(data) : data)
                 .collect(Collectors.groupingBy(SelectorData::getPluginName));
-        grouped.forEach((pluginName, batch) -> next.compute(pluginName, (key, value) ->
-                upsertSorted(value, batch, SelectorData::getId, SelectorData::getSort)));
+        grouped.forEach((pluginName, batch) -> {
+            final List<SelectorData> merged = upsertSorted(current.getSelectors().get(pluginName), batch,
+                    SelectorData::getId, SelectorData::getSort);
+            replacements.put(pluginName, SelectorSnapshot.of(merged));
+            next.compute(pluginName, (key, value) -> merged);
+        });
         if (!published) {
-            PUBLISHED.refreshSelectorData(dataList);
+            List<SelectorData> standard = standardOnly(dataList, SelectorData.class);
+            if (!standard.isEmpty()) {
+                PUBLISHED.refreshSelectorData(standard);
+            }
         }
-        selectorMap = next;
-        selectorView = Collections.unmodifiableMap(next);
+        publishSelectorState(current.withAll(replacements, next));
     }
 
     /**
@@ -525,7 +607,10 @@ public final class BaseDataCache {
         grouped.forEach((selectorId, batch) -> next.compute(selectorId, (key, value) ->
                 upsertSorted(value, batch, RuleData::getId, RuleData::getSort)));
         if (!published) {
-            PUBLISHED.refreshRuleData(dataList);
+            List<RuleData> standard = standardOnly(dataList, RuleData.class);
+            if (!standard.isEmpty()) {
+                PUBLISHED.refreshRuleData(standard);
+            }
         }
         ruleMap = next;
         ruleView = Collections.unmodifiableMap(next);
@@ -556,6 +641,15 @@ public final class BaseDataCache {
          */
         public List<SelectorData> obtainSelectorData(final String pluginName) {
             return PUBLISHED.obtainSelectorData(pluginName);
+        }
+
+        /**
+         * Get a published selector snapshot carrying its selector list and index.
+         * @param pluginName plugin name
+         * @return frozen snapshot or null
+         */
+        public SelectorSnapshot obtainSelectorSnapshot(final String pluginName) {
+            return PUBLISHED.obtainSelectorSnapshot(pluginName);
         }
 
         /**

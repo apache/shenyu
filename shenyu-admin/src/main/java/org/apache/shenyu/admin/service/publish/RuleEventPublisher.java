@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.service.publish;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.RuleConditionMapper;
 import org.apache.shenyu.admin.mapper.RuleMapper;
@@ -34,19 +35,24 @@ import org.apache.shenyu.admin.model.event.rule.RuleUpdatedEvent;
 import org.apache.shenyu.admin.model.event.selector.BatchSelectorDeletedEvent;
 import org.apache.shenyu.admin.transfer.ConditionTransfer;
 import org.apache.shenyu.admin.utils.SessionUtil;
+import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Collections;
 import java.util.stream.Collectors;
 
+import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.apache.shenyu.common.utils.ListUtil.groupBy;
 import static org.apache.shenyu.common.utils.ListUtil.map;
 
@@ -101,6 +107,7 @@ public class RuleEventPublisher implements AdminDataModelChangedEventPublisher<R
      */
     public void onUpdated(final RuleDO rule, final RuleDO before, final List<RuleConditionDTO> condition, final List<RuleConditionDO> beforeCondition) {
         publish(new RuleUpdatedEvent(rule, before, SessionUtil.visitorName()));
+        publishRemovalFromPreviousSelector(rule, before, condition, beforeCondition);
         publishEvent(rule, condition, beforeCondition);
     }
 
@@ -176,6 +183,24 @@ public class RuleEventPublisher implements AdminDataModelChangedEventPublisher<R
     public void onRegister(final RuleDO rule, final List<RuleConditionDTO> condition) {
         publishEvent(rule, condition, Collections.emptyList());
     }
+
+    /**
+     * on rules imported.
+     *
+     * @param rules imported rules
+     */
+    public void onImported(final List<RuleData> rules) {
+        if (Objects.isNull(rules) || rules.isEmpty()) {
+            return;
+        }
+        Map<String, List<RuleData>> rulesByNamespace = new LinkedHashMap<>();
+        for (RuleData rule : rules) {
+            rule.setNamespaceId(StringUtils.defaultIfEmpty(rule.getNamespaceId(), SYS_DEFAULT_NAMESPACE_ID));
+            rulesByNamespace.computeIfAbsent(rule.getNamespaceId(), key -> new ArrayList<>()).add(rule);
+        }
+        rulesByNamespace.values().forEach(namespaceRules ->
+                publisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.RULE, DataEventTypeEnum.UPDATE, namespaceRules)));
+    }
     
     /**
      * event.
@@ -185,6 +210,23 @@ public class RuleEventPublisher implements AdminDataModelChangedEventPublisher<R
     @Override
     public void publish(final AdminDataModelChangedEvent event) {
         publisher.publishEvent(event);
+    }
+
+    /**
+     * Gateways and config centers key a rule by its selector, so the update event of a moved rule
+     * does not replace the copy stored under the previous selector. Remove that copy first.
+     */
+    private void publishRemovalFromPreviousSelector(final RuleDO rule, final RuleDO before,
+                                                    final List<RuleConditionDTO> condition, final List<RuleConditionDO> beforeCondition) {
+        if (Objects.isNull(before) || Objects.equals(before.getSelectorId(), rule.getSelectorId())) {
+            return;
+        }
+        // an empty beforeCondition means the conditions did not change
+        final List<ConditionData> previousCondition = Objects.isNull(beforeCondition) || beforeCondition.isEmpty()
+                ? map(condition, ConditionTransfer.INSTANCE::mapToRuleDTO)
+                : map(beforeCondition, ConditionTransfer.INSTANCE::mapToRuleDO);
+        final RuleData previous = RuleDO.transFrom(before, ruleMapper.getPluginNameBySelectorId(before.getSelectorId()), previousCondition);
+        publisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.RULE, DataEventTypeEnum.DELETE, Collections.singletonList(previous)));
     }
 
     private void publishEvent(final RuleDO ruleDO, final List<RuleConditionDTO> condition, final List<RuleConditionDO> beforeCondition) {

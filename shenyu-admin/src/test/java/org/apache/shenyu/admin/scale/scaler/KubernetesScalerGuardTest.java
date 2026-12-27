@@ -42,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -67,6 +68,8 @@ public final class KubernetesScalerGuardTest {
 
     private ScaleProperties scaleProperties;
 
+    private ActiveStreamsScaleDownGuard activeStreamsScaleDownGuard;
+
     private KubernetesScaler scaler;
 
     @BeforeEach
@@ -80,7 +83,9 @@ public final class KubernetesScalerGuardTest {
         scaleProperties.setController(ScaleControllerMode.ADMIN);
         scaleProperties.setMinReplicas(2);
         scaleProperties.setMaxReplicas(5);
-        scaler = new KubernetesScaler(Optional.of(appsV1Api), deploymentProperties, scaleProperties);
+        activeStreamsScaleDownGuard = permissiveGuard();
+        scaler = new KubernetesScaler(
+                Optional.of(appsV1Api), deploymentProperties, scaleProperties, activeStreamsScaleDownGuard);
     }
 
     @Test
@@ -133,7 +138,8 @@ public final class KubernetesScalerGuardTest {
         ScaleProperties defaultProps = new ScaleProperties();
         defaultProps.setEnabled(true);
         defaultProps.setController(ScaleControllerMode.ADMIN);
-        KubernetesScaler defaultScaler = new KubernetesScaler(Optional.of(appsV1Api), deploymentProperties, defaultProps);
+        KubernetesScaler defaultScaler = new KubernetesScaler(
+                Optional.of(appsV1Api), deploymentProperties, defaultProps, activeStreamsScaleDownGuard);
         assertTrue(defaultScaler.scaleByNum(50));
         ArgumentCaptor<V1Scale> explicitCaptor = ArgumentCaptor.forClass(V1Scale.class);
         verify(appsV1Api, times(4)).replaceNamespacedDeploymentScale(
@@ -295,6 +301,71 @@ public final class KubernetesScalerGuardTest {
         verify(appsV1Api).replaceNamespacedDeploymentScale(eq(DEPLOY_NAME), eq(DEPLOY_NAMESPACE),
                 captor.capture(), isNull(), isNull(), isNull(), isNull());
         assertEquals(49, captor.getValue().getSpec().getReplicas());
+    }
+
+    @Test
+    public void testActiveStreamsGuardRunsOutsideWriteGateAndVetoesBeforeWrite() throws Exception {
+        final ActiveStreamsScaleDownGuard guard = mock(ActiveStreamsScaleDownGuard.class);
+        final KubernetesScaler guardedScaler = new KubernetesScaler(
+                Optional.of(appsV1Api), deploymentProperties, scaleProperties, guard);
+        final V1Deployment healthy = deployment(3, 2L, 2L, 3, 3, 3, 0);
+        when(appsV1Api.readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null)).thenReturn(healthy);
+
+        final AtomicBoolean gateEntered = new AtomicBoolean(false);
+        when(guard.isScaleDownAllowed(healthy, 3)).thenAnswer(inv -> {
+            assertFalse(gateEntered.get(), "active-streams guard must execute outside writeGate");
+            return false;
+        });
+
+        assertFalse(guardedScaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN), write -> {
+            gateEntered.set(true);
+            return write.getAsBoolean();
+        }));
+        assertFalse(gateEntered.get());
+        verify(appsV1Api, never()).replaceNamespacedDeploymentScale(
+                eq(DEPLOY_NAME), eq(DEPLOY_NAMESPACE), any(V1Scale.class), isNull(), isNull(), isNull(), isNull());
+
+        when(guard.isScaleDownAllowed(healthy, 3)).thenAnswer(inv -> {
+            assertFalse(gateEntered.get(), "active-streams guard must execute before entering writeGate");
+            return true;
+        });
+        when(appsV1Api.replaceNamespacedDeploymentScale(eq(DEPLOY_NAME), eq(DEPLOY_NAMESPACE),
+                any(V1Scale.class), isNull(), isNull(), isNull(), isNull())).thenReturn(new V1Scale());
+
+        assertTrue(guardedScaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN), write -> {
+            gateEntered.set(true);
+            return write.getAsBoolean();
+        }));
+        assertTrue(gateEntered.get());
+        verify(appsV1Api).replaceNamespacedDeploymentScale(
+                eq(DEPLOY_NAME), eq(DEPLOY_NAMESPACE), any(V1Scale.class), isNull(), isNull(), isNull(), isNull());
+    }
+
+    @Test
+    public void testActiveStreamsGuardIsSkippedForScaleByNumReadinessVetoAndMinReplicas() throws Exception {
+        final ActiveStreamsScaleDownGuard guard = mock(ActiveStreamsScaleDownGuard.class);
+        final KubernetesScaler guardedScaler = new KubernetesScaler(
+                Optional.of(appsV1Api), deploymentProperties, scaleProperties, guard);
+
+        assertTrue(guardedScaler.scaleByNum(4));
+
+        // Readiness veto (readyReplicas < spec.replicas)
+        when(appsV1Api.readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null))
+                .thenReturn(deployment(3, 2L, 2L, 3, 3, 2, 0));
+        assertFalse(guardedScaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)));
+
+        // Already at minReplicas (2)
+        when(appsV1Api.readNamespacedDeployment(DEPLOY_NAME, DEPLOY_NAMESPACE, null))
+                .thenReturn(deployment(2, 2L, 2L, 2, 2, 2, 0));
+        assertFalse(guardedScaler.scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN)));
+
+        verifyNoInteractions(guard);
+    }
+
+    private ActiveStreamsScaleDownGuard permissiveGuard() {
+        final ActiveStreamsScaleDownGuard guard = mock(ActiveStreamsScaleDownGuard.class);
+        when(guard.isScaleDownAllowed(any(), anyInt())).thenReturn(true);
+        return guard;
     }
 
     private void assertScaleDownBlocked(final V1Deployment candidate) throws Exception {

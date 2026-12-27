@@ -109,6 +109,22 @@ class AdminSecurityAuditIntegrationTest {
     }
 
     @Test
+    void namespaceOnlyDenialUsesRouteTemplateWithoutClaimingAResourceRead() {
+        request.setMethod("PUT");
+        request.setAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, "/namespace-plugin/{id}");
+        NamespaceUserService namespaces = mock(NamespaceUserService.class);
+        when(namespaces.listNamespaceIdByUserId("trusted-user-id")).thenReturn(Collections.emptyList());
+        DataPermissionCheckerImpl checker = new DataPermissionCheckerImpl(mock(DataPermissionMapper.class), namespaces);
+        assertThrows(UnauthorizedException.class, () -> checker.requireNamespaceMember("ns-1"));
+        assertEquals(1, events.list.size());
+        JsonObject event = JsonParser.parseString(events.list.get(0).getFormattedMessage()).getAsJsonObject();
+        assertEquals("NAMESPACE_DENIED", event.get("reason").getAsString());
+        assertEquals("/namespace-plugin/{id}", event.get("action").getAsString());
+        assertEquals("ns-1", event.get("namespace_id").getAsString());
+        assertEquals(AdminSecurityAudit.UNKNOWN, event.get("resource_id").getAsString());
+    }
+
+    @Test
     void generalActionDenialUsesRouteTemplateWithoutExceptionOrRawPath() {
         UnauthorizedException denial = new UnauthorizedException("secret-token-in-exception");
         ReflectionTestUtils.invokeMethod(new ExceptionHandlers(mock(MessageSource.class)), "handleUnauthorizedException", denial);

@@ -174,6 +174,36 @@ class PublishedConfigurationTest {
     }
 
     @Test
+    void customDtoSubclassesRemainLegacyOnlyAndStayOutOfTheReadOnlyChannel() {
+        PluginData customPlugin = new PluginData() { };
+        customPlugin.setName("divide");
+        customPlugin.setEnabled(true);
+        SelectorData customSelector = new SelectorData() { };
+        customSelector.setId("custom");
+        customSelector.setPluginName("divide");
+        customSelector.setSort(0);
+        RuleData customRule = new RuleData() { };
+        customRule.setId("custom");
+        customRule.setSelectorId("selector");
+        customRule.setSort(0);
+        cache.cachePluginData(customPlugin);
+        cache.cacheSelectData(customSelector);
+        cache.cacheRuleData(customRule);
+        assertSame(customPlugin, cache.obtainPluginData("divide"));
+        assertSame(customSelector, cache.obtainSelectorData("divide").get(0));
+        assertSame(customRule, cache.obtainRuleData("selector").get(0));
+        assertNull(view.obtainPluginData("divide"));
+        assertNull(view.obtainSelectorData("divide"));
+        assertNull(view.obtainRuleData("selector"));
+        cache.cacheSelectData(selector("standard", 0));
+        cache.cacheRuleData(rule("standard", 0));
+        cache.cachePluginData(PluginData.builder().name("divide").enabled(true).build());
+        assertEquals(List.of("standard"), view.obtainSelectorData("divide").stream().map(SelectorData::getId).toList());
+        assertEquals(List.of("standard"), view.obtainRuleData("selector").stream().map(RuleData::getId).toList());
+        assertEquals(Boolean.TRUE, view.obtainPluginData("divide").getEnabled());
+    }
+
+    @Test
     void isolatedMatchCacheRejectsMutableInjectionAndReceivesInvalidations() {
         MatchDataCache matches = MatchDataCache.getInstance();
         SelectorData source = selector("one", 0);

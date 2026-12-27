@@ -20,6 +20,8 @@ package org.apache.shenyu.admin.scale.monitor.observer;
 import org.apache.shenyu.admin.model.entity.ScaleRuleDO;
 import org.apache.shenyu.admin.scale.collector.provider.MetricData;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
+import org.apache.shenyu.admin.scale.monitor.MetricSampleGuards;
+import org.apache.shenyu.admin.scale.monitor.RuleSourceFreshnessGuard;
 import org.apache.shenyu.admin.scale.scaler.KubernetesScaler;
 import org.apache.shenyu.admin.scale.scaler.dynamic.ScaleAction;
 import org.apache.shenyu.admin.scale.scaler.dynamic.ScaleRuleEvaluator;
@@ -42,15 +44,19 @@ public class ScaleObserver implements Observer {
 
     private static final Logger LOG = LoggerFactory.getLogger(ScaleObserver.class);
 
-    private static final long MAX_FUTURE_SKEW_MS = 60_000L;
-
     private final KubernetesScaler kubernetesScaler;
 
     private final ScaleRuleEvaluator ruleEvaluator;
 
     private final ScaleProperties scaleProperties;
 
+    private final RuleSourceFreshnessGuard ruleSourceFreshnessGuard;
+
     private final Clock clock;
+
+    private final Object roundLock = new Object();
+
+    private final Object stateLock = new Object();
 
     private Instant startedAt;
 
@@ -63,29 +69,39 @@ public class ScaleObserver implements Observer {
     @Autowired
     public ScaleObserver(final KubernetesScaler kubernetesScaler,
                          final ScaleRuleEvaluator ruleEvaluator,
-                         final ScaleProperties scaleProperties) {
-        this(kubernetesScaler, ruleEvaluator, scaleProperties, Clock.systemUTC());
+                         final ScaleProperties scaleProperties,
+                         final RuleSourceFreshnessGuard ruleSourceFreshnessGuard) {
+        this(kubernetesScaler, ruleEvaluator, scaleProperties, ruleSourceFreshnessGuard, Clock.systemUTC());
     }
 
     ScaleObserver(final KubernetesScaler kubernetesScaler,
                   final ScaleRuleEvaluator ruleEvaluator,
                   final ScaleProperties scaleProperties,
+                  final RuleSourceFreshnessGuard ruleSourceFreshnessGuard,
                   final Clock clock) {
         this.kubernetesScaler = kubernetesScaler;
         this.ruleEvaluator = ruleEvaluator;
         this.scaleProperties = Objects.requireNonNull(scaleProperties, "scaleProperties must not be null");
+        this.ruleSourceFreshnessGuard = Objects.requireNonNull(
+                ruleSourceFreshnessGuard, "ruleSourceFreshnessGuard must not be null");
         this.clock = Objects.nonNull(clock) ? clock : Clock.systemUTC();
         this.startedAt = this.clock.instant();
     }
 
     @Override
-    public synchronized void onScalingStarted() {
-        this.startedAt = clock.instant();
+    public void onScalingStarted() {
+        Instant started = clock.instant();
+        synchronized (stateLock) {
+            this.startedAt = started;
+        }
     }
 
     @Override
-    public synchronized void onExternalScaleApplied() {
-        this.lastExternalScaleAt = clock.instant();
+    public void onExternalScaleApplied() {
+        Instant applied = clock.instant();
+        synchronized (stateLock) {
+            this.lastExternalScaleAt = applied;
+        }
     }
 
     @Override
@@ -94,18 +110,20 @@ public class ScaleObserver implements Observer {
     }
 
     @Override
-    public synchronized void updateRound(final List<RuleObservation> observations) {
+    public void updateRound(final List<RuleObservation> observations) {
         if (Objects.isNull(observations) || observations.isEmpty() || !scaleProperties.isAdminManaged()) {
             return;
         }
-        Instant now = clock.instant();
-        RoundSummary summary = summarizeRound(observations, now);
-        if (summary.hasScaleUp()) {
-            actuateScaleUp(now);
-            return;
-        }
-        if (summary.hasScaleDown()) {
-            actuateScaleDown(summary, now);
+        synchronized (roundLock) {
+            Instant now = clock.instant();
+            RoundSummary summary = summarizeRound(observations, now);
+            if (summary.hasScaleUp()) {
+                actuateScaleUp(now);
+                return;
+            }
+            if (summary.hasScaleDown()) {
+                actuateScaleDown(observations, summary, now);
+            }
         }
     }
 
@@ -134,13 +152,13 @@ public class ScaleObserver implements Observer {
             return ObservationOutcome.MISSING_OR_DEGRADED;
         }
         MetricData data = observation.metricData();
-        warnIfFutureSkewed(data, now);
+        MetricSampleGuards.warnIfFutureSkewed(LOG, data, now);
         ScaleAction action = ruleEvaluator.evaluate(data, observation.rule());
         if (isAction(action, ScaleAction.ActionType.SCALE_UP)) {
             // Urgent scale-up relies on finite threshold evaluation; Admin/Prometheus clock skew, staleness, and warnings do not block scale-up.
             return ObservationOutcome.SCALE_UP;
         }
-        if (isDegraded(data, now)) {
+        if (MetricSampleGuards.isDegraded(data, now, scaleProperties)) {
             return ObservationOutcome.MISSING_OR_DEGRADED;
         }
         if (isAction(action, ScaleAction.ActionType.SCALE_DOWN)) {
@@ -153,16 +171,23 @@ public class ScaleObserver implements Observer {
 
     private void actuateScaleUp(final Instant now) {
         long cooldownMs = scaleProperties.getScaleUpStabilizationMs();
-        if (isWithinWindow(lastScaleUpAt, now, cooldownMs)) {
-            LOG.info("Skipping scale-up during stabilization window ({}ms)", cooldownMs);
-            return;
+        synchronized (stateLock) {
+            if (isWithinWindow(lastScaleUpAt, now, cooldownMs)) {
+                LOG.info("Skipping scale-up during stabilization window ({}ms)", cooldownMs);
+                return;
+            }
         }
         if (applyAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP))) {
-            lastScaleUpAt = clock.instant();
+            Instant scaledAt = clock.instant();
+            synchronized (stateLock) {
+                lastScaleUpAt = scaledAt;
+            }
         }
     }
 
-    private void actuateScaleDown(final RoundSummary summary, final Instant now) {
+    private void actuateScaleDown(final List<RuleObservation> observations,
+                                  final RoundSummary summary,
+                                  final Instant now) {
         if (summary.hasMissingMetric()) {
             LOG.warn("Skipping scale-down because one or more enabled rules have missing, stale, or warned metrics");
             return;
@@ -174,25 +199,36 @@ public class ScaleObserver implements Observer {
         if (isWithinScaleDownCooldown(now)) {
             return;
         }
+        if (!ruleSourceFreshnessGuard.isScaleDownAllowed(observations, now)) {
+            return;
+        }
+        if (isWithinScaleDownCooldown(clock.instant())) {
+            return;
+        }
         if (applyAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN))) {
-            lastScaleDownAt = clock.instant();
+            Instant scaledAt = clock.instant();
+            synchronized (stateLock) {
+                lastScaleDownAt = scaledAt;
+            }
         }
     }
 
     private boolean isWithinScaleDownCooldown(final Instant now) {
         long graceMs = scaleProperties.getStartupGraceMs();
-        if (isWithinWindow(startedAt, now, graceMs)
-                || isWithinWindow(lastScaleUpAt, now, graceMs)
-                || isWithinWindow(lastExternalScaleAt, now, graceMs)) {
-            LOG.info("Skipping scale-down during cold-start / post-scale-up grace window ({}ms)", graceMs);
-            return true;
-        }
         long downCooldownMs = scaleProperties.getScaleDownStabilizationMs();
-        if (isWithinWindow(lastScaleDownAt, now, downCooldownMs)) {
-            LOG.info("Skipping scale-down during stabilization window ({}ms)", downCooldownMs);
-            return true;
+        synchronized (stateLock) {
+            if (isWithinWindow(startedAt, now, graceMs)
+                    || isWithinWindow(lastScaleUpAt, now, graceMs)
+                    || isWithinWindow(lastExternalScaleAt, now, graceMs)) {
+                LOG.info("Skipping scale-down during cold-start / post-scale-up grace window ({}ms)", graceMs);
+                return true;
+            }
+            if (isWithinWindow(lastScaleDownAt, now, downCooldownMs)) {
+                LOG.info("Skipping scale-down during stabilization window ({}ms)", downCooldownMs);
+                return true;
+            }
+            return false;
         }
-        return false;
     }
 
     private boolean applyAction(final ScaleAction action) {
@@ -208,18 +244,6 @@ public class ScaleObserver implements Observer {
         }
     }
 
-    private boolean isDegraded(final MetricData data, final Instant now) {
-        return isFutureSkewed(data, now) || isTooOld(data, now) || data.hasWarnings();
-    }
-
-    private void warnIfFutureSkewed(final MetricData data, final Instant now) {
-        if (isFutureSkewed(data, now)) {
-            LOG.warn("Metric {} sample time {} is more than {}ms ahead of Admin clock {};"
-                            + " check clock sync between Admin and Prometheus",
-                    data.metricName(), data.sampleTime(), MAX_FUTURE_SKEW_MS, now);
-        }
-    }
-
     private static boolean hasFiniteMinimum(final ScaleRuleDO rule) {
         String minimum = rule.getMinimum();
         if (Objects.isNull(minimum) || minimum.isBlank()) {
@@ -230,20 +254,6 @@ public class ScaleObserver implements Observer {
         } catch (NumberFormatException e) {
             return false;
         }
-    }
-
-    private boolean isFutureSkewed(final MetricData data, final Instant now) {
-        if (Objects.isNull(data.sampleTime())) {
-            return false;
-        }
-        return now.toEpochMilli() - data.sampleTime().toEpochMilli() < -MAX_FUTURE_SKEW_MS;
-    }
-
-    private boolean isTooOld(final MetricData data, final Instant now) {
-        if (Objects.isNull(data.sampleTime()) || scaleProperties.getMaxMetricStalenessMs() <= 0L) {
-            return false;
-        }
-        return now.toEpochMilli() - data.sampleTime().toEpochMilli() > scaleProperties.getMaxMetricStalenessMs();
     }
 
     private static boolean isAction(final ScaleAction action, final ScaleAction.ActionType expected) {

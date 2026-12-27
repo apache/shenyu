@@ -78,5 +78,34 @@ The AI Proxy MUST separate request planning from reactive attempt execution, MUS
 - **WHEN** an attempt listener or logical-call observer throws while receiving bounded lifecycle facts
 - **THEN** the request result remains unchanged and the event contains no prompt, response, credential, or endpoint data
 
+### Requirement: report the facts of an actually started fallback transition
+
+The AI Proxy MUST report the provider and the resolved model of the failed target, the provider and the resolved model of the fallback target, and a bounded failure reason on the attempt record of the fallback attempt that actually started. It MUST NOT create an attempt record for a fallback that was suppressed, whose target could not be prepared, or that never started, and it MUST NOT attach the transition facts to the failed attempt whose record was published before the fallback decision.
+
+#### Scenario: carry the transition facts on the started fallback attempt
+
+- **WHEN** an upstream failure triggers a fallback whose target was prepared and whose attempt started
+- **THEN** the attempt record of that fallback carries the failed target's provider and resolved model, the fallback target's provider and resolved model, and a bounded reason of `UPSTREAM_STATUS`, `UPSTREAM_TRANSPORT` or `CREDENTIAL_FAILURE`
+
+#### Scenario: leave the failed attempt free of transition facts
+
+- **WHEN** an upstream failure triggers a fallback
+- **THEN** the attempt record of the failed attempt carries no transition facts, because it was published before the fallback decision, and the failed attempt remains adjacent to the fallback attempt in the one-based attempt sequence
+
+#### Scenario: create no record for a fallback that did not start
+
+- **WHEN** a fallback is suppressed, its target cannot be prepared, or its attempt never starts
+- **THEN** no attempt record reports that transition and no transition facts exist for it
+
+#### Scenario: keep an unresolved model absent
+
+- **WHEN** the gateway did not resolve a model for either target
+- **THEN** the transition facts leave that model absent instead of reporting a placeholder
+
+#### Scenario: keep the transition out of the other records
+
+- **WHEN** a logical record or an MCP record is emitted
+- **THEN** that record carries no fallback transition facts
+
 Source SPEC comments:
 - https://github.com/apache/shenyu/issues/8465#issuecomment-6816631104

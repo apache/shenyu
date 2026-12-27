@@ -76,6 +76,8 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -148,7 +150,7 @@ public final class HttpSyncDataServiceTest {
         this.authDataSubscriber = mock(AuthDataSubscriber.class);
         this.proxySelectorDataSubscriber = mock(ProxySelectorDataSubscriber.class);
         this.discoveryUpstreamDataSubscriber = mock(DiscoveryUpstreamDataSubscriber.class);
-        this.shenyuConfig = mock(ShenyuConfig.class);
+        this.shenyuConfig = new ShenyuConfig();
 
         OkHttpClient okHttpClient = new OkHttpClient.Builder()
                 .readTimeout(Duration.ofMillis(Objects.isNull(httpConfig.getReadTimeout()) ? (int) HttpConstants.CLIENT_POLLING_READ_TIMEOUT : httpConfig.getReadTimeout()))
@@ -185,7 +187,7 @@ public final class HttpSyncDataServiceTest {
         AtomicBoolean running = (AtomicBoolean) ReflectionTestUtils.getField(httpSyncDataService, "RUNNING");
         assertTrue(Objects.requireNonNull(running).get());
 
-        verify(pluginDataSubscriber, atLeastOnce()).refreshPluginDataAll();
+        verify(pluginDataSubscriber, atLeastOnce()).preparePluginRefresh(eq(shenyuConfig.getNamespace()), anyList());
         verify(metaDataSubscriber, atLeastOnce()).refresh();
         verify(authDataSubscriber, atLeastOnce()).refresh();
         verify(proxySelectorDataSubscriber, atLeastOnce()).refresh();

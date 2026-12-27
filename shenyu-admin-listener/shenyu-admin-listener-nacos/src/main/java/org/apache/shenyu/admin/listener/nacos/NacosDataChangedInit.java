@@ -21,6 +21,8 @@ import com.alibaba.nacos.api.config.ConfigService;
 import com.alibaba.nacos.api.exception.NacosException;
 import org.apache.shenyu.admin.listener.AbstractDataChangedInit;
 import org.apache.shenyu.admin.listener.utils.NodeDataPathUtils;
+import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.constant.DefaultNodeConstants;
 import org.apache.shenyu.common.constant.NacosPathConstants;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.slf4j.Logger;
@@ -53,6 +55,7 @@ public class NacosDataChangedInit extends AbstractDataChangedInit {
     protected boolean notExist() {
         return Stream.of(NacosPathConstants.PLUGIN_DATA_ID, NacosPathConstants.AUTH_DATA_ID, NacosPathConstants.META_DATA_ID, NacosPathConstants.PROXY_SELECTOR_DATA_ID)
                 .map(NodeDataPathUtils::appendListStuff)
+                .map(NacosDataChangedInit::inDefaultNamespace)
                 .allMatch(this::dataIdNotExist);
     }
 
@@ -68,4 +71,13 @@ public class NacosDataChangedInit extends AbstractDataChangedInit {
         }
     }
 
+    /**
+     * The listener prefixes every key with its namespace, for example {@code <namespace>.plugin.list}.
+     *
+     * @param key the key without namespace
+     * @return the key in the default namespace
+     */
+    private static String inDefaultNamespace(final String key) {
+        return Constants.SYS_DEFAULT_NAMESPACE_ID + DefaultNodeConstants.JOIN_POINT + key;
+    }
 }

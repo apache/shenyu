@@ -20,8 +20,11 @@ package org.apache.shenyu.admin.scale.monitor.subject;
 import org.apache.shenyu.admin.model.entity.ScaleRuleDO;
 import org.apache.shenyu.admin.scale.collector.PrometheusMetricsProvider;
 import org.apache.shenyu.admin.scale.collector.provider.MetricData;
+import org.apache.shenyu.admin.scale.config.PrometheusProperties;
 import org.apache.shenyu.admin.scale.config.ScaleControllerMode;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
+import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery;
+import org.apache.shenyu.admin.scale.monitor.RuleSourceFreshnessGuard;
 import org.apache.shenyu.admin.scale.monitor.observer.Observer;
 import org.apache.shenyu.admin.scale.monitor.observer.RuleObservation;
 import org.apache.shenyu.admin.scale.monitor.observer.ScaleObserver;
@@ -34,8 +37,12 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -57,6 +64,8 @@ public final class MetricsMonitorTest {
 
     private ScaleProperties scaleProperties;
 
+    private DeploymentPodDiscovery podDiscovery;
+
     private MetricsMonitor metricsMonitor;
 
     @BeforeEach
@@ -71,9 +80,13 @@ public final class MetricsMonitorTest {
         scaleProperties.setScaleDownStabilizationMs(0L);
         scaleProperties.setMaxMetricStalenessMs(0L);
         final ScaleObserver scaleObserver = new ScaleObserver(
-                kubernetesScaler, new ScaleRuleEvaluator(), scaleProperties);
+                kubernetesScaler,
+                new ScaleRuleEvaluator(),
+                scaleProperties,
+                new RuleSourceFreshnessGuard(metricsProvider, new PrometheusProperties(), scaleProperties));
+        podDiscovery = mock(DeploymentPodDiscovery.class);
         metricsMonitor = new MetricsMonitor(
-                metricsProvider, scaleRuleCache, List.of(scaleObserver), scaleProperties);
+                metricsProvider, scaleRuleCache, List.of(scaleObserver), scaleProperties, podDiscovery);
     }
 
     @Test
@@ -154,7 +167,7 @@ public final class MetricsMonitorTest {
         final List<MetricData> fallbackReceived = new ArrayList<>();
         final Observer legacyObserver = (data, rule) -> fallbackReceived.add(data);
         final MetricsMonitor monitor = new MetricsMonitor(
-                metricsProvider, scaleRuleCache, List.of(mockObserver, legacyObserver), scaleProperties);
+                metricsProvider, scaleRuleCache, List.of(mockObserver, legacyObserver), scaleProperties, podDiscovery);
         final ScaleRuleDO rule = rule(1);
         final MetricData metricData = prepareMetric(rule, 60.0);
 
@@ -167,6 +180,57 @@ public final class MetricsMonitorTest {
         verify(mockObserver).onExternalScaleApplied();
         verifyNoMoreInteractions(mockObserver);
         assertEquals(List.of(metricData), fallbackReceived);
+    }
+
+    @Test
+    public void testRoundScopeRemainsOpenDuringObserverDispatchAndClosesOnFailure() {
+        final AtomicBoolean closed = new AtomicBoolean(false);
+        when(podDiscovery.openRoundScope()).thenReturn(() -> {
+            closed.set(true);
+        });
+        when(scaleRuleCache.getAllRules()).thenReturn(List.of(rule(1)));
+        when(metricsProvider.getMetricData(METRIC_NAME)).thenAnswer(inv -> {
+            assertFalse(closed.get(), "RoundScope must remain open during metric collection");
+            return new MetricData(METRIC_NAME, 60.0, null, false);
+        });
+        final AtomicBoolean observerSawClosedScope = new AtomicBoolean(true);
+        final Observer checkingObserver = new Observer() {
+            @Override
+            public void update(final MetricData metricData, final ScaleRuleDO rule) {
+            }
+
+            @Override
+            public void updateRound(final List<RuleObservation> observations) {
+                observerSawClosedScope.set(closed.get());
+            }
+        };
+        final MetricsMonitor monitor = new MetricsMonitor(
+                metricsProvider, scaleRuleCache, List.of(checkingObserver), scaleProperties, podDiscovery);
+
+        monitor.monitorMetrics();
+        assertFalse(observerSawClosedScope.get(), "RoundScope must remain open during observer dispatch");
+        assertTrue(closed.get(), "RoundScope must close after observer dispatch completes");
+
+        closed.set(false);
+        final Observer failingObserver = new Observer() {
+            @Override
+            public void update(final MetricData metricData, final ScaleRuleDO rule) {
+            }
+
+            @Override
+            public void updateRound(final List<RuleObservation> observations) {
+                throw new AssertionError("fatal observer error");
+            }
+        };
+        final MetricsMonitor failingObserverMonitor = new MetricsMonitor(
+                metricsProvider, scaleRuleCache, List.of(failingObserver), scaleProperties, podDiscovery);
+        assertThrows(AssertionError.class, failingObserverMonitor::monitorMetrics);
+        assertTrue(closed.get(), "RoundScope must close even when observer throws");
+
+        closed.set(false);
+        when(metricsProvider.getMetricData(METRIC_NAME)).thenThrow(new AssertionError("fatal collection error"));
+        assertThrows(AssertionError.class, monitor::monitorMetrics);
+        assertTrue(closed.get(), "RoundScope must close even on collection error");
     }
 
     private MetricData prepareMetric(final ScaleRuleDO rule, final double value) {
