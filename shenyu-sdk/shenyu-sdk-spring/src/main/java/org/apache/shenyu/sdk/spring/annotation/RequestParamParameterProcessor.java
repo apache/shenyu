@@ -97,7 +97,13 @@ public class RequestParamParameterProcessor implements AnnotatedParameterProcess
                 .append(encodeQueryComponent(String.valueOf(value)));
     }
 
-    private static String encodeQueryComponent(final String raw) {
+    /**
+     * Encodes the name or the value of a query parameter.
+     *
+     * @param raw the raw text
+     * @return the encoded text
+     */
+    public static String encodeQueryComponent(final String raw) {
         // Form decoders treat a raw '+' as a space.
         return UriUtils.encodeQueryParam(raw, StandardCharsets.UTF_8).replace("+", "%2B");
     }
