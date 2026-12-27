@@ -92,9 +92,15 @@ class AccessTokenManagerLoginLogTest {
             logger.detachAppender(appender);
         }
         String logs = appender.list.stream().map(ILoggingEvent::getFormattedMessage).collect(Collectors.joining("\n"));
+        long successEvents = appender.list.stream()
+                .map(ILoggingEvent::getFormattedMessage)
+                .filter(message -> message.contains("login success"))
+                .count();
+        assertEquals(1L, successEvents, "one login must emit exactly one success event: " + logs);
         assertFalse(logs.contains(TOKEN), "the access token must not appear in the logs: " + logs);
         assertTrue(logs.contains("login success"), "the login result must still be logged: " + logs);
-        assertTrue(logs.contains("token lifetime: 3600000 ms"), "token lifetime must be logged: " + logs);
+        assertTrue(logs.contains("tokenLifetimeMs: 3600000"), "token lifetime in milliseconds must be logged: " + logs);
+        assertFalse(logs.contains("expiredTime"), "a lifetime must not be logged as an expiry timestamp: " + logs);
         assertFalse(logs.contains("expires at"), "a lifetime must not be logged as an expiry instant: " + logs);
     }
 
