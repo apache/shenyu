@@ -101,7 +101,7 @@ public class ShenyuDiscoveryClient {
         if (Objects.isNull(uri)) {
             throw new ShenyuException("Gateway address uri is not invalid.");
         }
-        return new DefaultServiceInstance(upstream.getUrl(), serviceId, uri.getHost(), uri.getPort(), HttpSchemeEnum.HTTPS.getScheme().equals(scheme));
+        return new DefaultServiceInstance(upstream.getUrl(), serviceId, uri.getHost(), uri.getPort(), HttpSchemeEnum.HTTPS.getScheme().equalsIgnoreCase(uri.getScheme()));
     }
 
 }
